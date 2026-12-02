@@ -60,6 +60,9 @@ class MermanEngine(
     fun renderAscii(source: String, optionsJson: String? = null): String =
         executeText(MermanBindingOperationId.ASCII, source, optionsJson)
 
+    fun renderAsciiResult(source: String, optionsJson: String? = null): MermanOperationResult =
+        execute(MermanBindingOperationId.ASCII, source, optionsJson)
+
     fun renderPng(source: String, optionsJson: String? = null): ByteArray =
         renderPngResult(source, optionsJson).data
 
@@ -109,6 +112,51 @@ class MermanEngine(
 
     fun svgPlanJson(source: String, optionsJson: String? = null): String =
         executeText(MermanBindingOperationId.SVG_PLAN_JSON, source, optionsJson)
+
+    /** Exports a built-in Theme v2 preset as an editable document carrying all of its appearances. */
+    @JvmOverloads
+    fun exportThemePreset(
+        presetId: String,
+        control: MermanOperationControl? = null,
+    ): MermanThemeDocument = exportThemePresetWith(presetId) { operationId, source ->
+        if (control == null) {
+            execute(operationId, source)
+        } else {
+            execute(operationId, source, control)
+        }
+    }
+
+    /** Resolves and validates a Theme v2 document using labeled authoring options. */
+    @JvmOverloads
+    fun resolveTheme(
+        document: MermanThemeDocument,
+        appearance: MermanThemeAppearance? = null,
+        autoFixContrast: Boolean = false,
+        expand: Boolean = false,
+        control: MermanOperationControl? = null,
+    ): MermanThemeResolution = resolveTheme(
+        document,
+        MermanThemeResolveOptions(
+            appearance = appearance,
+            autoFixContrast = autoFixContrast,
+            expand = expand,
+        ),
+        control,
+    )
+
+    /** Resolves and validates a Theme v2 document using a typed options value. */
+    @JvmOverloads
+    fun resolveTheme(
+        document: MermanThemeDocument,
+        options: MermanThemeResolveOptions,
+        control: MermanOperationControl? = null,
+    ): MermanThemeResolution = resolveThemeWith(document, options) { operationId, source ->
+        if (control == null) {
+            execute(operationId, source)
+        } else {
+            execute(operationId, source, control)
+        }
+    }
 
     override fun close() {
         val current = synchronized(lifecycleLock) {

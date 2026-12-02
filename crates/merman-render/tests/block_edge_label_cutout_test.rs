@@ -1,14 +1,15 @@
 #![cfg(all(feature = "diagram-block", feature = "layout-shoal"))]
 
 use base64::Engine as _;
-use kurbo::{BezPath, ParamCurve, Point, Rect, Shape, Vec2};
+use kurbo::{Affine, BezPath, ParamCurve, Point, Rect, Shape, Vec2};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::RenderEnvironment;
 use merman_render::model::LayoutPoint;
 use merman_render::resources::RenderResourcePolicy;
 use merman_render::svg::SvgRenderOptions;
-use merman_render::theme::{BuiltinPreset, Color, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Color, NativeTheme};
 use merman_render::{LayoutOptions, family};
+use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 use roxmltree::{Document, Node};
 use serde_json::{Value, json};
 
@@ -242,10 +243,7 @@ fn shoal_block_auto_caption_samples_the_composite_within_the_reserved_footprint(
         .compile_preset(BuiltinPreset::Studio, None)
         .unwrap();
     let roles = &studio.family("block").roles;
-    let [container, canvas] = [
-        roles.surface_container.first_color(),
-        roles.canvas.first_color(),
-    ];
+    let [container, canvas] = [roles.surface_container, roles.canvas.first_color()];
     assert_ne!(container, canvas);
     let svg = render_source(source, Some(NativeTheme::new(studio)), Color::TRANSPARENT);
     let document = Document::parse(&svg).unwrap();
@@ -340,13 +338,20 @@ fn shoal_block_cuts_transparent_captions_on_the_owning_shaft() {
             let path = BezPath::from_svg(shaft.attribute("d").unwrap()).unwrap();
             let contour = assert_cutout(shaft, &path, caption_bounds(shaft, html));
             assert_eq!(edge(&document, "-C-D").attribute("clip-path"), None);
-            for (attribute, contact) in [
-                ("marker-start", path.segments().next().unwrap().start()),
-                ("marker-end", path.segments().last().unwrap().end()),
+            let start = path.segments().next().unwrap();
+            let end = path.segments().last().unwrap();
+            for (attribute, contact, shoulder) in [
+                ("marker-start", start.start(), start.end()),
+                ("marker-end", end.end(), end.start()),
             ] {
-                assert!(definition(shaft, attribute).has_tag_name("marker"));
-                for offset in [Vec2::new(-6.0, -6.0), Vec2::new(6.0, 6.0)] {
-                    assert_ne!(contour.winding(contact + offset) % 2, 0);
+                let ink = point_marker_bounds(
+                    definition(shaft, attribute),
+                    contact,
+                    shoulder,
+                    attribute == "marker-start",
+                );
+                for corner in [ink.origin(), Point::new(ink.x1, ink.y1)] {
+                    assert_ne!(contour.winding(corner) % 2, 0);
                 }
             }
             let css = document
@@ -366,7 +371,8 @@ fn shoal_block_s61_separates_shapes_routes_and_transparent_captions() {
     use kurbo::{Line, PathSeg};
     use merman_layout_shoal::Side;
     use merman_render::model::{BlockDiagramLayout, LayoutPoint};
-    use merman_render::theme::{Appearance, BuiltinPreset};
+    use merman_render::theme::Appearance;
+    use merman_theme_contract::v2::BuiltinPreset;
 
     let source = include_str!(
         "../../../fixtures/_verification/shoal-stress/mmd/S61_block_bidir_parallel_shapes_trans_handdrawn.mmd"
@@ -603,25 +609,47 @@ fn assert_markers_clear_of_caption(shaft: Node<'_, '_>, path: &BezPath, label: R
         ("marker-start", start.start(), start.end()),
         ("marker-end", end.end(), end.start()),
     ] {
-        assert!(definition(shaft, attribute).has_tag_name("marker"));
-        let outward = (toward_edge - contact).normalize();
-        let across = Vec2::new(-outward.y, outward.x);
-        let ink = [
-            contact + outward * 4.4 + across * 4.0,
-            contact + outward * 4.4 - across * 4.0,
-            contact - outward * 4.0 + across * 4.0,
-            contact - outward * 4.0 - across * 4.0,
-        ]
-        .into_iter()
-        .fold(Rect::from_points(contact, contact), |bounds, point| {
-            bounds.union_pt(point)
-        });
+        let ink = point_marker_bounds(
+            definition(shaft, attribute),
+            contact,
+            toward_edge,
+            attribute == "marker-start",
+        );
         assert_eq!(
             label.intersect(ink).area(),
             0.0,
             "{attribute}: {ink:?} overlaps {label:?}"
         );
     }
+}
+
+fn point_marker_bounds(
+    marker: Node<'_, '_>,
+    reference: Point,
+    shoulder: Point,
+    start: bool,
+) -> Rect {
+    assert!(marker.has_tag_name("marker"));
+    let number = |key| marker.attribute(key).unwrap().parse::<f64>().unwrap();
+    let glyph = marker.first_element_child().unwrap();
+    let path = BezPath::from_svg(glyph.attribute("d").unwrap()).unwrap();
+    let scale = number("markerWidth") / 10.0;
+    let reverse = start && marker.attribute("orient") == Some("auto");
+    let direction = if reverse {
+        shoulder - reference
+    } else {
+        reference - shoulder
+    };
+    let stroke: f64 = glyph
+        .attribute("stroke-width")
+        .map_or(1.0, |width| width.parse().unwrap());
+    let world = Affine::translate(reference.to_vec2())
+        * Affine::rotate(direction.y.atan2(direction.x))
+        * Affine::scale(scale)
+        * Affine::translate((-number("refX"), -number("refY")));
+    (world * path)
+        .bounding_box()
+        .inflate(stroke * scale / 2.0, stroke * scale / 2.0)
 }
 
 #[test]

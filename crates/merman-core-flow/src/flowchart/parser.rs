@@ -393,17 +393,22 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
     }
 
     fn node_statement(&mut self, id: String, span: SourceSpan, nested: bool) -> ParseResult<Stmt> {
-        let first = self.node(id, span, nested, true)?;
+        let first = self.node(id, span, nested)?;
         match self.peek()? {
             Some(Amp | Arrow | EdgeId) => {
                 let first = self.node_group(first, nested)?;
                 self.chain(first, nested)
             }
-            _ if first.label.is_none() && first.shape_data.is_some() => Ok(Stmt::ShapeData {
-                target: first.id,
-                target_span: first.id_span,
-                data: first.shape_data.expect("shape data checked above"),
-            }),
+            _ if first.label.is_none()
+                && first.classes.is_empty()
+                && first.shape_data.is_some() =>
+            {
+                Ok(Stmt::ShapeData {
+                    target: first.id,
+                    target_span: first.id_span,
+                    data: first.shape_data.expect("shape data checked above"),
+                })
+            }
             _ => Ok(Stmt::Node(Box::new(first))),
         }
     }
@@ -415,18 +420,12 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
             let (start, Tok::Id(id), end) = self.require(Expected::one(Id))? else {
                 unreachable!();
             };
-            nodes.push(self.node(id, SourceSpan::new(start, end), nested, false)?);
+            nodes.push(self.node(id, SourceSpan::new(start, end), nested)?);
         }
         Ok(nodes)
     }
 
-    fn node(
-        &mut self,
-        id: String,
-        span: SourceSpan,
-        nested: bool,
-        statement_head: bool,
-    ) -> ParseResult<NodeAction> {
+    fn node(&mut self, id: String, span: SourceSpan, nested: bool) -> ParseResult<NodeAction> {
         let mut next = self.peek()?;
         let label = if next == Some(NodeLabel) {
             let (_, Tok::NodeLabel(label), _) = self.require(Expected::one(NodeLabel))? else {
@@ -436,6 +435,16 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
             Some(label)
         } else {
             None
+        };
+        let classes = if next == Some(StyleSep) {
+            self.require(Expected::one(StyleSep))?;
+            let (_, Tok::Id(class), _) = self.require(Expected::one(Id))? else {
+                unreachable!();
+            };
+            next = self.peek()?;
+            vec![class]
+        } else {
+            Vec::new()
         };
         let shape_data = if next == Some(ShapeData) {
             let (start, Tok::ShapeData(yaml), end) = self.require(Expected::one(ShapeData))? else {
@@ -450,40 +459,22 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
         } else {
             None
         };
-        let classes = if next == Some(StyleSep) {
-            self.require(Expected::one(StyleSep))?;
-            let (_, Tok::Id(class), _) = self.require(Expected::one(Id))? else {
-                unreachable!();
-            };
-            next = self.peek()?;
-            vec![class]
-        } else {
-            Vec::new()
-        };
 
-        let mut expected = CONTINUE_GROUP;
-        // Bare shape data is a statement. Adding an inline class to it requires a group or edge.
-        let needs_group =
-            statement_head && label.is_none() && shape_data.is_some() && !classes.is_empty();
-        if !needs_group {
-            expected = expected.union(SEPARATORS);
-            if nested {
-                expected = expected.with(KwEnd);
-            }
+        let mut expected = CONTINUE_GROUP.union(SEPARATORS);
+        if nested {
+            expected = expected.with(KwEnd);
         }
-        if classes.is_empty() {
-            expected = expected.with(StyleSep);
-            if shape_data.is_none() {
-                expected = expected.with(ShapeData);
+        if shape_data.is_none() {
+            expected = expected.with(ShapeData);
+            if classes.is_empty() {
+                expected = expected.with(StyleSep);
                 if label.is_none() {
                     expected = expected.with(NodeLabel);
                 }
             }
         }
         // Both end and EOF can reduce a complete node or chain before the body checks scope.
-        if !next.map_or(!needs_group, |token| {
-            expected.contains(token) || (!needs_group && token == KwEnd)
-        }) {
+        if !next.is_none_or(|token| expected.contains(token) || token == KwEnd) {
             return self.unexpected(expected);
         }
 
@@ -563,7 +554,7 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
         let Tok::Id(target) = token else {
             unreachable!()
         };
-        let first = self.node(target, SourceSpan::new(start, end), nested, false)?;
+        let first = self.node(target, SourceSpan::new(start, end), nested)?;
         Ok(PendingEdgeSegment {
             id,
             link: arrow.link,

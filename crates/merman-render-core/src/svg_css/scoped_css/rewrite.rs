@@ -1,6 +1,5 @@
 use super::PostprocessWork;
 use crate::mermaid_style::css_token_has_explicit_end;
-use crate::resources::OperationWorkError;
 use crate::svg_output::{SvgOutput, XmlTextOutput};
 use crate::{Error, Result};
 use cssparser::{
@@ -15,58 +14,111 @@ const SCOPED_CSS_CHECKPOINT_BATCH: usize = 64;
 const SCOPED_CSS_NESTING_HARD_LIMIT: u8 = 64;
 const SCOPED_CSS_CHECKPOINT_BYTES: usize = 2_048;
 
+#[cfg(test)]
 pub(super) fn projected_css_bytes(
     css: &str,
     scope: Option<&str>,
     execution: PostprocessWork<'_>,
 ) -> Result<usize> {
-    serialize_css(css, scope, None, execution)
+    serialize_css(css, scope, None, 0, usize::MAX, execution)
 }
 
+#[cfg(test)]
 pub(super) fn materialize_css(
     css: &str,
     scope: Option<&str>,
     output: &mut String,
     execution: PostprocessWork<'_>,
 ) -> Result<()> {
-    serialize_css(css, scope, Some(output), execution).map(|_| ())
+    serialize_css(css, scope, Some(output), 0, usize::MAX, execution).map(|_| ())
+}
+
+pub(super) fn materialize_css_budgeted(
+    css: &str,
+    scope: Option<&str>,
+    output: &mut String,
+    fixed_svg_bytes: usize,
+    max_svg_bytes: usize,
+    execution: PostprocessWork<'_>,
+) -> Result<usize> {
+    serialize_css(
+        css,
+        scope,
+        Some(output),
+        fixed_svg_bytes,
+        max_svg_bytes,
+        execution,
+    )
 }
 
 fn serialize_css(
     css: &str,
     scope: Option<&str>,
     output: Option<&mut String>,
+    fixed_svg_bytes: usize,
+    max_svg_bytes: usize,
     execution: PostprocessWork<'_>,
 ) -> Result<usize> {
     let mut sink = CssTextSink {
         output,
         execution,
+        fixed_svg_bytes,
+        max_svg_bytes,
         bytes: Some(0),
+        exceeded_budget: false,
         scanned_bytes: 0,
         terminal: None,
     };
     let result = write_scoped_css(css, scope, &mut XmlTextOutput::new(&mut sink), execution);
     if let Some(error) = sink.terminal {
-        return Err(error.into());
+        return Err(error);
     }
     result?;
     sink.bytes
         .ok_or_else(|| execution.svg_byte_count_overflow())
 }
 
-/// Counts or retains the same XML serialization without a temporary stylesheet allocation.
+/// Streams XML-escaped CSS directly into `output` within `max_svg_bytes` in a single pass.
+/// Once the budget is exceeded, writes stop immediately while exact byte counting continues so
+/// callers still receive deterministic syntax validation and exact `MaxSvgBytes` actual counts.
 struct CssTextSink<'work, 'output> {
     output: Option<&'output mut String>,
     execution: PostprocessWork<'work>,
+    fixed_svg_bytes: usize,
+    max_svg_bytes: usize,
     bytes: Option<usize>,
+    exceeded_budget: bool,
     scanned_bytes: usize,
-    terminal: Option<OperationWorkError>,
+    terminal: Option<Error>,
 }
 
 impl fmt::Write for CssTextSink<'_, '_> {
     fn write_str(&mut self, value: &str) -> fmt::Result {
         self.bytes = self.bytes.and_then(|bytes| bytes.checked_add(value.len()));
+        if self.terminal.is_some() || self.exceeded_budget {
+            return Ok(());
+        }
+        let within_budget = self
+            .bytes
+            .and_then(|bytes| self.fixed_svg_bytes.checked_add(bytes))
+            .is_some_and(|total| total <= self.max_svg_bytes);
+        if !within_budget {
+            self.exceeded_budget = true;
+            return Ok(());
+        }
         if let Some(output) = &mut self.output {
+            let needed = output.len().saturating_add(value.len());
+            if needed > output.capacity() {
+                let target =
+                    needed.max(output.capacity().saturating_mul(2).min(self.max_svg_bytes));
+                if let Err(error) = output.try_reserve_exact(target - output.len()) {
+                    self.terminal = Some(Error::svg_postprocess(
+                        "scoped-css",
+                        format!("failed to allocate scoped SVG: {error}"),
+                    ));
+                    return Ok(());
+                }
+            }
             output.push_str(value);
         }
         Ok(())
@@ -101,7 +153,7 @@ impl SvgOutput for CssTextSink<'_, '_> {
 
     fn checkpoint(&mut self) -> Result<()> {
         match &self.terminal {
-            Some(error) => Err(error.clone().into()),
+            Some(error) => Err(clone_sink_error(error)),
             None => Ok(()),
         }
     }
@@ -112,11 +164,23 @@ impl SvgOutput for CssTextSink<'_, '_> {
         if self.scanned_bytes >= SCOPED_CSS_CHECKPOINT_BYTES {
             self.scanned_bytes = 0;
             if let Err(error) = self.execution.0.checkpoint(OperationPhase::Postprocess) {
-                self.terminal = Some(error.clone());
-                return Err(error.into());
+                let err: Error = error.into();
+                self.terminal = Some(clone_sink_error(&err));
+                return Err(err);
             }
         }
         Ok(())
+    }
+}
+
+fn clone_sink_error(error: &Error) -> Error {
+    match error {
+        Error::Cancelled(cancelled) => Error::Cancelled(*cancelled),
+        Error::ResourceLimitExceeded(limit) => Error::ResourceLimitExceeded(limit.clone()),
+        Error::SvgPostprocess { pass, message } => {
+            Error::svg_postprocess(pass.clone(), message.clone())
+        }
+        other => Error::svg_postprocess("scoped-css", other.to_string()),
     }
 }
 

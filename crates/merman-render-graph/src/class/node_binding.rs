@@ -1,5 +1,9 @@
 use merman_model::families::class::{ClassDiagram, ClassMember, ClassNode};
 use merman_model::text::{GenericTypesPlan, is_ecmascript_whitespace};
+use merman_render_core::mermaid_style::{
+    CssCascadedValue, CssDeclarationWinner, parse_style_declaration,
+    visit_parsed_style_declarations,
+};
 use rustc_hash::FxHashMap;
 
 /// Keeps generated type delimiters distinct from authored Markdown and HTML.
@@ -71,11 +75,22 @@ impl ClassNodeVisualPlan {
         model: &ClassDiagram,
         work: &merman_render_core::resources::OperationWorkMeter,
     ) -> merman_render_core::Result<Self> {
+        Self::resolve_with_css_cascade(model, work, false)
+    }
+
+    pub(super) fn resolve_with_css_cascade(
+        model: &ClassDiagram,
+        work: &merman_render_core::resources::OperationWorkMeter,
+        css_cascade: bool,
+    ) -> merman_render_core::Result<Self> {
         let mut nodes =
             FxHashMap::with_capacity_and_hasher(model.classes().len(), Default::default());
         for (id, node) in model.classes() {
             work.checkpoint(merman_model::OperationPhase::Layout)?;
-            nodes.insert(id.to_owned(), ClassNodeVisualBinding::lower(node.node));
+            nodes.insert(
+                id.to_owned(),
+                ClassNodeVisualBinding::lower(node.node, css_cascade),
+            );
         }
         Ok(Self { nodes })
     }
@@ -121,6 +136,11 @@ impl ClassNodeVisualBinding {
         self.fill_override.is_some()
     }
 
+    #[cfg(feature = "layout-shoal")]
+    pub(crate) fn has_stroke_override(&self) -> bool {
+        self.stroke_override.is_some()
+    }
+
     pub(crate) fn guide_stroke<'a>(&'a self, guide: &'a str) -> &'a str {
         self.stroke_override.as_deref().unwrap_or(guide)
     }
@@ -129,22 +149,25 @@ impl ClassNodeVisualBinding {
         self.stroke_dasharray_override.as_deref().unwrap_or("0 0")
     }
 
-    fn lower(node: &ClassNode) -> Self {
-        let source = class_apply_inline_styles(node);
+    fn lower(node: &ClassNode, css_cascade: bool) -> Self {
+        let (source, color) = class_inline_styles(node, css_cascade);
         let mut rough_outline_style = String::new();
-        merman_render_core::mermaid_style::visit_parsed_style_declarations(
-            &source.style_attr,
-            |declaration| {
-                if declaration.property().starts_with("stroke") {
-                    if !rough_outline_style.is_empty() {
-                        rough_outline_style.push(';');
-                    }
-                    rough_outline_style.push_str(declaration.property_css());
-                    rough_outline_style.push(':');
-                    rough_outline_style.push_str(declaration.source_value());
-                }
-            },
-        );
+        visit_parsed_style_declarations(&source.style_attr, |declaration| {
+            if declaration.property().starts_with("stroke") {
+                push_declaration(
+                    &mut rough_outline_style,
+                    declaration.property_css(),
+                    declaration.source_value(),
+                );
+            }
+        });
+        let svg_label_style = if css_cascade {
+            svg_label_style(color)
+        } else {
+            source
+                .svg_color
+                .map_or_else(String::new, |color| format!("color:{color};fill:{color}"))
+        };
         Self {
             fill_override: source.fill.map(str::to_owned),
             stroke_override: source.stroke.map(str::to_owned),
@@ -156,16 +179,49 @@ impl ClassNodeVisualBinding {
             opacity_style: source.opacity_style,
             fill_opacity: source.fill_opacity.map(str::to_owned),
             rough_outline_style,
-            svg_label_style: source
-                .svg_color
-                .map_or_else(String::new, |color| format!("color:{color};fill:{color}")),
+            svg_label_style,
         }
     }
 }
 
+fn push_declaration(css: &mut String, property: &str, value: &str) {
+    if !css.is_empty() {
+        css.push(';');
+    }
+    css.push_str(property);
+    css.push(':');
+    css.push_str(value);
+}
+
+fn push_winner(css: &mut String, property: &str, value: &str, winner: CssDeclarationWinner<'_>) {
+    push_declaration(css, property, value);
+    if winner.important() {
+        css.push_str(" !important");
+    }
+}
+
+fn svg_label_style(color: Option<CssDeclarationWinner<'_>>) -> String {
+    let mut css = String::new();
+    if let Some(color) = color {
+        let (value, fill) = match color.value(true) {
+            CssCascadedValue::Specified(value) => (value, value),
+            CssCascadedValue::Initial => ("initial", "currentColor"),
+            CssCascadedValue::Inherited => ("inherit", "currentColor"),
+            CssCascadedValue::Unresolved if color.property_css().is_none() => {
+                push_winner(&mut css, "all", color.raw_value(), color);
+                return css;
+            }
+            CssCascadedValue::Unresolved => (color.raw_value(), "currentColor"),
+        };
+        push_winner(&mut css, "color", value, color);
+        push_winner(&mut css, "fill", fill, color);
+    }
+    css
+}
+
 pub(super) struct ClassInlineStyles<'a> {
     pub style_attr: String,
-    pub svg_color: Option<&'a str>,
+    svg_color: Option<&'a str>,
     pub fill: Option<&'a str>,
     pub stroke: Option<&'a str>,
     pub stroke_width: Option<&'a str>,
@@ -174,55 +230,141 @@ pub(super) struct ClassInlineStyles<'a> {
     pub fill_opacity: Option<&'a str>,
 }
 
-pub(super) fn class_apply_inline_styles<'a>(node: &'a ClassNode) -> ClassInlineStyles<'a> {
-    let mut style_attr = String::new();
-    let mut svg_color: Option<&str> = None;
-    let mut fill: Option<&str> = None;
-    let mut stroke: Option<&str> = None;
-    let mut stroke_width: Option<&str> = None;
-    let mut stroke_dasharray: Option<&str> = None;
-    let mut opacity_style = String::new();
-    let mut fill_opacity = None;
+impl<'a> ClassInlineStyles<'a> {
+    pub(super) fn math_foreground(&self) -> Option<&'a str> {
+        let color = self.svg_color?;
+        let source = format!("color:{color}");
+        let declaration = parse_style_declaration(&source);
+        match declaration
+            .as_ref()
+            .and_then(|declaration| declaration.analysis().single_ident())
+        {
+            Some("initial") => Some("black"),
+            // Rollbacks use the surrounding label ink in the renderer-owned color context.
+            Some("inherit" | "unset" | "currentcolor" | "revert" | "revert-layer") => None,
+            _ => Some(color),
+        }
+    }
+}
+
+pub(super) fn class_apply_inline_styles(
+    node: &ClassNode,
+    css_cascade: bool,
+) -> ClassInlineStyles<'_> {
+    class_inline_styles(node, css_cascade).0
+}
+
+fn class_inline_styles(
+    node: &ClassNode,
+    css_cascade: bool,
+) -> (ClassInlineStyles<'_>, Option<CssDeclarationWinner<'_>>) {
+    const PROPERTIES: [(&str, &str); 7] = [
+        ("fill", "black"),
+        ("stroke", "none"),
+        ("stroke-width", "1"),
+        ("stroke-dasharray", "none"),
+        ("fill-opacity", "1"),
+        ("stroke-opacity", "1"),
+        ("color", "initial"),
+    ];
+    let mut style = ClassInlineStyles {
+        style_attr: String::new(),
+        svg_color: None,
+        fill: None,
+        stroke: None,
+        stroke_width: None,
+        stroke_dasharray: None,
+        opacity_style: String::new(),
+        fill_opacity: None,
+    };
+    let mut winners = [None; PROPERTIES.len()];
+    let mut opacity = None;
 
     for raw in &node.styles {
-        let Some(parsed) = merman_render_core::mermaid_style::parse_style_declaration(raw) else {
+        let Some(parsed) = parse_style_declaration(raw) else {
             continue;
         };
-        if parsed.property() == "opacity" {
-            if !opacity_style.is_empty() {
-                opacity_style.push(';');
+        if css_cascade {
+            for ((property, _), winner) in PROPERTIES.into_iter().zip(&mut winners) {
+                CssDeclarationWinner::observe(winner, property, &parsed);
             }
-            opacity_style.push_str("opacity:");
-            opacity_style.push_str(parsed.source_value());
+            CssDeclarationWinner::observe(&mut opacity, "opacity", &parsed);
+        }
+        if parsed.property() == "opacity" {
+            if !css_cascade {
+                push_declaration(&mut style.opacity_style, "opacity", parsed.source_value());
+            }
             continue;
         }
-        if !style_attr.is_empty() {
-            style_attr.push(';');
+        if css_cascade
+            && parsed.property() == "all"
+            && matches!(
+                parsed.analysis().single_ident(),
+                Some("initial" | "unset" | "inherit")
+            )
+        {
+            // Reset the paint projected onto separate shapes without resetting their geometry.
+            continue;
         }
-        style_attr.push_str(parsed.property_css());
-        style_attr.push(':');
-        style_attr.push_str(parsed.source_value());
-
-        match parsed.property() {
-            "color" if svg_color.is_none() => svg_color = Some(parsed.value()),
-            "fill" => fill = Some(parsed.value()),
-            "stroke" => stroke = Some(parsed.value()),
-            "stroke-width" => stroke_width = Some(parsed.value()),
-            "stroke-dasharray" => stroke_dasharray = Some(parsed.value()),
-            "fill-opacity" => fill_opacity = Some(parsed.value()),
-            _ => {}
+        push_declaration(
+            &mut style.style_attr,
+            parsed.property_css(),
+            parsed.source_value(),
+        );
+        if !css_cascade {
+            match parsed.property() {
+                "color" if style.svg_color.is_none() => style.svg_color = Some(parsed.value()),
+                "fill" => style.fill = Some(parsed.value()),
+                "stroke" => style.stroke = Some(parsed.value()),
+                "stroke-width" => style.stroke_width = Some(parsed.value()),
+                "stroke-dasharray" => style.stroke_dasharray = Some(parsed.value()),
+                "fill-opacity" => style.fill_opacity = Some(parsed.value()),
+                _ => {}
+            }
         }
     }
 
-    ClassInlineStyles {
-        style_attr,
-        svg_color,
-        fill,
-        stroke,
-        stroke_width,
-        stroke_dasharray,
-        opacity_style,
-        fill_opacity,
+    if !css_cascade {
+        return (style, None);
+    }
+    let values = std::array::from_fn::<_, { PROPERTIES.len() }, _>(|index| {
+        let winner = winners[index]?;
+        let (property, initial) = PROPERTIES[index];
+        let value = projected_value(winner, initial, true)?;
+        if winner.property_css().is_none() {
+            push_winner(&mut style.style_attr, property, value, winner);
+        }
+        Some(value)
+    });
+    [
+        style.fill,
+        style.stroke,
+        style.stroke_width,
+        style.stroke_dasharray,
+        style.fill_opacity,
+        _,
+        style.svg_color,
+    ] = values;
+    if let Some(opacity) = opacity {
+        let value = projected_value(opacity, "1", false).unwrap_or("inherit");
+        // A winning reset to the default needs no declaration on the group.
+        if value != "1" || opacity.important() {
+            push_winner(&mut style.opacity_style, "opacity", value, opacity);
+        }
+    }
+    (style, winners[6])
+}
+
+fn projected_value<'a>(
+    winner: CssDeclarationWinner<'a>,
+    initial: &'static str,
+    inherits: bool,
+) -> Option<&'a str> {
+    match winner.value(inherits) {
+        CssCascadedValue::Specified(value) => Some(value),
+        CssCascadedValue::Initial => Some(initial),
+        CssCascadedValue::Inherited => Some("inherit"),
+        CssCascadedValue::Unresolved => winner.property_css().map(|_| winner.raw_value()),
     }
 }
 
@@ -325,6 +467,84 @@ mod tests {
     }
 
     #[test]
+    fn native_label_color_uses_later_declarations_at_equal_priority() {
+        let mut node = fixture_model()
+            .into_model()
+            .classes
+            .swap_remove("A")
+            .unwrap();
+        node.styles = ["color:red", "COLOR:blue", "color: !important"]
+            .map(str::to_owned)
+            .into();
+        let classic = ClassNodeVisualBinding::lower(&node, false);
+        let native = ClassNodeVisualBinding::lower(&node, true);
+        assert_eq!(classic.svg_label_style, "color:red;fill:red");
+        assert_eq!(native.svg_label_style, "color:blue;fill:blue");
+        assert_eq!(
+            class_apply_inline_styles(&node, true).svg_color,
+            Some("blue")
+        );
+
+        node.styles = ["color:red !important", "all:initial", "color:blue"]
+            .map(str::to_owned)
+            .into();
+        let native = ClassNodeVisualBinding::lower(&node, true);
+        assert_eq!(
+            native.svg_label_style,
+            "color:red !important;fill:red !important"
+        );
+        assert_eq!(
+            class_apply_inline_styles(&node, true).svg_color,
+            Some("red")
+        );
+    }
+
+    #[test]
+    fn native_box_resets_keep_opacity_on_the_group_and_paint_on_the_shapes() {
+        let mut node = fixture_model()
+            .into_model()
+            .classes
+            .swap_remove("A")
+            .unwrap();
+        node.styles = [
+            "fill:red !important",
+            "stroke:blue",
+            "opacity:.2",
+            "fill-opacity:.5",
+            "color:yellow",
+            "all:initial !important",
+            "stroke:green",
+        ]
+        .map(str::to_owned)
+        .into();
+        let native = ClassNodeVisualBinding::lower(&node, true);
+        assert_eq!(native.fill_override.as_deref(), Some("black"));
+        assert_eq!(native.stroke_override.as_deref(), Some("none"));
+        assert_eq!(native.opacity_style, "opacity:1 !important");
+        assert_eq!(native.fill_opacity.as_deref(), Some("1"));
+        assert!(
+            native
+                .rough_outline_style
+                .contains("stroke:none !important")
+        );
+        assert!(!native.style.contains(";opacity:"));
+        assert_eq!(
+            native.svg_label_style,
+            "color:initial !important;fill:currentColor !important"
+        );
+
+        node.styles = ["fill:red", "opacity:.2", "all:unset", "color:blue"]
+            .map(str::to_owned)
+            .into();
+        let native = ClassNodeVisualBinding::lower(&node, true);
+        assert_eq!(native.fill_override.as_deref(), Some("inherit"));
+        assert_eq!(native.stroke_override.as_deref(), Some("inherit"));
+        assert_eq!(native.fill_opacity.as_deref(), Some("inherit"));
+        assert!(native.opacity_style.is_empty());
+        assert_eq!(native.svg_label_style, "color:blue;fill:blue");
+    }
+
+    #[test]
     fn authored_browser_tokens_remain_in_the_visual_binding() {
         let node: ClassNode = serde_json::from_value(serde_json::json!({
             "id": "A", "label": "A", "text": "A", "domId": "A",
@@ -334,7 +554,7 @@ mod tests {
             ]
         }))
         .unwrap();
-        let binding = ClassNodeVisualBinding::lower(&node);
+        let binding = ClassNodeVisualBinding::lower(&node, false);
         assert_eq!(binding.fill_override.as_deref(), Some("var(--external)"));
         assert_eq!(binding.stroke_width("1.3"), "7");
         assert_eq!(binding.stroke_dasharray(), "4 2");

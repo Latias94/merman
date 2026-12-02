@@ -65,8 +65,18 @@ pub(super) fn assign(
                 Size::default(),
                 u32::try_from(slot).map_err(|_| WorkError::ArithmeticOverflow)?,
             );
-            if let Endpoint::Node(id) = item {
-                node.order_hint = graph.nodes[id.0 as usize].order_hint_in(level.direction);
+            match item {
+                Endpoint::Node(id) => {
+                    node.order_hint = graph.nodes[id.0 as usize].order_hint_in(level.direction);
+                }
+                Endpoint::Group(id) => {
+                    node.group_proxy = true;
+                    if let Some(hint) = hierarchy.group_order_hint(id, level.direction) {
+                        node.order_hint = Some(hint);
+                        node.order_hint_direction = Some(level.direction);
+                        node.cross_only_order_hint = true;
+                    }
+                }
             }
             nodes.push(node);
         }
@@ -98,12 +108,22 @@ pub(super) fn assign(
             .filter(|leg| ranked(leg.source) && ranked(leg.target));
         work.charge(level.legs.len())?;
         let mut links = reserved(level.legs.len())?;
-        links.extend(
-            legs.clone()
-                .map(|leg| (index(leg.source), index(leg.target))),
-        );
-        let spans =
-            flat::rank_spans_with_constraints(&nodes, &links, &level.constraints, options, work)?;
+        links.extend(legs.clone().map(|leg| {
+            let (min_rank_span, weight) = leg.rank_span_and_weight(graph);
+            flat::RankEdge {
+                from: index(leg.source),
+                to: index(leg.target),
+                weight,
+                min_rank_span,
+            }
+        }));
+        let spans = flat::rank_edge_spans_with_constraints(
+            &nodes,
+            &links,
+            &level.constraints,
+            options,
+            work,
+        )?;
         // The forward proxy can drop return edges and caption ranks when each root
         // contact stitches directly to its tier. With nested seams, their order also
         // depends on routes and captions inside the intervening frames.
@@ -112,7 +132,7 @@ pub(super) fn assign(
             && graph.rank_constraints.is_empty()
             && hierarchy.depth == 1
             && options.cycle_policy == crate::CyclePolicy::HybridAdaptive
-            && level.items.len() > 1
+            && level.items.len() >= 3
             && serial_groups(
                 hierarchy,
                 level,
@@ -135,8 +155,8 @@ pub(super) fn assign(
                 (leg.target, leg.source, incoming),
             ] {
                 if let Terminal::Item(_, Some(port)) = terminal {
-                    // An orthogonal transit can keep the normal it acquired on entry to
-                    // the enclosing frame. Its local rank has no say over that outer face.
+                    // An orthogonal transit keeps the normal it acquired on entry to the enclosing
+                    // frame. Its local rank has no say over that outer face.
                     let transit = if !options.group_policy.inherit_crossed_direction
                         && !leg.main
                         && let Terminal::Boundary(boundary) = other

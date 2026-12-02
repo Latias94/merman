@@ -5,9 +5,10 @@ use std::{borrow::Cow, ops::Range};
 
 const POSTPROCESS_CHECKPOINT_BATCH: usize = 64;
 
+#[inline]
 pub fn checkpoint_loop<E>(
     iteration: usize,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
+    checkpoint: &mut (impl FnMut() -> Result<(), E> + ?Sized),
 ) -> Result<(), E> {
     if iteration.is_multiple_of(POSTPROCESS_CHECKPOINT_BATCH) {
         checkpoint()?;
@@ -15,11 +16,32 @@ pub fn checkpoint_loop<E>(
     Ok(())
 }
 
-fn fill_pattern_prefix_table<E>(
+#[inline(always)]
+pub(crate) fn with_dyn_checkpoint<T, E>(
+    checkpoint: &mut impl FnMut() -> Result<(), E>,
+    run: impl FnOnce(&mut dyn FnMut() -> Result<(), ()>) -> Result<T, ()>,
+) -> Result<T, E> {
+    let mut error = None;
+    let mut dyn_checkpoint = || -> Result<(), ()> {
+        match checkpoint() {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                error = Some(err);
+                Err(())
+            }
+        }
+    };
+    match run(&mut dyn_checkpoint) {
+        Ok(value) => Ok(value),
+        Err(()) => Err(error.expect("checkpointed operation failed without error")),
+    }
+}
+
+fn fill_pattern_prefix_table(
     pattern: &[u8],
     prefix: &mut [usize],
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
-) -> Result<(), E> {
+    checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+) -> Result<(), ()> {
     let mut matched = 0usize;
     for index in 1..pattern.len() {
         checkpoint_loop(index, checkpoint)?;
@@ -34,12 +56,25 @@ fn fill_pattern_prefix_table<E>(
     Ok(())
 }
 
+#[inline(always)]
 fn find_pattern_with_checkpoints<E>(
     haystack: &str,
     needle: &str,
     find_last: bool,
     checkpoint: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<Option<usize>, E> {
+    with_dyn_checkpoint(checkpoint, |dyn_checkpoint| {
+        find_pattern_with_checkpoints_dyn(haystack, needle, find_last, dyn_checkpoint)
+    })
+}
+
+#[inline(never)]
+pub(crate) fn find_pattern_with_checkpoints_dyn(
+    haystack: &str,
+    needle: &str,
+    find_last: bool,
+    checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+) -> Result<Option<usize>, ()> {
     if needle.is_empty() {
         checkpoint()?;
         return Ok(Some(if find_last { haystack.len() } else { 0 }));
@@ -83,6 +118,7 @@ fn find_pattern_with_checkpoints<E>(
 }
 
 /// Finds a UTF-8 substring in linear time while observing a cooperative checkpoint cadence.
+#[inline(always)]
 pub fn find_with_checkpoints<E>(
     haystack: &str,
     needle: &str,
@@ -92,6 +128,7 @@ pub fn find_with_checkpoints<E>(
 }
 
 /// Finds the last UTF-8 substring in linear time while observing a cooperative checkpoint cadence.
+#[inline(always)]
 pub fn rfind_with_checkpoints<E>(
     haystack: &str,
     needle: &str,
@@ -100,10 +137,21 @@ pub fn rfind_with_checkpoints<E>(
     find_pattern_with_checkpoints(haystack, needle, true, checkpoint)
 }
 
+#[inline(always)]
 pub fn trim_with_checkpoints<'a, E>(
     value: &'a str,
     checkpoint: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<&'a str, E> {
+    with_dyn_checkpoint(checkpoint, |dyn_checkpoint| {
+        trim_with_checkpoints_dyn(value, dyn_checkpoint)
+    })
+}
+
+#[inline(never)]
+pub(crate) fn trim_with_checkpoints_dyn<'a>(
+    value: &'a str,
+    checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+) -> Result<&'a str, ()> {
     let mut start = None;
     for (iteration, (index, character)) in value.char_indices().enumerate() {
         checkpoint_loop(iteration, checkpoint)?;
@@ -129,39 +177,61 @@ pub fn trim_with_checkpoints<'a, E>(
     Ok(&value[start..end])
 }
 
+#[inline(always)]
 pub fn extract_exact_double_quoted_attr_with_checkpoints<'a, E>(
     tag: &'a str,
     name: &str,
     checkpoint: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<Option<&'a str>, E> {
+    with_dyn_checkpoint(checkpoint, |dyn_checkpoint| {
+        extract_exact_double_quoted_attr_with_checkpoints_dyn(tag, name, dyn_checkpoint)
+    })
+}
+
+#[inline(never)]
+fn extract_exact_double_quoted_attr_with_checkpoints_dyn<'a>(
+    tag: &'a str,
+    name: &str,
+    checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+) -> Result<Option<&'a str>, ()> {
     let needle = format!(r#"{name}=""#);
-    let Some(start) = find_with_checkpoints(tag, &needle, checkpoint)? else {
+    let Some(start) = find_pattern_with_checkpoints_dyn(tag, &needle, false, checkpoint)? else {
         return Ok(None);
     };
     let value_start = start + needle.len();
-    let Some(value_end) = find_with_checkpoints(&tag[value_start..], "\"", checkpoint)? else {
+    let Some(value_end) =
+        find_pattern_with_checkpoints_dyn(&tag[value_start..], "\"", false, checkpoint)?
+    else {
         return Ok(None);
     };
-    trim_with_checkpoints(&tag[value_start..value_start + value_end], checkpoint).map(Some)
+    trim_with_checkpoints_dyn(&tag[value_start..value_start + value_end], checkpoint).map(Some)
 }
 
 /// Returns the byte index of the first unquoted `>` at or after `start`.
 pub fn find_tag_end(input: &str, start: usize) -> Option<usize> {
-    match find_tag_end_with_checkpoints(
-        input,
-        start,
-        &mut || Ok::<(), std::convert::Infallible>(()),
-    ) {
+    match find_tag_end_with_checkpoints_dyn(input, start, &mut || Ok(())) {
         Ok(end) => end,
-        Err(error) => match error {},
+        Err(()) => unreachable!("infallible checkpoint cannot fail"),
     }
 }
 
+#[inline(always)]
 pub fn find_tag_end_with_checkpoints<E>(
     input: &str,
     start: usize,
     checkpoint: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<Option<usize>, E> {
+    with_dyn_checkpoint(checkpoint, |dyn_checkpoint| {
+        find_tag_end_with_checkpoints_dyn(input, start, dyn_checkpoint)
+    })
+}
+
+#[inline(never)]
+pub(crate) fn find_tag_end_with_checkpoints_dyn(
+    input: &str,
+    start: usize,
+    checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+) -> Result<Option<usize>, ()> {
     let Some(tail) = input.get(start..) else {
         checkpoint()?;
         return Ok(None);
@@ -180,11 +250,12 @@ pub fn find_tag_end_with_checkpoints<E>(
     Ok(None)
 }
 
-fn find_declaration_end_with_checkpoints<E>(
+#[inline(never)]
+fn find_declaration_end_with_checkpoints_dyn(
     input: &str,
     start: usize,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
-) -> Result<Option<usize>, E> {
+    checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+) -> Result<Option<usize>, ()> {
     let Some(tail) = input.get(start..) else {
         checkpoint()?;
         return Ok(None);
@@ -206,39 +277,42 @@ fn find_declaration_end_with_checkpoints<E>(
     Ok(None)
 }
 
-fn find_delimited_markup_end_with_checkpoints<E>(
+fn find_delimited_markup_end_with_checkpoints_dyn(
     input: &str,
     start: usize,
     prefix: &str,
     terminator: &str,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
-) -> Result<Option<usize>, E> {
+    checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+) -> Result<Option<usize>, ()> {
     let Some(content) = input
         .get(start..)
         .and_then(|tail| tail.strip_prefix(prefix))
     else {
         return Ok(None);
     };
-    find_with_checkpoints(content, terminator, checkpoint)
+    find_pattern_with_checkpoints_dyn(content, terminator, false, checkpoint)
         .map(|end| end.map(|offset| start + prefix.len() + offset + terminator.len() - 1))
 }
 
-fn find_markup_end_with_checkpoints<E>(
+#[inline(never)]
+fn find_markup_end_with_checkpoints_dyn(
     input: &str,
     start: usize,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
-) -> Result<Option<usize>, E> {
+    checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+) -> Result<Option<usize>, ()> {
     if input
         .get(start..)
         .is_some_and(|tail| tail.starts_with("<!--"))
     {
-        return find_delimited_markup_end_with_checkpoints(input, start, "<!--", "-->", checkpoint);
+        return find_delimited_markup_end_with_checkpoints_dyn(
+            input, start, "<!--", "-->", checkpoint,
+        );
     }
     if input
         .get(start..)
         .is_some_and(|tail| tail.starts_with("<![CDATA["))
     {
-        return find_delimited_markup_end_with_checkpoints(
+        return find_delimited_markup_end_with_checkpoints_dyn(
             input,
             start,
             "<![CDATA[",
@@ -250,15 +324,17 @@ fn find_markup_end_with_checkpoints<E>(
         .get(start..)
         .is_some_and(|tail| tail.starts_with("<?"))
     {
-        return find_delimited_markup_end_with_checkpoints(input, start, "<?", "?>", checkpoint);
+        return find_delimited_markup_end_with_checkpoints_dyn(
+            input, start, "<?", "?>", checkpoint,
+        );
     }
     if input
         .get(start..)
         .is_some_and(|tail| tail.starts_with("<!"))
     {
-        return find_declaration_end_with_checkpoints(input, start, checkpoint);
+        return find_declaration_end_with_checkpoints_dyn(input, start, checkpoint);
     }
-    find_tag_end_with_checkpoints(input, start, checkpoint)
+    find_tag_end_with_checkpoints_dyn(input, start, checkpoint)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -307,23 +383,35 @@ impl<'a> SvgTagScanner<'a> {
     }
 
     pub fn next_tag(&mut self) -> Option<SvgTag<'a>> {
-        let mut checkpoint = || Ok::<(), std::convert::Infallible>(());
-        match self.next_with_checkpoints(&mut checkpoint) {
+        match self.next_with_checkpoints_dyn(&mut || Ok(())) {
             Ok(tag) => tag,
-            Err(error) => match error {},
+            Err(()) => unreachable!("infallible checkpoint cannot fail"),
         }
     }
 
+    #[inline(always)]
     pub fn next_with_checkpoints<E>(
         &mut self,
         checkpoint: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<Option<SvgTag<'a>>, E> {
-        let Some(rel_start) = find_with_checkpoints(&self.source[self.cursor..], "<", checkpoint)?
+        with_dyn_checkpoint(checkpoint, |dyn_checkpoint| {
+            self.next_with_checkpoints_dyn(dyn_checkpoint)
+        })
+    }
+
+    #[inline(never)]
+    pub(crate) fn next_with_checkpoints_dyn(
+        &mut self,
+        checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+    ) -> Result<Option<SvgTag<'a>>, ()> {
+        let Some(rel_start) =
+            find_pattern_with_checkpoints_dyn(&self.source[self.cursor..], "<", false, checkpoint)?
         else {
             return Ok(None);
         };
         let start = self.cursor + rel_start;
-        let Some(end) = find_markup_end_with_checkpoints(self.source, start, checkpoint)? else {
+        let Some(end) = find_markup_end_with_checkpoints_dyn(self.source, start, checkpoint)?
+        else {
             self.cursor = start;
             return Ok(None);
         };
@@ -337,11 +425,23 @@ impl<'a> SvgTagScanner<'a> {
 
     /// Consumes the element just read, including nested elements with the same name.
     /// For an empty element, its opening tag also serves as the end.
+    #[inline(always)]
     pub fn matching_end_with_checkpoints<E>(
         &mut self,
         opening: SvgTag<'a>,
         checkpoint: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<Option<SvgTag<'a>>, E> {
+        with_dyn_checkpoint(checkpoint, |dyn_checkpoint| {
+            self.matching_end_with_checkpoints_dyn(opening, dyn_checkpoint)
+        })
+    }
+
+    #[inline(never)]
+    fn matching_end_with_checkpoints_dyn(
+        &mut self,
+        opening: SvgTag<'a>,
+        checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+    ) -> Result<Option<SvgTag<'a>>, ()> {
         let Some(name) = start_tag_name(opening.raw()) else {
             return Ok(None);
         };
@@ -349,7 +449,7 @@ impl<'a> SvgTagScanner<'a> {
             return Ok(Some(opening));
         }
         let mut depth = 1usize;
-        while let Some(tag) = self.next_with_checkpoints(checkpoint)? {
+        while let Some(tag) = self.next_with_checkpoints_dyn(checkpoint)? {
             if end_tag_name(tag.raw()) == Some(name) {
                 depth -= 1;
                 if depth == 0 {
@@ -412,11 +512,23 @@ pub fn next_svg_quoted_attr(tag: &str, from: usize) -> Option<SvgQuotedAttr> {
     None
 }
 
+#[inline(always)]
 pub fn next_svg_quoted_attr_with_checkpoints<E>(
     tag: &str,
     from: usize,
     checkpoint: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<Option<SvgQuotedAttr>, E> {
+    with_dyn_checkpoint(checkpoint, |dyn_checkpoint| {
+        next_svg_quoted_attr_with_checkpoints_dyn(tag, from, dyn_checkpoint)
+    })
+}
+
+#[inline(never)]
+fn next_svg_quoted_attr_with_checkpoints_dyn(
+    tag: &str,
+    from: usize,
+    checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+) -> Result<Option<SvgQuotedAttr>, ()> {
     let mut cursor = from;
     let mut iteration = 0usize;
     while cursor < tag.len() {
@@ -427,9 +539,10 @@ pub fn next_svg_quoted_attr_with_checkpoints<E>(
         };
         if ch.is_whitespace() {
             let full_start = cursor;
-            let name_start = skip_svg_attr_whitespace_with_checkpoints(tag, cursor, checkpoint)?;
+            let name_start =
+                skip_svg_attr_whitespace_with_checkpoints_dyn(tag, cursor, checkpoint)?;
             if let Some(attr_match) =
-                svg_quoted_attr_at_with_checkpoints(tag, full_start, name_start, checkpoint)?
+                svg_quoted_attr_at_with_checkpoints_dyn(tag, full_start, name_start, checkpoint)?
             {
                 return Ok(Some(attr_match));
             }
@@ -502,12 +615,12 @@ fn svg_quoted_attr_at(tag: &str, full_start: usize, name_start: usize) -> Option
     })
 }
 
-fn svg_quoted_attr_at_with_checkpoints<E>(
+fn svg_quoted_attr_at_with_checkpoints_dyn(
     tag: &str,
     full_start: usize,
     name_start: usize,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
-) -> Result<Option<SvgQuotedAttr>, E> {
+    checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+) -> Result<Option<SvgQuotedAttr>, ()> {
     let Some(first) = tag.as_bytes().get(name_start).copied() else {
         return Ok(None);
     };
@@ -515,13 +628,13 @@ fn svg_quoted_attr_at_with_checkpoints<E>(
         return Ok(None);
     }
 
-    let name_end = consume_svg_attr_name_with_checkpoints(tag, name_start, checkpoint)?;
-    let mut cursor = skip_svg_attr_whitespace_with_checkpoints(tag, name_end, checkpoint)?;
+    let name_end = consume_svg_attr_name_with_checkpoints_dyn(tag, name_start, checkpoint)?;
+    let mut cursor = skip_svg_attr_whitespace_with_checkpoints_dyn(tag, name_end, checkpoint)?;
     if !tag.get(cursor..).is_some_and(|tail| tail.starts_with('=')) {
         return Ok(None);
     }
     cursor += 1;
-    cursor = skip_svg_attr_whitespace_with_checkpoints(tag, cursor, checkpoint)?;
+    cursor = skip_svg_attr_whitespace_with_checkpoints_dyn(tag, cursor, checkpoint)?;
 
     let Some(quote) = tag.get(cursor..).and_then(|tail| tail.chars().next()) else {
         return Ok(None);
@@ -532,9 +645,10 @@ fn svg_quoted_attr_at_with_checkpoints<E>(
 
     let value_start = cursor + quote.len_utf8();
     let quote = if quote == '"' { "\"" } else { "'" };
-    let Some(relative_end) = find_with_checkpoints(
+    let Some(relative_end) = find_pattern_with_checkpoints_dyn(
         tag.get(value_start..).unwrap_or_default(),
         quote,
+        false,
         checkpoint,
     )?
     else {
@@ -561,11 +675,11 @@ fn skip_svg_attr_whitespace(tag: &str, mut cursor: usize) -> usize {
     cursor
 }
 
-fn skip_svg_attr_whitespace_with_checkpoints<E>(
+fn skip_svg_attr_whitespace_with_checkpoints_dyn(
     tag: &str,
     mut cursor: usize,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
-) -> Result<usize, E> {
+    checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+) -> Result<usize, ()> {
     let mut iteration = 0usize;
     while let Some(ch) = tag.get(cursor..).and_then(|tail| tail.chars().next()) {
         checkpoint_loop(iteration, checkpoint)?;
@@ -588,11 +702,11 @@ fn consume_svg_attr_name(tag: &str, mut cursor: usize) -> usize {
     cursor
 }
 
-fn consume_svg_attr_name_with_checkpoints<E>(
+fn consume_svg_attr_name_with_checkpoints_dyn(
     tag: &str,
     mut cursor: usize,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
-) -> Result<usize, E> {
+    checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+) -> Result<usize, ()> {
     let mut iteration = 0usize;
     while let Some(byte) = tag.as_bytes().get(cursor) {
         checkpoint_loop(iteration, checkpoint)?;
@@ -625,15 +739,27 @@ pub fn extract_exact_quoted_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str
     Some(tag[start..end].trim())
 }
 
+#[inline(always)]
 pub fn extract_quoted_attr_with_checkpoints<'a, E>(
     tag: &'a str,
     name: &str,
     checkpoint: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<Option<&'a str>, E> {
+    with_dyn_checkpoint(checkpoint, |dyn_checkpoint| {
+        extract_quoted_attr_with_checkpoints_dyn(tag, name, dyn_checkpoint)
+    })
+}
+
+#[inline(never)]
+fn extract_quoted_attr_with_checkpoints_dyn<'a>(
+    tag: &'a str,
+    name: &str,
+    checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+) -> Result<Option<&'a str>, ()> {
     let mut cursor = 0;
-    while let Some(attr) = next_svg_quoted_attr_with_checkpoints(tag, cursor, checkpoint)? {
+    while let Some(attr) = next_svg_quoted_attr_with_checkpoints_dyn(tag, cursor, checkpoint)? {
         if tag[attr.name_start..attr.name_end].eq_ignore_ascii_case(name) {
-            return trim_with_checkpoints(&tag[attr.value_start..attr.value_end], checkpoint)
+            return trim_with_checkpoints_dyn(&tag[attr.value_start..attr.value_end], checkpoint)
                 .map(Some);
         }
         cursor = attr.full_end;
@@ -690,21 +816,32 @@ pub fn set_or_insert_quoted_attr(tag: &str, name: &str, value: &str) -> String {
 
 #[cfg(feature = "svg-parse")]
 pub fn escape_xml_attr(value: &str) -> String {
-    let mut checkpoint = || Ok::<(), std::convert::Infallible>(());
-    match escape_xml_attr_with_checkpoints(value, &mut checkpoint) {
+    match escape_xml_attr_with_checkpoints_dyn(value, &mut || Ok(())) {
         Ok(value) => value,
-        Err(error) => match error {},
+        Err(()) => unreachable!("infallible checkpoint cannot fail"),
     }
 }
 
 /// Reads logical XML stylesheet text exactly once before handing it to a CSS parser.
 /// CDATA stays literal, while XML references never enter CSS tokenization as source spelling.
 #[cfg(feature = "svg-parse")]
+#[inline(always)]
 pub fn decode_xml_style_text_with_checkpoints<'a, E>(
     serialized: &'a str,
     checkpoint: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<Option<std::borrow::Cow<'a, str>>, E> {
-    XmlCssSource::new(serialized, CssXmlLocation::Stylesheet, checkpoint)
+    with_dyn_checkpoint(checkpoint, |dyn_checkpoint| {
+        decode_xml_style_text_with_checkpoints_dyn(serialized, dyn_checkpoint)
+    })
+}
+
+#[cfg(feature = "svg-parse")]
+#[inline(never)]
+pub(crate) fn decode_xml_style_text_with_checkpoints_dyn<'a>(
+    serialized: &'a str,
+    checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+) -> Result<Option<std::borrow::Cow<'a, str>>, ()> {
+    XmlCssSource::new_dyn(serialized, CssXmlLocation::Stylesheet, checkpoint)
         .map(|source| source.map(|source| source.logical))
 }
 
@@ -726,17 +863,29 @@ pub struct XmlCssSource<'a> {
 
 #[cfg(feature = "svg-parse")]
 impl<'a> XmlCssSource<'a> {
+    #[inline(always)]
     pub fn new<E>(
         source: &'a str,
         location: CssXmlLocation,
         checkpoint: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<Option<Self>, E> {
+        with_dyn_checkpoint(checkpoint, |dyn_checkpoint| {
+            Self::new_dyn(source, location, dyn_checkpoint)
+        })
+    }
+
+    #[inline(never)]
+    fn new_dyn(
+        source: &'a str,
+        location: CssXmlLocation,
+        checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+    ) -> Result<Option<Self>, ()> {
         checkpoint()?;
         let logical = if source.contains(['&', '<'])
             || (location == CssXmlLocation::Attribute && source.contains(['\r', '\n', '\t']))
         {
             let mut decoded = String::with_capacity(source.len());
-            if !visit_css_xml_fragments(source, location, checkpoint, |_, text| {
+            if !visit_css_xml_fragments_dyn(source, location, checkpoint, &mut |_, text| {
                 decoded.push_str(text);
             })? {
                 return Ok(None);
@@ -758,12 +907,25 @@ impl<'a> XmlCssSource<'a> {
 
     /// Visits nonempty, ordered edits in source order. One logical range can cross several XML
     /// fragments, so each callback also receives the index of its originating edit.
+    #[inline(always)]
     pub fn visit_source_spans<E>(
         &self,
         edits: &[Range<usize>],
         checkpoint: &mut impl FnMut() -> Result<(), E>,
         mut visit: impl FnMut(usize, Range<usize>),
     ) -> Result<(), E> {
+        with_dyn_checkpoint(checkpoint, |dyn_checkpoint| {
+            self.visit_source_spans_dyn(edits, dyn_checkpoint, &mut visit)
+        })
+    }
+
+    #[inline(never)]
+    fn visit_source_spans_dyn(
+        &self,
+        edits: &[Range<usize>],
+        checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+        visit: &mut dyn FnMut(usize, Range<usize>),
+    ) -> Result<(), ()> {
         if edits.is_empty() {
             return Ok(());
         }
@@ -779,40 +941,46 @@ impl<'a> XmlCssSource<'a> {
 
         let mut index = 0;
         let mut logical_start = 0;
-        visit_css_xml_fragments(self.source, self.location, checkpoint, |source, text| {
-            let logical_end = logical_start + text.len();
-            while let Some(edit) = edits.get(index).filter(|edit| edit.start < logical_end) {
-                if edit.is_empty() {
+        visit_css_xml_fragments_dyn(
+            self.source,
+            self.location,
+            checkpoint,
+            &mut |source, text| {
+                let logical_end = logical_start + text.len();
+                while let Some(edit) = edits.get(index).filter(|edit| edit.start < logical_end) {
+                    if edit.is_empty() {
+                        index += 1;
+                        continue;
+                    }
+                    // References and normalized line endings are each one logical character.
+                    let range = if source.len() == text.len() {
+                        let start = edit.start.max(logical_start) - logical_start;
+                        let end = edit.end.min(logical_end) - logical_start;
+                        source.start + start..source.start + end
+                    } else {
+                        source.clone()
+                    };
+                    visit(index, range);
+                    if edit.end > logical_end {
+                        break;
+                    }
                     index += 1;
-                    continue;
                 }
-                // References and normalized line endings are each one logical character.
-                let range = if source.len() == text.len() {
-                    let start = edit.start.max(logical_start) - logical_start;
-                    let end = edit.end.min(logical_end) - logical_start;
-                    source.start + start..source.start + end
-                } else {
-                    source.clone()
-                };
-                visit(index, range);
-                if edit.end > logical_end {
-                    break;
-                }
-                index += 1;
-            }
-            logical_start = logical_end;
-        })?;
+                logical_start = logical_end;
+            },
+        )?;
         Ok(())
     }
 }
 
 #[cfg(feature = "svg-parse")]
-fn visit_css_xml_fragments<E>(
+#[inline(never)]
+fn visit_css_xml_fragments_dyn(
     source: &str,
     location: CssXmlLocation,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
-    mut visit: impl FnMut(Range<usize>, &str),
-) -> Result<bool, E> {
+    checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+    visit: &mut dyn FnMut(Range<usize>, &str),
+) -> Result<bool, ()> {
     use quick_xml::events::Event;
 
     let mut reader = quick_xml::Reader::from_str(source);
@@ -840,18 +1008,18 @@ fn visit_css_xml_fragments<E>(
             Ok(Event::Eof) => return Ok(true),
             _ => return Ok(false),
         };
-        visit_normalized_css_xml_literal(source, fragment, location, checkpoint, &mut visit)?;
+        visit_normalized_css_xml_literal_dyn(source, fragment, location, checkpoint, visit)?;
     }
 }
 
 #[cfg(feature = "svg-parse")]
-fn visit_normalized_css_xml_literal<E>(
+fn visit_normalized_css_xml_literal_dyn(
     source: &str,
     fragment: Range<usize>,
     location: CssXmlLocation,
-    checkpoint: &mut impl FnMut() -> Result<(), E>,
-    visit: &mut impl FnMut(Range<usize>, &str),
-) -> Result<(), E> {
+    checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+    visit: &mut dyn FnMut(Range<usize>, &str),
+) -> Result<(), ()> {
     let attribute = location == CssXmlLocation::Attribute;
     // XML normalizes literal CRLF, and literal attribute whitespace becomes spaces.
     // Character references take a separate path and retain their values.
@@ -881,10 +1049,22 @@ fn visit_normalized_css_xml_literal<E>(
 }
 
 #[cfg(feature = "svg-parse")]
+#[inline(always)]
 pub fn escape_xml_text_with_checkpoints<E>(
     value: &str,
     checkpoint: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<String, E> {
+    with_dyn_checkpoint(checkpoint, |dyn_checkpoint| {
+        escape_xml_text_with_checkpoints_dyn(value, dyn_checkpoint)
+    })
+}
+
+#[cfg(feature = "svg-parse")]
+#[inline(never)]
+fn escape_xml_text_with_checkpoints_dyn(
+    value: &str,
+    checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+) -> Result<String, ()> {
     let mut out = String::with_capacity(value.len());
     for (iteration, ch) in value.chars().enumerate() {
         checkpoint_loop(iteration, checkpoint)?;
@@ -903,10 +1083,22 @@ pub fn escape_xml_text_with_checkpoints<E>(
 }
 
 #[cfg(feature = "svg-parse")]
+#[inline(always)]
 pub fn escape_xml_attr_with_checkpoints<E>(
     value: &str,
     checkpoint: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<String, E> {
+    with_dyn_checkpoint(checkpoint, |dyn_checkpoint| {
+        escape_xml_attr_with_checkpoints_dyn(value, dyn_checkpoint)
+    })
+}
+
+#[cfg(feature = "svg-parse")]
+#[inline(never)]
+fn escape_xml_attr_with_checkpoints_dyn(
+    value: &str,
+    checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+) -> Result<String, ()> {
     let mut out = String::with_capacity(value.len());
     for (iteration, ch) in value.chars().enumerate() {
         checkpoint_loop(iteration, checkpoint)?;

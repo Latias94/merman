@@ -35,7 +35,6 @@ use merman_model::presentation::PresentationConfig;
 use merman_render_core::graph_layout::shoal::{
     Constraints, Placement, project_input, project_output,
 };
-use merman_theme_contract::v2::MarkerStyle;
 use rustc_hash::FxHashMap;
 
 pub(crate) use measure::ArchitectureShoalText;
@@ -259,23 +258,6 @@ fn endpoint(parents: &[Option<u32>], node: u32, is_group: Option<bool>) -> Endpo
     }
 }
 
-fn marker(arrow: Option<bool>, size: f64, style: MarkerStyle) -> Marker {
-    if arrow == Some(true) {
-        let trim = match style {
-            MarkerStyle::Classic | MarkerStyle::Filled => size,
-            MarkerStyle::Stealth => size * 0.72,
-            MarkerStyle::Open => 0.0,
-        };
-        Marker {
-            trim,
-            depth: size - trim,
-            width: size,
-        }
-    } else {
-        Marker::default()
-    }
-}
-
 fn translate_bounds(rect: Rect) -> Bounds {
     Bounds {
         min_x: rect.x,
@@ -285,8 +267,11 @@ fn translate_bounds(rect: Rect) -> Bounds {
     }
 }
 
-fn spacing(config: &PresentationConfig, key: &str, default: f64) -> f64 {
-    config_f64(config.as_value(), &["architecture", key])
+fn spacing(config: &PresentationConfig, path: &str, key: &str, default: f64) -> f64 {
+    if !config.explicit_config_owns_path(path) {
+        return default;
+    }
+    config_f64(config, &["architecture", key])
         .filter(|value| value.is_finite() && *value > 0.0)
         .unwrap_or(default)
 }
@@ -304,7 +289,18 @@ pub(crate) fn layout_architecture_shoal(
     group_theme: &ArchitectureGroupThemePlan,
     execution: &LayoutExecution<'_>,
 ) -> Result<(ArchitectureDiagramLayout, ArchitectureShoalGeometry)> {
-    let mut work = OperationLayoutWorkControl::new(execution.work_meter());
+    OperationLayoutWorkControl::scope(execution.work_meter(), |work| {
+        layout_architecture_shoal_with_work(model, config, group_theme, execution, work)
+    })
+}
+
+fn layout_architecture_shoal_with_work(
+    model: &ArchitectureDiagramModel,
+    config: &PresentationConfig,
+    group_theme: &ArchitectureGroupThemePlan,
+    execution: &LayoutExecution<'_>,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<(ArchitectureDiagramLayout, ArchitectureShoalGeometry)> {
     let n = model.nodes.len();
     let g = model.groups.len();
     let m = model.edges.len();
@@ -316,19 +312,48 @@ pub(crate) fn layout_architecture_shoal(
     let measurer = execution.text_measurer();
     let icon = binding.icon_size_px;
     let arrow = icon / 6.0;
-    let marker_style = native.map_or(MarkerStyle::Classic, |style| style.marker_style);
+    let native_marker = native.and_then(|style| binding.arrow_marker(style.marker_style));
     let route_style = native.map_or(RouteStyle::Step, |style| {
         RouteStyle::from_theme(style.edge_style())
     });
     let edge_stroke_outset = binding.edge_stroke_outset();
     let marker_port_width = arrow + 2.0 * edge_stroke_outset.max(1.0);
+    let terminal_marker = native_marker.map_or(
+        Marker {
+            trim: arrow,
+            depth: 0.0,
+            width: arrow,
+        },
+        |spec| spec.routing(),
+    );
+    let marker = |enabled| {
+        if enabled == Some(true) {
+            terminal_marker
+        } else {
+            Default::default()
+        }
+    };
     // The deterministic measurer can supply a neutral middle baseline. Leave half an em for
     // differences in the browser's x-height and keep the visible shaft outside that allowance.
     let label_clearance = (style.font_size / 2.0 + edge_stroke_outset).max(TEXT_CLEARANCE);
     let group_padding = binding.padding_px.max(2.0 * TEXT_CLEARANCE);
-    let rank_spacing = (spacing(config, "idealEdgeLengthMultiplier", 1.5) * icon)
+    // Mermaid's default `idealEdgeLengthMultiplier: 1.5` and `nodeSeparation: 75`
+    // are Cytoscape/FCoSE spring parameters; Shoal Grid treats them as box-to-box
+    // gaps on top of nested group padding. Honor explicit user config, and use
+    // Shoal-appropriate compact defaults otherwise.
+    let rank_spacing = (spacing(
+        config,
+        "architecture.idealEdgeLengthMultiplier",
+        "idealEdgeLengthMultiplier",
+        1.05,
+    ) * icon)
         .max(2.0 * arrow + 4.0 * TEXT_CLEARANCE);
-    let node_spacing = spacing(config, "nodeSeparation", 75.0);
+    let node_spacing = spacing(
+        config,
+        "architecture.nodeSeparation",
+        "nodeSeparation",
+        64.0,
+    );
     let wrap = ARCHITECTURE_CREATE_TEXT_DEFAULT_WRAP_WIDTH_PX;
 
     let mut node_indices = FxHashMap::default();
@@ -336,7 +361,7 @@ pub(crate) fn layout_architecture_shoal(
     for (index, node) in model.nodes.iter().enumerate() {
         work.charge_adapter(node.id.len())?;
         if node_indices
-            .insert(node.id.as_str(), sequence(index, &work)?)
+            .insert(node.id.as_str(), sequence(index, work)?)
             .is_some()
         {
             return Err(invalid(format!(
@@ -349,7 +374,7 @@ pub(crate) fn layout_architecture_shoal(
         work.charge_adapter(group.id.len())?;
         if node_indices.contains_key(group.id.as_str())
             || group_indices
-                .insert(group.id.as_str(), sequence(index, &work)?)
+                .insert(group.id.as_str(), sequence(index, work)?)
                 .is_some()
         {
             return Err(invalid(format!(
@@ -368,13 +393,8 @@ pub(crate) fn layout_architecture_shoal(
     let mut groups = work.try_vec_with_capacity(g)?;
     for (index, group) in model.groups.iter().enumerate() {
         work.charge_adapter(group.in_group.as_deref().map_or(0, str::len))?;
-        let title = ArchitectureShoalText::start(
-            group.title.as_deref(),
-            wrap,
-            measurer,
-            &style,
-            &mut work,
-        )?;
+        let title =
+            ArchitectureShoalText::start(group.title.as_deref(), wrap, measurer, &style, work)?;
         let icon_size = group
             .icon
             .as_deref()
@@ -382,7 +402,7 @@ pub(crate) fn layout_architecture_shoal(
             .then_some(binding.padding_px * 0.75);
         let header = Header::new(title, icon_size);
         groups.push(MeasuredGroup {
-            seq: sequence(index, &work)?,
+            seq: sequence(index, work)?,
             parent: group_id(&group_indices, group.in_group.as_deref())?,
             direction: None,
             padding: Insets::new(
@@ -412,6 +432,9 @@ pub(crate) fn layout_architecture_shoal(
             work.charge_adapter(work.checked_add(member.len(), 1)?)?;
             let next = NodeId(node_index(&node_indices, member)?);
             if let Some(first) = previous {
+                alignments.try_reserve(1).map_err(|_| {
+                    work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
+                })?;
                 alignments.push(grid::Alignment { first, next, axis });
             }
             previous = Some(next);
@@ -475,13 +498,8 @@ pub(crate) fn layout_architecture_shoal(
             }
         }
         sides.push(pair);
-        let text = ArchitectureShoalText::centered(
-            edge.title.as_deref(),
-            wrap,
-            measurer,
-            &style,
-            &mut work,
-        )?;
+        let text =
+            ArchitectureShoalText::centered(edge.title.as_deref(), wrap, measurer, &style, work)?;
         let label = text.as_ref().map(|text| {
             let size = text.size();
             let (pad_x, pad_y) = ARCHITECTURE_SHOAL_CAPTION_PADDING;
@@ -501,8 +519,8 @@ pub(crate) fn layout_architecture_shoal(
             label,
             start_label: None,
             end_label: None,
-            start_marker: marker(edge.lhs_into, arrow, marker_style),
-            end_marker: marker(edge.rhs_into, arrow, marker_style),
+            start_marker: marker(edge.lhs_into),
+            end_marker: marker(edge.rhs_into),
         });
     }
 
@@ -524,8 +542,11 @@ pub(crate) fn layout_architecture_shoal(
     for (index, node) in model.nodes.iter().enumerate() {
         work.charge_adapter(1)?;
         let junction = node.node_type == ArchitectureNodeKind::Junction;
-        let seq = sequence(index, &work)?;
+        let seq = sequence(index, work)?;
         if junction {
+            junctions.try_reserve(1).map_err(|_| {
+                work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
+            })?;
             junctions.push(NodeId(seq));
         }
         let radius = native.map_or_else(
@@ -554,7 +575,7 @@ pub(crate) fn layout_architecture_shoal(
                 icon * 1.5,
                 measurer,
                 &style,
-                &mut work,
+                work,
             )?
         };
         let half = icon / 2.0;
@@ -650,8 +671,7 @@ pub(crate) fn layout_architecture_shoal(
     };
     let node_ids = || model.nodes.iter().map(|node| node.id.as_str());
     let group_ids = || model.groups.iter().map(|group| group.id.as_str());
-    let hints =
-        placement::previous_order_hints(&graph, node_ids(), group_ids(), execution, &mut work)?;
+    let hints = placement::previous_order_hints(&graph, node_ids(), group_ids(), execution, work)?;
     let input = Placement {
         width: if execution.adaptation == crate::LayoutAdaptation::FitWidth {
             merman_layout_shoal::WidthPolicy::FitWidth {
@@ -672,9 +692,12 @@ pub(crate) fn layout_architecture_shoal(
         ..Default::default()
     };
     let mut options = input.options_for(&graph);
-    options.spacing.edge = options.spacing.edge.max(2.0 * edge_stroke_outset);
+    // Shoal's grid multiplies `margin = 2 * (marker + edge)` across every nested group
+    // face and header runway. Keep `edge >= 8.5px` (half-margin >= 4.25px > 4px A05 node
+    // clearance and above `MIN_MARKER_LEAD = 6px`) while scaling with thick strokes.
+    options.spacing.edge = (2.0 * edge_stroke_outset).max(8.5);
     options.spacing.end_label_across = label_clearance;
-    let mut measured = project_input(&graph, &input, &mut work)?;
+    let mut measured = project_input(&graph, &input, work)?;
     for edge in &mut measured.edges {
         work.charge_adapter(1)?;
         for marker in [&mut edge.start_marker, &mut edge.end_marker] {
@@ -694,10 +717,10 @@ pub(crate) fn layout_architecture_shoal(
         },
         group_ports.as_deref().unwrap_or_default(),
         &options,
-        &mut work,
+        work,
     ))
     .map_err(|error| work.map_shoal_error(error))?;
-    let mut solved = project_output(&graph, geometry, &mut work)?;
+    let mut solved = project_output(&graph, geometry, work)?;
     work.charge_adapter(solved.nodes.len())?;
     let body_size = |index: usize| {
         if model.nodes[index].node_type == ArchitectureNodeKind::Junction {
@@ -728,7 +751,7 @@ pub(crate) fn layout_architecture_shoal(
         (&profiles, group_radius),
         (style.font_size, edge_stroke_outset),
         &junction_wires,
-        &mut work,
+        work,
     )?;
     // Reserve enough space for a shaft, its marker, and the painted corners at a scope border.
     let route_outset = edge_stroke_outset + arrow.max(10.0).max(group_radius);
@@ -738,7 +761,7 @@ pub(crate) fn layout_architecture_shoal(
         &junction_wires,
         node_spacing,
         route_outset,
-        &mut work,
+        work,
     )?;
     geometry::seat_group_titles(
         &graph,
@@ -746,16 +769,10 @@ pub(crate) fn layout_architecture_shoal(
         (&profiles, group_radius),
         (label_clearance, route_style),
         &junction_wires,
-        &mut work,
+        work,
     )?;
-    let placement = placement::placement_for_solved(
-        &graph,
-        &solved,
-        node_ids(),
-        group_ids(),
-        execution,
-        &mut work,
-    )?;
+    let placement =
+        placement::placement_for_solved(&graph, &solved, node_ids(), group_ids(), execution, work)?;
 
     let mut layout = ArchitectureDiagramLayout {
         nodes: work.try_vec_with_capacity(work.checked_add(n, g)?)?,
@@ -777,7 +794,7 @@ pub(crate) fn layout_architecture_shoal(
         if let Some(title) = title {
             title.anchor.x += center.x;
             title.anchor.y += center.y;
-            retained = work.checked_add(retained, title.text.checked_retained_bytes(&work)?)?;
+            retained = work.checked_add(retained, title.text.checked_retained_bytes(work)?)?;
         }
         let size = body_size(index);
         layout.nodes.push(LayoutNode {
@@ -797,7 +814,7 @@ pub(crate) fn layout_architecture_shoal(
         work.charge_adapter(model.id.len())?;
         let group = header.place(solved, label_clearance);
         if let Some(title) = &group.title {
-            retained = work.checked_add(retained, title.text.checked_retained_bytes(&work)?)?;
+            retained = work.checked_add(retained, title.text.checked_retained_bytes(work)?)?;
         }
         retained = work.checked_add(
             retained,
@@ -830,7 +847,7 @@ pub(crate) fn layout_architecture_shoal(
             work.checked_add(edge.lhs_id.len(), edge.rhs_id.len())?,
         )?)?;
         if let Some(label) = label {
-            retained = work.checked_add(retained, label.checked_retained_bytes(&work)?)?;
+            retained = work.checked_add(retained, label.checked_retained_bytes(work)?)?;
         }
         let group_name = |end| match end {
             Endpoint::Group(id) => Some(model.groups[id as usize].id.clone()),
@@ -902,7 +919,7 @@ pub(crate) fn layout_architecture_shoal(
         |_| group_radius,
         layout.edges.iter().map(|edge| edge.id.as_str()),
         CaptionClearance::AvoidWithPaintedNodes(&painted_nodes),
-        &mut work,
+        work,
     )?;
     canonical.placement = placement;
     let routes = ArchitectureRoutes::new(
@@ -917,7 +934,7 @@ pub(crate) fn layout_architecture_shoal(
             group_radius,
             (options.spacing.edge.max(1.0) / 2.0 - edge_stroke_outset).max(0.0),
         ),
-        &mut work,
+        work,
     )?;
     let retained = work.checked_add(
         retained,
@@ -943,6 +960,7 @@ pub(crate) fn layout_architecture_shoal(
         retained,
         work.checked_mul(junction_diameters.capacity(), size_of::<f64>())?,
     )?;
+    let label_storage = work.reserve_prepared_text_retained_bytes(retained)?;
     Ok((
         layout,
         ArchitectureShoalGeometry {
@@ -953,7 +971,102 @@ pub(crate) fn layout_architecture_shoal(
             edge_labels,
             edge_stroke_outset,
             route_style,
-            _label_storage: work.reserve_prepared_text_retained_bytes(retained)?,
+            _label_storage: label_storage,
         },
     ))
+}
+
+#[cfg(test)]
+mod compact_spacing_tests {
+    use crate::environment::RenderEnvironment;
+    use crate::model::ArchitectureDiagramLayout;
+    use crate::svg::SvgRenderOptions;
+    use crate::{LayoutOptions, family};
+    use merman_core::{MermaidEngine, ParseOptions};
+
+    fn render_view_box(source: &str) -> (ArchitectureDiagramLayout, svgtypes::ViewBox) {
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let artifact = family::prepare(&parsed, &LayoutOptions::default(), session).unwrap();
+        let json = artifact.layout_json().unwrap();
+        let layout: ArchitectureDiagramLayout =
+            serde_json::from_value(json["layout"]["ArchitectureDiagram"].clone()).unwrap();
+        let svg = artifact
+            .render_svg(&SvgRenderOptions::default(), &Default::default())
+            .unwrap();
+        let doc = roxmltree::Document::parse(svg.svg()).unwrap();
+        let vb: svgtypes::ViewBox = doc
+            .root_element()
+            .attribute("viewBox")
+            .unwrap()
+            .parse()
+            .unwrap();
+        (layout, vb)
+    }
+
+    #[test]
+    fn g09_nested_groups_spacing_is_compact_and_overlap_free() {
+        let source = include_str!(
+            "../../../../fixtures/_verification/shoal-stress/mmd/G09_arch_nested_groups_4way_junc.mmd"
+        );
+        let (layout, vb) = render_view_box(source);
+        // Baseline before Shoal-specific default tightening was 1396.1x1216.0 (classic).
+        assert!(vb.w < 1260.0 && vb.h < 1150.0, "classic G09: {vb:?}");
+        let services: Vec<_> = layout.nodes.iter().filter(|n| !n.is_cluster).collect();
+        for (i, a) in services.iter().enumerate() {
+            for b in &services[i + 1..] {
+                let overlap_x = a.x < b.x + b.width && b.x < a.x + a.width;
+                let overlap_y = a.y < b.y + b.height && b.y < a.y + a.height;
+                assert!(
+                    !(overlap_x && overlap_y),
+                    "overlapping nodes {} and {}",
+                    a.id,
+                    b.id
+                );
+            }
+        }
+
+        let blueprint = crate::theme::ThemeCompiler::new()
+            .compile_preset(crate::theme::BuiltinPreset::Blueprint, None)
+            .unwrap();
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let native_session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(crate::theme::NativeTheme::new(blueprint))
+            .unwrap();
+        let native_artifact =
+            family::prepare(&parsed, &LayoutOptions::default(), native_session).unwrap();
+        let native_svg = native_artifact
+            .render_svg(&SvgRenderOptions::default(), &Default::default())
+            .unwrap();
+        let native_doc = roxmltree::Document::parse(native_svg.svg()).unwrap();
+        let native_vb: svgtypes::ViewBox = native_doc
+            .root_element()
+            .attribute("viewBox")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(
+            native_vb.w < 1200.0 && native_vb.h < 1100.0,
+            "blueprint G09: {native_vb:?}"
+        );
+
+        // Explicit architecture spacing overrides remain honored.
+        let roomy_source = source.replace(
+            "  layout: shoal",
+            "  layout: shoal\n  architecture:\n    padding: 40\n    idealEdgeLengthMultiplier: 1.5\n    nodeSeparation: 75",
+        );
+        let (_, roomy_vb) = render_view_box(&roomy_source);
+        assert!(
+            roomy_vb.w > vb.w + 100.0 && roomy_vb.h > vb.h + 10.0,
+            "explicit spacing overrides should expand layout: compact={vb:?}, roomy={roomy_vb:?}"
+        );
+    }
 }

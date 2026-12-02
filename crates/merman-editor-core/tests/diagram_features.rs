@@ -66,10 +66,7 @@ fn headers_offer_exactly_the_compiled_parser_aliases() {
         templates.contains("frontmatter config template"),
         available("flowchart")
     );
-    assert_eq!(
-        templates.contains("themeCSS frontmatter template"),
-        available("flowchart")
-    );
+    assert!(!templates.contains("themeCSS frontmatter template"));
     assert_eq!(
         templates.contains("sequence template"),
         available("sequence")

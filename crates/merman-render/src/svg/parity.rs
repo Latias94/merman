@@ -507,7 +507,8 @@ impl<'a> SvgExecution<'a> {
         family: crate::DiagramFamilyId,
         diagram_id: SvgDiagramId<'execution>,
     ) -> root_svg::RootViewportContext<'execution> {
-        let viewport = root_svg::RootViewportContext::new(family, diagram_id);
+        let viewport = root_svg::RootViewportContext::new(family, diagram_id)
+            .with_fit_width(self.family.fit_width());
         match self.family.session().native_theme() {
             Some(theme) => viewport
                 .with_canvas_padding(theme.resolved().canvas().padding_px)
@@ -792,13 +793,13 @@ fn finish_family_svg(
             rooted_svg,
             paint,
             textures,
-            &roles.stroke_guide,
+            roles.stroke_guide,
             diagram_id,
             meter,
         )?
     } else if let Some(background) = background {
         let paint = Paint::Solid(background);
-        apply_root_canvas(rooted_svg, &paint, &[], &paint, diagram_id, meter)?
+        apply_root_canvas(rooted_svg, &paint, &[], background, diagram_id, meter)?
     } else {
         rooted_svg
     };
@@ -810,7 +811,7 @@ fn apply_root_canvas(
     rooted_svg: root_svg::RootedSvg,
     paint: &merman_theme_contract::v2::Paint,
     textures: &[merman_theme_contract::v2::Texture],
-    guide: &merman_theme_contract::v2::Paint,
+    guide: merman_theme_contract::v2::Color,
     diagram_id: Option<SvgId<'_>>,
     work_meter: &crate::resources::OperationWorkMeter,
 ) -> Result<root_svg::RootedSvg> {
@@ -939,7 +940,7 @@ fn render_builtin_family_artifact_raw(
             artifact.label_sidecar(),
             artifact.routes(),
             artifact.style(),
-            effective_config.as_value(),
+            effective_config,
             title,
             measurer,
             options,
@@ -1160,6 +1161,8 @@ fn render_builtin_family_artifact_raw(
                 viewport: options.root_viewport(crate::DiagramFamilyId::XY_CHART, diagram_id),
                 work_meter: options.work_meter(),
                 native_theme: options.native_family_theme(),
+                canvas_background: options.family.session().canvas_background(),
+                export_backdrop: options.family.session().export_backdrop(),
             };
             render_xychart_svg_with_measurer(
                 artifact.pair().layout(),

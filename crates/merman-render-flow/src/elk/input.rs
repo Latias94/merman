@@ -165,11 +165,21 @@ fn project_collapsed_flowchart_model(
         .iter()
         .map(|subgraph| {
             let mut projected = subgraph.clone();
-            projected.nodes.retain(|id| {
-                render_label_sources
-                    .collapsed_replacement(id.as_str())
-                    .is_none()
-            });
+            // Match Mermaid 12.4.1 `FlowDB.getData()`: only hidden collapsed descendants are
+            // omitted from parent assignment; visible collapsed subgraphs still participate in
+            // reverse-order cycle detection before rendering as leaf nodes.
+            if render_label_sources
+                .collapsed_replacement(subgraph.id.as_str())
+                .is_some()
+            {
+                projected.nodes.clear();
+            } else {
+                projected.nodes.retain(|id| {
+                    render_label_sources
+                        .collapsed_replacement(id.as_str())
+                        .is_none()
+                });
+            }
             projected
         })
         .collect();
@@ -278,6 +288,7 @@ fn build_flowchart_elk_graph_with_render_labels_and_work_control_inner(
         model: render_model,
         class_defs,
         effective_config,
+        look_is_hand_drawn: config_diagram_look(effective_config).is_hand_drawn(),
         measurer,
         math_renderer,
         cluster_label_base_style,
@@ -397,6 +408,7 @@ struct ElkMeasureContext<'a> {
     model: FlowchartRenderModelRef<'a>,
     class_defs: &'a FlowchartClassDefinitions<'a>,
     effective_config: &'a PresentationConfig,
+    look_is_hand_drawn: bool,
     measurer: &'a dyn TextMeasurer,
     math_renderer: Option<&'a (dyn MathRenderer + Send + Sync)>,
     cluster_label_base_style: &'a TextStyle,
@@ -421,13 +433,20 @@ pub fn parent_by_id(
     model: &FlowchartModel,
     work_control: &mut Option<&mut OperationLayoutWorkControl>,
 ) -> Result<HashMap<String, String>> {
-    let mut parent_by_id = HashMap::new();
+    let mut forest = merman_model::ContainmentForest::new();
     for sg in model.subgraphs.iter().rev() {
-        charge_adapter_work(work_control, sg.nodes.len())?;
+        charge_adapter_work(work_control, 1)?;
         for child in &sg.nodes {
-            parent_by_id.insert(child.clone(), sg.id.clone());
+            forest.try_set_parent(child.as_str(), sg.id.as_str(), || {
+                charge_adapter_work(work_control, 1)
+            })?;
         }
     }
+    let parent_by_id: HashMap<String, String> = forest
+        .into_parents()
+        .into_iter()
+        .map(|(child, parent)| (child.to_owned(), parent.to_owned()))
+        .collect();
 
     if let Some((child, parent)) =
         first_elk_parent_cycle_assignment(model, &parent_by_id, work_control)?
@@ -614,7 +633,7 @@ fn subgraph_label(
                 title,
                 label_type,
                 ctx.cluster_wrap_mode == WrapMode::HtmlLike,
-                config_diagram_look(ctx.effective_config).is_hand_drawn(),
+                ctx.look_is_hand_drawn,
             ),
             |units| charge_adapter_work(work_control, units),
         )?)

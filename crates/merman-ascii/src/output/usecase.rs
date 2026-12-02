@@ -1,44 +1,22 @@
-//! Complete, keyed Usecase reading records over the one admitted semantic serialization.
-//!
-//! Authored labels are borrowed from the typed model. Additional fields borrow RawValue slices
-//! from `bytes`, including defaults, accessibility, classes, styles, animation, and source config.
+//! Complete, keyed Usecase reading records directly over the borrowed typed model.
 
-use super::record::{RecordPart, RecordWriter, details, write_plain_record, write_record};
-use super::{AsciiDiagram, AsciiError, RawValue, Result, SemanticFallbackWriter};
+use super::record::{
+    RecordPart, RecordWriter, SemanticRecordWriter, write_plain_record, write_record,
+};
+use super::{AsciiDiagram, AsciiError, Result};
+use crate::AsciiSourceContext;
 use merman_model::families::usecase::{UsecaseArrowType, UsecaseNodeKind, UsecaseRelationshipType};
-use serde::Deserialize;
-use std::collections::{BTreeMap, HashMap};
-
-type Fields<'a> = BTreeMap<String, &'a RawValue>;
+use std::collections::HashMap;
 
 pub(super) fn write_if_usecase(
     model: &AsciiDiagram<'_>,
-    bytes: &[u8],
-    lines: &mut SemanticFallbackWriter<'_>,
+    source: AsciiSourceContext<'_>,
+    lines: &mut SemanticRecordWriter<'_>,
 ) -> Result<bool> {
     let AsciiDiagram::Usecase(model) = model else {
         return Ok(false);
     };
-    lines.semantic_resources.charge_layout_work(bytes.len())?;
-    let raw: &RawValue = serde_json::from_slice(bytes).map_err(|_| invalid_projection())?;
-    let mut root: Fields<'_> = decode(raw, lines)?;
-    let nodes = take_array(&mut root, "nodes", model.nodes.len(), lines)?;
-    let boundaries = take_array(&mut root, "boundaries", model.boundaries.len(), lines)?;
-    let relationships = take_array(&mut root, "relationships", model.relationships.len(), lines)?;
-    let notes = take_array(&mut root, "notes", model.notes.len(), lines)?;
-    let json_nodes: Vec<&RawValue> = decode(
-        root.get("json_nodes")
-            .copied()
-            .ok_or_else(invalid_projection)?,
-        lines,
-    )?;
-    if json_nodes.len() != model.json_nodes.len() {
-        return Err(invalid_projection());
-    }
-    // Retain the explicit empty root collection for existing no-JSON reading records.
-    if !json_nodes.is_empty() {
-        root.remove("json_nodes");
-    }
+    lines.admit_node(0)?;
 
     let mut entity_keys = HashMap::new();
     let mut boundary_keys = HashMap::new();
@@ -81,6 +59,7 @@ pub(super) fn write_if_usecase(
             return Err(invalid_projection());
         }
     }
+
     write_record(
         &[
             RecordPart::Plain("direction: "),
@@ -88,19 +67,19 @@ pub(super) fn write_if_usecase(
         ],
         lines,
     )?;
-    root.remove("direction");
     write_plain_record(
         "Keys: N nodes; G boundaries; E relationships (written source, then target); T notes.",
         lines,
     )?;
-    for (index, (node, raw)) in model.nodes.iter().zip(nodes).enumerate() {
+
+    for (index, node) in model.nodes.iter().enumerate() {
+        lines.admit_node(1)?;
         let key = format!("N{}", index + 1);
         let role = match node.kind {
             UsecaseNodeKind::Actor => "actor",
             UsecaseNodeKind::UseCaseEllipse => "use-case ellipse",
             UsecaseNodeKind::UseCaseRect => "use-case rectangle",
         };
-        let mut fields: Fields<'_> = decode(raw, lines)?;
         write_record(
             &[
                 RecordPart::Plain(&format!("{key} [{role}] id=")),
@@ -110,19 +89,25 @@ pub(super) fn write_if_usecase(
             ],
             lines,
         )?;
-        for field in ["id", "label", "kind"] {
-            fields.remove(field);
-        }
         if let Some(parent) = node.parent_id.as_deref() {
             let parent = boundary_keys.get(parent).ok_or_else(invalid_projection)?;
             write_plain_record(&format!("{key} parent: G{parent}"), lines)?;
         }
-        // Keep parentId alongside its readable key, so authored spellings remain explicit.
-        details(&key, &fields, lines)?;
+        lines.details(&key, |details| {
+            details.field_json("actorType", &node.actor_type)?;
+            details.field_bool("business", node.business)?;
+            details.field_str_slice("classes", &node.classes)?;
+            details.field_opt_str("icon", node.icon.as_deref())?;
+            details.field_json("labelType", &node.label_type)?;
+            details.field_opt_str("parentId", node.parent_id.as_deref())?;
+            details.field_opt_str("stereotype", node.stereotype.as_deref())?;
+            details.field_str_slice("styles", &node.styles)
+        })?;
     }
-    for (index, (node, raw)) in model.json_nodes.iter().zip(json_nodes).enumerate() {
+
+    for (index, node) in model.json_nodes.iter().enumerate() {
+        lines.admit_node(1)?;
         let key = format!("N{}", model.nodes.len() + index + 1);
-        let mut fields: Fields<'_> = decode(raw, lines)?;
         write_record(
             &[
                 RecordPart::Plain(&format!("{key} [JSON table] id=")),
@@ -130,13 +115,21 @@ pub(super) fn write_if_usecase(
             ],
             lines,
         )?;
-        fields.remove("id");
-        // Keep values, property order, UTF-16 encoding and non-finite metadata as raw JSON.
-        details(&key, &fields, lines)?;
+        lines.details(&key, |details| {
+            details.field_str_slice("classes", &node.classes)?;
+            if !node.non_finite_numbers.is_empty() {
+                details.field_json("nonFiniteNumbers", &node.non_finite_numbers)?;
+            }
+            details.field_json("propertyOrder", &node.property_order)?;
+            details.field_json_some("stringEncoding", node.string_encoding.as_ref())?;
+            details.field_str_slice("styles", &node.styles)?;
+            details.field_json("value", &node.value)
+        })?;
     }
-    for (index, (boundary, raw)) in model.boundaries.iter().zip(boundaries).enumerate() {
+
+    for (index, boundary) in model.boundaries.iter().enumerate() {
+        lines.admit_node(1)?;
         let key = format!("G{}", index + 1);
-        let mut fields: Fields<'_> = decode(raw, lines)?;
         write_record(
             &[
                 RecordPart::Plain(&format!(
@@ -153,31 +146,35 @@ pub(super) fn write_if_usecase(
             ],
             lines,
         )?;
-        for field in ["id", "label"] {
-            fields.remove(field);
-        }
         let mut record = RecordWriter::new(lines)?;
-        record.text(&format!("{key} members: ["), false)?;
+        record.plain(&format!("{key} members: ["))?;
         for (member_index, member) in boundary.members.iter().enumerate() {
             if member_index > 0 {
-                record.text(", ", false)?;
+                record.plain(", ")?;
             }
             let member = entity_keys
                 .get(member.as_str())
                 .ok_or_else(invalid_projection)?;
-            record.text(&format!("N{member}"), false)?;
+            record.plain(&format!("N{member}"))?;
         }
-        record.text("]", false)?;
+        record.plain("]")?;
         record.finish()?;
-        details(&key, &fields, lines)?;
+        lines.details(&key, |details| {
+            details.field_str_slice("classes", &boundary.classes)?;
+            details.field_json("labelType", &boundary.label_type)?;
+            details.field_str_slice("members", &boundary.members)?;
+            details.field_bool("package", boundary.package)?;
+            details.field_str_slice("styles", &boundary.styles)
+        })?;
     }
-    for (index, (relationship, raw)) in model.relationships.iter().zip(relationships).enumerate() {
+
+    for (index, relationship) in model.relationships.iter().enumerate() {
+        lines.admit_node(1)?;
         let key = format!("E{}", index + 1);
-        let mut fields: Fields<'_> = decode(raw, lines)?;
-        let source = entity_keys
+        let source_key = entity_keys
             .get(relationship.source.as_str())
             .ok_or_else(invalid_projection)?;
-        let target = entity_keys
+        let target_key = entity_keys
             .get(relationship.target.as_str())
             .ok_or_else(invalid_projection)?;
         let kind = match relationship.relationship_type {
@@ -190,7 +187,7 @@ pub(super) fn write_if_usecase(
         write_record(
             &[
                 RecordPart::Plain(&format!(
-                    "{key}: N{source} [{start}] --{} {kind}-- N{target} [{end}]; id=",
+                    "{key}: N{source_key} [{start}] --{} {kind}-- N{target_key} [{end}]; id=",
                     if relationship.dotted {
                         "dotted"
                     } else {
@@ -201,9 +198,6 @@ pub(super) fn write_if_usecase(
             ],
             lines,
         )?;
-        for field in ["id", "source", "target"] {
-            fields.remove(field);
-        }
         if let Some(label) = relationship.label.as_deref() {
             write_record(
                 &[
@@ -212,17 +206,30 @@ pub(super) fn write_if_usecase(
                 ],
                 lines,
             )?;
-            fields.remove("label");
         }
-        // Enum values and every non-label relationship property remain complete details.
-        details(&key, &fields, lines)?;
+        lines.details(&key, |details| {
+            details.field_bool("animate", relationship.animate)?;
+            details.field_json("animation", &relationship.animation)?;
+            details.field_int("arrowType", u8::from(relationship.arrow_type))?;
+            details.field_str_slice("classes", &relationship.classes)?;
+            details.field_bool("dotted", relationship.dotted)?;
+            details.field_bool("explicitId", relationship.explicit_id)?;
+            if relationship.label.is_none() {
+                details.field_raw("label", "null")?;
+            }
+            details.field_json("labelType", &relationship.label_type)?;
+            details.field_int("minlen", relationship.minlen)?;
+            details.field_json("relationshipType", &relationship.relationship_type)?;
+            details.field_str_slice("styles", &relationship.styles)
+        })?;
     }
-    for (index, (note, raw)) in model.notes.iter().zip(notes).enumerate() {
+
+    for (index, note) in model.notes.iter().enumerate() {
+        lines.admit_node(1)?;
         let key = format!("T{}", index + 1);
         let target = entity_keys
             .get(note.target.as_str())
             .ok_or_else(invalid_projection)?;
-        let mut fields: Fields<'_> = decode(raw, lines)?;
         write_record(
             &[
                 RecordPart::Plain(&format!("{key} note for N{target}; id=")),
@@ -232,14 +239,23 @@ pub(super) fn write_if_usecase(
             ],
             lines,
         )?;
-        for field in ["id", "target", "label"] {
-            fields.remove(field);
-        }
-        details(&key, &fields, lines)?;
+        lines.details(&key, |details| {
+            details.field_json("labelType", &note.label_type)
+        })?;
     }
-    // Root fields include title/accessibility, class_defs, sourceConfig/sourceTitle and the
-    // explicit empty JSON table collection. No authored field is omitted as an assumed default.
-    details("usecase", &root, lines)?;
+
+    lines.details("usecase", |details| {
+        details.field_opt_str("acc_description", model.acc_description.as_deref())?;
+        details.field_opt_str("acc_title", model.acc_title.as_deref())?;
+        details.field_json("class_defs", &model.class_defs)?;
+        if model.json_nodes.is_empty() {
+            details.field_raw("json_nodes", "[]")?;
+        }
+        details.field_source_config(source, false)?;
+        details.field_source_title(source, false)?;
+        details.field_opt_str("title", model.title.as_deref())?;
+        details.field_str("type", source.diagram_type)
+    })?;
     Ok(true)
 }
 
@@ -253,30 +269,6 @@ fn marker_names(arrow: UsecaseArrowType) -> (&'static str, &'static str) {
         UsecaseArrowType::ReversedCircle => ("circle", "open"),
         UsecaseArrowType::ReversedCross => ("cross", "open"),
     }
-}
-
-fn decode<'a, T: Deserialize<'a>>(
-    raw: &'a RawValue,
-    lines: &SemanticFallbackWriter<'_>,
-) -> Result<T> {
-    lines.admit_node(1)?;
-    lines
-        .semantic_resources
-        .charge_layout_work(raw.get().len())?;
-    serde_json::from_str(raw.get()).map_err(|_| invalid_projection())
-}
-
-fn take_array<'a>(
-    fields: &mut Fields<'a>,
-    key: &str,
-    expected: usize,
-    lines: &SemanticFallbackWriter<'_>,
-) -> Result<Vec<&'a RawValue>> {
-    let values: Vec<_> = decode(fields.remove(key).ok_or_else(invalid_projection)?, lines)?;
-    if values.len() != expected {
-        return Err(invalid_projection());
-    }
-    Ok(values)
 }
 
 fn invalid_projection() -> AsciiError {
@@ -295,6 +287,7 @@ mod tests {
     use super::*;
     use crate::operation::AsciiExecution;
     use crate::{AsciiResourcePolicy, TerminalWidthProfile};
+    use merman_model::MermaidConfig;
     use merman_model::families::usecase::UsecaseDiagramModel;
 
     const MODEL: &[u8] = br#"{
@@ -332,14 +325,20 @@ mod tests {
         "class_defs":[],"title":null,"acc_title":null,"acc_description":null
     }"#;
 
-    fn render(model: &UsecaseDiagramModel, bytes: &[u8], width: usize) -> Result<String> {
+    fn render(model: &UsecaseDiagramModel, width: usize) -> Result<String> {
+        let config = MermaidConfig::empty_object();
+        let source = AsciiSourceContext {
+            diagram_type: "usecase",
+            config: &config,
+            semantic_config: &config,
+            title: None,
+        };
         let policy = AsciiResourcePolicy::unbounded();
         let execution = AsciiExecution::for_test(&policy);
-        let mut lines =
-            SemanticFallbackWriter::new(execution, width, TerminalWidthProfile::Unicode);
+        let mut lines = SemanticRecordWriter::new(execution, width, TerminalWidthProfile::Unicode);
         assert!(write_if_usecase(
             &AsciiDiagram::Usecase(model),
-            bytes,
+            source,
             &mut lines
         )?);
         Ok(lines.finish().into_text())
@@ -349,7 +348,7 @@ mod tests {
     fn json_table_keys_resolve_references_and_preserve_lossless_details_at_any_width() {
         let model = serde_json::from_slice(MODEL).unwrap();
         for width in [24, 4096] {
-            let text = render(&model, MODEL, width).unwrap();
+            let text = render(&model, width).unwrap();
             assert!(text.lines().all(|line| line.len() <= width), "{text}");
             let collapsed = text.split_whitespace().collect::<String>();
             for expected in [
@@ -360,7 +359,7 @@ mod tests {
                 "E1:N1[open]--solidassociation--N2[point]",
                 "E2:N3[open]--solidassociation--N1[point]",
                 "T1noteforN3",
-                r#"value:{"\"z\"":"\"\\ud800\"","\"a\"":null}"#,
+                r#"value:{"\"a\"":null,"\"z\"":"\"\\ud800\""}"#,
                 r#"stringEncoding:"json-utf16""#,
                 r#"propertyOrder:{"":["\"z\"","\"a\""]}"#,
                 r#"nonFiniteNumbers:{"/\"a\"":"positive"}"#,
@@ -375,36 +374,12 @@ mod tests {
     }
 
     #[test]
-    fn json_table_projection_requires_an_exact_array_length() {
-        let model = serde_json::from_slice(MODEL).unwrap();
-        for length in [0, 1, 3] {
-            let mut projection: serde_json::Value = serde_json::from_slice(MODEL).unwrap();
-            let nodes = projection["json_nodes"].as_array_mut().unwrap();
-            if length > nodes.len() {
-                let extra = nodes[0].clone();
-                nodes.push(extra);
-            } else {
-                nodes.truncate(length);
-            }
-            let bytes = serde_json::to_vec(&projection).unwrap();
-            assert!(matches!(
-                render(&model, &bytes, 80),
-                Err(AsciiError::UnsupportedFeature {
-                    diagram_type: "usecase",
-                    feature: "invalid serialized semantic projection",
-                })
-            ));
-        }
-    }
-
-    #[test]
     fn json_table_ids_cannot_shadow_other_entities() {
         for id in ["Owner", "Data\"quoted"] {
             let mut model: UsecaseDiagramModel = serde_json::from_slice(MODEL).unwrap();
             model.json_nodes[1].id = id.into();
-            let bytes = serde_json::to_vec(&model).unwrap();
             assert!(matches!(
-                render(&model, &bytes, 80),
+                render(&model, 80),
                 Err(AsciiError::UnsupportedFeature {
                     diagram_type: "usecase",
                     feature: "invalid serialized semantic projection",
@@ -421,11 +396,11 @@ mod tests {
         }"#;
         let model = serde_json::from_slice(bytes).unwrap();
         assert_eq!(
-            render(&model, bytes, 4096).unwrap(),
+            render(&model, 4096).unwrap(),
             concat!(
                 "direction: \"LR\"\n",
                 "Keys: N nodes; G boundaries; E relationships (written source, then target); T notes.\n",
-                "usecase details: {acc_description:null,acc_title:null,class_defs:[],json_nodes:[],title:null}"
+                "usecase details: {acc_description:null,acc_title:null,class_defs:[],json_nodes:[],sourceConfig:{},sourceTitle:null,title:null,type:\"usecase\"}"
             )
         );
     }

@@ -37,8 +37,8 @@ const WASM_OPT_ARGS: [&str; 10] = [
     "--enable-nontrapping-float-to-int",
     "--enable-reference-types",
     "--enable-sign-ext",
-    // Typst 0.15 uses Wasmi 1.0.9, which can panic when translating branches in large inlined functions.
-    "--inline-max-combined-binary-size=16384",
+    // Cap inlining for Wasmi translation and the compressed publish budgets.
+    "--inline-max-combined-binary-size=4096",
 ];
 
 #[derive(Debug, Clone)]

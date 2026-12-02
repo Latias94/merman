@@ -4,6 +4,7 @@ use super::{ProtectedShape, SceneOccupancy};
 use crate::error::Result;
 use crate::graph::layout::charge_sort_work;
 use crate::graph::routing::cell::{DIR_DOWN, DIR_LEFT, DIR_RIGHT, DIR_UP, route_char_directions};
+use crate::graph::routing::geometry::CompoundRouteGeometry;
 use crate::graph::routing::{PreparedRoute, layout_allocation_failed};
 use crate::resource::ResourceContext;
 use rustc_hash::FxHashSet as HashSet;
@@ -29,6 +30,21 @@ impl AxisEvents {
                     .map_err(|_| layout_allocation_failed())?;
                 axis.insert(value);
             }
+        }
+        Ok(())
+    }
+
+    fn insert_single(
+        axis: &mut HashSet<usize>,
+        value: usize,
+        resources: &ResourceContext,
+    ) -> Result<()> {
+        resources.checkpoint()?;
+        resources.charge_layout_work(1)?;
+        if !axis.contains(&value) {
+            axis.try_reserve(1)
+                .map_err(|_| layout_allocation_failed())?;
+            axis.insert(value);
         }
         Ok(())
     }
@@ -60,31 +76,103 @@ impl AxisEvents {
 impl SceneOccupancy<'_> {
     /// Events change collision or turn opportunities. Empty spans do not allocate
     /// search vertices; the winning channel is expanded only when materialized.
+    #[cfg(test)]
     pub(in crate::graph::routing) fn routing_channel_coordinates(
         &self,
         routes: &[PreparedRoute],
         resources: &ResourceContext,
     ) -> Result<(Vec<usize>, Vec<usize>)> {
+        self.routing_channel_coordinates_for_route(routes, None, None, resources)
+    }
+
+    /// Same as `routing_channel_coordinates`, skipping obstacles and committed route turns
+    /// strictly inside closed `Container` groups that `groups` forbids this edge from entering,
+    /// and emitting only the two exterior transit lanes around non-endpoint protected nodes
+    /// (whose entire `[x-1..=right] × [y-1..=bottom]` reading margin is unconditionally blocked).
+    pub(in crate::graph::routing) fn routing_channel_coordinates_for_route(
+        &self,
+        routes: &[PreparedRoute],
+        owner: Option<&crate::graph::routing::RouteOwner>,
+        groups: Option<CompoundRouteGeometry<'_>>,
+        resources: &ResourceContext,
+    ) -> Result<(Vec<usize>, Vec<usize>)> {
+        let filter_groups = groups.filter(|g| g.has_impassable_containers());
         let mut events = AxisEvents::default();
         for protected in self.protected.iter() {
             self.checkpoint_layout()?;
             resources.charge_layout_work(1)?;
             match protected.shape {
                 ProtectedShape::Rect(rect) => {
-                    events.point(rect.x, rect.y, resources)?;
-                    events.point(rect.right - 1, rect.bottom - 1, resources)?;
+                    if filter_groups.is_some_and(|g| {
+                        g.strictly_inside_impassable_container(
+                            rect.x,
+                            rect.right - 1,
+                            rect.y,
+                            rect.bottom - 1,
+                        )
+                    }) {
+                        continue;
+                    }
+                    let is_unrelated_node = protected.kind == super::ProtectedKind::Node
+                        && owner.is_some_and(|o| {
+                            protected.owner_id != o.from && protected.owner_id != o.to
+                        });
+                    if is_unrelated_node {
+                        if let Some(left_lane) = rect.x.checked_sub(2) {
+                            AxisEvents::insert_single(&mut events.x, left_lane, resources)?;
+                        }
+                        AxisEvents::insert_single(
+                            &mut events.x,
+                            resources.checked_grid_add(rect.right, 1)?,
+                            resources,
+                        )?;
+                        if let Some(top_lane) = rect.y.checked_sub(2) {
+                            AxisEvents::insert_single(&mut events.y, top_lane, resources)?;
+                        }
+                        AxisEvents::insert_single(
+                            &mut events.y,
+                            resources.checked_grid_add(rect.bottom, 1)?,
+                            resources,
+                        )?;
+                    } else {
+                        events.point(rect.x, rect.y, resources)?;
+                        events.point(rect.right - 1, rect.bottom - 1, resources)?;
+                    }
                 }
                 ProtectedShape::HorizontalSpan { x_start, x_end, y } => {
+                    if filter_groups.is_some_and(|g| {
+                        g.strictly_inside_impassable_container(x_start, x_end, y, y)
+                    }) {
+                        continue;
+                    }
                     events.point(x_start, y, resources)?;
                     events.point(x_end, y, resources)?;
                 }
                 ProtectedShape::VerticalSpan { x, y_start, y_end } => {
+                    if filter_groups.is_some_and(|g| {
+                        g.strictly_inside_impassable_container(x, x, y_start, y_end)
+                    }) {
+                        continue;
+                    }
                     events.point(x, y_start, resources)?;
                     events.point(x, y_end, resources)?;
                 }
             }
         }
-        for route in routes {
+        for (route_index, route) in routes.iter().enumerate() {
+            if let Some(g) = filter_groups
+                && let Some(Some(bounds)) = self.route_bounds.get(route_index)
+                && g.strictly_inside_impassable_container(
+                    bounds.min_x,
+                    bounds.max_x,
+                    bounds.min_y,
+                    bounds.max_y,
+                )
+            {
+                self.checkpoint_layout()?;
+                resources.charge_layout_work(1)?;
+                continue;
+            }
             for (_, cell) in route.plan.active_cells() {
                 self.checkpoint_layout()?;
                 resources.charge_layout_work(1)?;
@@ -94,6 +182,16 @@ impl SceneOccupancy<'_> {
                     cell.directions
                 };
                 if directions != (DIR_LEFT | DIR_RIGHT) && directions != (DIR_UP | DIR_DOWN) {
+                    if filter_groups.is_some_and(|g| {
+                        g.strictly_inside_impassable_container(
+                            cell.coord.x,
+                            cell.coord.x,
+                            cell.coord.y,
+                            cell.coord.y,
+                        )
+                    }) {
+                        continue;
+                    }
                     events.point(cell.coord.x, cell.coord.y, resources)?;
                 }
             }
@@ -101,6 +199,11 @@ impl SceneOccupancy<'_> {
         for coord in self.terminal_claims.keys().chain(self.markers.keys()) {
             self.checkpoint_layout()?;
             resources.charge_layout_work(1)?;
+            if filter_groups.is_some_and(|g| {
+                g.strictly_inside_impassable_container(coord.x, coord.x, coord.y, coord.y)
+            }) {
+                continue;
+            }
             events.point(coord.x, coord.y, resources)?;
         }
         // Labels store their complete host-gap reservations as cells. Extract only
@@ -108,6 +211,11 @@ impl SceneOccupancy<'_> {
         for coord in self.labels.keys() {
             self.checkpoint_layout()?;
             resources.charge_layout_work(5)?;
+            if filter_groups.is_some_and(|g| {
+                g.strictly_inside_impassable_container(coord.x, coord.x, coord.y, coord.y)
+            }) {
+                continue;
+            }
             for x in [coord.x.checked_sub(1), coord.x.checked_add(1)] {
                 if x.is_none_or(|x| {
                     !self

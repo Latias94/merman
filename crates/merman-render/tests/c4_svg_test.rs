@@ -12,7 +12,8 @@ use merman_render::resources::{
 };
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
 use merman_render::text::{TextMetrics, TextStyle};
-use merman_render::theme::{NativeTheme, ThemeCompiler};
+use merman_render::theme::NativeTheme;
+use merman_theme_contract::v2::ThemeCompiler;
 use std::sync::{Arc, Mutex};
 
 fn c4_layout_prefixes() -> &'static [&'static str] {
@@ -199,14 +200,25 @@ Rel(user, system, "Uses")
                 .attribute("d")
                 .is_some_and(|path| path.contains('H') && path.contains('V'))
     }));
-    assert!(document.descendants().any(|node| {
-        node.has_tag_name("path")
-            && node.attribute("fill") == Some("none")
-            && node.attribute("stroke") == Some("#405060")
-            && node
-                .parent_element()
-                .is_some_and(|parent| parent.has_tag_name("marker"))
-    }));
+    let markers: Vec<_> = document
+        .descendants()
+        .filter(|node| node.has_tag_name("marker"))
+        .collect();
+    let [marker] = markers.as_slice() else {
+        panic!("only the referenced marker is emitted");
+    };
+    assert_eq!(marker.attribute("overflow"), Some("visible"));
+    assert_eq!(marker.attribute("orient"), Some("auto-start-reverse"));
+    let glyph = marker.first_element_child().unwrap();
+    for (name, value) in [
+        ("fill", "none"),
+        ("stroke", "#405060"),
+        ("stroke-width", "3"),
+        ("stroke-linecap", "round"),
+        ("stroke-linejoin", "round"),
+    ] {
+        assert_eq!(glyph.attribute(name), Some(value));
+    }
 }
 
 fn render_c4_svg_with_environment(source: &str, environment: &RenderEnvironment) -> String {
@@ -274,7 +286,8 @@ UpdateElementStyle(inner, $bgColor="#445566")
 fn c4_transparent_canvas_softens_theme_boundaries_and_keeps_titles_readable() {
     use kurbo::{Point, Rect};
     use merman_render::text::{DeterministicTextMeasurer, TextMeasurer};
-    use merman_render::theme::{Appearance, BuiltinPreset, Color};
+    use merman_render::theme::{Appearance, Color};
+    use merman_theme_contract::v2::BuiltinPreset;
 
     const DESCRIPTION: &str = "A long boundary description reaches past the compatibility viewport while having its own text size";
     let source = |layout| {
@@ -436,7 +449,8 @@ UpdateElementStyle(inner, $bgColor="#445566")
 fn c4_transparent_shoal_relations_keep_contrast_and_authored_paint() {
     use kurbo::{Point, Rect, Vec2};
     use merman_render::text::{DeterministicTextMeasurer, TextMeasurer};
-    use merman_render::theme::{Appearance, BuiltinPreset, Color};
+    use merman_render::theme::{Appearance, Color};
+    use merman_theme_contract::v2::BuiltinPreset;
 
     let source = r##"---
 config:
@@ -556,16 +570,24 @@ UpdateRelStyle(b, c, $textColor="#112233", $lineColor="#2468AC")
     let outline_ink = Color::parse(outline.attribute("stroke").unwrap()).unwrap();
     let surface = Color::parse("#141B25").unwrap();
     for side in ["marker-start", "marker-end"] {
-        let tip_paint = marker(shaft, side).first_element_child().unwrap();
+        let marker = marker(shaft, side);
+        let tip_paint = marker.last_element_child().unwrap();
+        let casing = marker.first_element_child().unwrap();
         assert_eq!(tip_paint.attribute("fill"), shaft.attribute("stroke"));
-        assert_eq!(tip_paint.attribute("stroke"), outline.attribute("stroke"));
-        assert_eq!(tip_paint.attribute("stroke-width"), Some("1"));
+        assert_eq!(casing.attribute("stroke"), outline.attribute("stroke"));
+        assert_eq!(casing.attribute("stroke-linejoin"), Some("round"));
+        assert!(
+            casing
+                .attribute("transform")
+                .unwrap()
+                .starts_with("translate(-")
+        );
     }
     let authored_tip = marker(authored, "marker-end")
         .first_element_child()
         .unwrap();
     assert_eq!(authored_tip.attribute("fill"), Some("#2468AC"));
-    assert_eq!(authored_tip.attribute("stroke"), Some("#2468AC"));
+    assert_eq!(authored_tip.attribute("stroke"), Some("none"));
 
     for mut host in [Color::rgb(248, 250, 252), Color::rgb(15, 20, 28)] {
         for _ in 0..=3 {
@@ -707,13 +729,19 @@ UpdateRelStyle(b, c, $textColor="#112233", $lineColor="#2468AC")
         .filter(|node| node.has_tag_name("path"))
         .collect();
     assert_eq!(open_paths.len(), 2);
-    for (path, stroke, width) in [
-        (open_paths[0], outline.attribute("stroke"), "1"),
-        (open_paths[1], shaft.attribute("stroke"), "0.5"),
-    ] {
+    let bare_shaft = bare_document
+        .descendants()
+        .find(|node| {
+            node.attribute("data-id") == Some("c4-rel-0")
+                && node.attribute("data-et") == Some("edge")
+        })
+        .unwrap();
+    let bare_outline = bare_shaft.prev_sibling_element().unwrap();
+    for (path, shaft_layer) in open_paths.iter().zip([bare_outline, bare_shaft]) {
         assert_eq!(path.attribute("fill"), Some("none"));
-        assert_eq!(path.attribute("stroke"), stroke);
-        assert_eq!(path.attribute("stroke-width"), Some(width));
+        assert_eq!(path.attribute("stroke"), shaft_layer.attribute("stroke"));
+        let width = number(*path, "stroke-width") * number(open_marker, "markerWidth") / 10.0;
+        assert!((width - number(shaft_layer, "stroke-width")).abs() < 1e-6);
     }
     assert_eq!(open_paths[0].attribute("d"), open_paths[1].attribute("d"));
 }
@@ -737,7 +765,8 @@ fn c4_nodes_render_each_layout_occurrence_after_alias_updates() {
 #[test]
 fn c4_shoal_unseatable_caption_is_exported_below_its_graph() {
     use kurbo::{BezPath, Shape};
-    use merman_render::theme::{Appearance, BuiltinPreset};
+    use merman_render::theme::Appearance;
+    use merman_theme_contract::v2::BuiltinPreset;
 
     let source = r#"---
 config:
@@ -938,7 +967,8 @@ Rel({alias}, {alias}, "{caption}", "HTTPS")
 #[test]
 fn c4_shoal_fits_the_painted_mesh_without_losing_relationship_captions() {
     use kurbo::{BezPath, ParamCurve, PathSeg, Rect, Shape, Vec2};
-    use merman_render::theme::{Appearance, BuiltinPreset, Color};
+    use merman_render::theme::{Appearance, Color};
+    use merman_theme_contract::v2::BuiltinPreset;
 
     let source = r#"---
 config:
@@ -1302,6 +1332,69 @@ fn layout_c4_with_options(source: &str, options: &LayoutOptions) -> C4DiagramLay
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn c4_shoal_singleton_border_entry_follows_the_exterior_contact() {
+    use kurbo::{BezPath, PathEl, Point};
+    use merman_render::theme::Appearance;
+    use merman_theme_contract::v2::BuiltinPreset;
+
+    let source = include_str!(
+        "../../../fixtures/_verification/shoal-stress/mmd/G10_c4_dynamic_birel_legend.mmd"
+    );
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let artifact = family::prepare(
+        parsed.presentation(),
+        &LayoutOptions::headless_svg_defaults(),
+        session,
+    )
+    .unwrap();
+    let svg = artifact
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap();
+    let document = roxmltree::Document::parse(svg.svg()).unwrap();
+    let edge = document
+        .descendants()
+        .find(|node| {
+            node.attribute("data-et") == Some("edge")
+                && node.attribute("data-id") == Some("c4-rel-0")
+        })
+        .unwrap();
+    let path = BezPath::from_svg(edge.attribute("d").unwrap()).unwrap();
+    let [PathEl::MoveTo(start), remaining @ ..] = path.elements() else {
+        panic!("missing relationship shaft");
+    };
+    let mut last = *start;
+    for element in remaining {
+        let PathEl::LineTo(Point { x, y }) = *element else {
+            panic!("the singleton border entry must have a straight shaft");
+        };
+        assert!(x > last.x && (y - start.y).abs() < 1e-8);
+        last = Point::new(x, y);
+    }
+    let wall_x: f64 = document
+        .descendants()
+        .find(|node| node.attribute("data-id") == Some("b1"))
+        .unwrap()
+        .children()
+        .find(|node| node.has_tag_name("rect"))
+        .unwrap()
+        .attribute("x")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(start.x < wall_x && wall_x < last.x);
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn c4_shoal_uses_authored_columns_independently_of_mermaid_defaults() {
     use std::fmt::Write as _;
 
@@ -1403,7 +1496,7 @@ Boundary(group, "Logical") {
 }
 "#;
     let theme = ThemeCompiler::new()
-        .compile_preset(merman_render::theme::BuiltinPreset::Studio, None)
+        .compile_preset(merman_theme_contract::v2::BuiltinPreset::Studio, None)
         .unwrap();
     let prefixes = c4_layout_prefixes()
         .iter()
@@ -1611,7 +1704,7 @@ fn c4_relation_metadata_svgs(source: &str) -> Vec<(&'static str, String)> {
         .unwrap()
         .unwrap();
     let theme = ThemeCompiler::new()
-        .compile_preset(merman_render::theme::BuiltinPreset::Studio, None)
+        .compile_preset(merman_theme_contract::v2::BuiltinPreset::Studio, None)
         .unwrap();
     let session = environment
         .begin_session_with_native_theme(NativeTheme::new(theme))
@@ -2660,6 +2753,86 @@ System(queue, "Queue", "SQS", $shape="queue")
 }
 
 #[test]
+fn native_c4_viewport_contains_each_rough_shape_with_zero_diagram_margin() {
+    use merman_render::theme::Appearance;
+    use merman_theme_contract::v2::BuiltinPreset;
+
+    let body = r#"%%{init: {"look":"handDrawn","handDrawnSeed":19,"c4":{"diagramMarginX":0,"diagramMarginY":0}}}%%
+C4Context
+Boundary(zone, "Zone") {
+  Person(person, "Person")
+  ContainerDb(database, "Database", "PostgreSQL")
+  System(component, "Component", "Rust", $shape="component")
+  System(queue, "Queue", "SQS", $shape="queue")
+}
+"#;
+    for prefix in c4_layout_prefixes() {
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&format!("{prefix}{body}"), ParseOptions::strict())
+            .unwrap()
+            .unwrap();
+        let theme = ThemeCompiler::new()
+            .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+            .unwrap();
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme))
+            .unwrap();
+        let svg = family::prepare(
+            parsed.presentation(),
+            &LayoutOptions::headless_svg_defaults(),
+            session,
+        )
+        .unwrap()
+        .render_svg(&Default::default(), &Default::default())
+        .unwrap();
+        let doc = roxmltree::Document::parse(svg.svg()).unwrap();
+        let frame = doc
+            .root_element()
+            .attribute("viewBox")
+            .unwrap()
+            .parse::<svgtypes::ViewBox>()
+            .unwrap();
+        let mut count = 0;
+        for path in doc.descendants().filter(|node| {
+            node.has_tag_name("path")
+                && matches!(
+                    node.attribute("class"),
+                    Some("rough-stroke" | "rough-frame" | "c4-boundary-outline")
+                )
+        }) {
+            count += 1;
+            let bounds = merman_render_core::svg_bounds::svg_path_bounds_from_d(
+                path.attribute("d").unwrap(),
+            )
+            .unwrap();
+            let half_width = path
+                .attribute("stroke-width")
+                .unwrap()
+                .parse::<f64>()
+                .unwrap()
+                / 2.0;
+            let (x, y) = path
+                .ancestors()
+                .filter_map(|node| node.attribute("transform"))
+                .fold((0.0, 0.0), |(x, y), value| {
+                    let transform = value.parse::<svgtypes::Transform>().unwrap();
+                    assert_eq!(
+                        (transform.a, transform.b, transform.c, transform.d),
+                        (1.0, 0.0, 0.0, 1.0)
+                    );
+                    (x + transform.e, y + transform.f)
+                });
+            let pad = half_width - 1e-6;
+            assert!(bounds.min_x + x - pad >= frame.x);
+            assert!(bounds.min_y + y - pad >= frame.y);
+            assert!(bounds.max_x + x + pad <= frame.x + frame.w);
+            assert!(bounds.max_y + y + pad <= frame.y + frame.h);
+        }
+        assert!(count >= 8, "only {count} painted outlines");
+    }
+}
+
+#[test]
 fn c4_hand_drawn_look_honors_configured_seed() {
     fn rough_stroke_paths(svg: &str) -> Vec<String> {
         let document = roxmltree::Document::parse(svg).expect("valid hand-drawn C4 SVG");
@@ -3083,4 +3256,62 @@ fn c4_svg_preserves_db_accessibility_text() {
         let svg = render_c4_svg_with_environment(&source, &RenderEnvironment::deterministic());
         common::assert_svg_accessibility(&svg, None, expected);
     }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn c4_authored_dark_boundary_adapts_title_ink_unless_font_color_authored() {
+    use merman_render::theme::Color;
+    use merman_theme_contract::v2::BuiltinPreset;
+
+    let source = r##"---
+config:
+  layout: shoal
+---
+C4Context
+System_Boundary(vault, "Dark Vault") {
+  System(a, "Core")
+}
+System_Boundary(explicit, "Authored Title") {
+  System(b, "Edge")
+}
+UpdateElementStyle(vault, $bgColor="#0f172a")
+UpdateElementStyle(explicit, $bgColor="#0f172a", $fontColor="#f59e0b")
+"##;
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Paper, None)
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let svg = family::prepare(
+        parsed.presentation(),
+        &LayoutOptions::headless_svg_defaults(),
+        session,
+    )
+    .unwrap()
+    .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+    .unwrap()
+    .svg()
+    .to_owned();
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let dark = Color::parse("#0f172a").unwrap();
+    let vault_title = doc
+        .descendants()
+        .find(|n| n.has_tag_name("text") && svg_text_content(*n) == "Dark Vault")
+        .expect("Dark Vault boundary title");
+    let vault_ink = Color::parse(vault_title.attribute("fill").unwrap()).unwrap();
+    assert!(
+        vault_ink.contrast(dark) >= 4.5,
+        "Dark Vault title ink {vault_ink:?} must contrast against {dark:?}"
+    );
+    let explicit_title = doc
+        .descendants()
+        .find(|n| n.has_tag_name("text") && svg_text_content(*n) == "Authored Title")
+        .expect("Authored Title boundary title");
+    assert_eq!(explicit_title.attribute("fill"), Some("#f59e0b"));
 }

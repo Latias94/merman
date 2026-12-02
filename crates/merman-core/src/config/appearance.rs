@@ -310,10 +310,15 @@ mod tests {
     }
 
     #[test]
-    fn mindmap_layout_selection_checks_the_authored_root_key() {
+    fn mindmap_layout_selection_prefers_explicit_scoped_and_root_keys() {
         for (initialize, source, expected) in [
             (json!({}), json!({}), json!("cose-bilkent")),
             (json!({"layout": "elk"}), json!({}), json!("elk")),
+            (
+                json!({"mindmap": {"layout": "elk"}}),
+                json!({}),
+                json!("elk"),
+            ),
             (
                 json!({}),
                 json!({"layout": "tidy-tree"}),
@@ -327,7 +332,12 @@ mod tests {
             (
                 json!({}),
                 json!({"mindmap": {"layout": "dagre"}}),
-                json!("cose-bilkent"),
+                json!("dagre"),
+            ),
+            (
+                json!({"layout": "elk"}),
+                json!({"mindmap": {"layout": "tidy-tree"}}),
+                json!("tidy-tree"),
             ),
             (
                 json!({}),

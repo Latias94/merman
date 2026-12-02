@@ -26,6 +26,7 @@ pub(super) fn write_css(
     config: &merman_model::presentation::PresentationConfig,
     canonical: bool,
     mermaid_grid_label_font: bool,
+    hand_drawn_shapes: bool,
 ) -> Result<()> {
     let UsecaseCssBinding {
         main,
@@ -50,7 +51,6 @@ pub(super) fn write_css(
         ..
     } = binding;
     let actor_border = binding.actor_outline(config, canonical);
-    let hand_drawn_shapes = canonical && look == "handDrawn";
     out.push_str("<style>");
     let mut css = XmlTextOutput::new(out);
     // HTML label metrics exclude the browser's default paragraph margins, as does
@@ -189,6 +189,8 @@ pub(super) fn write_css(
             fmt(font.font_size),
             font.font_weight.as_deref().unwrap_or("normal"),
         );
+    } else if canonical {
+        let _ = write!(css, "#{id} .usecaseDiagramTitleText{{fill:{title}}}");
     }
     css.checkpoint()?;
     out.push_str("</style>");

@@ -261,6 +261,24 @@ fn rich_text_fallback_keeps_markers_and_rows_for_html_list_items() {
 }
 
 #[test]
+fn fallback_keeps_adjacent_divs_and_lists_on_their_own_rows() {
+    let svg = r#"<svg><foreignObject width="240" height="180"><div dir="rtl">שלום</div>Next<ul><li>One</li></ul>After</foreignObject></svg>"#;
+    let output = foreign_object_label_fallback_svg_text(svg);
+    let document = xml_dom::Document::parse(&output).unwrap();
+    let rows = document
+        .descendants()
+        .filter(|node| node.has_tag_name("text"))
+        .map(|row| {
+            row.descendants()
+                .filter(|node| node.is_text())
+                .filter_map(|node| node.text())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(rows, ["שלום", "Next", "•\u{a0}One", "After"]);
+}
+
+#[test]
 fn fallback_resolves_html_and_css_direction_against_the_viewport() {
     let svg = r#"<svg><g style="direction: RTL"><foreignObject text-anchor="start" width="200" height="100"><div>אבג</div></foreignObject><foreignObject text-anchor="end" width="200" height="100"><div dir="rtl">אבג</div></foreignObject><foreignObject text-anchor="start" width="200" height="100"><div dir="rtl" style="direction:ltr">abc</div></foreignObject></g></svg>"#;
     let output = render_fallback(svg, &DeterministicTextMeasurer::default());
@@ -2227,6 +2245,41 @@ fn foreign_object_overlay_hangs_preserved_trailing_spaces_for_pre_wrap() {
             for (row, x) in rows.iter().zip(expected_x) {
                 assert_eq!(row.attribute("x").unwrap().parse::<f64>().unwrap(), x);
             }
+        }
+    }
+}
+
+#[test]
+fn foreign_object_overlay_aligns_rtl_hanging_spaces_and_final_letter_spacing() {
+    let measurer = DeterministicTextMeasurer::default()
+        .with_width_callback(|text, _| text.chars().count() as f64 * 10.0);
+    for (anchor, pre_wrap, break_spaces) in [
+        ("start", [20.0, 20.0], [20.0, 20.0]),
+        ("middle", [-5.0, 10.0], [11.0, 11.0]),
+        ("end", [-30.0, 0.0], [2.0, 2.0]),
+    ] {
+        for (white_space, letter_spacing, rows, expected_x) in [
+            ("pre-wrap", 0, ["א   ", "ב"], pre_wrap),
+            ("break-spaces", 2, ["א ", "ב"], break_spaces),
+        ] {
+            let label = format!("{}{}", rows[0], rows[1]);
+            let svg = format!(
+                r#"<svg><foreignObject width="20" height="48" text-anchor="{anchor}"><div dir="rtl" style="white-space:{white_space};width:20px;letter-spacing:{letter_spacing}px">{label}</div></foreignObject></svg>"#,
+            );
+            let output = render_fallback(&svg, measurer.as_ref());
+            let document = xml_dom::Document::parse(&output).unwrap();
+            let actual = document
+                .descendants()
+                .filter(|node| node.has_tag_name("text"))
+                .map(|row| {
+                    assert_eq!(row.attribute("direction"), Some("rtl"));
+                    (
+                        row.descendants().find_map(|node| node.text()).unwrap(),
+                        row.attribute("x").unwrap().parse::<f64>().unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(actual, rows.into_iter().zip(expected_x).collect::<Vec<_>>());
         }
     }
 }

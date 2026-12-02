@@ -539,7 +539,8 @@ fn gantt_viewport_uses_its_own_max_width_setting() {
 #[test]
 fn gantt_native_title_bounds_use_drawn_typography_without_resizing_tasks() {
     use merman_render::text::DeterministicTextMeasurer;
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     const TITLE: &str = "Milestones and delivery schedule";
 
@@ -869,7 +870,8 @@ Task: task, 2024-01-30, 2024-02-03
 
 #[test]
 fn gantt_native_compact_keeps_date_markers_and_their_labels_visible() {
-    use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let theme = NativeTheme::new(
         ThemeCompiler::new()
@@ -926,7 +928,8 @@ fn gantt_native_compact_keeps_date_markers_and_their_labels_visible() {
 fn gantt_native_axes_keep_explicit_ticks_and_only_draw_labels_that_fit() {
     use merman_render::LayoutAdaptation;
     use merman_render::text::DeterministicTextMeasurer;
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     struct AxisMeasurer;
 
@@ -1246,7 +1249,8 @@ fn gantt_active_done_labels_preserve_upstream_classes_and_outside_paint_ownershi
 
 #[test]
 fn gantt_wireframe_labels_contrast_with_painted_rows_and_bars() {
-    use merman_render::theme::{Appearance, BuiltinPreset, Color, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Appearance, Color, NativeTheme};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let source = concat!(
         "gantt\ndateFormat YYYY-MM-DD\ntodayMarker off\nsection Delivery\n",

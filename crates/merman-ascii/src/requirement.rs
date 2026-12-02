@@ -9,8 +9,7 @@ use crate::operation::AsciiExecution;
 use crate::options::{AsciiRenderOptions, GraphLayoutPolicy, TerminalWidthProfile};
 use crate::resource::{AsciiResourceLimitId, ResourceContext};
 use crate::{
-    AsciiColorMode, AsciiDiagram, AsciiError, AsciiProjection, AsciiSourceContext,
-    AsciiViewportPolicy, Result,
+    AsciiDiagram, AsciiError, AsciiProjection, AsciiSourceContext, AsciiViewportPolicy, Result,
 };
 use merman_model::OperationPhase;
 use merman_model::families::requirement::RequirementDiagramModel;
@@ -147,7 +146,7 @@ pub(crate) fn render(
         Some(
             crate::graph::render_graph_with_resolved_policy_and_execution(
                 &graph,
-                &options.with_color_mode(AsciiColorMode::Plain),
+                options,
                 policy,
                 &mut layout,
                 scene_execution,
@@ -161,7 +160,7 @@ pub(crate) fn render(
     } else {
         AsciiProjection::StructuredText
     };
-    crate::output::render_reading_primary(
+    crate::output::render_reading_primary_encoded_topology(
         &AsciiDiagram::Requirement(model),
         source,
         options,

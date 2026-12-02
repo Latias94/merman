@@ -1,5 +1,7 @@
 use merman_model::presentation::PresentationConfig;
-use merman_render_core::config::{ConfigLookup, config_diagram_look, config_string};
+use merman_render_core::config::{
+    ConfigLookup, HandDrawnSeedPolicy, ResolvedRootConfig, config_string,
+};
 use merman_theme_contract::v2::FamilyTheme;
 
 #[derive(Debug)]
@@ -21,15 +23,22 @@ pub(crate) struct IshikawaNativePaint {
 }
 
 impl IshikawaCssBinding {
+    #[cfg(test)]
     pub(super) fn resolve(config: &impl ConfigLookup) -> Self {
+        let root = ResolvedRootConfig::from_config(config);
+        Self::resolve_with_root(config, &root)
+    }
+
+    pub(super) fn resolve_with_root(
+        config: &(impl ConfigLookup + ?Sized),
+        root: &ResolvedRootConfig,
+    ) -> Self {
         let color = |key, fallback: &str| {
             config_string(config, &["themeVariables", key]).unwrap_or_else(|| fallback.to_owned())
         };
         Self {
-            look: config_diagram_look(config).as_str().to_owned(),
-            hand_drawn_seed: config
-                .get("handDrawnSeed")
-                .and_then(serde_json::Value::as_f64),
+            look: root.look().as_str().to_owned(),
+            hand_drawn_seed: root.hand_drawn_seed_with(HandDrawnSeedPolicy::JsonNumber),
             line_color: color("lineColor", "#333"),
             main_bkg: color("mainBkg", "#fff"),
             node_stroke: color("lineColor", "#333"),
@@ -39,19 +48,26 @@ impl IshikawaCssBinding {
         }
     }
 
-    pub(super) fn apply_native(&mut self, theme: &FamilyTheme, config: &PresentationConfig) {
+    pub(super) fn apply_native(
+        &mut self,
+        theme: &FamilyTheme,
+        config: &PresentationConfig,
+        root: &ResolvedRootConfig,
+    ) {
         let roles = &theme.roles;
-        let owns = |path| config.explicit_config_owns_path(path) && config.get_str(path).is_some();
-        let has_authored_line = owns("themeVariables.lineColor");
-        let has_authored_surface = owns("themeVariables.mainBkg");
-        let has_authored_text = owns("themeVariables.textColor");
+        let has_authored_line = root.explicit().theme_line_color()
+            && config.get_str("themeVariables.lineColor").is_some();
+        let has_authored_surface = config.explicit_config_owns_path("themeVariables.mainBkg")
+            && config.get_str("themeVariables.mainBkg").is_some();
+        let has_authored_text = root.explicit().theme_text_color()
+            && config.get_str("themeVariables.textColor").is_some();
         if !has_authored_line {
-            self.line_color = roles.stroke_connector.first_color().to_string();
+            self.line_color = roles.stroke_connector.to_string();
             self.marker_fill.clone_from(&self.line_color);
-            self.node_stroke = roles.stroke_border.first_color().to_string();
+            self.node_stroke = roles.stroke_border.to_string();
         }
         if !has_authored_surface {
-            self.main_bkg = roles.surface_node.first_color().to_string();
+            self.main_bkg = roles.surface_node.to_string();
         }
         if !has_authored_text {
             self.text_color = roles.text_primary.to_string();
@@ -60,7 +76,7 @@ impl IshikawaCssBinding {
             head_fill: if has_authored_surface {
                 self.main_bkg.clone()
             } else {
-                roles.surface_emphasis.first_color().to_string()
+                roles.surface_emphasis.to_string()
             },
             head_ink: if has_authored_text || has_authored_surface {
                 self.text_color.clone()

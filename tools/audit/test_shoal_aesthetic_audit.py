@@ -123,12 +123,97 @@ class AuditTest(unittest.TestCase):
         self.assertAlmostEqual(aesthetic.contrast((0, 0, 1), (0, 0, 0)), 2.444)
         self.assertAlmostEqual(aesthetic.contrast((1, 1, 1), (0, 0, 0)), 21)
 
+    def test_a17_checks_each_backdrop_interval_even_on_a_long_straight_segment(self):
+        cluster = '<g data-et="cluster"><rect x="20" width="5" height="40" fill="black"/></g>'
+        report = self.audit(cluster + edge("across", "M0 20 H100"), 'style="background:#fff"')
+        self.assertTrue(any(issue["code"] == "EDGE_CONTRAST" for issue in report["issues"]))
+
+    def test_a17_inherits_clip_rule_from_definition_ancestors(self):
+        panel = ('<g data-merman-theme-depth="container"><rect width="100" height="40" '
+                 'fill="white" clip-path="url(#cl)"/></g>')
+        shafts = edge("in-hole", "M35 20 H65") + edge("on-panel", "M5 30 H20")
+        for rule, has_hole in (("", True), ('clip-rule="inherit"', True), ('clip-rule="nonzero"', False)):
+            with self.subTest(rule=rule):
+                definitions = (f'<defs clip-rule="evenodd"><clipPath id="cl"><path {rule} d="{FRAME} {HOLE}"/>'
+                               '</clipPath></defs>')
+                report = self.audit(definitions + panel + shafts, 'style="background:#000"')
+                issues = [(issue["severity"], issue["elements"], issue["measurements"]["ratio"])
+                          for issue in report["issues"] if issue["code"] == "EDGE_CONTRAST"]
+                self.assertEqual(issues, [("error", ["in-hole"], 1.0)] if has_hole else [])
+                result = report["coverage"]["A17"]["checks"]["edge_contrast"]
+                self.assertEqual((result["evaluated"], result["skipped"]), (2, 0))
+
+    def test_a17_sweeps_many_disjoint_panels_within_a_fixed_budget(self):
+        count = 600
+        span = 4 * count
+        for diagonal in (False, True):
+            with self.subTest(diagonal=diagonal):
+                panels = ['<g data-merman-theme-depth="container">']
+                for i in range(count):
+                    x, fill = 4 * i + 1, "black" if i == count - 1 else "white"
+                    if diagonal:
+                        # These panels have disjoint visible intervals and overlapping boxes.
+                        panels.append(f'<path d="M{x-span} {-span} h2 L{x+span+2} {span} h-2 Z" fill="{fill}"/>')
+                    else:
+                        panels.append(f'<rect x="{x}" y="-20" width="2" height="40" fill="{fill}"/>')
+                panels.append('</g>')
+                meter = aesthetic.geo.Work(remaining=100_000)
+                with patch.object(aesthetic.geo, "Work", return_value=meter):
+                    report = self.audit("".join(panels) + edge("long", f"M0 0 H{span}"),
+                                        'style="background:#fff"')
+                self.assertIsNone(report["failure"])
+                issue, = [issue for issue in report["issues"] if issue["code"] == "EDGE_CONTRAST"]
+                self.assertEqual((issue["elements"], issue["measurements"]["ratio"]), (["long"], 1.0))
+                result = report["coverage"]["A17"]["checks"]["edge_contrast"]
+                self.assertEqual((result["evaluated"], result["skipped"]), (1, 0))
+
+    def test_a17_reuses_shared_clip_geometry_within_a_batch(self):
+        distant = "".join(f'<rect x="{100 + 3 * i}" y="20" width="2" height="10"/>' for i in range(200))
+        definitions = (f'<defs><clipPath id="cl">{distant}<rect x="35" y="20" width="10" height="10"/>'
+                       '</clipPath></defs>')
+        white = '<rect width="80" height="40" fill="white"/>' * 159
+        dark = '<rect width="80" height="40" fill="black"/>'
+        panels = f'<g data-merman-theme-depth="container" clip-path="url(#cl)">{white}{dark}</g>'
+        meter = aesthetic.geo.Work(remaining=15_000)
+        with patch.object(aesthetic.geo, "Work", return_value=meter):
+            report = self.audit(definitions + panels + edge("on-clip-boundary", "M5 20 H75"),
+                                'style="background:#fff"')
+        self.assertIsNone(report["failure"])
+        issue, = [issue for issue in report["issues"] if issue["code"] == "EDGE_CONTRAST"]
+        self.assertEqual((issue["elements"], issue["measurements"]["ratio"]), (["on-clip-boundary"], 1.0))
+
+    def test_a17_composites_overlapping_panels_in_paint_order(self):
+        panels = ('<g data-merman-theme-depth="container">'
+                  '<rect x="10" width="130" height="40" fill="url(#unknown-paint)"/>'
+                  '<rect x="30" width="60" height="40" fill="white"/>'
+                  '<rect x="20" width="110" height="40" fill="black" fill-opacity=".8"/>'
+                  '</g>')
+        later = ('<g data-merman-theme-depth="container">'
+                 '<rect x="10" width="130" height="40" fill="white"/></g>')
+        report = self.audit(panels + edge("covered", "M35 10 H85") + edge("mixed", "M25 20 H105")
+                            + edge("unknown", "M100 30 H125") + later, 'style="background:#fff"')
+        issues = [(issue["elements"], issue["measurements"]["ratio"])
+                  for issue in report["issues"] if issue["code"] == "EDGE_CONTRAST"]
+        self.assertEqual(issues, [(["covered"], 1.662), (["mixed"], 1.662)])
+        result = report["coverage"]["A17"]["checks"]["edge_contrast"]
+        self.assertEqual((result["evaluated"], result["skipped"]), (2, 2))
+
+    def test_a17_keeps_boundary_tolerance_at_shared_section_midpoints(self):
+        panels = ('<g data-merman-theme-depth="container" fill="black" fill-opacity=".65">'
+                  '<rect width="6e-7" height="40"/><rect x="4.4e-7" width="6e-7" height="40"/></g>')
+        report = self.audit(panels + edge("narrow-overlap", "M-1 20 H1"), 'style="background:#fff"')
+        self.assertFalse([issue for issue in report["issues"] if issue["code"] == "EDGE_CONTRAST"])
+        self.assertEqual(report["coverage"]["A17"]["checks"]["edge_contrast"]["evaluated"], 1)
+
+    def test_a17_reports_masked_paint_as_unknown(self):
+        surface = ('<g mask="url(#unknown-mask)"><g transform="translate(20 0)">'
+                   '<rect width="100" height="40" fill="white"/></g></g>')
+        report = self.audit(surface + edge("across", "M30 20 H100"), 'style="background:#000"')
+        self.assertFalse([issue for issue in report["issues"] if issue["rule"] == "A17"])
+        result = report["coverage"]["A17"]["checks"]["edge_contrast"]
+        self.assertEqual((result["evaluated"], result["skipped"]), (0, 1))
+
     def test_nested_rounded_containers_and_curved_edges_fit_the_audit_budget(self):
-        groups = []
-        for i in range(6):
-            margin = i * 12
-            groups.append(f'<g data-et="cluster" data-id="cluster-{i}"><rect x="{margin}" y="{margin}" '
-                          f'width="{980 - 2 * margin}" height="{850 - 2 * margin}" rx="12" fill="#eee"/>')
         nodes, edges = [], []
         for i in range(40):
             y = 180 + i * 9
@@ -136,14 +221,30 @@ class AuditTest(unittest.TestCase):
             nodes.extend((node_rect(source, 104, y - 4, 16, 8), node_rect(target, 860, y + 16, 16, 8)))
             edges.append(edge(f"edge-{i}", f"M120 {y} C200 {y - 110} 290 {y + 130} 860 {y + 20}",
                               f'data-source="{source}" data-target="{target}"'))
-        meter = aesthetic.geo.Work(remaining=500_000)
-        with patch.object(aesthetic.geo, "Work", return_value=meter):
-            report = self.audit("".join((*groups, *nodes, "</g>" * 6, *edges)),
-                                'style="background:#fff" viewBox="0 0 980 850"')
-        self.assertIsNone(report["failure"])
-        self.assertEqual(report["coverage"]["A14"]["checks"]["container_crossings"]["evaluated"], 240)
-        self.assertEqual(report["coverage"]["A17"]["checks"]["edge_contrast"]["evaluated"], 40)
-        self.assertFalse([issue for issue in report["issues"] if issue["rule"] in ("A14", "A17")])
+        for kind in ("rect", "path"):
+            with self.subTest(kind=kind):
+                groups = []
+                for i in range(6):
+                    x, y = i * 12, i * 12
+                    right, bottom = 980 - x, 850 - y
+                    if kind == "rect":
+                        shape = (f'<rect x="{x}" y="{y}" width="{right - x}" height="{bottom - y}" '
+                                 'rx="12" fill="#eee"/>')
+                    else:
+                        d = (f"M{x+12} {y} H{right-12} Q{right} {y} {right} {y+12} "
+                             f"V{bottom-12} Q{right} {bottom} {right-12} {bottom} "
+                             f"H{x+12} Q{x} {bottom} {x} {bottom-12} V{y+12} Q{x} {y} {x+12} {y} Z")
+                        shape = f'<path d="{d}" fill="#eee"/>'
+                    groups.extend((f'<g data-et="cluster" data-id="cluster-{i}">', shape))
+                meter = aesthetic.geo.Work(remaining=500_000)
+                with patch.object(aesthetic.geo, "Work", return_value=meter):
+                    report = self.audit("".join((*groups, *nodes, "</g>" * 6, *edges)),
+                                        'style="background:#fff" viewBox="0 0 980 850"')
+                self.assertIsNone(report["failure"])
+                checks = report["coverage"]
+                self.assertEqual(checks["A14"]["checks"]["container_crossings"]["evaluated"], 240)
+                self.assertEqual(checks["A17"]["checks"]["edge_contrast"]["evaluated"], 40)
+                self.assertFalse([issue for issue in report["issues"] if issue["rule"] in ("A14", "A17")])
 
     def test_a17_uses_shoal_sketch_surface_and_html_title_selectors(self):
         styles = ('<style>#diagram .nodeLabel{color:#e5ecf6;}'
@@ -408,6 +509,17 @@ class AuditTest(unittest.TestCase):
             second = edge("beta", "M100 10 L0 40", f'data-source="b" data-target="a" stroke-dasharray="10 90" '
                           f'stroke-dashoffset="{offset}"')
             self.assertEqual("REDUNDANT_SIBLING_CROSSING" in self.codes(nodes + first + second), expected)
+
+    def test_sub_resolution_dashes_do_not_exhaust_the_geometry_budget(self):
+        nodes = node_rect("a", -10, 0, 10, 50) + node_rect("b", 100, 0, 10, 50)
+        first = edge("alpha", "M0 10 L100 40", 'data-source="a" data-target="b"')
+        second = edge("beta", "M100 10 L0 40",
+                      'data-source="b" data-target="a" stroke-dasharray="6e-8 6e-8"')
+        meter = aesthetic.geo.Work(remaining=10_000)
+        with patch.object(aesthetic.geo, "Work", return_value=meter):
+            report = self.audit(nodes + first + second)
+        self.assertIsNone(report["failure"])
+        self.assertEqual(report["coverage"]["A18"]["checks"]["sibling_crossing"]["status"], "unmeasured")
 
     def test_dash_offset_rounding_to_the_period_keeps_node_and_sibling_audits(self):
         nodes = node_rect("a", -10, 0, 10, 30) + node_rect("b", 100, 0, 10, 30)
@@ -1342,6 +1454,29 @@ class AuditTest(unittest.TestCase):
         self.assertIn(("HATCH_OUTSIDE_BACKING", "error"),
                       [(i["code"], i["severity"]) for i in report["issues"]])
 
+    def test_hatching_with_degenerate_backing_is_unmeasured(self):
+        report = self.audit('<g class="rough-node" data-look="handDrawn">'
+                            '<path class="merman-rough-backing" d="M10 10 L10 10 L10 10 Z"/>'
+                            '<path class="merman-rough-hachure" d="M5 5 L20 20" fill="none" stroke="black"/>'
+                            '</g>')
+        self.assertIsNone(report["failure"])
+        self.assertEqual(report["coverage"]["A10"]["checks"]["hatch_bounds"]["status"], "unmeasured")
+
+    def test_hatch_ignores_empty_backing_but_requires_resolved_geometry(self):
+        node = '<g class="rough-node" data-id="rough" data-look="handDrawn">'
+        box = '<path class="merman-rough-backing" d="M0 0 H40 V20 H0 Z"/>'
+        hatch = '<path class="merman-rough-hachure" d="M10 10 H46" fill="none" stroke="black"/>'
+        for extra, measured in (("", True), ("M100 10 H110 H120 Z", True), ("M0 0 H", False)):
+            with self.subTest(extra=extra):
+                backing = f'<path class="merman-rough-backing" d="{extra}"/>' if extra else ""
+                report = self.audit(node + box + backing + hatch + '</g>')
+                self.assertIsNone(report["failure"])
+                result = report["coverage"]["A10"]["checks"]["hatch_bounds"]
+                self.assertEqual((result["evaluated"], result["skipped"]), (1, 0) if measured else (0, 1))
+                issues = [(issue["elements"], issue["measurements"]) for issue in report["issues"]
+                          if issue["code"] == "HATCH_OUTSIDE_BACKING"]
+                self.assertEqual(issues, [(["rough"], {"overflow": 6.0})] if measured else [])
+
     def test_class_hatch_with_presentation_opacity_is_not_an_outline(self):
         report = self.audit('<g class="rough-node" id="class-box"><g class="basic label-container outer-path">'
                             '<path class="merman-rough-backing" d="M0 0 H40 V20 H0 Z"/>'
@@ -1733,6 +1868,24 @@ class AuditTest(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["summary"]["counts"]["errors"], 0)
+
+    def test_contrast_segment_backdrops_ignores_subdivided_sub_epsilon_sections(self):
+        work = aesthetic.geo.Work()
+        cover = aesthetic.geo.Fill((((-10.0, -10.0), (10.0, -10.0), (10.0, 10.0), (-10.0, 10.0)),))
+        cutter = aesthetic.geo.Fill((((0.0, -1.0), (1.0, -1.0), (1.0, 1.0), (0.0, 1.0)),))
+        self.assertEqual(
+            list(aesthetic.geo.line_fill_sample_runs(
+                (-7.5e-8, 0.0), (7.5e-8, 0.0), (-7.5e-8, 0.0, 7.5e-8, 0.0), [], cover, work, boundary=False
+            )),
+            [],
+        )
+        dummy_item = aesthetic.SimpleNamespace(clips=()) if hasattr(aesthetic, "SimpleNamespace") else type("I", (), {"clips": ()})()
+        layers = [(dummy_item, cover, (0.0, 0.0, 0.0, 1.0))]
+        boundaries = (cover, cutter)
+        backdrops = list(aesthetic.contrast_segment_backdrops(
+            (-7.5e-8, 0.0), (7.5e-8, 0.0), layers, boundaries, (1.0, 1.0, 1.0), work
+        ))
+        self.assertEqual(backdrops, [])
 
 
 if __name__ == "__main__":

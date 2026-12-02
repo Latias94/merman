@@ -14,7 +14,7 @@ use crate::operation::{AsciiExecution, SearchAllowance};
 use crate::resource::ResourceContext;
 use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, VecDeque};
 
 const DIRECTIONS: [StepDirection; 4] = [
     StepDirection::Right,
@@ -374,26 +374,96 @@ fn plan_terminal_route_inner(
         end.usage = obstacles.scene.target_port_usage(end.attachment);
     }
     let extent = obstacles.scene.occupied_extent();
-    let mut max_x = extent.x;
-    let mut max_y = extent.y;
-    for node in &request.graph_layout.nodes {
-        resources.checkpoint()?;
-        resources.charge_layout_work(1)?;
-        max_x = max_x.max(node.right());
-        max_y = max_y.max(node.bottom());
-    }
-    for group in &request.graph_layout.groups {
-        resources.checkpoint()?;
-        resources.charge_layout_work(1)?;
-        max_x = max_x.max(group.right());
-        max_y = max_y.max(group.bottom());
-    }
     let bounds = CanvasCoord {
-        x: resources.checked_grid_add(max_x, ROUTING_GRID_MARGIN)?,
-        y: resources.checked_grid_add(max_y, ROUTING_GRID_MARGIN)?,
+        x: resources.checked_grid_add(extent.x, ROUTING_GRID_MARGIN)?,
+        y: resources.checked_grid_add(extent.y, ROUTING_GRID_MARGIN)?,
     };
-    let channels =
-        channels::ChannelAxes::new(obstacles, &starts, &ends, bounds, resources, execution)?;
+    let base_groups =
+        CompoundRouteGeometry::new(request.graph_layout, request.from, request.to, None);
+    let channels = channels::ChannelAxes::new_for_groups(
+        obstacles,
+        Some(base_groups),
+        &starts,
+        &ends,
+        bounds,
+        resources,
+        execution,
+    )?;
+
+    if !self_loop && !base_groups.has_group_endpoint() && starts.len() <= u16::MAX as usize {
+        // Fast path: try the single highest-priority center-aligned pair first so uncongested
+        // edges preserve center-out port preference with zero multi-target table overhead.
+        // Only when that primary pair cannot admit a route do we fan out to multi-source /
+        // multi-target A*, collapsing up to S*E congested searches into one shared frontier.
+        let mut primary_pairs = PortPairs::new(starts.clone(), ends.clone(), resources)?;
+        primary_pairs.prefer_forward(forward, allow_fallback);
+        if let Some((first_start, first_end)) = primary_pairs.next(resources, execution)? {
+            let total_pairs = resources.checked_work_mul(starts.len(), ends.len())?;
+            let pair_allowance = if share_pairs {
+                (*expansions_left).div_ceil(total_pairs.clamp(1, REPLACEMENT_PAIR_BATCH))
+            } else {
+                *expansions_left
+            };
+            let geometry = SearchGeometry {
+                start: first_start,
+                end: first_end,
+                bounds,
+                obstacles,
+                groups: base_groups.with_attachments(Some(NodeAttachments {
+                    start: first_start.attachment,
+                    end: first_end.attachment,
+                })),
+            };
+            let mut pair_remaining = pair_allowance;
+            let path = find_path_with_allowance(
+                geometry,
+                &channels,
+                &mut pair_remaining,
+                work_end,
+                resources,
+                execution,
+            );
+            *expansions_left -= pair_allowance - pair_remaining;
+            if let Some(path) = path?
+                && let Some(winner) = try_admit_terminal_path(
+                    request,
+                    obstacles,
+                    &path,
+                    first_start,
+                    first_end,
+                    label,
+                    forward,
+                    incumbent,
+                    resources,
+                    execution,
+                )?
+            {
+                return Ok(Some(winner));
+            }
+        }
+        if *expansions_left == 0 || resources.layout_work_used() >= work_end {
+            return Ok(None);
+        }
+        return plan_terminal_route_multi_source_target(
+            request,
+            obstacles,
+            base_groups,
+            label,
+            incumbent,
+            forward,
+            allow_fallback,
+            &starts,
+            &ends,
+            bounds,
+            &channels,
+            expansions_left,
+            share_pairs,
+            work_end,
+            resources,
+            execution,
+        );
+    }
+
     let mut remaining_pairs = resources.checked_work_mul(starts.len(), ends.len())?;
     let mut pairs = PortPairs::new(starts, ends, resources)?;
     pairs.prefer_forward(forward, allow_fallback);
@@ -416,15 +486,10 @@ fn plan_terminal_route_inner(
             end,
             bounds,
             obstacles,
-            groups: CompoundRouteGeometry {
-                layout: request.graph_layout,
-                from: request.from,
-                to: request.to,
-                attachments: Some(NodeAttachments {
-                    start: start.attachment,
-                    end: end.attachment,
-                }),
-            },
+            groups: base_groups.with_attachments(Some(NodeAttachments {
+                start: start.attachment,
+                end: end.attachment,
+            })),
         };
         let mut pair_remaining = pair_allowance;
         let path = find_path_with_allowance(
@@ -443,35 +508,885 @@ fn plan_terminal_route_inner(
             }
             continue;
         };
-        let hosts = super::plan::orthogonal::terminal_label_hosts(&path, label, resources)?;
-        for host in hosts {
-            execution.checkpoint(merman_model::OperationPhase::Layout)?;
-            let Some(plan) = super::plan::orthogonal::plan_terminal_path(
-                &path,
-                NodeAttachments {
-                    start: start.attachment,
-                    end: end.attachment,
-                },
-                request.edge,
-                host,
-                request.charset,
+        if let Some(winner) = try_admit_terminal_path(
+            request, obstacles, &path, start, end, label, forward, incumbent, resources, execution,
+        )? {
+            return Ok(Some(winner));
+        }
+    }
+    Ok(None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_admit_terminal_path(
+    request: EdgeRouteRequest<'_>,
+    obstacles: RouteObstacles<'_>,
+    path: &[CanvasCoord],
+    start: TerminalPort,
+    end: TerminalPort,
+    label: Option<RoutedLabelDescriptor>,
+    forward: Option<StepDirection>,
+    incumbent: Option<(RouteCandidateScore, Option<NodeAttachments>)>,
+    resources: &mut ResourceContext,
+    execution: AsciiExecution<'_>,
+) -> Result<Option<(RouteCandidateScore, RoutePlan)>> {
+    let hosts = super::plan::orthogonal::terminal_label_hosts(path, label, resources)?;
+    for host in hosts {
+        execution.checkpoint(merman_model::OperationPhase::Layout)?;
+        let Some(plan) = super::plan::orthogonal::plan_terminal_path(
+            path,
+            NodeAttachments {
+                start: start.attachment,
+                end: end.attachment,
+            },
+            request.edge,
+            host,
+            request.charset,
+            resources,
+        )?
+        else {
+            continue;
+        };
+        let Some((score, plan)) = admit_route_candidate(request, obstacles, plan, resources)?
+        else {
+            continue;
+        };
+        if incumbent.is_none_or(|incumbent| {
+            super::route_candidate_is_better(forward, (score, plan.attachments), incumbent)
+        }) {
+            return Ok(Some((score, plan)));
+        }
+    }
+    Ok(None)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MultiOpenEntry {
+    position: ChannelPosition,
+    start_idx: u16,
+    cost: Cost,
+    priority: Cost,
+    sequence: usize,
+}
+
+impl Ord for MultiOpenEntry {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .priority
+            .cmp(&self.priority)
+            .then_with(|| self.cost.length.cmp(&other.cost.length))
+            .then_with(|| other.sequence.cmp(&self.sequence))
+    }
+}
+
+impl PartialOrd for MultiOpenEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct MarginBox {
+    min_x: usize,
+    min_y: usize,
+    max_x: usize,
+    max_y: usize,
+}
+
+impl MarginBox {
+    fn around_node(node: &crate::graph::layout::NodeLayout) -> Self {
+        Self {
+            min_x: node.x.saturating_sub(1),
+            min_y: node.y.saturating_sub(1),
+            max_x: node.right().saturating_add(1),
+            max_y: node.bottom().saturating_add(1),
+        }
+    }
+
+    #[inline]
+    fn contains(self, coord: CanvasCoord) -> bool {
+        coord.x >= self.min_x
+            && coord.x <= self.max_x
+            && coord.y >= self.min_y
+            && coord.y <= self.max_y
+    }
+}
+
+#[inline]
+fn multi_target_heuristic(
+    coord: CanvasCoord,
+    open_ends: &[TerminalPort],
+    bbox: (usize, usize, usize, usize),
+) -> usize {
+    if open_ends.len() <= 16 {
+        let mut best = usize::MAX;
+        for end in open_ends {
+            let d = coord
+                .x
+                .abs_diff(end.berth.x)
+                .saturating_add(coord.y.abs_diff(end.berth.y));
+            if d < best {
+                best = d;
+            }
+        }
+        best
+    } else {
+        let (min_x, max_x, min_y, max_y) = bbox;
+        let dx = min_x
+            .saturating_sub(coord.x)
+            .max(coord.x.saturating_sub(max_x));
+        let dy = min_y
+            .saturating_sub(coord.y)
+            .max(coord.y.saturating_sub(max_y));
+        dx.saturating_add(dy)
+    }
+}
+
+/// Multi-source / multi-target A* grouped by `(end.usage, start.usage, preferred_forward)` tiers.
+/// Explores the shared channel graph once per tier instead of restarting A* for every `(start, end)` pair.
+#[allow(clippy::too_many_arguments)]
+fn plan_terminal_route_multi_source_target(
+    request: EdgeRouteRequest<'_>,
+    obstacles: RouteObstacles<'_>,
+    base_groups: CompoundRouteGeometry<'_>,
+    label: Option<RoutedLabelDescriptor>,
+    incumbent: Option<(RouteCandidateScore, Option<NodeAttachments>)>,
+    forward: Option<StepDirection>,
+    allow_fallback: bool,
+    starts: &[TerminalPort],
+    ends: &[TerminalPort],
+    bounds: CanvasCoord,
+    channels: &channels::ChannelAxes,
+    expansions_left: &mut usize,
+    share_pairs: bool,
+    work_end: usize,
+    resources: &mut ResourceContext,
+    execution: AsciiExecution<'_>,
+) -> Result<Option<(RouteCandidateScore, RoutePlan)>> {
+    if starts.is_empty() || ends.is_empty() {
+        return Ok(None);
+    }
+
+    let mut end_usages = Vec::new();
+    end_usages
+        .try_reserve(ends.len())
+        .map_err(|_| layout_allocation_failed())?;
+    for end in ends {
+        if !end_usages.contains(&end.usage) {
+            end_usages.push(end.usage);
+        }
+    }
+    end_usages.sort_unstable();
+
+    let mut start_usages = Vec::new();
+    start_usages
+        .try_reserve(starts.len())
+        .map_err(|_| layout_allocation_failed())?;
+    for start in starts {
+        if !start_usages.contains(&start.usage) {
+            start_usages.push(start.usage);
+        }
+    }
+    start_usages.sort_unstable();
+
+    let from_margin = MarginBox::around_node(request.from);
+    let to_margin = MarginBox::around_node(request.to);
+    let sample_end = ends[0];
+    let sample_start = starts[0];
+
+    // Preflight each start and end port at most once (O(S + E)) instead of per tier/pair.
+    let mut preflighted_starts = Vec::new();
+    preflighted_starts
+        .try_reserve(starts.len())
+        .map_err(|_| layout_allocation_failed())?;
+    for &start in starts {
+        let match_end = ends
+            .iter()
+            .copied()
+            .find(|e| e.attachment.allows_escape(start.berth))
+            .unwrap_or(sample_end);
+        let attachments = Some(NodeAttachments {
+            start: start.attachment,
+            end: match_end.attachment,
+        });
+        if base_groups.segment(start.attachment.contact, start.berth, resources, execution)?
+            == FrameSegment::Blocked
+            || !obstacles.scene.route_cell_is_clear(
+                obstacles.routes,
+                obstacles.owner,
+                attachments,
+                start.berth,
+                axis_mask(start.attachment.outward),
                 resources,
             )?
-            else {
-                continue;
+        {
+            continue;
+        }
+        let shares_berth = ends.iter().any(|e| e.berth == start.berth);
+        let corridor_open = if shares_berth {
+            true
+        } else {
+            let geometry = SearchGeometry {
+                start,
+                end: match_end,
+                bounds,
+                obstacles,
+                groups: base_groups.with_attachments(attachments),
             };
-            let Some((score, plan)) = admit_route_candidate(request, obstacles, plan, resources)?
-            else {
-                continue;
+            terminal_corridor_is_open(geometry, start, resources, execution)?
+        };
+        if !corridor_open {
+            continue;
+        }
+        let Some(point) = channels.locate(start.berth, resources, execution)? else {
+            continue;
+        };
+        preflighted_starts.push((start, point));
+    }
+
+    let mut preflighted_ends = Vec::new();
+    preflighted_ends
+        .try_reserve(ends.len())
+        .map_err(|_| layout_allocation_failed())?;
+    for &end in ends {
+        let match_start = preflighted_starts
+            .iter()
+            .map(|(s, _)| *s)
+            .find(|s| s.attachment.allows_escape(end.berth))
+            .unwrap_or(sample_start);
+        let attachments = Some(NodeAttachments {
+            start: match_start.attachment,
+            end: end.attachment,
+        });
+        if base_groups.segment(end.attachment.contact, end.berth, resources, execution)?
+            == FrameSegment::Blocked
+            || !obstacles.scene.route_cell_is_clear(
+                obstacles.routes,
+                obstacles.owner,
+                attachments,
+                end.berth,
+                axis_mask(end.attachment.outward),
+                resources,
+            )?
+        {
+            continue;
+        }
+        let shares_berth = preflighted_starts.iter().any(|(s, _)| s.berth == end.berth);
+        let corridor_open = if shares_berth {
+            true
+        } else {
+            let geometry = SearchGeometry {
+                start: match_start,
+                end,
+                bounds,
+                obstacles,
+                groups: base_groups.with_attachments(attachments),
             };
-            if incumbent.is_none_or(|incumbent| {
-                super::route_candidate_is_better(forward, (score, plan.attachments), incumbent)
-            }) {
-                return Ok(Some((score, plan)));
+            terminal_corridor_is_open(geometry, end, resources, execution)?
+        };
+        if !corridor_open {
+            continue;
+        }
+        let Some(point) = channels.locate(end.berth, resources, execution)? else {
+            continue;
+        };
+        preflighted_ends.push((end, point));
+    }
+
+    if preflighted_starts.is_empty() || preflighted_ends.is_empty() {
+        return Ok(None);
+    }
+
+    let mut open_starts = Vec::new();
+    let mut open_start_points = Vec::new();
+    let mut open_ends = Vec::new();
+    let mut open_end_points = Vec::new();
+
+    for &end_usage in &end_usages {
+        for &start_usage in &start_usages {
+            let modes: &[bool] = match (forward.is_some(), allow_fallback) {
+                (true, true) => &[true, false],
+                (true, false) => &[true],
+                (false, _) => &[false],
+            };
+            for &preferred_only in modes {
+                if *expansions_left == 0 || resources.layout_work_used() >= work_end {
+                    return Ok(None);
+                }
+                execution.checkpoint(merman_model::OperationPhase::Layout)?;
+
+                open_starts.clear();
+                open_start_points.clear();
+                for &(start, point) in &preflighted_starts {
+                    if start.usage == start_usage
+                        && (!preferred_only || Some(start.attachment.outward) == forward)
+                    {
+                        open_starts
+                            .try_reserve(1)
+                            .map_err(|_| layout_allocation_failed())?;
+                        open_start_points
+                            .try_reserve(1)
+                            .map_err(|_| layout_allocation_failed())?;
+                        open_starts.push(start);
+                        open_start_points.push(point);
+                    }
+                }
+                open_ends.clear();
+                open_end_points.clear();
+                for &(end, point) in &preflighted_ends {
+                    if end.usage == end_usage
+                        && (!preferred_only
+                            || forward.is_some_and(|dir| end.attachment.outward == dir.opposite()))
+                    {
+                        open_ends
+                            .try_reserve(1)
+                            .map_err(|_| layout_allocation_failed())?;
+                        open_end_points
+                            .try_reserve(1)
+                            .map_err(|_| layout_allocation_failed())?;
+                        open_ends.push(end);
+                        open_end_points.push(point);
+                    }
+                }
+                if open_starts.is_empty() || open_ends.is_empty() {
+                    continue;
+                }
+
+                // Check 0-length overlapping berth pairs (adjacent nodes 1 cell apart) before A*.
+                for &start in &open_starts {
+                    for &end in &open_ends {
+                        if start.berth != end.berth
+                            || start.attachment.outward != end.attachment.outward.opposite()
+                        {
+                            continue;
+                        }
+                        if let Some(winner) = try_admit_terminal_path(
+                            request,
+                            obstacles,
+                            &[start.berth],
+                            start,
+                            end,
+                            label,
+                            forward,
+                            incumbent,
+                            resources,
+                            execution,
+                        )? {
+                            return Ok(Some(winner));
+                        }
+                    }
+                }
+
+                let mut end_bbox = (usize::MAX, 0usize, usize::MAX, 0usize);
+                let mut goal_targets = HashMap::<ChannelPosition, Vec<usize>>::default();
+                let mut end_berth_coords = HashMap::<CanvasCoord, usize>::default();
+                goal_targets
+                    .try_reserve(open_ends.len())
+                    .map_err(|_| layout_allocation_failed())?;
+                end_berth_coords
+                    .try_reserve(open_ends.len())
+                    .map_err(|_| layout_allocation_failed())?;
+                for (end_idx, (&end, &point)) in open_ends.iter().zip(&open_end_points).enumerate()
+                {
+                    end_bbox.0 = end_bbox.0.min(end.berth.x);
+                    end_bbox.1 = end_bbox.1.max(end.berth.x);
+                    end_bbox.2 = end_bbox.2.min(end.berth.y);
+                    end_bbox.3 = end_bbox.3.max(end.berth.y);
+                    end_berth_coords.entry(end.berth).or_insert(end_idx);
+                    let goal_pos = ChannelPosition {
+                        point,
+                        heading: end.attachment.outward.opposite(),
+                    };
+                    let entry = goal_targets.entry(goal_pos).or_default();
+                    entry
+                        .try_reserve(1)
+                        .map_err(|_| layout_allocation_failed())?;
+                    entry.push(end_idx);
+                }
+
+                let mut admit_rejected_any = false;
+                let mut tier_disconnected = false;
+                {
+                    let mut scratch_guard = obstacles.scene.astar_scratch.borrow_mut();
+                    let mut table = AStarStateTable::try_new(&mut scratch_guard, channels)?;
+                    let zero = Cost {
+                        total: 0,
+                        shared: 0,
+                        length: 0,
+                        bends: 0,
+                    };
+                    let mut open = BinaryHeap::new();
+                    open.try_reserve(open_starts.len())
+                        .map_err(|_| layout_allocation_failed())?;
+                    let mut sequence = 0usize;
+                    for (start_idx, (&start, &point)) in
+                        open_starts.iter().zip(&open_start_points).enumerate()
+                    {
+                        let initial = ChannelPosition {
+                            point,
+                            heading: start.attachment.outward,
+                        };
+                        if table.contains(initial) {
+                            continue;
+                        }
+                        table.insert(initial, zero, None)?;
+                        let h = multi_target_heuristic(start.berth, &open_ends, end_bbox);
+                        open.push(MultiOpenEntry {
+                            position: initial,
+                            start_idx: start_idx as u16,
+                            cost: zero,
+                            priority: Cost {
+                                total: h,
+                                shared: 0,
+                                length: h,
+                                bends: 0,
+                            },
+                            sequence,
+                        });
+                        sequence = resources.checked_work_add(sequence, 1)?;
+                    }
+
+                    let fallback_end = open_ends[0].attachment;
+                    let mut tier_expansions = 0usize;
+                    let mut probed_pocket = false;
+
+                    while let Some(entry) = open.pop() {
+                        execution.checkpoint(merman_model::OperationPhase::Layout)?;
+                        resources.charge_layout_work(1)?;
+                        if table
+                            .get_cost(entry.position)
+                            .is_some_and(|cost| entry.cost > cost)
+                        {
+                            continue;
+                        }
+                        if *expansions_left == 0 || resources.layout_work_used() >= work_end {
+                            return Ok(None);
+                        }
+                        if !probed_pocket && tier_expansions == 64 {
+                            probed_pocket = true;
+                            if ends_are_trapped_in_small_pocket(
+                                &open_starts,
+                                &open_start_points,
+                                &open_ends,
+                                &open_end_points,
+                                from_margin,
+                                bounds,
+                                obstacles,
+                                base_groups,
+                                channels,
+                                expansions_left,
+                                work_end,
+                                resources,
+                                execution,
+                            )? {
+                                open.clear();
+                                break;
+                            }
+                            if *expansions_left == 0 || resources.layout_work_used() >= work_end {
+                                return Ok(None);
+                            }
+                        }
+                        *expansions_left -= 1;
+                        tier_expansions += 1;
+                        let Some(coord) = channels.coord(entry.position.point) else {
+                            break;
+                        };
+                        if let Some(end_indices) = goal_targets.get(&entry.position) {
+                            let start = open_starts[entry.start_idx as usize];
+                            if let Some(path) = reconstruct_path_from(
+                                entry.position,
+                                entry.cost.length,
+                                &table,
+                                channels,
+                                resources,
+                                execution,
+                            )? {
+                                for &end_idx in end_indices {
+                                    let end = open_ends[end_idx];
+                                    if let Some(winner) = try_admit_terminal_path(
+                                        request, obstacles, &path, start, end, label, forward,
+                                        incumbent, resources, execution,
+                                    )? {
+                                        return Ok(Some(winner));
+                                    }
+                                    admit_rejected_any = true;
+                                }
+                            }
+                            continue;
+                        }
+
+                        let start_attachment = open_starts[entry.start_idx as usize].attachment;
+                        let is_initial = entry.cost.length == 0;
+                        let mut dir_work = 0usize;
+                        for heading in DIRECTIONS {
+                            dir_work += 1;
+                            if heading == entry.position.heading.opposite()
+                                || (is_initial && heading != entry.position.heading)
+                            {
+                                continue;
+                            }
+                            dir_work += 1;
+                            let Some(next_point) =
+                                channels.neighbor_unchecked(entry.position.point, heading)
+                            else {
+                                continue;
+                            };
+                            let Some(next) = channels.coord(next_point) else {
+                                break;
+                            };
+                            if end_berth_coords.contains_key(&next)
+                                && !goal_targets.contains_key(&ChannelPosition {
+                                    point: next_point,
+                                    heading,
+                                })
+                            {
+                                continue;
+                            }
+                            if dir_work > 0 {
+                                resources.charge_layout_work(dir_work)?;
+                                dir_work = 0;
+                            }
+                            let Some(segment) = channels::segment_cost_with_attachments(
+                                bounds,
+                                obstacles,
+                                base_groups,
+                                Position {
+                                    coord,
+                                    heading: entry.position.heading,
+                                },
+                                next,
+                                heading,
+                                |cell| {
+                                    let end_attachment = if to_margin.contains(cell)
+                                        || obstacles.scene.has_route_or_marker(cell)
+                                    {
+                                        open_ends
+                                            .iter()
+                                            .find(|end| end.attachment.allows_escape(cell))
+                                            .map_or(fallback_end, |end| end.attachment)
+                                    } else {
+                                        fallback_end
+                                    };
+                                    Some(NodeAttachments {
+                                        start: start_attachment,
+                                        end: end_attachment,
+                                    })
+                                },
+                                resources,
+                                execution,
+                            )?
+                            else {
+                                continue;
+                            };
+                            let position = ChannelPosition {
+                                point: next_point,
+                                heading,
+                            };
+                            let shared = entry
+                                .cost
+                                .shared
+                                .checked_add(segment.shared)
+                                .ok_or_else(|| resources.work_overflow())?;
+                            let length = entry
+                                .cost
+                                .length
+                                .checked_add(segment.length)
+                                .ok_or_else(|| resources.work_overflow())?;
+                            let cost = Cost {
+                                total: length
+                                    .checked_add(shared)
+                                    .ok_or_else(|| resources.work_overflow())?,
+                                shared,
+                                length,
+                                bends: entry
+                                    .cost
+                                    .bends
+                                    .checked_add(usize::from(heading != entry.position.heading))
+                                    .ok_or_else(|| resources.work_overflow())?,
+                            };
+                            if table
+                                .get_cost(position)
+                                .is_some_and(|current| current <= cost)
+                            {
+                                continue;
+                            }
+                            table.insert(position, cost, Some(entry.position))?;
+                            sequence = sequence
+                                .checked_add(1)
+                                .ok_or_else(|| resources.work_overflow())?;
+                            let h = multi_target_heuristic(next, &open_ends, end_bbox);
+                            open.try_reserve(1)
+                                .map_err(|_| layout_allocation_failed())?;
+                            open.push(MultiOpenEntry {
+                                position,
+                                start_idx: entry.start_idx,
+                                cost,
+                                sequence,
+                                priority: Cost {
+                                    total: cost
+                                        .total
+                                        .checked_add(h)
+                                        .ok_or_else(|| resources.work_overflow())?,
+                                    shared: cost.shared,
+                                    length: cost
+                                        .length
+                                        .checked_add(h)
+                                        .ok_or_else(|| resources.work_overflow())?,
+                                    bends: cost.bends,
+                                },
+                            });
+                        }
+                        if dir_work > 0 {
+                            resources.charge_layout_work(dir_work)?;
+                        }
+                    }
+
+                    // If all source ports exhausted the entire reachable channel graph without
+                    // reaching any goal (not even a rejected one), higher end_usage tiers cannot
+                    // reach any target in a disconnected component either unless an unvisited
+                    // target berth lies adjacent to the reached frontier.
+                    if !admit_rejected_any
+                        && !preferred_only
+                        && open.is_empty()
+                        && open_starts.len() == preflighted_starts.len()
+                    {
+                        let mut any_higher_end_reachable = false;
+                        for &(end, point) in &preflighted_ends {
+                            if end.usage <= end_usage {
+                                continue;
+                            }
+                            if let Some(approach) = channels.neighbor(
+                                point,
+                                end.attachment.outward,
+                                resources,
+                                execution,
+                            )? && DIRECTIONS.iter().any(|&heading| {
+                                table.contains(ChannelPosition {
+                                    point: approach,
+                                    heading,
+                                })
+                            }) {
+                                any_higher_end_reachable = true;
+                                break;
+                            }
+                        }
+                        if !any_higher_end_reachable {
+                            tier_disconnected = true;
+                        }
+                    }
+                }
+                if tier_disconnected {
+                    return Ok(None);
+                }
+
+                // If multi-source reached a goal whose path failed label/marker admission and
+                // no other target succeeded, fall back to exact per-pair search for this tier
+                // so a pruned secondary source/path with an open marker or label host can still win.
+                if admit_rejected_any
+                    && *expansions_left != 0
+                    && resources.layout_work_used() < work_end
+                {
+                    let mut remaining_pairs =
+                        resources.checked_work_mul(open_starts.len(), open_ends.len())?;
+                    let mut pairs =
+                        PortPairs::new(open_starts.clone(), open_ends.clone(), resources)?;
+                    pairs.prefer_forward(forward, !preferred_only);
+                    while *expansions_left != 0 && resources.layout_work_used() < work_end {
+                        let Some((start, end)) = pairs.next(resources, execution)? else {
+                            break;
+                        };
+                        let pair_allowance = if share_pairs {
+                            (*expansions_left)
+                                .div_ceil(remaining_pairs.clamp(1, REPLACEMENT_PAIR_BATCH))
+                        } else {
+                            *expansions_left
+                        };
+                        remaining_pairs = remaining_pairs.saturating_sub(1);
+                        let geometry = SearchGeometry {
+                            start,
+                            end,
+                            bounds,
+                            obstacles,
+                            groups: base_groups.with_attachments(Some(NodeAttachments {
+                                start: start.attachment,
+                                end: end.attachment,
+                            })),
+                        };
+                        let mut pair_remaining = pair_allowance;
+                        let path = find_path_with_allowance(
+                            geometry,
+                            channels,
+                            &mut pair_remaining,
+                            work_end,
+                            resources,
+                            execution,
+                        );
+                        *expansions_left -= pair_allowance - pair_remaining;
+                        let Some(path) = path? else {
+                            if *expansions_left == 0 {
+                                break;
+                            }
+                            continue;
+                        };
+                        if let Some(winner) = try_admit_terminal_path(
+                            request, obstacles, &path, start, end, label, forward, incumbent,
+                            resources, execution,
+                        )? {
+                            return Ok(Some(winner));
+                        }
+                    }
+                }
             }
         }
     }
     Ok(None)
+}
+
+const POCKET_PROBE_MAX_EXPANSIONS: usize = 128;
+
+/// Bounded backward BFS from `open_ends` that detects when all target ports are sealed inside
+/// a small disconnected pocket (<= `POCKET_PROBE_MAX_EXPANSIONS` channel states), avoiding a
+/// full-scene forward flood-fill. Returns `Ok(true)` only when the backward frontier empties
+/// completely without reaching any source port, which is mathematically sound because all
+/// non-group-endpoint cell and compound-frame checks are symmetric under path reversal.
+#[allow(clippy::too_many_arguments)]
+fn ends_are_trapped_in_small_pocket(
+    open_starts: &[TerminalPort],
+    open_start_points: &[channels::ChannelPoint],
+    open_ends: &[TerminalPort],
+    open_end_points: &[channels::ChannelPoint],
+    from_margin: MarginBox,
+    bounds: CanvasCoord,
+    obstacles: RouteObstacles<'_>,
+    base_groups: CompoundRouteGeometry<'_>,
+    channels: &channels::ChannelAxes,
+    expansions_left: &mut usize,
+    work_end: usize,
+    resources: &mut ResourceContext,
+    execution: AsciiExecution<'_>,
+) -> Result<bool> {
+    if open_starts.is_empty() || open_ends.is_empty() {
+        return Ok(true);
+    }
+    let fallback_start = open_starts[0].attachment;
+    let mut start_goals = HashMap::<ChannelPosition, ()>::default();
+    start_goals
+        .try_reserve(open_starts.len())
+        .map_err(|_| layout_allocation_failed())?;
+    for (&start, &point) in open_starts.iter().zip(open_start_points) {
+        start_goals.insert(
+            ChannelPosition {
+                point,
+                heading: start.attachment.outward.opposite(),
+            },
+            (),
+        );
+    }
+
+    let mut visited = HashMap::<ChannelPosition, ()>::default();
+    let mut queue = VecDeque::<(ChannelPosition, usize, bool)>::new();
+    visited
+        .try_reserve(open_ends.len())
+        .map_err(|_| layout_allocation_failed())?;
+    queue
+        .try_reserve(open_ends.len())
+        .map_err(|_| layout_allocation_failed())?;
+    for (end_idx, (&end, &point)) in open_ends.iter().zip(open_end_points).enumerate() {
+        let initial = ChannelPosition {
+            point,
+            heading: end.attachment.outward,
+        };
+        if visited.insert(initial, ()).is_none() {
+            queue.push_back((initial, end_idx, true));
+        }
+    }
+
+    let mut probed = 0usize;
+    while let Some((pos, end_idx, is_initial)) = queue.pop_front() {
+        execution.checkpoint(merman_model::OperationPhase::Layout)?;
+        resources.charge_layout_work(1)?;
+        if *expansions_left == 0
+            || resources.layout_work_used() >= work_end
+            || probed >= POCKET_PROBE_MAX_EXPANSIONS
+        {
+            return Ok(false);
+        }
+        *expansions_left -= 1;
+        probed += 1;
+        if start_goals.contains_key(&pos) {
+            return Ok(false);
+        }
+        let Some(coord) = channels.coord(pos.point) else {
+            return Ok(false);
+        };
+        let end_attachment = open_ends[end_idx].attachment;
+        for heading in DIRECTIONS {
+            resources.checkpoint()?;
+            resources.charge_layout_work(1)?;
+            if heading == pos.heading.opposite() || (is_initial && heading != pos.heading) {
+                continue;
+            }
+            let Some(next_point) = channels.neighbor(pos.point, heading, resources, execution)?
+            else {
+                continue;
+            };
+            let next_pos = ChannelPosition {
+                point: next_point,
+                heading,
+            };
+            if visited.contains_key(&next_pos) {
+                continue;
+            }
+            let Some(next) = channels.coord(next_point) else {
+                return Ok(false);
+            };
+            if channels::segment_cost_with_attachments(
+                bounds,
+                obstacles,
+                base_groups,
+                Position {
+                    coord,
+                    heading: pos.heading,
+                },
+                next,
+                heading,
+                |cell| {
+                    let start_attachment = if from_margin.contains(cell)
+                        || obstacles.scene.has_route_or_marker(cell)
+                    {
+                        open_starts
+                            .iter()
+                            .find(|start| start.attachment.allows_escape(cell))
+                            .map_or(fallback_start, |start| start.attachment)
+                    } else {
+                        fallback_start
+                    };
+                    Some(NodeAttachments {
+                        start: start_attachment,
+                        end: end_attachment,
+                    })
+                },
+                resources,
+                execution,
+            )?
+            .is_none()
+            {
+                continue;
+            }
+            if start_goals.contains_key(&next_pos) {
+                return Ok(false);
+            }
+            visited
+                .try_reserve(1)
+                .map_err(|_| layout_allocation_failed())?;
+            visited.insert(next_pos, ());
+            queue
+                .try_reserve(1)
+                .map_err(|_| layout_allocation_failed())?;
+            queue.push_back((next_pos, end_idx, false));
+        }
+    }
+    Ok(true)
 }
 
 fn terminal_ports(
@@ -606,13 +1521,287 @@ impl Ord for OpenEntry {
         other
             .priority
             .cmp(&self.priority)
+            .then_with(|| self.cost.length.cmp(&other.cost.length))
             .then_with(|| other.sequence.cmp(&self.sequence))
+    }
+}
+
+#[inline]
+fn min_remaining_bends(
+    from: CanvasCoord,
+    heading: StepDirection,
+    to: CanvasCoord,
+    goal_heading: StepDirection,
+) -> usize {
+    if heading == goal_heading {
+        let aligned = match heading {
+            StepDirection::Right => from.y == to.y && from.x <= to.x,
+            StepDirection::Left => from.y == to.y && from.x >= to.x,
+            StepDirection::Down => from.x == to.x && from.y <= to.y,
+            StepDirection::Up => from.x == to.x && from.y >= to.y,
+        };
+        if aligned { 0 } else { 2 }
+    } else if heading == goal_heading.opposite() {
+        2
+    } else {
+        1
     }
 }
 
 impl PartialOrd for OpenEntry {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
+    }
+}
+
+const MAX_FLAT_ASTAR_STATES: usize = 262_144;
+const NO_FLAT_PARENT: u32 = u32::MAX;
+
+#[derive(Debug, Clone, Copy, Default)]
+struct FlatStateSlot {
+    generation: u32,
+    parent: u32,
+    total: u32,
+    shared: u32,
+    length: u32,
+    bends: u32,
+}
+
+/// Reusable generation-stamped state storage shared across A* runs on one `SceneOccupancy`.
+/// Eliminates per-edge allocations and `FxHashMap` probing on channel graphs up to 262,144 states.
+#[derive(Debug, Default)]
+pub(super) struct AStarScratch {
+    slots: Vec<FlatStateSlot>,
+    generation: u32,
+}
+
+#[inline]
+const fn heading_to_index(heading: StepDirection) -> usize {
+    match heading {
+        StepDirection::Right => 0,
+        StepDirection::Down => 1,
+        StepDirection::Left => 2,
+        StepDirection::Up => 3,
+    }
+}
+
+#[inline]
+const fn index_to_heading(index: usize) -> StepDirection {
+    match index {
+        0 => StepDirection::Right,
+        1 => StepDirection::Down,
+        2 => StepDirection::Left,
+        _ => StepDirection::Up,
+    }
+}
+
+enum AStarStateTable<'a> {
+    Flat {
+        slots: &'a mut [FlatStateSlot],
+        generation: u32,
+        cols: usize,
+    },
+    Sparse {
+        costs: HashMap<ChannelPosition, Cost>,
+        parents: HashMap<ChannelPosition, ChannelPosition>,
+    },
+}
+
+impl<'a> AStarStateTable<'a> {
+    fn try_new(scratch: &'a mut AStarScratch, channels: &channels::ChannelAxes) -> Result<Self> {
+        let Some(state_count) = channels.state_count() else {
+            return Ok(Self::Sparse {
+                costs: HashMap::default(),
+                parents: HashMap::default(),
+            });
+        };
+        if state_count == 0 || state_count > MAX_FLAT_ASTAR_STATES {
+            return Ok(Self::Sparse {
+                costs: HashMap::default(),
+                parents: HashMap::default(),
+            });
+        }
+        scratch.generation = scratch.generation.wrapping_add(1);
+        if scratch.generation == 0 {
+            scratch.slots.fill(FlatStateSlot::default());
+            scratch.generation = 1;
+        }
+        if scratch.slots.len() < state_count {
+            scratch
+                .slots
+                .try_reserve_exact(state_count - scratch.slots.len())
+                .map_err(|_| layout_allocation_failed())?;
+            scratch.slots.resize(state_count, FlatStateSlot::default());
+        }
+        Ok(Self::Flat {
+            slots: &mut scratch.slots[..state_count],
+            generation: scratch.generation,
+            cols: channels.x.len(),
+        })
+    }
+
+    #[inline]
+    fn flat_index(cols: usize, pos: ChannelPosition) -> usize {
+        (pos.point.row() * cols + pos.point.column()) * 4 + heading_to_index(pos.heading)
+    }
+
+    #[inline]
+    fn decode_index(cols: usize, idx: usize) -> ChannelPosition {
+        let heading = index_to_heading(idx & 3);
+        let cell = idx >> 2;
+        let row = cell / cols;
+        let column = cell - row * cols;
+        ChannelPosition {
+            point: channels::ChannelPoint::new(column, row),
+            heading,
+        }
+    }
+
+    #[inline]
+    fn contains(&self, pos: ChannelPosition) -> bool {
+        match self {
+            Self::Flat {
+                slots,
+                generation,
+                cols,
+            } => slots[Self::flat_index(*cols, pos)].generation == *generation,
+            Self::Sparse { costs, .. } => costs.contains_key(&pos),
+        }
+    }
+
+    #[inline]
+    fn get_cost(&self, pos: ChannelPosition) -> Option<Cost> {
+        match self {
+            Self::Flat {
+                slots,
+                generation,
+                cols,
+            } => {
+                let slot = slots[Self::flat_index(*cols, pos)];
+                (slot.generation == *generation).then_some(Cost {
+                    total: slot.total as usize,
+                    shared: slot.shared as usize,
+                    length: slot.length as usize,
+                    bends: slot.bends as usize,
+                })
+            }
+            Self::Sparse { costs, .. } => costs.get(&pos).copied(),
+        }
+    }
+
+    #[inline]
+    fn get_parent(&self, pos: ChannelPosition) -> Option<ChannelPosition> {
+        match self {
+            Self::Flat {
+                slots,
+                generation,
+                cols,
+            } => {
+                let slot = slots[Self::flat_index(*cols, pos)];
+                if slot.generation == *generation && slot.parent != NO_FLAT_PARENT {
+                    Some(Self::decode_index(*cols, slot.parent as usize))
+                } else {
+                    None
+                }
+            }
+            Self::Sparse { parents, .. } => parents.get(&pos).copied(),
+        }
+    }
+
+    fn promote_to_sparse(&mut self) -> Result<()> {
+        let Self::Flat {
+            slots,
+            generation,
+            cols,
+        } = self
+        else {
+            return Ok(());
+        };
+        let generation = *generation;
+        let cols = *cols;
+        let mut costs = HashMap::default();
+        let mut parents = HashMap::default();
+        for (idx, slot) in slots.iter().enumerate() {
+            if slot.generation != generation {
+                continue;
+            }
+            let pos = Self::decode_index(cols, idx);
+            costs
+                .try_reserve(1)
+                .map_err(|_| layout_allocation_failed())?;
+            costs.insert(
+                pos,
+                Cost {
+                    total: slot.total as usize,
+                    shared: slot.shared as usize,
+                    length: slot.length as usize,
+                    bends: slot.bends as usize,
+                },
+            );
+            if slot.parent != NO_FLAT_PARENT {
+                parents
+                    .try_reserve(1)
+                    .map_err(|_| layout_allocation_failed())?;
+                parents.insert(pos, Self::decode_index(cols, slot.parent as usize));
+            }
+        }
+        *self = Self::Sparse { costs, parents };
+        Ok(())
+    }
+
+    #[inline]
+    fn insert(
+        &mut self,
+        pos: ChannelPosition,
+        cost: Cost,
+        parent: Option<ChannelPosition>,
+    ) -> Result<()> {
+        if let Self::Flat {
+            slots,
+            generation,
+            cols,
+        } = self
+        {
+            if let (Ok(total), Ok(shared), Ok(length), Ok(bends)) = (
+                u32::try_from(cost.total),
+                u32::try_from(cost.shared),
+                u32::try_from(cost.length),
+                u32::try_from(cost.bends),
+            ) {
+                let idx = Self::flat_index(*cols, pos);
+                let parent_idx = match parent {
+                    Some(parent_pos) => Self::flat_index(*cols, parent_pos) as u32,
+                    None => NO_FLAT_PARENT,
+                };
+                slots[idx] = FlatStateSlot {
+                    generation: *generation,
+                    parent: parent_idx,
+                    total,
+                    shared,
+                    length,
+                    bends,
+                };
+                return Ok(());
+            }
+            self.promote_to_sparse()?;
+        }
+        if let Self::Sparse { costs, parents } = self {
+            if !costs.contains_key(&pos) {
+                costs
+                    .try_reserve(1)
+                    .map_err(|_| layout_allocation_failed())?;
+                if parent.is_some() {
+                    parents
+                        .try_reserve(1)
+                        .map_err(|_| layout_allocation_failed())?;
+                }
+            }
+            costs.insert(pos, cost);
+            if let Some(parent_pos) = parent {
+                parents.insert(pos, parent_pos);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -682,32 +1871,37 @@ fn find_path_with_allowance(
         bends: 0,
     };
     let mut open = BinaryHeap::new();
-    let mut costs = HashMap::default();
-    let mut parents = HashMap::<ChannelPosition, ChannelPosition>::default();
-    costs
-        .try_reserve(1)
-        .map_err(|_| layout_allocation_failed())?;
-    costs.insert(initial, zero);
+    let mut scratch_guard = geometry.obstacles.scene.astar_scratch.borrow_mut();
+    let mut table = AStarStateTable::try_new(&mut scratch_guard, channels)?;
+    table.insert(initial, zero, None)?;
     open.try_reserve(1)
         .map_err(|_| layout_allocation_failed())?;
+    let goal_heading = geometry.end.attachment.outward.opposite();
+    let initial_dist = distance(geometry.start.berth, geometry.end.berth, resources)?;
+    let initial_bends = min_remaining_bends(
+        geometry.start.berth,
+        initial.heading,
+        geometry.end.berth,
+        goal_heading,
+    );
     open.push(OpenEntry {
         position: initial,
         cost: zero,
         priority: Cost {
-            total: distance(geometry.start.berth, geometry.end.berth, resources)?,
+            total: initial_dist,
             shared: 0,
-            length: distance(geometry.start.berth, geometry.end.berth, resources)?,
-            bends: 0,
+            length: initial_dist,
+            bends: initial_bends,
         },
         sequence: 0,
     });
-    let mut sequence = 0;
+    let mut sequence = 0usize;
     while let Some(entry) = open.pop() {
         execution.checkpoint(merman_model::OperationPhase::Layout)?;
         resources.charge_layout_work(1)?;
-        if costs
-            .get(&entry.position)
-            .is_some_and(|cost| entry.cost > *cost)
+        if table
+            .get_cost(entry.position)
+            .is_some_and(|cost| entry.cost > cost)
         {
             continue;
         }
@@ -721,26 +1915,30 @@ fn find_path_with_allowance(
         if coord == geometry.end.berth
             && entry.position.heading == geometry.end.attachment.outward.opposite()
         {
-            return reconstruct_path(entry, &parents, channels, resources, execution);
+            return reconstruct_path(entry, &table, channels, resources, execution);
         }
+        let mut dir_work = 0usize;
         for heading in DIRECTIONS {
-            resources.checkpoint()?;
-            resources.charge_layout_work(1)?;
+            dir_work += 1;
             if heading == entry.position.heading.opposite()
                 || (entry.position == initial && heading != initial.heading)
             {
                 continue;
             }
-            let Some(next_point) =
-                channels.neighbor(entry.position.point, heading, resources, execution)?
+            dir_work += 1;
+            let Some(next_point) = channels.neighbor_unchecked(entry.position.point, heading)
             else {
                 continue;
             };
             let Some(next) = channels.coord(next_point) else {
                 return Ok(None);
             };
-            if next == geometry.end.berth && heading != geometry.end.attachment.outward.opposite() {
+            if next == geometry.end.berth && heading != goal_heading {
                 continue;
+            }
+            if dir_work > 0 {
+                resources.charge_layout_work(dir_work)?;
+                dir_work = 0;
             }
             let Some(segment) = channels::segment_cost(
                 geometry,
@@ -760,50 +1958,69 @@ fn find_path_with_allowance(
                 point: next_point,
                 heading,
             };
-            let shared = resources.checked_work_add(entry.cost.shared, segment.shared)?;
-            let length = resources.checked_work_add(entry.cost.length, segment.length)?;
+            let shared = entry
+                .cost
+                .shared
+                .checked_add(segment.shared)
+                .ok_or_else(|| resources.work_overflow())?;
+            let length = entry
+                .cost
+                .length
+                .checked_add(segment.length)
+                .ok_or_else(|| resources.work_overflow())?;
             let cost = Cost {
-                total: resources.checked_work_add(length, shared)?,
+                total: length
+                    .checked_add(shared)
+                    .ok_or_else(|| resources.work_overflow())?,
                 shared,
                 length,
-                bends: resources.checked_work_add(
-                    entry.cost.bends,
-                    usize::from(heading != entry.position.heading),
-                )?,
+                bends: entry
+                    .cost
+                    .bends
+                    .checked_add(usize::from(heading != entry.position.heading))
+                    .ok_or_else(|| resources.work_overflow())?,
             };
-            if costs.get(&position).is_some_and(|current| *current <= cost) {
+            if table
+                .get_cost(position)
+                .is_some_and(|current| current <= cost)
+            {
                 continue;
             }
-            if !costs.contains_key(&position) {
-                costs
-                    .try_reserve(1)
-                    .map_err(|_| layout_allocation_failed())?;
-                parents
-                    .try_reserve(1)
-                    .map_err(|_| layout_allocation_failed())?;
-            }
-            costs.insert(position, cost);
-            parents.insert(position, entry.position);
-            sequence = resources.checked_work_add(sequence, 1)?;
+            table.insert(position, cost, Some(entry.position))?;
+            sequence = sequence
+                .checked_add(1)
+                .ok_or_else(|| resources.work_overflow())?;
             open.try_reserve(1)
                 .map_err(|_| layout_allocation_failed())?;
+            let h_dist = next
+                .x
+                .abs_diff(geometry.end.berth.x)
+                .checked_add(next.y.abs_diff(geometry.end.berth.y))
+                .ok_or_else(|| resources.work_overflow())?;
+            let h_bends = min_remaining_bends(next, heading, geometry.end.berth, goal_heading);
             open.push(OpenEntry {
                 position,
                 cost,
                 sequence,
                 priority: Cost {
-                    total: resources.checked_work_add(
-                        cost.total,
-                        distance(next, geometry.end.berth, resources)?,
-                    )?,
+                    total: cost
+                        .total
+                        .checked_add(h_dist)
+                        .ok_or_else(|| resources.work_overflow())?,
                     shared: cost.shared,
-                    length: resources.checked_work_add(
-                        cost.length,
-                        distance(next, geometry.end.berth, resources)?,
-                    )?,
-                    bends: cost.bends,
+                    length: cost
+                        .length
+                        .checked_add(h_dist)
+                        .ok_or_else(|| resources.work_overflow())?,
+                    bends: cost
+                        .bends
+                        .checked_add(h_bends)
+                        .ok_or_else(|| resources.work_overflow())?,
                 },
             });
+        }
+        if dir_work > 0 {
+            resources.charge_layout_work(dir_work)?;
         }
     }
     Ok(None)
@@ -811,21 +2028,39 @@ fn find_path_with_allowance(
 
 fn reconstruct_path(
     winner: OpenEntry,
-    parents: &HashMap<ChannelPosition, ChannelPosition>,
+    table: &AStarStateTable<'_>,
+    channels: &channels::ChannelAxes,
+    resources: &ResourceContext,
+    execution: AsciiExecution<'_>,
+) -> Result<Option<Vec<CanvasCoord>>> {
+    reconstruct_path_from(
+        winner.position,
+        winner.cost.length,
+        table,
+        channels,
+        resources,
+        execution,
+    )
+}
+
+fn reconstruct_path_from(
+    end_position: ChannelPosition,
+    expected_length: usize,
+    table: &AStarStateTable<'_>,
     channels: &channels::ChannelAxes,
     resources: &ResourceContext,
     execution: AsciiExecution<'_>,
 ) -> Result<Option<Vec<CanvasCoord>>> {
     execution.checkpoint(merman_model::OperationPhase::Layout)?;
     let mut path = Vec::new();
-    path.try_reserve(resources.checked_work_add(winner.cost.length, 1)?)
+    path.try_reserve(resources.checked_work_add(expected_length, 1)?)
         .map_err(|_| layout_allocation_failed())?;
-    let mut cursor = winner.position;
+    let mut cursor = end_position;
     let Some(mut coord) = channels.coord(cursor.point) else {
         return Ok(None);
     };
     path.push(coord);
-    while let Some(previous) = parents.get(&cursor).copied() {
+    while let Some(previous) = table.get_parent(cursor) {
         let Some(previous_coord) = channels.coord(previous.point) else {
             return Ok(None);
         };

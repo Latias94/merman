@@ -133,18 +133,25 @@ impl ClassPreparation<'_> {
             ClassRelationThemePlan::resolve(self.native_theme, self.config, self.canvas_background);
         let typography_theme = ClassTextThemePlan::resolve(self.native_theme, self.config);
         let mut render_config = ClassRenderConfig::resolve(self.config, &typography_theme);
+        render_config.uses_native_rendering = backend == GraphLayoutBackend::Shoal;
         if let Some(native) = self.native_theme {
             render_config = render_config.with_native_style(native, self.config);
         }
 
         self.work_meter
             .preflight_class_complexity(self.model, OperationPhase::Layout)?;
-        let mut work = OperationLayoutWorkControl::new(Arc::clone(self.work_meter));
-        let preparation_work = class_layout_work_units(self.model, &work)?;
-        work.charge_adapter(preparation_work)?;
-        backend.validate_rootless_graph()?;
-        let (layout, labels, routes) = solve(&render_config, &mut work)?;
-        let node_visual_plan = ClassNodeVisualPlan::resolve(self.model, self.work_meter)?;
+        let (layout, labels, routes) =
+            OperationLayoutWorkControl::scope(Arc::clone(self.work_meter), |work| {
+                let preparation_work = class_layout_work_units(self.model, work)?;
+                work.charge_adapter(preparation_work)?;
+                backend.validate_rootless_graph()?;
+                solve(&render_config, work)
+            })?;
+        let node_visual_plan = ClassNodeVisualPlan::resolve_with_css_cascade(
+            self.model,
+            self.work_meter,
+            render_config.uses_native_rendering,
+        )?;
         let math_evidence = labels.prepared_math_evidence(&layout, self.work_meter)?;
         Ok((
             layout,

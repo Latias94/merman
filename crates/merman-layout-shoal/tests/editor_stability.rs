@@ -897,3 +897,302 @@ fn editor_corpus_preserves_sibling_order_and_positions_at_equal_crossings() {
     assert!(total_positioned.mean_across() < total_ordered.mean_across());
     assert!(total_positioned.inversions <= total_ordered.inversions);
 }
+
+#[test]
+fn order_hint_rank_guides_small_and_large_sccs_and_zero_slack_nodes() {
+    use merman_layout_shoal::CyclePolicy;
+
+    let mut options = Options::default();
+    options.capture_node_ranks = true;
+    options.cycle_policy = CyclePolicy::HybridAdaptive;
+
+    // (a) Small SCC (<= 24 nodes): OrderHint.rank selects the matching cycle root without
+    //     increasing reversed edges.
+    let mut small = Graph::default();
+    small.nodes = (0..4).map(|i| node(i, Direction::Down)).collect();
+    small.edges = vec![edge(0, 1), edge(1, 2), edge(2, 3), edge(3, 0)];
+    let stateless = layout(&small, &options).unwrap();
+    assert_eq!(stateless.stats.reversed_edges, 1);
+    assert_eq!(stateless.node_ranks, [0, 1, 2, 3]);
+
+    let mut hinted = small.clone();
+    for (i, rank) in [2, 3, 0, 1].into_iter().enumerate() {
+        hinted.nodes[i].order_hint = Some(OrderHint {
+            rank,
+            cross_key: 0.0,
+        });
+        hinted.nodes[i].order_hint_direction = Some(Direction::Down);
+    }
+    let guided = layout(&hinted, &options).unwrap();
+    assert_eq!(guided.stats.reversed_edges, 1);
+    assert_eq!(guided.node_ranks, [2, 3, 0, 1]);
+    check_geometry(&hinted, &guided, options.routing);
+
+    // (b) Large SCC (> 24 nodes): post-greedy adjacent-swap honors OrderHint.rank for an
+    //     independent pair without increasing feedback edges.
+    let mut large = Graph::default();
+    let count = 28u32;
+    large.nodes = (0..count).map(|i| node(i, Direction::Down)).collect();
+    for i in 0..count {
+        large.edges.push(edge(i, (i + 1) % count));
+    }
+    // Add chord shortcuts creating adjacent non-connected vertices in greedy order.
+    large.edges.push(edge(0, 2));
+    large.edges.push(edge(0, 3));
+    let base_large = layout(&large, &options).unwrap();
+    let mut ordered_vertices: Vec<usize> = (0..count as usize).collect();
+    ordered_vertices.sort_by_key(|&v| (base_large.node_ranks[v], v));
+    // Find an adjacent pair (u, v) in rank order with no direct edge u -> v.
+    let mut pair = None;
+    for w in ordered_vertices.windows(2) {
+        let (u, v) = (w[0] as u32, w[1] as u32);
+        let has_arc = large.edges.iter().any(|e| {
+            e.source == Endpoint::Node(NodeId(u)) && e.target == Endpoint::Node(NodeId(v))
+        });
+        if !has_arc && base_large.node_ranks[u as usize] < base_large.node_ranks[v as usize] {
+            pair = Some((u as usize, v as usize));
+            break;
+        }
+    }
+    if let Some((u, v)) = pair {
+        let mut hinted_large = large.clone();
+        for (idx, &r) in base_large.node_ranks.iter().enumerate() {
+            hinted_large.nodes[idx].order_hint = Some(OrderHint {
+                rank: r as i32,
+                cross_key: 0.0,
+            });
+            hinted_large.nodes[idx].order_hint_direction = Some(Direction::Down);
+        }
+        let ru = hinted_large.nodes[u].order_hint.unwrap().rank;
+        let rv = hinted_large.nodes[v].order_hint.unwrap().rank;
+        hinted_large.nodes[u].order_hint.as_mut().unwrap().rank = rv;
+        hinted_large.nodes[v].order_hint.as_mut().unwrap().rank = ru;
+        let swapped = layout(&hinted_large, &options).unwrap();
+        assert!(swapped.stats.reversed_edges <= base_large.stats.reversed_edges);
+        assert!(
+            swapped.node_ranks[v] <= swapped.node_ranks[u],
+            "expected hinted swap of ({u}, {v}): {:?}",
+            (swapped.node_ranks[u], swapped.node_ranks[v])
+        );
+    }
+
+    // (c) Zero-slack hinted node preserves its prior rank inside [lo, hi].
+    let mut diamond = Graph::default();
+    diamond.nodes = (0..6).map(|i| node(i, Direction::Down)).collect();
+    diamond.edges = vec![
+        edge(0, 1),
+        edge(1, 2),
+        edge(2, 3),
+        edge(3, 4),
+        edge(0, 5),
+        edge(5, 4),
+    ];
+    for target_rank in [1i32, 3i32] {
+        let mut g = diamond.clone();
+        for (i, rank) in [0, 1, 2, 3, 4, target_rank].into_iter().enumerate() {
+            g.nodes[i].order_hint = Some(OrderHint {
+                rank,
+                cross_key: 0.0,
+            });
+            g.nodes[i].order_hint_direction = Some(Direction::Down);
+        }
+        let out = layout(&g, &options).unwrap();
+        assert_eq!(out.node_ranks[5], target_rank as u32);
+        check_geometry(&g, &out, options.routing);
+    }
+}
+
+#[test]
+fn relative_rank_band_retains_position_hints_across_upstream_insertion_and_label_sublayer() {
+    let mut options = Options::default();
+    options.capture_node_ranks = true;
+
+    let base = sequence_graph(&SEQUENCES[1], Direction::Down);
+    let previous = layout(&base, &options).unwrap();
+    let prev_sigs = incident_signatures(&base);
+
+    // (a) Upstream node insertion shifts every surviving node's physical rank by +1, while
+    //     relabelling node 4 widens the middle band so order-only drifts without PositionHint.
+    let mut shifted = base.clone();
+    shifted.nodes.push(node(9, Direction::Down));
+    shifted.edges.push(edge(9, 0));
+    shifted.edges.push(edge(9, 1));
+    shifted.edges.push(edge(9, 2));
+    Edit::Relabel.apply(&mut shifted, &mut options);
+    let cur_sigs = incident_signatures(&shifted);
+    let ordered = with_previous_hints(&shifted, &previous);
+    let positioned = with_previous_positions(&shifted, &previous, &prev_sigs, &cur_sigs);
+
+    let ordered_out = layout(&ordered, &options).unwrap();
+    let positioned_out = layout(&positioned, &options).unwrap();
+    for i in 0..9 {
+        assert_eq!(ordered_out.node_ranks[i], previous.node_ranks[i] + 1);
+        assert_eq!(positioned_out.node_ranks[i], previous.node_ranks[i] + 1);
+    }
+    check_geometry(&shifted, &positioned_out, options.routing);
+    let mut ordered_cross = 0.0;
+    let mut positioned_cross = 0.0;
+    for i in 0..9 {
+        ordered_cross += (ordered_out.nodes[i].center().x - previous.nodes[i].center().x).abs();
+        positioned_cross +=
+            (positioned_out.nodes[i].center().x - previous.nodes[i].center().x).abs();
+    }
+    assert!(
+        positioned_cross < ordered_cross,
+        "expected relative rank-band PositionHint to reduce cross-axis drift across +1 rank shift: {positioned_cross:.3} vs {ordered_cross:.3}"
+    );
+
+    // (b) Inserting a tall edge label on 0 -> 3 adds a synthetic label sublayer so physical
+    //     ranks shift from [0, 1, 2] to [0, 2, 3], while occupied_rank stays [0, 1, 2].
+    let mut labeled = base.clone();
+    labeled.edges[0].label = Some(Size {
+        width: 140.0,
+        height: 40.0,
+    });
+    Edit::Relabel.apply(&mut labeled, &mut options);
+    let labeled_sigs = incident_signatures(&labeled);
+    let ordered_labeled = with_previous_hints(&labeled, &previous);
+    let positioned_labeled =
+        with_previous_positions(&labeled, &previous, &prev_sigs, &labeled_sigs);
+    let ordered_labeled_out = layout(&ordered_labeled, &options).unwrap();
+    let positioned_labeled_out = layout(&positioned_labeled, &options).unwrap();
+    assert!(
+        positioned_labeled_out.node_ranks[3] > previous.node_ranks[3],
+        "expected synthetic label sublayer to shift physical rank: {:?}",
+        positioned_labeled_out.node_ranks
+    );
+    check_geometry(&labeled, &positioned_labeled_out, options.routing);
+    let mut ord_l_cross = 0.0;
+    let mut pos_l_cross = 0.0;
+    for i in 0..9 {
+        ord_l_cross +=
+            (ordered_labeled_out.nodes[i].center().x - previous.nodes[i].center().x).abs();
+        pos_l_cross +=
+            (positioned_labeled_out.nodes[i].center().x - previous.nodes[i].center().x).abs();
+    }
+    assert!(
+        pos_l_cross < ord_l_cross,
+        "expected occupied_rank PositionHint matching to survive synthetic label sublayers: {pos_l_cross:.3} vs {ord_l_cross:.3}"
+    );
+}
+
+#[test]
+fn g16_base_to_edit_preserves_cluster_and_member_stability() {
+    use merman_layout_shoal::{GroupId, GroupSpec, Insets};
+
+    let make_group = |seq: u32| {
+        let mut g = GroupSpec::new(seq);
+        g.title = Some(Size {
+            width: 72.0,
+            height: 18.0,
+        });
+        g.padding = Insets {
+            top: 24.0,
+            right: 20.0,
+            bottom: 20.0,
+            left: 20.0,
+        };
+        g
+    };
+    let make_node = |seq: u32, parent: u32| {
+        let mut n = NodeSpec::new(
+            Size {
+                width: 84.0,
+                height: 38.0,
+            },
+            seq,
+        );
+        n.parent = Some(GroupId(parent));
+        n
+    };
+
+    let mut base = Graph::default();
+    base.groups = vec![make_group(0), make_group(1)];
+    base.nodes = vec![
+        make_node(0, 0), // A1
+        make_node(1, 0), // A2
+        make_node(2, 0), // A3
+        make_node(3, 1), // B1
+        make_node(4, 1), // B2
+    ];
+    base.edges = vec![edge(0, 1), edge(1, 2), edge(3, 4), edge(1, 3), edge(4, 2)];
+    let mut options = Options::default();
+    options.capture_node_ranks = true;
+    let base_out = layout(&base, &options).unwrap();
+    let base_sigs = incident_signatures(&base);
+
+    // Helper: attach OrderHint + per-group local PositionHint from `base_out`.
+    let attach_group_hints = |edit: &mut Graph| {
+        let cur_sigs = incident_signatures(edit);
+        let mut group_origin = [(f64::INFINITY, f64::INFINITY); 2];
+        for i in 0..5 {
+            let g = base.nodes[i].parent.unwrap().0 as usize;
+            group_origin[g].0 = group_origin[g].0.min(base_out.nodes[i].x);
+            group_origin[g].1 = group_origin[g].1.min(base_out.nodes[i].y);
+        }
+        for i in 0..5 {
+            let g = base.nodes[i].parent.unwrap().0 as usize;
+            let rect = base_out.nodes[i];
+            let center = rect.center();
+            edit.nodes[i].order_hint = Some(OrderHint {
+                rank: base_out.node_ranks[i] as i32,
+                cross_key: center.x,
+            });
+            edit.nodes[i].order_hint_direction = Some(Direction::Down);
+            edit.nodes[i].set_position_hint(
+                PositionHint {
+                    center: Point {
+                        x: center.x - group_origin[g].0,
+                        y: center.y - group_origin[g].1,
+                    },
+                    size: Size {
+                        width: rect.width,
+                        height: rect.height,
+                    },
+                    incident_signature: Some(base_sigs[i]),
+                },
+                Some(cur_sigs[i]),
+            );
+        }
+    };
+
+    // Edit 1: G16 edit adding A4 inside S1 with A2 -> A4 -> B2.
+    let mut edit = base.clone();
+    edit.nodes.push(make_node(5, 0));
+    edit.edges.push(edge(1, 5));
+    edit.edges.push(edge(5, 4));
+    attach_group_hints(&mut edit);
+    let edit_out = layout(&edit, &options).unwrap();
+    check_geometry(&edit, &edit_out, options.routing);
+    assert_eq!(
+        base_out.groups[0].rect.center().y <= base_out.groups[1].rect.center().y,
+        edit_out.groups[0].rect.center().y <= edit_out.groups[1].rect.center().y,
+        "G16 edit flipped vertical cluster order"
+    );
+    assert_eq!(
+        base_out.groups[0].rect.center().x <= base_out.groups[1].rect.center().x,
+        edit_out.groups[0].rect.center().x <= edit_out.groups[1].rect.center().x,
+        "G16 edit flipped horizontal cluster order"
+    );
+    // Member flow order inside S1 (A1 -> A2 -> A3) and S2 (B1 -> B2) remains monotonic.
+    assert!(edit_out.nodes[0].center().y < edit_out.nodes[1].center().y);
+    assert!(edit_out.nodes[1].center().y < edit_out.nodes[2].center().y);
+    assert!(edit_out.nodes[3].center().y < edit_out.nodes[4].center().y);
+
+    // Edit 2: Upstream node A0 -> A1 inserted inside S1, shifting S1 internal ranks by +1.
+    let mut upstream = base.clone();
+    upstream.nodes.push(make_node(5, 0));
+    upstream.edges.push(edge(5, 0));
+    attach_group_hints(&mut upstream);
+    let upstream_out = layout(&upstream, &options).unwrap();
+    check_geometry(&upstream, &upstream_out, options.routing);
+    assert_eq!(
+        base_out.groups[0].rect.center().y <= base_out.groups[1].rect.center().y,
+        upstream_out.groups[0].rect.center().y <= upstream_out.groups[1].rect.center().y,
+        "G16 upstream edit flipped vertical cluster order"
+    );
+    assert!(upstream_out.nodes[5].center().y < upstream_out.nodes[0].center().y);
+    assert!(upstream_out.nodes[0].center().y < upstream_out.nodes[1].center().y);
+    assert!(upstream_out.nodes[1].center().y < upstream_out.nodes[2].center().y);
+    assert!(upstream_out.nodes[3].center().y < upstream_out.nodes[4].center().y);
+}

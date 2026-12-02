@@ -81,6 +81,7 @@ impl BindingRuntimePolicy {
     }
 }
 
+#[cfg_attr(not(any(feature = "svg", feature = "compat-json")), allow(dead_code))]
 pub(crate) fn parse_error(error: impl Into<merman::TerminalDiagnostic>) -> BindingError {
     let error = error.into();
     let message = error.terminal_safe_message();
@@ -127,6 +128,7 @@ pub(crate) fn binding_diagnostic_details(
     }
 }
 
+#[cfg_attr(not(any(feature = "svg", feature = "compat-json")), allow(dead_code))]
 pub(crate) fn input_resource_limit_error(
     error: merman::model::resources::InputResourceLimitExceeded,
 ) -> BindingError {
@@ -141,10 +143,12 @@ pub(crate) fn input_resource_limit_error(
     )
 }
 
+#[cfg_attr(not(any(feature = "svg", feature = "compat-json")), allow(dead_code))]
 pub(crate) fn core_error(error: merman::Error) -> BindingError {
     match error {
         merman::Error::OperationCancelled(error) => BindingError::cancelled(error),
         merman::Error::RuntimePolicy(error) => runtime_policy_error(error),
+        #[cfg(any(feature = "svg", feature = "compat-json"))]
         merman::Error::ThemeEvaluationLimit(error) => {
             BindingError::new(BindingStatus::ResourceLimitExceeded, error.to_string())
         }
@@ -276,6 +280,15 @@ fn legacy_validation_fallback_status(
     }
 }
 
+#[cfg_attr(
+    not(any(
+        feature = "analysis",
+        feature = "ascii",
+        feature = "svg",
+        feature = "compat-json"
+    )),
+    allow(dead_code)
+)]
 pub(crate) fn source_text_utf8(bytes: &[u8]) -> Result<&str, BindingError> {
     let source = std::str::from_utf8(bytes).map_err(|err| {
         BindingError::new(
@@ -291,6 +304,10 @@ pub(crate) fn source_descriptor_for_uri(uri: &str) -> merman_analysis::SourceDes
     merman_analysis::source_descriptor_for_uri(uri)
 }
 
+#[cfg_attr(
+    not(any(feature = "ascii", feature = "svg", feature = "compat-json")),
+    allow(dead_code)
+)]
 pub(crate) fn source_text(bytes: &[u8]) -> Result<&str, BindingError> {
     let source = source_text_utf8(bytes)?;
     if source.trim().is_empty() {
@@ -470,6 +487,10 @@ pub(crate) fn artifact_analysis_options(
         .map_err(|err| BindingError::new(BindingStatus::InvalidArgument, err.to_string()))
 }
 
+#[cfg_attr(
+    not(any(feature = "ascii", feature = "svg", feature = "compat-json")),
+    allow(dead_code)
+)]
 pub(crate) fn no_diagram_error() -> BindingError {
     BindingError::new(BindingStatus::NoDiagram, "no Mermaid diagram detected")
 }

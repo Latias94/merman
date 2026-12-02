@@ -12,7 +12,7 @@ pub fn write_canvas(
     viewport: Option<[f64; 4]>,
     base: &Paint,
     textures: &[Texture],
-    guide: &Paint,
+    guide: Color,
 ) -> fmt::Result {
     let bounds = match viewport {
         Some([x, y, w, h]) => format!(
@@ -57,13 +57,6 @@ pub fn write_canvas(
             )?;
         }
     }
-    let guide = match guide {
-        Paint::Solid(color) => *color,
-        Paint::LinearGradient(gradient) => gradient
-            .stops
-            .first()
-            .map_or(Color::TRANSPARENT, |stop| stop.color),
-    };
     for (index, texture) in textures.iter().enumerate() {
         let id = format!("{scope}-merman-canvas-texture-{index}");
         if write_texture(out, &id, texture, guide)? {
@@ -87,7 +80,8 @@ pub fn write_canvas(
             } else {
                 out.write_str("100%")?;
             }
-            out.write_str(r#"" "#)?;
+            // Mermaid family styles can assign a width to every SVG line in the document.
+            out.write_str(r#"" style="stroke-width:1px" "#)?;
             write_color(out, "stroke", *color, 1.0)?;
             out.write_str("/>")?;
         }

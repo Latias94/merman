@@ -1,14 +1,14 @@
 use super::super::{
     ErCssBinding,
-    markers::{er_zero_marker_circle, marker_axis},
+    markers::{CardinalityPaint, MarkerAxes, er_zero_marker_circle, marker_axes},
 };
-use kurbo::{BezPath, Circle, PathSeg, Rect, Shape};
-use merman_markup::theme_color::{ColorChannel, ThemeColor};
+use kurbo::{BezPath, Circle, Rect, Shape};
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
     LayoutEdge, Result,
     number_format::canonical_number as fmt,
     resources::OperationWorkMeter,
+    svg_edge_parity::edge_path::shaft_contacts,
     svg_output::{SvgOutput, cutout},
     xml::{escape_attr, escape_attr_display},
 };
@@ -51,7 +51,7 @@ pub(super) fn background<'a>(
     } else {
         "white"
     };
-    if ThemeColor::parse(background).is_ok_and(|color| color.channel(ColorChannel::Alpha) == 1.0) {
+    if merman_model::css_color::parse(background).is_some_and(|color| color.rgba.alpha == 1.0) {
         Cow::Borrowed(background)
     } else {
         Cow::Borrowed("none")
@@ -85,60 +85,47 @@ impl MarkerCutout<'_> {
 pub(super) fn open_cutout<'a>(
     out: &mut impl SvgOutput,
     id: &'a str,
-    d: &str,
+    (d, geometry): (&str, Option<(Rect, MarkerAxes)>),
     edge: &LayoutEdge,
-    binding: &ErCssBinding,
-    canonical: bool,
+    paint: CardinalityPaint,
     work_meter: &OperationWorkMeter,
 ) -> Result<MarkerCutout<'a>> {
-    let neo = binding.render_settings.diagram_look == "neo";
     let markers = [&edge.start_marker, &edge.end_marker].map(|marker| {
         marker
             .as_deref()
-            .and_then(|marker| er_zero_marker_circle(marker, canonical, neo))
+            .and_then(|marker| er_zero_marker_circle(marker, paint.canonical, paint.neo))
     });
     if markers.iter().all(Option::is_none) {
         return Ok(MarkerCutout::None);
     }
-    work_meter.charge(d.len())?;
-    let Ok(path) = BezPath::from_svg(d) else {
-        return Ok(MarkerCutout::None);
-    };
-    let scale = if neo || canonical {
-        1.0
+    let (bounds, axes) = if let Some(geometry) = geometry {
+        geometry
     } else {
-        binding
-            .native
-            .as_ref()
-            .map_or(1.0, |style| style.connector_width)
+        work_meter.charge(d.len())?;
+        let Ok(path) = BezPath::from_svg(d) else {
+            return Ok(MarkerCutout::None);
+        };
+        (
+            path.bounding_box(),
+            marker_axes(shaft_contacts(path.segments())),
+        )
     };
-    let stroke_width = if neo {
-        binding.neo_marker_stroke_width
-    } else {
-        1.0
-    };
-    let mut terminals = [None; 2];
-    for segment in path.segments() {
-        if terminals[0].is_none() {
-            terminals[0] = circle_on_segment(segment, markers[0], scale, stroke_width);
-        }
-        if let Some(circle) = circle_on_segment(
-            segment.reverse(),
-            markers[1].map(|(offset, radius)| (-offset, radius)),
-            scale,
-            stroke_width,
-        ) {
-            terminals[1] = Some(circle);
-        }
-    }
+    let scale = paint.scale();
+    let stroke_width = paint.marker_stroke_width();
+    let terminals = [0, 1].map(|index| {
+        let (reference, forward) = axes[index]?;
+        let (offset, radius) = markers[index]?;
+        let radius = (radius - stroke_width / 2.0) * scale;
+        (radius > 0.0).then(|| Circle::new(reference + forward * (offset * scale), radius))
+    });
     if terminals.iter().all(Option::is_none) {
         return Ok(MarkerCutout::None);
     }
     // The cutout applies to the shaft and its attached markers. Keep the entire glyph viewport
     // inside the frame, then subtract the union of the circle interiors.
     let outer_margin = 57.0 * scale + stroke_width;
-    let outer = path.bounding_box().inflate(outer_margin, outer_margin);
-    if canonical {
+    let outer = bounds.inflate(outer_margin, outer_margin);
+    if paint.canonical {
         let count = open_clips(out, id, outer, terminals);
         out.checkpoint()?;
         return Ok(MarkerCutout::Clips(count));
@@ -227,24 +214,6 @@ fn write_clip(
     out.push_str(r#""/></clipPath>"#);
 }
 
-fn circle_on_segment(
-    segment: PathSeg,
-    marker: Option<(f64, f64)>,
-    scale: f64,
-    stroke_width: f64,
-) -> Option<Circle> {
-    let (offset, radius) = marker?;
-    let radius = (radius - stroke_width / 2.0) * scale;
-    if radius <= 0.0 {
-        return None;
-    }
-    let (reference, direction) = marker_axis(segment)?;
-    Some(Circle::new(
-        reference + direction * (offset * scale),
-        radius,
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,10 +245,9 @@ mod tests {
         let cutout = open_cutout(
             &mut out,
             "overlap",
-            "M0 20L20 20",
+            ("M0 20L20 20", None),
             &edge,
-            &binding,
-            true,
+            CardinalityPaint::new(&binding, true),
             &work,
         )
         .unwrap();

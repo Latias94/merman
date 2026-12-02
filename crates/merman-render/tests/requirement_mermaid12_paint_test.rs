@@ -8,7 +8,8 @@ use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
 #[test]
 fn requirement_shoal_dark_edge_labels_and_look_definitions_survive_rebasing() {
     use merman_render::svg::rebase_svg_ids;
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let source = r#"requirementDiagram
 direction LR
@@ -112,7 +113,8 @@ gradient - satisfies -> drop-shadow
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn requirement_shoal_paints_sketch_edges_and_native_arrowheads() {
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let parsed = MermaidEngine::new()
         .parse_diagram_for_render_model_sync(
@@ -139,8 +141,8 @@ fn requirement_shoal_paints_sketch_edges_and_native_arrowheads() {
     };
     let arrow_paths = [
         ("open", "M1 1L10 5L1 9", Some("none")),
-        ("filled", "M0 0.75L10 5L0 9.25Z", None),
-        ("stealth", "M0 1L10 5L0 9L2.5 5Z", None),
+        ("filled", "M0 0.75L10 5L0 9.25Z", Some("#4E5E54")),
+        ("stealth", "M0 1L10 5L0 9L2.5 5Z", Some("#4E5E54")),
     ];
     for (style, path, fill) in arrow_paths {
         let rendered = render("sketch", style);

@@ -493,6 +493,9 @@ pub fn sequence_block_widths_for_render(
         wrap_padding: settings.wrap_padding,
         note_margin: settings.note_margin,
         is_neo: settings.is_neo,
+        open_marker: prepared.native().and_then(|style| {
+            style.open_marker_layout(prepared.typography().compat_binding().svg_activation_width)
+        }),
         measurer,
         msg_text_style: &settings.msg_text_style,
         note_text_style: &settings.note_text_style,
@@ -555,6 +558,17 @@ pub fn prepare_sequence_diagram_typed_with_title_and_work_meter(
         None => SequenceTypographyPlan::resolve(effective_config),
     });
     checkpoints.checkpoint()?;
+    let native_style = native.map(|(theme, _)| {
+        Box::new(SequenceNativeStyle {
+            form: theme.form,
+            elevation: theme.elevation.clone(),
+            container: theme.roles.surface_container,
+            title: theme.roles.text_title,
+        })
+    });
+    let open_marker = native_style.as_deref().and_then(|style| {
+        style.open_marker_layout(typography.compat_binding().svg_activation_width)
+    });
     let effective_title = sequence_render_title(model.title.as_deref(), diagram_title);
     let base_text_style = typography.base_measurement_style();
     let settings =
@@ -648,6 +662,7 @@ pub fn prepare_sequence_diagram_typed_with_title_and_work_meter(
         block_label_box_width: block_label_box_metrics.width(),
         right_angles: settings.right_angles,
         is_neo: settings.is_neo,
+        open_marker,
         wrap_padding: settings.wrap_padding,
         mirror_actors: settings.mirror_actors,
         activation_width: settings.activation_width,
@@ -762,14 +777,7 @@ pub fn prepare_sequence_diagram_typed_with_title_and_work_meter(
         actor_label_footprints,
         message_metrics,
         math_sidecar,
-        native: native.map(|(theme, _)| {
-            Box::new(SequenceNativeStyle {
-                form: theme.form,
-                elevation: theme.elevation.clone(),
-                container: theme.roles.surface_container.first_color(),
-                title: theme.roles.text_title,
-            })
-        }),
+        native: native_style,
         typography,
         activation_geometry,
         css,

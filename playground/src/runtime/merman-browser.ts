@@ -23,13 +23,17 @@ import {
   exportThemePreset,
   UNAVAILABLE_DIAGRAM_DETECTION,
   validate,
+  type DiagramDetectionFacts,
   type HostTextMeasurer,
   type MermanWasmModule,
   type SvgRenderResult,
 } from "@mermanjs/web";
 
+import { resolveMermaidCanvasTone } from "../lib/mermaid-canvas-tone.ts";
+import { readMermanResolvedTheme } from "../lib/mermaid-config.ts";
+import { isMermaidThemeSelection } from "../lib/mermaid-theme-name.ts";
 import { projectError } from "./error-projection.ts";
-import { encodeMermanOptions } from "./merman-operation-input.ts";
+import { encodeMermanOptions, type ConfiguredMermanOperationInput } from "./merman-operation-input.ts";
 import { projectNavigableInlineSvg } from "./render-artifact.ts";
 import type {
   MermanDomainFacade,
@@ -65,6 +69,12 @@ function createSession(): MermanSession {
 }
 
 function createFacade(measureText: HostTextMeasurer): MermanDomainFacade {
+  function readLayout(input: ConfiguredMermanOperationInput): string {
+    return input.textMeasurementMode === "browser"
+      ? layoutJsonWithTextMeasurer(input.source, measureText, input.bindingOptionsJson)
+      : layoutJson(input.source, input.bindingOptionsJson);
+  }
+
   return {
     packageVersion: packageVersion(),
 
@@ -75,11 +85,7 @@ function createFacade(measureText: HostTextMeasurer): MermanDomainFacade {
 
     detectDiagram(input) {
       if (input.configurationError) return UNAVAILABLE_DIAGRAM_DETECTION;
-      try {
-        return detectDiagramFacts(input.configuredSource, input.bindingOptionsJson);
-      } catch {
-        return UNAVAILABLE_DIAGRAM_DETECTION;
-      }
+      return detectDiagramFacts(input.source, input.bindingOptionsJson);
     },
 
     getAsciiCapabilities: asciiCapabilities,
@@ -88,26 +94,20 @@ function createFacade(measureText: HostTextMeasurer): MermanDomainFacade {
 
     layoutJson(input) {
       assertConfiguredOperation(input);
-      return input.textMeasurementMode === "browser"
-        ? layoutJsonWithTextMeasurer(
-            input.configuredSource,
-            measureText,
-            input.bindingOptionsJson,
-          )
-        : layoutJson(input.configuredSource, input.bindingOptionsJson);
+      return readLayout(input);
     },
 
     parseJson(input) {
       assertConfiguredOperation(input);
-      return parseJson(input.configuredSource, input.bindingOptionsJson);
+      return parseJson(input.source, input.bindingOptionsJson);
     },
 
     svgPlan(input) {
       assertConfiguredOperation(input);
-      return svgPlanJson(input.configuredSource, input.bindingOptionsJson);
+      return svgPlanJson(input.source, input.bindingOptionsJson);
     },
 
-    render(input) {
+    render(input, detection) {
       const startedAt = performance.now();
       if (input.configurationError) {
         return {
@@ -119,15 +119,20 @@ function createFacade(measureText: HostTextMeasurer): MermanDomainFacade {
         };
       }
       let result: SvgRenderResult;
+      let resolvedTheme: ReturnType<typeof readMermanResolvedTheme> | undefined;
       try {
+        if (input.pendingSitePaletteIssue) {
+          resolvedTheme = readMermanResolvedTheme(readLayout(input));
+          if (resolvedTheme === "null") throw new Error(input.pendingSitePaletteIssue);
+        }
         result =
           input.textMeasurementMode === "browser"
             ? renderSvgResultWithTextMeasurer(
-                input.configuredSource,
+                input.source,
                 measureText,
                 input.bindingOptionsJson,
               )
-            : renderSvgResult(input.configuredSource, input.bindingOptionsJson);
+            : renderSvgResult(input.source, input.bindingOptionsJson);
       } catch (error) {
         return {
           artifact: null,
@@ -138,11 +143,18 @@ function createFacade(measureText: HostTextMeasurer): MermanDomainFacade {
         };
       }
       try {
+        const artifact = projectNavigableInlineSvg(result.svg);
+        const renderTime = performance.now() - startedAt;
+        const canvasTone = result.metadata.theme_outcome?.appearance ?? (
+          resolvedTheme !== undefined ? resolveMermaidCanvasTone(resolvedTheme)
+            : detection ? parityCanvasTone(input, detection, readLayout) : undefined
+        );
         return {
-          artifact: projectNavigableInlineSvg(result.svg),
+          artifact,
+          canvasTone,
           error: null,
           metadata: result.metadata,
-          renderTime: performance.now() - startedAt,
+          renderTime,
           status: "success",
         };
       } catch (error) {
@@ -156,7 +168,7 @@ function createFacade(measureText: HostTextMeasurer): MermanDomainFacade {
       }
     },
 
-    renderAscii(input) {
+    renderAscii(input, asciiOptions) {
       if (input.configurationError) {
         return {
           ascii: null,
@@ -164,15 +176,39 @@ function createFacade(measureText: HostTextMeasurer): MermanDomainFacade {
           status: "failure",
         };
       }
+      const wantsColor =
+        asciiOptions?.color_mode !== undefined && asciiOptions.color_mode !== "plain";
+      const asciiPayload =
+        asciiOptions && Object.keys(asciiOptions).length > 0
+          ? {
+              ...(asciiOptions.charset ? { charset: asciiOptions.charset } : {}),
+              ...(asciiOptions.color_mode ? { color_mode: asciiOptions.color_mode } : {}),
+              ...(asciiOptions.layout_profile
+                ? { layout_profile: asciiOptions.layout_profile }
+                : {}),
+              ...(asciiOptions.max_width !== undefined
+                ? { max_width: asciiOptions.max_width }
+                : {}),
+            }
+          : undefined;
       try {
         return {
-          ascii: renderAscii(input.configuredSource, encodeMermanOptions({
-            version: BINDING_OPTIONS_SCHEMA_VERSION,
-            site_config: input.bindingOptions.site_config,
-            fixed_unix_millis: input.bindingOptions.fixed_unix_millis,
-            fixed_local_offset_minutes: input.bindingOptions.fixed_local_offset_minutes,
-            theme: input.bindingOptions.theme,
-          }, input.themeDocumentJson)),
+          ascii: renderAscii(
+            input.source,
+            encodeMermanOptions(
+              {
+                version: BINDING_OPTIONS_SCHEMA_VERSION,
+                site_config: input.bindingOptions.site_config,
+                fixed_unix_millis: input.bindingOptions.fixed_unix_millis,
+                fixed_local_offset_minutes: input.bindingOptions.fixed_local_offset_minutes,
+                ...(wantsColor ? { theme: input.bindingOptions.theme } : {}),
+                ...(asciiPayload && Object.keys(asciiPayload).length > 0
+                  ? { ascii: asciiPayload }
+                  : {}),
+              },
+              wantsColor ? input.themeDocumentJson : null,
+            ),
+          ),
           error: null,
           status: "success",
         };
@@ -187,6 +223,32 @@ function createFacade(measureText: HostTextMeasurer): MermanDomainFacade {
 
     validate,
   };
+}
+
+function parityCanvasTone(
+  input: ConfiguredMermanOperationInput,
+  detection: DiagramDetectionFacts,
+  readLayout: (input: ConfiguredMermanOperationInput) => string,
+) {
+  const appearance = detection.appearance;
+  const declared = appearance?.state === "known" ? appearance.theme : undefined;
+  const selection = declared?.value;
+  const site = input.bindingOptions.site_config;
+  if (selection === "null") return resolveMermaidCanvasTone(site?.theme);
+  if (isMermaidThemeSelection(selection) && selection !== "auto") return resolveMermaidCanvasTone(selection);
+  if (declared === null && !Object.values(site ?? {}).some(hasScopedTheme)) {
+    return resolveMermaidCanvasTone(site?.theme);
+  }
+  try {
+    const effective = readMermanResolvedTheme(readLayout(input));
+    return resolveMermaidCanvasTone(effective === "null" ? site?.theme : effective);
+  } catch {
+    return undefined;
+  }
+}
+
+function hasScopedTheme(section: unknown): boolean {
+  return typeof section === "object" && section !== null && Object.hasOwn(section, "theme");
 }
 
 function assertConfiguredOperation(

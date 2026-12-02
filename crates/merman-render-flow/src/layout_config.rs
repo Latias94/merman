@@ -5,17 +5,21 @@ mod typography;
 
 #[cfg(feature = "diagram-agentflow")]
 pub use agentflow::project_agentflow_flowchart_config;
+pub(crate) use render::prepare_flowchart_render_config_with_root;
 pub use render::{FlowchartRenderConfig, prepare_flowchart_render_config};
 pub use typography::{FlowchartBaseTypographyPlan, FlowchartBaseTypographyStyles};
 
+use std::borrow::Cow;
+
 use merman_model::families::flowchart::FlowchartModel;
-use merman_model::presentation::PresentationConfig;
-use merman_render_core::config::{self, ConfigLookup, config_bool, config_f64, config_string};
+use merman_render_core::config::{
+    self, ConfigLookup, FontFamilyPolicy, HtmlLabelsPolicy, ResolvedRootConfig, config_bool,
+    config_f64, config_string,
+};
 use merman_render_core::text::{self, TextStyle, WrapMode};
 use merman_theme_contract::v2::Density;
 use serde_json::Value;
 
-const DEFAULT_FLOWCHART_FONT_FAMILY: &str = r#""trebuchet ms",verdana,arial,sans-serif"#;
 const DEFAULT_NODE_SPACING: f64 = 50.0;
 const DEFAULT_RANK_SPACING: f64 = 50.0;
 const DEFAULT_NODE_PADDING: f64 = 15.0;
@@ -32,6 +36,7 @@ pub const FLOWCHART_FIXED_LABEL_WRAP_WIDTH: f64 = 200.0;
 
 pub struct FlowchartConfigView<'a, C: ConfigLookup + ?Sized> {
     effective_config: &'a C,
+    root: Cow<'a, ResolvedRootConfig>,
     flowchart_config: &'a Value,
     state_config: &'a Value,
     theme_variables: &'a Value,
@@ -41,6 +46,19 @@ impl<'a, C: ConfigLookup + ?Sized> FlowchartConfigView<'a, C> {
     pub fn new(effective_config: &'a C) -> Self {
         Self {
             effective_config,
+            root: Cow::Owned(ResolvedRootConfig::from_config(effective_config)),
+            flowchart_config: effective_config.get("flowchart").unwrap_or(&Value::Null),
+            state_config: effective_config.get("state").unwrap_or(&Value::Null),
+            theme_variables: effective_config
+                .get("themeVariables")
+                .unwrap_or(&Value::Null),
+        }
+    }
+
+    pub(crate) fn with_root(effective_config: &'a C, root: &'a ResolvedRootConfig) -> Self {
+        Self {
+            effective_config,
+            root: Cow::Borrowed(root),
             flowchart_config: effective_config.get("flowchart").unwrap_or(&Value::Null),
             state_config: effective_config.get("state").unwrap_or(&Value::Null),
             theme_variables: effective_config
@@ -94,38 +112,9 @@ impl<'a, C: ConfigLookup + ?Sized> FlowchartConfigView<'a, C> {
     }
 
     pub fn font_family(&self) -> String {
-        self.font_family_source(None).map_or_else(
-            || DEFAULT_FLOWCHART_FONT_FAMILY.to_owned(),
-            |(font, _)| font,
-        )
-    }
-
-    fn font_family_source(
-        &self,
-        origins: Option<&PresentationConfig>,
-    ) -> Option<(String, &'static str)> {
-        let theme_font_family = self
-            .theme_string("fontFamily")
-            .and_then(|s| config::normalized_config_font_family(&s));
-        let top_font_family = self
-            .root_string("fontFamily")
-            .and_then(|s| config::normalized_config_font_family(&s));
-
-        match (top_font_family, theme_font_family) {
-            // Only a generated default mirrors the root font. An authored default
-            // remains an explicit theme font, just like every other authored stack.
-            (Some(top), Some(theme))
-                if theme == DEFAULT_FLOWCHART_FONT_FAMILY
-                    && origins.is_none_or(|config| {
-                        !config.explicit_config_owns_path("themeVariables.fontFamily")
-                    }) =>
-            {
-                Some((top, "fontFamily"))
-            }
-            (_, Some(theme)) => Some((theme, "themeVariables.fontFamily")),
-            (Some(top), None) => Some((top, "fontFamily")),
-            (None, None) => None,
-        }
+        self.root
+            .font_family_css(FontFamilyPolicy::FlowchartGeneratedThemeAware)
+            .to_owned()
     }
 
     pub fn render_font_size(&self) -> f64 {
@@ -212,28 +201,19 @@ impl<'a, C: ConfigLookup + ?Sized> FlowchartConfigView<'a, C> {
         // Mermaid 11.15 node shapes use `evaluate(getConfig()?.htmlLabels)` in labelHelper, while
         // edge and cluster labels use `getEffectiveHtmlLabels(...)` and still honor the deprecated
         // `flowchart.htmlLabels` fallback.
-        self.root_bool("htmlLabels").unwrap_or(true)
+        self.root
+            .html_labels_with(HtmlLabelsPolicy::RootDefaultTrue)
     }
 
     pub fn effective_html_labels(&self) -> bool {
-        self.root_bool("htmlLabels")
-            .or_else(|| self.flowchart_bool("htmlLabels"))
-            .unwrap_or(true)
+        self.root.html_labels_with(HtmlLabelsPolicy::Effective)
     }
 
     pub fn swimlane_title_html_labels(&self) -> bool {
         // Mermaid 11.16's dedicated Swimlane cluster renderer bypasses the root-level setting and
         // calls `evaluate(siteConfig.flowchart.htmlLabels)` directly.
-        match self.flowchart_config.get("htmlLabels") {
-            None => true,
-            Some(Value::Bool(false) | Value::Null) => false,
-            Some(Value::Number(value)) => value.as_f64() != Some(0.0),
-            Some(Value::String(value)) => !matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "false" | "null" | "0"
-            ),
-            Some(_) => true,
-        }
+        self.root
+            .html_labels_with(HtmlLabelsPolicy::EvaluateFlowchart)
     }
 
     pub fn node_wrap_mode(&self) -> WrapMode {
@@ -296,20 +276,12 @@ impl<'a, C: ConfigLookup + ?Sized> FlowchartConfigView<'a, C> {
             .unwrap_or(0.0)
     }
 
-    fn root_bool(&self, key: &str) -> Option<bool> {
-        config_bool(self.effective_config, &[key])
-    }
-
     fn flowchart_bool(&self, key: &str) -> Option<bool> {
         config_bool(self.flowchart_config, &[key])
     }
 
     fn root_string(&self, key: &str) -> Option<String> {
         config_string(self.effective_config, &[key])
-    }
-
-    fn theme_string(&self, key: &str) -> Option<String> {
-        config_string(self.theme_variables, &[key])
     }
 
     fn flowchart_compat_f64(&self, key: &str) -> Option<f64> {

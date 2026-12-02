@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    source_style::{OrderedShapeStyle, PreparedSourceStyle, check_style_allocation},
+    *,
+};
 use merman_model::families::usecase::{
     UsecaseArrowType, UsecaseJsonInfinity, UsecaseJsonNode, UsecaseNodeKind,
     UsecaseRelationshipType,
@@ -187,39 +190,70 @@ pub(super) fn text_style(config: &Value, actor: Option<bool>) -> TextStyle {
     }
 }
 
-fn styles(
-    model: &UsecaseDiagramModel,
+type StyleValues<'a> = indexmap::IndexMap<&'a str, &'a str>;
+
+fn styles<'a>(
+    model: &'a UsecaseDiagramModel,
     classes: &[String],
-    inline: &[String],
-) -> indexmap::IndexMap<String, String> {
-    let mut values = indexmap::IndexMap::new();
+    inline: &'a [String],
+    mut shape_css: Option<&mut OrderedShapeStyle<'a>>,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<StyleValues<'a>> {
+    let mut values = StyleValues::new();
     for name in std::iter::once("default").chain(classes.iter().map(String::as_str)) {
         if let Some(definition) = model
             .class_defs
             .iter()
             .find(|definition| definition.id == name)
         {
-            apply_inline_styles(&mut values, &definition.styles);
+            apply_inline_styles(
+                &mut values,
+                &definition.styles,
+                shape_css.as_deref_mut(),
+                work,
+            )?;
         }
     }
-    apply_inline_styles(&mut values, inline);
-    values
+    apply_inline_styles(&mut values, inline, shape_css, work)?;
+    Ok(values)
 }
 
-fn apply_inline_styles(values: &mut indexmap::IndexMap<String, String>, inline: &[String]) {
+fn apply_inline_styles<'a>(
+    values: &mut StyleValues<'a>,
+    inline: &'a [String],
+    mut shape_css: Option<&mut OrderedShapeStyle<'a>>,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<()> {
+    use merman_render_core::mermaid_style::{is_label_style_key, parse_style_declaration};
     for item in inline {
-        if let Some(declaration) = merman_render_core::mermaid_style::parse_style_declaration(item)
-        {
-            values.insert(
-                declaration.property_source().to_owned(),
-                declaration.source_value().to_owned(),
-            );
+        if shape_css.is_some() {
+            work.charge_adapter(1 + item.len().div_ceil(64))?;
+        }
+        if let Some(declaration) = parse_style_declaration(item) {
+            let property = declaration.property_source();
+            if let Some(css) = shape_css.as_deref_mut() {
+                if !is_label_style_key(declaration.property()) {
+                    css.push(&declaration, work)?;
+                }
+                if values.len() == values.capacity() && !values.contains_key(property) {
+                    check_style_allocation(values.try_reserve(1), work)?;
+                }
+            }
+            values.insert(property, declaration.source_value());
         }
     }
+    Ok(())
 }
 
-fn shape_style(styles: &indexmap::IndexMap<String, String>) -> String {
-    styles
+fn shape_style_for(
+    ordered: Option<OrderedShapeStyle<'_>>,
+    styles: &StyleValues<'_>,
+    work: &OperationLayoutWorkControl,
+) -> Result<PreparedSourceStyle> {
+    if let Some(ordered) = ordered {
+        return ordered.finish(work);
+    }
+    let css = styles
         .iter()
         .filter(|(key, _)| !merman_render_core::mermaid_style::is_label_style_key(key))
         .map(|(key, value)| {
@@ -228,13 +262,48 @@ fn shape_style(styles: &indexmap::IndexMap<String, String>) -> String {
                 value.trim_end_matches("!important").trim()
             )
         })
-        .collect()
+        .collect();
+    Ok(PreparedSourceStyle::unmetered(css))
+}
+
+fn edge_stroke_geometry(style: &str, default_width: f64) -> (f64, bool) {
+    use merman_render_core::mermaid_style::{
+        CssCascadedValue, CssDeclarationWinner, visit_parsed_style_declarations,
+    };
+
+    let mut width_decl = None;
+    let mut dash = None;
+    visit_parsed_style_declarations(style, |declaration| {
+        if declaration.property() == "stroke-width"
+            && declaration.svg_number_or_px().is_none()
+            && !matches!(
+                declaration.value().trim().to_ascii_lowercase().as_str(),
+                "initial" | "inherit" | "unset" | "revert"
+            )
+        {
+            return;
+        }
+        CssDeclarationWinner::observe(&mut width_decl, "stroke-width", &declaration);
+        CssDeclarationWinner::observe(&mut dash, "stroke-dasharray", &declaration);
+    });
+    let width = match width_decl.map(|winner| winner.value(true)) {
+        Some(CssCascadedValue::Specified(value)) => {
+            let mut parsed = None;
+            visit_parsed_style_declarations(&format!("stroke-width:{value}"), |declaration| {
+                parsed = declaration.svg_number_or_px();
+            });
+            parsed.unwrap_or(default_width)
+        }
+        Some(CssCascadedValue::Initial) => 1.0,
+        Some(CssCascadedValue::Inherited | CssCascadedValue::Unresolved) | None => default_width,
+    };
+    (width.max(0.0), dash.is_none())
 }
 
 fn styled(
     inherited: &TextStyle,
     element_defaults: Option<&TextStyle>,
-    styles: &indexmap::IndexMap<String, String>,
+    styles: &StyleValues<'_>,
     root_font_size: f64,
 ) -> TextStyle {
     let mut cascade = merman_render_core::mermaid_style::TextStyleCascade::new(
@@ -273,7 +342,7 @@ struct LabelContext<'a> {
     math_renderer: Option<&'a (dyn merman_render_core::math::MathRenderer + Send + Sync)>,
     formula_occurrences: (&'static str, &'a Cell<usize>),
     foreground: &'a str,
-    styles: &'a indexmap::IndexMap<String, String>,
+    styles: &'a StyleValues<'a>,
     root_font_size: f64,
     layered: bool,
     authored_html: bool,
@@ -512,7 +581,7 @@ fn label(
             .styles
             .iter()
             .filter(|(key, _)| merman_render_core::mermaid_style::is_label_style_key(key))
-            .map(|(key, value)| (key.clone(), value.clone()))
+            .map(|(&key, &value)| (key.to_owned(), value.to_owned()))
             .collect(),
     })
 }
@@ -713,7 +782,7 @@ pub(super) fn prepare_layered_boundary_labels(
     let formula_counter = Cell::new(0);
     for (plan, boundary) in boundaries.zip(&model.boundaries) {
         work.charge_adapter(plan.source_label.len().max(1))?;
-        let css = styles(model, &boundary.classes, &boundary.styles);
+        let css = styles(model, &boundary.classes, &boundary.styles, None, work)?;
         let style = styled(&css_binding.generic_font, None, &css, root_font_size);
         // The solver reserved the unwrapped plain title. The cluster painter uses a new
         // createText call at its default width and Markdown mode for every title.
@@ -798,7 +867,10 @@ fn measure_pass(
             .filter(|node| (node.kind == UsecaseNodeKind::Actor) == actor)
         {
             work.charge_adapter(1)?;
-            let css = styles(model, &node.classes, &node.styles);
+            let mut shape_css = css_binding
+                .source_css_cascade
+                .then(OrderedShapeStyle::default);
+            let css = styles(model, &node.classes, &node.styles, shape_css.as_mut(), work)?;
             let role_font = if actor {
                 &css_binding.actor_font
             } else {
@@ -937,9 +1009,11 @@ fn measure_pass(
             } else {
                 width
             };
+            let source_style = shape_style_for(shape_css, &css, work)?;
             nodes.push(UsecaseNodePlan {
                 id: node.id.clone(),
-                source_style: shape_style(&css),
+                source_style: source_style.css,
+                _source_style_retained: source_style.retained,
                 parent: node.parent_id.clone(),
                 source_label,
                 label: main,
@@ -960,7 +1034,10 @@ fn measure_pass(
     let generic = &css_binding.generic_font;
     for note in &model.notes {
         work.charge_adapter(1)?;
-        let css = styles(model, &[], &[]);
+        let mut shape_css = css_binding
+            .source_css_cascade
+            .then(OrderedShapeStyle::default);
+        let css = styles(model, &[], &[], shape_css.as_mut(), work)?;
         let style = styled(generic, None, &css, root_font_size);
         let label_context = LabelContext {
             config: full_config,
@@ -982,9 +1059,11 @@ fn measure_pass(
             &label_context,
             work,
         )?;
+        let source_style = shape_style_for(shape_css, &css, work)?;
         nodes.push(UsecaseNodePlan {
             id: note.id.clone(),
-            source_style: shape_style(&css),
+            source_style: source_style.css,
+            _source_style_retained: source_style.retained,
             parent: None,
             width: main.metrics.width + 20.0,
             height: main.metrics.height + 20.0,
@@ -1003,7 +1082,10 @@ fn measure_pass(
     }
     for node in &model.json_nodes {
         work.charge_adapter(1)?;
-        let css = styles(model, &node.classes, &node.styles);
+        let mut shape_css = css_binding
+            .source_css_cascade
+            .then(OrderedShapeStyle::default);
+        let css = styles(model, &node.classes, &node.styles, shape_css.as_mut(), work)?;
         let style = styled(generic, None, &css, root_font_size);
         let label_context = LabelContext {
             config: full_config,
@@ -1062,14 +1144,20 @@ fn measure_pass(
         value_width += (inner_width - key_width - value_width).max(0.0);
         let title_height = main.metrics.height + 8.0;
         let inner_height = title_height + rows.iter().map(|row| row.height).sum::<f64>();
-        let border_width = css
-            .get("stroke-width")
-            .and_then(|value| value.trim_end_matches("px").parse::<f64>().ok())
-            .filter(|value| value.is_finite() && *value >= 0.0)
-            .unwrap_or(1.0);
+        let border_width = shape_css.as_ref().map_or_else(
+            || {
+                css.get("stroke-width")
+                    .and_then(|value| value.trim_end_matches("px").parse::<f64>().ok())
+                    .filter(|value| value.is_finite() && *value >= 0.0)
+                    .unwrap_or(1.0)
+            },
+            OrderedShapeStyle::stroke_width,
+        );
+        let source_style = shape_style_for(shape_css, &css, work)?;
         nodes.push(UsecaseNodePlan {
             id: node.id.clone(),
-            source_style: shape_style(&css),
+            source_style: source_style.css,
+            _source_style_retained: source_style.retained,
             parent: None,
             source_label: main.text.clone(),
             label: main,
@@ -1094,7 +1182,16 @@ fn measure_pass(
     }
     for boundary in &model.boundaries {
         work.charge_adapter(1)?;
-        let css = styles(model, &boundary.classes, &boundary.styles);
+        let mut shape_css = css_binding
+            .source_css_cascade
+            .then(OrderedShapeStyle::default);
+        let css = styles(
+            model,
+            &boundary.classes,
+            &boundary.styles,
+            shape_css.as_mut(),
+            work,
+        )?;
         let style = styled(generic, None, &css, root_font_size);
         let label_context = LabelContext {
             config: full_config,
@@ -1123,9 +1220,11 @@ fn measure_pass(
             &label_context,
             work,
         )?;
+        let source_style = shape_style_for(shape_css, &css, work)?;
         nodes.push(UsecaseNodePlan {
             id: boundary.id.clone(),
-            source_style: shape_style(&css),
+            source_style: source_style.css,
+            _source_style_retained: source_style.retained,
             parent: None,
             width: main.metrics.width + 20.0,
             height: main.metrics.height + if boundary.package { 50.0 } else { 40.0 },
@@ -1147,7 +1246,10 @@ fn measure_pass(
         work.charge_adapter(1)?;
         #[cfg(feature = "layout-grid")]
         let edge_slot = edges.len();
-        let mut css = styles(model, &edge.classes, &[]);
+        let mut shape_css = css_binding
+            .source_css_cascade
+            .then(OrderedShapeStyle::default);
+        let mut css = styles(model, &edge.classes, &[], shape_css.as_mut(), work)?;
         // Mermaid selects Neo marker margins from class styles before inline edge styles.
         let source_animated = css
             .iter()
@@ -1164,7 +1266,7 @@ fn measure_pass(
                 inline.map(String::as_str)
             } else {
                 css.get("stroke")
-                    .map(String::as_str)
+                    .copied()
                     .or_else(|| inline.and_then(|style| style.strip_prefix("stroke:")))
             };
             if let Some(stroke) = stroke {
@@ -1174,7 +1276,7 @@ fn measure_pass(
         } else {
             None
         };
-        apply_inline_styles(&mut css, &edge.styles);
+        apply_inline_styles(&mut css, &edge.styles, shape_css.as_mut(), work)?;
         let label_context = LabelContext {
             config: full_config,
             measurer,
@@ -1223,13 +1325,24 @@ fn measure_pass(
                 )
             }
         };
+        let source_style = shape_style_for(shape_css, &css, work)?;
+        let animated = edge.animate || edge.animation.is_some() || source_animated;
+        let (stroke_width, default_dash) = if css_binding.source_css_cascade {
+            work.charge_adapter(source_style.css.len().div_ceil(16))?;
+            edge_stroke_geometry(&source_style.css, css_binding.connector_width)
+        } else {
+            (css_binding.connector_width, true)
+        };
         edges.push(UsecaseEdgePlan {
-            source_style: shape_style(&css),
+            source_style: source_style.css,
+            _source_style_retained: source_style.retained,
+            stroke_width,
+            solid_marker_stem: dotted && !animated && default_dash && stroke_width > 0.0,
             #[cfg(feature = "layout-layered")]
             layered_marker_stroke,
             // Mermaid's marker margin decision observes compiled class animation, excluding
             // inline path styles. Prepare that decision alongside the edge's other source facts.
-            animated: edge.animate || edge.animation.is_some() || source_animated,
+            animated,
             original_id: None,
             self_loop_node: None,
             dagre_recursive: false,
@@ -1285,6 +1398,9 @@ fn measure_pass(
         work.charge_adapter(1)?;
         edges.push(UsecaseEdgePlan {
             source_style: String::new(),
+            _source_style_retained: None,
+            stroke_width: css_binding.connector_width,
+            solid_marker_stem: false,
             #[cfg(feature = "layout-layered")]
             layered_marker_stroke: None,
             animated: false,
@@ -1504,6 +1620,162 @@ mod tests {
         }
     }
 
+    fn shared_style_model(declarations: Vec<String>) -> UsecaseDiagramModel {
+        let mut model = styled_model();
+        model.class_defs.truncate(1);
+        model.class_defs[0].styles = declarations;
+        model.relationships.clear();
+        for node in &mut model.nodes {
+            node.classes.clear();
+            node.styles.clear();
+        }
+        model
+    }
+
+    fn measure_native_styles(
+        model: &UsecaseDiagramModel,
+        meter: &Arc<OperationWorkMeter>,
+    ) -> Result<Vec<UsecaseNodePlan>> {
+        let config = json!({"htmlLabels": false});
+        let mut css = UsecaseCssBinding::new(&config);
+        css.source_css_cascade = true;
+        measure(
+            model,
+            &crate::test_support::presentation_config(config),
+            &css,
+            &DeterministicTextMeasurer::default(),
+            None,
+            &mut OperationLayoutWorkControl::new(Arc::clone(meter)),
+            #[cfg(feature = "layout-grid")]
+            None,
+        )
+        .map(|(nodes, _)| nodes)
+    }
+
+    #[test]
+    fn native_source_styles_coalesce_shared_resets_and_keep_opaque_css_order() {
+        let declarations = (0..64)
+            .flat_map(|_| ["fill:#111111", "stroke-width:2px", "all:initial"])
+            .chain([
+                "fill:var(--panel)",
+                "--panel:#102030",
+                "mask-image:var(--before) !important",
+                "all:initial !important",
+                "mask-image:var(--after) !important",
+                "sTrOkE-wIdTh:8px !important",
+                "stroke-width:bogus !important",
+                "--panel:#405060 !important",
+            ])
+            .map(str::to_owned)
+            .collect();
+        let model = shared_style_model(declarations);
+        let meter = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::default()));
+        for node in measure_native_styles(&model, &meter).unwrap() {
+            let style = node.source_style.as_str();
+            assert_eq!(style.matches(';').count(), 25, "{style}");
+            assert!(style.starts_with("fill:var(--panel) !important;--panel:#102030 !important;"));
+            assert!(style.contains("mask-image:var(--before) !important;fill:black !important;"));
+            assert!(style.contains("mask:none !important;clip-path:none !important;"));
+            assert!(style.ends_with(concat!(
+                "mask-image:var(--after) !important;sTrOkE-wIdTh:8px !important;",
+                "stroke-width:bogus !important;--panel:#405060 !important;"
+            )));
+        }
+    }
+
+    #[test]
+    fn native_source_styles_charge_shared_declaration_work() {
+        use merman_model::{CancelReason, OperationControl, OperationPhase};
+        use merman_render_core::resources::{ResourceLimitId, ResourceLimitPhase};
+
+        let model = shared_style_model(vec!["all:initial".to_owned(); 64]);
+        let policy = RenderResourcePolicy::constrained()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 8)
+            .unwrap();
+        let control = OperationControl::new();
+        let meter = Arc::new(OperationWorkMeter::new_with_control(
+            policy,
+            control.clone(),
+        ));
+        assert!(matches!(
+            measure_native_styles(&model, &meter),
+            Err(Error::ResourceLimitExceeded(limit))
+                if limit.limit == ResourceLimitId::MaxLayoutWorkUnits.as_str()
+                    && limit.phase == ResourceLimitPhase::LayoutModel
+                    && limit.actual > limit.max
+                    && limit.max == 8
+        ));
+        assert_eq!(meter.prepared_text_retained_bytes(), 0);
+
+        let control = OperationControl::new();
+        let meter = Arc::new(OperationWorkMeter::new_with_control(
+            policy,
+            control.clone(),
+        ));
+        control.cancel();
+        assert!(matches!(
+            measure_native_styles(&model, &meter),
+            Err(Error::Cancelled(cancelled))
+                if cancelled.phase == OperationPhase::Layout && cancelled.reason == CancelReason::Requested
+        ));
+        assert_eq!(meter.used(), 0);
+    }
+
+    #[test]
+    fn native_source_styles_admit_retained_bytes_across_elements() {
+        use merman_render_core::resources::{
+            RenderResourceProfile, ResourceLimitId, ResourceLimitOverride, ResourceLimitPhase,
+        };
+
+        let model = shared_style_model(vec!["stroke-width:8px".to_owned()]);
+        let policy = RenderResourcePolicy::constrained();
+        let meter = Arc::new(OperationWorkMeter::new(policy));
+        let mut nodes = measure_native_styles(&model, &meter).unwrap();
+        assert_eq!(nodes.len(), 2);
+        assert!(
+            nodes
+                .iter()
+                .all(|node| node.source_style.as_str() == "stroke-width:8px !important;")
+        );
+        let bytes = meter.prepared_text_retained_bytes();
+        assert!(bytes >= 2 * "stroke-width:8px !important;".len());
+
+        let last = nodes.pop().unwrap();
+        assert_eq!(meter.prepared_text_retained_bytes(), bytes);
+        drop(nodes);
+        assert_eq!(meter.prepared_text_retained_bytes(), bytes / 2);
+        drop(last);
+        assert_eq!(meter.prepared_text_retained_bytes(), 0);
+
+        let id = ResourceLimitId::MaxPreparedTextRetainedBytes;
+        let exact = Arc::new(OperationWorkMeter::new(
+            policy.with_limit(id, bytes).unwrap(),
+        ));
+        let nodes = measure_native_styles(&model, &exact).unwrap();
+        assert_eq!(exact.prepared_text_retained_bytes(), bytes);
+        drop(nodes);
+
+        let below = Arc::new(OperationWorkMeter::new(
+            policy.with_limit(id, bytes - 1).unwrap(),
+        ));
+        let Err(Error::ResourceLimitExceeded(error)) = measure_native_styles(&model, &below) else {
+            panic!("the second style should exceed the cumulative retained-byte limit");
+        };
+        assert_eq!(error.phase, ResourceLimitPhase::LayoutModel);
+        assert_eq!(error.limit, id.as_str());
+        assert_eq!(error.profile, RenderResourceProfile::Constrained);
+        assert_eq!(error.actual, bytes);
+        assert_eq!(error.max, bytes - 1);
+        assert_eq!(
+            error.explicit_overrides,
+            [ResourceLimitOverride {
+                id,
+                value: bytes - 1
+            }]
+        );
+        assert_eq!(below.prepared_text_retained_bytes(), 0);
+    }
+
     #[cfg(feature = "layout-dagre")]
     #[test]
     fn self_loop_projection_keeps_original_prepared_style_on_all_segments() {
@@ -1543,6 +1815,63 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(helpers.len(), 2);
         assert!(helpers.iter().all(|node| node.source_style.is_empty()));
+    }
+
+    #[cfg(feature = "layout-dagre")]
+    #[test]
+    fn native_self_loop_style_copies_observe_retained_budget() {
+        use merman_render_core::resources::ResourceLimitId;
+
+        let mut model = styled_model();
+        model.class_defs.clear();
+        for node in &mut model.nodes {
+            node.styles.clear();
+        }
+        model.relationships[0].target = "A".into();
+        let config = json!({"htmlLabels": false});
+        let mut css = UsecaseCssBinding::new(&config);
+        css.source_css_cascade = true;
+        let config = crate::test_support::presentation_config(config);
+        let measure_loop = |policy| {
+            let meter = Arc::new(OperationWorkMeter::new(policy));
+            let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
+            let (nodes, edges) = measure(
+                &model,
+                &config,
+                &css,
+                &DeterministicTextMeasurer::default(),
+                None,
+                &mut work,
+                #[cfg(feature = "layout-grid")]
+                None,
+            )
+            .unwrap();
+            (nodes, edges, work, meter)
+        };
+
+        let policy = RenderResourcePolicy::constrained();
+        let (mut nodes, mut edges, mut work, meter) = measure_loop(policy);
+        let single = meter.prepared_text_retained_bytes();
+        super::super::dagre::expand_self_loops(
+            &mut nodes,
+            &mut edges,
+            &css.generic_font,
+            &mut work,
+        )
+        .unwrap();
+        assert_eq!(edges.len(), 3);
+        assert_eq!(meter.prepared_text_retained_bytes(), 3 * single);
+        drop(edges);
+        assert_eq!(meter.prepared_text_retained_bytes(), 0);
+
+        let id = ResourceLimitId::MaxPreparedTextRetainedBytes;
+        let (mut nodes, mut edges, mut work, meter) =
+            measure_loop(policy.with_limit(id, 3 * single - 1).unwrap());
+        assert!(matches!(
+            super::super::dagre::expand_self_loops(&mut nodes, &mut edges, &css.generic_font, &mut work),
+            Err(Error::ResourceLimitExceeded(limit)) if limit.limit == id.as_str()
+        ));
+        assert_eq!(meter.prepared_text_retained_bytes(), 0);
     }
 
     #[cfg(feature = "layout-dagre")]

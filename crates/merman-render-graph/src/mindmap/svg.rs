@@ -341,13 +341,7 @@ fn mindmap_css(
         } else {
             c_scale.as_str()
         };
-        let neo_text_label = if theme == "redux" || theme == "redux-dark" {
-            node_border
-        } else if theme == "neutral" {
-            binding.neutral_label.as_str()
-        } else {
-            c_scale_label.as_str()
-        };
+        let neo_text_label = binding.branch_label_ink(i, true);
         let _ = write!(
             out,
             r#"#{} .section-{} rect,#{} .section-{} path,#{} .section-{} circle,#{} .section-{} polygon,#{} .section-{} path{{fill:{};}}"#,
@@ -427,11 +421,7 @@ fn mindmap_css(
     }
 
     // Root section overrides.
-    let root_span = if theme.contains("redux") {
-        node_border
-    } else {
-        root_label.as_str()
-    };
+    let root_span = binding.root_html_label_ink(false);
     let _ = write!(
         out,
         r#"#{} .section-root rect,#{} .section-root path,#{} .section-root circle,#{} .section-root polygon{{fill:{};}}"#,
@@ -468,13 +458,7 @@ fn mindmap_css(
     } else {
         root_fill.as_str()
     };
-    let neo_root_text = if theme.contains("redux") {
-        node_border
-    } else if theme == "neutral" {
-        binding.neutral_label.as_str()
-    } else {
-        binding.sections[0].label.as_str()
-    };
+    let neo_root_text = binding.root_html_label_ink(true);
     let _ = write!(
         out,
         r#"#{} [data-look="neo"].mindmap-node.section-root rect,#{} [data-look="neo"].mindmap-node.section-root path,#{} [data-look="neo"].mindmap-node.section-root circle,#{} [data-look="neo"].mindmap-node.section-root polygon{{fill:{};}}"#,
@@ -522,7 +506,7 @@ fn write_mindmap_edge_label(
     edge_id: &str,
     config: &PresentationConfig,
 ) -> Result<()> {
-    if !config::config_effective_html_labels(config.as_value()) {
+    if !config::config_effective_html_labels(config) {
         let _ = write!(
             out,
             r#"<g class="edgeLabel"><g class="label" data-id="{}" transform="translate(0, 0)">"#,
@@ -688,6 +672,7 @@ pub fn render_mindmap_diagram_svg_for_target(
         appearance,
         prepared_labels,
         routing,
+        ..
     } = prepared;
     let (binding, native) = match appearance {
         MindmapAppearance::Mermaid(binding) => (Some(binding.as_ref()), None),
@@ -725,7 +710,7 @@ pub fn render_mindmap_diagram_svg_for_target(
             max_node_width_px,
         } = spec;
 
-        if !config::config_effective_html_labels(config.as_value()) {
+        if !config::config_effective_html_labels(config) {
             let source = super::mindmap_svg_label_source(text);
             let _ = write!(
                 out,
@@ -805,32 +790,29 @@ pub fn render_mindmap_diagram_svg_for_target(
             fmt_into(out, max_node_width_px);
             out.push_str("px; text-align: center;");
         }
-        let has_math = math::contains_delimited_math(text);
+        let unprepared_math = prepared_xhtml.is_none() && math::contains_delimited_math(text);
         out.push_str(r#""><span class="nodeLabel markdown-node-label""#);
-        if has_math {
+        if unprepared_math {
             out.push(' ');
             out.push_str(math::BROWSER_ONLY_MATH_NATIVE_UNAVAILABLE_ATTRIBUTE);
         }
         out.push('>');
         out.checkpoint()?;
 
-        let parse_work = std::cell::Cell::new(0);
-        let work_meter = context.work_meter;
-        let sink = html::HtmlSanitizeSink::new(
-            work_meter
-                .policy()
-                .value(ResourceLimitId::MaxSvgBytes)
-                .unwrap_or(usize::MAX),
-            work_meter,
-            &parse_work,
-            merman_model::OperationPhase::Emit,
-        );
-
-        fn escape_amp_preserving_entities(raw: &str) -> String {
-            normalize_html_entities_for_xml(raw).into_owned()
-        }
-
-        if has_math {
+        if let Some(html) = prepared_xhtml {
+            out.push_str(html);
+        } else if unprepared_math {
+            let parse_work = std::cell::Cell::new(0);
+            let work_meter = context.work_meter;
+            let sink = html::HtmlSanitizeSink::new(
+                work_meter
+                    .policy()
+                    .value(ResourceLimitId::MaxSvgBytes)
+                    .unwrap_or(usize::MAX),
+                work_meter,
+                &parse_work,
+                merman_model::OperationPhase::Emit,
+            );
             let html = context
                 .math_renderer
                 .and_then(|renderer| renderer.render_html_label(text, config))
@@ -842,12 +824,11 @@ pub fn render_mindmap_diagram_svg_for_target(
                 merman_markup::sanitize::sanitize_xhtml_with_sink(&html, config.as_config(), &sink),
                 work_meter,
             )?;
-            out.push_str(&escape_amp_preserving_entities(&html));
+            out.push_str(&normalize_html_entities_for_xml(&html));
         } else {
-            let html = prepared_xhtml.ok_or_else(|| Error::InvalidModel {
+            return Err(Error::InvalidModel {
                 message: "Mindmap HTML label is missing its prepared fragment".to_string(),
-            })?;
-            out.push_str(html);
+            });
         }
 
         out.push_str("</span></div></foreignObject></g>");
@@ -909,9 +890,8 @@ pub fn render_mindmap_diagram_svg_for_target(
 
     let _g_viewbox = timing.section(&mut timings.viewbox);
 
-    let padding = config::config_f64(config.as_value(), &["mindmap", "padding"]).unwrap_or(10.0);
-    let use_max_width =
-        config::config_bool(config.as_value(), &["mindmap", "useMaxWidth"]).unwrap_or(true);
+    let padding = config::config_f64(config, &["mindmap", "padding"]).unwrap_or(10.0);
+    let use_max_width = config::config_bool(config, &["mindmap", "useMaxWidth"]).unwrap_or(true);
     let mut viewport_bounds =
         mindmap_viewport_bounds_from_layout(layout, model).or_else(|| layout.bounds.clone());
     let title_text = if let Some(title) = diagram_title.filter(|title| !title.trim().is_empty()) {
@@ -1273,9 +1253,7 @@ pub fn render_mindmap_diagram_svg_for_target(
         let class = format!("node {}", node_classes.trim());
         let native_look = super::mindmap_node_look(&n.look, config.as_value());
         let look = binding.map_or_else(|| native_look.as_str(), |style| style.model_look(&n.look));
-        let is_root = node_classes
-            .split_whitespace()
-            .any(|class| class == "section-root");
+        let is_root = super::mindmap_node_is_root(n);
         let data_look_attr = mindmap_data_look_attr(look);
         let node_dom_id = mindmap_dom_id(diagram_id, &n.dom_id);
         let _ = write!(
@@ -1285,15 +1263,12 @@ pub fn render_mindmap_diagram_svg_for_target(
             dom_id = escape_attr(&node_dom_id),
         );
         let native_ink = if let Some(theme) = native {
-            let ink = if is_root {
+            let ink = theme.node_ink(is_root, n.section);
+            if is_root {
                 out.push_str(r#" data-merman-mindmap-root="true""#);
-                theme.on_emphasis
             } else if let Some(slot) = theme.branch_slot(n.section) {
                 let _ = write!(&mut out, r#" data-merman-mindmap-branch="{slot}""#);
-                theme.data.fill_ink(slot)
-            } else {
-                theme.primary
-            };
+            }
             let _ = write!(&mut out, r#" fill="{ink}" color="{ink}""#);
             Some(ink)
         } else {

@@ -124,7 +124,14 @@ pub(super) fn place(
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Vec<(EdgePlacement, LoopPlan)>> {
     work.charge_adapter(placements.len())?;
-    let mut ports = HashMap::<usize, BlockLoopPorts>::new();
+    let loop_count = placements
+        .iter()
+        .filter(|placement| placement.is_loop())
+        .count();
+    if loop_count == 0 {
+        return Ok(Vec::new());
+    }
+    let mut ports: HashMap<usize, BlockLoopPorts> = work.try_hash_map(loop_count)?;
     for placement in placements.iter().filter(|placement| placement.is_loop()) {
         let edge = &model.edges[placement.occurrence];
         ports
@@ -132,12 +139,9 @@ pub(super) fn place(
             .or_default()
             .add(routing_metrics(placement.markers(edge)));
     }
-    if ports.is_empty() {
-        return Ok(Vec::new());
-    }
     work.charge_adapter(placements.len())?;
-    let mut plans = Vec::new();
-    let mut nodes = HashMap::new();
+    let mut plans = work.try_vec_with_capacity(loop_count)?;
+    let mut nodes: HashMap<usize, Option<NodeLoops>> = work.try_hash_map(ports.len())?;
     let mut scratch = route_paint::RoutePaintScratch::default();
     for &placement in placements.iter().filter(|placement| placement.is_loop()) {
         let index = placement.bodies[0] as usize;
@@ -472,10 +476,11 @@ fn plan_exterior_loop(
             ends,
             label: None,
         };
-        let marker_walls = request.marker_walls().into_iter().flatten().collect();
-        let solved = request.solve(inner.into_iter());
+        let mut marker_walls = work.try_vec_with_capacity(2)?;
+        marker_walls.extend(request.marker_walls().into_iter().flatten());
+        let solved = request.solve([&inner, &[]], work)?;
         work.charge_adapter(solved.points.len())?;
-        let Some(route) = solved.paint(style, None, scratch)? else {
+        let Some(route) = solved.paint(style, None, scratch, None)? else {
             continue;
         };
         let reach = caption
@@ -488,23 +493,24 @@ fn plan_exterior_loop(
             .max(body.y0 - reach.y0);
         lane.next_outset = footprint.next_outset(reach);
         lane.placed += 1;
-        return Ok(Some(LoopPlan {
-            route,
-            points: solved
+        let mut points = work.try_vec_with_capacity(solved.points.len())?;
+        points.extend(
+            solved
                 .points
                 .into_iter()
-                .map(|p| layout_point(knot_point(p)))
-                .collect(),
+                .map(|p| layout_point(knot_point(p))),
+        );
+        let mut shaft_walls = work.try_vec_with_capacity(4)?;
+        shaft_walls.extend(leads.into_iter().chain(outer).map(|rect| Wall {
+            rect,
+            owner: ObstacleOwner::EdgeLabel(placement.occurrence),
+        }));
+        return Ok(Some(LoopPlan {
+            route,
+            points,
             caption,
             marker_walls,
-            shaft_walls: leads
-                .into_iter()
-                .chain(outer)
-                .map(|rect| Wall {
-                    rect,
-                    owner: ObstacleOwner::EdgeLabel(placement.occurrence),
-                })
-                .collect(),
+            shaft_walls,
         }));
     }
     Ok(None)
@@ -619,6 +625,9 @@ fn marker_clears_outline(
     // Point markers taper to the known contact. Circle and cross markers stand off from it.
     let front_is_clear = if marker.front > 0.0 {
         !contains(shape, reference)
+    } else if marker.canonical().is_some() {
+        // A filled canonical point is already on the contour; ignore float noise there.
+        !contains(shape, reference + outward * 1e-9)
     } else {
         let front = reference - outward * marker.front;
         !contains(shape, front - across) && !contains(shape, front + across)
@@ -736,7 +745,9 @@ fn finish_loop(
     let section_points = (first..last).map(|section| {
         shaft.eval((f64::from(section) * SECTION_ANGLE - start_angle) / shaft.sweep_angle)
     });
-    let mut points = Vec::with_capacity(19);
+    let section_count = usize::try_from(last.saturating_sub(first).max(0))
+        .map_err(|_| work.record_arithmetic_overflow())?;
+    let mut points = work.try_vec_with_capacity(work.checked_add(section_count, 4)?)?;
     if a.marker_box.is_some() {
         points.push(a.reference);
     }
@@ -754,10 +765,10 @@ fn finish_loop(
     if points.iter().any(|&p| !p.is_finite() || contains(shape, p)) {
         return Ok(None);
     }
-    let mut occupied: Vec<_> = points
-        .windows(2)
-        .map(|pair| Rect::from_points(pair[0], pair[1]).inflate(clearance.stroke, clearance.stroke))
-        .collect();
+    let mut occupied = work.try_vec_with_capacity(work.checked_add(points.len(), 2)?)?;
+    occupied.extend(points.windows(2).map(|pair| {
+        Rect::from_points(pair[0], pair[1]).inflate(clearance.stroke, clearance.stroke)
+    }));
     let marker_boxes = [a.marker_box, b.marker_box];
     let shaft_count = occupied.len();
     occupied.extend(marker_boxes.into_iter().flatten());
@@ -779,27 +790,28 @@ fn finish_loop(
     let EdgePlacement {
         occurrence, bodies, ..
     } = clearance.placement;
-    let marker_walls = marker_boxes
-        .into_iter()
-        .zip([&a, &b])
-        .zip(sides)
-        .filter_map(|((rect, end), side)| {
-            let contact = RoutePoint::new(end.contact.x, end.contact.y, side.axis());
-            Some(Wall::marker(rect?, occurrence, bodies[0], contact))
-        })
-        .collect();
-    let shaft_walls = occupied
-        .into_iter()
-        .take(shaft_count)
-        .map(|rect| Wall {
-            rect,
-            // Shaft reservations use the same owner as facing-lane shafts.
-            owner: ObstacleOwner::EdgeLabel(occurrence),
-        })
-        .collect();
+    let mut marker_walls = work.try_vec_with_capacity(2)?;
+    marker_walls.extend(
+        marker_boxes
+            .into_iter()
+            .zip([&a, &b])
+            .zip(sides)
+            .filter_map(|((rect, end), side)| {
+                let contact = RoutePoint::new(end.contact.x, end.contact.y, side.axis());
+                Some(Wall::marker(rect?, occurrence, bodies[0], contact))
+            }),
+    );
+    let mut shaft_walls = work.try_vec_with_capacity(shaft_count)?;
+    shaft_walls.extend(occupied.into_iter().take(shaft_count).map(|rect| Wall {
+        rect,
+        // Shaft reservations use the same owner as facing-lane shafts.
+        owner: ObstacleOwner::EdgeLabel(occurrence),
+    }));
     points[0] = a.contact;
     let last = points.len() - 1;
     points[last] = b.contact;
+    let mut layout_points = work.try_vec_with_capacity(points.len())?;
+    layout_points.extend(points.into_iter().map(layout_point));
     Ok(Some(LoopPlan {
         route: BlockOrthogonalRoute {
             path: loop_path(shaft, &a, &b),
@@ -812,7 +824,7 @@ fn finish_loop(
             marker_refs: [a.reference, b.reference].map(layout_point),
             markers: (metrics[0], metrics[1]),
         },
-        points: points.into_iter().map(layout_point).collect(),
+        points: layout_points,
         caption,
         marker_walls,
         shaft_walls,
@@ -884,7 +896,7 @@ mod tests {
     use kurbo::{BezPath, ParamCurveArclen, PathSeg, Shape};
     use merman_model::families::block::BlockEdge;
 
-    use super::super::{MarkerStyle, edge_marker_geometry};
+    use super::super::{BlockEdgeMarkerTheme, edge_marker_geometry};
     use super::*;
     use crate::block::{BlockAllocatedBounds, BlockRectangleKind, BlockShapeBoundary};
     use crate::resources::{OperationWorkMeter, RenderResourcePolicy};
@@ -901,8 +913,10 @@ mod tests {
             index: occurrence,
             bodies: [0, 0],
             enclosing_slot: None,
+            shared_enclosure: None,
             exterior_composites: [None; 2],
-            marker_style: MarkerStyle::Classic,
+            marker_theme: BlockEdgeMarkerTheme::CLASSIC,
+            stroke_width: 1.0,
         }
     }
 

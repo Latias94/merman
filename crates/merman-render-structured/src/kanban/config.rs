@@ -1,76 +1,86 @@
-use merman_render_core::config::{
-    DiagramLook, config_bool, config_diagram_look, config_f64, config_string,
+use merman_render_core::{
+    config::{ConfigLookup, ResolvedRootConfig, config_bool, config_f64},
+    svg_css::PreparedCommonCss,
+    svg_security::MermaidNavigationSecurity,
+    text::TextStyle,
 };
-use merman_render_core::svg_css::PreparedCommonCss;
-use merman_render_core::text::TextStyle;
 use serde_json::Value;
 
 const DEFAULT_SECTION_WIDTH: f64 = 200.0;
 const DEFAULT_VIEWBOX_PADDING: f64 = 8.0;
 const DEFAULT_USE_MAX_WIDTH: bool = true;
 
-pub(crate) struct KanbanConfigView<'a> {
-    effective_config: &'a Value,
-    kanban_config: &'a Value,
-    mindmap_config: &'a Value,
+pub(super) struct KanbanPreparationSettings<'a> {
+    pub(super) section_width: f64,
+    pub(super) viewbox_padding: f64,
+    pub(super) use_max_width: bool,
+    pub(super) text_style: TextStyle,
+    pub(super) markdown_auto_wrap: bool,
+    pub(super) ticket: Option<KanbanTicketSettings<'a>>,
 }
 
-impl<'a> KanbanConfigView<'a> {
-    pub(crate) fn new(effective_config: &'a Value) -> Self {
+#[derive(Clone, Copy)]
+pub(super) struct KanbanTicketSettings<'a> {
+    pub(super) base_url: &'a str,
+    pub(super) security: MermaidNavigationSecurity,
+}
+
+/// Upstream Mermaid 12.4.0 (`packages/mermaid/src/diagrams/kanban/kanbanRenderer.ts:92-97`)
+/// intentionally passes `conf.mindmap?.padding ?? defaultConfig.kanban.padding` and
+/// `conf.mindmap?.useMaxWidth ?? defaultConfig.kanban.useMaxWidth` into `setupGraphViewbox`.
+/// Keep this documented cross-family compatibility read isolated here so Kanban falls back
+/// directly to `kanban.{padding,useMaxWidth}` whenever `mindmap.*` is absent or null.
+fn resolve_upstream_mindmap_viewport_compat(
+    config: &(impl ConfigLookup + ?Sized),
+    kanban: &Value,
+) -> (f64, bool) {
+    let mindmap = config.get("mindmap").unwrap_or(&Value::Null);
+    let viewbox_padding = config_f64(mindmap, &["padding"])
+        .or_else(|| config_f64(kanban, &["padding"]))
+        .unwrap_or(DEFAULT_VIEWBOX_PADDING)
+        .max(0.0);
+    let use_max_width = config_bool(mindmap, &["useMaxWidth"])
+        .or_else(|| config_bool(kanban, &["useMaxWidth"]))
+        .unwrap_or(DEFAULT_USE_MAX_WIDTH);
+    (viewbox_padding, use_max_width)
+}
+
+impl<'a> KanbanPreparationSettings<'a> {
+    pub(super) fn resolve(config: &'a (impl ConfigLookup + ?Sized), text_style: TextStyle) -> Self {
+        let root = ResolvedRootConfig::from_config(config);
+        let kanban = config.get("kanban").unwrap_or(&Value::Null);
+        let width = config_f64(kanban, &["sectionWidth"]).unwrap_or(DEFAULT_SECTION_WIDTH);
+        let section_width = if width == 0.0 {
+            DEFAULT_SECTION_WIDTH
+        } else {
+            width.max(1.0)
+        };
+        let (viewbox_padding, use_max_width) =
+            resolve_upstream_mindmap_viewport_compat(config, kanban);
+        let ticket = kanban
+            .get("ticketBaseUrl")
+            .and_then(Value::as_str)
+            .filter(|url| !url.is_empty())
+            .map(|base_url| KanbanTicketSettings {
+                base_url,
+                security: MermaidNavigationSecurity::from_security_level_loose(
+                    root.is_security_level_loose(),
+                ),
+            });
         Self {
-            effective_config,
-            kanban_config: effective_config.get("kanban").unwrap_or(&Value::Null),
-            mindmap_config: effective_config.get("mindmap").unwrap_or(&Value::Null),
+            section_width,
+            viewbox_padding,
+            use_max_width,
+            text_style,
+            markdown_auto_wrap: root.markdown_auto_wrap(),
+            ticket,
         }
     }
 
     #[cfg(test)]
-    pub(crate) fn layout_settings(&self) -> KanbanLayoutSettings {
-        let common = PreparedCommonCss::new(self.effective_config, None);
-        self.layout_settings_with_text_style(common_label_style(&common))
-    }
-
-    pub(crate) fn layout_settings_with_text_style(
-        &self,
-        text_style: TextStyle,
-    ) -> KanbanLayoutSettings {
-        KanbanLayoutSettings {
-            section_width: self.section_width(),
-            viewbox_padding: self.viewbox_padding(),
-            use_max_width: self.use_max_width(),
-            text_style,
-        }
-    }
-
-    pub(crate) fn look(&self) -> DiagramLook<'a> {
-        config_diagram_look(self.effective_config)
-    }
-
-    pub(crate) fn ticket_base_url(&self) -> Option<String> {
-        config_string(self.kanban_config, &["ticketBaseUrl"]).filter(|url| !url.is_empty())
-    }
-
-    fn section_width(&self) -> f64 {
-        let width =
-            config_f64(self.kanban_config, &["sectionWidth"]).unwrap_or(DEFAULT_SECTION_WIDTH);
-        if width == 0.0 {
-            DEFAULT_SECTION_WIDTH
-        } else {
-            width.max(1.0)
-        }
-    }
-
-    fn viewbox_padding(&self) -> f64 {
-        config_f64(self.mindmap_config, &["padding"])
-            .or_else(|| config_f64(self.kanban_config, &["padding"]))
-            .unwrap_or(DEFAULT_VIEWBOX_PADDING)
-            .max(0.0)
-    }
-
-    fn use_max_width(&self) -> bool {
-        config_bool(self.mindmap_config, &["useMaxWidth"])
-            .or_else(|| config_bool(self.kanban_config, &["useMaxWidth"]))
-            .unwrap_or(DEFAULT_USE_MAX_WIDTH)
+    pub(super) fn resolve_for_test(config: &'a (impl ConfigLookup + ?Sized)) -> Self {
+        let common = PreparedCommonCss::new(config, None);
+        Self::resolve(config, common_label_style(&common))
     }
 }
 
@@ -89,14 +99,6 @@ pub(super) fn label_style(family: &str, size: f64) -> TextStyle {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct KanbanLayoutSettings {
-    pub(crate) section_width: f64,
-    pub(crate) viewbox_padding: f64,
-    pub(crate) use_max_width: bool,
-    pub(crate) text_style: TextStyle,
-}
-
 pub(crate) const fn default_use_max_width() -> bool {
     DEFAULT_USE_MAX_WIDTH
 }
@@ -109,11 +111,13 @@ mod tests {
     #[test]
     fn kanban_layout_settings_preserve_defaults() {
         let cfg = json!({});
-        let settings = KanbanConfigView::new(&cfg).layout_settings();
+        let settings = KanbanPreparationSettings::resolve_for_test(&cfg);
 
         assert_eq!(settings.section_width, DEFAULT_SECTION_WIDTH);
         assert_eq!(settings.viewbox_padding, DEFAULT_VIEWBOX_PADDING);
         assert!(settings.use_max_width);
+        assert!(settings.markdown_auto_wrap);
+        assert!(settings.ticket.is_none());
         assert_eq!(settings.text_style.font_size, 16.0);
         assert_eq!(
             settings.text_style.font_family.as_deref(),
@@ -126,17 +130,20 @@ mod tests {
         let cfg = json!({
             "fontFamily": "Inter, sans-serif",
             "fontSize": "20px",
+            "markdownAutoWrap": false,
+            "mindmap": {"padding": null, "useMaxWidth": "true"},
             "kanban": {
                 "sectionWidth": "240",
                 "padding": "12",
                 "useMaxWidth": false
             }
         });
-        let settings = KanbanConfigView::new(&cfg).layout_settings();
+        let settings = KanbanPreparationSettings::resolve_for_test(&cfg);
 
         assert_eq!(settings.section_width, 240.0);
         assert_eq!(settings.viewbox_padding, 12.0);
         assert!(!settings.use_max_width);
+        assert!(!settings.markdown_auto_wrap);
         assert_eq!(
             settings.text_style.font_family.as_deref(),
             Some("Inter,sans-serif")
@@ -153,7 +160,7 @@ mod tests {
             "fontFamily": "RootFallback, serif",
             "themeVariables": {"fontFamily": "Configured, sans-serif", "fontSize": "22px"}
         });
-        let settings = KanbanConfigView::new(&config).layout_settings();
+        let settings = KanbanPreparationSettings::resolve_for_test(&config);
         assert_eq!(
             settings.text_style.font_family.as_deref(),
             Some("Configured,sans-serif")
@@ -167,8 +174,8 @@ mod tests {
             "fontFamily": "Configured, sans-serif",
             "kanban": { "sectionWidth": 240 }
         });
-        let settings = KanbanConfigView::new(&cfg)
-            .layout_settings_with_text_style(label_style("Typed, sans-serif", 24.0));
+        let settings =
+            KanbanPreparationSettings::resolve(&cfg, label_style("Typed, sans-serif", 24.0));
 
         assert_eq!(settings.section_width, 240.0);
         assert_eq!(
@@ -190,10 +197,36 @@ mod tests {
                 "useMaxWidth": true
             }
         });
-        let settings = KanbanConfigView::new(&cfg).layout_settings();
+        let settings = KanbanPreparationSettings::resolve_for_test(&cfg);
 
         assert_eq!(settings.viewbox_padding, 5.0);
         assert!(!settings.use_max_width);
+    }
+
+    #[test]
+    fn kanban_viewport_falls_back_to_kanban_section_when_mindmap_absent_or_null() {
+        for cfg in [
+            json!({
+                "kanban": {
+                    "padding": 14,
+                    "useMaxWidth": false
+                }
+            }),
+            json!({
+                "mindmap": {
+                    "padding": null,
+                    "useMaxWidth": null
+                },
+                "kanban": {
+                    "padding": 14,
+                    "useMaxWidth": false
+                }
+            }),
+        ] {
+            let settings = KanbanPreparationSettings::resolve_for_test(&cfg);
+            assert_eq!(settings.viewbox_padding, 14.0);
+            assert!(!settings.use_max_width);
+        }
     }
 
     #[test]
@@ -203,37 +236,28 @@ mod tests {
                 "sectionWidth": 0
             }
         });
-        let settings = KanbanConfigView::new(&cfg).layout_settings();
+        let settings = KanbanPreparationSettings::resolve_for_test(&cfg);
 
         assert_eq!(settings.section_width, DEFAULT_SECTION_WIDTH);
     }
 
     #[test]
-    fn kanban_config_projects_look_and_ticket_base_url() {
-        let cfg = json!({
-            "look": "neo",
-            "kanban": {
-                "ticketBaseUrl": "https://example.invalid/#TICKET#"
-            }
-        });
-        let config = KanbanConfigView::new(&cfg);
-
-        assert_eq!(config.look().as_str(), "neo");
-        assert_eq!(
-            config.ticket_base_url().as_deref(),
-            Some("https://example.invalid/#TICKET#")
-        );
-
-        let whitespace_cfg = json!({
-            "kanban": {
-                "ticketBaseUrl": "   "
-            }
-        });
-        assert_eq!(
-            KanbanConfigView::new(&whitespace_cfg)
-                .ticket_base_url()
-                .as_deref(),
-            Some("   ")
-        );
+    fn kanban_ticket_settings_preserve_nonempty_base_url_and_exact_loose_spelling() {
+        for (url, level, expected) in [
+            (
+                "https://example.invalid/#TICKET#",
+                "loose",
+                Some(MermaidNavigationSecurity::Loose),
+            ),
+            ("   ", " loose ", Some(MermaidNavigationSecurity::Sanitized)),
+            ("", "loose", None),
+        ] {
+            let cfg = json!({"securityLevel": level, "kanban": {"ticketBaseUrl": url}});
+            let ticket = KanbanPreparationSettings::resolve_for_test(&cfg).ticket;
+            assert_eq!(
+                ticket.map(|ticket| (ticket.base_url, ticket.security)),
+                expected.map(|security| (url, security))
+            );
+        }
     }
 }

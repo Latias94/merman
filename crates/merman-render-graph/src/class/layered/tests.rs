@@ -94,7 +94,7 @@ fn prepare(
         None,
         &settings,
         CreateTextLayoutPolicy::NominalImages,
-        &control,
+        &mut control,
         work,
     )
 }
@@ -157,13 +157,13 @@ fn browser_measured_fan_matches_layered_positions_and_geometry() {
         work: &work,
     };
     for (id, width) in [("A", 35.125), ("B", 34.125), ("C", 34.125)] {
-        measured.node(id, None, (width, 76.0)).unwrap();
+        measured.node(id, None, (width, 76.0), None).unwrap();
     }
     measured
-        .edge("A", "B", Cow::Borrowed("id_A_B_1"), (0.0, 0.0), None)
+        .edge("A", "B", Cow::Borrowed("id_A_B_1"), (0.0, 0.0), None, None)
         .unwrap();
     measured
-        .edge("A", "C", Cow::Borrowed("id_A_C_2"), (0.0, 0.0), None)
+        .edge("A", "C", Cow::Borrowed("id_A_C_2"), (0.0, 0.0), None, None)
         .unwrap();
     let graph = measured
         .graph(

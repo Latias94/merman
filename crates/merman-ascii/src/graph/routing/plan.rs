@@ -727,13 +727,11 @@ impl RoutePlan {
                 break;
             }
             let candidate_cell = self.cells[candidate_id.0];
-            if candidate_cell.segment != primary.segment
-                || marker_candidate_has_perpendicular_neighbor(
-                    candidate_cell.coord,
-                    anchor.point_direction,
-                    &coordinate_index,
-                )
-            {
+            if marker_candidate_has_perpendicular_neighbor(
+                candidate_cell.coord,
+                anchor.point_direction,
+                &coordinate_index,
+            ) {
                 break;
             }
             let Some(terminal_tail) = predecessor.terminal_tail.with_appended(predecessor.cell)
@@ -1033,16 +1031,10 @@ fn marker_char(marker: GraphEdgeMarker, point: char, charset: &GraphCharset) -> 
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PlannedRouteSegment {
-    Direct,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PlannedRouteCell {
     pub(super) coord: CanvasCoord,
     pub(super) ch: char,
     pub(super) kind: PlannedRouteCellKind,
-    pub(super) segment: PlannedRouteSegment,
     pub(super) stroke: GraphEdgeStroke,
     pub(super) directions: u8,
     pub(super) unicode: bool,
@@ -1139,11 +1131,7 @@ impl PlannedRouteLabel {
         end: CanvasCoord,
     ) -> Self {
         Self {
-            anchor: LabelAnchor::Segment {
-                start,
-                end,
-                route_segment: None,
-            },
+            anchor: LabelAnchor::Segment { start, end },
             ..Self::new(descriptor, placement)
         }
     }
@@ -1168,7 +1156,6 @@ pub(super) enum LabelAnchor {
     Segment {
         start: CanvasCoord,
         end: CanvasCoord,
-        route_segment: Option<PlannedRouteSegment>,
     },
     PlacementHint(CanvasCoord),
 }
@@ -1181,7 +1168,7 @@ pub(super) struct PlannedRoutePaint {
 impl PlannedRoutePaint {
     pub(super) fn role(role: AsciiColorRole) -> Self {
         Self {
-            color: CanvasColor::Role(role),
+            color: CanvasColor::role(role),
         }
     }
 
@@ -1209,7 +1196,6 @@ fn route_cell(x: usize, y: usize, ch: char) -> PlannedRouteCell {
         coord: CanvasCoord { x, y },
         ch,
         kind: PlannedRouteCellKind::RouteCell,
-        segment: PlannedRouteSegment::Direct,
         stroke: GraphEdgeStroke::Normal,
         directions: 0,
         unicode: false,
@@ -1222,7 +1208,6 @@ fn edge_line_cell(x: usize, y: usize, ch: char) -> PlannedRouteCell {
         coord: CanvasCoord { x, y },
         ch,
         kind: PlannedRouteCellKind::EdgeLine,
-        segment: PlannedRouteSegment::Direct,
         stroke: GraphEdgeStroke::Normal,
         directions: 0,
         unicode: false,

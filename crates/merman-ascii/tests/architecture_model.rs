@@ -1,6 +1,4 @@
-#![cfg(feature = "diagram-architecture")]
-
-mod support;
+use crate::support;
 
 use merman_ascii::{
     AsciiColorMode, AsciiDiagram, AsciiError, AsciiGraphPresentation, AsciiLayoutProfile,
@@ -423,4 +421,76 @@ fn resource_and_cancellation_failures_never_turn_into_record_success() {
             "{result:?}"
         );
     }
+}
+
+#[test]
+fn large_sibling_group_separates_in_near_linear_work() {
+    let mut source = String::from("architecture-beta\ngroup cloud(cloud)[Cloud]\n");
+    for i in 0..48 {
+        source.push_str(&format!("service s{i}(server)[S{i}] in cloud\n"));
+    }
+    let parsed = parse(&source);
+    let context = RuntimePolicy::deterministic().begin_operation().unwrap();
+    let renderer = AsciiRenderer::new(AsciiRenderOptions::ascii()).unwrap();
+    // Under the old O(S^4) all-pairs clique, 48 siblings required >5M layout work units.
+    // With O(S log S) sorted-chain separation, work stays well within Interactive default limits.
+    let policy = AsciiResourcePolicy::default()
+        .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, 250_000)
+        .unwrap();
+    let output = renderer
+        .render_parsed_report(
+            &parsed,
+            AsciiViewportPolicy::unrestricted(),
+            &OperationControl::new(),
+            &context,
+            policy,
+        )
+        .expect("48 sibling services should lay out well under 250k layout work units");
+    assert_eq!(output.projection, AsciiProjection::Diagrammatic);
+    assert!(output.text.contains("S0") && output.text.contains("S47"));
+}
+
+#[test]
+fn architecture_preserves_ansi_and_html_colors_and_escapes_untrusted_esc() {
+    let mut parsed = parse(BASIC);
+    let merman_model::SemanticDiagramModel::Architecture(model) = &mut parsed.model else {
+        panic!("expected architecture model");
+    };
+    model.nodes[0].title = Some("Gateway\u{1b}[31m".to_string());
+
+    let context = RuntimePolicy::deterministic().begin_operation().unwrap();
+    let run = |mode| {
+        AsciiRenderer::new(AsciiRenderOptions::ascii().with_color_mode(mode))
+            .unwrap()
+            .render_parsed_report(
+                &parsed,
+                AsciiViewportPolicy::unrestricted(),
+                &OperationControl::new(),
+                &context,
+                AsciiResourcePolicy::default(),
+            )
+            .unwrap()
+    };
+    let plain = run(AsciiColorMode::Plain);
+    let ansi = run(AsciiColorMode::TrueColor);
+    let html = run(AsciiColorMode::Html);
+
+    assert_eq!(ansi.emitted_extent, plain.emitted_extent);
+    assert_eq!(html.emitted_extent, plain.emitted_extent);
+    assert!(
+        ansi.text.contains("\u{1b}[38;2;"),
+        "expected ANSI TrueColor SGR:\n{}",
+        ansi.text
+    );
+    assert!(
+        ansi.text.contains("\\u{1B}[31m"),
+        "untrusted ESC must stay escaped:\n{}",
+        ansi.text
+    );
+    assert!(
+        html.text.contains("<span style=\""),
+        "expected HTML color spans:\n{}",
+        html.text
+    );
+    assert!(!html.text.contains('\u{1b}'));
 }

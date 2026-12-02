@@ -69,7 +69,7 @@ pub fn render_class_diagram_svg_model_with_config(
     layout: &ClassDiagramLayout,
     model: &ClassSvgModel,
     plan: &ClassRenderPlan,
-    effective_config: &merman_model::presentation::PresentationConfig,
+    mermaid_config: &merman_model::presentation::PresentationConfig,
     diagram_title: Option<&str>,
     measurer: &dyn TextMeasurer,
     options: ClassSvgContext<'_>,
@@ -78,7 +78,7 @@ pub fn render_class_diagram_svg_model_with_config(
         layout,
         model,
         plan,
-        effective_config,
+        mermaid_config,
         diagram_title,
         measurer,
         options,
@@ -93,7 +93,7 @@ pub fn render_class_diagram_svg_with_title_cutouts(
     layout: &ClassDiagramLayout,
     model: &ClassSvgModel,
     plan: &ClassRenderPlan,
-    effective_config: &merman_model::presentation::PresentationConfig,
+    mermaid_config: &merman_model::presentation::PresentationConfig,
     diagram_title: Option<&str>,
     measurer: &dyn TextMeasurer,
     options: ClassSvgContext<'_>,
@@ -107,8 +107,6 @@ pub fn render_class_diagram_svg_with_title_cutouts(
         render_config: settings,
         ..
     } = plan;
-    let mermaid_config = effective_config;
-    let effective_config = effective_config.as_value();
     let timing = options.timing;
     let total_timer = timing.start();
     let mut timings = RenderTimings::default();
@@ -231,7 +229,11 @@ pub fn render_class_diagram_svg_with_title_cutouts(
     out.push_str("<g>");
     out.checkpoint()?;
     // Mermaid 12 shares host markers across registered layouts.
-    class_markers(&mut out, diagram_id, aria_roledescription, true)?;
+    let used_markers =
+        (uses_canonical_routes || settings.native_style.is_some()).then(std::cell::Cell::default);
+    if used_markers.is_none() {
+        class_markers(&mut out, diagram_id, aria_roledescription, None)?;
+    }
     emit.checkpoint()?;
 
     let ClassRenderLookups {
@@ -305,7 +307,7 @@ pub fn render_class_diagram_svg_with_title_cutouts(
         Vec::new()
     };
     let line_hop_paths = merman_render_core::svg_edge_parity::line_hops::elk_line_hop_paths(
-        effective_config,
+        mermaid_config,
         &line_hop_edges,
         options.work_meter,
     )?;
@@ -321,9 +323,7 @@ pub fn render_class_diagram_svg_with_title_cutouts(
             None
         } else {
             merman_render_core::svg_edge_parity::layered_route::line_hop_style(
-                mermaid_config
-                    .as_config()
-                    .get_path(&["layered", "lineHops"]),
+                mermaid_config.get_path(&["layered", "lineHops"]),
             )
         };
         super::layered::line_hop_paths(
@@ -354,6 +354,7 @@ pub fn render_class_diagram_svg_with_title_cutouts(
         canonical_routes,
         #[cfg(feature = "layout-shoal")]
         title_cutouts,
+        used_markers: used_markers.as_ref(),
         diagram_marker_class: aria_roledescription,
         diagram_id,
         content_tx,
@@ -402,6 +403,7 @@ pub fn render_class_diagram_svg_with_title_cutouts(
     let nodes_ctx = ClassNodesRenderContext {
         layout,
         namespace_ids: &namespace_ids,
+        prepared_labels,
         prepared_svg_titles: &prepared_labels.titles_by_id,
         class_nodes_by_id: &class_nodes_by_id,
         class_color_indices: &class_color_indices,
@@ -454,6 +456,9 @@ pub fn render_class_diagram_svg_with_title_cutouts(
     }
     if let Some(s) = nodes_start {
         detail.nodes += s.elapsed();
+    }
+    if let Some(used) = &used_markers {
+        class_markers(&mut out, diagram_id, aria_roledescription, Some(used.get()))?;
     }
 
     // Mermaid 12 renderers append shared resources after the graph wrapper. ELK changes

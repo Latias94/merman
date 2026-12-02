@@ -15,6 +15,7 @@ pub(super) struct Hierarchy {
     pub(super) truncated: usize,
     pub(super) node_slots: Vec<usize>,
     pub(super) group_slots: Vec<usize>,
+    pub(super) group_order_hints: Vec<Option<f64>>,
     pub(super) lanes: Option<LaneMembership>,
 }
 
@@ -124,6 +125,20 @@ pub(super) struct Leg {
     pub(super) main: bool,
 }
 
+impl Leg {
+    /// Projects the edge's effective minimum rank span and weight at this compound level,
+    /// keeping border side orientation and formal level ranking identical.
+    pub(super) fn rank_span_and_weight(self, graph: &Graph) -> (u32, f32) {
+        let spec = &graph.edges[self.edge];
+        let span = if self.main {
+            spec.min_rank_span.max(1)
+        } else {
+            1
+        };
+        (span, spec.weight)
+    }
+}
+
 fn admit(count: usize, columns: usize, work: &mut Work<'_>) -> LayoutResult<()> {
     work.charge(
         count
@@ -217,7 +232,7 @@ pub(crate) struct AuthoredLevels {
 
 impl AuthoredLevels {
     pub(crate) fn axis(&self, level: Option<GroupId>) -> Axis {
-        let direction = level.and_then(|id| self.directions[id.0 as usize]);
+        let direction = level.and_then(|id| self.directions.get(id.0 as usize).copied().flatten());
         direction.unwrap_or(self.root_direction).axis()
     }
 
@@ -229,7 +244,12 @@ impl AuthoredLevels {
         work: &mut Work<'_>,
     ) -> LayoutResult<Axis> {
         let root = self.parents.len() - 1;
-        let outer = self.parents[group.0 as usize];
+        let outer = *self
+            .parents
+            .get(group.0 as usize)
+            .ok_or(LayoutError::InvalidInput(
+                "group port is outside the group array",
+            ))?;
         let outer_axis = self.directions[outer].unwrap_or(self.root_direction).axis();
         let inner_axis = self.axis(Some(group));
         if outer_axis == inner_axis || opposite == Endpoint::Group(group) {
@@ -239,8 +259,26 @@ impl AuthoredLevels {
         // An edge to a descendant attaches to the group's own boundary. Otherwise the parent
         // routes the contact on the group as an item, including an edge from the group to itself.
         let mut level = match opposite {
-            Endpoint::Node(id) => nodes[id.0 as usize].parent.map_or(root, |id| id.0 as usize),
-            Endpoint::Group(id) => id.0 as usize,
+            Endpoint::Node(id) => {
+                let node = nodes.get(id.0 as usize).ok_or(LayoutError::InvalidInput(
+                    "edge endpoint is outside its input array",
+                ))?;
+                match node.parent {
+                    None => root,
+                    Some(parent) if (parent.0 as usize) < root => parent.0 as usize,
+                    Some(_) => {
+                        return Err(LayoutError::InvalidInput(
+                            "parent is outside the group array",
+                        ));
+                    }
+                }
+            }
+            Endpoint::Group(id) if (id.0 as usize) < root => id.0 as usize,
+            Endpoint::Group(_) => {
+                return Err(LayoutError::InvalidInput(
+                    "group port is outside the group array",
+                ));
+            }
         };
         while level != root && level != group.0 as usize {
             work.visit(1)?;
@@ -417,6 +455,18 @@ impl Hierarchy {
         }
     }
 
+    pub(super) fn group_order_hint(
+        &self,
+        group: GroupId,
+        direction: Direction,
+    ) -> Option<crate::OrderHint> {
+        let index = group.0 as usize;
+        if self.levels[index].direction != direction {
+            return None;
+        }
+        self.group_order_hints[index].map(|cross_key| crate::OrderHint { rank: 0, cross_key })
+    }
+
     fn new(
         graph: &Graph,
         parent: &[usize],
@@ -509,6 +559,7 @@ impl Hierarchy {
             truncated: 0,
             node_slots,
             group_slots,
+            group_order_hints: Vec::new(),
             lanes,
         })
     }
@@ -802,6 +853,45 @@ pub(super) fn build(
             level.direction
         };
     }
+    work.charge(graph.groups.len())?;
+    let mut group_order_hints = filled(graph.groups.len(), None)?;
+    let mut hint_counts = filled(graph.groups.len(), 0_usize)?;
+    for &group in hierarchy.order[1..].iter().rev() {
+        work.visit(1)?;
+        let direction = hierarchy.levels[group].direction;
+        let (mut sum, mut count) = (0.0_f64, 0_usize);
+        for &item in &hierarchy.levels[group].items {
+            work.visit(1)?;
+            match item {
+                Endpoint::Node(id) => {
+                    if let Some(hint) = graph.nodes[id.0 as usize].order_hint_in(direction)
+                        && hint.cross_key.is_finite()
+                    {
+                        sum += hint.cross_key;
+                        count += 1;
+                    }
+                }
+                Endpoint::Group(child) => {
+                    let child = child.0 as usize;
+                    if hierarchy.levels[child].direction == direction
+                        && let Some(mean) = group_order_hints[child]
+                    {
+                        let n = hint_counts[child];
+                        sum += mean * n as f64;
+                        count += n;
+                    }
+                }
+            }
+        }
+        if count > 0 {
+            let mean = sum / count as f64;
+            if mean.is_finite() {
+                group_order_hints[group] = Some(mean);
+                hint_counts[group] = count;
+            }
+        }
+    }
+    hierarchy.group_order_hints = group_order_hints;
     work.finish()?;
     Ok(hierarchy)
 }

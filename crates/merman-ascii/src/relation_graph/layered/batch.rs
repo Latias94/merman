@@ -28,7 +28,7 @@ struct PlannedLayeredRoute {
     geometry: LayeredRelationRouteGeometry,
 }
 
-pub(in crate::relation_graph) fn plan_layered_relation_component_ref_result<'boxes, 'text, R, A>(
+pub(in crate::relation_graph) fn plan_layered_relation_component_ref_result<'boxes, R, A>(
     boxes: &[&'boxes RelationGraphBox],
     relations: &[&R],
     options: &AsciiRenderOptions,
@@ -37,7 +37,7 @@ pub(in crate::relation_graph) fn plan_layered_relation_component_ref_result<'box
     adapter: &A,
 ) -> Result<std::result::Result<LayeredRelationPaintPlan<'boxes>, LayeredRelationSummaryReason>>
 where
-    A: RelationComponentAdapter<'text, R>,
+    A: RelationComponentAdapter<R>,
 {
     let mut has_self_relation = false;
     let mut has_non_self_relation = false;
@@ -98,7 +98,7 @@ where
 }
 
 #[cfg(test)]
-pub(in crate::relation_graph) fn plan_layered_relation_component_result<'boxes, 'text, R, A>(
+pub(in crate::relation_graph) fn plan_layered_relation_component_result<'boxes, R, A>(
     boxes: &'boxes [RelationGraphBox],
     relations: &[R],
     options: &AsciiRenderOptions,
@@ -107,7 +107,7 @@ pub(in crate::relation_graph) fn plan_layered_relation_component_result<'boxes, 
     adapter: &A,
 ) -> Result<std::result::Result<LayeredRelationPaintPlan<'boxes>, LayeredRelationSummaryReason>>
 where
-    A: RelationComponentAdapter<'text, R>,
+    A: RelationComponentAdapter<R>,
 {
     let box_refs = boxes.iter().collect::<Vec<_>>();
     let relation_refs = relations.iter().collect::<Vec<_>>();
@@ -121,14 +121,14 @@ where
     )
 }
 
-pub(in crate::relation_graph) fn plan_layered_route_batch<'text, R, A>(
+pub(in crate::relation_graph) fn plan_layered_route_batch<R, A>(
     scene: &LayeredRelationScene<'_>,
     relations: &[&R],
     resources: &ResourceContext,
     adapter: &A,
 ) -> std::result::Result<(Vec<LayeredRelationRoutePlan>, LogicalExtent), LayeredRouteBatchError>
 where
-    A: RelationComponentAdapter<'text, R>,
+    A: RelationComponentAdapter<R>,
 {
     let outcome: Result<
         std::result::Result<
@@ -152,14 +152,14 @@ where
     }
 }
 
-fn plan_layered_route_batch_in_transaction<'text, R, A>(
+fn plan_layered_route_batch_in_transaction<R, A>(
     scene: &LayeredRelationScene<'_>,
     relations: &[&R],
     resources: &ResourceContext,
     adapter: &A,
 ) -> std::result::Result<(Vec<LayeredRelationRoutePlan>, LogicalExtent), LayeredRouteBatchError>
 where
-    A: RelationComponentAdapter<'text, R>,
+    A: RelationComponentAdapter<R>,
 {
     if scene.uses_private_channels() {
         let routes = super::channels::plan_private_routes(scene, relations, adapter, resources)?;

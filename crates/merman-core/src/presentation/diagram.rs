@@ -635,7 +635,7 @@ pub(crate) fn offset_parser_diagnostic_positions(
 
 pub(crate) fn remap_warning_fact_spans_controlled(
     model: &mut RenderSemanticModel,
-    source: &PreprocessedSource,
+    source: &PreprocessedSource<'_>,
     control: &OperationControl,
 ) -> OperationControlResult<()> {
     let facts: &mut [DiagramWarningFact] = match model {
@@ -665,7 +665,7 @@ pub(crate) fn remap_warning_fact_spans_controlled(
 
 pub(super) fn remap_json_warning_fact_spans_controlled(
     model: &mut Value,
-    source: &PreprocessedSource,
+    source: &PreprocessedSource<'_>,
     control: &OperationControl,
 ) -> OperationControlResult<()> {
     let Some(warning_facts_value) = model.get_mut("warningFacts") else {

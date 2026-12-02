@@ -7,10 +7,37 @@ export type MermanResourceProfile =
   | "unbounded-for-trusted-input";
 
 export type MermanAsciiGraphPresentation = "strict" | "adaptive";
+export type MermanAsciiWidthProfile = "unicode" | "cjk";
+export type MermanAsciiDirection = "LR" | "TD" | "TB" | "left-right" | "top-down";
+export type MermanAsciiColorMode =
+  | "plain"
+  | "none"
+  | "ansi16"
+  | "ansi-16"
+  | "ansi_16"
+  | "ansi256"
+  | "ansi-256"
+  | "ansi_256"
+  | "truecolor"
+  | "true-color"
+  | "true_color"
+  | "html";
+
+export interface MermanAsciiThemeOptions {
+  foreground?: string;
+  fg?: string;
+  background?: string;
+  bg?: string;
+  line?: string;
+  accent?: string;
+  muted?: string;
+  surface?: string;
+  border?: string;
+}
 
 /** Options for the canonical `ascii` operation, also accepted through optionsJson. */
 export interface MermanAsciiRenderOptions {
-  /** Defaults to strict. Adaptive is Plain-only for Flowchart, Swimlane, and State. */
+  /** Defaults to strict. Adaptive is Plain-only for Agentflow, Flowchart, Requirement, Swimlane, and State. */
   graph_presentation?: MermanAsciiGraphPresentation;
   graphPresentation?: MermanAsciiGraphPresentation;
   /** Fixed routing space requires a flat Flowchart and strict presentation. */
@@ -23,13 +50,65 @@ export interface MermanAsciiRenderOptions {
   max_width?: number;
   maxWidth?: number;
   overflow?: "allow" | "fallback" | "error";
-  color_mode?:
-    | "plain" | "none"
-    | "ansi16" | "ansi-16" | "ansi_16"
-    | "ansi256" | "ansi-256" | "ansi_256"
-    | "truecolor" | "true-color" | "true_color" | "html";
-  colorMode?: MermanAsciiRenderOptions["color_mode"];
+  trim_trailing_spaces?: boolean;
+  trimTrailingSpaces?: boolean;
+  width_profile?: MermanAsciiWidthProfile;
+  widthProfile?: MermanAsciiWidthProfile;
+  default_direction?: MermanAsciiDirection;
+  defaultDirection?: MermanAsciiDirection;
+  color_mode?: MermanAsciiColorMode;
+  colorMode?: MermanAsciiColorMode;
+  theme?: MermanAsciiThemeOptions;
+  sequence_mirror_actors?: boolean;
+  sequenceMirrorActors?: boolean;
+  /** Fallback node padding for both axes; defaults to 1. Zero is allowed. */
+  box_border_padding?: number;
+  boxBorderPadding?: number;
+  /** Horizontal graph node padding; overrides box_border_padding. */
+  node_padding_x?: number;
+  nodePaddingX?: number;
+  /** Vertical graph node padding; overrides box_border_padding. */
+  node_padding_y?: number;
+  nodePaddingY?: number;
+  /** Preferred graph column gap; required geometry can increase it. */
+  graph_padding_x?: number;
+  graphPaddingX?: number;
+  /** Preferred graph row gap; required geometry can increase it. */
+  graph_padding_y?: number;
+  graphPaddingY?: number;
+  flowchart_node_label_wrap_width?: number;
+  flowchartNodeLabelWrapWidth?: number;
+  sequence_participant_spacing?: number;
+  sequenceParticipantSpacing?: number;
+  sequence_message_spacing?: number;
+  sequenceMessageSpacing?: number;
+  sequence_self_message_width?: number;
+  sequenceSelfMessageWidth?: number;
+  xychart_vertical_plot_height?: number;
+  xychartVerticalPlotHeight?: number;
+  xychart_category_band_width?: number;
+  xychartCategoryBandWidth?: number;
+  xychart_horizontal_plot_width?: number;
+  xychartHorizontalPlotWidth?: number;
+  relation_summary_diagnostics?: boolean;
+  relationSummaryDiagnostics?: boolean;
   [key: string]: unknown;
+}
+
+export interface MermanAsciiCapability {
+  readonly diagram_type: string;
+  readonly display_name: string;
+  readonly semantic_coverage: "full" | "partial" | "none" | string;
+  readonly primary_projection: "diagrammatic" | "structured_text" | "none" | string;
+  readonly structured_text_fallback: boolean;
+  readonly layout_profiles: readonly string[];
+  readonly graph_presentations: readonly string[];
+  readonly width_profiles: readonly string[];
+  readonly encodings: readonly string[];
+  readonly fallback_encodings: readonly string[];
+  readonly support_level: string;
+  readonly limits: readonly string[];
+  readonly [key: string]: unknown;
 }
 
 export interface MermanBindingOptions {
@@ -49,11 +128,16 @@ export interface MermanBindingOptions {
   };
   /** A supplied selection replaces the constructor theme. Use `null` or `"none"` to clear it. */
   theme?: DiagramThemeSelection | null;
-  /** Overrides the SVG canvas base with a hex color or `"transparent"`. */
+  /** Overrides the SVG canvas base with a solid CSS color or `"transparent"`. */
   background?: string;
+  /** Opaque solid CSS color composited behind translucent canvas/fills during PNG, JPEG, or PDF export. */
+  export_matte?: string;
   ascii?: MermanAsciiRenderOptions;
   [key: string]: unknown;
 }
+
+// BEGIN Theme v2 declarations
+// @generated from crates/xtask/src/cmd/theme_contract/types.ts by `cargo run --locked -p xtask -- gen-theme-contract`.
 
 /** A concrete appearance selected by the host. */
 export type ThemeAppearance = "light" | "dark";
@@ -64,6 +148,7 @@ export interface ThemeCatalog {
   readonly schema_version: 2;
   readonly presets: readonly ThemePresetCatalogEntry[];
   readonly mermaid_themes: readonly string[];
+  /** Native theme capability bit masks by logical diagram family. */
   readonly families: readonly { id: string; capabilities: number }[];
 }
 
@@ -129,13 +214,13 @@ export type ThemePaint = string | {
 
 export interface ThemeRoles {
   readonly canvas: ThemePaint;
-  readonly "surface.node": ThemePaint;
-  readonly "surface.container": ThemePaint;
-  readonly "surface.callout": ThemePaint;
-  readonly "surface.emphasis": ThemePaint;
-  readonly "stroke.border": ThemePaint;
-  readonly "stroke.connector": ThemePaint;
-  readonly "stroke.guide": ThemePaint;
+  readonly "surface.node": string;
+  readonly "surface.container": string;
+  readonly "surface.callout": string;
+  readonly "surface.emphasis": string;
+  readonly "stroke.border": string;
+  readonly "stroke.connector": string;
+  readonly "stroke.guide": string;
   readonly "text.primary": string;
   readonly "text.muted": string;
   readonly "text.title": string;
@@ -208,7 +293,7 @@ export interface ThemeTypography {
   readonly serif: readonly string[];
   readonly body_family: ThemeFontRole;
   readonly title_family: ThemeFontRole;
-  readonly code_family: ThemeFontRole;
+  readonly code_family: "mono" | "sans";
   readonly base_size_px: number;
   readonly title_weight: number;
   readonly label_weight: number;
@@ -301,13 +386,25 @@ export interface ThemeOutcome {
   readonly notices: readonly (ThemeNotice | string)[];
 }
 
+export type ThemeContrastGrade = "warning" | "AA" | "AAA";
+
+export interface ThemeContrastRow {
+  readonly foreground: string;
+  readonly background: string;
+  readonly ratio: number;
+}
+
 export interface ThemeResolveOptions extends Pick<RenderSvgOptions, "signal" | "timeoutMs"> {
   readonly appearance?: ThemeAppearance;
+  /** Adjust foreground colors in the resolved preview and emit `fixed_document` when it fits. */
   readonly auto_fix_contrast?: boolean;
+  /** Inline `extends` into a standalone authoring document in `expanded_document`. */
+  readonly expand?: boolean;
 }
 
 export interface ThemeResolveError {
   readonly ok: false;
+  /** One-based coordinates in the input document, when known. */
   readonly line: number | null;
   readonly column: number | null;
   readonly path: string | null;
@@ -315,8 +412,17 @@ export interface ThemeResolveError {
 }
 
 export type ThemeResolution =
-  | { readonly ok: true; readonly resolved: ResolvedThemeV2; readonly notices: readonly ThemeNotice[] }
+  | {
+      readonly ok: true;
+      readonly resolved: ResolvedThemeV2;
+      readonly notices: readonly ThemeNotice[];
+      readonly contrast_grade?: ThemeContrastGrade;
+      readonly contrast_rows?: readonly ThemeContrastRow[];
+      readonly expanded_document?: ThemeDocumentV2;
+      readonly fixed_document?: ThemeDocumentV2;
+    }
   | ThemeResolveError;
+// END Theme v2 declarations
 
 /** One host-loaded Iconify pack, admitted once into an immutable engine-local registry. */
 export interface MermanIconPack {

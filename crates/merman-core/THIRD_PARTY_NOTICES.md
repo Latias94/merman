@@ -17,8 +17,8 @@ Merman selects DOMPurify's Apache-2.0 option for generated sanitizer defaults; t
 
 Merman independently implements Mermaid-compatible behavior while translating selected algorithms, generating defaults, copying architecture icon data, and retaining upstream fixtures and snapshots.
 
-- Version: `12.4.0`
-- Source: https://github.com/mermaid-js/mermaid.git @ `9f93a44a36e46a36b1379f9de72fb1ee5684ee3f`
+- Version: `12.4.1`
+- Source: https://github.com/mermaid-js/mermaid.git @ `9667c1be1b0735890aa3d2663b4bc3a9cd5be613`
 - Relationship: `behavior-reference`, `copied`, `fixtures`, `generated`, `modified`, `translated`
 - License: `MIT`
 - Legal file: `THIRD_PARTY_LICENSES/mermaid/LICENSE`

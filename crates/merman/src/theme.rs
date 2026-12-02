@@ -8,9 +8,16 @@ use merman_theme_contract::v2::SCHEMA_VERSION;
 use serde::{Deserialize, Deserializer, Serialize, de};
 
 pub use merman_theme_contract::v2::{
-    Appearance, BuiltinPreset, Category, Color, Paint, ResolvedThemeV2, ThemeCapabilityFlags,
-    ThemeCompiler, ThemeDocumentV2, ThemeError, ThemeNotice,
+    Appearance, BuiltinPreset, Category, Color, ContrastGrade, ContrastRow, Paint, ResolvedThemeV2,
+    ThemeCapabilityFlags, ThemeCompiler, ThemeDocumentV2, ThemeError, ThemeNotice,
 };
+
+/// Parses a solid CSS color for an SVG canvas or export backdrop.
+#[cfg(feature = "svg")]
+pub fn parse_css_color(value: &str) -> Option<Color> {
+    let [red, green, blue, alpha] = merman_model::css_color::parse_rgba8(value)?;
+    Some(Color::rgba(red, green, blue, alpha))
+}
 
 /// Decides which theme to use when the source selects a Mermaid theme.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -130,8 +137,8 @@ fn build_catalog() -> Result<ThemeCatalog, ThemeError> {
                 default_appearance: id.default_appearance(),
                 swatches: [
                     roles.canvas.first_color(),
-                    roles.surface_node.first_color(),
-                    roles.surface_container.first_color(),
+                    roles.surface_node,
+                    roles.surface_container,
                     roles.text_title,
                     roles.text_primary,
                     theme.data().fill(0),
@@ -170,7 +177,6 @@ pub struct ThemeSelection {
 enum ThemeInput {
     Preset(BuiltinPreset, Option<Appearance>),
     Compiled {
-        #[cfg(feature = "svg")]
         preset: Option<BuiltinPreset>,
         theme: Arc<ResolvedThemeV2>,
     },
@@ -194,7 +200,6 @@ impl ThemeSelection {
         let theme = ThemeCompiler::new().compile_preset(preset, appearance)?;
         Ok(Self {
             input: ThemeInput::Compiled {
-                #[cfg(feature = "svg")]
                 preset: Some(preset),
                 theme,
             },
@@ -207,7 +212,6 @@ impl ThemeSelection {
     pub fn compiled(theme: Arc<ResolvedThemeV2>) -> Self {
         Self {
             input: ThemeInput::Compiled {
-                #[cfg(feature = "svg")]
                 preset: None,
                 theme,
             },
@@ -226,6 +230,11 @@ impl ThemeSelection {
     pub const fn with_background(mut self, background: Color) -> Self {
         self.background = Some(background);
         self
+    }
+
+    #[cfg(feature = "ascii")]
+    pub(crate) const fn background(&self) -> Option<Color> {
+        self.background
     }
 
     pub(crate) fn resolve(
@@ -253,7 +262,6 @@ impl ThemeSelection {
             && merman_core::source_declares_theme(source_config, diagram_type)
     }
 
-    #[cfg(feature = "svg")]
     pub(crate) fn outcome(&self, resolved: Option<&ResolvedThemeV2>) -> ThemeOutcome {
         match resolved {
             Some(resolved) => ThemeOutcome {
@@ -336,6 +344,22 @@ mod tests {
                 .unwrap_err()
                 .to_string(),
             "unknown variant `SOURCE`, expected `host` or `source`"
+        );
+    }
+
+    #[test]
+    fn theme_contract_family_constants_match_model_family_catalog() {
+        let selectable_families = merman_model::family::FAMILY_CATALOG
+            .iter()
+            .filter(|family| family.selector.is_some())
+            .count();
+        assert_eq!(
+            merman_theme_contract::v2::MAX_FAMILIES_PER_OVERRIDE,
+            selectable_families
+        );
+        assert_eq!(
+            merman_theme_contract::v2::PIE_FAMILY_ID,
+            merman_model::family::DiagramFamilyId::PIE.as_str()
         );
     }
 }

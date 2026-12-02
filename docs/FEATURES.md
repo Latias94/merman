@@ -1,12 +1,12 @@
 # Choosing Merman capabilities
 
 This guide describes the current source, including [Theme v2](rendering/custom-diagram-themes.md)
-and Mermaid `12.4.0` compatibility. Use the [host guide](release/PREBUILT_PRODUCTS.md) for
+and Mermaid `12.4.1` compatibility. Use the [host guide](release/PREBUILT_PRODUCTS.md) for
 published channel versions and the [upgrade index](release/README.md) for migration steps. Workspace
 path snippets are for source development. See the [Rust embedding guide](rendering/RUST_EMBEDDING.md)
 for host integration.
 
-The source candidate selects Mermaid `12.4.0`, with the exact `elkjs 0.12.1` behavior oracle,
+The source candidate selects Mermaid `12.4.1`, with the exact `elkjs 0.12.1` behavior oracle,
 Cytoscape `3.34.4`, and reference CLI `12.2.0`. The selected
 [reference graph](../tools/upstreams/MERMAID_REFERENCE_BUNDLE.json) and its generated constants
 own these reference identities; older artifacts retain their release baseline. See the
@@ -139,7 +139,7 @@ flowchart LR
 
 Run `target/debug/merman-cli render diagram.mmd --theme studio --appearance dark -o diagram.svg` from the checkout. Select `dagre` or `elk` in the same field to compare drawings in a build containing those engines. Shoal uses the family's measured shapes and labels, including effective theme fonts and edge-label padding.
 
-Set `{"layout":"shoal"}` in the Playground's **Config** tab to select Shoal for the workspace. A `layout` value in **Config** takes precedence over frontmatter. To make Shoal the CLI default for supported diagrams, save the same JSON to a file and pass `--config-file path/to/mermaid.json`. A diagram's frontmatter can override the CLI default. Rust hosts can set the same site configuration on `MermaidEngine`. [Rust embedding guide](rendering/RUST_EMBEDDING.md#replace-the-previous-renderer)
+Set `{"layout":"shoal"}` in the Playground's **Config** tab to make Shoal the workspace default. The **Config** tab supplies site defaults; a diagram's frontmatter can override them, and an authored `init` directive can override both. To make Shoal the CLI default for supported diagrams, save the same JSON to a file and pass `--config-file path/to/mermaid.json`. A diagram's frontmatter can override the CLI default. Rust hosts can set the same site configuration on `MermaidEngine`. [Rust embedding guide](rendering/RUST_EMBEDDING.md#replace-the-previous-renderer)
 
 Shoal draws Flowcharts in all four directions, including cycles, self-loops, parallel labeled edges, nested subgraphs and group endpoints. It can place an unpinned title clear of a subgraph's incoming paths and adjust edge ink against solid fills. Agentflow uses the same engine for visible nodes, collapsed flows and connectors. Architecture places services, junctions and groups on a grid driven by declared port faces. C4 packs measured cards into compact rows and routes relationships across nested boundaries. Class retains measured class boxes, namespaces and multiplicity labels. State supports explicit composite directions, concurrent regions and self-transitions. ER routes identifying and non-identifying relations with cardinality markers at both ends. Requirement supports relation labels and containment markers. Usecase routes relationships across system boundaries and clips them to actor and use-case contours.
 
@@ -153,8 +153,8 @@ For supported diagrams, request a width with `merman-cli render diagram.mmd --fi
 In the Merman SVG preview, use **Tools → Fit preview width** when the diagram selects Shoal. In VS Code, select a
 Shoal-enabled CLI with `merman.cli.path` and set `merman.preview.fitWidth` to the desired width in
 CSS pixels. Use `0` for natural placement. The extension reuses hints across successive SVG
-previews when the CLI advertises frame support. Swimlane can capture a placement frame with its
-shared rank grid. Swimlane and Block use their natural geometry width. [Width and frame support](rendering/HEADLESS_LAYOUT.md#shoal-width-adaptation-and-preview-frames)
+previews when the CLI advertises frame support. Swimlane supports `FitWidth` alongside placement
+frames while keeping its shared rank grid and lane order; Block uses its natural geometry width. [Width and frame support](rendering/HEADLESS_LAYOUT.md#shoal-width-adaptation-and-preview-frames)
 [Host integration](rendering/HEADLESS_LAYOUT.md#shoal-width-adaptation-and-preview-frames) ·
 [Playground experiment](../platforms/web/README.md#try-shoal-in-playground) ·
 [Layout benchmark](performance/2026-11-24-shoal.md)
@@ -375,7 +375,7 @@ operation or batch and never accumulate user fonts in a process-global cache.
 | Editor library | `merman-editor-core` or `merman` | Disable defaults on `merman` and select `core-diagrams,editor` for a curated set, or `all-diagrams,editor` for all parsers. |
 | Terminal output in Rust | `merman` | Disable defaults and select `diagram-flowchart,ascii` for Flowchart or the required family selectors. |
 | Standalone LSP server with code actions | `merman-lsp` | `--no-default-features --features all-diagrams,fixes,stdio` |
-| Complete diagram CLI | `merman-cli` | Source defaults: all families, Dagre, ELK, Cytoscape, exports, analysis, Markdown and `rustdoc`; `cli-release` additionally selects math explicitly |
+| Complete diagram CLI | `merman-cli` | Source defaults: all families, Dagre, ELK, Cytoscape, exports, analysis, local icons, Markdown and `rustdoc`; `cli-release` additionally selects `math` and `network-icons` explicitly |
 | Lean CLI lint | `merman-cli` | `--no-default-features --features all-diagrams,analysis` |
 | Checked Rustdoc fragments | `merman-cli rustdoc` | Included in the default and release CLI; documented crates consume committed files through native `include_str!` |
 | One-step Rustdoc attributes | `merman-rustdoc` | Default `all-diagrams + svg + layout-cytoscape + layout-dagre + layout-elk`; add `math` for mathematical labels |
@@ -607,9 +607,9 @@ SVG recipe and should not be added to every native SDK without a product reason.
 
 `merman-cli` is the browserless Mermaid CLI replacement. Its normal default includes all diagram families,
 SVG, analysis, ASCII, PNG, JPEG, PDF, Cytoscape and ELK layouts, explicit native fonts, local Iconify loading,
-Markdown conversion, native adapters, network icons, parallel Markdown, and shell completions. `rustdoc` is included in source defaults and the standard archive.
-The `cli-release` artifact selects those capabilities plus `math` explicitly. Source defaults omit math;
-use `cargo install merman-cli --locked --features math` when building a math-capable CLI from current source. Both closures include the
+Markdown conversion, native adapters, parallel Markdown, and shell completions. `rustdoc` is included in source defaults and the standard archive.
+The `cli-release` artifact selects those capabilities plus `math` and `network-icons` explicitly. Source defaults omit `math` and `network-icons`;
+use `cargo install merman-cli --locked --features math,network-icons` when building with those capabilities from current source. Both closures include the
 EPL-2.0 ELK implementation and its notices. Alpha.6 source defaults excluded ELK while its release archives included it; alpha.7, 0.8.0, and 0.9.x include ELK in both recipes.
 Compiled native adapters never change the default runtime policy:
 
@@ -762,7 +762,7 @@ flowchart TD
 ```)
 ````
 
-The source build of wrapper `0.7.0` tracks current source (`Mermaid 12.4.0` compatibility,
+The source build of wrapper `0.7.0` tracks current source (`Mermaid 12.4.1` compatibility,
 SVG, analysis, Cytoscape, Dagre, ELK, and Theme v2 preset selection and authoring). It uses deterministic
 text measurement; Typst's actual glyph metrics are not measured automatically, and math
 rendering is unavailable. The package ships ELK's EPL-2.0 notices and defaults to

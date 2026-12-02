@@ -62,13 +62,52 @@ fn semantic_request_does_not_suppress_preprocessing_failures() {
             assert!(
                 matches!(
                     error,
-                    Error::MalformedFrontMatter
+                    Error::MalformedFrontMatter { .. }
                         | Error::InvalidFrontMatterYaml { .. }
                         | Error::InvalidDirectiveJson { .. }
                 ),
                 "preprocessing failure must remain an error: {source}: {error}"
             );
         }
+    }
+}
+
+#[test]
+fn semantic_frontmatter_errors_point_into_original_source() {
+    use merman_model::SourceSpan;
+
+    let parser = SemanticParser::new();
+    let invalid =
+        "\u{feff}  ---\r\n  config: {title: '前😀', layout: @invalid}\r\n  ---\r\nerror\r\n";
+    let offset = invalid.find('@').unwrap();
+    assert!(matches!(
+        parser.parse_diagram_sync(invalid),
+        Err(Error::InvalidFrontMatterYaml { span: Some(span), .. })
+            if span == SourceSpan::new(offset, offset + 1)
+    ));
+
+    let open_collection = "---\nconfig: [\n---\nerror\n";
+    let start = open_collection.find('[').unwrap();
+    let error = parser.parse_diagram_sync(open_collection).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            Error::InvalidFrontMatterYaml { span: Some(span), .. }
+                if span == SourceSpan::new(start, start + 1)
+        ),
+        "{error:?}"
+    );
+
+    let unclosed = "\u{feff}  ---\r\n  title: Missing closing fence\r\nerror\r\n";
+    let offset = unclosed.find("---").unwrap();
+    for result in [
+        parser.parse_diagram_sync(unclosed),
+        parser.parse_diagram_with_type_sync("error", unclosed),
+    ] {
+        assert!(
+            matches!(result, Err(Error::MalformedFrontMatter { span: Some(span) })
+            if span == SourceSpan::new(offset, offset + 3))
+        );
     }
 }
 

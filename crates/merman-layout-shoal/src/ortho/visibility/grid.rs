@@ -19,7 +19,6 @@ pub(in crate::ortho) struct Node {
 }
 
 impl Node {
-    // Neither a vector index nor a packed vertex key can reach this sentinel.
     const NO_VERTEX: usize = usize::MAX;
 
     fn new(at: Point, runs: [usize; 2], adjacent: [Option<usize>; 4]) -> Self {
@@ -44,11 +43,6 @@ impl Node {
     }
 }
 
-struct Crossing {
-    at: Point,
-    runs: [usize; 2],
-}
-
 pub(in crate::ortho) struct GridQuery<'a> {
     pub bounds: Bounds,
     pub guarded: bool,
@@ -67,7 +61,7 @@ pub(in crate::ortho) enum GridBuild {
 impl GridBuild {
     fn from_terminals(terminals: [Option<usize>; 2]) -> Self {
         match terminals {
-            [Some(source), Some(target)] => Self::Ready([source, target]),
+            [Some(s), Some(t)] => Self::Ready([s, t]),
             _ => Self::MissingTerminal,
         }
     }
@@ -91,24 +85,33 @@ impl Event {
     fn order(&self, other: &Self) -> Ordering {
         self.x
             .total_cmp(&other.x)
-            .then_with(|| self.kind.cmp(&other.kind))
-            .then_with(|| self.line.cmp(&other.line))
+            .then(self.kind.cmp(&other.kind))
+            .then(self.line.cmp(&other.line))
     }
 
-    fn append(events: &mut Vec<Self>, line: usize, segment: OrthoSegment) -> LayoutResult<()> {
-        if segment.axis == Axis::Horizontal {
-            for (x, kind) in [
-                (segment.min, EventKind::Start),
-                (segment.max, EventKind::End),
-            ] {
-                push(events, Self { x, kind, line })?;
-            }
-            Ok(())
+    fn append(events: &mut Vec<Self>, line: usize, seg: OrthoSegment) -> LayoutResult<()> {
+        if seg.axis == Axis::Horizontal {
+            push(
+                events,
+                Self {
+                    x: seg.min,
+                    kind: EventKind::Start,
+                    line,
+                },
+            )?;
+            push(
+                events,
+                Self {
+                    x: seg.max,
+                    kind: EventKind::End,
+                    line,
+                },
+            )
         } else {
             push(
                 events,
                 Self {
-                    x: segment.fixed,
+                    x: seg.fixed,
                     kind: EventKind::Vertical,
                     line,
                 },
@@ -130,12 +133,11 @@ pub(in crate::ortho) struct Grid {
     pub nodes: Vec<Node>,
     scope: Option<(Bounds, bool, usize)>,
     scoped_lines: Vec<OrthoSegment>,
+    scoped_horizontal: usize,
     scoped_events: Vec<Event>,
-    // A reused scope only has to test intersections involving a terminal ray.
     scoped_crossings: Vec<usize>,
     scoped_spans: Vec<Range<usize>>,
     crossing_cache: CrossingCache,
-    // Maps a cached run to its current sweep index. A ray can extend the run.
     scoped_ids: Vec<Option<usize>>,
     pub lines: Vec<OrthoSegment>,
     origins: Vec<Option<usize>>,
@@ -166,9 +168,7 @@ impl Grid {
             return Ok(GridBuild::ExceedsCap);
         }
         let unchanged = self.merge_rays(query.rays, work)?;
-        let horizontal = self
-            .lines
-            .partition_point(|line| line.axis == Axis::Horizontal);
+        let horizontal = self.lines.partition_point(|l| l.axis == Axis::Horizontal);
         if self.can_pack(horizontal, query.rays.len(), query.cap) {
             return self.build_packed(horizontal, query.anchors, query.cap, work);
         }
@@ -201,33 +201,29 @@ impl Grid {
         let mut next_scoped = None;
         loop {
             while next_scoped.is_none() {
-                let Some(event) = scoped.next() else {
-                    break;
-                };
-                if let Some(line) = self.scoped_ids[event.line] {
-                    next_scoped = Some(Event { line, ..event });
+                let Some(ev) = scoped.next() else { break };
+                if let Some(line) = self.scoped_ids[ev.line] {
+                    next_scoped = Some(Event { line, ..ev });
                 } else {
                     work.visit(1)?;
                 }
             }
             let next = if rays
                 .peek()
-                .is_some_and(|ray| next_scoped.is_none_or(|event| ray.order(&event).is_lt()))
+                .is_some_and(|r| next_scoped.is_none_or(|e| r.order(&e).is_lt()))
             {
                 rays.next()
             } else {
                 next_scoped.take()
             };
-            let Some(event) = next else {
-                break;
-            };
+            let Some(ev) = next else { break };
             work.visit(1)?;
-            if event.kind != EventKind::Vertical {
+            if ev.kind != EventKind::Vertical {
                 self.active
-                    .set(event.line, event.kind == EventKind::Start, work)?;
+                    .set(ev.line, ev.kind == EventKind::Start, work)?;
                 continue;
             }
-            let line = self.lines[event.line];
+            let line = self.lines[ev.line];
             work.visit(horizontal.checked_ilog2().unwrap_or(0) as usize + 1)?;
             let mut cursor = horizontals.partition_point(|h| h.fixed < line.min);
             let mut above = None;
@@ -236,17 +232,12 @@ impl Grid {
                 if y > line.max {
                     break;
                 }
-                if !Self::connect(
+                if !connect(
                     &mut self.nodes,
                     &mut self.tails[h],
                     &mut above,
-                    Crossing {
-                        at: Point { x: event.x, y },
-                        runs: [h, event.line],
-                    },
-                    &mut terminals,
-                    query.anchors,
-                    query.cap,
+                    (Point { x: ev.x, y }, [h, ev.line]),
+                    (&mut terminals, query.anchors, query.cap),
                 )? {
                     return Ok(GridBuild::ExceedsCap);
                 }
@@ -282,7 +273,6 @@ impl Grid {
 
     pub(in crate::ortho) fn expand(&self, key: usize, work: &mut Work<'_>) -> LayoutResult<Node> {
         if self.packed.active {
-            // Materialize a neighborhood only when the search settles its vertex.
             work.visit(1)?;
             Ok(self.packed.vertex(self, key, true))
         } else {
@@ -302,26 +292,23 @@ impl Grid {
         for (v, line) in self.lines.iter().enumerate().skip(horizontal) {
             work.visit(1)?;
             let mut above = None;
-            let mut connect = |h: usize| {
-                Self::connect(
+            let mut emit = |h: usize| {
+                connect(
                     &mut self.nodes,
                     &mut self.tails[h],
                     &mut above,
-                    Crossing {
-                        at: Point {
+                    (
+                        Point {
                             x: line.fixed,
                             y: horizontals[h].fixed,
                         },
-                        runs: [h, v],
-                    },
-                    &mut terminals,
-                    anchors,
-                    cap,
+                        [h, v],
+                    ),
+                    (&mut terminals, anchors, cap),
                 )
             };
             let crosses = |h: usize| {
                 let h = horizontals[h];
-                // Match the x event order of the sweep, including signed zero.
                 !line.fixed.total_cmp(&h.min).is_lt()
                     && !line.fixed.total_cmp(&h.max).is_gt()
                     && (line.min..=line.max).contains(&h.fixed)
@@ -338,17 +325,17 @@ impl Grid {
                     }
                     while cached.peek().is_some_and(|&old| old < h) {
                         work.visit(1)?;
-                        if !connect(cached.next().expect("peeked crossing"))? {
+                        if !emit(cached.next().expect("peeked crossing"))? {
                             return Ok(GridBuild::ExceedsCap);
                         }
                     }
-                    if !connect(h)? {
+                    if !emit(h)? {
                         return Ok(GridBuild::ExceedsCap);
                     }
                 }
                 for h in cached {
                     work.visit(1)?;
-                    if !connect(h)? {
+                    if !emit(h)? {
                         return Ok(GridBuild::ExceedsCap);
                     }
                 }
@@ -362,47 +349,13 @@ impl Grid {
                     .take_while(|(_, h)| h.fixed <= line.max)
                 {
                     work.visit(1)?;
-                    if crosses(h) && !connect(h)? {
+                    if crosses(h) && !emit(h)? {
                         return Ok(GridBuild::ExceedsCap);
                     }
                 }
             }
         }
         Ok(GridBuild::from_terminals(terminals))
-    }
-
-    fn connect(
-        nodes: &mut Vec<Node>,
-        tail: &mut Option<usize>,
-        above: &mut Option<usize>,
-        Crossing { at, runs }: Crossing,
-        terminals: &mut [Option<usize>; 2],
-        anchors: [Point; 2],
-        cap: usize,
-    ) -> LayoutResult<bool> {
-        if nodes.len() == cap {
-            return Ok(false);
-        }
-        let id = nodes.len();
-        if id == nodes.capacity() {
-            nodes
-                .try_reserve(1)
-                .map_err(|_| LayoutError::AllocationLimit)?;
-        }
-        let left = tail.replace(id);
-        nodes.push(Node::new(at, runs, [left, None, *above, None]));
-        if let Some(left) = left {
-            nodes[left].adjacent[1] = id;
-        }
-        if let Some(top) = above.replace(id) {
-            nodes[top].adjacent[3] = id;
-        }
-        for (i, anchor) in anchors.into_iter().enumerate() {
-            if at == anchor {
-                terminals[i] = Some(id);
-            }
-        }
-        Ok(true)
     }
 
     fn merge_rays(&mut self, rays: &mut [OrthoSegment], work: &mut Work<'_>) -> LayoutResult<bool> {
@@ -423,22 +376,21 @@ impl Grid {
         self.origins
             .try_reserve(max_lines)
             .map_err(|_| LayoutError::AllocationLimit)?;
-
         let mut scoped = self.scoped_lines.iter().copied().enumerate().peekable();
         let mut rays = rays.iter().copied().peekable();
         let mut runs = std::iter::from_fn(|| {
-            if rays.peek().is_some_and(|ray| {
-                scoped
-                    .peek()
-                    .is_none_or(|(_, line)| line_order(ray, line).is_lt())
-            }) {
-                rays.next().map(|line| (line, None))
+            if rays
+                .peek()
+                .is_some_and(|r| scoped.peek().is_none_or(|(_, l)| line_order(r, l).is_lt()))
+            {
+                rays.next().map(|l| (l, None))
             } else {
-                scoped.next().map(|(id, line)| (line, Some(id)))
+                scoped.next().map(|(id, l)| (l, Some(id)))
             }
         })
         .peekable();
         let mut unchanged = true;
+        self.packed.reset_retained();
         while let Some((mut line, mut scoped)) = runs.next() {
             work.visit(1)?;
             while let Some(&(next, next_scoped)) = runs.peek() {
@@ -459,10 +411,9 @@ impl Grid {
             let id = self.lines.len();
             self.lines.push(line);
             self.origins.push(scoped);
-            // Unchanged runs retain their relative order in the cached events. A run
-            // joined to any ray replaces all of its old events with at most two new ones.
             if let Some(scoped) = scoped {
                 self.scoped_ids[scoped] = Some(id);
+                self.packed.mark_retained(scoped, self.scoped_horizontal);
             } else {
                 Event::append(&mut self.ray_events, id, line)?;
                 if line.axis == Axis::Horizontal {
@@ -484,23 +435,101 @@ impl Grid {
         self.packed.clear_scope();
         self.crossing_cache = CrossingCache::Empty;
         self.scoped_lines.clear();
+        let mut sorted = true;
+        let mut prev: Option<OrthoSegment> = None;
         for &line in corridors {
             work.visit(1)?;
             let (along, across) = bounds.project(line.axis);
-            let min = line.min.max(along[0]);
-            let max = line.max.min(along[1]);
+            let (min, max) = (line.min.max(along[0]), line.max.min(along[1]));
             if across[0] <= line.fixed && line.fixed <= across[1] && min < max {
-                push(&mut self.scoped_lines, OrthoSegment { min, max, ..line })?;
+                let clipped = OrthoSegment { min, max, ..line };
+                if let Some(p) = prev
+                    && line_order(&p, &clipped).is_gt()
+                {
+                    sorted = false;
+                }
+                prev = Some(clipped);
+                push(&mut self.scoped_lines, clipped)?;
             }
         }
+        let frame_start = self.scoped_lines.len();
         self.frame(obstacles, bounds, guarded, work)?;
-        merge(&mut self.scoped_lines, work)?;
-        self.scoped_events.clear();
-        for (id, &line) in self.scoped_lines.iter().enumerate() {
-            work.visit(1)?;
-            Event::append(&mut self.scoped_events, id, line)?;
+        if sorted {
+            sort(&mut self.scoped_lines[frame_start..], line_order, work)?;
+            self.lines.clear();
+            self.lines
+                .try_reserve(self.scoped_lines.len())
+                .map_err(|_| LayoutError::AllocationLimit)?;
+            let (mut i, mut j) = (0usize, frame_start);
+            let total = self.scoped_lines.len();
+            while i < frame_start || j < total {
+                work.visit(1)?;
+                let next = if i < frame_start
+                    && (j == total
+                        || line_order(&self.scoped_lines[i], &self.scoped_lines[j]).is_le())
+                {
+                    let seg = self.scoped_lines[i];
+                    i += 1;
+                    seg
+                } else {
+                    let seg = self.scoped_lines[j];
+                    j += 1;
+                    seg
+                };
+                if let Some(last) = self.lines.last_mut()
+                    && join(last, next)
+                {
+                    continue;
+                }
+                self.lines.push(next);
+            }
+            std::mem::swap(&mut self.scoped_lines, &mut self.lines);
+        } else {
+            merge(&mut self.scoped_lines, work)?;
         }
-        sort(&mut self.scoped_events, Event::order, work)?;
+        let horizontal = self
+            .scoped_lines
+            .partition_point(|l| l.axis == Axis::Horizontal);
+        self.scoped_horizontal = horizontal;
+        self.ray_events.clear();
+        for (id, &line) in self.scoped_lines[..horizontal].iter().enumerate() {
+            work.visit(1)?;
+            Event::append(&mut self.ray_events, id, line)?;
+        }
+        sort(&mut self.ray_events, Event::order, work)?;
+        self.scoped_events.clear();
+        self.scoped_events
+            .try_reserve(self.ray_events.len() + (self.scoped_lines.len() - horizontal))
+            .map_err(|_| LayoutError::AllocationLimit)?;
+        let (mut hi, mut vi) = (0usize, horizontal);
+        let h_len = self.ray_events.len();
+        let total_lines = self.scoped_lines.len();
+        while hi < h_len || vi < total_lines {
+            work.visit(1)?;
+            let next = if hi < h_len
+                && (vi == total_lines
+                    || self.ray_events[hi]
+                        .order(&Event {
+                            x: self.scoped_lines[vi].fixed,
+                            kind: EventKind::Vertical,
+                            line: vi,
+                        })
+                        .is_le())
+            {
+                let ev = self.ray_events[hi];
+                hi += 1;
+                ev
+            } else {
+                let ev = Event {
+                    x: self.scoped_lines[vi].fixed,
+                    kind: EventKind::Vertical,
+                    line: vi,
+                };
+                vi += 1;
+                ev
+            };
+            self.scoped_events.push(next);
+        }
         work.charge(0)?;
         self.scope = Some((bounds, guarded, cap));
         Ok(())
@@ -509,19 +538,19 @@ impl Grid {
     fn prepare_crossings(&mut self, cap: usize, work: &mut Work<'_>) -> LayoutResult<()> {
         let horizontal = self
             .scoped_lines
-            .partition_point(|line| line.axis == Axis::Horizontal);
+            .partition_point(|l| l.axis == Axis::Horizontal);
         let lines = &self.scoped_lines[..horizontal];
         reset(&mut self.scoped_spans, self.scoped_lines.len(), 0..0, work)?;
         self.scoped_crossings.clear();
         self.active.reset(horizontal, work)?;
-        for event in &self.scoped_events {
+        for ev in &self.scoped_events {
             work.visit(1)?;
-            if event.kind != EventKind::Vertical {
+            if ev.kind != EventKind::Vertical {
                 self.active
-                    .set(event.line, event.kind == EventKind::Start, work)?;
+                    .set(ev.line, ev.kind == EventKind::Start, work)?;
                 continue;
             }
-            let v = self.scoped_lines[event.line];
+            let v = self.scoped_lines[ev.line];
             let start = self.scoped_crossings.len();
             work.visit(horizontal.checked_ilog2().unwrap_or(0) as usize + 1)?;
             let mut first = lines.partition_point(|h| h.fixed < v.min);
@@ -537,7 +566,7 @@ impl Grid {
                 push(&mut self.scoped_crossings, h)?;
                 first = h + 1;
             }
-            self.scoped_spans[event.line] = start..self.scoped_crossings.len();
+            self.scoped_spans[ev.line] = start..self.scoped_crossings.len();
         }
         work.finish()?;
         self.crossing_cache = CrossingCache::Ready;
@@ -587,7 +616,39 @@ impl Grid {
     }
 }
 
-fn line_order(a: &OrthoSegment, b: &OrthoSegment) -> Ordering {
+fn connect(
+    nodes: &mut Vec<Node>,
+    tail: &mut Option<usize>,
+    above: &mut Option<usize>,
+    (at, runs): (Point, [usize; 2]),
+    (terminals, anchors, cap): (&mut [Option<usize>; 2], [Point; 2], usize),
+) -> LayoutResult<bool> {
+    if nodes.len() == cap {
+        return Ok(false);
+    }
+    let id = nodes.len();
+    if id == nodes.capacity() {
+        nodes
+            .try_reserve(1)
+            .map_err(|_| LayoutError::AllocationLimit)?;
+    }
+    let left = tail.replace(id);
+    nodes.push(Node::new(at, runs, [left, None, *above, None]));
+    if let Some(left) = left {
+        nodes[left].adjacent[1] = id;
+    }
+    if let Some(top) = above.replace(id) {
+        nodes[top].adjacent[3] = id;
+    }
+    for (slot, anchor) in terminals.iter_mut().zip(anchors) {
+        if at == anchor {
+            *slot = Some(id);
+        }
+    }
+    Ok(true)
+}
+
+pub(super) fn line_order(a: &OrthoSegment, b: &OrthoSegment) -> Ordering {
     axis_id(a.axis)
         .cmp(&axis_id(b.axis))
         .then_with(|| a.fixed.total_cmp(&b.fixed))
@@ -624,150 +685,60 @@ fn merge(lines: &mut Vec<OrthoSegment>, work: &mut Work<'_>) -> LayoutResult<()>
 
 #[derive(Default)]
 struct ActiveRuns {
-    small: u128,
     words: Vec<u128>,
-    tree: Vec<bool>,
-    base: usize,
+    summary: Vec<u128>,
 }
 
 impl ActiveRuns {
     const WORD: usize = u128::BITS as usize;
 
     fn reset(&mut self, runs: usize, work: &mut Work<'_>) -> LayoutResult<()> {
-        self.small = 0;
-        self.base = 0;
         let words = runs.div_ceil(Self::WORD);
-        if words <= 1 {
-            self.words.clear();
-        } else {
-            reset(&mut self.words, words, 0, work)?;
-        }
-        // Find a successor in the current word with one mask. Only when it is
-        // exhausted do we search the summary of nonempty words.
-        if words > Self::WORD {
-            let base = words
-                .checked_next_power_of_two()
-                .ok_or(WorkError::ArithmeticOverflow)?;
-            let cells = base.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?;
-            reset(&mut self.tree, cells, false, work)?;
-            self.base = base;
-        }
-        Ok(())
+        reset(&mut self.words, words, 0, work)?;
+        reset(&mut self.summary, words.div_ceil(Self::WORD), 0, work)
     }
 
     fn set(&mut self, index: usize, value: bool, work: &mut Work<'_>) -> LayoutResult<()> {
-        if self.words.is_empty() {
-            return self.set_nonempty(index, value, work);
-        }
         work.visit(1)?;
         let bucket = index / Self::WORD;
         let word = &mut self.words[bucket];
-        let was_empty = *word == 0;
-        set_bit(word, index % Self::WORD, value);
-        if was_empty != (*word == 0) {
-            self.set_nonempty(bucket, value, work)?;
-        }
+        let mask = 1_u128 << (index % Self::WORD);
+        *word = if value { *word | mask } else { *word & !mask };
+        let sw = &mut self.summary[bucket / Self::WORD];
+        let sm = 1_u128 << (bucket % Self::WORD);
+        *sw = if *word != 0 { *sw | sm } else { *sw & !sm };
         Ok(())
     }
 
-    fn set_nonempty(&mut self, index: usize, value: bool, work: &mut Work<'_>) -> LayoutResult<()> {
-        if self.base == 0 {
-            work.visit(1)?;
-            set_bit(&mut self.small, index, value);
-            Ok(())
-        } else {
-            set(&mut self.tree, self.base + index, value, work)
-        }
-    }
-
     fn next(&self, from: usize, work: &mut Work<'_>) -> LayoutResult<Option<usize>> {
-        if self.words.is_empty() {
-            return self.next_nonempty(from, work);
-        }
         work.visit(1)?;
         let bucket = from / Self::WORD;
         let Some(&word) = self.words.get(bucket) else {
             return Ok(None);
         };
-        if let Some(offset) = next_bit(word, from % Self::WORD) {
-            return Ok(Some(bucket * Self::WORD + offset));
+        if let Some(bit) = next_bit(word, from % Self::WORD) {
+            return Ok(Some(bucket * Self::WORD + bit));
         }
-        Ok(self
-            .next_nonempty(bucket + 1, work)?
-            .map(|next| next * Self::WORD + self.words[next].trailing_zeros() as usize))
-    }
-
-    fn next_nonempty(&self, from: usize, work: &mut Work<'_>) -> LayoutResult<Option<usize>> {
-        if self.base == 0 {
+        let next = bucket + 1;
+        let (mut sb, mut sbit) = (next / Self::WORD, next % Self::WORD);
+        while let Some(&sw) = self.summary.get(sb) {
             work.visit(1)?;
-            Ok(next_bit(self.small, from))
-        } else {
-            next_active(&self.tree, self.base, from, work)
+            if let Some(off) = next_bit(sw, sbit) {
+                let target = sb * Self::WORD + off;
+                return Ok(Some(
+                    target * Self::WORD + self.words[target].trailing_zeros() as usize,
+                ));
+            }
+            sb += 1;
+            sbit = 0;
         }
+        Ok(None)
     }
-}
-
-fn set_bit(word: &mut u128, index: usize, value: bool) {
-    let bit = 1_u128 << index;
-    *word = (*word & !bit) | (u128::from(value) << index);
 }
 
 fn next_bit(word: u128, from: usize) -> Option<usize> {
-    if from >= ActiveRuns::WORD {
-        return None;
-    }
     let tail = word >> from;
     (tail != 0).then(|| from + tail.trailing_zeros() as usize)
-}
-
-fn set(
-    active: &mut [bool],
-    mut index: usize,
-    value: bool,
-    work: &mut Work<'_>,
-) -> LayoutResult<()> {
-    active[index] = value;
-    while index > 1 {
-        work.visit(1)?;
-        index /= 2;
-        let any = active[index * 2] || active[index * 2 + 1];
-        if active[index] == any {
-            break;
-        }
-        active[index] = any;
-    }
-    Ok(())
-}
-
-fn next_active(
-    active: &[bool],
-    base: usize,
-    from: usize,
-    work: &mut Work<'_>,
-) -> LayoutResult<Option<usize>> {
-    if from >= base {
-        return Ok(None);
-    }
-    let mut index = base + from;
-    if active[index] {
-        return Ok(Some(from));
-    }
-    while index > 1 {
-        work.visit(1)?;
-        if index.is_multiple_of(2) && active[index + 1] {
-            index += 1;
-            while index < base {
-                work.visit(1)?;
-                index *= 2;
-                if !active[index] {
-                    index += 1;
-                }
-            }
-            return Ok(Some(index - base));
-        }
-        index /= 2;
-    }
-    Ok(None)
 }
 
 #[cfg(test)]

@@ -138,11 +138,19 @@ fn check_terminal(edge: Node<'_, '_>, contact: Point, start: bool, marked: bool)
     let tip = if let Some(marker) = marker {
         let marker = resolve_marker(edge, marker);
         assert_eq!(marker.attribute("markerUnits"), Some("userSpaceOnUse"));
+        let marker_tip_x = if marker.attribute("orient") == Some("auto-start-reverse") {
+            10.0
+        } else {
+            marker_tip_x
+        };
+        let scale = marker
+            .attribute("viewBox")
+            .map_or(1.0, |_| number(marker, "markerWidth") / 10.0);
         let stroke_outset = marker
-            .first_element_child()
+            .last_element_child()
             .filter(|path| path.attribute("stroke-linejoin") == Some("round"))
             .map_or(0.0, |path| number(path, "stroke-width") / 2.0);
-        end + normal * ((number(marker, "refX") - marker_tip_x).abs() + stroke_outset)
+        end + normal * ((number(marker, "refX") - marker_tip_x).abs() + stroke_outset) * scale
     } else {
         end
     };
@@ -233,7 +241,7 @@ C4Deployment
   Rel(gw, db, "Reads config", "SQL")
   Rel(pay, kf, "Publishes events", "Kafka")
   UpdateElementStyle(k8s, $bgColor="#1e293b", $fontColor="#f8fafc", $borderColor="#64748b")
-  UpdateRelStyle(gw, pay, $offsetX="-40", $offsetY="-20")
+  UpdateRelStyle(gw, pay, $offsetX="40", $offsetY="0")
   UpdateRelStyle(ord, pay, $textColor="#112233", $lineColor="#334455")
 "##;
     let theme = ThemeCompiler::new()
@@ -248,7 +256,7 @@ C4Deployment
                 .attribute(name)
         });
         resolve_marker(shaft, reference.unwrap())
-            .first_element_child()
+            .last_element_child()
             .unwrap()
     }
     let roles = &theme.family("c4").roles;
@@ -307,7 +315,7 @@ C4Deployment
         assert!(inside_stroke.contrast(backdrop) >= 3.0);
         assert!(color(marker(inside, "marker-end"), "fill").contrast(backdrop) >= 3.0);
         if fill == "transparent" {
-            assert_eq!(inside_stroke, roles.stroke_connector.first_color());
+            assert_eq!(inside_stroke, roles.stroke_connector);
         }
         if transparent_canvas {
             let plate = inside_label.first_element_child().unwrap();
@@ -343,7 +351,7 @@ C4Deployment
         assert!(color(marker(crossing, "marker-end"), "fill").contrast(backdrop) >= 3.0);
         assert_eq!(
             color(marker(crossing, "marker-start"), "fill"),
-            roles.stroke_connector.first_color()
+            roles.stroke_connector
         );
         let stroke = color(crossing, "stroke");
         let outline = crossing
@@ -712,8 +720,7 @@ BiRel(c4-rel-0-label-cutout, gradient, "Reads widely distributed state", "TLS")
     let options = LayoutOptions::headless_svg_defaults()
         .with_container_size(310.0, 600.0)
         .with_adaptation(LayoutAdaptation::FitWidth);
-    let (_, svg) = render(source, &options);
-    let verify = |svg: &str| {
+    let verify = |svg: &str, sketch: bool| {
         let doc = Document::parse(svg).unwrap();
         let root_id = doc.root_element().attribute("id").unwrap();
         let gradient = format!("{root_id}-gradient");
@@ -724,6 +731,9 @@ BiRel(c4-rel-0-label-cutout, gradient, "Reads widely distributed state", "TLS")
         assert!(definitions.next().is_none());
         assert!(svg.contains(&format!("url(#{gradient})")));
         let shaft = element(&doc, "edge", "c4-rel-0");
+        let centerline = shaft.attribute("data-merman-centerline");
+        assert_eq!(centerline.is_some(), sketch);
+        assert_ne!(centerline, shaft.attribute("d"));
         let reference = shaft
             .attribute("clip-path")
             .expect("the caption crosses the shaft");
@@ -745,13 +755,13 @@ BiRel(c4-rel-0-label-cutout, gradient, "Reads widely distributed state", "TLS")
         let data = points(shaft);
         check_terminal(shaft, data[0], true, true);
         check_terminal(shaft, *data.last().unwrap(), false, true);
-        let axis = path(shaft).segments().next().unwrap();
-        assert!(cutout.contains(axis.start()));
-        assert!(cutout.contains(path(shaft).segments().last().unwrap().end()));
+        let painted = path(shaft);
+        assert!(cutout.contains(painted.segments().next().unwrap().start()));
+        assert!(cutout.contains(painted.segments().last().unwrap().end()));
         let label = relation_label(&doc, "c4-rel-0");
         let at: svgtypes::Transform = label.attribute("transform").unwrap().parse().unwrap();
         assert!(!cutout.contains(Point::new(at.e, at.f)));
-        assert!(path(shaft).segments().any(|segment| {
+        assert!(painted.segments().any(|segment| {
             let p = segment.eval(segment.nearest(Point::new(at.e, at.f), 1e-6).t);
             !cutout.contains(p)
         }));
@@ -762,11 +772,18 @@ BiRel(c4-rel-0-label-cutout, gradient, "Reads widely distributed state", "TLS")
             1
         );
     };
-    verify(svg.svg());
-    let finalized = svg
-        .finalize_resvg(&crate::svg::SvgPipeline::resvg_safe())
-        .unwrap();
-    verify(finalized.svg().as_str());
+    let hand_drawn = source.replace(
+        "  layout: shoal",
+        "  layout: shoal\n  look: handDrawn\n  handDrawnSeed: 12",
+    );
+    for (source, sketch) in [(source, false), (hand_drawn.as_str(), true)] {
+        let (_, svg) = render(source, &options);
+        verify(svg.svg(), sketch);
+        let finalized = svg
+            .finalize_resvg(&crate::svg::SvgPipeline::resvg_safe())
+            .unwrap();
+        verify(finalized.svg().as_str(), sketch);
+    }
 }
 
 #[test]
@@ -869,8 +886,18 @@ BiRel(a, b, "Requests", "TLS")
         .unwrap()
         .first_element_child()
         .unwrap();
-    assert_eq!(marker_path.attribute("d"), Some("M 0 0 L 10 5 L 0 10"));
+    assert_eq!(marker_path.attribute("d"), Some("M1 1L10 5L1 9"));
     assert_eq!(marker_path.attribute("fill"), Some("none"));
+    assert_eq!(marker_path.attribute("stroke-linejoin"), Some("round"));
+    assert_eq!(marker_path.attribute("stroke-linecap"), Some("round"));
+    assert_eq!(
+        marker_path.parent().unwrap().attribute("overflow"),
+        Some("visible")
+    );
+    let width = number(marker_path, "stroke-width")
+        * number(marker_path.parent().unwrap(), "markerWidth")
+        / 10.0;
+    assert!((width - number(edge, "stroke-width")).abs() < 1e-6);
 }
 
 #[test]

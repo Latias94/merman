@@ -36,10 +36,10 @@ impl ErNativeStyle {
                 .any(|path| config.explicit_config_owns_path(path))
         };
         let family = |role| font_family_css(typography.stack(role));
-        let theme_family_active = !owns(&["fontFamily", "themeVariables.fontFamily"]);
+        let theme_family_active = !config.explicit_config_owns_path("fontFamily");
         let label_background = match theme.form.edge_label_bg {
             EdgeLabelBackground::Transparent => Color::TRANSPARENT,
-            EdgeLabelBackground::Pill => roles.surface_node.first_color(),
+            EdgeLabelBackground::Pill => roles.surface_node,
             EdgeLabelBackground::Auto | EdgeLabelBackground::Canvas => {
                 canvas.unwrap_or_else(|| roles.canvas.first_color())
             }
@@ -49,11 +49,10 @@ impl ErNativeStyle {
             body_family: theme_family_active.then(|| family(typography.body_family)),
             code_family: family(typography.code_family),
             title_family: theme_family_active.then(|| family(typography.title_family)),
-            font_size: (!owns(&["fontSize", "themeVariables.fontSize", "er.fontSize"]))
-                .then_some(typography.base_size_px),
+            font_size: (!owns(&["fontSize", "er.fontSize"])).then_some(typography.base_size_px),
             title_weight: typography.title_weight.to_string(),
             heading_ink: roles.text_on_emphasis.to_string(),
-            guide: roles.stroke_guide.first_color().to_string(),
+            guide: roles.stroke_guide.to_string(),
             radius: theme.form.radius,
             border_width: theme.form.stroke_width,
             connector_width: theme.form.connector_width,

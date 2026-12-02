@@ -7,13 +7,10 @@ use merman_model::{families::kanban::KanbanDiagramRenderModel, presentation::Pre
 use merman_render_core::resources::RenderResourcePolicy;
 use merman_render_core::{
     Bounds, Error, Result,
-    config::config_bool,
     layout_work::OperationLayoutWorkControl,
     resources::{OperationWorkMeter, PreparedTextRetainedReservation},
     svg_css::PreparedCommonCss,
-    svg_security::{
-        MermaidNavigationSecurity, SerializedMermaidNavigationHref, prepare_mermaid_navigation_href,
-    },
+    svg_security::{SerializedMermaidNavigationHref, prepare_mermaid_navigation_href},
     svg_xml::prepared_fragment::{FragmentEvent, visit as visit_prepared_fragment},
     text::{
         TextMeasurer, TextMetrics, TextStyle, WrapMode,
@@ -32,7 +29,7 @@ mod model;
 mod native_theme;
 mod svg;
 
-use config::KanbanConfigView;
+use config::{KanbanPreparationSettings, KanbanTicketSettings};
 use css_binding::KanbanCssBinding;
 pub use model::{KanbanDiagramLayout, KanbanItemLayout, KanbanSectionLayout};
 use native_theme::{KanbanNativeStyle, task_body};
@@ -54,11 +51,10 @@ pub(crate) struct KanbanMarkdown<'a> {
 }
 
 impl<'a> KanbanMarkdown<'a> {
-    pub(crate) fn new(effective_config: &'a PresentationConfig) -> Self {
+    pub(crate) fn new(effective_config: &'a PresentationConfig, auto_wrap: bool) -> Self {
         Self {
             sanitize_config: effective_config,
-            auto_wrap: config_bool(effective_config.as_value(), &["markdownAutoWrap"])
-                .unwrap_or(true),
+            auto_wrap,
         }
     }
 
@@ -312,18 +308,13 @@ fn replace_first_like_javascript(source: &str, search: &str, replacement: &str) 
 }
 
 fn prepare_kanban_ticket_link(
-    ticket_base_url: Option<&str>,
+    settings: Option<KanbanTicketSettings<'_>>,
     ticket: Option<&str>,
-    effective_config: &PresentationConfig,
 ) -> Option<KanbanPreparedTicketLink> {
     let ticket = ticket.filter(|ticket| !ticket.is_empty())?;
-    let ticket_url = replace_first_like_javascript(ticket_base_url?, "#TICKET#", ticket);
-    let href = prepare_mermaid_navigation_href(
-        &ticket_url,
-        MermaidNavigationSecurity::from_security_level_loose(
-            effective_config.get_str("securityLevel") == Some("loose"),
-        ),
-    );
+    let settings = settings?;
+    let ticket_url = replace_first_like_javascript(settings.base_url, "#TICKET#", ticket);
+    let href = prepare_mermaid_navigation_href(&ticket_url, settings.security);
     Some(KanbanPreparedTicketLink { href })
 }
 
@@ -716,17 +707,15 @@ fn prepare_kanban_diagram_typed_with_work_meter(
     let native = native.map(KanbanNativeStyle::resolve);
     let common = native
         .is_none()
-        .then(|| PreparedCommonCss::new(effective_config.as_value(), None));
-    let config_view = KanbanConfigView::new(effective_config.as_value());
+        .then(|| PreparedCommonCss::new(effective_config, None));
     let body = if let Some(native) = &native {
         native.body.clone()
     } else {
         config::common_label_style(common.as_ref().expect("Mermaid typography is prepared"))
     };
-    let cfg = config_view.layout_settings_with_text_style(body);
-    let ticket_base_url = config_view.ticket_base_url();
-    let section_width = cfg.section_width;
-    let viewbox_padding = cfg.viewbox_padding;
+    let settings = KanbanPreparationSettings::resolve(effective_config, body);
+    let section_width = settings.section_width;
+    let viewbox_padding = settings.viewbox_padding;
     let padding = KANBAN_SECTION_PADDING_PX;
     let section_rect_y = -(section_width * 3.0) / 2.0;
     let title_inset = if native.is_some() {
@@ -735,11 +724,11 @@ fn prepare_kanban_diagram_typed_with_work_meter(
         0.0
     };
 
-    let legend_style = cfg.text_style;
+    let legend_style = settings.text_style;
     let section_text_style = native
         .as_ref()
         .map_or(&legend_style, |style| &style.heading);
-    let markdown = KanbanMarkdown::new(effective_config);
+    let markdown = KanbanMarkdown::new(effective_config, settings.markdown_auto_wrap);
 
     let mut section_inputs = Vec::new();
     let mut node_index = 0;
@@ -910,11 +899,7 @@ fn prepare_kanban_diagram_typed_with_work_meter(
                 title: prepared_title,
                 ticket: prepared_ticket,
                 assigned: prepared_assigned,
-                ticket_link: prepare_kanban_ticket_link(
-                    ticket_base_url.as_deref(),
-                    item.ticket.as_deref(),
-                    effective_config,
-                ),
+                ticket_link: prepare_kanban_ticket_link(settings.ticket, item.ticket.as_deref()),
                 native_svg: native.is_some(),
             });
 
@@ -1069,7 +1054,7 @@ fn prepare_kanban_diagram_typed_with_work_meter(
         padding,
         max_label_height,
         viewbox_padding,
-        use_max_width: cfg.use_max_width,
+        use_max_width: settings.use_max_width,
         sections,
         items,
     };
@@ -1089,11 +1074,10 @@ pub(crate) fn prepare_kanban_artifact_from_layout_for_test(
     effective_config: &PresentationConfig,
     measurer: &dyn TextMeasurer,
 ) -> Result<KanbanPreparedArtifact> {
-    let config_view = KanbanConfigView::new(effective_config.as_value());
-    let common = PreparedCommonCss::new(effective_config.as_value(), None);
-    let settings = config_view.layout_settings_with_text_style(config::common_label_style(&common));
-    let ticket_base_url = config_view.ticket_base_url();
-    let markdown = KanbanMarkdown::new(effective_config);
+    let common = PreparedCommonCss::new(effective_config, None);
+    let settings =
+        KanbanPreparationSettings::resolve(effective_config, config::common_label_style(&common));
+    let markdown = KanbanMarkdown::new(effective_config, settings.markdown_auto_wrap);
     let sections: Vec<KanbanPreparedLabel> = layout
         .sections
         .iter()
@@ -1137,11 +1121,7 @@ pub(crate) fn prepare_kanban_artifact_from_layout_for_test(
                     (item.width - KANBAN_SECTION_PADDING_PX).max(0.0),
                     false,
                 )?,
-                ticket_link: prepare_kanban_ticket_link(
-                    ticket_base_url.as_deref(),
-                    item.ticket.as_deref(),
-                    effective_config,
-                ),
+                ticket_link: prepare_kanban_ticket_link(settings.ticket, item.ticket.as_deref()),
                 native_svg: false,
             })
         })

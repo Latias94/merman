@@ -25,10 +25,10 @@ use rustc_hash::FxHashMap;
 
 use super::measured::{MeasurementTarget, RelationTerminals, measure_into};
 use super::{
-    ClassDiagramLayout, ClassDiagramModel, ClassPreparedLabels, ClassRenderConfig, ClassRenderItem,
-    ClassRenderRoot, ClassRenderRootId, ClassRenderTree, EdgeTerminalMetrics,
-    apply_class_terminal_labels, class_arrow_type_for_relation_end, class_namespace_label,
-    compute_bounds, normalize_dir, write_class_relation_dom_id,
+    ClassDiagramLayout, ClassDiagramModel, ClassNamespaceLayoutIds, ClassPreparedLabels,
+    ClassRenderConfig, ClassRenderItem, ClassRenderRoot, ClassRenderRootId, ClassRenderTree,
+    EdgeTerminalMetrics, apply_class_terminal_labels, class_arrow_type_for_relation_end,
+    class_namespace_label, compute_bounds, normalize_dir, write_class_relation_dom_id,
 };
 
 #[allow(
@@ -42,7 +42,36 @@ pub fn layout(
     math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
     render: &ClassRenderConfig,
     interface_text_layout: CreateTextLayoutPolicy,
-    work_control: &OperationLayoutWorkControl,
+    work_control: &mut OperationLayoutWorkControl,
+    work: &OperationWorkMeter,
+) -> Result<(ClassDiagramLayout, ClassPreparedLabels, GridPaint)> {
+    work_control.flush_for_direct_meter()?;
+    let result = layout_inner(
+        model,
+        config,
+        measurer,
+        math_renderer,
+        render,
+        interface_text_layout,
+        work_control,
+        work,
+    );
+    work_control.refresh_after_direct_meter();
+    result
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Class Grid shares the operation's measurement settings and work control."
+)]
+fn layout_inner(
+    model: &ClassDiagramModel,
+    config: &PresentationConfig,
+    measurer: &dyn TextMeasurer,
+    math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
+    render: &ClassRenderConfig,
+    interface_text_layout: CreateTextLayoutPolicy,
+    work_control: &mut OperationLayoutWorkControl,
     work: &OperationWorkMeter,
 ) -> Result<(ClassDiagramLayout, ClassPreparedLabels, GridPaint)> {
     let namespace_count = model.namespaces().len();
@@ -51,16 +80,17 @@ pub fn layout(
     let item_count = work_control.checked_add(item_count, model.interfaces().len())?;
     let edge_count = work_control.checked_add(model.notes().len(), model.relations().len())?;
     work.charge(work_control.checked_add(item_count, edge_count)?)?;
+    let namespace_layout_ids = ClassNamespaceLayoutIds::new(model);
     let mut input = GridMeasurement {
         items: buffer(item_count)?,
         edges: buffer(edge_count)?,
         padding: render.layout_settings().namespace_padding,
         relation_count: 0,
         work,
-        work_control,
     };
     let labels = measure_into(
         model,
+        &namespace_layout_ids,
         config,
         measurer,
         math_renderer,
@@ -99,7 +129,7 @@ pub fn layout(
             label: edge.label,
         });
     }
-    let prepared = prepare_grid(&input.items, &edges, config.as_value().get("grid"), work)?;
+    let prepared = prepare_grid(&input.items, &edges, config.get("grid"), work)?;
     let routes = prepared.route_edges(work)?;
     if routes.len() != edges.len() {
         return Err(invalid_projection("route count differs from edge count"));
@@ -135,7 +165,7 @@ pub fn layout(
             label_height: metrics.map(|m| m.1),
         });
         if let GridItemKind::Group(measured) = item.kind {
-            let title = class_namespace_label(model, id);
+            let title = class_namespace_label(model, namespace_layout_ids.semantic_id(id));
             work.charge(title.len().max(1))?;
             let size = measured.title.unwrap_or_default();
             clusters.push(LayoutCluster {
@@ -247,7 +277,6 @@ struct GridMeasurement<'a, 'work> {
     padding: f64,
     relation_count: usize,
     work: &'work OperationWorkMeter,
-    work_control: &'work OperationLayoutWorkControl,
 }
 
 struct MeasuredRelation<'a> {
@@ -283,8 +312,8 @@ impl<'a> GridMeasurement<'a, '_> {
 }
 
 impl<'a> MeasurementTarget<'a> for GridMeasurement<'a, '_> {
-    fn grid_label_work(&self) -> Option<(&OperationWorkMeter, &OperationLayoutWorkControl)> {
-        Some((self.work, self.work_control))
+    fn grid_label_work(&self) -> Option<&OperationWorkMeter> {
+        Some(self.work)
     }
 
     fn namespace(
@@ -292,6 +321,7 @@ impl<'a> MeasurementTarget<'a> for GridMeasurement<'a, '_> {
         id: &'a str,
         parent: Option<&'a str>,
         (width, height): (f64, f64),
+        _work: Option<&OperationLayoutWorkControl>,
     ) -> Result<()> {
         self.push_item(
             id,
@@ -308,6 +338,7 @@ impl<'a> MeasurementTarget<'a> for GridMeasurement<'a, '_> {
         id: &'a str,
         parent: Option<&'a str>,
         (width, height): (f64, f64),
+        _work: Option<&OperationLayoutWorkControl>,
     ) -> Result<()> {
         self.push_item(id, parent, GridItemKind::Leaf(Size { width, height }))
     }
@@ -319,6 +350,7 @@ impl<'a> MeasurementTarget<'a> for GridMeasurement<'a, '_> {
         id: Cow<'a, str>,
         (width, height): (f64, f64),
         terminals: Option<RelationTerminals<'a>>,
+        _work: Option<&OperationLayoutWorkControl>,
     ) -> Result<()> {
         self.work.charge(from.len())?;
         self.work.charge(to.len())?;

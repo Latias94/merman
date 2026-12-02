@@ -1,11 +1,10 @@
 //! Flowchart Step badge placement and balanced SVG emission.
 
 use kurbo::{ParamCurve, ParamCurveArclen, Point, Size, Vec2};
-use merman_markup::theme_color::{ColorChannel, ThemeColor};
 use merman_model::{OperationPhase, presentation::PresentationConfig};
 use merman_render_core::{
     LayoutPoint, Result, number_format::canonical_number as fmt, resources::OperationWorkMeter,
-    svg_output::SvgOutput, xml::escape_attr_display,
+    svg_output::SvgOutput, theme_svg::best_ink_str, xml::escape_attr_display,
 };
 use rustc_hash::FxHashMap;
 
@@ -155,47 +154,8 @@ fn choose_position(
     Ok(best)
 }
 
-fn contrast(first: &str, second: &str) -> f64 {
-    let luminance = |color| {
-        ThemeColor::parse(color).ok().map(|color| {
-            [ColorChannel::Red, ColorChannel::Green, ColorChannel::Blue]
-                .into_iter()
-                .zip([0.2126, 0.7152, 0.0722])
-                .map(|(channel, weight)| {
-                    let srgb = color.channel(channel) / 255.0;
-                    weight
-                        * if srgb <= 0.03928 {
-                            srgb / 12.92
-                        } else {
-                            ((srgb + 0.055) / 1.055).powf(2.4)
-                        }
-                })
-                .sum::<f64>()
-        })
-    };
-    match (luminance(first), luminance(second)) {
-        (Some(first), Some(second)) => (first.max(second) + 0.05) / (first.min(second) + 0.05),
-        _ => 0.0,
-    }
-}
-
 fn text_color<'a>(fill: &str, candidates: impl IntoIterator<Item = &'a str>) -> &'a str {
-    let mut best = "#ffffff";
-    let mut best_ratio = -1.0;
-    for color in candidates.into_iter().chain(["#ffffff", "#000000"]) {
-        if color.is_empty() {
-            continue;
-        }
-        let ratio = contrast(fill, color);
-        if ratio >= 4.5 {
-            return color;
-        }
-        if ratio > best_ratio {
-            best = color;
-            best_ratio = ratio;
-        }
-    }
-    best
+    best_ink_str(fill, candidates, 4.5)
 }
 
 struct Badge {

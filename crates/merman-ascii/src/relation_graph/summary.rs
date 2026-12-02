@@ -7,26 +7,24 @@ use crate::options::AsciiRenderOptions;
 #[cfg(test)]
 use crate::options::TerminalWidthProfile;
 use crate::resource::{LogicalExtent, ResourceContext};
-use crate::safe_text::DeferredTextLine;
-#[cfg(test)]
-use crate::safe_text::{ComposedTextPlan, DeferredTextRegistry};
+use crate::safe_text::SafeTextLine;
 use crate::text::{StyledLine, display_width_with_profile};
 use std::rc::Rc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RelationGraphSummaryRow {
-    source: DeferredTextLine,
-    connector: DeferredTextLine,
-    target: DeferredTextLine,
-    label: Rc<Vec<DeferredTextLine>>,
+    source: SafeTextLine,
+    connector: SafeTextLine,
+    target: SafeTextLine,
+    label: Rc<Vec<SafeTextLine>>,
 }
 
 impl RelationGraphSummaryRow {
     pub(crate) const fn new(
-        source: DeferredTextLine,
-        connector: DeferredTextLine,
-        target: DeferredTextLine,
-        label: Rc<Vec<DeferredTextLine>>,
+        source: SafeTextLine,
+        connector: SafeTextLine,
+        target: SafeTextLine,
+        label: Rc<Vec<SafeTextLine>>,
     ) -> Self {
         Self {
             source,
@@ -38,30 +36,17 @@ impl RelationGraphSummaryRow {
 }
 
 #[cfg(test)]
-pub(crate) fn test_summary_row<'a>(
-    source: &'a str,
-    connector: &'a str,
-    target: &'a str,
+pub(crate) fn test_summary_row(
+    source: &str,
+    connector: &str,
+    target: &str,
     label: Option<&super::RelationGraphLabel>,
     width_profile: TerminalWidthProfile,
-    deferred: &mut DeferredTextRegistry<'a>,
     resources: &ResourceContext,
 ) -> crate::Result<RelationGraphSummaryRow> {
-    let source = deferred.try_register(
-        ComposedTextPlan::try_new(resources, 1, |push| push(source))?,
-        width_profile,
-        resources,
-    )?;
-    let connector = deferred.try_register(
-        ComposedTextPlan::try_new(resources, 1, |push| push(connector))?,
-        width_profile,
-        resources,
-    )?;
-    let target = deferred.try_register(
-        ComposedTextPlan::try_new(resources, 1, |push| push(target))?,
-        width_profile,
-        resources,
-    )?;
+    let source = SafeTextLine::try_from_raw(source, width_profile, resources)?;
+    let connector = SafeTextLine::try_from_raw(connector, width_profile, resources)?;
+    let target = SafeTextLine::try_from_raw(target, width_profile, resources)?;
     let label = label
         .map(RelationGraphLabel::shared_lines)
         .unwrap_or_else(|| Rc::new(Vec::new()));
@@ -77,7 +62,6 @@ pub(crate) fn render_stacked_boxes_with_relation_summary(
     reason: Option<LayeredRelationSummaryReason>,
     options: &AsciiRenderOptions,
     resources: &mut ResourceContext,
-    deferred: &DeferredTextRegistry<'_>,
 ) -> crate::Result<String> {
     let base_extent = stacked_box_extent(boxes, resources)?;
     let lines = super::render_relation_document_with_summary(
@@ -88,7 +72,7 @@ pub(crate) fn render_stacked_boxes_with_relation_summary(
         resources,
         |resources| super::stacked_box_lines(boxes, options.terminal_width_profile, resources),
     )?;
-    super::render_lines_with_deferred_options(&lines, options, resources, deferred)
+    super::render_lines_with_options(&lines, options, resources)
 }
 
 pub(crate) fn relation_summary_extent(
@@ -135,21 +119,21 @@ pub(crate) fn relation_summary_lines_for_rows(
 
     for row in rows {
         let mut line = StyledLine::with_resources(options.terminal_width_profile, resources);
-        line.try_push_deferred_text(&row.source, AsciiColorRole::EdgeLabel)?;
+        line.try_push_safe_line(&row.source, AsciiColorRole::EdgeLabel)?;
         line.try_push_role_repeat(
             ' ',
             source_width - row.source.width(),
             AsciiColorRole::EdgeLabel,
         )?;
         line.try_push_role_repeat(' ', 1, AsciiColorRole::EdgeLabel)?;
-        line.try_push_deferred_text(&row.connector, AsciiColorRole::EdgeLabel)?;
+        line.try_push_safe_line(&row.connector, AsciiColorRole::EdgeLabel)?;
         line.try_push_role_repeat(
             ' ',
             connector_width - row.connector.width(),
             AsciiColorRole::EdgeLabel,
         )?;
         line.try_push_role_repeat(' ', 1, AsciiColorRole::EdgeLabel)?;
-        line.try_push_deferred_text(&row.target, AsciiColorRole::EdgeLabel)?;
+        line.try_push_safe_line(&row.target, AsciiColorRole::EdgeLabel)?;
         line.try_push_role_repeat(
             ' ',
             target_width - row.target.width(),
@@ -158,14 +142,14 @@ pub(crate) fn relation_summary_lines_for_rows(
 
         if let Some(first) = row.label.first() {
             line.try_push_role_text(" : ", AsciiColorRole::EdgeLabel)?;
-            line.try_push_deferred_text(first, AsciiColorRole::EdgeLabel)?;
+            line.try_push_safe_line(first, AsciiColorRole::EdgeLabel)?;
         }
         lines.push(RelationGraphLine::from_styled(line));
 
         for continuation in row.label.iter().skip(1) {
             let mut line = StyledLine::with_resources(options.terminal_width_profile, resources);
             line.try_push_role_repeat(' ', label_prefix_width, AsciiColorRole::EdgeLabel)?;
-            line.try_push_deferred_text(continuation, AsciiColorRole::EdgeLabel)?;
+            line.try_push_safe_line(continuation, AsciiColorRole::EdgeLabel)?;
             lines.push(RelationGraphLine::from_styled(line));
         }
     }
@@ -224,12 +208,7 @@ fn measure_relation_summary(
             resources.checked_grid_add(base_width, 2)?
         } else {
             height = resources.checked_grid_add(height, row.label.len().saturating_sub(1))?;
-            let label_width = row
-                .label
-                .iter()
-                .map(DeferredTextLine::width)
-                .max()
-                .unwrap_or(0);
+            let label_width = row.label.iter().map(SafeTextLine::width).max().unwrap_or(0);
             resources.checked_grid_add(label_prefix_width, label_width)?
         };
         width = width.max(row_width);
@@ -262,10 +241,9 @@ mod tests {
         ResourceContext::new(policy)
     }
 
-    fn rows_with_label<'a>(
-        definitions: &[(&'a str, &'a str, &'a str, Option<&RelationGraphLabel>)],
+    fn rows_with_label(
+        definitions: &[(&str, &str, &str, Option<&RelationGraphLabel>)],
         options: &AsciiRenderOptions,
-        deferred: &mut DeferredTextRegistry<'a>,
         resources: &ResourceContext,
     ) -> Vec<RelationGraphSummaryRow> {
         definitions
@@ -277,7 +255,6 @@ mod tests {
                     target,
                     *label,
                     options.terminal_width_profile,
-                    deferred,
                     resources,
                 )
                 .expect("test summary row should plan")
@@ -289,36 +266,26 @@ mod tests {
     fn render_stacked_boxes_with_relation_summary_aligns_columns_and_wraps_labels() {
         let options = AsciiRenderOptions::ascii();
         let mut resources = test_resources(AsciiResourcePolicy::default());
-        let mut deferred = DeferredTextRegistry::new();
-        let label_plan = RelationGraphLabelPlan::try_new(
+        let label = RelationGraphLabelPlan::try_new(
             "receives<br>request",
             TerminalWidthProfile::Unicode,
-            &deferred,
             &resources,
         )
-        .expect("label should plan");
-        let label = label_plan
-            .map(|plan| plan.materialize(&mut deferred, &resources))
-            .transpose()
-            .expect("label should materialize");
+        .expect("label should plan")
+        .map(|plan| plan.materialize(&resources))
+        .transpose()
+        .expect("label should materialize");
         let rows = rows_with_label(
             &[
                 ("Gateway", "-->", "Service", label.as_ref()),
                 ("Svc", "-->", "Repo", None),
             ],
             &options,
-            &mut deferred,
             &resources,
         );
-        let rendered = render_stacked_boxes_with_relation_summary(
-            &[],
-            &rows,
-            None,
-            &options,
-            &mut resources,
-            &deferred,
-        )
-        .expect("summary should render");
+        let rendered =
+            render_stacked_boxes_with_relation_summary(&[], &rows, None, &options, &mut resources)
+                .expect("summary should render");
 
         assert_eq!(
             rendered,
@@ -340,36 +307,26 @@ mod tests {
     fn render_stacked_boxes_with_relation_summary_aligns_wide_text_by_display_width() {
         let options = AsciiRenderOptions::ascii();
         let mut resources = test_resources(AsciiResourcePolicy::default());
-        let mut deferred = DeferredTextRegistry::new();
-        let label_plan = RelationGraphLabelPlan::try_new(
+        let label = RelationGraphLabelPlan::try_new(
             "处理🚀<br>完成",
             TerminalWidthProfile::Unicode,
-            &deferred,
             &resources,
         )
-        .expect("label should plan");
-        let label = label_plan
-            .map(|plan| plan.materialize(&mut deferred, &resources))
-            .transpose()
-            .expect("label should materialize");
+        .expect("label should plan")
+        .map(|plan| plan.materialize(&resources))
+        .transpose()
+        .expect("label should materialize");
         let rows = rows_with_label(
             &[
                 ("服务", "-->", "Repo", label.as_ref()),
                 ("API", "-->", "数据", None),
             ],
             &options,
-            &mut deferred,
             &resources,
         );
-        let rendered = render_stacked_boxes_with_relation_summary(
-            &[],
-            &rows,
-            None,
-            &options,
-            &mut resources,
-            &deferred,
-        )
-        .expect("wide summary should render");
+        let rendered =
+            render_stacked_boxes_with_relation_summary(&[], &rows, None, &options, &mut resources)
+                .expect("wide summary should render");
 
         assert_eq!(
             rendered,
@@ -397,33 +354,19 @@ mod tests {
             .with_color_mode(AsciiColorMode::Html)
             .with_color_theme(theme);
         let mut resources = test_resources(AsciiResourcePolicy::default());
-        let mut deferred = DeferredTextRegistry::new();
-        let label_plan = RelationGraphLabelPlan::try_new(
+        let label = RelationGraphLabelPlan::try_new(
             "one<br>two",
             TerminalWidthProfile::Unicode,
-            &deferred,
             &resources,
         )
-        .expect("label should plan");
-        let label = label_plan
-            .map(|plan| plan.materialize(&mut deferred, &resources))
-            .transpose()
-            .expect("label should materialize");
-        let rows = rows_with_label(
-            &[("A", "-->", "B", label.as_ref())],
-            &options,
-            &mut deferred,
-            &resources,
-        );
-        let rendered = render_stacked_boxes_with_relation_summary(
-            &[],
-            &rows,
-            None,
-            &options,
-            &mut resources,
-            &deferred,
-        )
-        .expect("colored summary should render");
+        .expect("label should plan")
+        .map(|plan| plan.materialize(&resources))
+        .transpose()
+        .expect("label should materialize");
+        let rows = rows_with_label(&[("A", "-->", "B", label.as_ref())], &options, &resources);
+        let rendered =
+            render_stacked_boxes_with_relation_summary(&[], &rows, None, &options, &mut resources)
+                .expect("colored summary should render");
 
         assert!(rendered.contains("<span style=\"color:#222222\">relations:</span>"));
         assert!(rendered.contains("<span style=\"color:#333333\">A --&gt; B : one</span>"));
@@ -434,20 +377,13 @@ mod tests {
     fn render_stacked_boxes_with_relation_summary_hides_diagnostics_by_default() {
         let options = AsciiRenderOptions::ascii();
         let mut resources = test_resources(AsciiResourcePolicy::default());
-        let mut deferred = DeferredTextRegistry::new();
-        let rows = rows_with_label(
-            &[("A", "-->", "B", None)],
-            &options,
-            &mut deferred,
-            &resources,
-        );
+        let rows = rows_with_label(&[("A", "-->", "B", None)], &options, &resources);
         let rendered = render_stacked_boxes_with_relation_summary(
             &[],
             &rows,
             Some(LayeredRelationSummaryReason::RouteCollision),
             &options,
             &mut resources,
-            &deferred,
         )
         .expect("summary should render");
 
@@ -458,20 +394,13 @@ mod tests {
     fn render_stacked_boxes_with_relation_summary_can_show_diagnostics() {
         let options = AsciiRenderOptions::ascii().with_relation_summary_diagnostics(true);
         let mut resources = test_resources(AsciiResourcePolicy::default());
-        let mut deferred = DeferredTextRegistry::new();
-        let rows = rows_with_label(
-            &[("A", "-->", "B", None)],
-            &options,
-            &mut deferred,
-            &resources,
-        );
+        let rows = rows_with_label(&[("A", "-->", "B", None)], &options, &resources);
         let rendered = render_stacked_boxes_with_relation_summary(
             &[],
             &rows,
             Some(LayeredRelationSummaryReason::RouteCollision),
             &options,
             &mut resources,
-            &deferred,
         )
         .expect("diagnostic summary should render");
 

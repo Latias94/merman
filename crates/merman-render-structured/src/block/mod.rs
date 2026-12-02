@@ -25,8 +25,8 @@ mod typography;
 
 pub use css_binding::BlockCssThemeBinding;
 pub use edge_geometry::{
-    BlockEdgeMarkerGeometry, BlockEdgePoints, BlockOrthogonalRoute, block_render_edge_points,
-    block_render_marked_edge_points,
+    BlockEdgeMarkerGeometry, BlockEdgeMarkerTheme, BlockEdgePoints, BlockOrthogonalRoute,
+    BlockSvgRoutes, block_render_edge_points, block_render_marked_edge_points,
 };
 #[cfg(feature = "layout-shoal")]
 pub use elastic::{BlockLoopFootprint, BlockLoopPorts};
@@ -36,6 +36,8 @@ pub use node_binding::BlockNodeBindings;
 pub(crate) use config::BlockShapeSettings;
 pub use model::BlockDiagramLayout;
 pub use source::{BlockNodeSource, resolve_block_node_sources};
+#[doc(hidden)]
+pub use svg::render_block_diagram_svg_model_with_route_paint;
 pub use svg::{BlockSvgContext, render_block_diagram_svg_model_with_theme};
 
 pub use theme::BlockTypographyThemePlan;
@@ -58,6 +60,9 @@ pub const SHOAL_CAPTION_OUTSET: f64 = 2.0;
 
 // Prepared XHTML uses a document root independently of the diagram's font size.
 const HTML_DOCUMENT_ROOT_FONT_SIZE_PX: f64 = 16.0;
+
+// Shoal uses exact integer column boundaries for shared track and gap keys.
+const MAX_SHOAL_COLUMN: f64 = ((1_u64 << f64::MANTISSA_DIGITS) - 1) as f64;
 
 #[derive(Debug, Clone)]
 struct SizedBlock {
@@ -269,10 +274,7 @@ impl BlockPreparedHtmlLabel {
             Err(_) => String::new(),
         };
         work_meter.checkpoint(merman_model::OperationPhase::Layout)?;
-        let work_control = merman_render_core::layout_work::OperationLayoutWorkControl::new(
-            Arc::clone(work_meter),
-        );
-        let reservation = work_control
+        let reservation = work_meter
             .reserve_prepared_text_retained_bytes(owner_bytes.saturating_add(xhtml.capacity()))?;
         Ok(Self {
             xhtml,
@@ -979,7 +981,7 @@ fn invalid_block_columns_error() -> Error {
     }
 }
 
-fn validate_block_columns(
+fn validate_block_columns<const ELASTIC: bool>(
     root: usize,
     records: &[BlockNode],
     work_meter: &OperationWorkMeter,
@@ -1020,12 +1022,16 @@ fn validate_block_columns(
             let child = records.get(child).ok_or_else(|| Error::InvalidModel {
                 message: format!("invalid Block child index {child}"),
             })?;
-            if child.width_in_columns.is_some_and(|span| {
-                span.is_nan() || span < 0.0 || (span.is_finite() && span.fract() != 0.0)
-            }) {
+            if let Some(span) = child.width_in_columns {
+                let message = if ELASTIC && !(1.0..=MAX_SHOAL_COLUMN).contains(&span) {
+                    "Block column span is outside the exact positive integer range for Shoal"
+                } else if span.is_nan() || span < 0.0 || (span.is_finite() && span.fract() != 0.0) {
+                    "Block column span must be a non-negative integer or Infinity"
+                } else {
+                    continue;
+                };
                 return Err(Error::InvalidModel {
-                    message: "Block column span must be a non-negative integer or Infinity"
-                        .to_string(),
+                    message: message.to_string(),
                 });
             }
         }
@@ -1211,10 +1217,13 @@ fn prepare_block_layout_with_spacing<const ELASTIC: bool>(
 )> {
     let mut typography_theme = match native {
         Some((theme, background)) => {
-            BlockTypographyThemePlan::resolve_native(theme, background, config.as_value())
+            BlockTypographyThemePlan::resolve_native(theme, background, config)
         }
         None => BlockTypographyThemePlan::resolve(config)?,
     };
+    if ELASTIC {
+        typography_theme.padding = typography_theme.padding.max(0.0);
+    }
     typography_theme.prepare_class_definitions(&model.class_defs);
     let (layout, prepared_labels) = layout_block_diagram_typed_with_text_style::<ELASTIC>(
         model,
@@ -1236,8 +1245,7 @@ fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
     #[cfg_attr(not(feature = "layout-shoal"), allow(unused_variables))] edge_spacing: f64,
 ) -> Result<(BlockDiagramLayout, BlockPreparedLabels)> {
     let padding = typography.padding();
-    let shape_settings =
-        BlockShapeSettings::resolve(effective_config.as_value(), typography.native());
+    let shape_settings = BlockShapeSettings::resolve(effective_config, typography.native());
     let html_labels = typography.css_binding().html_labels;
     let root = model
         .blocks_flat
@@ -1247,7 +1255,7 @@ fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
             message: "missing block root composite".to_string(),
         })?;
 
-    validate_block_columns(root, &model.blocks_flat, work_meter)?;
+    validate_block_columns::<ELASTIC>(root, &model.blocks_flat, work_meter)?;
 
     let shape_sources = resolve_block_node_sources(model);
     let prepared_labels = BlockPreparedLabels::prepare(
@@ -1346,7 +1354,7 @@ fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
                 edge_spacing,
                 typography.css_binding(),
                 shape_settings.native_radii,
-                typography.shoal_marker_style(),
+                typography.edge_marker_theme(),
             ),
             |block| resolve_geometry(&block.layout_node(), Some(block.width_in_columns)),
             work_meter,

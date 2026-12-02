@@ -1249,6 +1249,99 @@ class MermanThemeFamilyCapabilities {
   }
 }
 
+/// An editable Theme v2 document carried as JSON text.
+final class MermanThemeDocument {
+  /// Keeps the original text without parsing it, even if it is not valid JSON.
+  const MermanThemeDocument.fromJsonText(this.jsonText);
+
+  /// Snapshots an edited JSON object as document text.
+  MermanThemeDocument.fromJson(Map<String, Object?> json)
+    : jsonText = jsonEncode(json);
+
+  final String jsonText;
+
+  /// Decodes a fresh, editable object without modifying [jsonText].
+  Map<String, Object?> get jsonObject {
+    final json = jsonDecode(jsonText);
+    if (json is! Map<String, Object?>) {
+      throw const FormatException('theme document must be a JSON object');
+    }
+    return json;
+  }
+}
+
+/// The native result of compiling a Theme v2 document.
+///
+/// Document diagnostics are values. Operation failures still throw
+/// [MermanException].
+sealed class MermanThemeResolution {
+  const MermanThemeResolution._(this.jsonObject);
+
+  /// Decodes the native response without interpreting the theme's semantics.
+  factory MermanThemeResolution.fromJson(Map<String, Object?> json) {
+    final output = _deeplyUnmodifiableJsonObject(json, 'theme resolution');
+    if (output case {
+      'ok': true,
+      'resolved': Map<String, Object?> resolved,
+      'notices': List<Object?> notices,
+    } when notices.every((notice) => notice is Map<String, Object?>)) {
+      return MermanThemeResolutionSuccess._(
+        output,
+        resolved,
+        notices.cast<Map<String, Object?>>(),
+      );
+    }
+    if ((
+          output['ok'],
+          output['message'],
+          output['path'],
+          output['line'],
+          output['column'],
+        )
+        case (false, String message, String? path, int? line, int? column)) {
+      return MermanThemeResolutionDiagnostic._(
+        output,
+        message: message,
+        path: path,
+        line: line,
+        column: column,
+      );
+    }
+    throw MermanException.contract('invalid theme resolution response');
+  }
+
+  /// The complete immutable response, including additive native fields.
+  final Map<String, Object?> jsonObject;
+}
+
+/// Resolved settings and compiler notices for a valid document.
+final class MermanThemeResolutionSuccess extends MermanThemeResolution {
+  const MermanThemeResolutionSuccess._(
+    super.jsonObject,
+    this.resolved,
+    this.notices,
+  ) : super._();
+
+  final Map<String, Object?> resolved;
+  final List<Map<String, Object?>> notices;
+}
+
+/// A compiler diagnostic for an invalid document, with any source location.
+final class MermanThemeResolutionDiagnostic extends MermanThemeResolution {
+  const MermanThemeResolutionDiagnostic._(
+    super.jsonObject, {
+    required this.message,
+    required this.path,
+    required this.line,
+    required this.column,
+  }) : super._();
+
+  final String message;
+  final String? path;
+  final int? line;
+  final int? column;
+}
+
 /// A Dart view of one synchronous text-measurement request.
 class MermanTextMeasureRequest {
   MermanTextMeasureRequest._(native.MermanNativeTextMeasureRequest request)
@@ -2138,6 +2231,16 @@ bool _isThemeAuthoringOperation(MermanOperation operation) =>
     operation == MermanOperation.exportThemePreset ||
     operation == MermanOperation.resolveTheme;
 
+String _themeResolutionRequestJson(
+  MermanThemeDocument document, {
+  required String? appearance,
+  required bool? autoFixContrast,
+}) => jsonEncode({
+  'document': document.jsonText,
+  if (appearance != null) 'appearance': appearance,
+  if (autoFixContrast != null) 'auto_fix_contrast': autoFixContrast,
+});
+
 // dart:convert validates syntax; this scanner only locates raw object members.
 // Nested values are scanned iteratively and never decoded or reconstructed here.
 Iterable<({String key, String prefix, String value})> _rawOptionsMembers(
@@ -2305,6 +2408,36 @@ class Merman {
     }
   }
 
+  /// Exports a built-in preset as its original, editable Theme v2 document.
+  MermanThemeDocument exportThemePreset(
+    String presetId, {
+    MermanOperationControl? control,
+  }) => MermanThemeDocument.fromJsonText(
+    execute(
+      MermanOperation.exportThemePreset,
+      presetId,
+      control: control,
+    ).utf8Text,
+  );
+
+  /// Resolves a theme document without changing any render options.
+  MermanThemeResolution resolveTheme(
+    MermanThemeDocument document, {
+    String? appearance,
+    bool? autoFixContrast,
+    MermanOperationControl? control,
+  }) => MermanThemeResolution.fromJson(
+    execute(
+      MermanOperation.resolveTheme,
+      _themeResolutionRequestJson(
+        document,
+        appearance: appearance,
+        autoFixContrast: autoFixContrast,
+      ),
+      control: control,
+    ).jsonObject,
+  );
+
   String renderSvg(String source, {String? optionsJson}) =>
       execute(MermanOperation.svg, source, optionsJson: optionsJson).utf8Text;
 
@@ -2329,7 +2462,12 @@ class Merman {
       execute(MermanOperation.pdf, source, optionsJson: optionsJson);
 
   String renderAscii(String source, {String? optionsJson}) =>
-      execute(MermanOperation.ascii, source, optionsJson: optionsJson).utf8Text;
+      renderAsciiResult(source, optionsJson: optionsJson).utf8Text;
+
+  MermanOperationResult renderAsciiResult(
+    String source, {
+    String? optionsJson,
+  }) => execute(MermanOperation.ascii, source, optionsJson: optionsJson);
 
   Map<String, Object?> parseJson(String source, {String? optionsJson}) =>
       _json(MermanOperation.semanticJson, source, optionsJson: optionsJson);
@@ -2550,6 +2688,36 @@ class MermanEngine {
     );
   }
 
+  /// Exports a built-in preset as its original, editable Theme v2 document.
+  MermanThemeDocument exportThemePreset(
+    String presetId, {
+    MermanOperationControl? control,
+  }) => MermanThemeDocument.fromJsonText(
+    execute(
+      MermanOperation.exportThemePreset,
+      presetId,
+      control: control,
+    ).utf8Text,
+  );
+
+  /// Resolves a theme document without changing this engine's render options.
+  MermanThemeResolution resolveTheme(
+    MermanThemeDocument document, {
+    String? appearance,
+    bool? autoFixContrast,
+    MermanOperationControl? control,
+  }) => MermanThemeResolution.fromJson(
+    execute(
+      MermanOperation.resolveTheme,
+      _themeResolutionRequestJson(
+        document,
+        appearance: appearance,
+        autoFixContrast: autoFixContrast,
+      ),
+      control: control,
+    ).jsonObject,
+  );
+
   String renderSvg(String source, {String? optionsJson}) =>
       execute(MermanOperation.svg, source, optionsJson: optionsJson).utf8Text;
 
@@ -2574,7 +2742,12 @@ class MermanEngine {
       execute(MermanOperation.pdf, source, optionsJson: optionsJson);
 
   String renderAscii(String source, {String? optionsJson}) =>
-      execute(MermanOperation.ascii, source, optionsJson: optionsJson).utf8Text;
+      renderAsciiResult(source, optionsJson: optionsJson).utf8Text;
+
+  MermanOperationResult renderAsciiResult(
+    String source, {
+    String? optionsJson,
+  }) => execute(MermanOperation.ascii, source, optionsJson: optionsJson);
 
   Map<String, Object?> parseJson(String source, {String? optionsJson}) =>
       _json(MermanOperation.semanticJson, source, optionsJson: optionsJson);

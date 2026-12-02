@@ -11,6 +11,7 @@ use merman_render_core::{
     LayoutNode,
     svg_css::{SvgDiagramIdProjection, SvgId},
 };
+use merman_theme_contract::v2::FamilyTheme;
 use std::cell::Cell;
 use std::fmt;
 use std::ops::Range;
@@ -103,7 +104,8 @@ fn block_layout_edge_index_preserves_first_match_and_missing_behavior() {
         layout_edge("other"),
         layout_edge("duplicate"),
     ];
-    let index = BlockLayoutEdgeIndex::new(&edges);
+    let work = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+    let index = BlockLayoutEdgeIndex::new(&edges, &work).unwrap();
 
     assert!(std::ptr::eq(
         index.get("duplicate").expect("duplicate edge lookup"),
@@ -119,8 +121,18 @@ fn block_layout_edge_index_preserves_first_match_and_missing_behavior() {
 fn render_block_direct_with_policy(
     policy: RenderResourcePolicy,
 ) -> merman_render_core::Result<root_svg::RootedSvg> {
+    render_block_direct(BOUNDED_BLOCK_SOURCE, policy, None, false, |_| {})
+}
+
+fn render_block_direct(
+    source: &str,
+    policy: RenderResourcePolicy,
+    native: Option<&FamilyTheme>,
+    shoal: bool,
+    adjust_layout: impl FnOnce(&mut BlockDiagramLayout),
+) -> merman_render_core::Result<root_svg::RootedSvg> {
     let parsed = MermaidEngine::new()
-        .parse_diagram_for_render_model_sync(BOUNDED_BLOCK_SOURCE, ParseOptions::strict())
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
         .expect("parse Block resource-bound fixture")
         .expect("detect Block resource-bound fixture")
         .into_presentation();
@@ -133,13 +145,14 @@ fn render_block_direct_with_policy(
         RenderResourcePolicy::unbounded_for_trusted_input(),
     ));
     let measurer = DeterministicTextMeasurer::default();
-    let (layout, prepared_labels, typography_theme) = crate::block::prepare_block_layout(
+    let (mut layout, prepared_labels, typography_theme) = crate::block::prepare_block_layout(
         model,
         effective_config,
-        None,
+        native.map(|theme| (theme, None)),
         &measurer,
         &layout_meter,
     )?;
+    adjust_layout(&mut layout);
     let work_meter = OperationWorkMeter::new(policy);
     let projection = SvgDiagramIdProjection::new(&work_meter);
     let diagram_id = SvgId::new("merman").unwrap().with_projection(&projection);
@@ -151,7 +164,7 @@ fn render_block_direct_with_policy(
         text_measurer: &measurer,
         operation: &operation,
         canvas_background: None,
-        shoal: false,
+        shoal,
     };
     let node_bindings = BlockNodeBindings::prepare(model, &layout, &layout_meter)?;
     render_block_diagram_svg_model_with_theme(
@@ -163,6 +176,118 @@ fn render_block_direct_with_policy(
         &prepared_labels,
         &options,
     )
+}
+
+#[test]
+fn open_point_fallback_can_use_the_whole_collinear_run() {
+    use crate::block::BlockEdgeMarkerTheme;
+    use merman_model::families::block::BlockEdge;
+    use merman_theme_contract::v2::{Form, MarkerStyle};
+
+    let mut form = Form::default();
+    form.marker_style = MarkerStyle::Open;
+    form.connector_width = 3.0;
+    let marker_theme = BlockEdgeMarkerTheme::native(form);
+    let mut layout = layout_edge("tight");
+    layout.points = [0.0, 2.5, 5.0].map(|x| LayoutPoint { x, y: 1.0 }).to_vec();
+    let mut edge = BlockEdge {
+        thickness: BlockEdgeThickness::Thick,
+        arrow_type_end: Some("arrow_point".into()),
+        ..Default::default()
+    };
+    let plan = |edge: &BlockEdge| {
+        block_render_marked_edge_points(
+            edge,
+            &layout,
+            &Default::default(),
+            Some(EdgeStyle::Straight),
+            marker_theme,
+        )
+    };
+    let single = plan(&edge);
+    assert_eq!(single.suppressed_markers, [false; 2]);
+    assert_eq!(single.rendered_points.len(), 2);
+    assert_eq!(single.rendered_points[1].x, 2.0);
+
+    edge.arrow_type_start = edge.arrow_type_end.clone();
+    let collapsed = plan(&edge);
+    assert_eq!(collapsed.suppressed_markers, [true; 2]);
+    assert_eq!(collapsed.rendered_points[0].x, 0.0);
+    assert_eq!(collapsed.rendered_points[1].x, 5.0);
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn a_block_caption_cutout_keeps_the_thick_marker_on_its_carrier() {
+    use merman_theme_contract::v2::ThemeCompiler;
+
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br#"{"schema_version":2,"extends":"paper","form":{"edge_style":"straight","marker_style":"open","connector_width":3,"edge_label_bg":"transparent"}}"#,
+            None,
+        )
+        .unwrap();
+    let rendered = render_block_direct(
+        "block\ncolumns 3\nA space B\nA -- \"caption\" <==> B\n",
+        RenderResourcePolicy::unbounded_for_trusted_input(),
+        Some(theme.family("block")),
+        true,
+        |layout| {
+            let edge = &mut layout.edges[0];
+            let target = layout
+                .shape_geometries
+                .iter()
+                .find(|shape| shape.id == edge.to)
+                .unwrap();
+            let contact = target.intersect_native(&edge.points[1]);
+            let label = edge.label.as_mut().unwrap();
+            label.x = contact.x - 5.0;
+            label.y = contact.y;
+            label.width = 2.0;
+            label.height = 4.0;
+        },
+    )
+    .unwrap();
+    let svg = roxmltree::Document::parse(rendered.as_str()).unwrap();
+    let shaft = svg
+        .descendants()
+        .find(|node| node.attribute("data-edge") == Some("true"))
+        .unwrap();
+    assert!(
+        shaft.attribute("clip-path").is_some(),
+        "{}",
+        rendered.as_str()
+    );
+    assert_eq!(
+        shaft.attribute("marker-start"),
+        Some("url(#merman_block-pointStart-thick)")
+    );
+    assert!(shaft.attribute("marker-end").is_none());
+    let carrier = shaft.next_sibling_element().unwrap();
+    assert_eq!(carrier.attribute("aria-hidden"), Some("true"));
+    assert_eq!(carrier.attribute("d"), shaft.attribute("d"));
+    assert_eq!(
+        carrier.attribute("marker-end"),
+        Some("url(#merman_block-pointEnd-thick)")
+    );
+    let defs = svg
+        .descendants()
+        .filter(|node| node.has_tag_name("marker"))
+        .collect::<Vec<_>>();
+    assert_eq!(defs.len(), 2);
+    let end = defs
+        .iter()
+        .find(|node| node.attribute("id") == Some("merman_block-pointEnd-thick"))
+        .unwrap();
+    let size: f64 = end.attribute("markerWidth").unwrap().parse().unwrap();
+    let width: f64 = end
+        .first_element_child()
+        .unwrap()
+        .attribute("stroke-width")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((width * size / 10.0 - 6.0).abs() < 1e-8);
 }
 
 #[test]

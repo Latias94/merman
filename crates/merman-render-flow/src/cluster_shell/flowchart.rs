@@ -1,6 +1,6 @@
 //! Complete ordinary and Agentflow cluster layers on the bounded SVG sink.
 
-use kurbo::{Point, Size, Vec2};
+use kurbo::{Point, Rect, Size, Vec2};
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
     LayoutCluster, Result,
@@ -118,6 +118,7 @@ pub struct FlowchartClusterSvg<'a> {
     pub classes: &'a [String],
     pub model: &'a FlowchartRenderModelRef<'a>,
     pub diagram_type: &'a str,
+    pub root: &'a merman_render_core::config::ResolvedRootConfig,
     pub compatibility: &'a FlowchartCompatibilityBinding,
     pub native: Option<&'a FlowchartNativeStyle>,
     pub palette: &'a ContainerPalette<'a>,
@@ -138,15 +139,25 @@ impl<'ctx> FlowchartClusterSvg<'ctx> {
         title: FlowchartClusterTitle<'_>,
         canvas: Option<Color>,
         solid_backing: bool,
-    ) -> Result<()> {
+    ) -> Result<Option<Rect>> {
         if pass == FlowchartClusterPass::Background {
             return self.write_background(out, shape, solid_backing);
         }
         let styles = &shape.terminal.compiled;
-        let default_ink =
-            (self.canonical_axis && styles.fill.is_some() && !styles.has_source_label_foreground())
-                .then(|| literal_fill(&self.compatibility.title_color))
-                .flatten();
+        let palette_fill = self.canonical_axis
+            && self.is_agentflow()
+            && self.native.is_none()
+            && self
+                .color_slot(self.semantic_id)
+                .and_then(|slot| self.palette.background_color(slot))
+                .is_some()
+            && !self.root.has_theme_css()
+            && !self.root.explicit().title_or_root_text_color();
+        let default_ink = (self.canonical_axis
+            && (styles.fill.is_some() || palette_fill && !styles.resets_paint)
+            && !styles.has_source_label_foreground())
+        .then(|| literal_fill(&self.compatibility.title_color))
+        .flatten();
         let surface = if self.struck || default_ink.is_some() {
             self.title_surface(canvas, shape.work_meter)?
         } else {
@@ -156,8 +167,7 @@ impl<'ctx> FlowchartClusterSvg<'ctx> {
         let ink = surface
             .zip(default_ink)
             .and_then(|(surface, ink)| adaptive_text_ink(surface, ink));
-        self.write_foreground(out, pass, shape, title, (halo, ink), solid_backing);
-        Ok(())
+        self.write_foreground(out, pass, shape, title, (halo, ink), solid_backing)
     }
 
     fn is_agentflow(&self) -> bool {
@@ -182,7 +192,11 @@ impl<'ctx> FlowchartClusterSvg<'ctx> {
 
     /// Default compatibility canvas when the source theme leaves it unspecified.
     pub fn compat_theme_canvas_fallback(config: &PresentationConfig) -> Color {
-        match config.get_str("theme") {
+        Self::compat_theme_canvas_fallback_for_theme(config.get_str("theme"))
+    }
+
+    pub fn compat_theme_canvas_fallback_for_theme(theme: Option<&str>) -> Color {
+        match theme {
             Some("dark" | "redux-dark" | "redux-dark-color" | "neo-dark") => {
                 Color::rgb(0x1F, 0x20, 0x20)
             }
@@ -230,7 +244,7 @@ impl<'ctx> FlowchartClusterSvg<'ctx> {
         shape: FlowchartClusterShape<'_>,
         color_slot: Option<usize>,
         solid_backing: bool,
-    ) {
+    ) -> Result<Option<Rect>> {
         let ClusterShellPaint {
             style,
             fill,
@@ -280,7 +294,7 @@ impl<'ctx> FlowchartClusterSvg<'ctx> {
                     self.palette.has_swimlane_shells && color_slot.is_some(),
                 )
                 .filter(|_| self.native.is_none() || (self.canonical_axis && !agentflow)),
-        );
+        )
     }
 
     fn attributes(&self, color_slot: Option<usize>) -> (String, String) {
@@ -313,7 +327,7 @@ impl<'ctx> FlowchartClusterSvg<'ctx> {
         out: &mut impl SvgOutput,
         shape: FlowchartClusterShape<'_>,
         solid_backing: bool,
-    ) -> Result<()> {
+    ) -> Result<Option<Rect>> {
         let color_slot = self.color_slot(self.semantic_id);
         let (class_attr, color_attr) = self.attributes(color_slot);
         let cluster_dom_id = self.document_id;
@@ -332,9 +346,10 @@ impl<'ctx> FlowchartClusterSvg<'ctx> {
             );
         }
         out.push('>');
-        self.write_shape(out, shape, color_slot, solid_backing);
+        let bounds = self.write_shape(out, shape, color_slot, solid_backing)?;
         out.push_str("</g>");
-        out.checkpoint()
+        out.checkpoint()?;
+        Ok(bounds)
     }
 
     fn write_foreground(
@@ -345,7 +360,7 @@ impl<'ctx> FlowchartClusterSvg<'ctx> {
         title: FlowchartClusterTitle<'_>,
         title_paint: (Option<Color>, Option<&str>),
         solid_backing: bool,
-    ) {
+    ) -> Result<Option<Rect>> {
         let color_slot = self.color_slot(self.semantic_id);
         let (class_attr, color_attr) = self.attributes(color_slot);
         let cluster_dom_id = self.document_id;
@@ -366,9 +381,11 @@ impl<'ctx> FlowchartClusterSvg<'ctx> {
             r#" data-look="{}"{color_attr}>"#,
             escape_attr_display(data_look),
         );
-        if pass == FlowchartClusterPass::Complete {
-            self.write_shape(out, shape, color_slot, solid_backing);
-        }
+        let bounds = if pass == FlowchartClusterPass::Complete {
+            self.write_shape(out, shape, color_slot, solid_backing)?
+        } else {
+            None
+        };
         title.write(
             out,
             cluster_dom_id,
@@ -378,6 +395,7 @@ impl<'ctx> FlowchartClusterSvg<'ctx> {
             overlay,
         );
         out.push_str("</g></g>");
+        Ok(bounds)
     }
 }
 

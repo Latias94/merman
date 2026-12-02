@@ -226,7 +226,7 @@ pub(crate) fn update_layout_snapshots(args: Vec<String>) -> Result<(), XtaskErro
         ));
     let environment = layout_snapshot_environment().with_runtime_policy(runtime_policy.clone());
     let engine = merman::MermaidEngine::new()
-        .with_site_config(layout_snapshot_site_config())
+        .with_upstream_compat_site_config(layout_snapshot_site_config())
         .with_runtime_policy(runtime_policy);
     let layout_opts = merman_render::LayoutOptions::default();
     let mut failures = Vec::new();
@@ -442,6 +442,8 @@ enum GeneratedArtifactCheck {
     PythonSupport,
     #[cfg(feature = "render-parity")]
     ResourceContract,
+    #[cfg(feature = "render-parity")]
+    ThemeContract,
     ThemeSnapshot,
     #[cfg(feature = "render-parity")]
     TextMeasurementProtocol,
@@ -467,7 +469,7 @@ fn verify_theme_snapshot_checks() -> [GeneratedArtifactCheck; 1] {
 }
 
 #[cfg(feature = "render-parity")]
-fn verify_generated_checks() -> [GeneratedArtifactCheck; 14] {
+fn verify_generated_checks() -> [GeneratedArtifactCheck; 15] {
     [
         GeneratedArtifactCheck::BindingContract,
         GeneratedArtifactCheck::CapabilitySurface,
@@ -479,6 +481,7 @@ fn verify_generated_checks() -> [GeneratedArtifactCheck; 14] {
         GeneratedArtifactCheck::PlaygroundExampleCatalog,
         GeneratedArtifactCheck::PythonSupport,
         GeneratedArtifactCheck::ResourceContract,
+        GeneratedArtifactCheck::ThemeContract,
         GeneratedArtifactCheck::ThemeSnapshot,
         GeneratedArtifactCheck::TextMeasurementProtocol,
         GeneratedArtifactCheck::TypstProfileConstants,
@@ -507,6 +510,8 @@ impl GeneratedArtifactCheck {
             GeneratedArtifactCheck::PythonSupport => "Python support modules",
             #[cfg(feature = "render-parity")]
             GeneratedArtifactCheck::ResourceContract => "resource contract",
+            #[cfg(feature = "render-parity")]
+            GeneratedArtifactCheck::ThemeContract => "Theme v2 contract",
             GeneratedArtifactCheck::ThemeSnapshot => "Mermaid theme artifacts",
             #[cfg(feature = "render-parity")]
             GeneratedArtifactCheck::TextMeasurementProtocol => "text-measurement protocol",
@@ -584,6 +589,10 @@ fn verify_generated_artifact_check(
         GeneratedArtifactCheck::PythonSupport => verify_python_support_artifacts(),
         #[cfg(feature = "render-parity")]
         GeneratedArtifactCheck::ResourceContract => super::verify_resource_contract_artifacts(),
+        #[cfg(feature = "render-parity")]
+        GeneratedArtifactCheck::ThemeContract => {
+            super::theme_contract::verify_theme_contract_artifacts()
+        }
         GeneratedArtifactCheck::ThemeSnapshot => verify_theme_snapshot_artifact(tmp_dir),
         #[cfg(feature = "render-parity")]
         GeneratedArtifactCheck::TextMeasurementProtocol => {
@@ -978,6 +987,7 @@ mod tests {
                 GeneratedArtifactCheck::PlaygroundExampleCatalog,
                 GeneratedArtifactCheck::PythonSupport,
                 GeneratedArtifactCheck::ResourceContract,
+                GeneratedArtifactCheck::ThemeContract,
                 GeneratedArtifactCheck::ThemeSnapshot,
                 GeneratedArtifactCheck::TextMeasurementProtocol,
                 GeneratedArtifactCheck::TypstProfileConstants,

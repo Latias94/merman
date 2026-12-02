@@ -201,16 +201,21 @@ pub enum Error {
     #[error("{}", diagnostic.message())]
     SourceConfig { diagnostic: ParseDiagnostic },
 
+    /// An unconsumed opening frontmatter delimiter. The span addresses the original source.
     #[error(
         "Malformed YAML front-matter. If you were trying to use a YAML front-matter, please ensure that you've correctly opened and closed the YAML front-matter with un-indented `---` blocks"
     )]
-    MalformedFrontMatter,
+    MalformedFrontMatter { span: Option<SourceSpan> },
 
     #[error("Invalid directive JSON: {message}")]
     InvalidDirectiveJson { message: String },
 
+    /// A YAML scan or projection error. A scanner span addresses the original source.
     #[error("Invalid YAML front-matter: {message}")]
-    InvalidFrontMatterYaml { message: String },
+    InvalidFrontMatterYaml {
+        message: String,
+        span: Option<SourceSpan>,
+    },
 }
 
 impl Error {

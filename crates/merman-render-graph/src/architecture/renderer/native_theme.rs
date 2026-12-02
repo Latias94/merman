@@ -15,11 +15,8 @@ pub struct ArchitectureNativeStyle {
     pub(crate) node_stroke: String,
     pub(crate) text_ink: String,
     pub(crate) icon_ink: String,
-    #[cfg(feature = "layout-shoal")]
     pub(crate) title_family: String,
-    #[cfg(feature = "layout-shoal")]
     pub(crate) title_weight: u16,
-    #[cfg(feature = "layout-shoal")]
     pub(crate) title_ink: String,
     pub(crate) stroke_width: f64,
     pub radius: f64,
@@ -41,25 +38,16 @@ impl ArchitectureNativeStyle {
     pub(super) fn resolve(theme: &FamilyTheme, config: &PresentationConfig) -> Self {
         let typography = &theme.typography;
         let roles = &theme.roles;
-        let authored_font = ["themeVariables.fontFamily", "fontFamily"]
-            .into_iter()
-            .filter_map(|path| authored(config, &[path]))
-            .find_map(merman_render_core::config::normalized_config_font_family);
-        #[cfg(feature = "layout-shoal")]
+        let authored_font = authored(config, &["fontFamily"])
+            .and_then(merman_render_core::config::normalized_config_font_family);
         let title_family = authored_font
             .clone()
             .unwrap_or_else(|| font_family_css(typography.stack(typography.title_family)));
         let body_family = authored_font
             .unwrap_or_else(|| font_family_css(typography.stack(typography.body_family)));
-        let authored_ink = authored(config, &["themeVariables.textColor"]);
         let size = config
             .explicit_config_owns_path("architecture.fontSize")
-            .then(|| {
-                merman_render_core::config::config_f64(
-                    config.as_value(),
-                    &["architecture", "fontSize"],
-                )
-            })
+            .then(|| merman_render_core::config::config_f64(config, &["architecture", "fontSize"]))
             .flatten()
             .filter(|size| size.is_finite())
             .map_or(typography.base_size_px, |size| size.max(1.0));
@@ -69,34 +57,14 @@ impl ArchitectureNativeStyle {
                 font_size: size,
                 ..TextStyle::default()
             },
-            node_fill: authored(
-                config,
-                &["themeVariables.mainBkg", "themeVariables.primaryColor"],
-            )
-            .map_or_else(
-                || roles.surface_node.first_color().to_string(),
-                str::to_owned,
-            ),
-            group_fill: roles.surface_container.first_color().to_string(),
-            node_stroke: authored(
-                config,
-                &[
-                    "themeVariables.nodeBorder",
-                    "themeVariables.primaryBorderColor",
-                ],
-            )
-            .map_or_else(
-                || roles.stroke_border.first_color().to_string(),
-                str::to_owned,
-            ),
-            text_ink: authored_ink.map_or_else(|| roles.text_primary.to_string(), str::to_owned),
+            node_fill: roles.surface_node.to_string(),
+            group_fill: roles.surface_container.to_string(),
+            node_stroke: roles.stroke_border.to_string(),
+            text_ink: roles.text_primary.to_string(),
             icon_ink: roles.text_title.to_string(),
-            #[cfg(feature = "layout-shoal")]
             title_family,
-            #[cfg(feature = "layout-shoal")]
             title_weight: typography.title_weight,
-            #[cfg(feature = "layout-shoal")]
-            title_ink: authored_ink.map_or_else(|| roles.text_title.to_string(), str::to_owned),
+            title_ink: roles.text_title.to_string(),
             stroke_width: theme.form.stroke_width,
             radius: theme.form.radius,
             group_radius: theme.form.container_radius,
@@ -110,7 +78,7 @@ impl ArchitectureNativeStyle {
                 EdgeLabelBackground::Auto | EdgeLabelBackground::Canvas => {
                     roles.canvas.first_color()
                 }
-                EdgeLabelBackground::Pill => roles.surface_node.first_color(),
+                EdgeLabelBackground::Pill => roles.surface_node,
                 EdgeLabelBackground::Transparent => Color::TRANSPARENT,
             },
         }

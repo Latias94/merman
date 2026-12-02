@@ -345,12 +345,17 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
                             ("end", false) | ("start", true) => (x + text_width, 1.0),
                             _ => (x, 0.0),
                         };
-                        // HTML retains the trailing letter spacing in the line width. Native
-                        // SVG text anchors against the advance without that final spacing.
+                        // HTML anchors against the width without hanging whitespace but with the
+                        // final letter spacing. SVG anchors against the opposite convention.
                         let trailing_spacing = normalized.trailing_letter_spacing(line);
+                        let anchor_adjustment = if rtl {
+                            anchor_factor - 1.0
+                        } else {
+                            anchor_factor
+                        };
                         let line_x = text_x
                             + (line.width - line.alignment_width - trailing_spacing)
-                                * anchor_factor;
+                                * anchor_adjustment;
                         let line_height = line_heights[idx];
                         let y_line = top + line_height / 2.0;
                         top += line_height;
@@ -1097,7 +1102,7 @@ fn writer_owned_fallback_background<'a, E>(
     if occurrence.is_empty() || fill.is_empty() {
         return Ok(None);
     }
-    if merman_markup::theme_color::ThemeColor::parse(fill).is_err() {
+    if merman_model::css_color::parse(fill).is_none() {
         return Ok(None);
     }
     Ok(Some((occurrence, fill)))

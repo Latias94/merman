@@ -16,7 +16,8 @@ use merman_render::resources::{
 };
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
 use merman_render::text::{TextMeasurer, TextMetrics, TextStyle};
-use merman_render::theme::{Color, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Color, NativeTheme};
+use merman_theme_contract::v2::ThemeCompiler;
 
 fn parse_layout_and_render(
     input: &str,
@@ -277,6 +278,87 @@ complex --> clear : "Practice"
     }
     assert!(!classic.contains("cynefinDomainAccent"));
     assert!(!classic.contains("merman-theme-canvas"));
+}
+
+#[test]
+fn cynefin_native_fits_confusion_cards_and_anchors_labels_to_the_curve() {
+    let source = r#"---
+config:
+  cynefin:
+    width: 360
+    height: 270
+---
+cynefin-beta
+confusion
+"Service degradation across two independent regions"
+"No established recovery owner"
+"Suspected secondary traffic surge"
+"Open investigation"
+complex
+"Evaluate the service hypothesis"
+complex --> clear : "Verified practice"
+"#;
+    let theme = ThemeCompiler::new()
+        .compile_json(br#"{"schema_version":2,"extends":"studio"}"#, None)
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let (layout, svg) =
+        parse_layout_and_render_with_session(source, &LayoutOptions::default(), session);
+    let confusion = layout
+        .domain_layouts
+        .iter()
+        .find(|domain| domain.name == "confusion")
+        .unwrap();
+    let [rx, ry] = [confusion.width * 0.5, confusion.height * 0.5];
+    let cards: Vec<_> = layout
+        .items
+        .iter()
+        .filter(|item| item.domain == "confusion")
+        .collect();
+    assert_eq!(cards.len(), 4);
+    assert_eq!(cards.last().unwrap().label, "+1 more");
+    for card in cards {
+        for x in [card.x, card.x + card.width] {
+            for y in [card.y, card.y + card.height] {
+                assert!(((x - confusion.cx) / rx).hypot((y - confusion.cy) / ry) < 1.0);
+                assert!((0.0..layout.width).contains(&x) && (0.0..layout.height).contains(&y));
+            }
+        }
+    }
+
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let ellipse = doc
+        .descendants()
+        .find(|node| node.attribute("class") == Some("cynefinConfusion"))
+        .unwrap();
+    let radii = ellipse
+        .attribute("d")
+        .unwrap()
+        .split_ascii_whitespace()
+        .nth(1)
+        .unwrap();
+    let (rx_svg, ry_svg) = radii.strip_prefix('A').unwrap().split_once(',').unwrap();
+    assert!((rx_svg.parse::<f64>().unwrap() - rx).abs() < 0.001);
+    assert!((ry_svg.parse::<f64>().unwrap() - ry).abs() < 0.001);
+
+    let label = doc
+        .descendants()
+        .find(|node| node.attribute("class") == Some("cynefinArrowLabel"))
+        .unwrap();
+    let transition = &layout.transitions[0];
+    let number = |name| label.attribute(name).unwrap().parse::<f64>().unwrap();
+    assert!(
+        (number("x") - (transition.x1 + 2.0 * transition.cpx + transition.x2) * 0.25).abs() < 0.001
+    );
+    assert!(
+        (number("y") + 6.0 - (transition.y1 + 2.0 * transition.cpy + transition.y2) * 0.25).abs()
+            < 0.001
+    );
+
+    let (classic, _) = parse_layout_and_render(source, &LayoutOptions::default());
+    assert_eq!((classic.width, classic.height), (360.0, 270.0));
 }
 
 #[test]

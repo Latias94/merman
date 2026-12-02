@@ -16,6 +16,11 @@ crates when you need strict validation, semantic models, diagnostics, rendering,
 refactoring. A recovered Tree-sitter tree is useful editor state; it is not proof that Mermaid will
 accept or render the document.
 
+The `frontmatter` node represents a single block at the start of the source, after an optional
+BOM. Its `---` fences must have identical indentation and each must end with a line break. An
+empty block needs a blank body line between its fences. More deeply indented `---` lines can
+remain inside YAML content. The grammar preserves source text for queries. Use Merman for YAML validation.
+
 ## Packages
 
 | Consumer | Package or artifact | Provides |

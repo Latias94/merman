@@ -333,7 +333,7 @@ export interface AsciiRenderOptions {
   /** Auto requires max_width; State supports Canonical only. */
   layout_profile?: AsciiLayoutProfileOption;
   layoutProfile?: AsciiLayoutProfileOption;
-  /** Defaults to strict. Adaptive recovery is Plain-only for Flowchart, Swimlane, and State. */
+  /** Defaults to strict. Adaptive recovery is Plain-only for Agentflow, Flowchart, Requirement, Swimlane, and State. */
   graph_presentation?: AsciiGraphPresentationOption;
   graphPresentation?: AsciiGraphPresentationOption;
   /** Fixed routing space requires a flat Flowchart and strict presentation. */
@@ -395,8 +395,10 @@ interface SvgBindingFields {
   /** Relative deadline for this Web/WASM operation, in milliseconds. */
   timeout_ms?: number;
   theme?: DiagramThemeSelection | null;
-  /** Override the diagram canvas with a hex color or `transparent`. */
+  /** Override the diagram canvas with a solid CSS color or `transparent`. */
   background?: string;
+  /** Raster/PDF-only option; browser SVG bindings do not accept `export_matte`. */
+  export_matte?: never;
   environment?: RenderEnvironmentOptions;
   layout?: LayoutOptions;
   svg?: SvgOptions;
@@ -452,6 +454,8 @@ export type PreparedSourceOutputOptions = BindingVersionOptions & {
   /** Omit to inherit the prepared theme. Use `none` or null to clear it for this output. */
   theme?: DiagramThemeSelection | null;
   background?: string;
+  /** Raster/PDF-only option; browser SVG bindings do not accept `export_matte`. */
+  export_matte?: never;
   environment?: RenderEnvironmentOptions;
   layout?: LayoutOptions;
   svg?: SvgOptions;

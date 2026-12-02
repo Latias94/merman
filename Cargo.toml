@@ -15,6 +15,8 @@ members = [
     "crates/merman-model",
     "crates/merman-markup",
     "crates/merman-doc",
+    "crates/merman-fs-tx",
+    "crates/merman-icon-fetch",
     "crates/merman-ascii",
     "crates/merman-ascii-test-contracts",
     "crates/merman-bindings-core",
@@ -68,6 +70,8 @@ exact-version-packages = [
     "merman-core-preprocess",
     "merman-core-sequence",
     "merman-core-structured",
+    "merman-fs-tx",
+    "merman-icon-fetch",
     "merman-render-charts",
     "merman-render-core",
     "merman-render-flow",
@@ -109,7 +113,7 @@ ratex-parser = "0.1.15"
 ratex-svg = { version = "0.1.15", default-features = false }
 ratex-types = "0.1.15"
 regex = "1.13.1"
-reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "default-tls"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["default-tls"] }
 rayon = "1.12.0"
 roxmltree = "0.21.2"
 quick-xml = "0.42.0"
@@ -191,6 +195,8 @@ merman-core-structured = { path = "crates/merman-core-structured", version = "=0
 merman-model = { path = "crates/merman-model", version = "0.11.0", default-features = false }
 merman-markup = { path = "crates/merman-markup", version = "0.11.0", default-features = false }
 merman-doc = { path = "crates/merman-doc", version = "0.11.0", default-features = false }
+merman-fs-tx = { path = "crates/merman-fs-tx", version = "=0.11.0", default-features = false }
+merman-icon-fetch = { path = "crates/merman-icon-fetch", version = "=0.11.0", default-features = false }
 merman-editor-core = { path = "crates/merman-editor-core", version = "0.11.0", default-features = false }
 merman-elk-layered = { path = "crates/merman-elk-layered", version = "0.11.0", default-features = false }
 merman-layout-elk = { path = "crates/merman-layout-elk", version = "0.11.0" }
@@ -212,6 +218,8 @@ merman-theme-contract = { path = "crates/merman-theme-contract", version = "0.11
 [profile.dist]
 inherits = "release"
 lto = "thin"
+codegen-units = 1
+strip = "symbols"
 
 [profile.native-sdk]
 inherits = "release"

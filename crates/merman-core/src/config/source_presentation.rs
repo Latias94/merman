@@ -6,35 +6,203 @@
 
 use crate::{OperationControl, OperationControlResult};
 use cssparser::{BasicParseErrorKind, ParseError, Parser, Token};
+use merman_model::json::ordered::OrderedJsonRef;
 use merman_model::text::is_xml_1_0_char;
 use serde_json::Value;
+use std::fmt::Write;
 
 #[derive(Clone, Copy)]
 enum ConfigLocation<'a> {
     Root,
     Section(&'a str),
     Nested,
+    Css,
+    SankeyNodeColors,
+    SankeyPaint,
+    TreeViewIcons,
+    Literal,
+}
+
+impl<'a> ConfigLocation<'a> {
+    fn member(self, key: &'a str, site_config: bool) -> Self {
+        match (self, key) {
+            (Self::Css | Self::Literal, _) => self,
+            (Self::SankeyNodeColors, _) | (Self::Section("sankey"), "linkColor") => {
+                Self::SankeyPaint
+            }
+            (Self::TreeViewIcons, _) => Self::Literal,
+            (Self::Section("sankey"), "nodeColors") => Self::SankeyNodeColors,
+            (Self::Section("treeView"), "filenameIcons" | "extensionIcons") => Self::TreeViewIcons,
+            _ if (site_config && key == "theme_variables")
+                || is_presentation_field(key)
+                || is_family_paint_field(self, key) =>
+            {
+                Self::Css
+            }
+            (Self::Root, _) => Self::Section(key),
+            _ => Self::Nested,
+        }
+    }
+
+    fn item(self) -> Self {
+        match self {
+            Self::SankeyNodeColors => Self::SankeyPaint,
+            Self::TreeViewIcons => Self::Literal,
+            _ => self,
+        }
+    }
+
+    fn admits(self, value: &Value) -> bool {
+        match self {
+            Self::Css => value.as_str().is_none_or(is_css_value),
+            Self::SankeyNodeColors => value.is_object() || value.is_array(),
+            Self::SankeyPaint => value.as_str().is_some_and(is_css_value),
+            _ => true,
+        }
+    }
+
+    fn rejects_source(self, value: &Value) -> bool {
+        if matches!(self, Self::SankeyNodeColors | Self::TreeViewIcons) {
+            return !value.is_object();
+        }
+        value.as_str().is_some_and(rejects_source_string) || !self.admits(value)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum UntrustedSiteConfigError {
+    #[error("site_config must be a JSON object")]
+    NotObject,
+    #[error("site_config.{field} is not admitted in untrusted options: {reason}")]
+    HostOnly {
+        field: &'static str,
+        reason: &'static str,
+    },
+    #[error("{path} contains a CSS value that is not admitted in untrusted options")]
+    PresentationValue { path: String },
+}
+
+const HOST_ONLY_SITE_FIELDS: &[(&str, &str)] = &[
+    ("themeCSS", "raw stylesheets require a trusted host"),
+    ("theme_css", "raw stylesheets require a trusted host"),
+    ("secure", "only the host can configure secure keys"),
+    ("maxEdges", "only the host can configure parser limits"),
+    ("max_edges", "only the host can configure parser limits"),
+    ("maxTextSize", "only the host can configure parser limits"),
+    ("max_text_size", "only the host can configure parser limits"),
+    ("securityLevel", "only the host can configure SVG security"),
+    ("security_level", "only the host can configure SVG security"),
+    (
+        "dompurifyConfig",
+        "only the host can configure SVG security",
+    ),
+    (
+        "dompurify_config",
+        "only the host can configure SVG security",
+    ),
+];
+
+#[derive(Clone, Copy)]
+enum SiteConfigSegment<'a> {
+    Key(&'a str),
+    Index(usize),
+}
+
+fn site_config_children<'a>(
+    value: OrderedJsonRef<'a>,
+) -> impl Iterator<Item = (SiteConfigSegment<'a>, OrderedJsonRef<'a>)> {
+    let members = value
+        .entries()
+        .map(|(key, child)| (SiteConfigSegment::Key(key), child));
+    let items = value
+        .value
+        .as_array()
+        .into_iter()
+        .flat_map(move |items| value.items(items))
+        .enumerate()
+        .map(|(index, child)| (SiteConfigSegment::Index(index), child));
+    members.chain(items)
+}
+
+struct SiteConfigFrame<'a, Children> {
+    children: Children,
+    segment: Option<SiteConfigSegment<'a>>,
+    location: ConfigLocation<'a>,
+}
+
+/// Checks site configuration supplied through an untrusted options transport.
+pub fn validate_untrusted_site_config(value: &Value) -> Result<(), UntrustedSiteConfigError> {
+    validate_untrusted_site_config_ordered(value.into())
+}
+
+/// Checks site configuration while preserving authored member order in value diagnostics.
+pub fn validate_untrusted_site_config_ordered(
+    value: OrderedJsonRef<'_>,
+) -> Result<(), UntrustedSiteConfigError> {
+    let root = value
+        .value
+        .as_object()
+        .ok_or(UntrustedSiteConfigError::NotObject)?;
+    for &(field, reason) in HOST_ONLY_SITE_FIELDS {
+        if root.contains_key(field) {
+            return Err(UntrustedSiteConfigError::HostOnly { field, reason });
+        }
+    }
+
+    let mut stack = vec![SiteConfigFrame {
+        children: site_config_children(value),
+        segment: None,
+        location: ConfigLocation::Root,
+    }];
+    while let Some(frame) = stack.last_mut() {
+        let Some((segment, child)) = frame.children.next() else {
+            stack.pop();
+            continue;
+        };
+        let location = match segment {
+            SiteConfigSegment::Key(key) => frame.location.member(key, true),
+            SiteConfigSegment::Index(_) => frame.location.item(),
+        };
+        if !child.value.is_null() && !location.admits(child.value) {
+            let mut path = String::from("site_config");
+            for segment in stack
+                .iter()
+                .filter_map(|frame| frame.segment)
+                .chain(std::iter::once(segment))
+            {
+                match segment {
+                    SiteConfigSegment::Key(key) => {
+                        path.push('.');
+                        path.push_str(key);
+                    }
+                    SiteConfigSegment::Index(index) => {
+                        let _ = write!(path, "[{index}]");
+                    }
+                }
+            }
+            return Err(UntrustedSiteConfigError::PresentationValue { path });
+        }
+        if child.value.is_object() || child.value.is_array() {
+            stack.push(SiteConfigFrame {
+                children: site_config_children(child),
+                segment: Some(segment),
+                location,
+            });
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn filter(value: &mut Value, control: &OperationControl) -> OperationControlResult<()> {
-    let mut stack = vec![(value, false, ConfigLocation::Root)];
-    while let Some((current, presentation, location)) = stack.pop() {
+    let mut stack = vec![(value, ConfigLocation::Root)];
+    while let Some((current, location)) = stack.pop() {
         control.checkpoint()?;
         match current {
             Value::Object(map) => {
-                let admits_css_values = |key: &str| {
-                    presentation
-                        || is_presentation_field(key)
-                        || is_family_paint_field(location, key)
-                };
                 let rejected = map
                     .iter()
-                    .filter(|(key, child)| {
-                        child.as_str().is_some_and(|value| {
-                            rejects_source_string(value)
-                                || (admits_css_values(key) && !is_css_value(value))
-                        })
-                    })
+                    .filter(|(key, child)| location.member(key, false).rejects_source(child))
                     .map(|(key, _)| key.clone())
                     .collect::<Vec<_>>();
                 for key in rejected {
@@ -43,25 +211,18 @@ pub(super) fn filter(value: &mut Value, control: &OperationControl) -> Operation
                     }
                 }
                 for (key, child) in map.iter_mut() {
-                    let child_location = match location {
-                        ConfigLocation::Root => ConfigLocation::Section(key),
-                        ConfigLocation::Section(_) | ConfigLocation::Nested => {
-                            ConfigLocation::Nested
-                        }
-                    };
-                    stack.push((child, admits_css_values(key), child_location));
+                    stack.push((child, location.member(key, false)));
                 }
             }
             Value::Array(items) => {
                 // Keep array positions: a rejected font candidate must not authorize another
                 // candidate by shifting an index in a family-specific configuration array.
+                let item = location.item();
                 for child in items {
-                    if child.as_str().is_some_and(|value| {
-                        rejects_source_string(value) || (presentation && !is_css_value(value))
-                    }) {
-                        *child = Value::Null;
+                    if item.rejects_source(child) {
+                        super::replace_value_nonrecursive(child, Value::Null);
                     } else {
-                        stack.push((child, presentation, ConfigLocation::Nested));
+                        stack.push((child, item));
                     }
                 }
             }
@@ -345,5 +506,51 @@ mod tests {
             config["themeVariables"]["nested"],
             serde_json::json!([[null, "#123456"]])
         );
+    }
+
+    #[test]
+    fn site_presentation_checks_keep_section_and_report_array_indices() {
+        let mut config = json!({
+            "sankey": [[{
+                "linkColor": "rgb(1 2 3 / 50%)",
+                "nodeColors": {"Intake.Node": "currentColor"}
+            }]],
+            "treeView": [{"filenameIcons": {"WidgetFontFamily": "fa:bell"}}]
+        });
+        validate_untrusted_site_config(&config).unwrap();
+
+        for (pointer, invalid, expected) in [
+            (
+                "/sankey/0/0/linkColor",
+                json!(false),
+                "site_config.sankey[0][0].linkColor",
+            ),
+            (
+                "/sankey/0/0/linkColor",
+                json!("rgb(1 2"),
+                "site_config.sankey[0][0].linkColor",
+            ),
+            (
+                "/sankey/0/0/nodeColors/Intake.Node",
+                json!(["navy"]),
+                "site_config.sankey[0][0].nodeColors.Intake.Node",
+            ),
+            (
+                "/sankey/0/0/nodeColors/Intake.Node",
+                json!("hsl(120"),
+                "site_config.sankey[0][0].nodeColors.Intake.Node",
+            ),
+        ] {
+            let mut invalid_config = config.clone();
+            *invalid_config.pointer_mut(pointer).unwrap() = invalid;
+            let error = validate_untrusted_site_config(&invalid_config).unwrap_err();
+            assert!(
+                matches!(error, UntrustedSiteConfigError::PresentationValue { path }
+                if path == expected)
+            );
+        }
+
+        config["sankey"][0][0]["nodeColors"] = json!([null, "navy"]);
+        validate_untrusted_site_config(&config).unwrap();
     }
 }

@@ -18,6 +18,59 @@ from merman_bench import stats as stats
 
 
 class CompareSelfCliContractsTest(unittest.TestCase):
+    def test_shared_target_reset_leaves_a_fresh_root_for_cargo_to_create(self) -> None:
+        checkout = Path(__file__).resolve().parents[2]
+        manifest = checkout / "crates/merman/Cargo.toml"
+        bench_source = manifest.parent / "benches/memory.rs"
+        tag_error = "missing or invalid `CACHEDIR.TAG` file"
+        build_marker = "test stopped at the bench build"
+
+        with TemporaryDirectory() as temp, redirect_stdout(io.StringIO()):
+            target_dir = Path(temp).resolve() / "target"
+            recipe = ab.RunnerRecipe(
+                label="base", checkout=checkout, package="merman", bench="memory",
+                features=(), default_features=False, toolchain=None, target_dir=target_dir,
+                locked=True, corpus=Path("tools/bench/corpus.json"),
+            )
+            plan = ab.SharedTargetFreezePlan(target_dir=target_dir, context="fresh-root")
+            clean = [
+                "cargo", "clean", "--locked", "--profile", "bench", "--target-dir", str(target_dir),
+            ]
+            build = ab.cargo_prebuild_command(recipe)
+
+            def run_process(command, **options):
+                if command == clean:
+                    # Cargo 1.100 accepts an absent root and refuses an existing untagged one.
+                    if target_dir.exists():
+                        return CompletedProcess(command, 101, "", tag_error)
+                    return CompletedProcess(command, 0, "", "")
+                self.assertEqual(command, build)
+                return CompletedProcess(command, 101, "", build_marker)
+
+            with (
+                patch.object(ab, "_git_provenance", return_value={}),
+                patch.object(
+                    ab, "_describe_cargo_bench_target", return_value=(manifest, {}, bench_source),
+                ),
+                patch.object(ab, "_toolchain_version", return_value="rustc 1.100.0"),
+                patch.object(ab, "_cargo_version", return_value="cargo 1.100.0"),
+            ):
+                for precreated in (False, True):
+                    with self.subTest(precreated=precreated):
+                        if precreated:
+                            (target_dir / "release").mkdir(parents=True, exist_ok=True)
+                        with patch.object(ab, "_run_process", side_effect=run_process) as run:
+                            _, _, errors = ab._prepare_runner(
+                                recipe, allow_dirty=False, timeout_seconds=1,
+                                freeze_plan=plan, build_sequence=1,
+                            )
+                        self.assertEqual(
+                            [call.args[0] for call in run.call_args_list],
+                            [clean] if precreated else [clean, build],
+                            errors,
+                        )
+                        self.assertIn(tag_error if precreated else build_marker, errors[0])
+
     def test_repeated_filter_alternative_counts_once_per_paired_round(self) -> None:
         checkout = Path(__file__).resolve().parents[2]
         fixtures = ["mindmap_medium", "flowchart_small"]

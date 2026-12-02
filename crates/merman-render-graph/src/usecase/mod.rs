@@ -8,7 +8,7 @@ use merman_render_core::{
     Bounds, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint, Result,
     layout_work::OperationLayoutWorkControl,
     math::{MathRenderer, PreparedMathEvidenceLease},
-    resources::OperationWorkMeter,
+    resources::{OperationWorkMeter, PreparedTextRetainedReservation},
     text::{TextMeasurer, TextMetrics, TextStyle},
 };
 use merman_theme_contract::v2::{Color, FamilyTheme};
@@ -33,12 +33,12 @@ mod layered;
     feature = "layout-shoal"
 ))]
 pub mod layout;
-#[cfg(feature = "layout-shoal")]
 mod marker;
 mod measure;
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
 mod parity_routes;
 mod preparation;
+mod source_style;
 mod svg;
 mod theme;
 
@@ -133,6 +133,7 @@ pub(crate) struct UsecaseJsonTablePlan {
 pub struct UsecaseNodePlan {
     pub id: String,
     pub(crate) source_style: String,
+    _source_style_retained: Option<Arc<PreparedTextRetainedReservation>>,
     pub parent: Option<String>,
     pub(crate) source_label: String,
     pub label: UsecaseLabelPlan,
@@ -153,6 +154,10 @@ pub struct UsecaseNodePlan {
 pub struct UsecaseEdgePlan {
     pub id: String,
     pub source_style: String,
+    _source_style_retained: Option<Arc<PreparedTextRetainedReservation>>,
+    /// Effective stroke width in diagram units, shared by the shaft and its markers.
+    stroke_width: f64,
+    solid_marker_stem: bool,
     #[cfg(feature = "layout-layered")]
     pub(crate) layered_marker_stroke: Option<String>,
     pub animated: bool,
@@ -170,6 +175,19 @@ pub struct UsecaseEdgePlan {
 }
 
 impl UsecaseEdgePlan {
+    /// Effective stroke width in diagram units.
+    pub fn stroke_width(&self) -> f64 {
+        self.stroke_width
+    }
+
+    fn marker_name(&self, start: bool) -> Option<&str> {
+        if start {
+            self.start_marker.as_deref()
+        } else {
+            self.end_marker.as_deref()
+        }
+    }
+
     pub fn dagre_self_loop_endpoint(&self) -> Option<&str> {
         self.self_loop_node
             .as_deref()
@@ -377,13 +395,11 @@ impl UsecasePrepared {
 fn prepare_usecase_measurements(
     model: &UsecaseDiagramModel,
     config: &PresentationConfig,
-    native: Option<&FamilyTheme>,
-    canvas: Option<Color>,
+    css: UsecaseCssBinding,
     measurer: &dyn TextMeasurer,
     math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<UsecaseMeasured> {
-    let css = resolve_css(config, native, canvas);
     let (nodes, edges) = measure::measure(
         model,
         config,
@@ -461,7 +477,7 @@ pub(crate) fn create_text_source(text: &str, kind: UsecaseLabelType) -> std::bor
 fn shoal_html_labels(config: &PresentationConfig) -> bool {
     cfg!(feature = "layout-shoal")
         && config.get_str("layout") == Some("shoal")
-        && config.as_value().get("htmlLabels").and_then(Value::as_bool) != Some(false)
+        && config.get_bool("htmlLabels") != Some(false)
 }
 
 fn label_source(
@@ -563,7 +579,7 @@ pub fn requires_math(
     model: &UsecaseDiagramModel,
     config: &merman_model::presentation::PresentationConfig,
 ) -> bool {
-    if config.as_value().get("htmlLabels").and_then(Value::as_bool) == Some(false) {
+    if config.get_bool("htmlLabels") == Some(false) {
         return false;
     }
     let has_math = |text: &str, kind, authored_html| {

@@ -2,8 +2,9 @@
 
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::RenderEnvironment;
-use merman_render::theme::{BuiltinPreset, Color, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Color, NativeTheme};
 use merman_render::{LayoutOptions, family};
+use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
 #[test]
 fn shoal_architecture_explicit_transparent_canvas_omits_cyberpunk_textures() {
@@ -317,7 +318,7 @@ fn shoal_architecture_joins_group_ports_to_their_junctions_without_moving_arrows
 #[test]
 fn shoal_architecture_sketch_keeps_the_outer_marker_runway_with_a_junction_wire() {
     use base64::Engine as _;
-    use kurbo::{BezPath, PathSeg};
+    use kurbo::{BezPath, ParamCurve, Point, Rect};
     use merman_render::model::LayoutPoint;
 
     let source = "---\nconfig: {layout: shoal, htmlLabels: false, handDrawnSeed: 17}\n---\n\
@@ -357,20 +358,31 @@ fn shoal_architecture_sketch_keeps_the_outer_marker_runway_with_a_junction_wire(
     let shaft = BezPath::from_svg(edge.attribute("d").unwrap()).unwrap();
     let approach: Vec<_> = shaft
         .segments()
-        .filter_map(|segment| match segment {
-            PathSeg::Cubic(curve)
-                if (curve.p3.x - shoulder).abs() < 1e-7 && (curve.p3.y - target.y).abs() < 1e-7 =>
-            {
-                Some(curve)
-            }
-            _ => None,
-        })
+        .filter(|segment| (segment.end() - Point::new(shoulder, target.y)).hypot() < 1e-7)
         .collect();
     assert_eq!(approach.len(), 2);
-    for curve in approach {
-        assert!((curve.p1.y - target.y).abs() < 1e-7, "{curve:?}");
-        assert!((curve.p2.y - target.y).abs() < 1e-7, "{curve:?}");
+    for segment in approach {
+        for t in [0.0, 0.25, 0.5, 0.75] {
+            assert!((segment.eval(t).y - target.y).abs() < 1e-7, "{segment:?}");
+        }
     }
+
+    let view_box: svgtypes::ViewBox = document
+        .root_element()
+        .attribute("viewBox")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let view = Rect::new(
+        view_box.x,
+        view_box.y,
+        view_box.x + view_box.w,
+        view_box.y + view_box.h,
+    )
+    .inflate(1e-6, 1e-6);
+    // Rough control points from the exterior shaft and the junction wire share one viewport.
+    let ink = shaft.control_box().inflate(0.75, 0.75);
+    assert_eq!(view.union(ink), view, "{view:?} clips {ink:?}");
 }
 
 #[test]

@@ -1,10 +1,11 @@
 #[path = "parse_pipeline/operation_config.rs"]
 mod operation_config;
 
-use self::operation_config::OperationConfigBuilder;
+pub(crate) use self::operation_config::OperationConfigBuilder;
 use super::{PresentationMetadata, SourcePresentationMetadata};
 #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
 use crate::EditorSemanticFacts;
+use crate::config::{ConfigResolutionMode, ConfigResolutionPipeline};
 #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
 use crate::diagram::{
     CapturedPanic, DiagramParseOutcome, DiagramParseSnapshot, DiagramSnapshotCapture,
@@ -23,8 +24,8 @@ use crate::preprocess::{
     preprocess_diagram_with_known_type_and_directive_recovery_controlled, validate_grid_for_parser,
 };
 use crate::{
-    Error, MermaidConfig, MermaidEngine, OperationControl, OperationControlResult, ParseOptions,
-    Result, diagrams::error_diagram, family, runtime, sanitize,
+    Error, MermaidEngine, OperationControl, OperationControlResult, ParseOptions, Result,
+    diagrams::error_diagram, family, runtime,
 };
 #[cfg(feature = "compat-json")]
 use crate::{ManagedSemanticJson, common_db, diagram};
@@ -69,8 +70,8 @@ pub(crate) struct ParsePipeline<'a> {
 
 #[cfg(feature = "compat-json")]
 #[cfg(feature = "editor-facts")]
-struct PreparedPreprocessCapture {
-    outcome: PreparedPreprocessOutcome,
+struct PreparedPreprocessCapture<'source> {
+    outcome: PreparedPreprocessOutcome<'source>,
     source_config: SourceConfigEvidence,
 }
 
@@ -79,18 +80,18 @@ struct PreparedPreprocessCapture {
 #[allow(clippy::large_enum_variant)]
 #[cfg(feature = "compat-json")]
 #[cfg(feature = "editor-facts")]
-enum PreparedPreprocessOutcome {
-    Ready(PreprocessedSource, SourcePresentationMetadata),
+enum PreparedPreprocessOutcome<'source> {
+    Ready(PreprocessedSource<'source>, SourcePresentationMetadata),
     Failed(Error),
     Panicked(CapturedPanic),
 }
 
 struct ParserSourceMap<'a> {
-    source: &'a PreprocessedSource,
+    source: &'a PreprocessedSource<'a>,
 }
 
 impl<'a> ParserSourceMap<'a> {
-    fn new(source: &'a PreprocessedSource) -> Self {
+    fn new(source: &'a PreprocessedSource<'a>) -> Self {
         Self { source }
     }
 
@@ -892,7 +893,7 @@ impl<'a> ParsePipeline<'a> {
         &self,
         directive_recovery: DirectiveRecoveryMode,
         control: &OperationControl,
-    ) -> OperationControlResult<Result<Option<(PreprocessedSource, SourcePresentationMetadata)>>>
+    ) -> OperationControlResult<Result<Option<(PreprocessedSource<'a>, SourcePresentationMetadata)>>>
     {
         let preprocessed =
             self.preprocess_with_directive_recovery_controlled(directive_recovery, control)?;
@@ -909,7 +910,7 @@ impl<'a> ParsePipeline<'a> {
     fn preprocess_with_directive_recovery(
         &self,
         directive_recovery: DirectiveRecoveryMode,
-    ) -> Result<(PreprocessedSource, SourcePresentationMetadata)> {
+    ) -> Result<(PreprocessedSource<'a>, SourcePresentationMetadata)> {
         let control = OperationControl::new();
         self.preprocess_with_directive_recovery_controlled(directive_recovery, &control)
             .map_err(Error::from)?
@@ -919,7 +920,7 @@ impl<'a> ParsePipeline<'a> {
         &self,
         directive_recovery: DirectiveRecoveryMode,
         control: &OperationControl,
-    ) -> OperationControlResult<Result<(PreprocessedSource, SourcePresentationMetadata)>> {
+    ) -> OperationControlResult<Result<(PreprocessedSource<'a>, SourcePresentationMetadata)>> {
         control.checkpoint()?;
         let known_type = match self.source {
             ParseSource::Detect => None,
@@ -950,7 +951,7 @@ impl<'a> ParsePipeline<'a> {
         &self,
         directive_recovery: DirectiveRecoveryMode,
         control: &OperationControl,
-    ) -> OperationControlResult<PreparedPreprocessCapture> {
+    ) -> OperationControlResult<PreparedPreprocessCapture<'a>> {
         control.checkpoint()?;
         let known_type = match self.source {
             ParseSource::Detect => None,
@@ -1000,14 +1001,14 @@ impl<'a> ParsePipeline<'a> {
 
     fn finish_preprocessed_controlled(
         &self,
-        pre: crate::PreprocessResult,
+        pre: crate::PreprocessResult<'a>,
         known_type: Option<&str>,
         #[cfg(feature = "editor-facts")] source_evidence: Option<&mut SourceConfigEvidence>,
         control: &OperationControl,
-    ) -> OperationControlResult<Result<(PreprocessedSource, SourcePresentationMetadata)>> {
+    ) -> OperationControlResult<Result<(PreprocessedSource<'a>, SourcePresentationMetadata)>> {
         control.checkpoint()?;
-        if pre.code().trim_start().starts_with("---") {
-            return Ok(Err(Error::MalformedFrontMatter));
+        if let Some(error) = pre.unclosed_frontmatter_controlled(control)? {
+            return Ok(Err(error));
         }
 
         let mut config = match OperationConfigBuilder::new(self.engine, &pre.config, control)? {
@@ -1031,28 +1032,27 @@ impl<'a> ParsePipeline<'a> {
                 }
             }
         };
-        #[cfg(feature = "editor-facts")]
-        if let Some(evidence) = source_evidence {
-            evidence.freeze_appearance(&diagram_type, config.filtered_source());
-        }
-        // Public parse metadata follows upstream source authority. Rendering separately retains
-        // Merman's hardened secure keys and presentation-value admission.
-        let upstream_defaults = crate::generated::upstream_default_config();
-        let authored_authority = if self.engine.site_config_overrides.get("secure").is_some() {
-            self.engine.site_config_overrides.as_config()
-        } else {
-            &upstream_defaults
-        };
-        let source_config =
-            crate::config::authored_source_overrides(authored_authority, pre.config, control)?;
-        let effective_config = match config.finalize(self.engine, &diagram_type, control)? {
-            Ok(config) => config,
+        let resolved = match ConfigResolutionPipeline::new(
+            &self.engine.site,
+            &diagram_type,
+            pre.config,
+            pre.title.as_deref(),
+        )
+        .resolve_operation_config(
+            ConfigResolutionMode::Presentation {
+                engine: self.engine,
+                builder: config,
+            },
+            #[cfg(feature = "editor-facts")]
+            source_evidence,
+            control,
+        )? {
+            Ok(resolved) => resolved,
             Err(error) => return Ok(Err(error)),
         };
-
-        control.checkpoint()?;
-        let title = sanitized_title(pre.title.as_deref(), effective_config.as_config());
-        control.checkpoint()?;
+        let source_config = resolved.authored_config;
+        let effective_config = resolved.effective_config.into_presentation();
+        let title = resolved.title;
 
         let source = crate::preprocess::select_family_parser_source_controlled(
             self.text,
@@ -1177,12 +1177,6 @@ struct ParseTimingSuccess<'a> {
     parse: Option<std::time::Duration>,
     sanitize: Option<std::time::Duration>,
     input_bytes: usize,
-}
-
-fn sanitized_title(title: Option<&str>, effective_config: &MermaidConfig) -> Option<String> {
-    title
-        .map(|title| sanitize::sanitize_text(title, effective_config))
-        .filter(|title| !title.is_empty())
 }
 
 #[cfg(test)]

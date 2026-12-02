@@ -1,0 +1,32 @@
+//! Command implementation for the `merman-cli` executable.
+//!
+//! Rust integrations use the `merman` crate.
+
+mod app;
+#[cfg(feature = "markdown")]
+mod batch;
+mod capabilities;
+mod cli;
+mod commands;
+mod config;
+mod diagnostics;
+mod error;
+mod input;
+mod invocation;
+mod io;
+#[cfg(feature = "markdown")]
+mod markdown;
+#[cfg(any(feature = "svg", feature = "ascii"))]
+mod operation;
+mod output;
+#[cfg(any(feature = "svg", feature = "ascii"))]
+mod render;
+mod resources;
+mod runtime;
+#[cfg(feature = "rustdoc")]
+mod rustdoc;
+#[cfg(any(feature = "svg", feature = "ascii"))]
+mod theme;
+
+#[doc(hidden)]
+pub use app::{CLI_MANPAGE_DATE, run_system};

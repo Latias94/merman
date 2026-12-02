@@ -1,8 +1,10 @@
 """Geometry for the SVG audit, in root SVG user units."""
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from itertools import pairwise
 import math
+from operator import itemgetter
 import re
 
 
@@ -574,6 +576,30 @@ class Fill:
                    and x1 - EPSILON > box[2] and y1 - EPSILON > box[3]
                    for x0, y0, x1, y1 in self.interior_boxes)
 
+    def centered_interior_box(self, work):
+        if not self.sides:
+            return None
+        left, top, right, bottom = self.box
+        half_width, half_height = (right - left) / 2, (bottom - top) / 2
+        if min(half_width, half_height) <= EPSILON:
+            return None
+        x, y = left + half_width, top + half_height
+        if not self.contains((x, y), work, boundary=False):
+            return None
+
+        # Grow from a known inside point until the first contour segment's
+        # bounding box. No contour can cross the open rectangle before then.
+        scale = 1.0
+        for _, _, (x0, y0, x1, y1) in self.sides:
+            work.charge()
+            dx = max(x0 - x, x - x1, 0) / half_width
+            dy = max(y0 - y, y - y1, 0) / half_height
+            scale = min(scale, max(dx, dy))
+        if scale == 0:
+            return None
+        dx, dy = scale * half_width, scale * half_height
+        return x - dx, y - dy, x + dx, y + dy
+
     def classify(self, point, work):
         """Classify a point as interior (1), boundary (0), or exterior (-1)."""
         x, y = point
@@ -608,6 +634,100 @@ class Fill:
         return winding % 2 != 0 if self.evenodd else winding != 0
 
 
+def _fill_line_cuts(a, b, box, fill, work):
+    if fill.covers_box(box):
+        return
+    work.charge(len(fill.sides))
+    for p, q, side_box in fill.sides:
+        if not boxes_touch(box, side_box, EPSILON):
+            continue
+        hit = line_intersection(a, b, p, q)
+        if hit is not None:
+            yield hit[0]
+        elif distance_to_segment(p, a, b) <= EPSILON or distance_to_segment(q, a, b) <= EPSILON:
+            axis = 0 if abs(b[0] - a[0]) >= abs(b[1] - a[1]) else 1
+            if abs(b[axis] - a[axis]) > EPSILON:
+                for point in (p, q):
+                    yield max(0, min(1, (point[axis] - a[axis]) / (b[axis] - a[axis])))
+
+
+def line_section_cuts(a, b, box, fills, work):
+    """Return ordered section boundaries for contrast sampling."""
+    work.charge(2 + len(fills))
+    cuts = {0.0, 1.0}
+    for fill in fills:
+        if fill.box is None or not boxes_touch(box, fill.box, EPSILON):
+            continue
+        for cut in _fill_line_cuts(a, b, box, fill, work):
+            if cut not in cuts:
+                work.charge()
+                cuts.add(cut)
+    work.charge(len(cuts) * (1 + len(cuts).bit_length()))
+    return sorted(cuts)
+
+
+def merged_intervals(intervals, work):
+    work.charge(len(intervals) * (1 + len(intervals).bit_length()))
+    intervals.sort()
+    merged = []
+    for low, high in intervals:
+        if merged and low <= merged[-1][1]:
+            merged[-1] = merged[-1][0], max(merged[-1][1], high)
+        else:
+            merged.append((low, high))
+    return merged
+
+
+def line_fill_sample_runs(a, b, box, samples, fill, work, *, boundary):
+    """Yield ranges of consecutive line samples in one fill."""
+    if fill.box is None or not boxes_touch(box, fill.box, EPSILON):
+        return
+    count = len(samples)
+    if count == 0:
+        return
+    if fill.covers_box(box):
+        yield 0, count
+        return
+
+    size = math.dist(a, b)
+    direction = tuple(delta / size for delta in difference(b, a))
+    # Project a conservative band around each side onto the line. Winding is
+    # constant in the gaps. In the bands keep the original tolerance and probe
+    # each shared section midpoint, including midpoints near a grazing side.
+    slack = EPSILON + 8 * math.ulp(max(map(abs, (*box, *fill.box, size))))
+    padding = slack / size
+    work.charge(1 + len(fill.sides))
+    bands = [(count, count)]
+    parameter = itemgetter(0)
+    for p, q, side_box in fill.sides:
+        if not boxes_touch(box, side_box, slack):
+            continue
+        start, end = difference(p, a), difference(q, a)
+        band = linear_band(cross(direction, start), cross(direction, end), -slack, slack)
+        if band is None or band[0] > 1 or band[1] < 0:
+            continue
+        left, right = dot(direction, start), dot(direction, end)
+        low, high = sorted((left + (right - left) * max(0, band[0]),
+                            left + (right - left) * min(1, band[1])))
+        work.charge(1 + 2 * count.bit_length())
+        first = bisect_left(samples, low / size - padding, key=parameter)
+        last = bisect_right(samples, high / size + padding, key=parameter)
+        # An empty band can still separate samples on opposite sides.
+        bands.append((first, last))
+
+    previous = 0
+    for first, last in merged_intervals(bands, work):
+        if previous < first:
+            work.charge()
+            if fill.contains(samples[previous][1], work, boundary=boundary):
+                yield previous, first
+        work.charge(last - first)
+        for index in range(first, last):
+            if fill.contains(samples[index][1], work, boundary=boundary):
+                yield index, index + 1
+        previous = last
+
+
 def line_sections(a, b, fills, work):
     """Yield ordered sections with no contour crossing in their interiors."""
     box = bounds((a, b))
@@ -618,20 +738,7 @@ def line_sections(a, b, fills, work):
         return
     cuts = {0.0, 1.0}
     for fill in shapes:
-        if fill.covers_box(box):
-            continue
-        work.charge(len(fill.sides))
-        for p, q, side_box in fill.sides:
-            if not boxes_touch(box, side_box, EPSILON):
-                continue
-            hit = line_intersection(a, b, p, q)
-            if hit is not None:
-                cuts.add(hit[0])
-            elif distance_to_segment(p, a, b) <= EPSILON or distance_to_segment(q, a, b) <= EPSILON:
-                axis = 0 if abs(b[0] - a[0]) >= abs(b[1] - a[1]) else 1
-                if abs(b[axis] - a[axis]) > EPSILON:
-                    for point in (p, q):
-                        cuts.add(max(0, min(1, (point[axis] - a[axis]) / (b[axis] - a[axis]))))
+        cuts.update(_fill_line_cuts(a, b, box, fill, work))
     length = math.dist(a, b)
     for start, end in pairwise(sorted(cuts)):
         if (end - start) * length > EPSILON:

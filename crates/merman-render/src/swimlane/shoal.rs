@@ -87,18 +87,24 @@ pub(super) fn solve(
     execution: &LayoutExecution<'_>,
     paint: PaintInputs<'_>,
 ) -> Result<SwimlaneShoal> {
-    let mut work = OperationLayoutWorkControl::new(execution.work_meter());
+    OperationLayoutWorkControl::scope(execution.work_meter(), |work| {
+        solve_with_work(input, effective_config, routing, execution, paint, work)
+    })
+}
+
+fn solve_with_work(
+    input: CanonicalFlowSwimlaneInput<'_, '_>,
+    effective_config: &PresentationConfig,
+    routing: RoutingStyle,
+    execution: &LayoutExecution<'_>,
+    paint: PaintInputs<'_>,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<SwimlaneShoal> {
     let marker_style = execution
         .native_family_theme()
         .map_or(MarkerStyle::Classic, |theme| theme.form.marker_style);
-    let (graph, columns, bindings) = measure(
-        &input,
-        effective_config,
-        routing,
-        paint,
-        marker_style,
-        &mut work,
-    )?;
+    let (graph, columns, bindings) =
+        measure(&input, effective_config, routing, paint, marker_style, work)?;
     let CanonicalFlowSwimlaneInput {
         working,
         render_model: view,
@@ -106,7 +112,7 @@ pub(super) fn solve(
         ..
     } = input;
     let ids = |&slot: &usize| working.nodes[slot].id.as_str();
-    let edge_ports = columns.edge_ports(&graph, &mut work)?;
+    let edge_ports = columns.edge_ports(&graph, work)?;
     let pool_width = if execution.adaptation == LayoutAdaptation::FitWidth {
         columns.horizontal_header_width
     } else {
@@ -144,10 +150,10 @@ pub(super) fn solve(
             allow_turn: !columns.has_expanded_shells(),
             ..Default::default()
         },
-        &mut work,
+        work,
     )?;
     drop(graph);
-    columns.restore_shells(&mut solved, &mut work)?;
+    columns.restore_shells(&mut solved, work)?;
     if pool_width > 0.0 {
         let width = solved.bounds.width + pool_width;
         if !width.is_finite() {
@@ -158,7 +164,7 @@ pub(super) fn solve(
             width,
         ));
     }
-    let routes = bindings.project(working, solved, view.edges.len(), visible_edges, &mut work)?;
+    let routes = bindings.project(working, solved, view.edges.len(), visible_edges, work)?;
     Ok(SwimlaneShoal { routes, placement })
 }
 
@@ -270,19 +276,21 @@ fn measure(
         });
     }
 
-    let source_nodes: HashMap<_, _> = view
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(ordinal, node)| (node.id.as_str(), (node, ordinal)))
-        .collect();
-    let group_ordinals: HashMap<_, _> = view
-        .subgraphs
-        .iter()
-        .enumerate()
-        .rev()
-        .map(|(ordinal, group)| (group.id.as_str(), ordinal))
-        .collect();
+    let mut source_nodes: HashMap<_, _> = work.try_hash_map(view.nodes.len())?;
+    source_nodes.extend(
+        view.nodes
+            .iter()
+            .enumerate()
+            .map(|(ordinal, node)| (node.id.as_str(), (node, ordinal))),
+    );
+    let mut group_ordinals: HashMap<_, _> = work.try_hash_map(view.subgraphs.len())?;
+    group_ordinals.extend(
+        view.subgraphs
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(ordinal, group)| (group.id.as_str(), ordinal)),
+    );
     let neo = crate::config::mermaid_config_diagram_look(effective_config).is_neo();
     let configured_radius =
         crate::config::config_f64(effective_config, &["themeVariables", "radius"])
@@ -399,7 +407,8 @@ fn measure(
         let paint =
             edge_styles.themed_marker_metrics_for(*key, edge.semantic, neo, marker_style)?;
         markers.push(paint);
-        let (start_marker, end_marker) = edge_styles.reserve_marker_stroke(*key, paint)?;
+        let (start_marker, end_marker) =
+            edge_styles.reserve_marker_stroke(*key, edge.semantic, neo, paint)?;
         widest_shaft = widest_shaft.max(edge_styles.stroke_outset_for(*key)?.unwrap_or_default());
         graph.edges.push(MeasuredEdge {
             source: endpoint(edge.from)?,

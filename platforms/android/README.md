@@ -166,19 +166,16 @@ Pass `"theme":"studio"` to use the default appearance. A reusable engine inherit
 the request omits `theme`. Pass `"theme":"none"` or `"theme":null` to clear it for one request.
 To follow the app's appearance, choose a supported `light` or `dark` value in Kotlin.
 
-Export a preset with `execute("export-theme-preset", id)`. Use `resolve-theme` to inspect a
-document's resolved settings and contrast notices, or get a diagnostic with a line, column, and
-path. The `document` field accepts the original JSON text so the diagnostic can refer to it.
+Export a preset with `exportThemePreset(id)` and validate or expand documents with `resolveTheme(document, ...)`. Both `Merman` and `MermanEngine` expose typed helpers returning `MermanThemeDocument` and `MermanThemeResolution` (`Success` or `Diagnostic`). `MermanThemeDocument.fromJsonText(...)` retains the exact source text so document diagnostics preserve `line`, `column`, and `path` even for malformed JSON or duplicate keys.
 
 ```kotlin
-val themeJson = Merman.execute("export-theme-preset", "studio").utf8Text
-val validation = JSONObject(Merman.execute(
-    "resolve-theme",
-    JSONObject().put("document", themeJson).put("appearance", "dark").toString(),
-).utf8Text)
-check(validation.getBoolean("ok")) { validation.getString("message") }
-val selection = JSONObject().put("document", JSONObject(themeJson)).put("appearance", "dark")
-val options = JSONObject().put("version", 3).put("theme", selection)
+val document = Merman.exportThemePreset("studio")
+val validation = Merman.resolveTheme(document, appearance = MermanThemeAppearance.DARK)
+if (validation is MermanThemeResolution.Diagnostic) {
+    error(validation.message)
+}
+val selection = JSONObject().put("document", document.jsonObject).put("appearance", "dark")
+val options = JSONObject().put("version", 4).put("theme", selection)
 val result = Merman.execute("svg", source, options.toString())
 println(result.metadata.jsonObject.getJSONObject("theme_outcome"))
 ```

@@ -4,8 +4,9 @@ use kurbo::{BezPath, Shape};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_model::presentation::RenderSemanticModel;
 use merman_render::environment::RenderEnvironment;
-use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Appearance, NativeTheme};
 use merman_render::{LayoutOptions, RenderCapability, family};
+use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 use std::collections::BTreeSet;
 
 #[test]

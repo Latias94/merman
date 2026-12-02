@@ -2,12 +2,11 @@ use crate::error::CliError;
 use crate::input::InputLimit;
 use crate::invocation::ResolvedIconSources;
 use crate::io::read_named_bytes_file_controlled;
-#[cfg(feature = "network-icons")]
-use crate::network::{
-    NetworkAcquirer, NetworkAuthorization, NetworkError, NetworkPolicy, SanitizedEndpoint,
-};
 use crate::resources::{ByteLedgerKind, CheckedBytes, CountLedgerKind, ResolvedResourcePolicy};
+use crate::runtime::NetworkService;
 use merman::svg::{IconPack, IconRegistry, IconRegistryBuilder, IconRegistryResourceLimitId};
+#[cfg(feature = "network-icons")]
+use merman_icon_fetch::{NetworkAuthorization, NetworkError, NetworkPolicy, SanitizedEndpoint};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy)]
@@ -22,7 +21,7 @@ pub(super) fn load_icon_registry(
     resources: &ResolvedResourcePolicy,
     cwd: &Path,
     control: &merman::OperationControl,
-    #[cfg(feature = "network-icons")] network: &mut dyn NetworkAcquirer,
+    network: &mut NetworkService,
 ) -> Result<Option<IconRegistry>, CliError> {
     if icon_sources.packages.is_empty() && icon_sources.named_sources.is_empty() {
         return Ok(None);
@@ -74,7 +73,6 @@ pub(super) fn load_icon_registry(
                 max_body_limit_id: crate::resources::CliResourceLimitId::MaxRemoteIconBodyBytes
                     .as_str(),
             },
-            #[cfg(feature = "network-icons")]
             network,
         )?;
         renderer_input_bytes = renderer_input_bytes
@@ -152,14 +150,15 @@ pub(crate) fn resolve_local_icon_paths(
     icon_sources: &ResolvedIconSources,
     cwd: &Path,
 ) -> Result<Vec<PathBuf>, CliError> {
-    Ok(resolve_icon_pack_sources(icon_sources, cwd)?
-        .into_iter()
-        .filter_map(|pack| match pack.source {
-            IconPackSource::LocalPath(path) => Some(path),
+    let mut paths = Vec::new();
+    for pack in resolve_icon_pack_sources(icon_sources, cwd)? {
+        match pack.source {
+            IconPackSource::LocalPath(path) => paths.push(path),
             #[cfg(feature = "network-icons")]
-            IconPackSource::RemoteUrl { .. } => None,
-        })
-        .collect())
+            IconPackSource::RemoteUrl { .. } => {}
+        }
+    }
+    Ok(paths)
 }
 
 pub(crate) fn validate_icon_source_count(
@@ -341,7 +340,7 @@ fn icon_pack_source_from_cli(source: &str, cwd: &Path) -> Result<IconPackSource,
 
 #[cfg(feature = "network-icons")]
 fn remote_source(source: &str) -> Result<IconPackSource, CliError> {
-    let url = url::Url::parse(source).map_err(|_| crate::network::NetworkError::InvalidUrl)?;
+    let url = url::Url::parse(source).map_err(|_| merman_icon_fetch::NetworkError::InvalidUrl)?;
     let endpoint = SanitizedEndpoint::from_url(&url)?;
     Ok(IconPackSource::RemoteUrl {
         url: source.to_string(),
@@ -368,8 +367,10 @@ fn read_icon_pack_source(
     renderer_input_remaining: usize,
     control: &merman::OperationControl,
     #[cfg(feature = "network-icons")] network_policy: NetworkPolicy,
-    #[cfg(feature = "network-icons")] network: &mut dyn NetworkAcquirer,
+    network: &mut NetworkService,
 ) -> Result<Vec<u8>, CliError> {
+    #[cfg(not(feature = "network-icons"))]
+    let _ = network;
     crate::operation::checkpoint(control, merman::OperationPhase::Admission)?;
     let remaining = aggregate_bytes.remaining();
     let bytes = match source {
@@ -390,9 +391,7 @@ fn read_icon_pack_source(
             network
                 .fetch(url, policy, control)
                 .map_err(|error| match error {
-                    NetworkError::Cancelled(cancelled) => {
-                        CliError::Render(merman::RenderError::Cancelled(cancelled))
-                    }
+                    NetworkError::Cancelled(cancelled) => CliError::cancelled(cancelled),
                     error => error.into(),
                 })?
         }

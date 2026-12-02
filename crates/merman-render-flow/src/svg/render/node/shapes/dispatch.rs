@@ -10,13 +10,20 @@ use merman_render_core::{Error, Result};
 
 use super::{OuterPathShape, TerminalNodeBody, body_svg, node_body, stadium_geometry};
 
+pub(in super::super) enum ShapeEmission {
+    Body,
+    #[cfg(feature = "canonical-edge-paint")]
+    Rectangle(kurbo::Rect),
+    WithLabel,
+}
+
 pub(in super::super) fn render_flowchart_shape(
     out: &mut impl crate::svg::SvgOutput,
     ctx: &crate::svg::types::FlowchartRenderCtx<'_>,
     common: &super::super::FlowchartNodeRenderCommon<'_>,
     label: &mut super::super::FlowchartNodeLabelState<'_>,
     details: &mut crate::svg::types::FlowchartRenderDetails,
-) -> Result<bool> {
+) -> Result<ShapeEmission> {
     let resolved_shape = resolve_flowchart_shape(common.shape)?;
 
     match resolved_shape {
@@ -103,23 +110,23 @@ pub(in super::super) fn render_flowchart_shape(
         }
         FlowchartShape::Icon => {
             super::render_icon(out, ctx, common, label, details)?;
-            return Ok(true);
+            return Ok(ShapeEmission::WithLabel);
         }
         FlowchartShape::IconCircle => {
             super::render_icon_circle(out, ctx, common, label, details)?;
-            return Ok(true);
+            return Ok(ShapeEmission::WithLabel);
         }
         FlowchartShape::IconRounded => {
             super::render_icon_rounded(out, ctx, common, label, details)?;
-            return Ok(true);
+            return Ok(ShapeEmission::WithLabel);
         }
         FlowchartShape::IconSquare => {
             super::render_icon_square(out, ctx, common, label, details)?;
-            return Ok(true);
+            return Ok(ShapeEmission::WithLabel);
         }
         FlowchartShape::ImageSquare => {
             if super::try_render_image_square(out, ctx, common, label, details)? {
-                return Ok(true);
+                return Ok(ShapeEmission::WithLabel);
             }
             return missing_asset_error(common.shape, "image");
         }
@@ -151,10 +158,22 @@ pub(in super::super) fn render_flowchart_shape(
             node_body::write_odd(out, body_svg(common, details), &mut label.dx);
         }
         FlowchartShape::Process => {
-            render_rectangle(out, ctx, common, details, RectangleBody::Process);
+            return Ok(render_rectangle(
+                out,
+                ctx,
+                common,
+                details,
+                RectangleBody::Process,
+            ));
         }
         FlowchartShape::RoundedRectangle => {
-            render_rectangle(out, ctx, common, details, RectangleBody::Rounded);
+            return Ok(render_rectangle(
+                out,
+                ctx,
+                common,
+                details,
+                RectangleBody::Rounded,
+            ));
         }
         FlowchartShape::StackedDocument => {
             super::render_stacked_document(out, ctx, common, label, details);
@@ -178,7 +197,7 @@ pub(in super::super) fn render_flowchart_shape(
         }
     }
 
-    Ok(false)
+    Ok(ShapeEmission::Body)
 }
 
 fn render_rectangle(
@@ -187,7 +206,7 @@ fn render_rectangle(
     common: &super::super::FlowchartNodeRenderCommon<'_>,
     details: &mut crate::svg::types::FlowchartRenderDetails,
     rectangle: RectangleBody,
-) {
+) -> ShapeEmission {
     let rect = ctx.rectangle_geometry(common.layout_node).shape;
     rectangle.write(
         out,
@@ -201,6 +220,11 @@ fn render_rectangle(
         },
         ctx.compatibility,
     );
+    #[cfg(feature = "canonical-edge-paint")]
+    if !common.look_is_hand_drawn() {
+        return ShapeEmission::Rectangle(rect);
+    }
+    ShapeEmission::Body
 }
 
 fn render_lean(

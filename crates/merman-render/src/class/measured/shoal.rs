@@ -13,7 +13,7 @@ use indexmap::IndexSet;
 use kurbo::Insets;
 use merman_model::presentation::PresentationConfig;
 use merman_render_graph::class::{
-    ClassLayoutSettings,
+    ClassLayoutSettings, ClassNamespaceLayoutIds,
     measured::{
         MeasuredLabels, MeasurementTarget, RelationTerminals, measure_into, positive_label_size,
     },
@@ -86,8 +86,13 @@ impl ShoalMeasurement<'_> {
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Shoal measurement shares Class measurement inputs alongside operation work control."
+)]
 pub(in crate::class) fn measure_for_shoal<'a>(
     model: &'a ClassDiagramModel,
+    namespace_layout_ids: &'a ClassNamespaceLayoutIds,
     config: &PresentationConfig,
     measurer: &dyn TextMeasurer,
     math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
@@ -118,10 +123,10 @@ pub(in crate::class) fn measure_for_shoal<'a>(
         edges: IndexSet::default(),
         settings,
         neo: render.uses_neo_look(),
-        work,
     };
     let labels = measure_into(
         model,
+        namespace_layout_ids,
         config,
         measurer,
         math_renderer,
@@ -180,25 +185,28 @@ struct ShoalInput<'a, 'op> {
     edges: IndexSet<NamedEdge<'a>, FxBuildHasher>,
     settings: &'op ClassLayoutSettings,
     neo: bool,
-    work: &'op OperationLayoutWorkControl,
 }
 
 impl<'a> ShoalInput<'a, '_> {
-    fn next_sequence(&self) -> Result<u32> {
-        dense_index(
-            self.work
-                .checked_add(self.node_ids.len(), self.group_ids.len())?,
-            self.work,
-        )
+    fn next_sequence(&self, work: Option<&OperationLayoutWorkControl>) -> Result<u32> {
+        let count = match work {
+            Some(work) => work.checked_add(self.node_ids.len(), self.group_ids.len())?,
+            None => self.node_ids.len() + self.group_ids.len(),
+        };
+        dense_index(count, work)
     }
 
-    fn group_slot(&mut self, id: &'a str) -> Result<u32> {
+    fn group_slot(
+        &mut self,
+        id: &'a str,
+        work: Option<&OperationLayoutWorkControl>,
+    ) -> Result<u32> {
         if let Some(&slot) = self.group_slots.get(id) {
             return Ok(slot);
         }
         // Reserve a forward parent at first reference so it keeps its sequence slot.
-        let slot = dense_index(self.graph.groups.len(), self.work)?;
-        let seq = self.next_sequence()?;
+        let slot = dense_index(self.graph.groups.len(), work)?;
+        let seq = self.next_sequence(work)?;
         self.graph
             .groups
             .push(namespace_geometry(self.settings, seq, None, None));
@@ -207,10 +215,20 @@ impl<'a> ShoalInput<'a, '_> {
         Ok(slot)
     }
 
-    fn push_node(&mut self, id: &'a str, size: (f64, f64), parent: Option<u32>) -> Result<u32> {
-        let slot = dense_index(self.graph.nodes.len(), self.work)?;
-        let (node, profile) =
-            leaf_geometry(size, self.graph.direction, self.next_sequence()?, parent);
+    fn push_node(
+        &mut self,
+        id: &'a str,
+        size: (f64, f64),
+        parent: Option<u32>,
+        work: Option<&OperationLayoutWorkControl>,
+    ) -> Result<u32> {
+        let slot = dense_index(self.graph.nodes.len(), work)?;
+        let (node, profile) = leaf_geometry(
+            size,
+            self.graph.direction,
+            self.next_sequence(work)?,
+            parent,
+        );
         self.graph.nodes.push(node);
         self.profiles.push(profile);
         self.node_ids.push(id);
@@ -218,7 +236,11 @@ impl<'a> ShoalInput<'a, '_> {
         Ok(slot)
     }
 
-    fn relation_endpoint(&mut self, id: &'a str) -> Result<Endpoint> {
+    fn relation_endpoint(
+        &mut self,
+        id: &'a str,
+        work: Option<&OperationLayoutWorkControl>,
+    ) -> Result<Endpoint> {
         // ClassDB resolves authored relations to classes, including implicit class declarations.
         // Detached models can also refer directly to a namespace with no corresponding leaf.
         if let Some(&slot) = self.node_slots.get(id) {
@@ -226,7 +248,8 @@ impl<'a> ShoalInput<'a, '_> {
         } else if let Some(&slot) = self.group_slots.get(id) {
             Ok(Endpoint::Group(slot))
         } else {
-            self.push_node(id, (1.0, 1.0), None).map(Endpoint::Node)
+            self.push_node(id, (1.0, 1.0), None, work)
+                .map(Endpoint::Node)
         }
     }
 }
@@ -236,16 +259,28 @@ impl<'a> MeasurementTarget<'a> for ShoalInput<'a, '_> {
         false
     }
 
-    fn namespace(&mut self, id: &'a str, parent: Option<&'a str>, title: (f64, f64)) -> Result<()> {
-        let slot = self.group_slot(id)?;
-        let parent = parent.map(|id| self.group_slot(id)).transpose()?;
+    fn namespace(
+        &mut self,
+        id: &'a str,
+        parent: Option<&'a str>,
+        title: (f64, f64),
+        work: Option<&OperationLayoutWorkControl>,
+    ) -> Result<()> {
+        let slot = self.group_slot(id, work)?;
+        let parent = parent.map(|id| self.group_slot(id, work)).transpose()?;
         let group = &mut self.graph.groups[slot as usize];
         *group = namespace_geometry(self.settings, group.seq, parent, label_size(title));
         Ok(())
     }
 
-    fn node(&mut self, id: &'a str, parent: Option<&'a str>, size: (f64, f64)) -> Result<()> {
-        let parent = parent.map(|id| self.group_slot(id)).transpose()?;
+    fn node(
+        &mut self,
+        id: &'a str,
+        parent: Option<&'a str>,
+        size: (f64, f64),
+        work: Option<&OperationLayoutWorkControl>,
+    ) -> Result<()> {
+        let parent = parent.map(|id| self.group_slot(id, work)).transpose()?;
         if let Some(&slot) = self.node_slots.get(id) {
             let current = &mut self.graph.nodes[slot as usize];
             let (node, profile) = leaf_geometry(
@@ -257,7 +292,7 @@ impl<'a> MeasurementTarget<'a> for ShoalInput<'a, '_> {
             *current = node;
             self.profiles[slot as usize] = profile;
         } else {
-            self.push_node(id, size, parent)?;
+            self.push_node(id, size, parent, work)?;
         }
         Ok(())
     }
@@ -269,9 +304,10 @@ impl<'a> MeasurementTarget<'a> for ShoalInput<'a, '_> {
         id: Cow<'a, str>,
         size: (f64, f64),
         terminals: Option<RelationTerminals<'a>>,
+        work: Option<&OperationLayoutWorkControl>,
     ) -> Result<()> {
-        let source = self.relation_endpoint(from)?;
-        let target = self.relation_endpoint(to)?;
+        let source = self.relation_endpoint(from, work)?;
+        let target = self.relation_endpoint(to, work)?;
         let (start_marker, end_marker) =
             terminals
                 .as_ref()
@@ -309,8 +345,13 @@ impl<'a> MeasurementTarget<'a> for ShoalInput<'a, '_> {
     }
 }
 
-fn dense_index(index: usize, work: &OperationLayoutWorkControl) -> Result<u32> {
-    u32::try_from(index).map_err(|_| work.record_arithmetic_overflow().into())
+fn dense_index(index: usize, work: Option<&OperationLayoutWorkControl>) -> Result<u32> {
+    u32::try_from(index).map_err(|_| match work {
+        Some(work) => work.record_arithmetic_overflow().into(),
+        None => crate::Error::InvalidModel {
+            message: "Class Shoal index exceeded u32::MAX".into(),
+        },
+    })
 }
 
 fn leaf_geometry(
@@ -432,8 +473,10 @@ A -- B : other
             RenderResourcePolicy::default(),
         )));
 
+        let namespace_layout_ids = ClassNamespaceLayoutIds::new(&model);
         let (measured, _) = measure_for_shoal(
             &model,
+            &namespace_layout_ids,
             config,
             &DeterministicTextMeasurer::default(),
             None,

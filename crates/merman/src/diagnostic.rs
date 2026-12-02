@@ -70,7 +70,7 @@ impl TerminalDiagnostic {
             | merman_core::Error::UnsupportedDiagram { .. }
             | merman_core::Error::DiagramParse { .. }
             | merman_core::Error::SourceConfig { .. }
-            | merman_core::Error::MalformedFrontMatter
+            | merman_core::Error::MalformedFrontMatter { .. }
             | merman_core::Error::InvalidDirectiveJson { .. }
             | merman_core::Error::InvalidFrontMatterYaml { .. } => TerminalDiagnosticClass::Parse,
             _ => TerminalDiagnosticClass::Internal,
@@ -111,7 +111,7 @@ impl TerminalDiagnostic {
             merman_core::Error::UnsupportedDiagram { .. } => "unsupported_diagram",
             merman_core::Error::DiagramParse { .. } => "diagram_parse",
             merman_core::Error::SourceConfig { .. } => "source_config",
-            merman_core::Error::MalformedFrontMatter => "front_matter",
+            merman_core::Error::MalformedFrontMatter { .. } => "front_matter",
             merman_core::Error::InvalidDirectiveJson { .. } => "directive",
             merman_core::Error::InvalidFrontMatterYaml { .. } => "front_matter",
             _ => "unknown",
@@ -247,13 +247,13 @@ fn safe_parse_error(error: &merman_core::Error) -> String {
         merman_core::Error::SourceConfig { diagnostic } => {
             normalize_terminal_diagnostic(diagnostic.message())
         }
-        merman_core::Error::MalformedFrontMatter => {
+        merman_core::Error::MalformedFrontMatter { .. } => {
             "Malformed YAML front-matter. If you were trying to use a YAML front-matter, please ensure that you've correctly opened and closed the YAML front-matter with un-indented `---` blocks".to_string()
         }
         merman_core::Error::InvalidDirectiveJson { message } => {
             bounded_message("Invalid directive JSON: ", message, "")
         }
-        merman_core::Error::InvalidFrontMatterYaml { message } => {
+        merman_core::Error::InvalidFrontMatterYaml { message, .. } => {
             bounded_message("Invalid YAML front-matter: ", message, "")
         }
         _ => "internal parser failure".to_string(),
@@ -307,17 +307,27 @@ fn safe_parse_details(error: &merman_core::Error) -> TerminalDiagnosticDetails {
         merman_core::Error::SourceConfig { diagnostic } => {
             apply_parse_diagnostic_details(&mut details, diagnostic, "merman.parse.source_config");
         }
-        merman_core::Error::MalformedFrontMatter => {
+        merman_core::Error::MalformedFrontMatter { span } => {
             details.code = "merman.parse.front_matter.malformed".to_string();
             details.field = Some("front_matter".to_string());
+            details.span = *span;
+            details.span_kind = span.map(|_| merman_core::ParseDiagnosticSpanKind::Exact);
         }
         merman_core::Error::InvalidDirectiveJson { .. } => {
             details.code = "merman.parse.directive.invalid_json".to_string();
             details.field = Some("directive".to_string());
         }
-        merman_core::Error::InvalidFrontMatterYaml { .. } => {
+        merman_core::Error::InvalidFrontMatterYaml { span, .. } => {
             details.code = "merman.parse.front_matter.invalid_yaml".to_string();
             details.field = Some("front_matter".to_string());
+            details.span = *span;
+            details.span_kind = span.map(|span| {
+                if span.start == span.end {
+                    merman_core::ParseDiagnosticSpanKind::InsertionPoint
+                } else {
+                    merman_core::ParseDiagnosticSpanKind::Exact
+                }
+            });
         }
         _ => {
             details.code = "merman.internal.failure".to_string();
@@ -469,6 +479,29 @@ mod tests {
         assert_eq!(details.code, "merman.parse.source_config");
         assert_eq!(details.span, None);
         assert_eq!(details.span_kind, None);
+    }
+
+    #[test]
+    fn frontmatter_projection_preserves_original_source_coordinates() {
+        let source = "\u{feff}  ---\r\n  title: @invalid\r\n  ---\r\nerror\r\n";
+        let start = source.find('@').unwrap();
+        let error = TerminalDiagnostic::from(
+            merman_core::SemanticParser::new()
+                .parse_diagram_sync(source)
+                .unwrap_err(),
+        );
+        let details = error.terminal_diagnostic_details();
+        assert_eq!(error.class(), TerminalDiagnosticClass::Parse);
+        assert_eq!(details.code, "merman.parse.front_matter.invalid_yaml");
+        assert_eq!(details.field.as_deref(), Some("front_matter"));
+        assert_eq!(
+            details.span,
+            Some(merman_model::SourceSpan::new(start, start + 1))
+        );
+        assert_eq!(
+            details.span_kind,
+            Some(merman_core::ParseDiagnosticSpanKind::Exact)
+        );
     }
 
     #[test]

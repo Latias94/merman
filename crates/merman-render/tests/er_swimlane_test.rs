@@ -394,7 +394,7 @@ fn present_model(model: ErDiagramModel) -> PresentationDiagram {
 }
 
 #[test]
-fn er_swimlane_rejects_compound_parent_cycles_and_preserves_cancellation() {
+fn er_swimlane_breaks_compound_parent_cycles_and_preserves_cancellation() {
     let model = ErDiagramModel {
         direction: "TB".into(),
         subgraphs: [("Left", "Right"), ("Right", "Left")]
@@ -410,12 +410,12 @@ fn er_swimlane_rejects_compound_parent_cycles_and_preserves_cancellation() {
     };
     let parsed = present_model(model);
     let session = RenderEnvironment::deterministic().begin_session().unwrap();
-    let error = family::prepare(&parsed, &LayoutOptions::default(), session)
-        .err()
-        .expect("parent cycle must be rejected before ancestor traversal");
-    assert!(
-        matches!(error, merman_render::Error::InvalidModel { message } if message.contains("parent cycle"))
-    );
+    let prepared = family::prepare(&parsed, &LayoutOptions::default(), session)
+        .expect("Mermaid 12.4.1 drops cycle-closing ER subgraph memberships");
+    let svg = prepared
+        .render_svg(&Default::default(), &Default::default())
+        .expect("cyclic ER swimlane renders cleanly");
+    assert!(svg.svg().contains("<svg"), "expected valid SVG output");
 
     let control = OperationControl::new();
     let session = RenderEnvironment::deterministic()

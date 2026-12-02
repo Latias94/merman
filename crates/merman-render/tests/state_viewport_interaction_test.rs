@@ -5,6 +5,8 @@ use merman_render::LayoutOptions;
 use merman_render::environment::RenderEnvironment;
 use merman_render::family;
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
+use merman_render::theme::NativeTheme;
+use merman_theme_contract::v2::ThemeCompiler;
 use roxmltree::{Document, Node};
 use serde_json::{Value, json};
 
@@ -17,15 +19,22 @@ fn providers() -> impl Iterator<Item = &'static str> {
 }
 
 fn render(source: &str, config: Value) -> (Value, String) {
+    render_with_theme(source, config, None)
+}
+
+fn render_with_theme(source: &str, config: Value, theme: Option<NativeTheme>) -> (Value, String) {
     let parsed = MermaidEngine::new()
         .with_site_config(merman_core::presentation::SourcePresentationConfig::from_value(config))
         .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
         .expect("parse State interaction fixture")
         .expect("detect State")
         .into_presentation();
-    let session = RenderEnvironment::deterministic()
-        .begin_session()
-        .expect("State render session");
+    let environment = RenderEnvironment::deterministic();
+    let session = match theme {
+        Some(theme) => environment.begin_session_with_native_theme(theme),
+        None => environment.begin_session(),
+    }
+    .expect("State render session");
     let artifact = family::prepare(&parsed, &LayoutOptions::headless_svg_defaults(), session)
         .expect("prepare State interaction fixture");
     let layout = artifact.layout_json().expect("State layout")["layout"]["StateDiagramV2"].clone();
@@ -123,6 +132,67 @@ fn state_viewport_policy_preserves_graph_for_html_svg_and_both_providers() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn native_state_viewport_uses_emitted_shadow_and_clears_it_with_the_title() {
+    use kurbo::{BezPath, Shape, Vec2};
+
+    let source = "---\ntitle: State\n---\nstateDiagram-v2\nReady: Ready\n";
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br##"{"schema_version":2,"extends":"blueprint",
+                "form":{"elevation":{
+                    "kind":"layered_stack","layers":[{"dx":16,"dy":-16,"blur":0,"color":"#000000"}]
+                }}
+            }"##,
+            None,
+        )
+        .unwrap();
+    for provider in ["dagre", "shoal"]
+        .into_iter()
+        .filter(|provider| *provider != "shoal" || cfg!(feature = "layout-shoal"))
+    {
+        let (_, svg) = render_with_theme(
+            source,
+            json!({"layout": provider, "look": "classic", "state": {"titleTopMargin": 6}}),
+            Some(NativeTheme::new(theme.clone())),
+        );
+        let document = Document::parse(&svg).unwrap();
+        let shadow = document
+            .descendants()
+            .find(|node| node.attribute("data-merman-theme-depth") == Some("node"))
+            .unwrap_or_else(|| panic!("{provider}: missing State shadow, {svg}"));
+        let offset: svgtypes::Transform = shadow.attribute("transform").unwrap().parse().unwrap();
+        let offset = Vec2::new(offset.e, offset.f);
+        let bounds = BezPath::from_svg(
+            shadow
+                .first_element_child()
+                .unwrap()
+                .attribute("d")
+                .unwrap(),
+        )
+        .unwrap()
+        .bounding_box()
+            + offset;
+        let title = document
+            .root_element()
+            .children()
+            .find(|node| node.attribute("class") == Some("statediagramTitleText"))
+            .expect("State diagram title");
+        let baseline: f64 = title.attribute("y").unwrap().parse().unwrap();
+        let view_box: svgtypes::ViewBox = document
+            .root_element()
+            .attribute("viewBox")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(baseline <= bounds.y0 - 6.0 + 1e-6, "{provider}: {svg}");
+        assert!(
+            (view_box.x + view_box.w - (bounds.x1 + 8.0)).abs() < 1e-6,
+            "{provider}: the root should pad the emitted shadow once, {svg}"
+        );
     }
 }
 

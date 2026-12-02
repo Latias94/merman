@@ -494,7 +494,7 @@ pub(in crate::svg) fn resolve_node_render_info<'a>(
         let link_present = link.is_some();
         // Mermaid stores the original click link in the model, but the final SVG sanitizer removes
         // unsafe or unknown schemes from the emitted anchor while keeping the `<a>` wrapper.
-        let security_level_loose = ctx.config.get_str("securityLevel") == Some("loose");
+        let security_level_loose = ctx.security_level_loose;
         let href = link.and_then(|url| {
             prepare_mermaid_navigation_href(
                 url,

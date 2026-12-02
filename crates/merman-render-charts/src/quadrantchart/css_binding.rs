@@ -1,3 +1,4 @@
+use merman_render_core::config::ConfigLookup;
 use serde_json::Value;
 
 #[derive(Debug)]
@@ -21,7 +22,7 @@ pub struct QuadrantChartCssBinding {
 
 impl QuadrantChartCssBinding {
     fn configured_color<'a>(
-        config: &'a Value,
+        config: &'a (impl ConfigLookup + ?Sized),
         key: &'static str,
     ) -> Option<(&'a str, &'static str)> {
         let variables = config.get("themeVariables")?;
@@ -44,7 +45,7 @@ impl QuadrantChartCssBinding {
             })
     }
 
-    pub fn resolve(config: &Value) -> Self {
+    pub fn resolve(config: &(impl ConfigLookup + ?Sized)) -> Self {
         let value = |key: &'static str, fallback: &str| {
             Self::configured_color(config, key)
                 .map_or(fallback, |(color, _)| color)

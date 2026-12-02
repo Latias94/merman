@@ -85,6 +85,10 @@ object Merman {
         executeText(MermanBindingOperationId.ASCII, source, optionsJson)
 
     @JvmStatic
+    fun renderAsciiResult(source: String, optionsJson: String? = null): MermanOperationResult =
+        execute(MermanBindingOperationId.ASCII, source, optionsJson)
+
+    @JvmStatic
     fun renderPng(source: String, optionsJson: String? = null): ByteArray =
         renderPngResult(source, optionsJson).data
 
@@ -173,6 +177,54 @@ object Merman {
 
     @JvmStatic
     fun themeCatalogJson(): String = themeCatalogJsonCache
+
+    /** Exports a built-in Theme v2 preset as an editable document carrying all of its appearances. */
+    @JvmStatic
+    @JvmOverloads
+    fun exportThemePreset(
+        presetId: String,
+        control: MermanOperationControl? = null,
+    ): MermanThemeDocument = exportThemePresetWith(presetId) { operationId, source ->
+        if (control == null) {
+            execute(operationId, source)
+        } else {
+            execute(operationId, source, control)
+        }
+    }
+
+    /** Resolves and validates a Theme v2 document using labeled authoring options. */
+    @JvmStatic
+    @JvmOverloads
+    fun resolveTheme(
+        document: MermanThemeDocument,
+        appearance: MermanThemeAppearance? = null,
+        autoFixContrast: Boolean = false,
+        expand: Boolean = false,
+        control: MermanOperationControl? = null,
+    ): MermanThemeResolution = resolveTheme(
+        document,
+        MermanThemeResolveOptions(
+            appearance = appearance,
+            autoFixContrast = autoFixContrast,
+            expand = expand,
+        ),
+        control,
+    )
+
+    /** Resolves and validates a Theme v2 document using a typed options value. */
+    @JvmStatic
+    @JvmOverloads
+    fun resolveTheme(
+        document: MermanThemeDocument,
+        options: MermanThemeResolveOptions,
+        control: MermanOperationControl? = null,
+    ): MermanThemeResolution = resolveThemeWith(document, options) { operationId, source ->
+        if (control == null) {
+            execute(operationId, source)
+        } else {
+            execute(operationId, source, control)
+        }
+    }
 
     private fun executeText(
         operationId: String,

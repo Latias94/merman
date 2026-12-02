@@ -1,5 +1,7 @@
 //! Portable authoring and compiled values for Merman native themes.
 
+#[cfg(feature = "compile")]
+mod authoring;
 mod color;
 #[cfg(feature = "compile")]
 mod compile;
@@ -17,6 +19,8 @@ pub use color::{Color, InvalidColor};
 #[cfg(feature = "compile")]
 pub use compile::{ThemeCompiler, ThemeError};
 #[cfg(feature = "compile")]
+pub use contrast::{ContrastGrade, ContrastRow};
+#[cfg(feature = "compile")]
 pub use document::ThemeDocumentV2;
 pub use document::{
     Appearance, Category, ChartPolish, Density, EdgeLabelBackground, EdgeStyle, FontRole, Form,
@@ -28,6 +32,27 @@ pub use resolved::{Canvas, DataPalette, Elevation, FamilyTheme, ResolvedThemeV2,
 
 /// Version carried by a native theme document.
 pub const SCHEMA_VERSION: u32 = 2;
+
+/// Maximum number of family override rules permitted in one theme document.
+pub const MAX_FAMILY_OVERRIDES: usize = 32;
+
+/// Maximum number of target family IDs in one override rule (matches the logical family catalog).
+pub const MAX_FAMILIES_PER_OVERRIDE: usize = 34;
+
+/// Canonical logical family ID for pie charts, whose slices apply `form.chart.pie_opacity`.
+pub const PIE_FAMILY_ID: &str = "pie";
+
+#[cfg(feature = "compile")]
+pub(super) fn family_fill_contrast_context(
+    family_id: Option<&str>,
+    form: &Form,
+) -> (f64, &'static str) {
+    if family_id == Some(PIE_FAMILY_ID) {
+        (form.chart.pie_opacity, "pie.data.fill")
+    } else {
+        (1.0, "data.fill")
+    }
+}
 
 /// Static visual features supported by a diagram renderer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]

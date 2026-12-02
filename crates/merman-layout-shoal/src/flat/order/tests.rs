@@ -362,9 +362,29 @@ fn randomized_fenwick_swap_deltas_and_cached_transpose_match_full_pair_enumerati
                 order.swap(i, &ports);
             }
         }
+        let mut reference = Order::from_rows(&g, &ports, &mut work).unwrap();
+        let mut expected = before;
+        for _ in 0..8 {
+            let saved = expected;
+            for r in 0..reference.ranks() {
+                let row = reference.range(r);
+                for i in row.start..row.end.saturating_sub(1) {
+                    reference.swap(i, &ports);
+                    let next = brute_order(&g, &reference);
+                    if next < expected {
+                        expected = next;
+                    } else {
+                        reference.swap(i, &ports);
+                    }
+                }
+            }
+            if expected == saved || expected == 0 {
+                break;
+            }
+        }
         let got =
             transpose::<false>(&mut order, &ports, before, &Rules::default(), &mut work).unwrap();
-        assert_eq!(got, brute_order(&g, &order));
+        assert_eq!((got, &order.ids), (expected, &reference.ids));
         improved += usize::from(got < before);
         let final_count = reduce(&mut g, &nodes, &Options::default(), &mut work).unwrap();
         assert!(final_count <= initial);

@@ -1,9 +1,5 @@
-mod fit;
-mod lanes;
-mod ports;
-mod reuse;
-mod routes;
-pub(super) use reuse::LeafOrder;
+pub(super) mod fit_title;
+pub(super) mod routes;
 #[cfg(test)]
 mod tests;
 
@@ -11,11 +7,19 @@ use super::Pass;
 use super::hierarchy::Terminal;
 use super::sides::flow_sides;
 use crate::flat::{self, BoundaryRank, Expanded};
-use crate::work::{LayoutResult, Work, filled, reserved};
+use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
-    Axis, EdgeGeometry, EdgeSpec, Endpoint, Graph, GroupId, LayoutError, LayoutStats, NodeId,
-    NodeSpec, Point, PortSideHint, Rect, RoutePoint, Side, Size, TitlePosition, WorkError,
+    Axis, EdgeGeometry, EdgeSpec, Endpoint, Graph, GroupId, LayoutDetail, LayoutError, LayoutStats,
+    NodeId, NodeSpec, PackingPolicy, Point, PortSideHint, RankPolicy, Rect, RoutePoint, Side, Size,
+    TitlePosition, WidthPolicy, WorkError,
 };
+use std::rc::Rc;
+
+const MAX_MEMO_PER_LEVEL: usize = 4;
+const MAX_MEMO_NODES: usize = 256;
+pub(super) const SIDES: [Side; 4] = [Side::Top, Side::Right, Side::Bottom, Side::Left];
+pub(super) const TITLE_CLEAR: f64 = 10.0;
+const NESTED_LANE_TITLE_CLEAR: f64 = 12.0;
 
 #[derive(Debug)]
 pub(super) struct Frame {
@@ -28,13 +32,6 @@ pub(super) struct Frame {
     pub(super) stats: LayoutStats,
     pub(super) lane_shells: Vec<(Rect, Option<Point>)>,
     pub(super) editor_choice: bool,
-    lane_retirement: Option<lanes::Retirement>,
-}
-
-impl Frame {
-    pub(super) fn can_retire_lane_waypoints(&self) -> bool {
-        self.lane_retirement.is_some()
-    }
 }
 
 #[derive(Debug)]
@@ -43,40 +40,256 @@ pub(super) struct PlacedTitle {
     pub(super) struck: bool,
 }
 
-const SIDES: [Side; 4] = [Side::Top, Side::Right, Side::Bottom, Side::Left];
-pub(super) const TITLE_CLEAR: f64 = 10.0;
-const NESTED_LANE_TITLE_CLEAR: f64 = 12.0;
+struct MemoEntry {
+    key: Vec<u64>,
+    dummy_cap: usize,
+    frame: Rc<Frame>,
+}
 
-fn finite(value: f64) -> LayoutResult<f64> {
-    if value.is_finite() {
-        Ok(value)
+pub(super) struct LevelMemo {
+    buckets: Vec<Vec<MemoEntry>>,
+}
+
+impl LevelMemo {
+    pub(super) fn new(levels: usize) -> LayoutResult<Self> {
+        let mut buckets = reserved(levels)?;
+        buckets.resize_with(levels, Vec::new);
+        Ok(Self { buckets })
+    }
+
+    fn get(
+        &self,
+        level: usize,
+        key: &[u64],
+        remaining_dummies: usize,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<Rc<Frame>>> {
+        for e in &self.buckets[level] {
+            work.visit(1)?;
+            let cap_ok = e.dummy_cap == remaining_dummies
+                || (e.frame.stats.direct_fallback_edges == 0
+                    && e.frame.stats.dummy_nodes <= remaining_dummies);
+            if cap_ok && e.key.len() == key.len() {
+                work.visit(key.len() / 16 + 1)?;
+                if e.key.as_slice() == key {
+                    return Ok(Some(Rc::clone(&e.frame)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn insert(
+        &mut self,
+        level: usize,
+        key: Vec<u64>,
+        dummy_cap: usize,
+        frame: Rc<Frame>,
+    ) -> LayoutResult<()> {
+        let bucket = &mut self.buckets[level];
+        if bucket.len() >= MAX_MEMO_PER_LEVEL {
+            bucket.remove(0);
+        }
+        push(
+            bucket,
+            MemoEntry {
+                key,
+                dummy_cap,
+                frame,
+            },
+        )
+    }
+}
+
+#[inline]
+fn f_bits(v: f64) -> u64 {
+    if v == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
+
+fn push_f64s(out: &mut Vec<u64>, vals: &[f64]) -> LayoutResult<()> {
+    for &v in vals {
+        push(out, f_bits(v))?;
+    }
+    Ok(())
+}
+
+fn push_opt_f64(out: &mut Vec<u64>, v: Option<f64>) -> LayoutResult<()> {
+    match v {
+        None => push(out, 0),
+        Some(x) => {
+            push(out, 1)?;
+            push(out, f_bits(x))
+        }
+    }
+}
+
+/// Bit-exact key over every input that can vary across calls for `id` within a fixed `Topology`.
+fn encode_level_key(
+    id: usize,
+    ctx: &Pass<'_>,
+    frames: &[Option<Rc<Frame>>],
+    work: &mut Work<'_>,
+) -> LayoutResult<Vec<u64>> {
+    let level = &ctx.hierarchy.levels[id];
+    let mut k = reserved(44 + level.items.len() * 2 + level.ports.len() * 2)?;
+    work.visit(level.items.len() + level.ports.len() + 1)?;
+    for &item in &level.items {
+        push_opt_f64(&mut k, ctx.items[super::item_index(ctx.graph, item)])?;
+        if let Endpoint::Group(g) = item {
+            let child = frames[g.0 as usize]
+                .as_ref()
+                .expect("child solved before its parent");
+            push_f64s(&mut k, &[child.bounds.width, child.bounds.height])?;
+            work.visit(child.ports.len())?;
+            for &p in &child.ports {
+                push_f64s(&mut k, &[p.x, p.y])?;
+            }
+        }
+    }
+    for &border in &level.ports {
+        push_opt_f64(&mut k, ctx.ports[border])?;
+    }
+    if let Some(g) = ctx.graph.groups.get(id) {
+        let p = g.padding;
+        push_f64s(&mut k, &[p.top, p.right, p.bottom, p.left])?;
+    }
+    let opt = ctx.options;
+    let sp = opt.spacing;
+    push_f64s(
+        &mut k,
+        &[
+            sp.node,
+            sp.rank,
+            sp.edge,
+            sp.component,
+            sp.port_sep,
+            sp.port_pitch,
+            sp.min_port_pitch,
+            sp.corner_clearance,
+            sp.loop_gap,
+            sp.end_label_along,
+            sp.end_label_across,
+        ],
+    )?;
+    let gp = opt.group_policy;
+    let flags = (opt.routing as u64)
+        | ((opt.cycle_policy as u64) << 4)
+        | (u64::from(opt.compact_ranks) << 8)
+        | (u64::from(opt.capture_node_ranks) << 9)
+        | (u64::from(opt.inline_labels) << 10)
+        | (u64::from(opt.global_orthogonal) << 11)
+        | (u64::from(gp.adaptive_title_clearance) << 12)
+        | (u64::from(gp.adaptive_centered_titles) << 13)
+        | (u64::from(gp.flush_top_left_titles) << 14)
+        | (u64::from(opt.bus_routing) << 15)
+        | (u64::from(opt.reuse_unchanged_components) << 16);
+    push(&mut k, flags)?;
+    let caps = opt.caps;
+    push(&mut k, u64::from(caps.max_sweeps))?;
+    push(&mut k, caps.max_transpose_nodes as u64)?;
+    push(&mut k, caps.max_weighed_gap_pieces as u64)?;
+    push(&mut k, caps.max_ortho_grid_nodes as u64)?;
+    push(
+        &mut k,
+        match opt.rank_policy {
+            RankPolicy::TightenedLongestPath => 0,
+            RankPolicy::BoundedNetworkSimplex { max_pivots } => 1 | (u64::from(max_pivots) << 32),
+        },
+    )?;
+    push_opt_f64(&mut k, opt.grid_quantum)?;
+    match opt.packing {
+        PackingPolicy::AspectTargeted { target_ratio } => push_f64s(&mut k, &[0.0, target_ratio])?,
+        PackingPolicy::BalancedAspect { target_ratio } => push_f64s(&mut k, &[1.0, target_ratio])?,
+        PackingPolicy::Strip => push(&mut k, 2)?,
+        PackingPolicy::FitWidth { max_width } => push_f64s(&mut k, &[3.0, max_width])?,
+    }
+    match opt.width_policy {
+        WidthPolicy::Natural => push(&mut k, 0)?,
+        WidthPolicy::FitWidth {
+            max_width,
+            allow_turn,
+            turn_breakpoint,
+            fold_wide_ranks,
+        } => {
+            push(
+                &mut k,
+                1 | (u64::from(allow_turn) << 1) | (u64::from(fold_wide_ranks) << 2),
+            )?;
+            push_f64s(&mut k, &[max_width, turn_breakpoint])?;
+        }
+    }
+    Ok(k)
+}
+
+pub(super) fn finite(v: f64) -> LayoutResult<f64> {
+    if v.is_finite() {
+        Ok(v)
     } else {
         Err(WorkError::ArithmeticOverflow.into())
     }
 }
 
-fn cross(side: Side, point: Point) -> f64 {
-    match side.axis() {
-        Axis::Vertical => point.x,
-        Axis::Horizontal => point.y,
+pub(super) fn cross(side: Side, p: Point) -> f64 {
+    if side.axis() == Axis::Vertical {
+        p.x
+    } else {
+        p.y
     }
 }
 
-fn across(side: Side, size: Size) -> f64 {
-    match side.axis() {
-        Axis::Vertical => size.width,
-        Axis::Horizontal => size.height,
+pub(super) fn along(side: Side, p: Point) -> f64 {
+    if side.axis() == Axis::Vertical {
+        p.y
+    } else {
+        p.x
     }
 }
 
-fn depth(side: Side, size: Size) -> f64 {
-    match side.axis() {
-        Axis::Vertical => size.height,
-        Axis::Horizontal => size.width,
+pub(super) fn with_along(side: Side, p: Point, v: f64) -> Point {
+    if side.axis() == Axis::Vertical {
+        Point { y: v, ..p }
+    } else {
+        Point { x: v, ..p }
     }
 }
 
-fn face(rect: Rect, side: Side, at: f64) -> Point {
+pub(super) fn with_cross(side: Side, p: Point, v: f64) -> Point {
+    if side.axis() == Axis::Vertical {
+        Point { x: v, ..p }
+    } else {
+        Point { y: v, ..p }
+    }
+}
+
+pub(super) fn across(side: Side, size: Size) -> f64 {
+    if side.axis() == Axis::Vertical {
+        size.width
+    } else {
+        size.height
+    }
+}
+
+pub(super) fn depth(side: Side, size: Size) -> f64 {
+    if side.axis() == Axis::Vertical {
+        size.height
+    } else {
+        size.width
+    }
+}
+
+pub(super) fn adj_sides(side: Side) -> [Side; 2] {
+    if side.axis() == Axis::Vertical {
+        [Side::Left, Side::Right]
+    } else {
+        [Side::Top, Side::Bottom]
+    }
+}
+
+pub(super) fn face(rect: Rect, side: Side, at: f64) -> Point {
     match side {
         Side::Top => Point { x: at, y: rect.y },
         Side::Right => Point {
@@ -91,51 +304,53 @@ fn face(rect: Rect, side: Side, at: f64) -> Point {
     }
 }
 
-fn towards(point: Point, side: Side, distance: f64) -> Point {
+pub(super) fn towards(p: Point, side: Side, d: f64) -> Point {
     match side {
-        Side::Top => Point {
-            y: point.y - distance,
-            ..point
-        },
-        Side::Right => Point {
-            x: point.x + distance,
-            ..point
-        },
-        Side::Bottom => Point {
-            y: point.y + distance,
-            ..point
-        },
-        Side::Left => Point {
-            x: point.x - distance,
-            ..point
-        },
+        Side::Top => Point { y: p.y - d, ..p },
+        Side::Right => Point { x: p.x + d, ..p },
+        Side::Bottom => Point { y: p.y + d, ..p },
+        Side::Left => Point { x: p.x - d, ..p },
     }
 }
 
-fn translated(point: Point, offset: Point) -> Point {
+pub(super) fn translated(p: Point, off: Point) -> Point {
     Point {
-        x: point.x + offset.x,
-        y: point.y + offset.y,
+        x: p.x + off.x,
+        y: p.y + off.y,
     }
 }
 
-fn point(knot: RoutePoint) -> Point {
-    Point {
-        x: knot.x,
-        y: knot.y,
-    }
+pub(super) fn point(k: RoutePoint) -> Point {
+    Point { x: k.x, y: k.y }
 }
 
-fn centered(point: Point, size: Size) -> Rect {
+pub(super) fn centered(p: Point, s: Size) -> Rect {
     Rect {
-        x: point.x - size.width / 2.0,
-        y: point.y - size.height / 2.0,
-        width: size.width,
-        height: size.height,
+        x: p.x - s.width / 2.0,
+        y: p.y - s.height / 2.0,
+        width: s.width,
+        height: s.height,
     }
 }
 
-fn named(hint: PortSideHint) -> Option<Side> {
+pub(super) fn contains(r: Rect, p: Point) -> bool {
+    p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height
+}
+
+pub(super) fn in_bounds(r: Rect, s: Size) -> bool {
+    r.x >= 0.0 && r.y >= 0.0 && r.x + r.width <= s.width && r.y + r.height <= s.height
+}
+
+pub(super) fn pad_rect(r: Rect, m: f64) -> LayoutResult<Rect> {
+    Ok(Rect {
+        x: finite(r.x - m)?,
+        y: finite(r.y - m)?,
+        width: finite(r.width + 2.0 * m)?,
+        height: finite(r.height + 2.0 * m)?,
+    })
+}
+
+pub(super) fn named(hint: PortSideHint) -> Option<Side> {
     match hint {
         PortSideHint::Auto => None,
         PortSideHint::Side(side) | PortSideHint::FixedOffset { side, .. } => Some(side),
@@ -143,13 +358,13 @@ fn named(hint: PortSideHint) -> Option<Side> {
 }
 
 #[derive(Clone, Copy)]
-struct Contact {
-    at: Point,
-    side: Side,
+pub(super) struct Contact {
+    pub(super) at: Point,
+    pub(super) side: Side,
 }
 
 #[derive(Clone, Copy)]
-enum End {
+pub(super) enum End {
     Item {
         slot: usize,
         hint: PortSideHint,
@@ -170,7 +385,7 @@ enum End {
 }
 
 impl End {
-    fn node(self) -> Option<NodeId> {
+    pub(super) fn node(self) -> Option<NodeId> {
         match self {
             Self::Item { slot, .. } => Some(NodeId(slot as u32)),
             Self::Border { flat, .. } => flat,
@@ -178,7 +393,7 @@ impl End {
         }
     }
 
-    fn port(self) -> PortSideHint {
+    pub(super) fn port(self) -> PortSideHint {
         match self {
             Self::Item { hint, .. } | Self::Lane { hint, .. } => hint,
             Self::Border { .. } => PortSideHint::Auto,
@@ -186,39 +401,47 @@ impl End {
     }
 }
 
-struct Wire {
-    ends: [End; 2],
-    spec: EdgeSpec,
-    route: Option<EdgeGeometry>,
-    contacts: [Option<Contact>; 2],
+pub(super) struct Wire {
+    pub(super) ends: [End; 2],
+    pub(super) spec: EdgeSpec,
+    pub(super) route: Option<EdgeGeometry>,
+    pub(super) contacts: [Option<Contact>; 2],
 }
 
 impl Wire {
-    fn border(&self) -> Option<(usize, usize, Side)> {
-        self.ends.iter().enumerate().find_map(|(end, &terminal)| {
-            if let End::Border { slot, side, .. } = terminal {
-                Some((end, slot, side))
-            } else {
-                None
-            }
+    pub(super) fn border(&self) -> Option<(usize, usize, Side)> {
+        self.ends.iter().enumerate().find_map(|(end, &t)| match t {
+            End::Border { slot, side, .. } => Some((end, slot, side)),
+            _ => None,
         })
     }
 
-    fn flat(&self) -> bool {
-        self.ends.iter().all(|end| end.node().is_some())
+    pub(super) fn flat(&self) -> bool {
+        self.ends.iter().all(|e| e.node().is_some())
     }
 
-    fn title_clearance(&self, end: usize, margin: f64) -> f64 {
-        let marker = [self.spec.start_marker, self.spec.end_marker][end];
-        margin + marker.width / 2.0
+    pub(super) fn title_clearance(&self, end: usize, margin: f64) -> f64 {
+        margin + [self.spec.start_marker, self.spec.end_marker][end].width / 2.0
     }
 
-    fn uses_caption_band(&self) -> bool {
+    pub(super) fn uses_caption_band(&self) -> bool {
         self.spec.label.is_some() && self.border().is_some()
     }
 
-    fn manual_end_label(&self, end: usize) -> bool {
+    pub(super) fn manual_end_label(&self, end: usize) -> bool {
         !self.flat() || self.uses_caption_band() || matches!(self.ends[end], End::Border { .. })
+    }
+
+    pub(super) fn label_rects(&self) -> [Option<Rect>; 3] {
+        let Some(r) = &self.route else {
+            return [None; 3];
+        };
+        [
+            r.label_center.zip(self.spec.label),
+            r.start_label_center.zip(self.spec.start_label),
+            r.end_label_center.zip(self.spec.end_label),
+        ]
+        .map(|pair| pair.map(|(c, s)| centered(c, s)))
     }
 }
 
@@ -227,13 +450,13 @@ fn end(
     original: Endpoint,
     hint: PortSideHint,
     ctx: &Pass<'_>,
-    frames: &[Option<Frame>],
+    frames: &[Option<Rc<Frame>>],
     dummies: &[Option<NodeId>],
 ) -> LayoutResult<End> {
-    let hierarchy = ctx.hierarchy;
+    let h = ctx.hierarchy;
     Ok(match terminal {
         Terminal::Boundary(border) => {
-            let slot = hierarchy.borders[border].slot;
+            let slot = h.borders[border].slot;
             End::Border {
                 slot,
                 side: ctx.sides[border],
@@ -242,7 +465,7 @@ fn end(
             }
         }
         Terminal::Item(item, border) => {
-            if let Some(index) = hierarchy.lane_shell(ctx.graph, item) {
+            if let Some(index) = h.lane_shell(ctx.graph, item) {
                 return Ok(End::Lane {
                     index,
                     hint,
@@ -250,14 +473,14 @@ fn end(
                     inward: false,
                 });
             }
-            let slot = hierarchy.item_slot(item);
+            let slot = h.item_slot(item);
             let mut child = None;
             let hint = if let Some(border) = border {
-                let record = &hierarchy.borders[border];
-                let frame = frames[record.level]
+                let rec = &h.borders[border];
+                let frame = frames[rec.level]
                     .as_ref()
                     .expect("child solved before its parent");
-                let at = frame.ports[record.slot];
+                let at = frame.ports[rec.slot];
                 let side = ctx.sides[border];
                 child = Some(Contact { at, side });
                 PortSideHint::FixedOffset {
@@ -277,7 +500,7 @@ fn end(
 fn measure(
     id: usize,
     ctx: &Pass<'_>,
-    frames: &[Option<Frame>],
+    frames: &[Option<Rc<Frame>>],
     work: &mut Work<'_>,
 ) -> LayoutResult<(Graph, Vec<Wire>)> {
     let level = &ctx.hierarchy.levels[id];
@@ -303,35 +526,38 @@ fn measure(
         graph.rank_constraints = reserved(level.constraints.len())?;
         graph.rank_constraints.extend_from_slice(&level.constraints);
     }
+    let flipped = flow_sides(level.direction).0.axis() != flow_sides(ctx.graph.direction).0.axis();
     for (slot, &item) in level.items.iter().enumerate() {
         work.visit(1)?;
         let mut node = match item {
             Endpoint::Node(node) => {
-                let mut measured = ctx.graph.nodes[node.0 as usize];
-                if flow_sides(level.direction).0.axis() != flow_sides(ctx.graph.direction).0.axis()
-                {
-                    let primary = measured.port_span;
-                    measured.port_span = measured.perpendicular_port_span.or(primary);
-                    measured.perpendicular_port_span = primary;
+                let mut m = ctx.graph.nodes[node.0 as usize];
+                if flipped {
+                    let p = m.port_span;
+                    m.port_span = m.perpendicular_port_span.or(p);
+                    m.perpendicular_port_span = p;
                 }
-                measured
+                m
             }
             Endpoint::Group(group) => {
                 let child = frames[group.0 as usize]
                     .as_ref()
                     .expect("child solved before its parent");
-                let mut node = NodeSpec::new(child.bounds, slot as u32);
-                node.group_proxy = true;
-                node
+                let mut n = NodeSpec::new(child.bounds, slot as u32);
+                n.group_proxy = true;
+                if let Some(hint) = ctx.hierarchy.group_order_hint(group, level.direction) {
+                    n.order_hint = Some(hint);
+                    n.order_hint_direction = Some(level.direction);
+                    n.cross_only_order_hint = true;
+                }
+                n
             }
         };
         node.parent = None;
         node.seq = slot as u32;
         node.align_flow(level.shape_direction);
         node.order_hint = node.order_hint_in(level.direction);
-        if let Some(cross_key) = ctx.items[super::item_index(ctx.graph, item)] {
-            node.internal_cross_key = Some(cross_key);
-        }
+        node.internal_cross_key = ctx.items[super::item_index(ctx.graph, item)];
         graph.nodes.push(node);
     }
     let (start, finish) = flow_sides(level.direction);
@@ -359,23 +585,23 @@ fn measure(
     for (slot, leg) in level.legs.iter().enumerate() {
         work.visit(1)?;
         let mut spec = ctx.graph.edges[leg.edge];
+        let (min_rank_span, weight) = leg.rank_span_and_weight(ctx.graph);
         let path = &ctx.hierarchy.paths[leg.edge];
-        let &(first_level, first_leg) = path.first().expect("edge has a source leg");
-        let &(last_level, last_leg) = path.last().expect("edge has a target leg");
-        if (first_level, first_leg) != (id, slot) {
+        if path.first() != Some(&(id, slot)) {
             spec.start_marker = Default::default();
             spec.start_label = None;
             spec.source_port = PortSideHint::Auto;
         }
-        if (last_level, last_leg) != (id, slot) {
+        if path.last() != Some(&(id, slot)) {
             spec.end_marker = Default::default();
             spec.end_label = None;
             spec.target_port = PortSideHint::Auto;
         }
         if !leg.main {
             spec.label = None;
-            spec.min_rank_span = 1;
         }
+        spec.min_rank_span = min_rank_span;
+        spec.weight = weight;
         let ends = [
             end(
                 leg.source,
@@ -394,8 +620,7 @@ fn measure(
                 &dummies,
             )?,
         ];
-        // Local route polish can move ports only when no incident leg needs a seam stitch.
-        let member = ends.map(|end| match end {
+        let member = ends.map(|e| match e {
             End::Item {
                 slot, child: None, ..
             } if !graph.nodes[slot].group_proxy => Some(slot),
@@ -451,248 +676,235 @@ pub(super) fn body_width(
     expanded: &mut Expanded,
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<f64>> {
-    let Some(cache) = ctx.leaf_order else {
+    let Some(orders) = ctx.leaf_orders else {
         return Ok(None);
     };
     let (graph, _) = measure(id, ctx, &[], work)?;
-    let body = cache
-        .borrow_mut()
-        .body_width(id, &graph, ctx.options, expanded, work)?;
-    let padding = ctx.graph.groups[id].padding;
-    Ok(body.map(|width| padding.left + width + padding.right))
+    let mut retained = flat::LevelOrder::default();
+    let body = retained.body_width(&graph, ctx.options, expanded, work)?;
+    if body.is_some() {
+        orders.borrow_mut().slots[id] = Some(retained);
+    }
+    let p = ctx.graph.groups[id].padding;
+    body.map(|w| finite(p.left + w + p.right)).transpose()
+}
+
+pub(super) fn lane_root(
+    ctx: &Pass<'_>,
+    frames: &[Option<Rc<Frame>>],
+    expanded: &mut Expanded,
+    work: &mut Work<'_>,
+) -> LayoutResult<super::lanes::LaneRoot> {
+    let id = ctx.graph.groups.len();
+    let (graph, wires) = measure(id, ctx, frames, work)?;
+    let membership = ctx.hierarchy.lanes.as_ref().expect("lane membership");
+    let (mut root, local_choice) = work.capture_editor_choice(|work| {
+        super::lanes::root(ctx, membership, graph, frames, wires, expanded, work)
+    })?;
+    match &mut root {
+        super::lanes::LaneRoot::Completed(frame) => frame.editor_choice = local_choice,
+        super::lanes::LaneRoot::Pending(pending) => pending.editor_choice = local_choice,
+    }
+    Ok(root)
 }
 
 pub(super) fn level(
     id: usize,
     ctx: &Pass<'_>,
-    frames: &[Option<Frame>],
+    frames: &[Option<Rc<Frame>>],
     expanded: &mut Expanded,
     work: &mut Work<'_>,
-) -> LayoutResult<Frame> {
-    let (graph, mut wires) = measure(id, ctx, frames, work)?;
-    if id == ctx.graph.groups.len()
-        && let Some(membership) = &ctx.hierarchy.lanes
+) -> LayoutResult<Rc<Frame>> {
+    let is_root = id == ctx.graph.groups.len();
+    debug_assert!(!(is_root && ctx.hierarchy.lanes.is_some()));
+    let lv = &ctx.hierarchy.levels[id];
+    let memo_key = if let Some(memo) = ctx.memo
+        && lv.items.len() + lv.ports.len() <= MAX_MEMO_NODES
     {
-        return lanes::root(ctx, membership, &graph, frames, wires, expanded, work);
-    }
-    // Compound assembly discards per-level `routed_crossings` and scores the stitched drawing
-    // once at the compound level, so sublevels only need geometry (while still honoring any
-    // editor hints inside `flat::run_packed`).
-    let mut drawing = if let Some(orders) = ctx.leaf_order
-        && id < ctx.graph.groups.len()
-        && ctx.hierarchy.levels[id]
-            .items
-            .iter()
-            .all(|item| matches!(item, Endpoint::Node(_)))
-    {
-        orders
-            .borrow_mut()
-            .draw(id, &graph, ctx.options, expanded, work)?
-    } else {
-        flat::run_with_detail(
-            &graph,
-            ctx.options,
-            expanded,
-            crate::LayoutDetail::Geometry,
-            work,
-        )?
-    };
-    if id == ctx.graph.groups.len()
-        && let crate::WidthPolicy::FitWidth {
-            max_width,
-            fold_wide_ranks: true,
-            ..
-        } = ctx.options.width_policy
-        && drawing.bounds.width > max_width
-    {
-        let folded = work.capture_editor_choice(|work| {
-            flat::fold(
-                &graph,
-                ctx.options,
-                expanded,
-                max_width,
-                crate::LayoutDetail::Geometry,
-                work,
-            )
-        });
-        match folded {
-            Ok((Some(folded), editor_choice)) if folded.bounds.width < drawing.bounds.width => {
-                drawing = folded;
-                work.editor_choice |= editor_choice;
-            }
-            Ok(_) | Err(LayoutError::InvalidInput(_)) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    let mut edges = drawing.edges.into_iter();
-    for wire in &mut wires {
-        work.visit(1)?;
-        if wire.flat() {
-            wire.route = edges.next();
-        }
-    }
-    let level = &ctx.hierarchy.levels[id];
-    let mut nodes = drawing.nodes;
-    let mut item_ranks = drawing.node_ranks;
-    item_ranks.truncate(level.items.len());
-    ports::items(
-        &mut wires,
-        &graph,
-        &nodes[..level.items.len()],
-        ctx.options,
-        work,
-    )?;
-    let mut group = ctx.graph.groups.get(id).copied();
-    let policy = ctx.options.group_policy;
-    if policy.adaptive_centered_titles
-        && policy.adaptive_title_clearance
-        && let Some(group) = group.as_mut()
-        && group.title_position == TitlePosition::TopCenter
-        && group.title.is_some()
-    {
-        let owner = Endpoint::Group(GroupId(id as u32));
-        let mut top_stitches = 0;
-        for &border in &level.ports {
-            work.visit(1)?;
-            if ctx.sides[border] != Side::Top {
-                continue;
-            }
-            let edge = &ctx.graph.edges[ctx.hierarchy.borders[border].edge];
-            // An edge with this group as an endpoint has a contact here without a stitch.
-            if edge.source == owner || edge.target == owner {
-                continue;
-            }
-            top_stitches += 1;
-            if top_stitches == 2 {
-                group.title_position = TitlePosition::TopAuto;
-                break;
-            }
-        }
-    }
-    let protected_title_margin = if ctx.hierarchy.lanes.is_some() {
-        NESTED_LANE_TITLE_CLEAR
-    } else {
-        0.0
-    };
-    let mut content = drawing.bounds;
-    if id == ctx.graph.groups.len()
-        && matches!(
-            ctx.options.width_policy,
-            crate::WidthPolicy::FitWidth { .. }
-        )
-    {
-        // Packing forms a union from translated corners. Keep a child's actual width
-        // when a far corner rounds inwards in the parent coordinate space.
-        work.visit(graph.nodes.len())?;
-        for node in graph.nodes.iter().filter(|node| node.group_proxy) {
-            content.width = content.width.max(node.size.width);
-        }
-    }
-    let measure_fit = |group: Option<&crate::GroupSpec>, work: &mut Work<'_>| {
-        fit::Fit::new(
-            group,
-            content,
-            &nodes,
-            &wires,
-            protected_title_margin,
-            ctx.options,
-            work,
-        )
-    };
-    let border = |fit: &fit::Fit,
-                  group: Option<&crate::GroupSpec>,
-                  work: &mut Work<'_>|
-     -> LayoutResult<_> {
-        let mut ports = ports::border(&wires, &nodes, fit, level.ports.len(), ctx.options, work)?;
-        let title = fit.title(group, &wires, &ports, work)?;
-        if !ports.is_empty()
-            && (!fit.adaptive_top_title || fit.protected_title_margin > 0.0)
-            && let (Some(title), Some(group)) = (&title, group)
+        let key = encode_level_key(id, ctx, frames, work)?;
+        if let Some(hit) = memo
+            .borrow()
+            .get(id, &key, ctx.options.caps.max_dummies, work)?
         {
-            ports::beside_title(
-                &wires,
-                &mut ports,
-                title.rect,
-                fit::title_side(group.title_position),
-                fit,
-                ctx.options,
-                work,
-            )?;
+            return Ok(hit);
         }
-        Ok((ports, title))
-    };
-    let mut fit = measure_fit(group.as_ref(), work)?;
-    let (mut ports, mut placement) = border(&fit, group.as_ref(), work)?;
-    if let Some(position) = placement.as_ref().and_then(|title| title.reserve_at)
-        && let Some(group) = group.as_mut()
-    {
-        group.title_position = position;
-        fit = measure_fit(Some(group), work)?;
-        (ports, placement) = border(&fit, Some(group), work)?;
-    }
-    let mut title = placement.map(|title| title.rect);
-    if !ports.is_empty()
-        && let (Some(rect), Some(group)) = (title, &group)
-    {
-        let side = fit::title_side(group.title_position);
-        let extra = routes::title_room(&wires, &ports, side, &fit, rect, ctx.options, work)?;
-        if extra > 0.0 {
-            fit.reserve_title_room(side, extra, work)?;
-            (ports, placement) = border(&fit, Some(group), work)?;
-            title = placement.map(|title| title.rect);
-        }
-    }
-    nodes.truncate(level.items.len());
-    for rect in &mut nodes {
-        work.visit(1)?;
-        rect.x += fit.offset.x;
-        rect.y += fit.offset.y;
-    }
-    let legs = routes::finish(&fit, title, &nodes, &mut wires, &ports, ctx.options, work)?;
-    let title = if let Some(rect) = title {
-        Some(PlacedTitle {
-            center: rect.center(),
-            struck: routes::title_struck(rect, &legs, ctx.options.routing, work)?,
-        })
+        Some(key)
     } else {
         None
     };
-    Ok(Frame {
-        bounds: fit.size,
-        items: nodes,
-        item_ranks,
-        title,
-        legs,
-        ports,
-        stats: drawing.stats,
-        lane_shells: Vec::new(),
-        editor_choice: false,
-        lane_retirement: None,
-    })
+    let (graph, mut wires) = measure(id, ctx, frames, work)?;
+
+    let (mut frame, local_choice) = work.capture_editor_choice(|work| {
+        let leaf_only = !is_root && lv.items.iter().all(|i| matches!(i, Endpoint::Node(_)));
+        let mut drawing = if leaf_only
+            && let Some(orders) = ctx.leaf_orders
+            && orders.borrow().slots[id].is_some()
+        {
+            let mut cache = orders.borrow_mut();
+            let (d, shared) =
+                cache.slots[id]
+                    .as_mut()
+                    .unwrap()
+                    .draw(&graph, ctx.options, expanded, work)?;
+            cache.shared_work = cache.shared_work.saturating_add(shared);
+            d
+        } else if matches!(ctx.options.width_policy, WidthPolicy::FitWidth { .. })
+            && let Some(orders) = ctx.leaf_orders
+        {
+            let mut cache = orders.borrow_mut();
+            flat::run_with_order(
+                &graph,
+                ctx.options,
+                expanded,
+                LayoutDetail::Geometry,
+                &mut cache.flat[id],
+                work,
+            )?
+        } else {
+            flat::run_with_detail(&graph, ctx.options, expanded, LayoutDetail::Geometry, work)?
+        };
+        if is_root
+            && let WidthPolicy::FitWidth {
+                max_width,
+                fold_wide_ranks: true,
+                ..
+            } = ctx.options.width_policy
+            && drawing.bounds.width > max_width
+        {
+            match work.capture_editor_choice(|work| {
+                flat::fold(
+                    &graph,
+                    ctx.options,
+                    expanded,
+                    max_width,
+                    LayoutDetail::Geometry,
+                    work,
+                )
+            }) {
+                Ok((Some(folded), choice)) if folded.bounds.width < drawing.bounds.width => {
+                    drawing = folded;
+                    work.editor_choice |= choice;
+                }
+                Ok(_) | Err(LayoutError::InvalidInput(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let mut edges = drawing.edges.into_iter();
+        for w in &mut wires {
+            work.visit(1)?;
+            if w.flat() {
+                w.route = edges.next();
+            }
+        }
+        let mut nodes = drawing.nodes;
+        let mut item_ranks = drawing.node_ranks;
+        item_ranks.truncate(lv.items.len());
+        fit_title::items(
+            &mut wires,
+            &graph,
+            &nodes[..lv.items.len()],
+            ctx.options,
+            work,
+        )?;
+        routes::straighten_group_contacts(
+            &graph,
+            &nodes[..lv.items.len()],
+            &mut wires,
+            ctx.options,
+            work,
+        )?;
+        let mut group = ctx.graph.groups.get(id).copied();
+        let gp = ctx.options.group_policy;
+        if gp.adaptive_centered_titles
+            && gp.adaptive_title_clearance
+            && let Some(g) = group.as_mut()
+            && g.title_position == TitlePosition::TopCenter
+            && g.title.is_some()
+        {
+            let owner = Endpoint::Group(GroupId(id as u32));
+            let mut top_stitches = 0;
+            for &b in &lv.ports {
+                work.visit(1)?;
+                let e = &ctx.graph.edges[ctx.hierarchy.borders[b].edge];
+                if ctx.sides[b] == Side::Top && e.source != owner && e.target != owner {
+                    top_stitches += 1;
+                    if top_stitches == 2 {
+                        g.title_position = TitlePosition::TopAuto;
+                        break;
+                    }
+                }
+            }
+        }
+        let protected = if ctx.hierarchy.lanes.is_some() {
+            NESTED_LANE_TITLE_CLEAR
+        } else {
+            0.0
+        };
+        let mut content = drawing.bounds;
+        if is_root && matches!(ctx.options.width_policy, WidthPolicy::FitWidth { .. }) {
+            work.visit(graph.nodes.len())?;
+            for n in graph.nodes.iter().filter(|n| n.group_proxy) {
+                content.width = content.width.max(n.size.width);
+            }
+        }
+        let (fit, ports, title) = fit_title::solve_shell(
+            group.as_mut(),
+            content,
+            &nodes,
+            &wires,
+            lv.ports.len(),
+            protected,
+            ctx.options,
+            work,
+        )?;
+        nodes.truncate(lv.items.len());
+        for r in &mut nodes {
+            work.visit(1)?;
+            r.x += fit.offset.x;
+            r.y += fit.offset.y;
+        }
+        let legs = routes::finish(&fit, title, &nodes, &mut wires, &ports, ctx.options, work)?;
+        let title = match title {
+            Some(rect) => Some(PlacedTitle {
+                center: rect.center(),
+                struck: routes::title_struck(rect, &legs, ctx.options.routing, work)?,
+            }),
+            None => None,
+        };
+        Ok(Frame {
+            bounds: fit.size,
+            items: nodes,
+            item_ranks,
+            title,
+            legs,
+            ports,
+            stats: drawing.stats,
+            lane_shells: Vec::new(),
+            editor_choice: false,
+        })
+    })?;
+    frame.editor_choice = local_choice;
+    let frame = Rc::new(frame);
+    if let (Some(memo), Some(key)) = (ctx.memo, memo_key) {
+        memo.borrow_mut()
+            .insert(id, key, ctx.options.caps.max_dummies, Rc::clone(&frame))?;
+    }
+    Ok(frame)
 }
 
-pub(super) fn redraw_lane_root(
+pub(super) fn finish_pending_lane_root(
+    pending: super::lanes::PendingLanes,
     ctx: &Pass<'_>,
-    frames: &[Option<Frame>],
+    frames: &mut [Option<Rc<Frame>>],
     expanded: &mut Expanded,
     work: &mut Work<'_>,
-) -> LayoutResult<Option<Frame>> {
+) -> LayoutResult<()> {
     let root = ctx.graph.groups.len();
-    let Some((membership, plan)) = ctx.hierarchy.lanes.as_ref().zip(
-        frames[root]
-            .as_ref()
-            .and_then(|frame| frame.lane_retirement.as_ref()),
-    ) else {
-        return Ok(None);
-    };
-    let (graph, wires) = measure(root, ctx, frames, work)?;
-    lanes::redraw(
-        ctx,
-        membership,
-        &graph,
-        frames,
-        (wires, plan),
-        expanded,
-        work,
-    )
+    let prior_choice = pending.editor_choice;
+    let (mut frame, choice) = work.capture_editor_choice(|w| {
+        super::lanes::finish_pending(pending, ctx, frames, expanded, w)
+    })?;
+    frame.editor_choice = prior_choice | choice;
+    frames[root] = Some(Rc::new(frame));
+    Ok(())
 }

@@ -134,7 +134,7 @@ impl RelationOverlay {
                         return Ok(());
                     };
                     if let Some(left) = anchor.left(line.width()) {
-                        canvas.write_deferred_text_role(left, row, line, *role)?;
+                        canvas.write_safe_line_role(left, row, line, *role)?;
                     }
                 }
                 Ok(())

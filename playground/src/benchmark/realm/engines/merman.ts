@@ -2,7 +2,12 @@ import type { MermanWasmModule, HostTextMeasurerSvgBindingOptions } from "@merma
 import { BINDING_OPTIONS_SCHEMA_VERSION } from "../../../../../platforms/web/packages/full/dist/generated/resource-contract.js";
 import { createBrowserTextMeasurementSession } from "../../../../../platforms/web/packages/full/dist/runtime-render.js";
 
-import { buildMermaidOperationInput, type MermaidConfigObject } from "../../../lib/mermaid-config.ts";
+import {
+  buildMermaidSiteConfig,
+  pendingMermanSitePaletteIssue,
+  readMermanResolvedTheme,
+  type MermaidConfigObject,
+} from "../../../lib/mermaid-config.ts";
 import {
   assertRealmSourceBudget,
   type RealmViewport,
@@ -55,25 +60,30 @@ export const benchmarkEngineAdapter: BenchmarkEngineAdapter = {
     let measurement: ReturnType<
       typeof createBrowserTextMeasurementSession
     > | null = null;
-    let configuredSource: string;
     let options: string;
     let version: string;
     try {
       await runBenchmarkEngineStage("initialize", () =>
         module.default({ module_or_path: wasmResponse })
       );
-      measurement = await runBenchmarkEngineStage("initialize", () =>
+      const session = await runBenchmarkEngineStage("initialize", () =>
         createBrowserTextMeasurementSession()
       );
-      const configured = buildMermaidOperationInput(
-        payload.source,
-        payload.theme,
-        payload.configJson,
-        { diagramFont: payload.diagramFont },
-      );
-      configuredSource = configured.configuredSource;
-      assertRealmSourceBudget(configuredSource);
-      options = bindingOptions(configured.initializationConfig, payload.viewport);
+      measurement = session;
+      options = await runBenchmarkEngineStage("initialize", () => {
+        const siteConfig = buildMermaidSiteConfig(payload.configJson, payload.theme, { diagramFont: payload.diagramFont });
+        assertRealmSourceBudget(payload.source);
+        const encodedOptions = bindingOptions(siteConfig, payload.viewport);
+        const issue = pendingMermanSitePaletteIssue(siteConfig, payload.theme);
+        if (issue) {
+          const layout = module.layoutJsonWithTextMeasurer;
+          if (!layout) throw new Error("Merman WASM does not expose layoutJsonWithTextMeasurer().");
+          if (readMermanResolvedTheme(layout(payload.source, encodedOptions, session.measure)) === "null") {
+            throw new Error(issue);
+          }
+        }
+        return encodedOptions;
+      });
       version = module.packageVersion();
     } catch (error) {
       measurement?.dispose();
@@ -104,7 +114,7 @@ export const benchmarkEngineAdapter: BenchmarkEngineAdapter = {
               "Merman WASM does not expose renderSvgWithTextMeasurer()."
             );
           }
-          return render(configuredSource, options, measurement.measure);
+          return render(payload.source, options, measurement.measure);
         });
       },
     };
@@ -132,13 +142,13 @@ function validateMermanWasmUrl(value: string | null): URL {
 }
 
 function bindingOptions(
-  initializationConfig: Readonly<MermaidConfigObject>,
+  siteConfig: Readonly<MermaidConfigObject>,
   viewport: RealmViewport
 ): string {
   const screenAvailableWidth = window.screen.availWidth;
   const options: HostTextMeasurerSvgBindingOptions = {
     version: BINDING_OPTIONS_SCHEMA_VERSION,
-    site_config: initializationConfig,
+    ...(Object.keys(siteConfig).length > 0 ? { site_config: siteConfig } : {}),
     layout: {
       container_width: viewport.width,
       container_height: viewport.height,

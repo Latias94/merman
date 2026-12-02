@@ -1,8 +1,8 @@
+#[cfg(feature = "layout-layered")]
+use merman_render_core::config::value_at;
 use merman_render_core::config::{
-    DiagramLook, MERMAID_DEFAULT_FONT_FAMILY_CSS, config_bool, config_diagram_look,
-    config_effective_html_labels, config_f64, config_f64_css_px,
-    config_font_family_or_first_array_css, config_string_or_first_array,
-    config_theme_or_root_font_size_px, normalize_css_font_family,
+    ConfigLookup, DiagramLook, FontFamilyPolicy, HandDrawnSeedPolicy, HtmlLabelsPolicy,
+    ResolvedRootConfig, config_bool, config_f64,
 };
 use serde_json::Value;
 
@@ -12,30 +12,32 @@ const DEFAULT_FONT_SIZE: f64 = 16.0;
 const DEFAULT_USE_MAX_WIDTH: bool = true;
 const DEFAULT_TITLE_TOP_MARGIN: f64 = 25.0;
 
-pub struct RequirementConfigView<'a> {
-    effective_config: &'a Value,
+pub struct RequirementConfigView<'a, C: ConfigLookup + ?Sized = Value> {
+    effective_config: &'a C,
+    root: ResolvedRootConfig,
     state_config: &'a Value,
 }
 
-impl<'a> RequirementConfigView<'a> {
-    pub fn new(effective_config: &'a Value) -> Self {
+impl<'a, C: ConfigLookup + ?Sized> RequirementConfigView<'a, C> {
+    pub fn new(effective_config: &'a C) -> Self {
         Self {
             effective_config,
+            root: ResolvedRootConfig::from_config(effective_config),
             state_config: effective_config.get("state").unwrap_or(&Value::Null),
         }
     }
 
     pub fn hand_drawn_seed(&self) -> f64 {
-        self.effective_config
-            .get("handDrawnSeed")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0)
+        self.root
+            .hand_drawn_seed_or_zero(HandDrawnSeedPolicy::JsonNumber)
     }
 
     pub fn layout_settings(&self) -> RequirementLayoutSettings {
         RequirementLayoutSettings {
-            html_labels: config_bool(self.effective_config, &["htmlLabels"]).unwrap_or(true),
-            edge_html_labels: config_effective_html_labels(self.effective_config),
+            html_labels: self
+                .root
+                .html_labels_with(HtmlLabelsPolicy::RootDefaultTrue),
+            edge_html_labels: self.root.html_labels_with(HtmlLabelsPolicy::Effective),
             nodesep: self.layout_spacing("nodeSpacing", DEFAULT_NODE_SPACING),
             ranksep: self.layout_spacing("rankSpacing", DEFAULT_RANK_SPACING),
             font_family: self.font_family(),
@@ -63,12 +65,13 @@ impl<'a> RequirementConfigView<'a> {
     }
 
     #[cfg(test)]
-    pub(crate) fn render_settings(&self) -> RequirementRenderSettings<'a> {
+    pub(crate) fn render_settings(&self) -> RequirementRenderSettings<'static> {
         RequirementRenderSettings {
-            html_labels: config_bool(self.effective_config, &["htmlLabels"]).unwrap_or(true),
-            edge_html_labels: config_effective_html_labels(self.effective_config),
-            body_text_start: self.effective_config.get("layout").and_then(Value::as_str)
-                == Some("elk"),
+            html_labels: self
+                .root
+                .html_labels_with(HtmlLabelsPolicy::RootDefaultTrue),
+            edge_html_labels: self.root.html_labels_with(HtmlLabelsPolicy::Effective),
+            body_text_start: self.root.layout() == Some("elk"),
             look: self.look(),
             viewport_padding: super::REQUIREMENT_VIEWPORT_PADDING,
             use_max_width: config_bool(self.state_config, &["useMaxWidth"])
@@ -84,12 +87,13 @@ impl<'a> RequirementConfigView<'a> {
     pub(crate) fn render_settings_with_binding(
         &self,
         binding: &super::RequirementCssBinding,
-    ) -> RequirementRenderSettings<'a> {
+    ) -> RequirementRenderSettings<'static> {
         RequirementRenderSettings {
-            html_labels: config_bool(self.effective_config, &["htmlLabels"]).unwrap_or(true),
-            edge_html_labels: config_effective_html_labels(self.effective_config),
-            body_text_start: self.effective_config.get("layout").and_then(Value::as_str)
-                == Some("elk"),
+            html_labels: self
+                .root
+                .html_labels_with(HtmlLabelsPolicy::RootDefaultTrue),
+            edge_html_labels: self.root.html_labels_with(HtmlLabelsPolicy::Effective),
+            body_text_start: self.root.layout() == Some("elk"),
             look: self.look(),
             viewport_padding: super::REQUIREMENT_VIEWPORT_PADDING,
             use_max_width: config_bool(self.state_config, &["useMaxWidth"])
@@ -102,23 +106,20 @@ impl<'a> RequirementConfigView<'a> {
         }
     }
 
-    pub(crate) fn look(&self) -> DiagramLook<'a> {
-        config_diagram_look(self.effective_config)
+    pub(crate) fn look(&self) -> DiagramLook<'static> {
+        self.root.look()
     }
 
     #[cfg(feature = "layout-layered")]
     pub(super) fn flowchart_curve(&self) -> &str {
-        self.effective_config
-            .pointer("/flowchart/curve")
+        value_at(self.effective_config, &["flowchart", "curve"])
             .and_then(Value::as_str)
             .unwrap_or("basis")
     }
 
     #[cfg(feature = "layout-layered")]
     pub(super) fn layered_edge_label_y_offset(&self) -> f64 {
-        let margins = self
-            .effective_config
-            .pointer("/flowchart/subGraphTitleMargin");
+        let margins = value_at(self.effective_config, &["flowchart", "subGraphTitleMargin"]);
         let [top, bottom] = ["top", "bottom"].map(|side| {
             margins
                 .and_then(|margin| margin.get(side))
@@ -167,26 +168,25 @@ impl<'a> RequirementConfigView<'a> {
     }
 
     fn font_family(&self) -> String {
-        config_font_family_or_first_array_css(self.effective_config)
+        self.root
+            .font_family_css(FontFamilyPolicy::ThemeThenRootOrFirstArray)
+            .to_owned()
     }
 
     fn font_size(&self) -> f64 {
-        config_theme_or_root_font_size_px(self.effective_config, DEFAULT_FONT_SIZE)
+        self.root.theme_or_root_font_size_px_or(DEFAULT_FONT_SIZE)
     }
 
     fn calculation_font_family(&self) -> String {
-        let raw = config_string_or_first_array(self.effective_config, &["fontFamily"])
-            .unwrap_or_else(|| MERMAID_DEFAULT_FONT_FAMILY_CSS.to_string());
-        let normalized = normalize_css_font_family(&raw);
-        if normalized.is_empty() {
-            MERMAID_DEFAULT_FONT_FAMILY_CSS.to_string()
-        } else {
-            normalized
-        }
+        self.root
+            .font_family_css(FontFamilyPolicy::RootOnlyOrFirstArray)
+            .to_owned()
     }
 
     fn calculation_font_size(&self) -> f64 {
-        config_f64_css_px(self.effective_config, &["fontSize"]).unwrap_or(DEFAULT_FONT_SIZE)
+        self.root
+            .root_font_size_css_px()
+            .unwrap_or(DEFAULT_FONT_SIZE)
     }
 }
 

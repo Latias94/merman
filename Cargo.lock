@@ -2316,8 +2316,8 @@ dependencies = [
  "merman-markup",
  "merman-model",
  "serde",
- "serde-saphyr",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
 ]
 
@@ -2380,37 +2380,29 @@ name = "merman-cli"
 version = "0.11.0"
 dependencies = [
  "assert_cmd",
- "atomic-write-file",
  "clap",
  "clap_complete",
  "clap_mangen",
  "ctrlc",
- "hickory-resolver",
  "libc",
  "merman",
  "merman-analysis",
  "merman-ascii-test-contracts",
  "merman-doc",
- "merman-markup",
- "merman-usvg",
+ "merman-fs-tx",
+ "merman-icon-fetch",
  "png",
- "quick-xml",
  "rayon",
- "reqwest",
  "roxmltree 0.21.2",
- "rustix",
- "same-file",
  "serde",
  "serde_json",
  "sha2",
  "similar",
  "tempfile",
  "thiserror 2.0.21",
- "tokio",
  "toml",
  "unicode-normalization",
  "url",
- "windows-sys 0.61.2",
  "write-fonts",
 ]
 
@@ -2536,7 +2528,6 @@ dependencies = [
  "libloading 0.8.9",
  "merman-krilla",
  "merman-krilla-svg",
- "merman-markup",
  "merman-model",
  "merman-render",
  "merman-resvg",
@@ -2549,6 +2540,7 @@ dependencies = [
  "rustybuzz",
  "sha2",
  "svgtypes 0.16.2",
+ "tempfile",
  "thiserror 2.0.21",
  "tiny-skia",
  "ttf-parser",
@@ -2584,6 +2576,34 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "merman-fs-tx"
+version = "0.11.0"
+dependencies = [
+ "atomic-write-file",
+ "rustix",
+ "same-file",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "merman-icon-fetch"
+version = "0.11.0"
+dependencies = [
+ "hickory-resolver",
+ "merman-model",
+ "reqwest",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
 ]
 
 [[package]]
@@ -4153,9 +4173,7 @@ checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
 dependencies = [
  "base64 0.23.1",
  "bytes",
- "futures-channel",
  "futures-core",
- "futures-util",
  "http",
  "http-body",
  "http-body-util",

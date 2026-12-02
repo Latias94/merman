@@ -4,7 +4,7 @@
 //! Boundary IDs cannot be relationship endpoints and boundaries cannot nest, so no general
 //! cluster-anchor rewriting or recursive arena is needed for this native family.
 
-use super::*;
+use super::{source_style::PreparedSourceStyle, *};
 use dugong::graphlib::{Graph, GraphOptions};
 use dugong::{EdgeLabel, GraphLabel, NodeLabel, RankDir};
 use merman_render_core::{Error, LayoutLabel};
@@ -45,6 +45,7 @@ pub(super) fn expand_self_loops(
                 nodes.push(UsecaseNodePlan {
                     id: id.clone(),
                     source_style: String::new(),
+                    _source_style_retained: None,
                     parent: parents[&edge.source].clone(),
                     source_label: String::new(),
                     label: UsecaseLabelPlan {
@@ -82,28 +83,43 @@ pub(super) fn expand_self_loops(
                 });
             }
         }
-        let mut first = edge.clone();
-        first.id = format!("{}-cyclic-special-1", edge.source);
-        first.original_id = Some(edge.id.clone());
-        first.self_loop_node = Some(edge.source.clone());
-        first.target = helper_ids[0].clone();
-        first.label = None;
-        first.end_marker = None;
-        let mut middle = edge.clone();
-        middle.id = format!("{}-cyclic-special-mid", edge.source);
-        middle.original_id = Some(edge.id.clone());
-        middle.self_loop_node = Some(edge.source.clone());
-        middle.source = helper_ids[0].clone();
-        middle.target = helper_ids[1].clone();
-        middle.start_marker = None;
-        middle.end_marker = None;
         let mut last = edge;
+        let segment = |suffix: &str, source, target, work: &mut OperationLayoutWorkControl| {
+            let style = PreparedSourceStyle::copy(
+                &last.source_style,
+                last._source_style_retained.is_some(),
+                work,
+            )?;
+            Ok::<_, Error>(UsecaseEdgePlan {
+                id: format!("{}-cyclic-special-{suffix}", last.source),
+                source_style: style.css,
+                _source_style_retained: style.retained,
+                stroke_width: last.stroke_width,
+                solid_marker_stem: last.solid_marker_stem,
+                #[cfg(feature = "layout-layered")]
+                layered_marker_stroke: last.layered_marker_stroke.clone(),
+                animated: last.animated,
+                original_id: Some(last.id.clone()),
+                self_loop_node: Some(last.source.clone()),
+                dagre_recursive: last.dagre_recursive,
+                source,
+                target,
+                label: None,
+                minlen: last.minlen,
+                start_marker: None,
+                end_marker: None,
+                dotted: last.dotted,
+                internal: last.internal,
+            })
+        };
+        let mut first = segment("1", last.source.clone(), helper_ids[0].clone(), work)?;
+        let mut middle = segment("mid", helper_ids[0].clone(), helper_ids[1].clone(), work)?;
+        first.start_marker = last.start_marker.take();
+        middle.label = last.label.take();
         last.original_id = Some(last.id.clone());
         last.self_loop_node = Some(last.source.clone());
         last.id = format!("{}-cyclic-special-2", last.source);
         last.source = helper_ids[1].clone();
-        last.label = None;
-        last.start_marker = None;
         // Source Graphlib keys are node-scoped: a later parallel self-loop replaces this triple.
         for segment in [first, middle, last] {
             projected.insert(segment.id.clone(), segment);

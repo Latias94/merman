@@ -3,8 +3,7 @@
 use super::{Csr, Link};
 use crate::work::{LayoutResult, Work, filled, reserved};
 use crate::{CyclePolicy, LayoutError, NodeSpec, WorkError};
-
-mod anchored;
+use std::cmp::Ordering;
 
 #[derive(Debug)]
 pub(super) struct Orientation {
@@ -109,9 +108,16 @@ pub(super) fn orient(
         match &mut strategy {
             Strategy::Greedy { incoming, degrees } => {
                 if policy != CyclePolicy::HybridAdaptive
-                    || !anchored::append_order(&graph, scc, incoming, &mut topo, work)?
+                    || !append_anchored_order(&graph, scc, incoming, &mut topo, work)?
                 {
-                    graph.greedy(scc, incoming, degrees, &mut topo, work)?;
+                    graph.greedy(
+                        scc,
+                        incoming,
+                        degrees,
+                        &mut topo,
+                        policy == CyclePolicy::HybridAdaptive,
+                        work,
+                    )?;
                 }
             }
             Strategy::Dfs { seen, frames } => graph.dfs(scc, seen, frames, &mut topo, work)?,
@@ -534,12 +540,22 @@ impl Scc<'_> {
         incoming: &Csr,
         degrees: &mut [Degrees],
         topo: &mut Vec<u32>,
+        refine_rank_hints: bool,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
         let mut has_editor_hint = false;
+        let mut min_hint_rank = i32::MAX;
+        let mut max_hint_rank = i32::MIN;
+        let mut hinted_count = 0usize;
         for &v in members {
             work.visit(1)?;
-            has_editor_hint |= self.nodes[v as usize].editor_order_hint().is_some();
+            let node = &self.nodes[v as usize];
+            has_editor_hint |= node.editor_order_hint().is_some();
+            if let Some(rank) = node.order_rank() {
+                hinted_count += 1;
+                min_hint_rank = min_hint_rank.min(rank);
+                max_hint_rank = max_hint_rank.max(rank);
+            }
             for &e in self.outgoing.at(v) {
                 work.visit(1)?;
                 let to = self.links[e as usize].to;
@@ -550,8 +566,10 @@ impl Scc<'_> {
             }
         }
         let mut buckets = Buckets::from_members(self.nodes, members, degrees, work)?;
-        let mut left = topo.len();
+        let start = topo.len();
+        let mut left = start;
         let mut right = left + members.len(); // Disjoint SCCs partition the reserved n slots.
+        let end = right;
         work.charge(members.len())?;
         topo.resize(right, 0);
         while left < right {
@@ -577,8 +595,501 @@ impl Scc<'_> {
                 }
             }
         }
+        if refine_rank_hints && hinted_count >= 2 && min_hint_rank < max_hint_rank {
+            // Bounded odd-even adjacent-swap passes: each pass inspects each vertex's outgoing
+            // list at most once, giving strict O(|V| + |E|) total time without extra allocation.
+            let mut swapped = false;
+            for pass in 0..4usize {
+                let mut pass_swapped = false;
+                let mut i = start + (pass % 2);
+                while i + 1 < end {
+                    work.visit(1)?;
+                    let (u, v) = (topo[i], topo[i + 1]);
+                    if let (Some(ru), Some(rv)) = (
+                        self.nodes[u as usize].order_rank(),
+                        self.nodes[v as usize].order_rank(),
+                    ) && ru > rv
+                    {
+                        let out = self.outgoing.at(u);
+                        work.visit(out.len())?;
+                        if !out.iter().any(|&e| self.links[e as usize].to == v) {
+                            topo.swap(i, i + 1);
+                            pass_swapped = true;
+                            swapped = true;
+                        }
+                    }
+                    i += 2;
+                }
+                if !pass_swapped {
+                    break;
+                }
+            }
+            if swapped && has_editor_hint {
+                work.editor_choice = true;
+            }
+        }
         Ok(())
     }
+}
+
+const MAX_ANCHORED_VERTICES: usize = 24;
+const MAX_ANCHORED_ARCS: usize = 64;
+
+#[derive(Clone, Copy, Default)]
+struct AnchoredArc {
+    from: usize,
+    to: usize,
+    span: u32,
+    weight: f32,
+    declaration: u32,
+}
+
+#[derive(Default)]
+struct AnchoredScore {
+    reversed_arcs: u64,
+    hint_inversions: u32,
+    interleaved: usize,
+    reversed_span: u64,
+    total_span: u64,
+}
+
+impl AnchoredScore {
+    fn compare(
+        &self,
+        other: &Self,
+        arcs: &[AnchoredArc],
+        use_hints: bool,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Ordering> {
+        work.visit(1)?;
+        let count = self
+            .reversed_arcs
+            .count_ones()
+            .cmp(&other.reversed_arcs.count_ones());
+        if !count.is_eq() {
+            return Ok(count);
+        }
+
+        let mut differing = self.reversed_arcs ^ other.reversed_arcs;
+        let first_declared = if differing == 0 {
+            Ordering::Equal
+        } else {
+            // Shared reversals cancel. With equal weight lost, keep the first declared of the
+            // heaviest links on which the candidates disagree.
+            work.visit(differing.count_ones() as usize)?;
+            let mut first = differing.trailing_zeros() as usize;
+            let mut weight = 0.0;
+            let mut other_weight = 0.0;
+            while differing != 0 {
+                let id = differing.trailing_zeros() as usize;
+                differing &= differing - 1;
+                let arc = arcs[id];
+                let prior = arcs[first];
+                if arc.weight > prior.weight
+                    || (arc.weight == prior.weight && arc.declaration < prior.declaration)
+                {
+                    first = id;
+                }
+                if self.reversed_arcs & (1 << id) != 0 {
+                    weight += f64::from(arc.weight);
+                } else {
+                    other_weight += f64::from(arc.weight);
+                }
+            }
+            let by_weight = weight.total_cmp(&other_weight);
+            if !by_weight.is_eq() {
+                return Ok(by_weight);
+            }
+            let first = 1 << first;
+            (self.reversed_arcs & first).cmp(&(other.reversed_arcs & first))
+        };
+
+        if use_hints {
+            let by_hints = self.hint_inversions.cmp(&other.hint_inversions);
+            if !by_hints.is_eq() {
+                return Ok(by_hints);
+            }
+        }
+        if !first_declared.is_eq() {
+            return Ok(first_declared);
+        }
+        Ok(self
+            .interleaved
+            .cmp(&other.interleaved)
+            .then_with(|| self.reversed_span.cmp(&other.reversed_span))
+            .then_with(|| self.total_span.cmp(&other.total_span)))
+    }
+}
+
+/// Compare the external entry, declaration, and rank-hint roots of a small SCC.
+fn append_anchored_order(
+    scc: &Scc<'_>,
+    members: &[u32],
+    incoming: &Csr,
+    topo: &mut Vec<u32>,
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
+    let n = members.len();
+    if n > MAX_ANCHORED_VERTICES {
+        return Ok(false);
+    }
+
+    let mut arcs = [AnchoredArc::default(); MAX_ANCHORED_ARCS];
+    let mut count = 0;
+    for (from, &v) in members.iter().enumerate() {
+        work.visit(1)?;
+        for &id in scc.outgoing.at(v) {
+            work.visit(1)?;
+            let arc = scc.links[id as usize];
+            if scc.contains(arc.to) {
+                let Some(slot) = arcs.get_mut(count) else {
+                    return Ok(false);
+                };
+                *slot = AnchoredArc {
+                    from,
+                    to: arc.to as usize,
+                    span: arc.span.max(1),
+                    weight: arc.weight,
+                    declaration: arc.edge,
+                };
+                count += 1;
+            }
+        }
+    }
+
+    // Number vertices by (declaration order, ID) for deterministic roots and BFS successors.
+    let mut order = [0; MAX_ANCHORED_VERTICES];
+    let vertices = &mut order[..n];
+    for (i, slot) in vertices.iter_mut().enumerate() {
+        *slot = i;
+    }
+    work.sort(vertices, |&a, &b| {
+        let key = |i: usize| (scc.nodes[members[i] as usize].seq, members[i]);
+        key(a).cmp(&key(b))
+    })?;
+    let mut positions = [0; MAX_ANCHORED_VERTICES];
+    let mut hint_ranks = [None; MAX_ANCHORED_VERTICES];
+    let mut root = None;
+    let mut non_proxy_root = None;
+    let mut hinted_count = 0usize;
+    let mut min_hint = None::<(i32, usize)>;
+    let mut max_hint_rank = i32::MIN;
+    let mut has_editor_rank_hint = false;
+    for (v, &slot) in vertices.iter().enumerate() {
+        positions[slot] = v;
+        let node = &scc.nodes[members[slot] as usize];
+        if non_proxy_root.is_none() && !node.group_proxy {
+            non_proxy_root = Some(v);
+        }
+        if let Some(rank) = node.order_rank() {
+            hint_ranks[v] = Some(rank);
+            hinted_count += 1;
+            max_hint_rank = max_hint_rank.max(rank);
+            if min_hint.is_none_or(|(best, _)| rank < best) {
+                min_hint = Some((rank, v));
+            }
+            has_editor_rank_hint |= node.editor_order_hint().is_some();
+        }
+        if root.is_none() {
+            let incoming = incoming.at(members[slot]);
+            work.visit(incoming.len())?;
+            if incoming
+                .iter()
+                .any(|&e| !scc.contains(scc.links[e as usize].from))
+            {
+                root = Some(v);
+            }
+        }
+    }
+    let entry_root = root.unwrap_or(0);
+    // When a cluster proxy inherits an earlier child `seq` than an external root leaf node
+    // (e.g. a top-level connector entering a compound cycle), let the earliest non-proxy
+    // member compete under the same reversal/weight/declaration score.
+    let leaf_root = if scc.nodes[members[vertices[0]] as usize].group_proxy {
+        non_proxy_root.unwrap_or(0)
+    } else {
+        0
+    };
+    let has_distinct_hints =
+        hinted_count >= 2 && min_hint.is_some_and(|(min_rank, _)| min_rank < max_hint_rank);
+
+    let arcs = &mut arcs[..count];
+    let mut successors = [0u32; MAX_ANCHORED_VERTICES];
+    for arc in arcs.iter_mut() {
+        work.visit(n + 1)?;
+        arc.from = positions[arc.from];
+        let target = members
+            .iter()
+            .position(|&v| v as usize == arc.to)
+            .expect("intra-component target");
+        arc.to = positions[target];
+        successors[arc.from] |= 1 << arc.to;
+    }
+
+    let ranks = if has_distinct_hints {
+        &hint_ranks[..n]
+    } else {
+        &[]
+    };
+    let best_over_roots = |candidates: &[usize],
+                           use_hints: bool,
+                           work: &mut Work<'_>|
+     -> LayoutResult<([usize; MAX_ANCHORED_VERTICES], AnchoredScore)> {
+        let mut tried = 0u32;
+        let first_root = candidates[0];
+        tried |= 1 << first_root;
+        let (mut best, mut best_score) =
+            best_anchored_order(arcs, &successors, ranks, n, first_root, use_hints, work)?;
+        for &candidate in &candidates[1..] {
+            if tried & (1 << candidate) != 0 {
+                continue;
+            }
+            tried |= 1 << candidate;
+            let (order, score) =
+                best_anchored_order(arcs, &successors, ranks, n, candidate, use_hints, work)?;
+            if score.compare(&best_score, arcs, use_hints, work)?.is_lt() {
+                best = order;
+                best_score = score;
+            }
+        }
+        Ok((best, best_score))
+    };
+    let (stateless, _) = best_over_roots(&[entry_root, 0, leaf_root], false, work)?;
+    let chosen = if !has_distinct_hints {
+        stateless
+    } else {
+        let min_hint_root = min_hint.expect("hinted_count >= 2").1;
+        let (mut best, best_score) =
+            best_over_roots(&[entry_root, 0, leaf_root, min_hint_root], true, work)?;
+        let mut sorted = [0; MAX_ANCHORED_VERTICES];
+        for (i, slot) in sorted[..n].iter_mut().enumerate() {
+            *slot = i;
+        }
+        // Vertices `0..n` are already ordered by `(node.seq, member_id)`.
+        work.sort(&mut sorted[..n], |&a, &b| {
+            hint_ranks[a]
+                .unwrap_or(i32::MAX)
+                .cmp(&hint_ranks[b].unwrap_or(i32::MAX))
+                .then(a.cmp(&b))
+        })?;
+        if let Some(sorted_score) = score_anchored(&sorted[..n], arcs, ranks, false, work)?
+            && sorted_score.compare(&best_score, arcs, true, work)?.is_lt()
+        {
+            best = sorted;
+        }
+        if best[..n] != stateless[..n] && has_editor_rank_hint {
+            work.editor_choice = true;
+        }
+        best
+    };
+    work.charge(n)?;
+    topo.extend(chosen[..n].iter().map(|&v| members[vertices[v]]));
+    Ok(true)
+}
+
+fn best_anchored_order(
+    arcs: &[AnchoredArc],
+    successors: &[u32; MAX_ANCHORED_VERTICES],
+    hint_ranks: &[Option<i32>],
+    n: usize,
+    root: usize,
+    use_hints: bool,
+    work: &mut Work<'_>,
+) -> LayoutResult<([usize; MAX_ANCHORED_VERTICES], AnchoredScore)> {
+    let (bfs, depth) = anchored_bfs(successors, root, work)?;
+    let greedy = anchored_greedy(arcs, n, root, &depth, work)?;
+    let bfs_score = score_anchored(&bfs[..n], arcs, hint_ranks, true, work)?
+        .expect("breadth-first order has one entry");
+    work.visit(n)?;
+    if greedy[..n] != bfs[..n]
+        && let Some(greedy_score) = score_anchored(&greedy[..n], arcs, hint_ranks, true, work)?
+        && !greedy_score
+            .compare(&bfs_score, arcs, use_hints, work)?
+            .is_gt()
+    {
+        return Ok((greedy, greedy_score));
+    }
+    Ok((bfs, bfs_score))
+}
+
+fn anchored_bfs(
+    successors: &[u32; MAX_ANCHORED_VERTICES],
+    root: usize,
+    work: &mut Work<'_>,
+) -> LayoutResult<([usize; MAX_ANCHORED_VERTICES], [u8; MAX_ANCHORED_VERTICES])> {
+    let mut queue = [root; MAX_ANCHORED_VERTICES];
+    let mut depth = [0; MAX_ANCHORED_VERTICES];
+    let mut seen = 1 << root;
+    let (mut read, mut end) = (0, 1);
+    while read < end {
+        work.visit(1)?;
+        let v = queue[read];
+        let mut unseen = successors[v] & !seen;
+        seen |= unseen;
+        while unseen != 0 {
+            work.visit(1)?;
+            let u = unseen.trailing_zeros() as usize;
+            unseen &= unseen - 1;
+            depth[u] = depth[v] + 1;
+            queue[end] = u;
+            end += 1;
+        }
+        read += 1;
+    }
+    Ok((queue, depth))
+}
+
+fn anchored_greedy(
+    arcs: &[AnchoredArc],
+    n: usize,
+    root: usize,
+    depth: &[u8; MAX_ANCHORED_VERTICES],
+    work: &mut Work<'_>,
+) -> LayoutResult<[usize; MAX_ANCHORED_VERTICES]> {
+    let mut order = [root; MAX_ANCHORED_VERTICES];
+    let mut live = (1u32 << n) - 1 - (1 << root);
+    let mut degree = [[0i8; 2]; MAX_ANCHORED_VERTICES];
+    work.visit(arcs.len())?;
+    for arc in arcs {
+        if arc.from != root && arc.to != root {
+            degree[arc.from][1] += 1;
+            degree[arc.to][0] += 1;
+        }
+    }
+
+    let (mut left, mut right) = (1, n);
+    while left < right {
+        let mut best = None;
+        let mut eligible = None;
+        let mut active = live;
+        work.visit(active.count_ones() as usize)?;
+        while active != 0 {
+            let v = active.trailing_zeros() as usize;
+            active &= active - 1;
+            let [incoming, outgoing] = degree[v];
+            let priority = if outgoing == 0 {
+                (0, 0)
+            } else if incoming == 0 {
+                (1, 0)
+            } else {
+                (2, incoming - outgoing)
+            };
+            let key = (priority, depth[v], v);
+            if best.is_none_or(|previous| key < previous) {
+                best = Some(key);
+            }
+        }
+        let (priority, _, first) = best.expect("at least one SCC member remains");
+        let v = if priority.0 == 2 {
+            active = live;
+            work.visit(active.count_ones() as usize)?;
+            while active != 0 {
+                let v = active.trailing_zeros() as usize;
+                active &= active - 1;
+                let [incoming, outgoing] = degree[v];
+                if incoming - outgoing <= priority.1 + 1 {
+                    let key = (depth[v], v);
+                    if eligible.is_none_or(|previous| key < previous) {
+                        eligible = Some(key);
+                    }
+                }
+            }
+            eligible.expect("the highest-delta member is eligible").1
+        } else {
+            first
+        };
+        if degree[v][1] == 0 {
+            right -= 1;
+            order[right] = v;
+        } else {
+            order[left] = v;
+            left += 1;
+        }
+        live &= !(1 << v);
+        work.visit(arcs.len())?;
+        for arc in arcs {
+            if arc.from == v && live & (1 << arc.to) != 0 {
+                degree[arc.to][0] -= 1;
+            }
+            if arc.to == v && live & (1 << arc.from) != 0 {
+                degree[arc.from][1] -= 1;
+            }
+        }
+    }
+    Ok(order)
+}
+
+fn score_anchored(
+    order: &[usize],
+    arcs: &[AnchoredArc],
+    hint_ranks: &[Option<i32>],
+    require_single_entry: bool,
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<AnchoredScore>> {
+    let mut position = [0; MAX_ANCHORED_VERTICES];
+    for (i, &v) in order.iter().enumerate() {
+        position[v] = i;
+    }
+    let mut sorted = [0usize; MAX_ANCHORED_ARCS];
+    let ids = &mut sorted[..arcs.len()];
+    for (id, slot) in ids.iter_mut().enumerate() {
+        *slot = id;
+    }
+    let ends = |arc: AnchoredArc| {
+        let (a, b) = (position[arc.from], position[arc.to]);
+        (a.min(b), a.max(b))
+    };
+    work.sort(ids, |&a, &b| ends(arcs[a]).cmp(&ends(arcs[b])))?;
+
+    let mut ranks = [0u64; MAX_ANCHORED_VERTICES];
+    for &id in ids.iter() {
+        work.visit(1)?;
+        let arc = arcs[id];
+        let (a, b) = ends(arc);
+        ranks[b] = ranks[b].max(ranks[a] + u64::from(arc.span));
+    }
+    work.visit(order.len())?;
+    if require_single_entry && ranks[1..order.len()].contains(&0) {
+        return Ok(None);
+    }
+
+    let mut score = AnchoredScore::default();
+    if !hint_ranks.is_empty() {
+        work.visit(order.len() * order.len().saturating_sub(1) / 2)?;
+        for i in 0..order.len() {
+            let Some(ri) = hint_ranks[order[i]] else {
+                continue;
+            };
+            for &later in &order[i + 1..] {
+                if let Some(rj) = hint_ranks[later]
+                    && ri > rj
+                {
+                    score.hint_inversions += 1;
+                }
+            }
+        }
+    }
+    for (i, &id) in ids.iter().enumerate() {
+        work.visit(1)?;
+        let arc = arcs[id];
+        let (a, b) = ends(arc);
+        let span = ranks[b] - ranks[a];
+        score.total_span += span;
+        if position[arc.from] > position[arc.to] {
+            score.reversed_arcs |= 1 << id;
+            score.reversed_span += span;
+        }
+        // Interleaved intervals estimate crossings before any coordinates are assigned.
+        for &later in &ids[i + 1..] {
+            work.visit(1)?;
+            let (c, d) = ends(arcs[later]);
+            if c >= b {
+                break;
+            }
+            score.interleaved += usize::from(a < c && b < d);
+        }
+    }
+    Ok(Some(score))
 }
 
 #[cfg(test)]

@@ -600,7 +600,9 @@ pub fn flowchart_label_plain_text_for_layout(
                         &mut last_nl,
                         &mut trailing_newline_is_block_end,
                     );
-                } else if is_closing && matches!(name, "p" | "div" | "li" | "tr" | "ul" | "ol") {
+                } else if matches!(name, "li" | "ul" | "ol")
+                    || is_closing && matches!(name, "p" | "div" | "tr")
+                {
                     push_block_end(
                         &mut out,
                         &mut last_space,

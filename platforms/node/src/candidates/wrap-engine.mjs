@@ -3,7 +3,7 @@ import { MermanDisposedError, MermanInvalidTransportError } from "../errors.mjs"
 export function wrapCandidateEngine(
   engine,
   label,
-  { forwardsAbortSignal = false, directSvgAddon = false } = {},
+  { forwardsAbortSignal = false, directSvgAddon = false, directSvgResponse = false } = {},
 ) {
   if (
     typeof engine?.execute !== "function" ||
@@ -24,6 +24,7 @@ export function wrapCandidateEngine(
     throw new MermanInvalidTransportError(`${label} does not implement the direct SVG contract.`);
   }
   const transport = {
+    __proto__: null,
     execute: (requestJson, signal, timeoutMs) =>
       forwardsAbortSignal
         ? currentEngine().execute(requestJson, signal, timeoutMs)
@@ -38,6 +39,24 @@ export function wrapCandidateEngine(
       return disposing?.dispose?.();
     },
   };
+  // wasm-bindgen installs the optional method directly on the engine's prototype.
+  const wasmPrototype = directSvgResponse ? Object.getPrototypeOf(engine) : null;
+  const responseMethod = wasmPrototype && wasmPrototype !== Object.prototype
+    ? Object.getOwnPropertyDescriptor(wasmPrototype, "executeSvgResponseSync")
+    : undefined;
+  if (responseMethod && Object.hasOwn(responseMethod, "value") && typeof responseMethod.value === "function") {
+    const executeSvgResponseSync = responseMethod.value;
+    transport.executeSvgResponseSync = (requestJson, timeoutMs) => {
+      const engine = currentEngine();
+      try {
+        return executeSvgResponseSync.call(engine, requestJson, timeoutMs);
+      } catch (cause) {
+        // wasm-bindgen throws the Rust operation error envelope as a string.
+        if (typeof cause === "string") return { errorJson: cause };
+        throw cause;
+      }
+    };
+  }
   if (directSvgAddon) {
     transport.executeSvg = (source, optionsJson, signal, timeoutMs) =>
       executeSvg.call(currentEngine(), source, optionsJson, signal, timeoutMs);

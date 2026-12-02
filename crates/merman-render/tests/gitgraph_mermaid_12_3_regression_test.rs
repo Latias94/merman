@@ -9,7 +9,8 @@ use merman_render::model::GitGraphDiagramLayout;
 use merman_render::svg::{
     SvgDebugOptions, SvgOutputPolicy, SvgPipeline, SvgPipelinePreset, SvgRenderOptions,
 };
-use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Appearance, NativeTheme};
+use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 use serde_json::{Value, json};
 
 fn inspect(source: &str) -> (GitGraphDiagramModel, GitGraphDiagramLayout, String) {
@@ -110,21 +111,24 @@ fn svg_arrow(
     BezPath::from_svg(path.attribute("d").unwrap()).unwrap()
 }
 
+fn element_transform(node: roxmltree::Node<'_, '_>) -> Affine {
+    let transform: svgtypes::Transform = node.attribute("transform").unwrap_or("").parse().unwrap();
+    Affine::new([
+        transform.a,
+        transform.b,
+        transform.c,
+        transform.d,
+        transform.e,
+        transform.f,
+    ])
+}
+
 fn tag_polygons(document: &roxmltree::Document<'_>) -> impl Iterator<Item = Vec<Point>> {
     document
         .descendants()
         .filter(|node| has_class(*node, "tag-label-bkg"))
         .map(|node| {
-            let transform: svgtypes::Transform =
-                node.attribute("transform").unwrap_or("").parse().unwrap();
-            let transform = Affine::new([
-                transform.a,
-                transform.b,
-                transform.c,
-                transform.d,
-                transform.e,
-                transform.f,
-            ]);
+            let transform = element_transform(node);
             svgtypes::PointsParser::from(node.attribute("points").unwrap())
                 .map(|point| transform * Point::from(point))
                 .collect()
@@ -371,6 +375,113 @@ fn native_title_margin_clears_the_emitted_tags() {
         baseline + 6.0 <= tag_top,
         "title baseline {baseline}, tag top {tag_top}"
     );
+}
+
+#[test]
+fn native_zero_padding_viewport_contains_rotated_paint_and_title() {
+    fn number(node: roxmltree::Node<'_, '_>, name: &str) -> f64 {
+        node.attribute(name).unwrap().parse().unwrap()
+    }
+
+    fn view_box(doc: &roxmltree::Document<'_>) -> kurbo::Rect {
+        let values = doc.root_element().attribute("viewBox").unwrap();
+        let [x, y, width, height]: [f64; 4] = values
+            .split_ascii_whitespace()
+            .map(|value| value.parse().unwrap())
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        kurbo::Rect::new(x, y, x + width, y + height)
+    }
+
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br#"{"schema_version":2,"extends":"studio","form":{"stroke_width":4,"connector_width":3}}"#,
+            Some(Appearance::Light),
+        )
+        .unwrap();
+    let pipeline = SvgOutputPolicy {
+        preset: SvgPipelinePreset::ResvgSafe,
+        ..SvgOutputPolicy::default()
+    }
+    .pipeline();
+    let render = |title| {
+        let source = format!(
+            "---\n{title}config: {{gitGraph: {{diagramPadding: 0, rotateCommitLabel: true, titleTopMargin: 6}}}}\n---\n{}",
+            concat!(
+                "gitGraph TB:\ncommit id:\"initial\" type:REVERSE\nbranch work\n",
+                "commit id:\"rotating commit with a long id\" type:HIGHLIGHT ",
+                "tag:\"an extremely wide rotated release tag protects the bottom right\"\n",
+            )
+        );
+        inspect_with_theme(
+            &source,
+            Some(&pipeline),
+            Some(NativeTheme::new(theme.clone())),
+        )
+        .2
+    };
+    let untitled = render("");
+    let titled = render(concat!(
+        "title: A release history with a title much wider than the rotated release tag ",
+        "and its painted outline\n",
+    ));
+    let scene = roxmltree::Document::parse(&untitled).unwrap();
+    let titled = roxmltree::Document::parse(&titled).unwrap();
+    let scene_box = view_box(&scene);
+    let title_box = view_box(&titled);
+    let find = |class| {
+        scene
+            .descendants()
+            .find(|node| has_class(*node, class))
+            .unwrap()
+    };
+
+    let tag = find("tag-label-bkg");
+    let points = svgtypes::PointsParser::from(tag.attribute("points").unwrap())
+        .map(Point::from)
+        .collect::<Vec<_>>();
+    // The final tag's square corner reaches the bottom after its 45-degree rotation.
+    let stroked_corner = element_transform(tag) * (points[4] + kurbo::Vec2::new(2.0, 2.0));
+    assert!(
+        (scene_box.y1 - stroked_corner.y).abs() < 1e-8,
+        "{scene_box:?} {stroked_corner:?}"
+    );
+
+    let label = find("commit-label-bkg");
+    assert!(
+        label
+            .attribute("transform")
+            .unwrap()
+            .starts_with("rotate(-45,")
+    );
+    let rotated = element_transform(label).transform_rect_bbox(kurbo::Rect::new(
+        number(label, "x"),
+        number(label, "y"),
+        number(label, "x") + number(label, "width"),
+        number(label, "y") + number(label, "height"),
+    ));
+    assert!(scene_box.inflate(1e-8, 1e-8).contains_rect(rotated));
+
+    let title = titled
+        .descendants()
+        .find(|node| has_class(*node, "gitTitleText"))
+        .unwrap();
+    let baseline = number(title, "y");
+    assert!(title_box.y0 < baseline && baseline + 6.0 < scene_box.y0);
+    assert!(title_box.x0 < scene_box.x0 && title_box.x1 > scene_box.x1);
+    assert!((title_box.y1 - scene_box.y1).abs() < 1e-8);
+
+    let card = find("branchLabelBkg");
+    let branch = find("branch-label0");
+    let text = branch
+        .children()
+        .find(|node| node.has_tag_name("text"))
+        .unwrap();
+    assert_eq!(text.attribute("dominant-baseline"), Some("central"));
+    let card_center = number(card, "y") + number(card, "height") / 2.0;
+    let text_center = element_transform(branch) * Point::new(0.0, number(text, "y"));
+    assert!((card_center - text_center.y).abs() < 1e-8);
 }
 
 #[test]

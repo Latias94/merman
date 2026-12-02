@@ -389,7 +389,13 @@ fn ascii_capability_document() -> AsciiCapabilityDocument {
         .iter()
         .filter(|capability| capability.has_detector)
         .filter_map(|capability| {
-            let family = capability.typed_render_family()?.diagram_type;
+            let family = merman::ascii::ascii_capability_for_diagram_type(capability.diagram_type)
+                .map(|ascii| ascii.diagram_type)
+                .or_else(|| {
+                    capability
+                        .typed_render_family()
+                        .map(|render| render.diagram_type)
+                })?;
             known_families
                 .contains(family)
                 .then_some(AsciiDetectedTypeMappingView {
@@ -466,15 +472,38 @@ fn output_view(output: &descriptor::OutputDescriptor) -> OutputView<'_> {
     }
 }
 
+const COMPILED_COMMAND_IDS: &[&str] = &[
+    #[cfg(feature = "markdown")]
+    "batch",
+    "capabilities",
+    #[cfg(feature = "shell-completions")]
+    "completion",
+    "detect",
+    #[cfg(feature = "fixes")]
+    "fix",
+    #[cfg(feature = "svg")]
+    "layout",
+    #[cfg(feature = "analysis")]
+    "lint",
+    #[cfg(feature = "analysis")]
+    "lint-rules",
+    #[cfg(feature = "svg")]
+    "mmdc",
+    "parse",
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    "render",
+    #[cfg(feature = "rustdoc")]
+    "rustdoc",
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    "theme",
+];
+
 fn compiled_command_ids() -> Vec<String> {
-    let mut command = crate::app::cli_command();
-    command.build();
-    let mut commands = command
-        .get_subcommands()
-        .map(|command| command.get_name().to_owned())
-        .collect::<Vec<_>>();
-    commands.sort();
-    commands
+    COMPILED_COMMAND_IDS
+        .iter()
+        .copied()
+        .map(str::to_owned)
+        .collect()
 }
 
 #[cfg(feature = "svg")]
@@ -570,7 +599,8 @@ mod tests {
         for (detected_type, expected_family) in [
             ("gitGraph", "gitgraph"),
             ("quadrantChart", "quadrantchart"),
-            ("swimlane", "flowchart"),
+            ("railroadEbnf", "railroad"),
+            ("swimlane", "swimlane"),
         ] {
             let mapping = document
                 .detected_type_mappings
@@ -600,6 +630,18 @@ mod tests {
             commands.iter().any(|id| id == "rustdoc"),
             cfg!(feature = "rustdoc")
         );
+    }
+
+    #[test]
+    fn compiled_command_ids_match_clap_subcommands() {
+        let mut command = crate::app::cli_command();
+        command.build();
+        let mut expected = command
+            .get_subcommands()
+            .map(|sub| sub.get_name().to_owned())
+            .collect::<Vec<_>>();
+        expected.sort();
+        assert_eq!(compiled_command_ids(), expected);
     }
 
     #[test]

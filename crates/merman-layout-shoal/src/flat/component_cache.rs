@@ -19,6 +19,7 @@ pub(crate) struct ComponentCache {
 impl ComponentCache {
     pub(crate) fn begin(&mut self, limit: usize) {
         // The previous snapshot remains available until the current solve is accepted.
+        self.pending = Entries::default();
         self.pending_limit = limit.saturating_sub(self.accepted.bytes());
         self.active = limit > 0;
     }
@@ -30,6 +31,10 @@ impl ComponentCache {
     pub(crate) fn discard_pending(&mut self) {
         self.pause();
         self.pending = Entries::default();
+    }
+
+    pub(super) fn accepted_unmeasured(&self) -> bool {
+        self.accepted.unmeasured
     }
 
     pub(crate) fn commit(&mut self, output: &LayoutOutput) {
@@ -104,6 +109,7 @@ impl ComponentCache {
         graph: &Graph,
         options: Options,
         local: &LocalLayout,
+        measured: bool,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
         if !options.capture_node_ranks {
@@ -120,7 +126,7 @@ impl ComponentCache {
             optional_allocation(Entry::new(component, graph, options, local, left, work))
         })?;
         if let Some(Some(entry)) = entry {
-            self.pending.push(entry, self.pending_limit);
+            self.pending.push(entry, measured, self.pending_limit);
         }
         Ok(())
     }
@@ -137,6 +143,7 @@ fn optional_allocation<T>(result: LayoutResult<Option<T>>) -> LayoutResult<Optio
 struct Entries {
     rows: Vec<Entry>,
     bytes: usize,
+    unmeasured: bool,
 }
 
 impl Entries {
@@ -148,7 +155,7 @@ impl Entries {
         self.bytes -= self.rows.pop().unwrap().bytes;
     }
 
-    fn push(&mut self, entry: Entry, limit: usize) {
+    fn push(&mut self, entry: Entry, measured: bool, limit: usize) {
         let available = limit.saturating_sub(self.bytes.saturating_add(entry.bytes));
         let slots = available / size_of::<Entry>();
         let len = self.rows.len();
@@ -163,6 +170,7 @@ impl Entries {
         }
         if self.rows.capacity() <= slots {
             self.bytes += entry.bytes;
+            self.unmeasured |= !measured;
             self.rows.push(entry);
         }
     }
@@ -520,7 +528,7 @@ mod tests {
     use super::*;
     use crate::{
         LayoutScratch, NoopWorkControl, OrderHint, PositionHint, RankConstraint, WorkControl,
-        WorkError, layout, layout_with_control,
+        WorkError, layout, layout_geometry_with_control, layout_with_control,
     };
 
     #[derive(Default)]
@@ -868,5 +876,190 @@ mod tests {
         let cache = &frame.expanded.component_cache;
         assert_eq!(cache.accepted.bytes(), accepted);
         assert!(cache.pending.bytes() + accepted <= capacity);
+    }
+
+    fn crossing_graph() -> Graph {
+        // Component 0: K_{3,3} with incident signatures (cached, always has routed crossings > 0).
+        // Component 1: a larger uncached chain without incident signatures so `Expanded`'s core
+        // workspace exceeds a tight retention limit while Component 0's cached snapshot still fits.
+        let mut graph = Graph {
+            direction: Direction::Down,
+            nodes: (0..6)
+                .map(|id| {
+                    let mut node = NodeSpec::new(
+                        Size {
+                            width: 48.0,
+                            height: 28.0,
+                        },
+                        id,
+                    );
+                    node.set_current_incident_signature(Some(u64::from(200 + id)));
+                    node
+                })
+                .collect(),
+            edges: Vec::new(),
+            ..Graph::default()
+        };
+        for u in 0..3 {
+            for v in 3..6 {
+                graph.edges.push(edge(u, v));
+            }
+        }
+        for id in 6..46u32 {
+            graph.nodes.push(NodeSpec::new(
+                Size {
+                    width: 48.0,
+                    height: 28.0,
+                },
+                id,
+            ));
+            if id > 6 {
+                graph.edges.push(edge(id - 1, id));
+            }
+        }
+        graph
+    }
+
+    #[test]
+    fn geometry_eviction_does_not_corrupt_crossings_and_full_restores_reuse() {
+        let base = crossing_graph();
+        let options = options();
+        let expected = layout(&base, &options).unwrap();
+        assert!(expected.stats.routed_crossings > 0);
+
+        // Measure the accepted snapshot size and the core Expanded size (after discarding stage
+        // scratch) so we pick a limit that keeps `component_cache.accepted` while forcing
+        // `Frame::drop` to reset `Expanded` (`used > limit`).
+        let mut probe = LayoutScratch::default();
+        layout_geometry_with_control(&base, &options, &mut probe, &mut NoopWorkControl).unwrap();
+        let (accepted_bytes, core_bytes) = {
+            let frame = probe.frame();
+            let accepted = frame.expanded.component_cache.retained_bytes();
+            let core = frame.expanded.retained_bytes() - frame.expanded.discard_stage_scratch();
+            (accepted, core)
+        };
+        assert!(
+            accepted_bytes > 0 && core_bytes > accepted_bytes,
+            "expected core_bytes ({core_bytes}) > accepted_bytes ({accepted_bytes})"
+        );
+
+        let limit = accepted_bytes + (core_bytes - accepted_bytes) / 2;
+        let mut scratch = LayoutScratch::with_max_retained_bytes(limit);
+        let geom =
+            layout_geometry_with_control(&base, &options, &mut scratch, &mut NoopWorkControl)
+                .unwrap();
+        assert_eq!(geom.nodes, expected.nodes);
+        {
+            let frame = scratch.frame();
+            assert_eq!(frame.expanded.component_cache.accepted.rows.len(), 1);
+            assert!(frame.expanded.component_cache.accepted_unmeasured());
+            assert_eq!(frame.expanded.retained_bytes(), 0);
+        }
+
+        // Restore matching editor hints so the cache entry would hit if `unmeasured` were lost.
+        let mut hinted = base.clone();
+        restore(&mut hinted, &expected, &(0..6).collect::<Vec<_>>(), 0);
+
+        // Scenario 1 (P0-4): Full solve after Geometry + Expanded eviction MUST recompute exact
+        // routed_crossings instead of reusing the unmeasured `0`.
+        let full =
+            layout_with_control(&hinted, &options, &mut scratch, &mut NoopWorkControl).unwrap();
+        assert_eq!(
+            full.stats.routed_crossings, expected.stats.routed_crossings,
+            "Full solve must not reuse unmeasured routed_crossings == 0 after scratch eviction"
+        );
+        assert!(
+            !scratch
+                .frame()
+                .expanded
+                .component_cache
+                .accepted_unmeasured()
+        );
+
+        // Scenario 2 (P1-1): Once a Full solve commits measured entries, reuse is NOT latched off.
+        let mut warm_scratch = LayoutScratch::default();
+        layout_geometry_with_control(&base, &options, &mut warm_scratch, &mut NoopWorkControl)
+            .unwrap();
+        assert!(
+            warm_scratch
+                .frame()
+                .expanded
+                .component_cache
+                .accepted_unmeasured()
+        );
+        let first_full =
+            layout_with_control(&hinted, &options, &mut warm_scratch, &mut NoopWorkControl)
+                .unwrap();
+        assert_eq!(
+            first_full.stats.routed_crossings,
+            expected.stats.routed_crossings
+        );
+        assert!(
+            !warm_scratch
+                .frame()
+                .expanded
+                .component_cache
+                .accepted_unmeasured()
+        );
+
+        // An interrupted Geometry solve must discard its unmeasured pending state without
+        // tainting the accepted measured snapshot.
+        struct FailAfter(usize);
+        impl WorkControl for FailAfter {
+            fn check(&mut self) -> Result<(), WorkError> {
+                Ok(())
+            }
+            fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+                if units >= self.0 {
+                    self.0 = 0;
+                    return Err(WorkError::Interrupted);
+                }
+                self.0 -= units;
+                Ok(())
+            }
+        }
+        let mut interrupted = base.clone();
+        interrupted.nodes[0].size.width += 7.0;
+        let mut probe_geom = Meter::default();
+        layout_geometry_with_control(
+            &interrupted,
+            &options,
+            &mut LayoutScratch::default(),
+            &mut probe_geom,
+        )
+        .unwrap();
+        assert!(matches!(
+            layout_geometry_with_control(
+                &interrupted,
+                &options,
+                &mut warm_scratch,
+                &mut FailAfter(probe_geom.0 / 2),
+            ),
+            Err(LayoutError::Work(WorkError::Interrupted))
+        ));
+        assert!(
+            !warm_scratch
+                .frame()
+                .expanded
+                .component_cache
+                .accepted_unmeasured()
+        );
+
+        let (mut warm, mut cold) = (Meter::default(), Meter::default());
+        let reused = layout_with_control(&hinted, &options, &mut warm_scratch, &mut warm).unwrap();
+        let fresh =
+            layout_with_control(&hinted, &options, &mut LayoutScratch::default(), &mut cold)
+                .unwrap();
+        assert_eq!(reused, fresh);
+        assert_eq!(
+            reused.stats.routed_crossings,
+            expected.stats.routed_crossings
+        );
+        assert!(
+            warm.0 < cold.0,
+            "Full solve should reuse measured cache after earlier Geometry runs: {} >= {}",
+            warm.0,
+            cold.0
+        );
     }
 }

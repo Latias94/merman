@@ -40,12 +40,13 @@ pub fn route_orthogonal_spans(
     spans: &[OrthogonalSpan],
     control: &mut impl WorkControl,
 ) -> Result<Vec<Option<Vec<RoutePoint>>>, LayoutError> {
-    route_fixed_spans(
-        obstacles,
+    route_span_batch(
+        (obstacles, &[]),
         bounds,
         edge_sep,
+        (0.0, &[]),
         spans,
-        RoutingStyle::Orthogonal,
+        (RoutingStyle::Orthogonal, false),
         control,
     )
 }
@@ -61,13 +62,13 @@ pub fn route_fixed_spans(
     routing: RoutingStyle,
     control: &mut impl WorkControl,
 ) -> Result<Vec<Option<Vec<RoutePoint>>>, LayoutError> {
-    route_separated_spans(
-        obstacles,
+    route_span_batch(
+        (obstacles, &[]),
         bounds,
         edge_sep,
         (0.0, &[]),
         spans,
-        routing,
+        (routing, false),
         control,
     )
 }
@@ -85,13 +86,13 @@ pub fn route_separated_spans(
     routing: RoutingStyle,
     control: &mut impl WorkControl,
 ) -> Result<Vec<Option<Vec<RoutePoint>>>, LayoutError> {
-    route_separated_spans_with_blockers(
+    route_span_batch(
         (obstacles, &[]),
         bounds,
         edge_sep,
         tracks,
         spans,
-        routing,
+        (routing, false),
         control,
     )
 }
@@ -180,14 +181,14 @@ fn route_span_batch(
         {
             Some(path)
         } else {
-            let request = OrthoRequest {
+            let req = OrthoRequest {
                 start: span.start.0,
                 end: span.end.0,
                 start_side: Some(span.start.1),
                 end_side: Some(span.end.1),
                 bounds,
             };
-            router.route_with_preference(request, prefer_channels, &mut work)?
+            router.route_with_preference(req, prefer_channels, &mut work)?
         };
         if let Some(points) = &path {
             router.record_route(points, &mut work)?;
@@ -241,6 +242,40 @@ impl OrthoSegment {
             max: zero(max),
         })
     }
+
+    /// Visits each maximal coalesced orthogonal run in `points`.
+    pub(crate) fn visit_merged(
+        points: &[RoutePoint],
+        work: &mut Work<'_>,
+        mut visit: impl FnMut(Self, &mut Work<'_>) -> LayoutResult<()>,
+    ) -> LayoutResult<()> {
+        let mut current: Option<Self> = None;
+        for pair in points.windows(2) {
+            work.visit(1)?;
+            if at(pair[0]) == at(pair[1]) {
+                continue;
+            }
+            let Some(leg) = Self::between(pair[0], pair[1]) else {
+                if let Some(prev) = current.take() {
+                    visit(prev, work)?;
+                }
+                continue;
+            };
+            if let Some(prev) = &mut current
+                && prev.axis == leg.axis
+                && prev.fixed == leg.fixed
+            {
+                prev.min = prev.min.min(leg.min);
+                prev.max = prev.max.max(leg.max);
+            } else if let Some(prev) = current.replace(leg) {
+                visit(prev, work)?;
+            }
+        }
+        if let Some(prev) = current {
+            visit(prev, work)?;
+        }
+        Ok(())
+    }
 }
 
 /// Reuses the obstacle index, visibility corridors, and query buffers within one drawing.
@@ -249,7 +284,7 @@ pub(crate) struct OrthoRouter {
     exterior_pad: f64,
     max_ortho_grid_nodes: usize,
     visibility: [Visibility; 2],
-    channels: [Visibility; 2],
+    channels: Visibility,
     search: Search,
     trails: Trails,
 }
@@ -258,6 +293,36 @@ pub(crate) struct OrthoRouter {
 struct Visibility {
     corridors: Option<Vec<OrthoSegment>>,
     grid: Grid,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Centerlines,
+    GuideFaces,
+    BlockerFaces,
+}
+
+enum StageResult {
+    Optimal(Vec<RoutePoint>),
+    Improved {
+        path: Vec<RoutePoint>,
+        cost: f64,
+        overlaps: bool,
+        touches_frame: bool,
+    },
+    Unchanged,
+    ExceedsCap,
+}
+
+struct StageQuery<'a> {
+    request: OrthoRequest,
+    goal: &'a search::Goal,
+    bounds: Bounds,
+    guarded: bool,
+    anchors: [Point; 2],
+    lower_bound: f64,
+    prefer_channels: bool,
+    may_use_frame: bool,
 }
 
 impl OrthoRouter {
@@ -305,8 +370,7 @@ impl OrthoRouter {
         frame: Option<Rect>,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Vec<RoutePoint>>> {
-        let start = at(span.start.0);
-        let end = at(span.end.0);
+        let (start, end) = (at(span.start.0), at(span.end.0));
         let leaves = |side, from: Point, to: Point| match side {
             Side::Top => to.y <= from.y,
             Side::Right => to.x >= from.x,
@@ -322,7 +386,7 @@ impl OrthoRouter {
             return Ok(None);
         }
         let frame = frame.map(Bounds::new).transpose()?;
-        if frame.is_some_and(|frame| !frame.contains(start) || !frame.contains(end))
+        if frame.is_some_and(|f| !f.contains(start) || !f.contains(end))
             || !self.obstacles.diagonal_is_clear(start, end, work)?
         {
             return Ok(None);
@@ -333,9 +397,6 @@ impl OrthoRouter {
     }
 
     /// Returns the complete inner span, including both unchanged endpoint knots.
-    /// A cap below the minimum for the endpoint geometry declines the span.
-    /// If the grid exceeds the cap, a valid shortcut is returned when available.
-    /// The caller can retain its previous route if no route is found.
     pub(crate) fn route(
         &mut self,
         request: OrthoRequest,
@@ -362,17 +423,17 @@ impl OrthoRouter {
         prefer_channels: bool,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Vec<RoutePoint>>> {
-        let cap = self.max_ortho_grid_nodes;
-        let start = at(request.start);
-        let end = at(request.end);
+        let (start, end) = (at(request.start), at(request.end));
         let min_vertices = 1 + usize::from(start.x != end.x) + usize::from(start.y != end.y);
-        if cap < min_vertices || !search::distance(start, end).is_finite() {
+        if self.max_ortho_grid_nodes < min_vertices || !search::distance(start, end).is_finite() {
             return Ok(None);
         }
         let explicit = request.bounds.map(Bounds::new).transpose()?;
         let pad = self.exterior_pad.max(self.trails.spacing);
-        let bounds = explicit.or_else(|| self.obstacles.window(start, end, pad));
-        let Some(bounds) = bounds.filter(|b| b.contains(start) && b.contains(end)) else {
+        let Some(bounds) = explicit
+            .or_else(|| self.obstacles.window(start, end, pad))
+            .filter(|b| b.contains(start) && b.contains(end))
+        else {
             return Ok(None);
         };
         let Some(start_rays) = self.obstacles.rays(start, bounds, work)? else {
@@ -397,142 +458,247 @@ impl OrthoRouter {
         }
         let quick = search::quick(request, [start_rays, end_rays], &self.trails, work)?;
         let lower_bound = goal.lower_bound(start, request.start_side.map(Side::axis));
-        let mut cutoff = quick.as_ref().map_or(f64::INFINITY, |path| path.cost);
+        let mut cutoff = quick.as_ref().map_or(f64::INFINITY, |p| p.cost);
         if let Some(path) = quick.as_ref().filter(|_| cutoff <= lower_bound) {
             return Ok(Some(path.emit(request)?));
         }
         let mut rays = [start_rays[0]; 12];
         rays[..4].copy_from_slice(&[start_rays[0], start_rays[1], end_rays[0], end_rays[1]]);
         let ray_count = self.offset_rays(&mut rays, [start, end], bounds, work)?;
+        let rays = &mut rays[..ray_count];
         let all_faces = self.obstacles.has_blockers();
-        let mut best = None;
-        let quick_contested = quick.as_ref().is_some_and(|path| path.contested);
-        let mut compare_blockers = quick_contested;
-        let may_use_frame = quick.is_none() || quick_contested;
-        let modes: &[_] = if prefer_channels {
-            &[CorridorSeeds::Centerlines, CorridorSeeds::All]
-        } else {
-            &[CorridorSeeds::All]
+        let quick_contested = quick.as_ref().is_some_and(|p| p.contested);
+        let stage_query = StageQuery {
+            request,
+            goal: &goal,
+            bounds,
+            guarded: explicit.is_some(),
+            anchors: [start, end],
+            lower_bound,
+            prefer_channels,
+            may_use_frame: quick.is_none() || quick_contested,
         };
-        let mut centerline_uncontested = quick.is_some() && !quick_contested;
-        for &seeds in modes {
-            let centerlines = seeds == CorridorSeeds::Centerlines;
-            let (views, grid_channels) = if centerlines {
-                (&mut self.channels, None)
-            } else {
-                let channels = prefer_channels
-                    .then(|| self.channels[0].corridors.as_deref().unwrap_or_default());
-                (&mut self.visibility, channels)
-            };
-            let compare_all_faces = grid_channels.is_some() && all_faces && cutoff.is_finite();
-            let stages: &[usize] = if centerlines || !all_faces {
-                &[0]
-            } else if compare_all_faces {
-                &[1]
-            } else {
-                &[0, 1]
-            };
-            for &index in stages {
-                if index != 0
-                    && !compare_all_faces
-                    && cutoff.is_finite()
-                    && (!compare_blockers
-                        || !self.obstacles.has_blocker_near(
-                            start,
-                            end,
-                            (cutoff - lower_bound) / 2.0,
-                            work,
-                        )?)
-                {
-                    break;
+        let mut best = None;
+        let mut compare_blockers = quick_contested;
+        if prefer_channels {
+            match self.run_stage(
+                Stage::Centerlines,
+                &stage_query,
+                rays,
+                (cutoff, false),
+                work,
+            )? {
+                StageResult::Optimal(path) => return Ok(Some(path)),
+                StageResult::ExceedsCap => return quick.map(|p| p.emit(request)).transpose(),
+                StageResult::Improved {
+                    path,
+                    cost,
+                    overlaps,
+                    touches_frame,
+                } => {
+                    best = Some(path);
+                    cutoff = cost;
+                    if all_faces {
+                        compare_blockers = overlaps || touches_frame;
+                    }
+                    if !overlaps && !compare_blockers {
+                        return Ok(best);
+                    }
                 }
-                if views[0].corridors.is_none() {
-                    views[0].corridors = Some(if let Some(channels) = grid_channels {
-                        self.obstacles.with_grid_faces(channels, work)?
-                    } else {
-                        self.obstacles.corridors(seeds, work)?
-                    });
+                StageResult::Unchanged if quick.is_some() && !quick_contested => {
+                    return quick.map(|p| p.emit(request)).transpose();
                 }
-                if index != 0 && views[index].corridors.is_none() {
-                    views[index].corridors = Some(self.obstacles.with_blocker_faces(
-                        views[0].corridors.as_deref().unwrap_or_default(),
-                        work,
-                    )?);
-                }
-                let view = &mut views[index];
-                let query = GridQuery {
-                    bounds,
-                    guarded: explicit.is_some(),
-                    anchors: [start, end],
-                    rays: &mut rays[..ray_count],
-                    cap,
-                };
-                let terminals = match view.grid.build(
-                    view.corridors.as_deref().unwrap_or_default(),
-                    &self.obstacles,
-                    query,
+                StageResult::Unchanged => {}
+            }
+        }
+        let refining = prefer_channels && (best.is_some() || quick_contested);
+        let blocker_near = |this: &Self, cutoff: f64, work: &mut Work<'_>| {
+            this.obstacles
+                .has_blocker_near(start, end, (cutoff - lower_bound) / 2.0, work)
+        };
+        if prefer_channels && all_faces && cutoff.is_finite() {
+            let mut need_guide = !blocker_near(self, cutoff, work)?;
+            if !need_guide {
+                match self.run_stage(
+                    Stage::BlockerFaces,
+                    &stage_query,
+                    rays,
+                    (cutoff, refining),
                     work,
                 )? {
-                    GridBuild::Ready(terminals) => terminals,
-                    GridBuild::MissingTerminal => continue,
-                    // Adding blocker faces cannot remove vertices from this grid.
-                    GridBuild::ExceedsCap => break,
-                };
-                let refining_grid = grid_channels.is_some() && (best.is_some() || quick_contested);
-                let expansion_limit = if cutoff.is_finite() && (refining_grid || index != 0) {
-                    // Try one local detour per terminal ray and departure direction when
-                    // refining a valid route. A disconnected guide grid without a shortcut
-                    // still gets the full bounded search over blocker faces.
-                    4 * ray_count
-                } else {
-                    usize::MAX
-                };
-                let Some((path, cost)) = self.search.route(
-                    (&view.grid, terminals),
-                    request,
-                    &goal,
-                    &self.trails,
-                    (cutoff, expansion_limit, refining_grid),
-                    work,
-                )?
-                else {
-                    continue;
-                };
-                if cost <= lower_bound {
-                    return Ok(Some(path));
+                    StageResult::Optimal(path) | StageResult::Improved { path, .. } => {
+                        return Ok(Some(path));
+                    }
+                    StageResult::Unchanged => {}
+                    StageResult::ExceedsCap => need_guide = true,
                 }
-                let check_blockers = index == 0 && all_faces;
-                let overlaps =
-                    (centerlines || check_blockers) && self.trails.overlaps_route(&path, work)?;
-                if check_blockers {
-                    // A span forced to the frame can still benefit from an interior blocker face.
-                    let turns = path
-                        .get(1..path.len().saturating_sub(1))
-                        .unwrap_or_default();
-                    compare_blockers = overlaps
-                        || if may_use_frame {
-                            work.visit(turns.len())?;
-                            turns.iter().any(|point| {
-                                bounds.x.contains(&point.x) || bounds.y.contains(&point.y)
-                            })
-                        } else {
-                            false
-                        };
-                }
-                if centerlines {
-                    centerline_uncontested = !overlaps && !compare_blockers;
-                }
-                best = Some(path);
-                cutoff = cost;
             }
-            if centerlines && centerline_uncontested {
-                break;
+            if need_guide
+                && let StageResult::Optimal(path) | StageResult::Improved { path, .. } = self
+                    .run_stage(
+                        Stage::GuideFaces,
+                        &stage_query,
+                        rays,
+                        (cutoff, refining),
+                        work,
+                    )?
+            {
+                return Ok(Some(path));
+            }
+        } else {
+            let guide_capped = match self.run_stage(
+                Stage::GuideFaces,
+                &stage_query,
+                rays,
+                (cutoff, refining),
+                work,
+            )? {
+                StageResult::Optimal(path) => return Ok(Some(path)),
+                StageResult::Improved {
+                    path,
+                    cost,
+                    overlaps,
+                    touches_frame,
+                } => {
+                    best = Some(path);
+                    cutoff = cost;
+                    if all_faces {
+                        compare_blockers = overlaps || touches_frame;
+                    }
+                    false
+                }
+                StageResult::Unchanged => false,
+                StageResult::ExceedsCap => true,
+            };
+            if all_faces
+                && !guide_capped
+                && (!cutoff.is_finite() || (compare_blockers && blocker_near(self, cutoff, work)?))
+                && let StageResult::Optimal(path) | StageResult::Improved { path, .. } = self
+                    .run_stage(
+                        Stage::BlockerFaces,
+                        &stage_query,
+                        rays,
+                        (cutoff, refining),
+                        work,
+                    )?
+            {
+                best = Some(path);
             }
         }
         match best {
             Some(path) => Ok(Some(path)),
-            None => quick.map(|path| path.emit(request)).transpose(),
+            None => quick.map(|p| p.emit(request)).transpose(),
         }
+    }
+
+    fn run_stage(
+        &mut self,
+        stage: Stage,
+        q: &StageQuery<'_>,
+        rays: &mut [OrthoSegment],
+        (cutoff, refining_grid): (f64, bool),
+        work: &mut Work<'_>,
+    ) -> LayoutResult<StageResult> {
+        let view = match stage {
+            Stage::Centerlines => {
+                if self.channels.corridors.is_none() {
+                    self.channels.corridors =
+                        Some(self.obstacles.corridors(CorridorSeeds::Centerlines, work)?);
+                }
+                &mut self.channels
+            }
+            Stage::GuideFaces => {
+                if self.visibility[0].corridors.is_none() {
+                    self.visibility[0].corridors = Some(if q.prefer_channels {
+                        self.obstacles.with_grid_faces(
+                            self.channels.corridors.as_deref().unwrap_or_default(),
+                            work,
+                        )?
+                    } else {
+                        self.obstacles.corridors(CorridorSeeds::All, work)?
+                    });
+                }
+                &mut self.visibility[0]
+            }
+            Stage::BlockerFaces => {
+                if self.visibility[1].corridors.is_none() {
+                    if self.visibility[0].corridors.is_none() && q.prefer_channels {
+                        // Build guide-band and blocker faces in a single sweep pass when the
+                        // intermediate GuideFaces stage was bypassed.
+                        self.visibility[1].corridors = Some(self.obstacles.with_all_grid_faces(
+                            self.channels.corridors.as_deref().unwrap_or_default(),
+                            work,
+                        )?);
+                    } else {
+                        if self.visibility[0].corridors.is_none() {
+                            self.visibility[0].corridors =
+                                Some(self.obstacles.corridors(CorridorSeeds::All, work)?);
+                        }
+                        let base = self.visibility[0].corridors.as_deref().unwrap_or_default();
+                        self.visibility[1].corridors =
+                            Some(self.obstacles.with_blocker_faces(base, work)?);
+                    }
+                }
+                &mut self.visibility[1]
+            }
+        };
+        let query = GridQuery {
+            bounds: q.bounds,
+            guarded: q.guarded,
+            anchors: q.anchors,
+            rays,
+            cap: self.max_ortho_grid_nodes,
+        };
+        let terminals = match view.grid.build(
+            view.corridors.as_deref().unwrap_or_default(),
+            &self.obstacles,
+            query,
+            work,
+        )? {
+            GridBuild::Ready(terminals) => terminals,
+            GridBuild::MissingTerminal => return Ok(StageResult::Unchanged),
+            GridBuild::ExceedsCap => return Ok(StageResult::ExceedsCap),
+        };
+        let expansion_limit =
+            if cutoff.is_finite() && (refining_grid || stage == Stage::BlockerFaces) {
+                4 * rays.len()
+            } else {
+                usize::MAX
+            };
+        let Some((path, cost)) = self.search.route(
+            (&view.grid, terminals),
+            q.request,
+            q.goal,
+            &self.trails,
+            (cutoff, expansion_limit, refining_grid),
+            work,
+        )?
+        else {
+            return Ok(StageResult::Unchanged);
+        };
+        if cost <= q.lower_bound {
+            return Ok(StageResult::Optimal(path));
+        }
+        let check_blockers = stage != Stage::BlockerFaces && self.obstacles.has_blockers();
+        let overlaps = (stage == Stage::Centerlines || check_blockers)
+            && self.trails.overlaps_route(&path, work)?;
+        let touches_frame = if check_blockers && !overlaps && q.may_use_frame {
+            let turns = path
+                .get(1..path.len().saturating_sub(1))
+                .unwrap_or_default();
+            work.visit(turns.len())?;
+            turns
+                .iter()
+                .any(|p| q.bounds.x.contains(&p.x) || q.bounds.y.contains(&p.y))
+        } else {
+            false
+        };
+        Ok(StageResult::Improved {
+            path,
+            cost,
+            overlaps,
+            touches_frame,
+        })
     }
 
     fn offset_rays(
@@ -547,8 +713,6 @@ impl OrthoRouter {
         if pitch == 0.0 || self.trails.is_empty() {
             return Ok(count);
         }
-        // A narrow pair of terminal rays can otherwise leave the visibility graph
-        // without a lane between the ports and the punched-out scope boundary.
         for (slot, at) in anchors.into_iter().enumerate() {
             for (axis, ray) in [
                 (Axis::Horizontal, rays[2 * slot + 1]),
@@ -557,11 +721,12 @@ impl OrthoRouter {
                 let (_, fixed) = project(axis, at);
                 for offset in [(fixed - pitch).next_down(), (fixed + pitch).next_up()] {
                     if (ray.min..=ray.max).contains(&offset) {
-                        let point = match axis {
-                            Axis::Horizontal => Point { y: offset, ..at },
-                            Axis::Vertical => Point { x: offset, ..at },
+                        let pt = if axis == Axis::Horizontal {
+                            Point { y: offset, ..at }
+                        } else {
+                            Point { x: offset, ..at }
                         };
-                        if let Some(ray) = self.obstacles.ray(axis, point, bounds, work)? {
+                        if let Some(ray) = self.obstacles.ray(axis, pt, bounds, work)? {
                             rays[count] = ray;
                             count += 1;
                         }
@@ -572,8 +737,7 @@ impl OrthoRouter {
         Ok(count)
     }
 
-    /// Records the orthogonal legs of one accepted edge. Call after stitching
-    /// its spans to account for the whole edge together.
+    /// Records the orthogonal legs of one accepted edge.
     pub(crate) fn record_route(
         &mut self,
         points: &[RoutePoint],
@@ -582,9 +746,7 @@ impl OrthoRouter {
         self.trails.record(points, work)
     }
 
-    /// Returns the inclusive cross-axis range through which the entire segment
-    /// can slide without entering a halo. Unbounded sides are infinite if no
-    /// drawing bounds constrain them. The caller also checks the adjoining legs.
+    /// Returns the inclusive cross-axis range through which the entire segment can slide without entering a halo.
     pub(crate) fn channel(
         &self,
         segment: OrthoSegment,
@@ -594,7 +756,6 @@ impl OrthoRouter {
         work.check()?;
         let motion = other_axis(segment.axis);
         let across = [segment.min, segment.max];
-        let span = [f64::NEG_INFINITY, f64::INFINITY];
         let result = if ![segment.min, segment.max, segment.fixed]
             .into_iter()
             .all(f64::is_finite)
@@ -614,15 +775,19 @@ impl OrthoRouter {
                     .free_span(motion, segment.fixed, across, slide, work)?
             }
         } else {
-            self.obstacles
-                .free_span(motion, segment.fixed, across, span, work)?
+            self.obstacles.free_span(
+                motion,
+                segment.fixed,
+                across,
+                [f64::NEG_INFINITY, f64::INFINITY],
+                work,
+            )?
         };
         work.finish()?;
         Ok(result)
     }
 
     /// Checks a guarded corner or terminal footprint against the scope's obstacle halos.
-    /// A terminal can pass through the halo of its own body.
     pub(crate) fn area_is_clear(
         &self,
         area: Bounds,
@@ -631,12 +796,7 @@ impl OrthoRouter {
         work: &mut Work<'_>,
     ) -> LayoutResult<bool> {
         work.visit(1)?;
-        if !area.finite()
-            || area.x[0] < frame.x[0]
-            || area.x[1] > frame.x[1]
-            || area.y[0] < frame.y[0]
-            || area.y[1] > frame.y[1]
-        {
+        if !area.finite() || !frame.encloses(area) {
             return Ok(false);
         }
         self.obstacles.area_is_clear(area, terminal, work)

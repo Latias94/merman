@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { assembleWasmPackage } from "../scripts/assemble-packages.mjs";
+import { stageWasmPackage } from "../scripts/benchmark/footprint.mjs";
 import {
   MermanEngine,
   createNodeEngine,
@@ -454,6 +456,133 @@ for (const layout of ["shoal", "grid", "layered"]) {
     }
   });
 }
+
+test("assembled Node WASM raw SVG responses preserve the generic request and contextual errors", async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "merman-wasm-svg-response-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const artifactRoot = path.join(root, "artifact-source");
+  await mkdir(artifactRoot);
+  const wasm = path.join(artifactRoot, "merman_node_bg.wasm");
+  const loader = path.join(artifactRoot, "merman_node.js");
+  const packageRoot = path.join(root, "package");
+  const catalog = runtimeCatalog();
+  const identity = {
+    schema_version: NODE_WIRE_CONTRACT.schema_version,
+    package_id: NODE_WIRE_CONTRACT.package_id,
+    artifact_id: NODE_WIRE_CONTRACT.artifact_id,
+    package_version: PACKAGE_VERSION,
+    transport_kind: "wasm",
+    transport_api_version: NODE_WIRE_CONTRACT.transport_api_version,
+    binding_result_payload_version: NODE_WIRE_CONTRACT.binding_result_payload_version,
+    capability_descriptor_digest: CAPABILITY_DESCRIPTOR_DIGEST,
+    wire_contract: NODE_WIRE_CONTRACT,
+  };
+  const source = 'flowchart LR\r\nA["你好 🧪"] --> B';
+  const diagramId = 'diagram-"🧪';
+  const svg = "<svg />";
+  const deadline = cancellationFailure("deadline_exceeded", "admission");
+  await writeFile(path.join(artifactRoot, "package.json"), '{"type":"commonjs"}\n');
+  await writeFile(wasm, "synthetic WASM used with a mock binding");
+  await writeFile(loader, `
+    const calls = exports.calls = [];
+    exports.transportIdentityJson = () => ${JSON.stringify(JSON.stringify(identity))};
+    const envelope = (request) => JSON.parse(request).include_metadata === false
+      ? ${JSON.stringify(success(svg, false))} : ${JSON.stringify(success(svg))};
+    exports.WasmEngine = class {
+      execute(request, timeout) {
+        calls.push(["async", request, timeout]);
+        return envelope(request);
+      }
+      executeSync(request, timeout) {
+        calls.push(["wire", request, timeout]);
+        return envelope(request);
+      }
+      executeSvgResponseSync(request, timeout) {
+        calls.push(["raw", request, timeout]);
+        if (timeout === 0 || JSON.parse(request).source === "unexpected deadline") {
+          throw ${JSON.stringify(deadline)};
+        }
+        return ${JSON.stringify(svg)};
+      }
+      metadataJson() { return "{}"; }
+      runtimeCatalogJson() { return ${JSON.stringify(JSON.stringify(catalog))}; }
+      dispose() {}
+    };
+  `);
+  assembleWasmPackage(packageRoot, wasm, {
+    readReceipt: () => ({ candidate: "node-wasm", target: null }),
+  });
+  const entry = pathToFileURL(path.join(packageRoot, "node-wasm", "dist", "index.mjs"));
+  const packaged = await import(entry.href);
+  const binding = createRequire(entry)("../artifact/merman_node.cjs");
+  const { calls, WasmEngine } = binding;
+  const prototype = WasmEngine.prototype;
+  const property = "executeSvgResponseSync";
+  const method = Object.getOwnPropertyDescriptor(prototype, property);
+  Object.defineProperty(prototype, property, { ...method, value: undefined });
+  const masked = await packaged.createNodeEngine();
+  context.after(() => masked.dispose());
+  Object.defineProperty(prototype, property, method);
+  const direct = await packaged.createNodeEngine();
+  context.after(() => direct.dispose());
+  const custom = await createNodeEngine({}, {
+    loadTransport: (optionsJson, iconPacksJson) => loadNodeWasmTransport(optionsJson, {
+      modulePath: "candidate:node-wasm", loadModule: () => binding, directSvgResponse: true,
+    }, iconPacksJson),
+  });
+  context.after(() => custom.dispose());
+
+  const request = JSON.stringify({
+    operation_id: "svg", source, uri: null, include_metadata: false,
+    options_json: JSON.stringify({ svg: { diagram_id: diagramId } }),
+  });
+  assert.equal(masked.renderSvgSync(source, { diagramId }), svg);
+  assert.equal(direct.renderSvgSync(source, { diagramId }), svg);
+  assert.equal(custom.renderSvgSync(source, { diagramId }), svg);
+  assert.deepEqual(calls.splice(0), [
+    ["wire", request, undefined], ["raw", request, undefined], ["wire", request, undefined],
+  ]);
+
+  const stagedRoot = stageWasmPackage(path.join(root, "benchmark"), wasm);
+  const stagedEntry = pathToFileURL(path.join(stagedRoot, "index.mjs"));
+  const stagedPackage = await import(stagedEntry.href);
+  const staged = await stagedPackage.createNodeEngine();
+  context.after(() => staged.dispose());
+  assert.equal(staged.renderSvgSync(source, { diagramId }), svg);
+  assert.deepEqual(createRequire(stagedEntry)("./artifact/merman_node.js").calls, [
+    ["raw", request, undefined],
+  ]);
+
+  assert.throws(() => direct.renderSvgSync(source, { diagramId, optionsJson: "{}" }), TypeError);
+  assert.throws(() => direct.renderSvgSync("\uD800"), /isolated UTF-16 surrogate/);
+  assert.equal(calls.length, 0);
+  assert.throws(() => direct.renderSvgSync(source, { timeoutMs: 0 }), (err) =>
+    err instanceof packaged.MermanOperationError &&
+    err.codeName === "MERMAN_CANCELLED" &&
+    err.cancellationDetails?.reason === "deadline_exceeded" &&
+    err.cancellationDetails?.phase === "admission",
+  );
+  assert.equal(calls[0][2], 0);
+  assert.equal(JSON.parse(calls[0][1]).operation_control.timeout_ms, 0);
+  assert.throws(
+    () => direct.renderSvgSync("unexpected deadline"),
+    { code: "MERMAN_INVALID_TRANSPORT", message: /matching invocation control/ },
+  );
+  calls.length = 0;
+
+  assert.equal(await direct.renderSvg(source, { diagramId }), svg);
+  const genericRequest = { operationId: "svg", source };
+  const expected = JSON.parse(success(svg)).result;
+  assert.deepEqual(direct.executeOperationSync(genericRequest), expected);
+  assert.deepEqual(await direct.executeOperation(genericRequest), expected);
+  const fullRequest = JSON.stringify({ operation_id: "svg", source, uri: null });
+  assert.deepEqual(calls.splice(0), [
+    ["async", request, undefined], ["wire", fullRequest, undefined], ["async", fullRequest, undefined],
+  ]);
+  await direct.dispose();
+  assert.throws(() => direct.renderSvgSync(source), packaged.MermanDisposedError);
+  assert.equal(calls.length, 0);
+});
 
 test("Node catalogs require the selected local layout and reject other known layouts", async () => {
   for (const layout of ["grid", "layered"]) {
@@ -3002,4 +3131,32 @@ test("renderSvgSync is explicit and refuses lifecycle races", async () => {
   assert.equal(engine.renderSvgSync("flowchart TD\nA"), "<svg />");
   await engine.dispose();
   assert.throws(() => engine.renderSvgSync("flowchart TD\nB"), MermanDisposedError);
+});
+
+test("MermanAsciiRenderOptions declarations cover the complete ASCII option surface", () => {
+  const declarations = readFileSync(path.join(nodeRoot, "src", "index.d.ts"), "utf8");
+  for (const field of [
+    "width_profile",
+    "default_direction",
+    "trim_trailing_spaces",
+    "box_border_padding",
+    "node_padding_x",
+    "node_padding_y",
+    "graph_padding_x",
+    "graph_padding_y",
+    "flowchart_node_label_wrap_width",
+    "sequence_participant_spacing",
+    "sequence_message_spacing",
+    "sequence_self_message_width",
+    "sequence_mirror_actors",
+    "xychart_vertical_plot_height",
+    "xychart_category_band_width",
+    "xychart_horizontal_plot_width",
+    "relation_summary_diagnostics",
+  ]) {
+    assert.match(declarations, new RegExp(`\\b${field}\\?:`));
+  }
+  assert.match(declarations, /export interface MermanAsciiThemeOptions\b/);
+  assert.match(declarations, /export interface MermanAsciiCapability\b/);
+  assert.match(declarations, /Agentflow, Flowchart, Requirement, Swimlane, and State/);
 });

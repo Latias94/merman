@@ -1,9 +1,11 @@
 mod order;
+mod yaml;
 
 use crate::repair::{
     ConfigMigrationEvidence, MAX_CONFIG_MIGRATION_FIX_EDITS, MAX_CONFIG_MIGRATION_FIX_WEIGHT_BYTES,
     MAX_FRONTMATTER_MIGRATION_INPUT_BYTES, MAX_FRONTMATTER_MIGRATION_MATERIALIZED_BYTES,
     MAX_FRONTMATTER_MIGRATION_NESTING_DEPTH, MAX_FRONTMATTER_MIGRATION_OUTPUT_BYTES,
+    MigrationFrontmatterEdit,
 };
 use crate::{
     AnalysisCancellationToken, AnalysisCancelled, DiagnosticFix, DiagnosticFixEdit, SourceMap,
@@ -13,11 +15,10 @@ use merman_core::preprocess::SourceConfigEvidence;
 use merman_core::preprocess::{FrontmatterRewrite, source_config_rewrite_order_controlled};
 #[cfg(test)]
 use merman_core::preprocess::{parse_frontmatter_yaml_fields, split_frontmatter_block};
-use merman_model::json::ordered::OrderedJsonRef;
 use merman_model::{MermaidConfig, SourceSpan};
 use order::OrderedYaml;
-use serde::ser::{Serialize, SerializeMap, Serializer};
-use serde_json::{Map, Value};
+use serde_json::Value;
+use yaml::{WriteFailure, YamlWriter};
 
 const REWRITE_SCAN_CHECKPOINT_BYTES: usize = 4 * 1024;
 
@@ -219,19 +220,19 @@ fn frontmatter_config_edit_cancellable(
     cancellation: &AnalysisCancellationToken,
 ) -> Result<Option<FrontmatterEdit>, AnalysisCancelled> {
     let config = config.into_value();
-    let frontmatter = match evidence.frontmatter.as_ref() {
-        Some(frontmatter) if frontmatter.has_config => {
-            FrontmatterRewrite::Replace(frontmatter.full_span)
-        }
-        Some(frontmatter) => {
-            let Some(order) = frontmatter.insert_order.as_ref() else {
-                return Ok(None);
-            };
-            FrontmatterRewrite::Insert {
-                frontmatter: Some(order),
-                config: &config,
-            }
-        }
+    let frontmatter = match evidence
+        .frontmatter
+        .as_ref()
+        .map(|frontmatter| &frontmatter.edit)
+    {
+        Some(MigrationFrontmatterEdit::Replace(replacement)) => FrontmatterRewrite::Replace {
+            frontmatter: replacement,
+            config: &config,
+        },
+        Some(MigrationFrontmatterEdit::Insert(order)) => FrontmatterRewrite::Insert {
+            frontmatter: Some(order),
+            config: &config,
+        },
         None => FrontmatterRewrite::Insert {
             frontmatter: None,
             config: &config,
@@ -251,162 +252,86 @@ fn frontmatter_config_edit_cancellable(
         return Ok(None);
     };
     if let Some(authored_config) = order
-        .frontmatter
+        .frontmatter_config
         .as_ref()
-        .and_then(|fields| fields.value.get("config"))
-        .and_then(Value::as_object)
+        .and_then(|config| config.value.as_object())
     {
         for (index, key) in authored_config.keys().enumerate() {
             if index.is_multiple_of(128) {
                 cancellation.checkpoint()?;
             }
             if config.get(key).is_none() {
-                // A whole-frontmatter rewrite must preserve existing source configuration keys.
                 return Ok(None);
             }
         }
     }
     let config = OrderedYaml::config(&config, &order);
-    let new_fields = FrontmatterYaml {
-        existing: None,
-        config: &config,
-    };
-    let newline = newline_for_source_cancellable(source, cancellation)?;
-    cancellation.checkpoint()?;
     let Some(frontmatter_evidence) = evidence.frontmatter.as_ref() else {
         let insert_span = evidence.config_insert_span;
         if insert_span.start != insert_span.end || insert_span.end > source.len() {
             return Ok(None);
         }
-        cancellation.checkpoint()?;
-        let replacement = frontmatter_document_cancellable(&new_fields, "", newline, cancellation)?;
-        cancellation.checkpoint()?;
+        let newline = newline_for_source_cancellable(source, cancellation)?;
+        let Some(body) = write_config_cancellable(&config, false, cancellation)? else {
+            return Ok(None);
+        };
+        let replacement = frontmatter_document_cancellable(&body, newline, cancellation)?;
         return Ok(replacement.map(|replacement| FrontmatterEdit {
             span: insert_span,
             replacement,
         }));
     };
     let full_span = frontmatter_evidence.full_span;
-    let body_span = frontmatter_evidence.body_span;
-    let Some(frontmatter_source) = source.get(full_span.start..full_span.end) else {
-        return Ok(None);
-    };
-    if source.get(body_span.start..body_span.end).is_none()
-        || full_span.end.saturating_sub(full_span.start) > MAX_FRONTMATTER_MIGRATION_INPUT_BYTES
-    {
-        return Ok(None);
-    }
-    cancellation.checkpoint()?;
-
+    let frontmatter_source = &source[full_span.start..full_span.end];
     let newline = newline_for_source_cancellable(frontmatter_source, cancellation)?;
-    if !frontmatter_evidence.has_config {
-        let insert_span = evidence.config_insert_span;
-        if insert_span.start != insert_span.end || insert_span.end > source.len() {
-            return Ok(None);
-        }
-        let replacement = frontmatter_config_insertion_cancellable(
-            source,
-            body_span,
-            frontmatter_evidence.indent.as_str(),
-            &new_fields,
-            newline,
-            cancellation,
-        )?;
-        cancellation.checkpoint()?;
-        return Ok(replacement.map(|replacement| FrontmatterEdit {
-            span: insert_span,
-            replacement,
-        }));
-    }
-    if !frontmatter_evidence.rewrite_safe {
-        return Ok(None);
-    }
-
-    let Some(fields) = frontmatter_evidence.fields.as_ref() else {
-        return Ok(None);
-    };
-    let Some(fields) = fields
-        .clone_value_bounded_controlled(
-            MAX_FRONTMATTER_MIGRATION_MATERIALIZED_BYTES,
-            MAX_FRONTMATTER_MIGRATION_NESTING_DEPTH,
-            cancellation.operation_control(),
-        )
-        .map_err(|_| AnalysisCancelled)?
-    else {
-        return Ok(None);
-    };
-    let fields = MermaidConfig::from_value(fields);
-    let (Some(existing_fields), Some(order)) =
-        (fields.as_value().as_object(), order.frontmatter.as_ref())
-    else {
-        return Ok(None);
-    };
-    let Some(authored_fields) = order.value.as_object() else {
-        return Ok(None);
-    };
-    if !existing_fields.contains_key("config")
-        || existing_fields.len() != authored_fields.len()
-        || existing_fields
-            .keys()
-            .any(|key| !authored_fields.contains_key(key))
-    {
-        return Ok(None);
-    }
-
-    cancellation.checkpoint()?;
-    let replacement = frontmatter_document_cancellable(
-        &FrontmatterYaml {
-            existing: Some((existing_fields, order.view())),
-            config: &config,
-        },
-        frontmatter_evidence.indent.as_str(),
-        newline,
-        cancellation,
-    )?;
-    cancellation.checkpoint()?;
-    Ok(replacement.map(|replacement| FrontmatterEdit {
-        span: full_span,
-        replacement,
-    }))
-}
-
-struct FrontmatterYaml<'a> {
-    existing: Option<(&'a Map<String, Value>, OrderedJsonRef<'a>)>,
-    config: &'a OrderedYaml<'a>,
-}
-
-impl Serialize for FrontmatterYaml<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let Some((existing, order)) = self.existing else {
-            let mut map = serializer.serialize_map(Some(1))?;
-            map.serialize_entry("config", self.config)?;
-            return map.end();
-        };
-        let mut map = serializer.serialize_map(Some(existing.len()))?;
-        for (key, source) in order.entries() {
-            if key == "config" {
-                map.serialize_entry(key, self.config)?;
-            } else {
-                map.serialize_entry(key, &OrderedYaml::field(&existing[key], source))?;
+    let indent = &frontmatter_evidence.indent;
+    let (span, replacement) = match &frontmatter_evidence.edit {
+        MigrationFrontmatterEdit::Insert(_) => {
+            let insert_span = evidence.config_insert_span;
+            if insert_span.start != insert_span.end || insert_span.end > source.len() {
+                return Ok(None);
             }
+            let Some(body) = write_config_cancellable(&config, false, cancellation)? else {
+                return Ok(None);
+            };
+            let replacement = frontmatter_config_insertion_cancellable(
+                source,
+                frontmatter_evidence.body_span,
+                indent,
+                &body,
+                newline,
+                cancellation,
+            )?;
+            (insert_span, replacement)
         }
-        map.end()
-    }
+        MigrationFrontmatterEdit::Replace(replacement) => {
+            let Some(value) = write_config_cancellable(&config, true, cancellation)? else {
+                return Ok(None);
+            };
+            let text = frontmatter_body_with_indent_cancellable(
+                &value,
+                "",
+                indent,
+                newline,
+                cancellation,
+            )?;
+            (replacement.value_span(), text)
+        }
+    };
+    cancellation.checkpoint()?;
+    Ok(replacement.map(|replacement| FrontmatterEdit { span, replacement }))
 }
 
 fn frontmatter_config_insertion_cancellable(
     source: &str,
     body_span: SourceSpan,
     indent: &str,
-    fields: &FrontmatterYaml<'_>,
+    body: &str,
     newline: &str,
     cancellation: &AnalysisCancellationToken,
 ) -> Result<Option<String>, AnalysisCancelled> {
-    let Some(body) = frontmatter_body_cancellable(fields, cancellation)? else {
-        return Ok(None);
-    };
     let Some(indented_body) =
-        frontmatter_body_with_indent_cancellable(&body, indent, newline, cancellation)?
+        frontmatter_body_with_indent_cancellable(body, indent, indent, newline, cancellation)?
     else {
         return Ok(None);
     };
@@ -454,121 +379,30 @@ fn is_whitespace_cancellable(
     Ok(trim_start_cancellable(input, cancellation)?.is_empty())
 }
 
-fn frontmatter_document_cancellable(
-    fields: &FrontmatterYaml<'_>,
-    indent: &str,
-    newline: &str,
-    cancellation: &AnalysisCancellationToken,
-) -> Result<Option<String>, AnalysisCancelled> {
-    let Some(body) = frontmatter_body_cancellable(fields, cancellation)? else {
-        return Ok(None);
-    };
-    frontmatter_document_with_indent_cancellable(&body, indent, newline, cancellation)
-}
-
-fn frontmatter_body_cancellable(
-    fields: &FrontmatterYaml<'_>,
+fn write_config_cancellable(
+    config: &OrderedYaml<'_>,
+    value_only: bool,
     cancellation: &AnalysisCancellationToken,
 ) -> Result<Option<String>, AnalysisCancelled> {
     cancellation.checkpoint()?;
-    // The serializer does not expose an inner parse-control hook. The writer caps retained output
-    // length and checkpoints at output-chunk boundaries; input size, materialization, and nesting
-    // bounds keep serializer-internal scalar work finite during this atomic traversal.
-    let mut writer = BoundedYamlWriter::new(cancellation);
+    let mut writer = YamlWriter::new(cancellation);
     #[cfg(test)]
     crate::test_support::record_fix_serialization();
-    let serialization = serde_saphyr::to_fmt_writer(&mut writer, fields);
-    let failure = writer.failure;
-    let serialized = writer.text;
-    match failure {
-        Some(BoundedWriteFailure::Cancelled) => return Err(AnalysisCancelled),
-        Some(BoundedWriteFailure::Limit | BoundedWriteFailure::Allocation) => return Ok(None),
-        None if serialization.is_err() => return Ok(None),
-        None => {}
-    }
-    cancellation.checkpoint()?;
-
-    let body = serialized.strip_prefix("---\n").unwrap_or(&serialized);
-    let body = body.strip_suffix("...\n").unwrap_or(body);
-    let trailing_newline = usize::from(!body.ends_with('\n'));
-    let Some(required_len) = body.len().checked_add(trailing_newline) else {
-        return Ok(None);
+    let result = if value_only {
+        writer.write_value_fragment(0, config)
+    } else {
+        writer.write_entry("config", config)
     };
-    if required_len > MAX_FRONTMATTER_MIGRATION_OUTPUT_BYTES {
-        return Ok(None);
-    }
-
-    let mut normalized = String::new();
-    if normalized.try_reserve_exact(required_len).is_err() {
-        return Ok(None);
-    }
-    normalized.push_str(body);
-    if trailing_newline != 0 {
-        normalized.push('\n');
-    }
-    cancellation.checkpoint()?;
-    Ok(Some(normalized))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BoundedWriteFailure {
-    Cancelled,
-    Limit,
-    Allocation,
-}
-
-struct BoundedYamlWriter<'a> {
-    text: String,
-    cancellation: &'a AnalysisCancellationToken,
-    failure: Option<BoundedWriteFailure>,
-    next_checkpoint: usize,
-}
-
-impl<'a> BoundedYamlWriter<'a> {
-    fn new(cancellation: &'a AnalysisCancellationToken) -> Self {
-        Self {
-            text: String::new(),
-            cancellation,
-            failure: None,
-            next_checkpoint: REWRITE_SCAN_CHECKPOINT_BYTES,
-        }
-    }
-
-    fn fail(&mut self, failure: BoundedWriteFailure) -> std::fmt::Result {
-        self.failure = Some(failure);
-        Err(std::fmt::Error)
-    }
-}
-
-impl std::fmt::Write for BoundedYamlWriter<'_> {
-    fn write_str(&mut self, value: &str) -> std::fmt::Result {
-        if self.failure.is_some() {
-            return Err(std::fmt::Error);
-        }
-        let Some(required_len) = self.text.len().checked_add(value.len()) else {
-            return self.fail(BoundedWriteFailure::Limit);
-        };
-        if required_len > MAX_FRONTMATTER_MIGRATION_OUTPUT_BYTES {
-            return self.fail(BoundedWriteFailure::Limit);
-        }
-        while required_len >= self.next_checkpoint {
-            if self.cancellation.checkpoint().is_err() {
-                return self.fail(BoundedWriteFailure::Cancelled);
-            }
-            self.next_checkpoint = self
-                .next_checkpoint
-                .saturating_add(REWRITE_SCAN_CHECKPOINT_BYTES);
-        }
-        if self.text.try_reserve(value.len()).is_err() {
-            return self.fail(BoundedWriteFailure::Allocation);
-        }
-        self.text.push_str(value);
-        Ok(())
+    match result {
+        Ok(()) => writer.finish().map(Some),
+        Err(WriteFailure::Cancelled) => Err(AnalysisCancelled),
+        Err(WriteFailure::Limit) => Ok(None),
     }
 }
 
 fn frontmatter_body_with_indent_cancellable(
     body: &str,
+    first_indent: &str,
     indent: &str,
     newline: &str,
     cancellation: &AnalysisCancellationToken,
@@ -579,7 +413,9 @@ fn frontmatter_body_with_indent_cancellable(
         if index > 0 && !document.push_str(newline) {
             return Ok(None);
         }
-        if !document.push_str(indent) || !document.push_str(line.trim_end_matches('\n')) {
+        if !document.push_str(if index == 0 { first_indent } else { indent })
+            || !document.push_str(line.trim_end_matches('\n'))
+        {
             return Ok(None);
         }
     }
@@ -587,23 +423,22 @@ fn frontmatter_body_with_indent_cancellable(
     Ok(Some(document.finish()))
 }
 
-fn frontmatter_document_with_indent_cancellable(
+fn frontmatter_document_cancellable(
     body: &str,
-    indent: &str,
     newline: &str,
     cancellation: &AnalysisCancellationToken,
 ) -> Result<Option<String>, AnalysisCancelled> {
     let mut document = BoundedReplacement::new();
-    if !document.push_str(indent) || !document.push_str("---") || !document.push_str(newline) {
+    if !document.push_str("---") || !document.push_str(newline) {
         return Ok(None);
     }
     for line in body.split_terminator('\n') {
         checkpoint_long_slice(line, cancellation)?;
-        if !document.push_str(indent) || !document.push_str(line) || !document.push_str(newline) {
+        if !document.push_str(line) || !document.push_str(newline) {
             return Ok(None);
         }
     }
-    if !document.push_str(indent) || !document.push_str("---") || !document.push_str(newline) {
+    if !document.push_str("---") || !document.push_str(newline) {
         return Ok(None);
     }
     cancellation.checkpoint()?;
@@ -805,22 +640,6 @@ mod tests {
     }
 
     #[test]
-    fn bounded_yaml_writer_observes_cancellation_across_output_chunks() {
-        let cancellation = AnalysisCancellationToken::new();
-        cancellation.cancel_after_checkpoints(1);
-        let mut writer = BoundedYamlWriter::new(&cancellation);
-
-        assert!(
-            std::fmt::Write::write_str(
-                &mut writer,
-                &"x".repeat(REWRITE_SCAN_CHECKPOINT_BYTES * 3),
-            )
-            .is_err()
-        );
-        assert_eq!(writer.failure, Some(BoundedWriteFailure::Cancelled));
-    }
-
-    #[test]
     fn frontmatter_migration_skips_oversized_existing_frontmatter() {
         let oversized = "x".repeat(MAX_FRONTMATTER_MIGRATION_INPUT_BYTES + 1);
         let source = format!("---\nnotes: {oversized}\n---\nflowchart TD\nA-->B\n");
@@ -923,7 +742,7 @@ mod tests {
     }
 
     #[test]
-    fn serde_saphyr_rewrite_preserves_yaml_values_order_and_document_shape() {
+    fn yaml_rewrite_preserves_values_order_and_document_shape() {
         assert_eq!(
             Value::Object(
                 parse_frontmatter_yaml_fields("value: \u{a0}42").expect("parse YAML scalar"),
@@ -931,7 +750,7 @@ mod tests {
             serde_json::json!({ "value": "\u{a0}42" })
         );
         let source = concat!(
-            "---\nconfig:\n  flowchart:\n    authored:\n",
+            "---\nconfig:\n  themeVariables:\n    authored:\n",
             "      quoted_true: 'true'\n",
             "      quoted_null: 'null'\n",
             "      quoted_number: '001'\n",
@@ -944,7 +763,7 @@ mod tests {
         );
         let source_map = SourceMap::new(source);
         let config = serde_json::json!({
-            "flowchart": { "authored": {
+            "themeVariables": { "authored": {
                 "quoted_true": "true",
                 "quoted_null": "null",
                 "quoted_number": "001",
@@ -1193,10 +1012,10 @@ mod tests {
         let notes = format!("notes: {}0{}", "[".repeat(depth), "]".repeat(depth));
         for (existing, init, slot, value) in [
             (
-                "flowchart-v2: {wrappingWidth: [{width: 10, height: 20}]}",
+                "flowchart-v2: {subGraphTitleMargin: [{top: 10, bottom: 20}]}",
                 "{theme: 'dark'}",
-                "/flowchart/wrappingWidth",
-                serde_json::json!([{"width": 10, "height": 20}]),
+                "/flowchart/subGraphTitleMargin",
+                serde_json::json!([{"top": 10, "bottom": 20}]),
             ),
             (
                 "displayMode: compact",
@@ -1245,8 +1064,8 @@ mod tests {
         let depth = MAX_FRONTMATTER_MIGRATION_NESTING_DEPTH + 1;
         let deep = format!("{}0{}", "[".repeat(depth), "]".repeat(depth));
         let source = format!(
-            "---\nflowchart-v2: {{themeVariables: {{fontSize: {deep}}}}}\n---\n\
-             %%{{ init: {{flowchart: {{themeVariables: {{fontSize: 12}}}}}} }}%%\nflowchart TD\nA-->B\n"
+            "---\nflowchart-v2: {{subGraphTitleMargin: {{top: {deep}}}}}\n---\n\
+             %%{{ init: {{flowchart: {{subGraphTitleMargin: {{top: 12}}}}}} }}%%\nflowchart TD\nA-->B\n"
         );
         let original =
             crate::test_support::capture_source_metadata(&source).expect("original source");
@@ -1254,7 +1073,7 @@ mod tests {
             original
                 .config
                 .as_value()
-                .pointer("/flowchart/themeVariables/fontSize"),
+                .pointer("/flowchart/subGraphTitleMargin/top"),
             Some(&serde_json::json!(12)),
         );
         let source_map = SourceMap::new(source.as_str());
@@ -1277,11 +1096,61 @@ mod tests {
     }
 
     #[test]
-    fn init_directive_migration_skips_lossy_config_rewrite_for_commented_frontmatter() {
-        let source = "---\n# keep rationale\ntitle: Demo\nconfig:\n  theme: default\n---\n%%{ init: {\"theme\":\"dark\"} }%%\nflowchart TD\nA-->B\n";
-        let source_map = SourceMap::new(source);
+    fn init_directive_migration_rewrites_only_the_existing_config_value() {
+        for newline in ["\n", "\r\n", "\r"] {
+            for value in ["", "  ", " {}", "\n    theme: default  "] {
+                let before =
+                    "\u{feff}  ---\n  # keep rationale\n  'config' :".replace('\n', newline);
+                let after = concat!(
+                    "\n  # keep this too\n",
+                    "  title: |-\n    <span title=\"雪\">🚀</span>\n",
+                    "  custom: &notes {z: 1, a: 2}\n  retained: *notes\n  ---\n",
+                )
+                .replace('\n', newline);
+                let source = format!(
+                    "{before}{}{after}%%{{ init: {{theme: 'dark'}} }}%%{newline}flowchart TD{newline}A-->B{newline}",
+                    value.replace('\n', newline),
+                );
+                let source_map = SourceMap::new(source.as_str());
+                let fix = migration_fix(&source, &source_map).expect("scoped config edit");
+                let start = before.len();
+                let end = start + value.replace('\n', newline).len();
+                assert_eq!(fix.edits[0].span, source_map.span(start, end).unwrap());
+                let edited = apply_fix(&source, &fix);
+                assert_eq!(
+                    edited,
+                    format!(
+                        "{before}{newline}    theme: dark{after}flowchart TD{newline}A-->B{newline}"
+                    )
+                );
+                let original = crate::test_support::capture_source_metadata(&source).unwrap();
+                let migrated = crate::test_support::capture_source_metadata(&edited).unwrap();
+                assert_eq!(migrated.title, original.title);
+                assert_eq!(migrated.config.as_value(), original.config.as_value());
+            }
+        }
+    }
 
-        assert!(migration_fix(source, &source_map).is_none());
+    #[test]
+    fn init_directive_migration_keeps_indented_comments_outside_new_multiline_values() {
+        let source = concat!(
+            "---\nconfig: {theme: default}\n",
+            "      # Keep this after the config value.\n",
+            "title: Demo\n---\n",
+            "%%{ init: {flowchart: {curve: \"basis\\nlinear\"}} }%%\n",
+            "flowchart TD\nA-->B\n",
+        );
+        let original = crate::test_support::capture_source_metadata(source).unwrap();
+        assert_eq!(
+            original.config.get_path(&["flowchart", "curve"]),
+            Some(&Value::from("basis\nlinear"))
+        );
+        let fix = migration_fix(source, &SourceMap::new(source)).expect("scoped config edit");
+        let edited = apply_fix(source, &fix);
+        let migrated = crate::test_support::capture_source_metadata(&edited).unwrap();
+        assert_eq!(migrated.config, original.config, "{edited}");
+        assert!(edited.contains("\n      # Keep this after the config value.\ntitle: Demo\n"));
+        assert!(edited.contains("    curve: \"basis\\nlinear\"\n"));
     }
 
     #[test]
@@ -1296,30 +1165,67 @@ mod tests {
     }
 
     #[test]
-    fn init_directive_migration_ignores_non_string_frontmatter_keys_without_dropping_fields() {
-        let source = "---\ntitle: Demo\n? [non, string, key]\n: ignored\ncustom: keep\nconfig:\n  theme: default\n---\n%%{ init: {\"theme\":\"dark\"} }%%\nflowchart TD\nA-->B\n";
-        let source_map = SourceMap::new(source);
-
-        assert!(migration_fix(source, &source_map).is_none());
-    }
-
-    #[test]
-    fn init_directive_migration_skips_lossy_config_rewrite_for_block_scalar_frontmatter() {
-        let source = "---\ntitle: Demo\nnotes: |\n  keep exact text\nconfig:\n  theme: default\n---\n%%{ init: {\"theme\":\"dark\"} }%%\nflowchart TD\nA-->B\n";
-        let source_map = SourceMap::new(source);
-
-        assert!(migration_fix(source, &source_map).is_none());
-    }
-
-    #[test]
-    fn init_directive_migration_skips_lossy_config_rewrite_for_flow_style_complex_keys() {
-        for source in [
-            "---\ntitle: Demo\n[non, string, key]: ignored\nconfig:\n  theme: default\n---\n%%{ init: {\"theme\":\"dark\"} }%%\nflowchart TD\nA-->B\n",
-            "---\ntitle: Demo\nmetadata:\n  [non, string, key]: ignored\nconfig:\n  theme: default\n---\n%%{ init: {\"theme\":\"dark\"} }%%\nflowchart TD\nA-->B\n",
+    fn init_directive_migration_protects_yaml_inside_the_config_value() {
+        for value in [
+            "\n  # keep rationale\n  theme: default",
+            "\n  theme: default # keep rationale",
+            "\n  theme: |-\n    default",
+            "\n  ? [non, string, key]\n  : ignored\n  theme: default",
+            " &opts {theme: default}",
+            " !!map {theme: default}",
         ] {
-            let source_map = SourceMap::new(source);
+            let source = format!(
+                "---\nconfig:{value}\n---\n%%{{ init: {{theme: 'dark'}} }}%%\nflowchart TD\nA-->B\n"
+            );
+            let source_map = SourceMap::new(source.as_str());
+            assert!(migration_fix(&source, &source_map).is_none(), "{value:?}");
+        }
+    }
 
-            assert!(migration_fix(source, &source_map).is_none());
+    #[test]
+    fn init_directive_migration_preserves_complex_keys_outside_config() {
+        for prefix in [
+            "? [non, string, key]\n: ignored\n",
+            "[non, string, key]: ignored\n",
+            "metadata:\n  [non, string, key]: ignored\n",
+        ] {
+            let source = format!(
+                "---\n{prefix}config: {{theme: default}}\n---\n%%{{ init: {{theme: 'dark'}} }}%%\nflowchart TD\nA-->B\n"
+            );
+            let source_map = SourceMap::new(source.as_str());
+            let fix = migration_fix(&source, &source_map).expect("scoped config edit");
+            assert_eq!(
+                apply_fix(&source, &fix),
+                format!("---\n{prefix}config:\n  theme: dark\n---\nflowchart TD\nA-->B\n")
+            );
+        }
+    }
+
+    #[test]
+    fn init_directive_migration_keeps_root_compatibility_values_in_place() {
+        let header =
+            "---\nflowchart-v2: {nodeSpacing: 9, curve: basis} # keep\ndisplayMode: compact\n";
+        let source = format!(
+            "{header}config: {{theme: default}}\n---\n%%{{ init: {{theme: 'dark'}} }}%%\nflowchart TD\nA-->B\n"
+        );
+        let source_map = SourceMap::new(source.as_str());
+        let fix = migration_fix(&source, &source_map).expect("compatible config edit");
+        let edited = apply_fix(&source, &fix);
+        let original = crate::test_support::capture_source_metadata(&source).unwrap();
+        let migrated = crate::test_support::capture_source_metadata(&edited).unwrap();
+        assert!(edited.starts_with(header));
+        assert_eq!(migrated.config.as_value(), original.config.as_value());
+        assert!(edited.contains("  flowchart:\n    nodeSpacing: 9\n    curve: basis\n"));
+
+        for header in [
+            "flowchart-v2: {subGraphTitleMargin: [{top: 10, bottom: 20}]}",
+            "displayMode: compact",
+        ] {
+            let source = format!(
+                "---\n{header}\nconfig: {{theme: default}}\n---\n%%{{ init: {{theme: 'dark', gantt: {{displayMode: 'accurate'}}}} }}%%\nflowchart TD\nA-->B\n"
+            );
+            let source_map = SourceMap::new(source.as_str());
+            assert!(migration_fix(&source, &source_map).is_none(), "{header}");
         }
     }
 
@@ -1327,10 +1233,10 @@ mod tests {
     fn init_directive_migration_preserves_effective_diagram_config() {
         let source = concat!(
             "---\nconfig:\n  flowchart:\n    curve: basis\n    diagramPadding: 8\n",
-            "    wrappingWidth:\n      - 1\n      - width: 10\n        height: 20\n  look: classic\n",
+            "    subGraphTitleMargin:\n      - 1\n      - top: 10\n        bottom: 20\n  look: classic\n",
             "custom:\n  - zebra: true\n    alpha: null\n---\n",
             "%%{ initialize: {\"theme\":\"dark\",\"flowchart\":{\"htmlLabels\":false,\"curve\":\"linear\",",
-            "\"wrappingWidth\":[1,2,{\"height\":20,\"width\":10}]}} }%%\n",
+            "\"subGraphTitleMargin\":[1,2,{\"bottom\":20,\"top\":10}]}} }%%\n",
             "%%{ init: {\"fontSize\":16,\"flowchart\":{\"nodeSpacing\":20,\"htmlLabels\":true}} }%%\n",
             "flowchart TD\nA-->B\n",
         );
@@ -1348,17 +1254,15 @@ mod tests {
             migrated
                 .config
                 .as_value()
-                .pointer("/flowchart/wrappingWidth"),
-            Some(
-                &serde_json::json!([1, {"width": 10, "height": 20}, 2, {"height": 20, "width": 10}])
-            )
+                .pointer("/flowchart/subGraphTitleMargin"),
+            Some(&serde_json::json!([1, {"top": 10, "bottom": 20}, 2, {"bottom": 20, "top": 10}]))
         );
         assert!(!edited.contains("%%{"));
         let ordered_keys = [
             "flowchart:",
             "curve:",
             "diagramPadding:",
-            "wrappingWidth:",
+            "subGraphTitleMargin:",
             "htmlLabels:",
             "nodeSpacing:",
             "look:",
@@ -1373,13 +1277,13 @@ mod tests {
             positions.windows(2).all(|pair| pair[0] < pair[1]),
             "{edited}"
         );
-        let widths: Vec<_> = edited.match_indices("width:").map(|(pos, _)| pos).collect();
-        let heights: Vec<_> = edited
-            .match_indices("height:")
+        let tops: Vec<_> = edited.match_indices("top:").map(|(pos, _)| pos).collect();
+        let bottoms: Vec<_> = edited
+            .match_indices("bottom:")
             .map(|(pos, _)| pos)
             .collect();
         assert!(
-            matches!((widths.as_slice(), heights.as_slice()), ([w1, w2], [h1, h2]) if w1 < h1 && h1 < h2 && h2 < w2),
+            matches!((tops.as_slice(), bottoms.as_slice()), ([t1, t2], [b1, b2]) if t1 < b1 && b1 < b2 && b2 < t2),
             "{edited}"
         );
     }

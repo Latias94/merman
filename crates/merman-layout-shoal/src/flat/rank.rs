@@ -1,8 +1,95 @@
-//! Feasible integer ranks for a component's already oriented edges.
+//! Feasible integer ranks and boundary orientation/normalization for a component.
 
-use super::{BoundaryRank, Csr, Link, boundary};
+use super::{BoundaryRank, Csr, Link, acyclic};
 use crate::work::{LayoutResult, Work, filled, reserved};
-use crate::{NodeSpec, RankPolicy, WorkError};
+use crate::{LayoutError, NodeSpec, Options, RankPolicy, WorkError};
+
+pub(super) fn orient(
+    nodes: &[NodeSpec],
+    links: &[Link],
+    boundaries: bool,
+    options: &Options,
+    work: &mut Work<'_>,
+) -> LayoutResult<acyclic::Orientation> {
+    if !boundaries {
+        return acyclic::orient(nodes, links, options.cycle_policy, work);
+    }
+    work.charge(links.len())?;
+    let mut directed = reserved(links.len())?;
+    for &link in links {
+        work.visit(1)?;
+        let from = nodes[link.from as usize].boundary;
+        let to = nodes[link.to as usize].boundary;
+        if from.is_some() && from == to {
+            return Err(LayoutError::InvalidInput(
+                "edge joins ports on the same boundary rank",
+            ));
+        }
+        let flip = from == Some(BoundaryRank::End) || to == Some(BoundaryRank::Start);
+        directed.push(if flip { link.flipped() } else { link });
+    }
+    let mut orientation = acyclic::orient(nodes, &directed, options.cycle_policy, work)?;
+    for ((back, original), arc) in orientation.reversed.iter_mut().zip(links).zip(directed) {
+        work.visit(1)?;
+        *back ^= original.from != arc.from;
+    }
+    Ok(orientation)
+}
+
+fn normalize_boundaries(
+    nodes: &[NodeSpec],
+    arcs: &[Link],
+    rank: &mut [u64],
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
+    let (mut low, mut high) = (u64::MAX, 0);
+    let (mut before, mut after) = (0, 0);
+    for (node, &value) in nodes.iter().zip(rank.iter()) {
+        work.visit(1)?;
+        match node.boundary {
+            Some(BoundaryRank::Start) => before = 1,
+            Some(BoundaryRank::End) => after = 1,
+            None => {
+                low = low.min(value);
+                high = high.max(value);
+            }
+        }
+    }
+    if low == u64::MAX {
+        low = 0;
+        after = 0;
+    }
+    let mut through = 0;
+    for arc in arcs {
+        work.visit(1)?;
+        let (from, to) = (arc.from as usize, arc.to as usize);
+        let span = u64::from(arc.span.max(1));
+        match (nodes[from].boundary, nodes[to].boundary) {
+            (Some(BoundaryRank::Start), None) => {
+                before = before.max(span.saturating_sub(rank[to] - low))
+            }
+            (None, Some(BoundaryRank::End)) => {
+                after = after.max(span.saturating_sub(high - rank[from]))
+            }
+            (Some(BoundaryRank::Start), Some(BoundaryRank::End)) => through = through.max(span),
+            _ => {}
+        }
+    }
+    let end = (high - low)
+        .checked_add(before)
+        .and_then(|v| v.checked_add(after))
+        .ok_or(WorkError::ArithmeticOverflow)?
+        .max(through);
+    for (node, value) in nodes.iter().zip(rank) {
+        work.visit(1)?;
+        *value = match node.boundary {
+            Some(BoundaryRank::Start) => 0,
+            Some(BoundaryRank::End) => end,
+            None => (*value - low) + before,
+        };
+    }
+    Ok(())
+}
 
 struct Dag<'a> {
     arcs: &'a [Link],
@@ -15,7 +102,8 @@ pub(super) fn assign(
     arcs: &[Link],
     topo: &[u32],
     policy: RankPolicy,
-    boundaries: Option<&[NodeSpec]>,
+    nodes: Option<&[NodeSpec]>,
+    boundaries: bool,
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<u64>> {
     let dag = Dag {
@@ -25,7 +113,7 @@ pub(super) fn assign(
     };
     work.charge(n)?;
     let mut rank = filled(n, 0_u64)?;
-    if let Some(nodes) = boundaries {
+    if boundaries && let Some(nodes) = nodes {
         for (value, node) in rank.iter_mut().zip(nodes) {
             work.visit(1)?;
             *value = u64::from(node.boundary != Some(BoundaryRank::Start));
@@ -42,7 +130,7 @@ pub(super) fn assign(
             rank[edge.to as usize] = rank[edge.to as usize].max(lower);
         }
     }
-    if arcs.is_empty() && boundaries.is_none() {
+    if arcs.is_empty() && !boundaries {
         return Ok(rank);
     }
     for pass in 0..8 {
@@ -63,10 +151,111 @@ pub(super) fn assign(
     {
         simplex(&dag, &mut rank, max_pivots, work)?;
     }
-    if let Some(nodes) = boundaries {
-        boundary::normalize(nodes, arcs, &mut rank, work)?;
+    if let Some(nodes) = nodes
+        && !arcs.is_empty()
+    {
+        adjust_zero_slack_hints(&dag, nodes, topo, &mut rank, work)?;
+    }
+    if boundaries && let Some(nodes) = nodes {
+        normalize_boundaries(nodes, arcs, &mut rank, work)?;
     }
     Ok(rank)
+}
+
+/// Move hinted nodes within their feasible interval `[lo, hi]` only when doing so has zero
+/// impact on weighted edge length (`in_weight == out_weight`), preserving prior rank bands.
+fn adjust_zero_slack_hints(
+    dag: &Dag<'_>,
+    nodes: &[NodeSpec],
+    topo: &[u32],
+    rank: &mut [u64],
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
+    // The linear scan of `nodes` is already covered by `work.charge(n)` in `assign`.
+    let hinted = nodes
+        .iter()
+        .filter(|node| node.boundary.is_none() && node.order_rank().is_some())
+        .count();
+    if hinted == 0 {
+        return Ok(());
+    }
+    work.charge(hinted)?;
+    let mut deltas = reserved(hinted)?;
+    for (v, node) in nodes.iter().enumerate() {
+        work.visit(1)?;
+        if node.boundary.is_none()
+            && let Some(hint_rank) = node.order_rank()
+        {
+            deltas.push(i128::from(rank[v]) - i128::from(hint_rank));
+        }
+    }
+    work.charge_sort(deltas.len())?;
+    deltas.sort_unstable();
+    let mut modal_delta = 0i128;
+    let mut best_count = 0usize;
+    for chunk in deltas.chunk_by(|a, b| a == b) {
+        work.visit(1)?;
+        let count = chunk.len();
+        let delta = chunk[0];
+        if count > best_count
+            || (count == best_count && (delta.abs(), delta) < (modal_delta.abs(), modal_delta))
+        {
+            best_count = count;
+            modal_delta = delta;
+        }
+    }
+    let mut moved_editor = false;
+    let n = topo.len();
+    for pass in 0..4 {
+        let mut changed = false;
+        for i in 0..n {
+            let v = topo[if pass % 2 == 0 { i } else { n - 1 - i }];
+            let idx = v as usize;
+            let node = &nodes[idx];
+            if node.boundary.is_some() {
+                continue;
+            }
+            let Some(hint_rank) = node.order_rank() else {
+                continue;
+            };
+            let preds = dag.pred.at(v);
+            let succs = dag.succ.at(v);
+            if preds.is_empty() || succs.is_empty() {
+                continue;
+            }
+            work.visit(preds.len() + succs.len() + 1)?;
+            let mut lo = 0u64;
+            let mut in_weight = 0.0_f64;
+            for &id in preds {
+                let e = &dag.arcs[id as usize];
+                lo = lo.max(rank[e.from as usize].saturating_add(u64::from(e.span.max(1))));
+                in_weight += f64::from(e.weight);
+            }
+            let mut hi = u64::MAX;
+            let mut out_weight = 0.0_f64;
+            for &id in succs {
+                let e = &dag.arcs[id as usize];
+                hi = hi.min(rank[e.to as usize].saturating_sub(u64::from(e.span.max(1))));
+                out_weight += f64::from(e.weight);
+            }
+            if in_weight > 0.0 && in_weight == out_weight && lo < hi {
+                let target = (i128::from(hint_rank) + modal_delta)
+                    .clamp(i128::from(lo), i128::from(hi)) as u64;
+                if target != rank[idx] {
+                    rank[idx] = target;
+                    changed = true;
+                    moved_editor |= node.editor_order_hint().is_some();
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    if moved_editor {
+        work.editor_choice = true;
+    }
+    Ok(())
 }
 
 impl Dag<'_> {
@@ -358,6 +547,7 @@ mod tests {
             &topo,
             policy,
             None,
+            false,
             &mut Work::new(&mut NoopWorkControl),
         )
         .unwrap()
@@ -502,6 +692,296 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    mod boundary_tests {
+        use crate::flat::{self, BoundaryRank, Expanded, Kind, prepare_component, validate};
+        use crate::work::Work;
+        use crate::{
+            CyclePolicy, Direction, EdgeSpec, Graph, NodeId, NodeSpec, NoopWorkControl, Options,
+            OrderHint, PortSideHint, RankPolicy, Side, Size,
+        };
+
+        fn node(seq: u32) -> NodeSpec {
+            NodeSpec::new(
+                Size {
+                    width: 80.,
+                    height: 40.,
+                },
+                seq,
+            )
+        }
+
+        fn port(seq: u32, rank: BoundaryRank, key: f64) -> NodeSpec {
+            let mut port = NodeSpec::new(Size::default(), seq);
+            port.boundary = Some(rank);
+            port.order_hint = Some(OrderHint {
+                rank: 0,
+                cross_key: key,
+            });
+            port
+        }
+
+        fn edge(from: usize, to: usize) -> EdgeSpec {
+            EdgeSpec::new(NodeId(from as u32).into(), NodeId(to as u32).into())
+        }
+
+        #[test]
+        fn true_ports_share_extreme_ranks_on_disconnected_islands_and_survive_both_fas_policies() {
+            use BoundaryRank::{End, Start};
+            let mut graph = Graph {
+                nodes: vec![
+                    node(0),
+                    node(1),
+                    node(2),
+                    node(3),
+                    port(4, Start, 0.),
+                    port(5, Start, 1.),
+                    port(6, End, 0.),
+                    port(7, End, 1.),
+                ],
+                ..Graph::default()
+            };
+            graph.nodes[3].size = Size::default();
+            let pairs = [
+                (0, 1),
+                (1, 2),
+                (2, 0),
+                (0, 4),
+                (5, 3),
+                (2, 6),
+                (7, 3),
+                (1, 1),
+            ];
+            graph.edges.extend(pairs.map(|(a, b)| edge(a, b)));
+            for cycle_policy in [CyclePolicy::SccGreedyFas, CyclePolicy::SccDfs] {
+                for rank_policy in [
+                    RankPolicy::TightenedLongestPath,
+                    RankPolicy::BoundedNetworkSimplex { max_pivots: 64 },
+                ] {
+                    let options = Options {
+                        cycle_policy,
+                        rank_policy,
+                        ..Options::default()
+                    };
+                    let mut control = NoopWorkControl;
+                    let mut work = Work::new(&mut control);
+                    let components = validate::components(&graph, &options, &mut work).unwrap();
+                    assert_eq!(components.len(), 1);
+                    let mut g = Expanded::default();
+                    let (orientation, _) =
+                        prepare_component(&components[0], &graph, &options, &mut work, &mut g)
+                            .unwrap();
+                    assert_eq!(orientation.cyclic_sccs, 1);
+                    let flips: Vec<_> = flat::rank_spans_with_constraints(
+                        &graph.nodes,
+                        &pairs,
+                        &[],
+                        &options,
+                        &mut work,
+                    )
+                    .unwrap()
+                    .into_iter()
+                    .map(|span| span < 0)
+                    .collect();
+                    assert_eq!(&flips[..7], orientation.reversed);
+                    assert_eq!(&flips[3..], [true, false, false, true, false]);
+                    assert_eq!(g.layers[0], [4, 5]);
+                    assert_eq!(g.layers.last().unwrap(), &[6, 7]);
+                    assert_eq!(
+                        &g.kind[3..8],
+                        [
+                            Kind::Node,
+                            Kind::StartPort,
+                            Kind::StartPort,
+                            Kind::EndPort,
+                            Kind::EndPort
+                        ]
+                    );
+                    let last = g.rank[6];
+                    assert!(g.rank[..4].iter().all(|&rank| rank > 0 && rank < last));
+                    assert_eq!(g.rank[..4].iter().min(), Some(&1));
+                    assert_eq!(g.rank[..4].iter().max(), Some(&(last - 1)));
+                }
+            }
+        }
+
+        #[test]
+        fn boundary_normalization_preserves_large_minimum_spans_and_rejects_same_face_arcs() {
+            let mut graph = Graph {
+                nodes: vec![
+                    port(0, BoundaryRank::Start, 0.),
+                    node(1),
+                    port(2, BoundaryRank::End, 0.),
+                ],
+                edges: vec![edge(1, 0), edge(2, 1), edge(2, 0)],
+                ..Graph::default()
+            };
+            graph.edges[0].min_rank_span = u32::MAX;
+            graph.edges[1].min_rank_span = u32::MAX;
+            let options = Options::default();
+            let mut control = NoopWorkControl;
+            let mut work = Work::new(&mut control);
+            let mut g = Expanded::default();
+            let c = validate::components(&graph, &options, &mut work).unwrap();
+            prepare_component(&c[0], &graph, &options, &mut work, &mut g).unwrap();
+            let span = u64::from(u32::MAX);
+            assert_eq!(g.logical_rank, [0, span, 2 * span]);
+            graph.nodes[2].boundary = Some(BoundaryRank::Start);
+            assert!(matches!(
+                flat::rank_spans_with_constraints(
+                    &graph.nodes,
+                    &[(2, 0)],
+                    &[],
+                    &options,
+                    &mut work
+                ),
+                Err(crate::LayoutError::InvalidInput(_))
+            ));
+        }
+
+        #[test]
+        fn fixed_port_hints_and_lateral_pins_survive_crossing_reduction() {
+            let mut graph = Graph::default();
+            graph.nodes.extend((0..3).map(node));
+            for id in 0..3 {
+                graph.nodes[id].pin = id as i8 - 1;
+                graph
+                    .nodes
+                    .push(port(3 + id as u32, BoundaryRank::Start, -(id as f64)));
+            }
+            graph
+                .nodes
+                .extend((0..3).map(|i| port(i + 6, BoundaryRank::End, f64::from(i))));
+            for id in 0..3 {
+                graph.edges.extend([edge(3 + id, id), edge(id, 6 + id)]);
+            }
+            let options = Options::default();
+            let mut control = NoopWorkControl;
+            let mut work = Work::new(&mut control);
+            let c = validate::components(&graph, &options, &mut work).unwrap();
+            let mut g = Expanded::default();
+            let (_, crossings) =
+                prepare_component(&c[0], &graph, &options, &mut work, &mut g).unwrap();
+            assert_eq!(crossings, 3);
+            assert_eq!(g.layers, [vec![5, 4, 3], vec![0, 1, 2], vec![6, 7, 8]]);
+            for node in &mut graph.nodes[3..6] {
+                node.order_hint = None;
+            }
+            let c = validate::components(&graph, &options, &mut work).unwrap();
+            let (_, crossings) =
+                prepare_component(&c[0], &graph, &options, &mut work, &mut g).unwrap();
+            assert_eq!(crossings, 0);
+            assert_eq!(g.layers[0], [3, 4, 5]);
+        }
+
+        fn fan(direction: Direction) -> Graph {
+            let mut graph = Graph {
+                direction,
+                nodes: vec![
+                    node(0),
+                    port(1, BoundaryRank::Start, 0.),
+                    port(2, BoundaryRank::Start, 1.),
+                    port(3, BoundaryRank::End, 0.),
+                    port(4, BoundaryRank::End, 1.),
+                ],
+                edges: vec![edge(1, 0), edge(0, 2), edge(0, 3), edge(4, 0)],
+                ..Graph::default()
+            };
+            let contact = |side, offset| PortSideHint::FixedOffset {
+                side: flat::physical_side(direction, side),
+                offset,
+            };
+            graph.edges[0].target_port = contact(Side::Top, -1.);
+            graph.edges[1].source_port = contact(Side::Top, 1.);
+            graph.edges[2].source_port = contact(Side::Bottom, -1.);
+            graph.edges[3].target_port = contact(Side::Bottom, 1.);
+            graph
+        }
+
+        #[test]
+        fn aligned_boundary_routes_use_the_settled_attachment_and_port_gap_in_four_directions() {
+            let mut options = Options::default();
+            options.spacing.rank = 100.;
+            options.spacing.port_sep = 13.;
+            options.spacing.edge = 10.;
+            for direction in [
+                Direction::Down,
+                Direction::Up,
+                Direction::Right,
+                Direction::Left,
+            ] {
+                let graph = fan(direction);
+                let drawing = crate::layout(&graph, &options).unwrap();
+                let horizontal = matches!(direction, Direction::Right | Direction::Left);
+                let cross = |x, y| if horizontal { y } else { x };
+                let center = drawing.nodes[0].center();
+                let axis = cross(center.x, center.y);
+                for (i, geometry) in drawing.edges.iter().enumerate() {
+                    let at = axis + if i % 2 == 0 { -1. } else { 1. };
+                    assert!(
+                        geometry.points.iter().all(|p| cross(p.x, p.y) == at),
+                        "{direction:?} {geometry:?}"
+                    );
+                    let a = geometry.points.first().unwrap();
+                    let b = geometry.points.last().unwrap();
+                    assert_eq!(
+                        (a.x - b.x).abs() + (a.y - b.y).abs(),
+                        options.spacing.port_sep
+                    );
+                    let p = drawing.nodes[i + 1].center();
+                    assert_eq!(cross(p.x, p.y), at);
+                    assert_eq!(geometry.reversed_for_ranking, i == 1 || i == 3);
+                }
+            }
+        }
+
+        #[test]
+        fn a_boundary_row_with_reversed_attachments_keeps_its_complete_hint_order() {
+            let mut graph = fan(Direction::Down);
+            graph.edges[0].target_port = PortSideHint::FixedOffset {
+                side: Side::Top,
+                offset: 1.,
+            };
+            graph.edges[1].source_port = PortSideHint::FixedOffset {
+                side: Side::Top,
+                offset: -1.,
+            };
+            let options = Options::default();
+            let drawing = crate::layout(&graph, &options).unwrap();
+            assert!(drawing.nodes[2].x - drawing.nodes[1].x >= options.spacing.edge);
+            let axis = drawing.nodes[0].center().x;
+            assert_eq!(
+                (drawing.nodes[3].x, drawing.nodes[4].x),
+                (axis - 1., axis + 1.)
+            );
+        }
+
+        #[test]
+        fn free_attachments_slide_before_boundary_vertices_take_their_final_coordinates() {
+            let mut graph = fan(Direction::Down);
+            graph.nodes.truncate(3);
+            graph.edges.truncate(2);
+            graph.nodes[0].size.width = 160.;
+            graph.nodes[0].port_span = Some(120.);
+            graph.edges[0].target_port = PortSideHint::Auto;
+            graph.edges[1].source_port = PortSideHint::Auto;
+            let options = Options::default();
+            let mut control = NoopWorkControl;
+            let mut work = Work::new(&mut control);
+            let components = validate::components(&graph, &options, &mut work).unwrap();
+            let c = &components[0];
+            let mut g = Expanded::default();
+            let (o, _) = prepare_component(c, &graph, &options, &mut work, &mut g).unwrap();
+            let mut x =
+                flat::position::assign(&mut g, c, Some(&o), &graph, &options, &mut work).unwrap();
+            assert_eq!(g.target_offset, [-8., 8.]);
+            x.copy_from_slice(&[0., -100., 100.]);
+            flat::refine::refine(&mut g, c, &o, &graph, &options, &mut x, &mut work).unwrap();
+            assert_eq!(g.target_offset, [-20., 20.]);
+            assert_eq!(x, [0., -20., 20.]);
+            assert!(g.keep.iter().all(|keep| *keep));
         }
     }
 }

@@ -11,17 +11,17 @@ pub use merman_ascii::{
     AsciiCapability, AsciiCapabilityEvidence, AsciiCharset, AsciiColorMode, AsciiColorRole,
     AsciiColorTheme, AsciiDirection, AsciiError, AsciiEvidenceKind, AsciiExtent,
     AsciiFallbackCapability, AsciiFallbackReason, AsciiGraphPresentation, AsciiGraphRoutingSpace,
-    AsciiLayoutProfile, AsciiOutput, AsciiOutputEncoding, AsciiOutputMetadata, AsciiOutputOutcome,
-    AsciiOutputReport, AsciiOverflowPolicy, AsciiPrimaryProjection, AsciiProjection,
-    AsciiRenderOptions, AsciiRenderer, AsciiResourceLimitCause, AsciiResourceLimitDescriptor,
-    AsciiResourceLimitExceeded, AsciiResourceLimitId, AsciiResourceLimitOverrideError,
-    AsciiResourceLimitPhase, AsciiResourcePolicy, AsciiRgb, AsciiSemanticCoverage,
-    AsciiSupportLevel, AsciiTerminalPalette, AsciiTrimPolicy, AsciiViewportPolicy,
-    FallbackMetadata, Lossiness, MAX_ASCII_DOCUMENT_CELLS_RESOURCE_LIMIT_ID,
-    MAX_ASCII_GRAPHEME_BYTES_RESOURCE_LIMIT_ID, MAX_ASCII_GRID_CELLS_RESOURCE_LIMIT_ID,
-    MAX_ASCII_LAYOUT_WORK_UNITS_RESOURCE_LIMIT_ID, MAX_ASCII_NESTING_DEPTH_RESOURCE_LIMIT_ID,
-    MAX_ASCII_OUTPUT_BYTES_RESOURCE_LIMIT_ID, OverflowPolicy, TerminalWidthProfile,
-    ascii_resource_profile_value,
+    AsciiLayoutProfile, AsciiOptionParseError, AsciiOutput, AsciiOutputEncoding,
+    AsciiOutputMetadata, AsciiOutputOutcome, AsciiOutputReport, AsciiOverflowPolicy,
+    AsciiPrimaryProjection, AsciiProjection, AsciiRenderOptions, AsciiRenderer,
+    AsciiResourceLimitCause, AsciiResourceLimitDescriptor, AsciiResourceLimitExceeded,
+    AsciiResourceLimitId, AsciiResourceLimitOverrideError, AsciiResourceLimitPhase,
+    AsciiResourcePolicy, AsciiRgb, AsciiSemanticCoverage, AsciiSupportLevel, AsciiTerminalPalette,
+    AsciiTrimPolicy, AsciiViewportPolicy, FallbackMetadata, Lossiness,
+    MAX_ASCII_DOCUMENT_CELLS_RESOURCE_LIMIT_ID, MAX_ASCII_GRAPHEME_BYTES_RESOURCE_LIMIT_ID,
+    MAX_ASCII_GRID_CELLS_RESOURCE_LIMIT_ID, MAX_ASCII_LAYOUT_WORK_UNITS_RESOURCE_LIMIT_ID,
+    MAX_ASCII_NESTING_DEPTH_RESOURCE_LIMIT_ID, MAX_ASCII_OUTPUT_BYTES_RESOURCE_LIMIT_ID,
+    OverflowPolicy, TerminalWidthProfile, ascii_resource_profile_value,
 };
 
 /// Reports terminal support for the source parsers available through this facade.
@@ -58,6 +58,21 @@ pub fn ascii_supported_diagram_types() -> &'static [&'static str] {
             .map(|capability| capability.diagram_type)
             .collect()
     })
+}
+
+/// Resolves the terminal capability entry for a detected diagram type or dialect alias.
+pub fn ascii_capability_for_diagram_type(diagram_type: &str) -> Option<AsciiCapability> {
+    let metadata_id =
+        merman_model::family::diagram_type_metadata_id(diagram_type).unwrap_or(diagram_type);
+    let canonical = match metadata_id {
+        "gitGraph" => "gitgraph",
+        "railroadEbnf" | "railroadAbnf" | "railroadPeg" => "railroad",
+        other => other,
+    };
+    ascii_capabilities()
+        .iter()
+        .find(|capability| capability.diagram_type == canonical)
+        .copied()
 }
 
 /// Returns source-to-terminal families with a diagrammatic projection.

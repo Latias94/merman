@@ -2,13 +2,12 @@
 use super::render_lines_with_options;
 use super::{
     RelationGraphBox, RelationGraphLine, grid_overflow, layout_allocation_failed,
-    render_lines_with_deferred_options_with_execution,
+    render_lines_with_options_with_execution,
 };
 use crate::Result;
 use crate::operation::AsciiExecution;
 use crate::options::{AsciiRenderOptions, TerminalWidthProfile};
 use crate::resource::{LogicalExtent, ResourceContext};
-use crate::safe_text::DeferredTextRegistry;
 use crate::text::StyledLine;
 
 #[cfg(test)]
@@ -16,11 +15,10 @@ pub(crate) fn render_stacked_boxes(boxes: &[RelationGraphBox]) -> String {
     boxes.iter().map(render_box).collect::<Vec<_>>().join("\n")
 }
 
-pub(crate) fn render_stacked_boxes_with_deferred_options_with_execution(
+pub(crate) fn render_stacked_boxes_with_options_with_execution(
     boxes: &[RelationGraphBox],
     options: &AsciiRenderOptions,
     resources: &mut ResourceContext,
-    deferred: &DeferredTextRegistry<'_>,
     execution: AsciiExecution<'_>,
 ) -> Result<String> {
     let mut layout_resources =
@@ -31,9 +29,7 @@ pub(crate) fn render_stacked_boxes_with_deferred_options_with_execution(
         false,
         &mut layout_resources,
     )?;
-    render_lines_with_deferred_options_with_execution(
-        &lines, options, resources, deferred, execution,
-    )
+    render_lines_with_options_with_execution(&lines, options, resources, execution)
 }
 
 #[cfg(test)]

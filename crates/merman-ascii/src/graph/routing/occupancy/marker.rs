@@ -242,7 +242,7 @@ mod tests {
     use crate::graph::routing::path::StepDirection;
     use crate::graph::routing::plan::{
         LabelAnchor, MarkerAnchor, MarkerAnchors, NodeAttachment, NodeAttachments, PlannedCellId,
-        PlannedRouteCell, PlannedRouteCellKind, PlannedRoutePaint, PlannedRouteSegment, RoutePlan,
+        PlannedRouteCell, PlannedRouteCellKind, PlannedRoutePaint, RoutePlan,
     };
     use crate::resource::AsciiResourcePolicy;
     use merman_model::OperationPhase;
@@ -260,7 +260,6 @@ mod tests {
                 coord: CanvasCoord { x, y },
                 ch: '-',
                 kind: PlannedRouteCellKind::EdgeLine,
-                segment: PlannedRouteSegment::Direct,
                 stroke: GraphEdgeStroke::Normal,
                 directions: DIR_LEFT | DIR_RIGHT,
                 unicode: false,
@@ -537,7 +536,6 @@ mod tests {
         let anchor = LabelAnchor::Segment {
             start: CanvasCoord { x: 0, y: 6 },
             end: CanvasCoord { x: 6, y: 6 },
-            route_segment: None,
         };
         let text = OccupiedRect::try_new(2, 3, 2, 1, &resources).unwrap();
         let reservation = label_reservation(anchor, text, scene.label_lane_radius, &resources)

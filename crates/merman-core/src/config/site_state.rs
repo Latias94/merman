@@ -1,0 +1,104 @@
+use super::site_security::{SiteSecurityPolicy, authored_site_authority};
+use crate::json_value::clone_value_nonrecursive;
+use crate::{MermaidConfig, OperationControl, OperationControlResult, generated};
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SiteConfigState {
+    overrides: MermaidConfig,
+    policy: SiteSecurityPolicy,
+}
+
+impl SiteConfigState {
+    pub(crate) fn append(&mut self, mut layer: MermaidConfig) -> bool {
+        if layer.is_empty_object() {
+            return false;
+        }
+        let secure = self
+            .policy
+            .normalize_overrides(layer.as_value_mut(), self.overrides.get("secure"));
+        self.overrides.deep_merge(layer.as_value());
+        if let Some(secure) = secure {
+            self.overrides.set_value("secure", secure);
+        }
+        true
+    }
+
+    pub(crate) fn exact(layer: Option<MermaidConfig>) -> Self {
+        let mut state = Self::default();
+        if let Some(layer) = layer {
+            state.append(layer);
+        }
+        state
+    }
+
+    #[cfg(all(feature = "presentation", feature = "compat-json"))]
+    pub(crate) fn upstream_compat(layer: MermaidConfig) -> Self {
+        let mut state = Self {
+            policy: SiteSecurityPolicy::UpstreamCompat,
+            ..Self::default()
+        };
+        if let Some(secure) = generated::upstream_default_config().get("secure") {
+            state
+                .overrides
+                .set_value("secure", clone_value_nonrecursive(secure));
+        }
+        state.append(layer);
+        state
+    }
+
+    pub(crate) fn overrides(&self) -> &MermaidConfig {
+        &self.overrides
+    }
+
+    pub(crate) fn into_overrides(self) -> MermaidConfig {
+        self.overrides
+    }
+
+    pub(crate) fn authored_source(
+        &self,
+        source: MermaidConfig,
+        control: &OperationControl,
+    ) -> OperationControlResult<MermaidConfig> {
+        let upstream = generated::upstream_default_config();
+        let authority = authored_site_authority(&self.overrides, &upstream);
+        super::authored_source_overrides(authority, source, control)
+    }
+
+    pub(crate) fn semantic_config(&self) -> MermaidConfig {
+        let mut config = generated::default_site_config();
+        Self::merge_into(&self.overrides, &mut config, &mut |_| {});
+        config
+    }
+
+    #[cfg(feature = "presentation")]
+    pub(super) fn presentation_overrides(&self) -> MermaidConfig {
+        let mut overrides = self.overrides.clone();
+        if super::legacy_font_family_for_mirroring(overrides.as_value()).is_some() {
+            super::mirror_legacy_font_family_into_theme_variables(&mut overrides);
+        }
+        overrides
+    }
+
+    pub(super) fn merge_into(
+        overrides: &MermaidConfig,
+        target: &mut MermaidConfig,
+        record: &mut impl FnMut(&[&str]),
+    ) {
+        target.merge_with_mutation_observer(overrides.as_value(), record);
+        if let Some(secure) = overrides.get("secure") {
+            target.set_value("secure", clone_value_nonrecursive(secure));
+            record(&["secure"]);
+        }
+    }
+}
+
+/// Merges two host `site_config` layers using the exact same [`SiteConfigState`] policy
+/// applied by `with_site_config` (Mermaid `assignWithDepth(2)` merge, per-layer legacy
+/// `fontFamily` mirroring, unknown theme fallback, and hardened `secure` union).
+#[doc(hidden)]
+pub fn merge_site_config_layers(base: MermaidConfig, overlay: MermaidConfig) -> MermaidConfig {
+    let mut state = SiteConfigState::default();
+    state.append(base);
+    state.append(overlay);
+    state.into_overrides()
+}

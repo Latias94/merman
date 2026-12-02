@@ -38,6 +38,24 @@ pub use ortho::{
 pub use scratch::LayoutScratch;
 pub use work::{LayoutError, NoopWorkControl, WorkControl, WorkError};
 
+/// Rotates a graph and its layout options from `graph.direction` to `target`.
+///
+/// For cross-axis turns this disables crossed-direction inheritance, rotates non-auto port hints,
+/// swaps upright port spans and flow-relative flat node contours, transposes top-level swimlane
+/// shells (titles, minimum sizes, and semantic entry/exit/cross padding), and retargets aligned
+/// child group directions. Work limits and cancellation apply throughout.
+pub fn turn_graph_to_direction(
+    graph: &mut Graph,
+    options: &mut Options,
+    target: Direction,
+    work: &mut dyn WorkControl,
+) -> Result<(), LayoutError> {
+    let mut work = work::Work::new(work);
+    adaptive::turn_graph_to_direction(graph, options, target, &mut work)?;
+    work.finish()?;
+    Ok(())
+}
+
 /// Lays out a graph using temporary scratch and unrestricted work control.
 pub fn layout(graph: &Graph, options: &Options) -> Result<LayoutOutput, LayoutError> {
     layout_with_control(
@@ -78,18 +96,8 @@ enum LayoutDetail {
 }
 
 impl LayoutDetail {
-    fn flat(self, options: &Options) -> Self {
-        if self == Self::Full {
-            return self;
-        }
-        let natural_ranks = options.width_policy == WidthPolicy::Natural
-            && (options.capture_node_ranks
-                || matches!(options.packing, PackingPolicy::FitWidth { .. }));
-        if natural_ranks || options.reuse_unchanged_components || options.global_orthogonal {
-            Self::Full
-        } else {
-            self
-        }
+    fn flat(self, _options: &Options) -> Self {
+        self
     }
 }
 
@@ -100,9 +108,13 @@ struct Solved {
 
 impl Solved {
     fn flat(output: LayoutOutput) -> Self {
+        Self::flat_with_crossings(output, true)
+    }
+
+    fn flat_with_crossings(output: LayoutOutput, exact_crossings: bool) -> Self {
         Self {
             output,
-            exact_crossings: true,
+            exact_crossings,
         }
     }
 
@@ -113,7 +125,11 @@ impl Solved {
         work: &mut work::Work<'_>,
     ) -> work::LayoutResult<()> {
         if !self.exact_crossings {
-            let crossings = compound::crossings(graph, &self.output, routing, work)?;
+            let crossings = if graph.groups.is_empty() && graph.lane_order.is_empty() {
+                flat::routed_crossings(&self.output, work)?
+            } else {
+                compound::crossings(graph, &self.output, routing, work)?
+            };
             // Admit any pending visits before retaining a score from an optional trial.
             work.charge(0)?;
             self.output.stats.routed_crossings = crossings;
@@ -150,8 +166,7 @@ fn layout_impl(
             None,
         ),
         WidthPolicy::FitWidth { .. } => {
-            let (drawing, trial) =
-                adaptive::run(graph, options, frame.expanded, detail, &mut work)?;
+            let (drawing, trial) = adaptive::run(graph, options, frame.expanded, &mut work)?;
             (drawing, Some(trial))
         }
     };
@@ -235,8 +250,9 @@ fn solve(
     work: &mut work::Work<'_>,
 ) -> Result<Solved, LayoutError> {
     if graph.groups.is_empty() && graph.lane_order.is_empty() {
-        flat::run_with_detail(graph, options, expanded, detail.flat(options), work)
-            .map(Solved::flat)
+        let flat_detail = detail.flat(options);
+        flat::run_with_detail(graph, options, expanded, flat_detail, work)
+            .map(|output| Solved::flat_with_crossings(output, flat_detail == LayoutDetail::Full))
     } else {
         compound::run(graph, options, expanded, work)
     }

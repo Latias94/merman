@@ -1,6 +1,11 @@
 ; Portable injections require delimiter-free payload nodes and standard query
 ; predicates. Families that require editor-specific offsets remain N/A.
 
+; Frontmatter body excludes Mermaid's --- delimiters while preserving YAML line
+; endings.
+((frontmatter_body) @injection.content
+  (#set! injection.language "yaml"))
+
 ; Event Modeling typed data blocks.
 ((event_data_block
   type: (event_data_type

@@ -7,7 +7,7 @@ use merman_model::{families::er::ErDiagramModel, presentation::PresentationConfi
 use merman_render_core::layout_backend::elk_operation_seed;
 use merman_render_core::{
     Error, Result,
-    config::config_font_family_css,
+    config::{FontFamilyPolicy, ResolvedRootConfig},
     layout_backend::{GraphLayoutBackend, RootlessLayoutProviders},
     layout_work::OperationLayoutWorkControl,
     resources::OperationWorkMeter,
@@ -60,9 +60,12 @@ impl ErPreparation<'_> {
     ) -> Result<PreparedEr<Routes>> {
         let backend = GraphLayoutBackend::Shoal;
         self.prepare(backend, |settings| {
-            let mut work = self.admit()?;
-            let labels = self.prepare_labels(backend, &settings)?;
-            solve(&settings, labels, &mut work)
+            OperationLayoutWorkControl::scope(Arc::clone(self.work_meter), |work| {
+                self.admit(work)?;
+                let labels =
+                    work.with_direct_meter(|meter| self.prepare_labels(backend, &settings, meter))?;
+                solve(&settings, labels, work)
+            })
         })
     }
 
@@ -71,16 +74,17 @@ impl ErPreparation<'_> {
         backend: GraphLayoutBackend,
         solve: impl FnOnce(ErLayoutSettings) -> Result<(ErDiagramLayout, Routes)>,
     ) -> Result<PreparedEr<Routes>> {
+        let root = ResolvedRootConfig::from_presentation(self.config);
         let native = self
             .native_theme
             .map(|theme| ErNativeStyle::resolve(theme, self.config, self.canvas_background));
-        let font_family = config_font_family_css(self.config);
-        let config = ErConfigView::new(self.config);
+        let font_family = root.font_family_css(FontFamilyPolicy::ThemeThenRoot);
+        let config = ErConfigView::with_root(self.config, &root);
         let relationship_html_labels =
             config.relationship_html_labels(backend == GraphLayoutBackend::Swimlane);
         let settings = config.layout_settings_with_native_style(
             &self.model.direction,
-            Some(&font_family),
+            Some(font_family),
             native.as_ref(),
             relationship_html_labels,
         );
@@ -102,14 +106,15 @@ impl ErPreparation<'_> {
         providers: RootlessLayoutProviders<'_>,
         settings: ErLayoutSettings,
     ) -> Result<(ErDiagramLayout, ErRoutePlan)> {
-        let _work = self.admit()?;
+        OperationLayoutWorkControl::scope(Arc::clone(self.work_meter), |work| self.admit(work))?;
         let config = self.config.as_config();
         let attempt = (|| {
-            let labels = ErLayeredLabels::prepare(
+            let labels = ErLayeredLabels::prepare_with_cascade(
                 self.model,
                 config,
                 self.measurer,
                 &settings,
+                self.native_theme.is_some(),
                 self.work_meter,
             )?;
             let layout = layered::layout(self.model, config, &settings, &labels, self.work_meter)?;
@@ -153,129 +158,134 @@ impl ErPreparation<'_> {
         providers: RootlessLayoutProviders<'_>,
         settings: ErLayoutSettings,
     ) -> Result<(ErDiagramLayout, ErRoutePlan)> {
-        let mut work = self.admit()?;
-        let prepared_labels = self.prepare_labels(backend, &settings)?;
-        let config = self.config.as_config();
-        match (backend, providers, &mut work) {
-            #[cfg(feature = "layout-grid")]
-            (GraphLayoutBackend::Grid, _, _) => {
-                let layout = super::grid::layout(
-                    self.model,
-                    config,
-                    self.measurer,
-                    &settings,
-                    &prepared_labels,
-                    self.work_meter,
-                )?;
-                Ok((
-                    ErDiagramLayout {
-                        nodes: layout.nodes,
-                        edges: layout.edges,
-                        render_edges: Vec::new(),
-                        swimlane: None,
-                        clusters: layout.clusters,
-                        bounds: layout.bounds,
+        OperationLayoutWorkControl::scope(Arc::clone(self.work_meter), |work| {
+            self.admit(work)?;
+            let prepared_labels =
+                work.with_direct_meter(|meter| self.prepare_labels(backend, &settings, meter))?;
+            let config = self.config.as_config();
+            match (backend, providers) {
+                #[cfg(feature = "layout-grid")]
+                (GraphLayoutBackend::Grid, _) => work.with_direct_meter(|meter| {
+                    let layout = super::grid::layout(
+                        self.model,
+                        config,
+                        self.measurer,
+                        &settings,
+                        &prepared_labels,
+                        meter,
+                    )?;
+                    Ok((
+                        ErDiagramLayout {
+                            nodes: layout.nodes,
+                            edges: layout.edges,
+                            render_edges: Vec::new(),
+                            swimlane: None,
+                            clusters: layout.clusters,
+                            bounds: layout.bounds,
+                            prepared_labels,
+                        },
+                        ErRoutePlan::Grid(layout.paint),
+                    ))
+                }),
+                #[cfg(feature = "layout-dagre")]
+                (GraphLayoutBackend::Dagre, providers) if providers.dagre => {
+                    let layout = super::dagre::layout(
+                        self.model,
+                        self.measurer,
+                        settings,
+                        &prepared_labels,
+                        work,
+                    )?;
+                    Ok((
+                        ErDiagramLayout {
+                            nodes: layout.nodes,
+                            edges: layout.edges,
+                            render_edges: layout.render_edges,
+                            swimlane: None,
+                            clusters: layout.clusters,
+                            bounds: layout.bounds,
+                            prepared_labels,
+                        },
+                        ErRoutePlan::Dagre,
+                    ))
+                }
+                (GraphLayoutBackend::Swimlane, _) => work.with_direct_meter(|meter| {
+                    super::swimlane_layout::layout(
+                        self.model,
+                        config,
+                        self.measurer,
+                        &settings,
                         prepared_labels,
-                    },
-                    ErRoutePlan::Grid(layout.paint),
-                ))
+                        Arc::clone(meter),
+                    )
+                    .map(|layout| (layout, ErRoutePlan::Swimlane))
+                }),
+                #[cfg(feature = "layout-elk")]
+                (GraphLayoutBackend::Elk(algorithm), providers) if providers.elk => {
+                    let layout = super::elk::layout(
+                        self.model,
+                        config,
+                        algorithm.algorithm(),
+                        self.measurer,
+                        settings,
+                        &prepared_labels,
+                        elk_operation_seed(providers.operation_context),
+                        work,
+                    )?;
+                    Ok((
+                        ErDiagramLayout {
+                            nodes: layout.nodes,
+                            // ELK's canonical edges already form the SVG-facing projection.
+                            render_edges: Vec::new(),
+                            swimlane: None,
+                            edges: layout.edges,
+                            clusters: layout.clusters,
+                            bounds: layout.bounds,
+                            prepared_labels,
+                        },
+                        ErRoutePlan::Elk,
+                    ))
+                }
+                (backend, _) => Err(backend.unavailable_for("er")),
             }
-            #[cfg(feature = "layout-dagre")]
-            (GraphLayoutBackend::Dagre, providers, work) if providers.dagre => {
-                let layout = super::dagre::layout(
-                    self.model,
-                    self.measurer,
-                    settings,
-                    &prepared_labels,
-                    work,
-                )?;
-                Ok((
-                    ErDiagramLayout {
-                        nodes: layout.nodes,
-                        edges: layout.edges,
-                        render_edges: layout.render_edges,
-                        swimlane: None,
-                        clusters: layout.clusters,
-                        bounds: layout.bounds,
-                        prepared_labels,
-                    },
-                    ErRoutePlan::Dagre,
-                ))
-            }
-            (GraphLayoutBackend::Swimlane, _, _) => super::swimlane_layout::layout(
-                self.model,
-                config,
-                self.measurer,
-                &settings,
-                prepared_labels,
-                Arc::clone(self.work_meter),
-            )
-            .map(|layout| (layout, ErRoutePlan::Swimlane)),
-            #[cfg(feature = "layout-elk")]
-            (GraphLayoutBackend::Elk(algorithm), providers, work) if providers.elk => {
-                let layout = super::elk::layout(
-                    self.model,
-                    config,
-                    algorithm.algorithm(),
-                    self.measurer,
-                    settings,
-                    &prepared_labels,
-                    elk_operation_seed(providers.operation_context),
-                    work,
-                )?;
-                Ok((
-                    ErDiagramLayout {
-                        nodes: layout.nodes,
-                        // ELK's canonical edges already form the SVG-facing projection.
-                        render_edges: Vec::new(),
-                        swimlane: None,
-                        edges: layout.edges,
-                        clusters: layout.clusters,
-                        bounds: layout.bounds,
-                        prepared_labels,
-                    },
-                    ErRoutePlan::Elk,
-                ))
-            }
-            (backend, _, _) => Err(backend.unavailable_for("er")),
-        }
+        })
     }
 
     fn prepare_labels(
         &self,
         backend: GraphLayoutBackend,
         settings: &ErLayoutSettings,
+        work_meter: &Arc<OperationWorkMeter>,
     ) -> Result<Arc<ErPreparedLabels>> {
         validate_er_relationship_endpoints(self.model)?;
         let config = self.config.as_config();
+        let css_cascade = backend == GraphLayoutBackend::Shoal || self.native_theme.is_some();
         #[cfg(feature = "layout-grid")]
         if backend == GraphLayoutBackend::Grid {
-            return ErPreparedLabels::prepare_for_grid(
+            return ErPreparedLabels::prepare_for_grid_with_cascade(
                 self.model,
                 self.measurer,
-                settings,
+                (settings, css_cascade),
                 config,
-                self.work_meter,
+                work_meter,
             )
             .map(Arc::new);
         }
-        let labels = Arc::new(ErPreparedLabels::prepare_for_layout(
+        let labels = Arc::new(ErPreparedLabels::prepare_for_layout_with_cascade(
             self.model,
             self.measurer,
-            settings,
+            (settings, css_cascade),
             config,
             backend == GraphLayoutBackend::Swimlane,
-            self.work_meter,
+            work_meter,
         )?);
         backend.validate_rootless_graph()?;
         Ok(labels)
     }
 
-    fn admit(&self) -> Result<OperationLayoutWorkControl> {
-        let mut work = OperationLayoutWorkControl::new(Arc::clone(self.work_meter));
-        let adapter_work = er_layout_adapter_work(self.model, &work)?;
-        work.charge_adapter(adapter_work)?;
-        Ok(work)
+    fn admit(&self, work: &mut OperationLayoutWorkControl) -> Result<()> {
+        let adapter_work = er_layout_adapter_work(self.model, work)?;
+        work.charge_adapter(adapter_work)
     }
 }
 
@@ -450,5 +460,119 @@ mod tests {
             matches!(execute(GraphLayoutBackend::Layered, &denied, true), Err(Error::ResourceLimitExceeded(error)) if error.limit == "max_layout_work_units")
         );
         assert_eq!(denied.prepared_text_retained_bytes(), 0);
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    #[test]
+    fn er_prepare_canonical_propagates_trailing_buffered_work_and_cancellation() {
+        let mut model = ErDiagramModel {
+            direction: "TB".to_owned(),
+            ..Default::default()
+        };
+        model.entities.insert(
+            "A".to_owned(),
+            ErEntity {
+                id: "entity-A-0".to_owned(),
+                label: "A".to_owned(),
+                ..Default::default()
+            },
+        );
+        let config = PresentationConfig::default();
+        let measurer = DeterministicTextMeasurer::default();
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+
+        let empty_layout = |prepared_labels: Arc<ErPreparedLabels>| ErDiagramLayout {
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            render_edges: Vec::new(),
+            swimlane: None,
+            clusters: Vec::new(),
+            bounds: None,
+            prepared_labels,
+        };
+
+        let probe = Arc::new(OperationWorkMeter::new(policy));
+        ErPreparation {
+            model: &model,
+            config: &config,
+            native_theme: None,
+            canvas_background: None,
+            measurer: &measurer,
+            work_meter: &probe,
+        }
+        .prepare_canonical(|_, labels, work| {
+            work.charge_adapter(1)?;
+            Ok((empty_layout(labels), ()))
+        })
+        .unwrap();
+        let exact = probe.used();
+        assert!(exact > 1);
+
+        // Trailing buffered 1-unit charge followed by cancellation must reject before returning
+        // to post-solve theme resolution.
+        let control = OperationControl::new();
+        let cancelled = Arc::new(OperationWorkMeter::new_with_control(
+            policy,
+            control.clone(),
+        ));
+        let err = ErPreparation {
+            model: &model,
+            config: &config,
+            native_theme: None,
+            canvas_background: None,
+            measurer: &measurer,
+            work_meter: &cancelled,
+        }
+        .prepare_canonical(|_, labels, work| {
+            work.charge_adapter(1)?;
+            control.cancel();
+            Ok((empty_layout(labels), ()))
+        })
+        .unwrap_err();
+        assert!(matches!(err, Error::Cancelled(_)));
+
+        let exact_meter = Arc::new(OperationWorkMeter::new(
+            policy
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, exact)
+                .unwrap(),
+        ));
+        ErPreparation {
+            model: &model,
+            config: &config,
+            native_theme: None,
+            canvas_background: None,
+            measurer: &measurer,
+            work_meter: &exact_meter,
+        }
+        .prepare_canonical(|_, labels, work| {
+            work.charge_adapter(1)?;
+            Ok((empty_layout(labels), ()))
+        })
+        .unwrap();
+        assert_eq!(exact_meter.used(), exact);
+
+        let off_by_one = Arc::new(OperationWorkMeter::new(
+            policy
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, exact - 1)
+                .unwrap(),
+        ));
+        let err = ErPreparation {
+            model: &model,
+            config: &config,
+            native_theme: None,
+            canvas_background: None,
+            measurer: &measurer,
+            work_meter: &off_by_one,
+        }
+        .prepare_canonical(|_, labels, work| {
+            work.charge_adapter(1)?;
+            Ok((empty_layout(labels), ()))
+        })
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            Error::ResourceLimitExceeded(limit)
+                if limit.limit == "max_layout_work_units" && limit.max == exact - 1
+        ));
     }
 }

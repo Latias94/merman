@@ -1,5 +1,3 @@
-#![cfg(any(feature = "diagram-state", feature = "diagram-swimlane"))]
-
 use merman_ascii::{
     AsciiFallbackReason, AsciiLayoutProfile, AsciiOutputOutcome, AsciiProjection,
     AsciiRenderOptions, AsciiRenderer, AsciiResourcePolicy, AsciiTrimPolicy, AsciiViewportPolicy,

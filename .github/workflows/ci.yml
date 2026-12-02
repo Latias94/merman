@@ -90,7 +90,8 @@ jobs:
             push)
               base="$PUSH_BASE_SHA"
               head="$PUSH_HEAD_SHA"
-              extra=(--push-full --reason "main push full lifecycle")
+              extra=(--push-event "${GITHUB_EVENT_PATH:-}")
+              extra+=(--push-full --reason "main push full lifecycle")
               ;;
             schedule|workflow_dispatch)
               base="$PUSH_HEAD_SHA"
@@ -494,13 +495,21 @@ jobs:
 
       - name: Test full workspace (Linux and safety-net lifecycles)
         if: runner.os == 'Linux' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        run: cargo nextest run --locked --features dugong-graphlib/json,merman/compat-json,merman/editor-facts,xtask/render-parity --no-fail-fast --cargo-quiet
+        shell: bash
+        env:
+          CLI_CONTRACTS_SELECTED: ${{ needs.ci-plan.outputs.cli }}
+        run: |
+          features=dugong-graphlib/json,merman/compat-json,merman/editor-facts,xtask/render-parity
+          if [[ "$RUNNER_OS" != Linux || "$CLI_CONTRACTS_SELECTED" != true ]]; then
+            features+=,merman-cli/network-icons
+          fi
+          cargo nextest run --locked --features "$features" --no-fail-fast --cargo-quiet
 
       - name: Compile workspace on ordinary host runners
         if: runner.os != 'Linux' && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
         run: |
           cargo check --locked -p xtask
-          cargo check --workspace --all-targets --locked --features dugong-graphlib/json,xtask/render-parity
+          cargo check --workspace --all-targets --locked --features dugong-graphlib/json,xtask/render-parity,merman-cli/network-icons
 
       - name: Reclaim completed macOS workspace build artifacts
         if: runner.os == 'macOS' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
@@ -557,7 +566,10 @@ jobs:
 
       - name: Test automatic Fontconfig fallback on Linux
         if: runner.os == 'Linux'
-        run: cargo nextest run --locked -p merman-cli --no-default-features --features diagram-flowchart,layout-dagre,png,platform-system-font-query --test native_fonts_contract --test linux_fontconfig -E 'test(=fontconfig_availability_controls_automatic_fallback) | test(=fontconfig_availability_controls_raw_svg_automatic_fallback) | binary(linux_fontconfig)' --cargo-quiet
+        shell: bash
+        run: |
+          cargo nextest run --locked -p merman-export --no-default-features --features experimental-system-font-query,png,jpeg,pdf --test linux_fontconfig --cargo-quiet
+          cargo nextest run --locked -p merman-cli --no-default-features --features diagram-flowchart,layout-dagre,png,platform-system-font-query --test native_fonts_contract -E 'test(=fontconfig_availability_controls_automatic_fallback) | test(=fontconfig_availability_controls_raw_svg_automatic_fallback)' --cargo-quiet
 
       - name: Test host-sensitive contracts on ordinary runs
         if: runner.os != 'Linux' && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
@@ -783,7 +795,7 @@ jobs:
             -E 'test(rustdoc_math_requires_explicit_feature)' --cargo-quiet
           cargo nextest run --locked -p merman-rustdoc --features math --test complete_svg_e2e --cargo-quiet
           cargo nextest run --locked -p merman-cli --features math --test ratex_math --cargo-quiet
-          cargo nextest run --locked -p merman-cli --features math --bin merman-cli \
+          cargo nextest run --locked -p merman-cli --features math --lib \
             -E 'test(rustdoc::document::tests::explicit_math_capability_renders_in_rustdoc_mode)' --cargo-quiet
           cargo nextest run --locked -p merman --features math --test layout_work_calibration_contract --cargo-quiet
           cargo nextest run --locked -p merman-render \
@@ -1644,7 +1656,8 @@ jobs:
           swiftc -typecheck -swift-version 5 -module-name Merman \
             -I "$merman_headers" \
             "$merman_generated/Merman.swift" \
-            "$merman_generated/MermanResourceContract.swift"
+            "$merman_generated/MermanResourceContract.swift" \
+            "$GITHUB_WORKSPACE/platforms/apple/Sources/Merman/MermanThemeAuthoring.swift"
 
   apple-uniffi-smoke:
     name: apple-uniffi-smoke
@@ -1767,7 +1780,9 @@ jobs:
   native-runtime-owner:
     name: native-runtime-owner
     needs: ci-plan
-    if: ${{ needs.ci-plan.outputs.cli == 'true' || needs.ci-plan.outputs.vscode == 'true' }}
+    if: >-
+      ${{ needs.ci-plan.outputs.vscode == 'true' ||
+          (needs.ci-plan.outputs.cli == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group') }}
     uses: ./.github/workflows/vscode-extension.yml
     with:
       source_sha: ${{ github.sha }}
@@ -1840,7 +1855,7 @@ jobs:
             "hygiene":{"owner":"hygiene","required":true,"result":"${{ needs.hygiene.result }}"},
             "cli-contracts":{"owner":"cli","required":true,"result":"${{ needs.cli-contracts.result }}"},
             "nix-cli-package":{"owner":"cli","required":true,"result":"${{ needs.nix-cli-package.result }}"},
-            "native-runtime-cli":{"owner":"cli","required":true,"result":"${{ needs.native-runtime-owner.result }}"},
+            "native-runtime-cli":{"owner":"cli","required":${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }},"result":"${{ needs.native-runtime-owner.result }}"},
             "cli-distribution":{"owner":"cli","required":true,"result":"${{ needs.cli-distribution.result }}"},
             "arch-package":{"owner":"arch","required":true,"result":"${{ needs.arch-package.result }}"},
             "build-test":{"owner":"core","required":true,"result":"${{ needs.build-test.result }}"},

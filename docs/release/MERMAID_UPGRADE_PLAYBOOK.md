@@ -5,11 +5,12 @@ release or changing any behavior-owning companion. A release is a pinned behavio
 single npm version. Completion means parser, semantics, editor services, headless output, browser
 reference execution, examples, provenance, and package surfaces all describe the same graph.
 
-## Current transition to Mermaid 12.4.0
+## Current transition to Mermaid 12.4.1
 
-Development selects `mermaid@12.4.0` at `9f93a44a36e46a36b1379f9de72fb1ee5684ee3f`.
-The transition keeps the selected companion versions and admits the built-in Grid and Layered
-layouts through optional Rust providers. The [reference bundle](../../tools/upstreams/MERMAID_REFERENCE_BUNDLE.json)
+Development selects `mermaid@12.4.1` at `9667c1be1b0735890aa3d2663b4bc3a9cd5be613`.
+The transition keeps the selected companion versions, admits the built-in Grid and Layered
+layouts through optional Rust providers, and adopts `12.4.1`'s containment-cycle recovery across
+State, Flowchart, ER, and Class diagrams. The [reference bundle](../../tools/upstreams/MERMAID_REFERENCE_BUNDLE.json)
 and its [selection decision](../../tools/upstreams/MERMAID_SELECTION_DECISION.json) own the
 exact selected graph. The [12.4 migration](../migrations/mermaid-12-4.md) covers source changes,
 layout selection, and package availability.

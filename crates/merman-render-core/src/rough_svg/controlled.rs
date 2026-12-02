@@ -25,12 +25,17 @@ pub fn generate<T>(
     meter.checkpoint(phase)?;
     let result = generate(&mut RoughWorkControl { meter, phase });
     meter.checkpoint(phase)?;
-    result.map_err(|error| match error {
+    result.map_err(|error| generation_error(meter, error))
+}
+
+#[cold]
+fn generation_error(meter: &OperationWorkMeter, error: WorkError) -> crate::Error {
+    match error {
         WorkError::ArithmeticOverflow => meter.arithmetic_overflow().into(),
         error => crate::Error::InvalidModel {
             message: format!("RoughJS generation failed: {error}"),
         },
-    })
+    }
 }
 
 #[cfg(test)]

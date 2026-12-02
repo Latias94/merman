@@ -58,8 +58,10 @@ pub(in crate::svg::render::node) fn render_manual_file(
     } else {
         let _ = write!(
             out,
-            r#"<path d="{}" class="outer-path" style="{}"/>"#,
+            r#"<path d="{}" class="outer-path" transform="translate({}, {})" style="{}"/>"#,
             escape_attr_display(&path_data),
+            fmt_display(-h / 2.0),
+            fmt_display(h / 2.0),
             escape_attr_display(common.style),
         );
     }

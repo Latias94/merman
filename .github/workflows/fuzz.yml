@@ -14,6 +14,7 @@ on:
           - all
           - parse_mermaid
           - render_mermaid
+          - render_ascii
           - svg_pipeline
           - ffi_api
           - tree_sitter_mermaid_parse
@@ -35,7 +36,7 @@ on:
         type: boolean
         default: false
       targets:
-        description: Comma-separated fuzz target groups (all, parse, render, svg, ffi, tree-sitter) or target names
+        description: Comma-separated fuzz target groups (all, ascii, parse, render, svg, ffi, tree-sitter) or target names
         type: string
         default: all
 
@@ -50,6 +51,7 @@ concurrency:
 
 env:
   CARGO_FUZZ_VERSION: "0.13.2"
+  CARGO_FUZZ_LINUX_X64_SHA256: b5b704018b63e0f151c17a057ac53b5111e1db545d1b9f72fee79f08a545931c
   FUZZ_NIGHTLY: nightly-2026-11-06
   RUST_BACKTRACE: "1"
   CARGO_INCREMENTAL: "0"
@@ -82,7 +84,7 @@ jobs:
               ;;
             workflow_dispatch)
               case "$DISPATCH_TARGET" in
-                all|parse_mermaid|render_mermaid|svg_pipeline|ffi_api|tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|tree_sitter_mermaid_scanner)
+                all|parse_mermaid|render_mermaid|render_ascii|svg_pipeline|ffi_api|tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|tree_sitter_mermaid_scanner)
                   selected_targets="$DISPATCH_TARGET"
                   ;;
                 *)
@@ -111,7 +113,10 @@ jobs:
           for group in "${requested_groups[@]}"; do
             case "$group" in
               all)
-                resolved_list="$resolved_list parse_mermaid render_mermaid svg_pipeline ffi_api tree_sitter_mermaid_parse tree_sitter_mermaid_edits tree_sitter_mermaid_scanner"
+                resolved_list="$resolved_list parse_mermaid render_mermaid render_ascii svg_pipeline ffi_api tree_sitter_mermaid_parse tree_sitter_mermaid_edits tree_sitter_mermaid_scanner"
+                ;;
+              ascii)
+                resolved_list="$resolved_list render_ascii"
                 ;;
               parse)
                 resolved_list="$resolved_list parse_mermaid"
@@ -128,7 +133,7 @@ jobs:
               tree-sitter)
                 resolved_list="$resolved_list tree_sitter_mermaid_parse tree_sitter_mermaid_edits tree_sitter_mermaid_scanner"
                 ;;
-              parse_mermaid|render_mermaid|svg_pipeline|ffi_api|tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|tree_sitter_mermaid_scanner)
+              parse_mermaid|render_mermaid|render_ascii|svg_pipeline|ffi_api|tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|tree_sitter_mermaid_scanner)
                 resolved_list="$resolved_list $group"
                 ;;
               *)
@@ -139,7 +144,7 @@ jobs:
           done
 
           targets=''
-          for candidate in parse_mermaid render_mermaid svg_pipeline ffi_api tree_sitter_mermaid_parse tree_sitter_mermaid_edits tree_sitter_mermaid_scanner; do
+          for candidate in parse_mermaid render_mermaid render_ascii svg_pipeline ffi_api tree_sitter_mermaid_parse tree_sitter_mermaid_edits tree_sitter_mermaid_scanner; do
             case " $resolved_list " in
               *" $candidate "*)
                 targets="$targets $candidate"
@@ -158,6 +163,9 @@ jobs:
                 ;;
               render_mermaid)
                 entry='{"target":"render_mermaid","features":"render","seed":"fuzz/seeds/mermaid","dictionary":"fuzz/dictionaries/mermaid.dict","max_len":32768}'
+                ;;
+              render_ascii)
+                entry='{"target":"render_ascii","features":"ascii","seed":"fuzz/seeds/ascii","dictionary":"fuzz/dictionaries/mermaid.dict","max_len":32768}'
                 ;;
               svg_pipeline)
                 entry='{"target":"svg_pipeline","features":"svg","seed":"fuzz/seeds/svg","dictionary":"fuzz/dictionaries/svg.dict","max_len":262144}'
@@ -275,6 +283,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
+          cache-bin: false
           cache-targets: false
           workspaces: fuzz -> fuzz/target
 
@@ -283,16 +292,22 @@ jobs:
         with:
           version: "v0.20.1"
 
-      - name: Cache cargo-fuzz binary
-        id: cargo-fuzz-cache
-        uses: actions/cache@v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-fuzz
-          key: cargo-fuzz-${{ runner.os }}-${{ env.CARGO_FUZZ_VERSION }}-${{ env.FUZZ_NIGHTLY }}
-
       - name: Install cargo-fuzz
-        if: steps.cargo-fuzz-cache.outputs.cache-hit != 'true'
-        run: cargo +"$FUZZ_NIGHTLY" install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
+        shell: bash
+        run: |
+          set -euo pipefail
+          asset="cargo-fuzz-${CARGO_FUZZ_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          archive="$RUNNER_TEMP/$asset"
+          tool_dir="$RUNNER_TEMP/cargo-fuzz-bin"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 --max-time 60 \
+            "https://github.com/rust-fuzz/cargo-fuzz/releases/download/${CARGO_FUZZ_VERSION}/$asset" \
+            --output "$archive"
+          printf '%s  %s\n' "$CARGO_FUZZ_LINUX_X64_SHA256" "$archive" | sha256sum --check
+          mkdir -p "$tool_dir"
+          tar -xOzf "$archive" cargo-fuzz > "$tool_dir/cargo-fuzz"
+          chmod +x "$tool_dir/cargo-fuzz"
+          PATH="$tool_dir:$PATH" cargo fuzz --version
+          echo "$tool_dir" >> "$GITHUB_PATH"
 
       - name: Build libFuzzer harness
         shell: bash
@@ -302,15 +317,16 @@ jobs:
           set -euo pipefail
           while IFS=$'\t' read -r target features; do
             case "$target" in
-              parse_mermaid|render_mermaid|svg_pipeline|ffi_api|tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|tree_sitter_mermaid_scanner) ;;
+              parse_mermaid|render_mermaid|render_ascii|svg_pipeline|ffi_api|tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|tree_sitter_mermaid_scanner) ;;
               *) echo "unsupported fuzz target: $target" >&2; exit 1 ;;
             esac
             case "$features" in
-              parse|render|svg|ffi|tree-sitter) ;;
+              ascii|parse|render|svg|ffi|tree-sitter) ;;
               *) echo "unsupported fuzz features: $features" >&2; exit 1 ;;
             esac
             cargo +"$FUZZ_NIGHTLY" fuzz build \
               --fuzz-dir fuzz \
+              --target x86_64-unknown-linux-gnu \
               --no-default-features --features "$features" \
               --sanitizer address \
               "$target"
@@ -330,11 +346,11 @@ jobs:
           set -euo pipefail
           while IFS=$'\t' read -r FUZZ_TARGET features seed dictionary FUZZ_MAX_LEN; do
             case "$FUZZ_TARGET" in
-              parse_mermaid|render_mermaid|svg_pipeline|ffi_api|tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|tree_sitter_mermaid_scanner) ;;
+              parse_mermaid|render_mermaid|render_ascii|svg_pipeline|ffi_api|tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|tree_sitter_mermaid_scanner) ;;
               *) echo "unsupported fuzz target: $FUZZ_TARGET" >&2; exit 1 ;;
             esac
             case "$features" in
-              parse|render|svg|ffi|tree-sitter) ;;
+              ascii|parse|render|svg|ffi|tree-sitter) ;;
               *) echo "unsupported fuzz features: $features" >&2; exit 1 ;;
             esac
             case "$FUZZ_MAX_LEN" in
@@ -362,6 +378,7 @@ jobs:
 
             cargo +"$FUZZ_NIGHTLY" fuzz run \
               --fuzz-dir fuzz \
+              --target x86_64-unknown-linux-gnu \
               --no-default-features --features "$features" \
               --sanitizer address \
               --jobs 1 \
@@ -415,6 +432,7 @@ jobs:
           set -o pipefail
           cargo +"$FUZZ_NIGHTLY" fuzz run \
             --fuzz-dir fuzz \
+            --target x86_64-unknown-linux-gnu \
             --no-default-features --features "${{ matrix.features }}" \
             --sanitizer address \
             --jobs 1 \

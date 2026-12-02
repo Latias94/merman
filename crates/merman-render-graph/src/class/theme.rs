@@ -27,6 +27,7 @@ pub struct ClassRelationThemePlan {
     pub(crate) native_edge_label_fill: Option<Color>,
     #[cfg(feature = "layout-shoal")]
     pub(crate) automatic_caption: Option<TransparentCanvasCaption>,
+    pub(crate) relation_canvas: Option<(Color, bool)>,
     pub(crate) sketch_edges: bool,
     pub(crate) rough_backing: bool,
 }
@@ -37,17 +38,33 @@ impl ClassRelationThemePlan {
         config: &PresentationConfig,
         canvas: Option<Color>,
     ) -> Self {
+        let root = merman_render_core::config::ResolvedRootConfig::from_presentation(config);
+        let relation_canvas = {
+            use merman_theme_contract::v2::Paint;
+
+            let explicit_ink = root.explicit().theme_line_color() || root.has_non_blank_theme_css();
+            (!explicit_ink).then(|| {
+                let background = canvas.or_else(|| match theme.map(|theme| &theme.roles.canvas) {
+                    Some(Paint::Solid(color)) => Some(*color),
+                    _ => None,
+                });
+                (
+                    background.unwrap_or(Color::TRANSPARENT),
+                    canvas.is_some() || theme.is_some(),
+                )
+            })
+        };
         if let Some(theme) = theme {
             let roles = &theme.roles;
-            let border = roles.stroke_border.first_color().to_string();
+            let border = roles.stroke_border.to_string();
             let title = roles.text_title.to_string();
             let label_fill = super::native_theme::edge_label_fill(theme, canvas);
             return Self {
-                stroke: roles.stroke_connector.first_color().to_string(),
+                stroke: roles.stroke_connector.to_string(),
                 width: ClassRelationWidthBinding::from_native(theme.form.connector_width),
-                note_fill: roles.surface_callout.first_color().to_string(),
+                note_fill: roles.surface_callout.to_string(),
                 note_stroke: border.clone(),
-                cluster_fill: roles.surface_container.first_color().to_string(),
+                cluster_fill: roles.surface_container.to_string(),
                 cluster_stroke: border,
                 namespace_title: title.clone(),
                 diagram_title: title,
@@ -56,6 +73,7 @@ impl ClassRelationThemePlan {
                 native_edge_label_fill: Some(label_fill),
                 #[cfg(feature = "layout-shoal")]
                 automatic_caption: TransparentCanvasCaption::for_theme(theme, canvas),
+                relation_canvas,
                 sketch_edges: theme.form.edge_style == EdgeStyle::Sketch,
                 rough_backing: true,
             };
@@ -66,15 +84,11 @@ impl ClassRelationThemePlan {
         };
         let translucent_canvas = canvas.map_or_else(
             || {
-                use merman_markup::theme_color::{ColorChannel, ThemeColor};
-
-                config.explicit_config_owns_path("themeVariables.background")
-                    && config
-                        .get_str("themeVariables.background")
-                        .is_some_and(|value| {
-                            ThemeColor::parse(value)
-                                .is_ok_and(|color| color.channel(ColorChannel::Alpha) < 1.0)
-                        })
+                root.explicit().theme_background()
+                    && root.theme_background().is_some_and(|value| {
+                        merman_model::css_color::parse(value)
+                            .is_some_and(|color| color.rgba.alpha < 1.0)
+                    })
             },
             |color| color.channels()[3] < u8::MAX,
         );
@@ -92,6 +106,7 @@ impl ClassRelationThemePlan {
             native_edge_label_fill: None,
             #[cfg(feature = "layout-shoal")]
             automatic_caption: None,
+            relation_canvas,
             sketch_edges: false,
             // Keep Mermaid's hachure-only shapes in the compatibility presentation.
             rough_backing: translucent_canvas,

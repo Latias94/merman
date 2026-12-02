@@ -380,7 +380,7 @@ pub fn normalized_foreign_object_text<E>(
     Ok(normalized)
 }
 
-/// Measures a sanitized XHTML label using its local text styles.
+/// Measures a sanitized XHTML label whose local styles or lists affect its text geometry.
 pub fn measure_styled_html_label(
     measurer: &dyn TextMeasurer,
     xhtml: &str,
@@ -389,8 +389,18 @@ pub fn measure_styled_html_label(
     max_width: Option<f64>,
     fixed_width: bool,
 ) -> Option<TextMetrics> {
+    let can_contain_list = || {
+        xhtml.match_indices('<').any(|(index, _)| {
+            xhtml
+                .as_bytes()
+                .get(index + 1..index + 3)
+                .is_some_and(|prefix| {
+                    prefix.eq_ignore_ascii_case(b"ol") || prefix.eq_ignore_ascii_case(b"ul")
+                })
+        })
+    };
     if xhtml.is_empty()
-        || (declarations.is_empty() && !xhtml.contains("style="))
+        || (declarations.is_empty() && !xhtml.contains("style=") && !can_contain_list())
         || xhtml.contains("<img")
         || xhtml.contains("<svg")
         || xhtml.contains("class=\"fa")
@@ -447,4 +457,32 @@ pub fn measure_styled_html_label(
             .sum(),
         line_count: lines.len(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text::DeterministicTextMeasurer;
+
+    #[test]
+    fn unstyled_html_list_measurement_includes_bullets_and_implicit_rows() {
+        let measurer = DeterministicTextMeasurer::default()
+            .with_width_callback(|text, _| text.chars().count() as f64 * 10.0);
+        for (source, line_count, width) in [
+            ("<ul><li>One<li>Two</ul>After", 3, 50.0),
+            ("<OL start='100'><LI>One<LI>Two</OL>", 2, 80.0),
+        ] {
+            let metrics = measure_styled_html_label(
+                measurer.as_ref(),
+                source,
+                &TextStyle::default(),
+                HtmlTextGeometryDeclarations::default(),
+                None,
+                false,
+            )
+            .expect("list markers have measured geometry");
+            assert_eq!((metrics.line_count, metrics.width), (line_count, width));
+            assert_eq!(metrics.height, 24.0 * line_count as f64);
+        }
+    }
 }

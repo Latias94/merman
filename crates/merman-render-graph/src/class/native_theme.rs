@@ -13,6 +13,7 @@ pub(crate) struct ClassNativeStyle {
     pub(crate) on_emphasis: String,
     pub(crate) guide: String,
     pub(crate) width: String,
+    pub(crate) connector_width: f64,
     pub(crate) radius: f64,
     pub(crate) edge_label_bg: EdgeLabelBackground,
     pub(crate) container: Color,
@@ -26,9 +27,7 @@ impl ClassNativeStyle {
     ) -> Self {
         let typography = &theme.typography;
         let roles = &theme.roles;
-        let has_configured_family = ["fontFamily", "themeVariables.fontFamily"]
-            .into_iter()
-            .any(|path| config.explicit_config_owns_path(path));
+        let has_configured_family = config.explicit_config_owns_path("fontFamily");
         Self {
             code_style: TextStyle {
                 font_family: Some(font_family_css(typography.stack(typography.code_family))),
@@ -43,13 +42,14 @@ impl ClassNativeStyle {
                 font_weight: Some(typography.title_weight.to_string()),
                 ..body_style.clone()
             },
-            emphasis: roles.surface_emphasis.first_color().to_string(),
+            emphasis: roles.surface_emphasis.to_string(),
             on_emphasis: roles.text_on_emphasis.to_string(),
-            guide: roles.stroke_guide.first_color().to_string(),
+            guide: roles.stroke_guide.to_string(),
             width: theme.form.stroke_width.to_string(),
+            connector_width: theme.form.connector_width,
             radius: theme.form.radius,
             edge_label_bg: theme.form.edge_label_bg,
-            container: roles.surface_container.first_color(),
+            container: roles.surface_container,
         }
     }
 }
@@ -57,7 +57,7 @@ impl ClassNativeStyle {
 pub(super) fn edge_label_fill(theme: &FamilyTheme, background: Option<Color>) -> Color {
     match theme.form.edge_label_bg {
         EdgeLabelBackground::Transparent => Color::TRANSPARENT,
-        EdgeLabelBackground::Pill => theme.roles.surface_node.first_color(),
+        EdgeLabelBackground::Pill => theme.roles.surface_node,
         EdgeLabelBackground::Auto | EdgeLabelBackground::Canvas => {
             background.unwrap_or_else(|| theme.roles.canvas.first_color())
         }

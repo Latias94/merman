@@ -41,7 +41,11 @@ fn er_cyclic_compound_model() -> ErDiagramModel {
 }
 
 #[test]
-fn er_direct_model_rejects_compound_and_helper_parent_cycles() {
+fn er_direct_model_breaks_compound_cycles_and_rejects_helper_parent_cycles() {
+    let layout = solve(&er_cyclic_compound_model(), &Value::Null)
+        .expect("Mermaid 12.4.1 drops cycle-closing ER subgraph memberships");
+    assert_eq!(layout.clusters.len(), 2);
+
     let helper_collision = ErDiagramModel {
         direction: "TB".to_string(),
         entities: [(
@@ -67,14 +71,12 @@ fn er_direct_model_rejects_compound_and_helper_parent_cycles() {
         }],
         ..Default::default()
     };
-    for model in [er_cyclic_compound_model(), helper_collision] {
-        let error = solve(&model, &Value::Null)
-            .expect_err("external ER containment cycle must return an error");
-        let Error::InvalidModel { message } = error else {
-            panic!("expected InvalidModel, got {error:?}");
-        };
-        assert!(message.contains("ER parent cycle"), "{message}");
-    }
+    let error = solve(&helper_collision, &Value::Null)
+        .expect_err("self-loop helper parent cycle must return an error");
+    let Error::InvalidModel { message } = error else {
+        panic!("expected InvalidModel, got {error:?}");
+    };
+    assert!(message.contains("ER parent cycle"), "{message}");
 }
 
 #[test]
@@ -95,6 +97,8 @@ fn er_direct_model_preserves_membership_overwrites_and_child_order() {
                 )
             })
             .collect(),
+        // Reverse subgraph traversal (`Right` then `Left`) matches Mermaid's `ErDB.getData()`:
+        // `Left` wins ownership of `THREE` and `ONE`'s repeated occurrence moves it after `TWO`.
         subgraphs: [
             ("Left", vec!["ONE", "TWO", "ONE", "THREE"]),
             ("Right", vec!["THREE"]),
@@ -110,7 +114,9 @@ fn er_direct_model_preserves_membership_overwrites_and_child_order() {
         ..Default::default()
     };
     let mut final_membership = model.clone();
-    final_membership.subgraphs[0].nodes = vec!["TWO".to_string(), "ONE".to_string()];
+    final_membership.subgraphs[0].nodes =
+        vec!["TWO".to_string(), "ONE".to_string(), "THREE".to_string()];
+    final_membership.subgraphs[1].nodes.clear();
     let project = |model| {
         let layout = solve(model, &Value::Null).expect("repeated ER memberships remain valid");
         serde_json::json!({

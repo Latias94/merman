@@ -585,7 +585,7 @@ pub fn render_journey_svg(
                 {
                     return std::borrow::Cow::Borrowed(color);
                 }
-                style.section_ink(section_index, section.num as usize)
+                style.section_ink(section_index)
             });
             write_section_rect(&mut out, section, native);
             write_text_candidate(

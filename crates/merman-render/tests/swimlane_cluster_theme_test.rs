@@ -4,8 +4,9 @@ use merman_core::presentation::SourcePresentationConfig;
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::RenderEnvironment;
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
-use merman_render::theme::{Color, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Color, NativeTheme};
 use merman_render::{LayoutOptions, family};
+use merman_theme_contract::v2::ThemeCompiler;
 use roxmltree::{Document, Node};
 use serde_json::{Value, json};
 
@@ -176,7 +177,8 @@ fn native_theme_v2_swimlane_layers_container_and_title_paints_beneath_authored_s
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_swimlane_adapts_html_and_svg_ink_to_authored_fills() {
-    use merman_render::theme::{Appearance, BuiltinPreset, Color};
+    use merman_render::theme::{Appearance, Color};
+    use merman_theme_contract::v2::BuiltinPreset;
 
     let theme = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, Some(Appearance::Dark))
@@ -375,7 +377,8 @@ fn shoal_swimlane_text_respects_structural_shape_fill() {
 #[test]
 fn shoal_swimlane_audit_55_keeps_all_ink_legible_on_both_lanes() {
     use kurbo::{BezPath, ParamCurve, Rect};
-    use merman_render::theme::{Appearance, BuiltinPreset, Color};
+    use merman_render::theme::{Appearance, Color};
+    use merman_theme_contract::v2::BuiltinPreset;
 
     fn text<'a, 'input>(owner: Node<'a, 'input>) -> Node<'a, 'input> {
         owner
@@ -423,7 +426,13 @@ style N3 fill:#FFFBEB,stroke:#D97706";
             .rfind(|(name, _)| name.trim() == property)
             .map(|(_, value)| value.trim().trim_end_matches("!important").trim_end())
             .or_else(|| node.attribute(property))
-            .map(|value| Color::parse(value).unwrap())
+            .map(|value| {
+                if value == "none" {
+                    Color::TRANSPARENT
+                } else {
+                    Color::parse(value).unwrap_or_else(|_| panic!("{property}: {value}"))
+                }
+            })
     };
     let owner = |id, kind| {
         document
@@ -564,14 +573,20 @@ style N3 fill:#FFFBEB,stroke:#D97706";
             .unwrap()
             .first_element_child()
             .unwrap();
+        let mut painted = 0;
         for property in ["fill", "stroke"] {
             let ink = paint(marker, property).unwrap_or(default_connector);
+            if ink.channels()[3] == 0 {
+                continue;
+            }
+            painted += 1;
             assert_eq!(
                 ink, stroke,
                 "{label} marker and shaft have different {property} paint"
             );
             record(format!("{label} marker {property}"), ink, fill);
         }
+        assert!(painted > 0, "{label} marker must carry visible ink");
     }
     let failures: Vec<_> = measured.iter().filter(|(_, ratio)| *ratio < 3.0).collect();
     assert!(failures.is_empty(), "sub-3:1 contrast: {failures:?}");
@@ -743,7 +758,8 @@ fn shoal_swimlane_forest_draws_a_measured_svg_edge_label_backplate() {
 #[test]
 fn shoal_swimlane_keeps_foreign_stroke_clear_of_caption_backplate() {
     use kurbo::{BezPath, ParamCurve, ParamCurveNearest, Shape};
-    use merman_render::theme::{Appearance, BuiltinPreset};
+    use merman_render::theme::Appearance;
+    use merman_theme_contract::v2::BuiltinPreset;
 
     let theme = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))

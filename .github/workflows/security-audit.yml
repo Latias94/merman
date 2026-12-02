@@ -30,17 +30,13 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust toolchain
+        id: rust-toolchain
         uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
           cache-targets: false
-
-      - name: Install cargo-audit
-        uses: taiki-e/install-action@v2.90.6
-        with:
-          tool: cargo-audit@0.22.2
 
       - name: Install cargo-deny
         uses: taiki-e/install-action@v2.90.6
@@ -51,26 +47,6 @@ jobs:
         uses: taiki-e/install-action@v2.90.6
         with:
           tool: cargo-about@0.9.3
-
-      - name: Audit every tracked Cargo lockfile
-        shell: bash
-        run: |
-          set -euo pipefail
-          plan_file="$RUNNER_TEMP/audit-plan.out"
-          python3 scripts/audit_plan.py --github-output "$plan_file"
-          while IFS= read -r lockfile; do
-            echo "==> cargo audit --file $lockfile"
-            cargo audit --file "$lockfile"
-          done < <(
-            python3 - "$plan_file" <<'PY'
-          import json, sys
-          from pathlib import Path
-          for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
-              if line.startswith("cargo="):
-                  for item in json.loads(line.split("=", 1)[1])["include"]:
-                      print(item["lockfile"])
-          PY
-          )
 
       - name: Verify dependency advisories, bans, licenses, and sources
         run: cargo deny --locked check advisories bans licenses sources
@@ -94,3 +70,14 @@ jobs:
 
       - name: Verify checked-in Rust dependency notices
         run: python3 scripts/generate-rust-license-report.py --check
+
+      - name: Install cargo-audit
+        id: install-cargo-audit
+        if: ${{ !cancelled() && steps.rust-toolchain.outcome == 'success' }}
+        uses: taiki-e/install-action@v2.90.6
+        with:
+          tool: cargo-audit@0.22.2
+
+      - name: Audit every tracked Cargo lockfile
+        if: ${{ !cancelled() && steps.install-cargo-audit.outcome == 'success' }}
+        run: python3 scripts/audit_plan.py --run cargo

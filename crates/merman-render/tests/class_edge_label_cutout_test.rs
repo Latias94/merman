@@ -3,8 +3,9 @@
 use kurbo::{BezPath, PathEl, Rect, Shape};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::RenderEnvironment;
-use merman_render::theme::{Appearance, Color, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Appearance, Color, NativeTheme};
 use merman_render::{LayoutOptions, family};
+use merman_theme_contract::v2::ThemeCompiler;
 use roxmltree::{Document, Node};
 
 fn render(body: &str, html: bool, mode: &str, canvas: Color) -> String {
@@ -75,11 +76,14 @@ fn assert_cutout(doc: &Document<'_>, caption: &str, html: bool, automatic_plate:
         .unwrap()
         .strip_suffix(')')
         .unwrap();
-    assert_eq!(
+    assert!(
         doc.descendants()
             .filter(|node| node.attribute("clip-path") == Some(url))
-            .count(),
-        1,
+            .all(|node| node == host
+                || (Some(node) == host.prev_sibling_element()
+                    && node.attribute("aria-hidden") == Some("true")
+                    && node.attribute("data-edge").is_none()
+                    && node.attribute("d") == host.attribute("d"))),
         "the window belongs to its host edge only"
     );
     let mut definitions = doc

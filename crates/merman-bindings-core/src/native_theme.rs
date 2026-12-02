@@ -90,16 +90,12 @@ pub(crate) fn deserialize_background<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    use merman::theme::Color;
     let Some(color) = Option::<String>::deserialize(deserializer)? else {
         return Ok(None);
     };
-    let color = if color == "transparent" {
-        Color::TRANSPARENT
-    } else {
-        Color::parse(&color)
-            .map_err(|error| serde::de::Error::custom(format!("invalid background: {error}")))?
-    };
+    let color = merman::theme::parse_css_color(&color).ok_or_else(|| {
+        serde::de::Error::custom("invalid background: expected a solid CSS color")
+    })?;
     Ok(Some(color))
 }
 
@@ -113,8 +109,9 @@ where
     let Some(value) = Option::<String>::deserialize(deserializer)? else {
         return Ok(None);
     };
-    let color = merman::theme::Color::parse(&value)
-        .map_err(|error| serde::de::Error::custom(format!("invalid export_matte: {error}")))?;
+    let color = merman::theme::parse_css_color(&value).ok_or_else(|| {
+        serde::de::Error::custom("invalid export_matte: expected a solid CSS color")
+    })?;
     if color.channels()[3] != u8::MAX {
         return Err(serde::de::Error::custom("export_matte must be opaque"));
     }
@@ -198,6 +195,8 @@ struct ResolveOptions {
     appearance: Option<Appearance>,
     #[serde(default)]
     auto_fix_contrast: bool,
+    #[serde(default)]
+    expand: bool,
 }
 
 #[derive(Deserialize)]
@@ -209,6 +208,8 @@ struct ResolveRequest<'a> {
     appearance: Option<Appearance>,
     #[serde(default)]
     auto_fix_contrast: bool,
+    #[serde(default)]
+    expand: bool,
 }
 
 /// Resolves a `resolve-theme` request with an inline document or its original JSON text.
@@ -242,6 +243,7 @@ pub fn resolve_theme_request_json(request_json: &[u8]) -> Result<Vec<u8>, Bindin
         ResolveOptions {
             appearance: request.appearance,
             auto_fix_contrast: request.auto_fix_contrast,
+            expand: request.expand,
         },
     )
 }
@@ -269,19 +271,57 @@ fn is_object(json: &[u8]) -> bool {
 }
 
 fn resolve_document(document: &[u8], options: ResolveOptions) -> Result<Vec<u8>, BindingError> {
-    let compiler = ThemeCompiler::new().with_auto_fix_contrast(options.auto_fix_contrast);
-    match compiler.compile_json(document, options.appearance) {
-        Ok(resolved) => {
+    let base_compiler = ThemeCompiler::new();
+    let compiled = (|| -> Result<_, ThemeError> {
+        let parsed = base_compiler.parse_json(document)?;
+        let (resolved, fixed_document) = if options.auto_fix_contrast {
+            let before = base_compiler.compile(&parsed, options.appearance)?;
+            let after = base_compiler
+                .clone()
+                .with_auto_fix_contrast(true)
+                .compile(&parsed, options.appearance)?;
+            let fixed =
+                if after.notices().iter().any(|notice| {
+                    matches!(notice, merman::theme::ThemeNotice::ContrastAdjusted { .. })
+                }) {
+                    parsed.apply_contrast_fix(&before, &after)?
+                } else {
+                    None
+                };
+            (after, fixed)
+        } else {
+            (base_compiler.compile(&parsed, options.appearance)?, None)
+        };
+        let expanded_document = if options.expand {
+            Some(parsed.expand()?)
+        } else {
+            None
+        };
+        Ok((resolved, expanded_document, fixed_document))
+    })();
+
+    match compiled {
+        Ok((resolved, expanded_document, fixed_document)) => {
             #[derive(Serialize)]
             struct Resolution<'a> {
                 ok: bool,
                 resolved: &'a merman::theme::ResolvedThemeV2,
                 notices: &'a [merman::theme::ThemeNotice],
+                contrast_grade: merman::theme::ContrastGrade,
+                contrast_rows: [merman::theme::ContrastRow; 13],
+                #[serde(skip_serializing_if = "Option::is_none")]
+                expanded_document: Option<merman::theme::ThemeDocumentV2>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                fixed_document: Option<merman::theme::ThemeDocumentV2>,
             }
             serde_json::to_vec(&Resolution {
                 ok: true,
+                contrast_grade: resolved.contrast_grade(),
+                contrast_rows: resolved.contrast_rows(),
                 resolved: &resolved,
                 notices: resolved.notices(),
+                expanded_document,
+                fixed_document,
             })
         }
         Err(error) => {
@@ -308,6 +348,43 @@ fn resolve_document(document: &[u8], options: ResolveOptions) -> Result<Vec<u8>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn accepts_solid_css_colors_as_canvas_backgrounds() {
+        for (input, expected) in [
+            (r#"" #1238 ""#, [0x11, 0x22, 0x33, 0x88]),
+            (r#""rgba(18, 52, 86, 0.5)""#, [18, 52, 86, 128]),
+            (r#""hsl(120, 100%, 50%)""#, [0, 255, 0, 255]),
+            (r#""LightGoldenrodYellow""#, [250, 250, 210, 255]),
+            (r#""Transparent""#, [0, 0, 0, 0]),
+        ] {
+            let color = deserialize_background(&mut serde_json::Deserializer::from_str(input))
+                .unwrap()
+                .unwrap();
+            assert_eq!(color.channels(), expected, "{input}");
+        }
+        let error =
+            deserialize_background(&mut serde_json::Deserializer::from_str(r#""currentColor""#))
+                .unwrap_err();
+        assert!(error.to_string().contains("invalid background"));
+    }
+
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[test]
+    fn accepts_only_opaque_solid_css_colors_as_export_mattes() {
+        let color = deserialize_export_matte(&mut serde_json::Deserializer::from_str(
+            r#""rgb(18, 52, 86)""#,
+        ))
+        .unwrap()
+        .unwrap();
+        assert_eq!(color.channels(), [18, 52, 86, 255]);
+        let error = deserialize_export_matte(&mut serde_json::Deserializer::from_str(
+            r#""rgba(18, 52, 86, 0.5)""#,
+        ))
+        .unwrap_err();
+        assert!(error.to_string().contains("export_matte must be opaque"));
+    }
 
     #[test]
     fn resolution_bounds_the_envelope_before_decoding() {
@@ -348,5 +425,46 @@ mod tests {
             let error = crate::BindingEngine::new(options).err().unwrap();
             assert!(error.message().contains("duplicate key"), "{error:?}");
         }
+    }
+
+    #[test]
+    fn resolve_theme_emits_contrast_grade_expanded_and_fixed_documents() {
+        let low_contrast = serde_json::json!({
+            "schema_version": 2,
+            "extends": "studio",
+            "roles": { "text.primary": "#EEEEEE" }
+        });
+        let request = serde_json::to_vec(&serde_json::json!({
+            "document": low_contrast,
+            "appearance": "light",
+            "expand": true
+        }))
+        .unwrap();
+        let response: Value =
+            serde_json::from_slice(&resolve_theme_request_json(&request).unwrap()).unwrap();
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["contrast_grade"], "warning");
+        assert_eq!(response["contrast_rows"].as_array().unwrap().len(), 13);
+        assert!(response["expanded_document"]["extends"].is_null());
+        assert!(
+            response["expanded_document"]["appearances"]["light"]["seed"]["canvas"].is_string()
+        );
+        assert!(response.get("fixed_document").is_none());
+
+        let fix_request = serde_json::to_vec(&serde_json::json!({
+            "document": low_contrast,
+            "appearance": "light",
+            "auto_fix_contrast": true
+        }))
+        .unwrap();
+        let fixed: Value =
+            serde_json::from_slice(&resolve_theme_request_json(&fix_request).unwrap()).unwrap();
+        assert_eq!(fixed["ok"], true);
+        assert_ne!(fixed["contrast_grade"], "warning");
+        assert!(fixed["fixed_document"].is_object());
+        assert_eq!(
+            fixed["fixed_document"]["appearances"]["dark"]["roles"]["text.primary"],
+            "#EEEEEE"
+        );
     }
 }

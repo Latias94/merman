@@ -87,20 +87,13 @@ fn render_stacked_boxes_with_section_colors_title_and_summary_lines() {
 }
 
 #[test]
-fn relation_graph_box_from_deferred_sections_builds_shared_sectioned_boxes() {
+fn relation_graph_box_from_safe_sections_builds_shared_sectioned_boxes() {
     let options = AsciiRenderOptions::ascii();
     let mut resources = test_resources(AsciiResourcePolicy::default());
-    let mut deferred = DeferredTextRegistry::new();
     let sections = ["A", "B"].map(|text| {
         vec![
-            deferred
-                .try_register(
-                    ComposedTextPlan::try_new(&resources, 1, |push| push(text))
-                        .expect("section text should plan"),
-                    TerminalWidthProfile::Unicode,
-                    &resources,
-                )
-                .expect("section text should register"),
+            SafeTextLine::try_from_raw(text, TerminalWidthProfile::Unicode, &resources)
+                .expect("section text should build"),
         ]
     });
     let style = RelationGraphBoxStyle {
@@ -115,7 +108,7 @@ fn relation_graph_box_from_deferred_sections_builds_shared_sectioned_boxes() {
         border_role: AsciiColorRole::NodeBorder,
         text_role: AsciiColorRole::Text,
     };
-    let relation_box = RelationGraphBox::from_deferred_sections(
+    let relation_box = RelationGraphBox::from_safe_sections(
         "box".to_string(),
         &sections,
         1,
@@ -134,16 +127,15 @@ fn relation_graph_box_from_deferred_sections_builds_shared_sectioned_boxes() {
     assert_eq!(relation_box.height(), 5);
     let lines = canvas
         .into_styled_lines_preserving_extent()
-        .expect("deferred box should convert to styled lines");
+        .expect("safe box should convert to styled lines");
     assert_eq!(
-        crate::canvas::finish_styled_line_iter_with_deferred_resources(
+        crate::canvas::finish_styled_line_iter_with_resources(
             lines.iter(),
             &options,
             true,
             &mut resources,
-            &deferred,
         )
-        .expect("deferred box should encode"),
+        .expect("safe box should encode"),
         "+---+\n| A |\n+---+\n| B |\n+---+\n"
     );
 }
@@ -180,7 +172,7 @@ fn relation_graph_box_draws_role_lines_to_trimmed_canvas() {
 }
 
 #[test]
-fn relation_graph_deferred_box_content_line_preserves_border_and_text_roles() {
+fn relation_graph_safe_box_content_line_preserves_border_and_text_roles() {
     let options = AsciiRenderOptions::ascii()
         .with_color_mode(AsciiColorMode::Html)
         .with_color_theme(
@@ -189,15 +181,8 @@ fn relation_graph_deferred_box_content_line_preserves_border_and_text_roles() {
                 .with_role(AsciiColorRole::Text, AsciiRgb::from_hex24(0x222222)),
         );
     let mut resources = test_resources(AsciiResourcePolicy::default());
-    let mut deferred = DeferredTextRegistry::new();
-    let text = deferred
-        .try_register(
-            ComposedTextPlan::try_new(&resources, 1, |push| push("A"))
-                .expect("box text should plan"),
-            TerminalWidthProfile::Unicode,
-            &resources,
-        )
-        .expect("box text should register");
+    let text = SafeTextLine::try_from_raw("A", TerminalWidthProfile::Unicode, &resources)
+        .expect("box text should build");
     let style = RelationGraphBoxStyle {
         top_left: '+',
         top_right: '+',
@@ -210,7 +195,7 @@ fn relation_graph_deferred_box_content_line_preserves_border_and_text_roles() {
         border_role: AsciiColorRole::NodeBorder,
         text_role: AsciiColorRole::Text,
     };
-    let line = RelationGraphLine::deferred_box_content(
+    let line = RelationGraphLine::safe_box_content(
         &text,
         3,
         1,
@@ -226,27 +211,25 @@ fn relation_graph_deferred_box_content_line_preserves_border_and_text_roles() {
 
     let lines = canvas
         .into_styled_lines_preserving_extent()
-        .expect("deferred box content should convert to styled lines");
+        .expect("safe box content should convert to styled lines");
     assert_eq!(
-        crate::canvas::finish_styled_line_iter_with_deferred_resources(
+        crate::canvas::finish_styled_line_iter_with_resources(
             lines.iter(),
             &AsciiRenderOptions::ascii(),
             true,
             &mut resources,
-            &deferred,
         )
-        .expect("deferred box content should encode as plain text"),
+        .expect("safe box content should encode as plain text"),
         "| A |\n"
     );
     assert_eq!(
-        crate::canvas::finish_styled_line_iter_with_deferred_resources(
+        crate::canvas::finish_styled_line_iter_with_resources(
             lines.iter(),
             &options,
             true,
             &mut resources,
-            &deferred,
         )
-        .expect("deferred box content should encode as HTML"),
+        .expect("safe box content should encode as HTML"),
         "<span style=\"color:#111111\">|</span> <span style=\"color:#222222\">A</span> <span style=\"color:#111111\">|</span>\n"
     );
 }
@@ -262,7 +245,7 @@ fn relation_line_chars_merge_crossing_relation_lines_to_junction() {
     assert_eq!(canvas.get(0, 0), Some('+'));
     assert_eq!(
         canvas.get_color(0, 0),
-        Some(crate::canvas::CanvasColor::Role(AsciiColorRole::Junction))
+        Some(crate::canvas::CanvasColor::role(AsciiColorRole::Junction))
     );
 }
 
@@ -292,17 +275,15 @@ fn parallel_relation_lane_offsets_group_reverse_endpoint_pairs() {
 fn relation_graph_label_splits_breaks_and_tracks_line_count() {
     let options = AsciiRenderOptions::ascii();
     let resources = test_resources(AsciiResourcePolicy::default());
-    let mut deferred = DeferredTextRegistry::new();
     let label_plan = RelationGraphLabelPlan::try_new(
         "north<br>south",
         TerminalWidthProfile::Unicode,
-        &deferred,
         &resources,
     )
     .expect("label should fit the selected resource policy")
     .expect("label should be present");
     let label = label_plan
-        .materialize(&mut deferred, &resources)
+        .materialize(&resources)
         .expect("label should materialize");
 
     let mut lines = Vec::new();
@@ -310,19 +291,18 @@ fn relation_graph_label_splits_breaks_and_tracks_line_count() {
         let mut styled =
             crate::text::StyledLine::with_resources(TerminalWidthProfile::Unicode, &resources);
         styled
-            .try_push_deferred_text(line, AsciiColorRole::EdgeLabel)
-            .expect("deferred label line should fit");
+            .try_push_safe_line(line, AsciiColorRole::EdgeLabel)
+            .expect("label line should fit");
         lines.push(styled);
     }
     let mut output_resources = test_resources(AsciiResourcePolicy::default());
-    let rendered = crate::canvas::finish_styled_line_iter_with_deferred_resources(
+    let rendered = crate::canvas::finish_styled_line_iter_with_resources(
         lines.iter(),
         &options,
         true,
         &mut output_resources,
-        &deferred,
     )
-    .expect("deferred label should encode");
+    .expect("label should encode");
     assert_eq!(
         rendered,
         "north\nsouth\nauthored(bytes=14)=\"north<br>south\"\n"
@@ -335,17 +315,12 @@ fn relation_graph_label_splits_breaks_and_tracks_line_count() {
 fn write_centered_relation_label_draws_each_line() {
     let options = AsciiRenderOptions::ascii();
     let resources = test_resources(AsciiResourcePolicy::default());
-    let mut deferred = DeferredTextRegistry::new();
-    let label_plan = RelationGraphLabelPlan::try_new(
-        "A<br>B",
-        TerminalWidthProfile::Unicode,
-        &deferred,
-        &resources,
-    )
-    .expect("label should fit the selected resource policy")
-    .expect("label should be present");
+    let label_plan =
+        RelationGraphLabelPlan::try_new("A<br>B", TerminalWidthProfile::Unicode, &resources)
+            .expect("label should fit the selected resource policy")
+            .expect("label should be present");
     let label = label_plan
-        .materialize(&mut deferred, &resources)
+        .materialize(&resources)
         .expect("label should materialize");
     let center_x = label.width() / 2;
     let mut canvas = Canvas::new(label.width(), label.line_count());
@@ -355,16 +330,15 @@ fn write_centered_relation_label_draws_each_line() {
 
     let lines = canvas
         .into_styled_lines_preserving_extent()
-        .expect("deferred canvas should convert to styled lines");
+        .expect("canvas should convert to styled lines");
     let mut output_resources = test_resources(AsciiResourcePolicy::default());
-    let rendered = crate::canvas::finish_styled_line_iter_with_deferred_resources(
+    let rendered = crate::canvas::finish_styled_line_iter_with_resources(
         lines.iter(),
         &options,
         false,
         &mut output_resources,
-        &deferred,
     )
-    .expect("deferred canvas should encode");
+    .expect("canvas should encode");
     let rendered_lines = rendered.lines().collect::<Vec<_>>();
     assert_eq!(rendered_lines[0].trim(), "A");
     assert_eq!(rendered_lines[1].trim(), "B");
@@ -372,7 +346,7 @@ fn write_centered_relation_label_draws_each_line() {
     for (row, column) in [(0, center_x), (1, center_x), (2, 0)] {
         assert_eq!(
             lines[row].surface_cells()[column].raw_style().foreground,
-            Some(crate::canvas::CanvasColor::Role(AsciiColorRole::EdgeLabel))
+            Some(crate::canvas::CanvasColor::role(AsciiColorRole::EdgeLabel))
         );
     }
 }

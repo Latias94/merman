@@ -1,5 +1,5 @@
 use merman_model::presentation::PresentationConfig;
-use merman_render_core::config::ConfigLookup;
+use merman_render_core::config::{ConfigLookup, FontFamilyPolicy, ResolvedRootConfig};
 use merman_render_core::mermaid_style::font_family_css;
 use merman_render_core::text::TextStyle;
 
@@ -24,10 +24,18 @@ pub struct FlowchartBaseTypographyStyles {
 
 impl FlowchartBaseTypographyPlan {
     pub fn resolve(effective_config: &PresentationConfig) -> Self {
-        let config = FlowchartConfigView::new(effective_config);
-        let font_family_css = config
-            .font_family_source(Some(effective_config))
-            .map_or_else(|| config.font_family(), |(font, _)| font);
+        let root = ResolvedRootConfig::from_presentation(effective_config);
+        Self::resolve_with_root(effective_config, &root)
+    }
+
+    pub(crate) fn resolve_with_root(
+        effective_config: &PresentationConfig,
+        root: &ResolvedRootConfig,
+    ) -> Self {
+        let config = FlowchartConfigView::with_root(effective_config, root);
+        let font_family_css = root
+            .font_family_css(FontFamilyPolicy::FlowchartGeneratedThemeAware)
+            .to_owned();
         let font_size_px = config.render_font_size();
         let text_style = config.render_text_style(&font_family_css, font_size_px);
         Self {
@@ -66,7 +74,16 @@ impl FlowchartBaseTypographyPlan {
         &self,
         effective_config: &(impl ConfigLookup + ?Sized),
     ) -> FlowchartBaseTypographyStyles {
-        let config = FlowchartConfigView::new(effective_config);
+        let root = ResolvedRootConfig::from_config(effective_config);
+        self.render_styles_with_root(effective_config, &root)
+    }
+
+    pub(super) fn render_styles_with_root(
+        &self,
+        effective_config: &(impl ConfigLookup + ?Sized),
+        root: &ResolvedRootConfig,
+    ) -> FlowchartBaseTypographyStyles {
+        let config = FlowchartConfigView::with_root(effective_config, root);
         let mut text_style = config.render_text_style(&self.font_family_css, self.font_size_px);
         let mut html_label_text_style = config.html_label_measurement_base_style(&text_style);
         self.apply_to_styles(&mut text_style, &mut html_label_text_style);

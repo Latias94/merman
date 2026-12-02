@@ -4,7 +4,7 @@
     "package": "merman-cli",
     "version": "0.11.0",
     "merman_version": "0.11.0",
-    "mermaid_version": "12.4.0",
+    "mermaid_version": "12.4.1",
     "capability_digest": "sha256:a8890daa18e827266f3c6608004c0b2fabdbb78cda285e82af5366bb6ed08429",
     "profile": "rustdoc-static-v1"
   },

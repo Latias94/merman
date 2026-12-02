@@ -58,25 +58,20 @@ impl Constraints {
         node_count: usize,
         work_control: &mut W,
     ) -> Result<bool> {
+        let mut dyn_work_control = crate::work::DynWorkControlRef(work_control);
         let horizontal = normalize_axis_constraint_graph(
             node_count,
             &mut self.align_vertical,
-            self.relative.iter().filter_map(|constraint| {
-                Some((constraint.left?, constraint.right?, constraint.gap))
-            }),
-            self.relative.len(),
-            "horizontal",
-            work_control,
+            &self.relative,
+            Axis::Horizontal,
+            &mut dyn_work_control,
         )?;
         let vertical = normalize_axis_constraint_graph(
             node_count,
             &mut self.align_horizontal,
-            self.relative.iter().filter_map(|constraint| {
-                Some((constraint.top?, constraint.bottom?, constraint.gap))
-            }),
-            self.relative.len(),
-            "vertical",
-            work_control,
+            &self.relative,
+            Axis::Vertical,
+            &mut dyn_work_control,
         )?;
         if horizontal.is_none() && vertical.is_none() {
             return Ok(false);
@@ -145,16 +140,27 @@ fn same_component(components: Option<&[usize]>, pair: Option<(usize, usize)>) ->
         .is_some_and(|(components, (from, to))| components[from] == components[to])
 }
 
-fn normalize_axis_constraint_graph<W: WorkControl + ?Sized>(
+#[inline(never)]
+fn normalize_axis_constraint_graph(
     node_count: usize,
     alignment_groups: &mut Vec<Vec<usize>>,
-    relative: impl Iterator<Item = (usize, usize, f64)> + Clone,
-    relative_count: usize,
-    axis: &'static str,
-    work_control: &mut W,
+    relative: &[RelConstraint],
+    axis_kind: Axis,
+    work_control: &mut dyn WorkControl,
 ) -> Result<Option<Vec<usize>>> {
-    let mut edges = relative.peekable();
-    if edges.peek().is_none() {
+    let relative_count = relative.len();
+    let axis = match axis_kind {
+        Axis::Horizontal => "horizontal",
+        Axis::Vertical => "vertical",
+    };
+    let axis_edge = |constraint: &RelConstraint| match axis_kind {
+        Axis::Horizontal => Some((constraint.left?, constraint.right?, constraint.gap)),
+        Axis::Vertical => Some((constraint.top?, constraint.bottom?, constraint.gap)),
+    };
+    if !relative
+        .iter()
+        .any(|constraint| axis_edge(constraint).is_some())
+    {
         return Ok(None);
     }
     let mut parent: Vec<usize> = (0..node_count).collect();
@@ -186,7 +192,7 @@ fn normalize_axis_constraint_graph<W: WorkControl + ?Sized>(
 
     let mut outgoing = vec![Vec::new(); node_count];
     let mut incoming = vec![Vec::new(); node_count];
-    for (from, to, gap) in edges.clone() {
+    for (from, to, gap) in relative.iter().filter_map(axis_edge) {
         if !gap.is_finite() {
             return Err(Error::InfeasibleConstraints { axis });
         }
@@ -238,7 +244,7 @@ fn normalize_axis_constraint_graph<W: WorkControl + ?Sized>(
     let mut has_internal_edges = false;
     let mut has_new_alignments = false;
     let mut has_aliased_endpoints = false;
-    for (from, to, gap) in edges.clone() {
+    for (from, to, gap) in relative.iter().filter_map(axis_edge) {
         if component[parent[from]] != component[parent[to]] {
             continue;
         }
@@ -289,7 +295,10 @@ fn normalize_axis_constraint_graph<W: WorkControl + ?Sized>(
                 || (has_aliased_endpoints && finish_order[parent[from]] == OVERLAPPING_GROUPS))
     };
     if has_aliased_endpoints && !has_new_alignments {
-        has_new_alignments = edges.clone().any(|(from, to, _)| requires_merge(from, to));
+        has_new_alignments = relative
+            .iter()
+            .filter_map(axis_edge)
+            .any(|(from, to, _)| requires_merge(from, to));
     }
 
     let mut normalization_work = node_count
@@ -307,7 +316,7 @@ fn normalize_axis_constraint_graph<W: WorkControl + ?Sized>(
 
     if has_new_alignments {
         let mut merged = vec![None; component_id];
-        for (from, to, _) in edges {
+        for (from, to, _) in relative.iter().filter_map(axis_edge) {
             if requires_merge(from, to) {
                 merged[component[parent[from]]].get_or_insert_with(Vec::new);
             }

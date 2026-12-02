@@ -312,6 +312,7 @@ fn parse_style_declaration(
     execution: AsciiExecution<'_>,
 ) -> Result<()> {
     let mut colon_seen = false;
+    let mut paren_depth = 0usize;
     let mut name_start = None;
     let mut name_end = 0usize;
     let mut value_start = None;
@@ -319,7 +320,12 @@ fn parse_style_declaration(
 
     for (iteration, (byte_index, ch)) in declaration.char_indices().enumerate() {
         checkpoint_style(execution, iteration)?;
-        if matches!(ch, ',' | ';') {
+        if ch == '(' {
+            paren_depth = paren_depth.saturating_add(1);
+        } else if ch == ')' {
+            paren_depth = paren_depth.saturating_sub(1);
+        }
+        if paren_depth == 0 && matches!(ch, ',' | ';') {
             apply_style_property(
                 prepared,
                 declaration,
@@ -335,7 +341,7 @@ fn parse_style_declaration(
             value_end = 0;
             continue;
         }
-        if !colon_seen && ch == ':' {
+        if !colon_seen && paren_depth == 0 && ch == ':' {
             colon_seen = true;
             continue;
         }

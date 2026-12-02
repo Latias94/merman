@@ -11,6 +11,7 @@ use dugong::graphlib::{Graph, GraphOptions};
 use dugong::{EdgeLabel, GraphLabel, LabelPos, NodeLabel, RankDir};
 use euclid::Size2D;
 use merman_model::families::state::StateDiagramRenderModel as StateDiagramModel;
+use merman_render_core::config::ConfigLookup;
 use merman_render_core::dagre_geometry::compact_self_loop_geometry;
 use merman_render_core::euclid_box::Box2 as Rect;
 use merman_render_core::graph_layout::{dagre_rankdir as rankdir, direction_from_rank};
@@ -1163,7 +1164,7 @@ fn dagre_id_for_node(n: &StateNode) -> String {
 
 fn build_state_diagram_dagre_input<'model>(
     model: &'model StateDiagramModel,
-    effective_config: &Value,
+    effective_config: &dyn ConfigLookup,
     style_plan: &super::StateStylePlan,
     measurer: &dyn TextMeasurer,
     label_sidecar: Option<&super::StateLabelSidecarBuilder>,
@@ -1508,7 +1509,7 @@ fn build_state_diagram_dagre_input<'model>(
 /// Runs State Dagre using the work control already charged for State adapter admission.
 pub fn layout(
     model: &StateDiagramModel,
-    effective_config: &Value,
+    effective_config: &dyn ConfigLookup,
     style_plan: &super::StateStylePlan,
     measurer: &dyn TextMeasurer,
     label_sidecar: Option<&super::StateLabelSidecarBuilder>,

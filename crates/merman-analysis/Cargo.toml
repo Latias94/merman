@@ -17,7 +17,7 @@ artifact-profile-required = true
 fixed-capabilities = ["analysis"]
 
 [features]
-fixes = ["dep:serde-saphyr"]
+fixes = ["dep:sha2"]
 compat-json = ["merman-core/compat-json", "dep:merman-markup"]
 # Diagram selection is independent of output formats and optional layout engines.
 all-diagrams = [
@@ -102,7 +102,7 @@ merman-markup = { workspace = true, optional = true, features = ["color"] }
 merman-model.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-serde-saphyr = { workspace = true, features = ["serialize"], optional = true }
+sha2 = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [dev-dependencies]

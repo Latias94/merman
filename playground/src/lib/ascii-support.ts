@@ -1,18 +1,34 @@
-import type { AsciiCapability } from "@mermanjs/web";
-import { GENERATED_ASCII_CAPABILITIES } from "../generated/ascii-capabilities.ts";
+import {
+  GENERATED_ASCII_CAPABILITIES,
+  type PlaygroundAsciiCapability,
+} from "../generated/ascii-capabilities.ts";
 
 export const FALLBACK_ASCII_CAPABILITIES = GENERATED_ASCII_CAPABILITIES;
 export const FALLBACK_ASCII_SUPPORTED_TYPES = FALLBACK_ASCII_CAPABILITIES.filter(
   (capability) => capability.primary_projection !== "none"
 ).map((capability) => capability.diagram_type);
 
-export type { AsciiCapability };
+export type AsciiCapability = PlaygroundAsciiCapability;
+export type { PlaygroundAsciiCapability };
+
+export function canonicalAsciiDiagramType(diagramType: string): string {
+  switch (diagramType) {
+    case "gitGraph":
+      return "gitgraph";
+    case "railroadEbnf":
+    case "railroadAbnf":
+    case "railroadPeg":
+      return "railroad";
+    default:
+      return diagramType;
+  }
+}
 
 export function isAsciiSupported(
   diagramType: string,
   supportedTypes: readonly string[] = FALLBACK_ASCII_SUPPORTED_TYPES
 ): boolean {
-  return supportedTypes.includes(diagramType);
+  return supportedTypes.includes(canonicalAsciiDiagramType(diagramType));
 }
 
 export function asciiSupportLabelKey(

@@ -1401,3 +1401,290 @@ fn collinear_face_nudges_are_deterministic_and_respect_work_budget() {
         Err(LayoutError::Work(WorkError::Interrupted))
     );
 }
+
+#[test]
+fn asymmetric_diamond_places_merge_node_past_longest_branch() {
+    // Diamond: A -> B -> C -> M (3 hops), A -> D -> M (2 hops), and A -> M (1 hop).
+    // Test horizontal and vertical axes, with both forward (A seeded first) and
+    // reverse (M seeded first) authored order.
+    for (axis, from_side, to_side) in [
+        (0usize, Side::Right, Side::Left),
+        (1usize, Side::Bottom, Side::Top),
+    ] {
+        for reverse_seed in [false, true] {
+            let seqs = if reverse_seed {
+                [4, 3, 2, 1, 0] // M (index 4) has seq 0 -> seeded first
+            } else {
+                [0, 1, 2, 3, 4] // A (index 0) has seq 0 -> seeded first
+            };
+            let graph = Graph {
+                direction: if axis == 0 {
+                    Direction::Right
+                } else {
+                    Direction::Down
+                },
+                nodes: seqs.into_iter().map(|s| node(s, None)).collect(),
+                edges: vec![
+                    edge(0, 4, from_side, to_side), // short 1-hop A -> M
+                    edge(0, 3, from_side, to_side), // 2-hop A -> D -> M
+                    edge(3, 4, from_side, to_side),
+                    edge(0, 1, from_side, to_side), // 3-hop A -> B -> C -> M
+                    edge(1, 2, from_side, to_side),
+                    edge(2, 4, from_side, to_side),
+                ],
+                ..Default::default()
+            };
+            let solved = solve(&graph, &[]);
+            let coord = |id: usize| {
+                let c = solved.nodes[id].center();
+                if axis == 0 { c.x } else { c.y }
+            };
+            let (a, b, c, d, m) = (coord(0), coord(1), coord(2), coord(3), coord(4));
+            assert!(
+                a < b && b < c && c < m && a < d && d < m,
+                "axis={axis} reverse={reverse_seed}: expected A<B<C<M and A<D<M, got A={a} B={b} C={c} D={d} M={m}"
+            );
+        }
+    }
+}
+
+#[test]
+fn tight_architecture_group_with_four_labeled_internal_edges_does_not_panic() {
+    let mut edges = vec![
+        edge(0, 1, Side::Right, Side::Left),
+        edge(0, 2, Side::Bottom, Side::Top),
+        edge(1, 3, Side::Bottom, Side::Top),
+        edge(2, 3, Side::Right, Side::Left),
+    ];
+    for e in &mut edges {
+        e.label = Some(Size {
+            width: 180.0,
+            height: 28.0,
+        });
+    }
+    let graph = Graph {
+        direction: Direction::Right,
+        nodes: (0..4).map(|i| node(i, Some(0))).collect(),
+        groups: vec![group(0, None)],
+        edges,
+        ..Default::default()
+    };
+    let options = Options {
+        width_policy: crate::WidthPolicy::FitWidth {
+            max_width: 240.0,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: true,
+        },
+        ..Options::default()
+    };
+    let solved = layout_with_control(&graph, &[], &options, &mut NoopWorkControl).unwrap();
+    assert_eq!(solved.edges.len(), 4);
+    assert!(solved.edges.iter().all(|e| e.label_center.is_some()));
+}
+
+#[test]
+fn fit_width_monotonically_folds_scopes_widened_by_compact_fan_captions() {
+    // Group 0 overflows `max_width` immediately in the uncompacted pass (4 nodes wide).
+    // Group 1 is only 2 nodes wide so it fits without `caption_gaps`, then overflows once
+    // `compact = true` adds the fan caption gap for the wide horizontal labels.
+    // The follow-up pass must fold Group 1 while keeping Group 0 folded.
+    let base_graph = |label: Option<Size>| {
+        let labeled_fan = |to| {
+            let mut e = edge(4, to, Side::Right, Side::Left);
+            e.label = label;
+            e
+        };
+        Graph {
+            direction: Direction::Right,
+            nodes: vec![
+                node(0, Some(0)),
+                node(1, Some(0)),
+                node(2, Some(0)),
+                node(3, Some(0)),
+                node(4, Some(1)),
+                node(5, Some(1)),
+                node(6, Some(1)),
+                node(7, Some(1)),
+            ],
+            groups: vec![group(0, None), group(1, None)],
+            edges: vec![
+                edge(0, 1, Side::Right, Side::Left),
+                edge(1, 2, Side::Right, Side::Left),
+                edge(2, 3, Side::Right, Side::Left),
+                edge(0, 4, Side::Bottom, Side::Top),
+                labeled_fan(5),
+                labeled_fan(6),
+                labeled_fan(7),
+            ],
+            ..Default::default()
+        }
+    };
+    let max_width = 320.0;
+    let options = Options {
+        routing: RoutingStyle::Orthogonal,
+        width_policy: crate::WidthPolicy::FitWidth {
+            max_width,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: true,
+        },
+        ..Default::default()
+    };
+    let unlabeled =
+        layout_with_control(&base_graph(None), &[], &options, &mut NoopWorkControl).unwrap();
+    assert!(
+        unlabeled.bounds.width <= max_width,
+        "{:?}",
+        unlabeled.bounds
+    );
+    // Without wide fan labels, Group 1 stays horizontal while Group 0 folds.
+    assert!(unlabeled.nodes[4].x < unlabeled.nodes[5].x);
+    assert!(unlabeled.nodes[0].center().y != unlabeled.nodes[3].center().y);
+
+    let labeled = layout_with_control(
+        &base_graph(Some(Size {
+            width: 180.0,
+            height: 20.0,
+        })),
+        &[],
+        &options,
+        &mut NoopWorkControl,
+    )
+    .unwrap();
+    assert!(
+        labeled.bounds.width <= max_width,
+        "expected caption-widened group to fold within {max_width}, got {:?}",
+        labeled.bounds
+    );
+    // Group 0 stayed folded monotonically.
+    assert!(
+        labeled.nodes[0].center().y != labeled.nodes[3].center().y,
+        "Group 0 should stay folded monotonically"
+    );
+    // Group 1 folded because its compact fan caption gap pushed it past max_width.
+    assert_eq!(
+        labeled.nodes[4].center().x,
+        labeled.nodes[5].center().x,
+        "Group 1 should fold vertically once compact fan captions widen it"
+    );
+}
+
+#[test]
+fn fit_width_admits_natural_vertical_caption_gaps_without_sideways_spill() {
+    let mut link = edge(0, 1, Side::Bottom, Side::Top);
+    let label_size = Size {
+        width: 40.0,
+        height: 180.0,
+    };
+    link.label = Some(label_size);
+    let graph = Graph {
+        nodes: vec![node(0, None), node(1, None)],
+        edges: vec![link],
+        ..Default::default()
+    };
+
+    let natural = solve(&graph, &[]);
+    assert!(
+        natural.bounds.width <= 100.0,
+        "natural width should stay compact: {:?}",
+        natural.bounds
+    );
+    let fit_options = |max_width| Options {
+        routing: RoutingStyle::Orthogonal,
+        capture_node_ranks: true,
+        width_policy: crate::WidthPolicy::FitWidth {
+            max_width,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: true,
+        },
+        ..Default::default()
+    };
+
+    // Under FitWidth(100.0), natural vertical caption_gaps keeps the tall caption centered
+    // between the two nodes instead of pushing it sideways to ~170px.
+    let fitted =
+        layout_with_control(&graph, &[], &fit_options(100.0), &mut NoopWorkControl).unwrap();
+    assert!(
+        fitted.bounds.width <= 100.0,
+        "FitWidth(100.0) must keep tall vertical caption centered (got {:?}, natural={:?})",
+        fitted.bounds,
+        natural.bounds
+    );
+    assert_eq!(fitted, natural);
+    let label = Bounds::centered(fitted.edges[0].label_center.unwrap(), label_size);
+    assert!(label.y[0] >= fitted.nodes[0].y + fitted.nodes[0].height);
+    assert!(label.y[1] <= fitted.nodes[1].y);
+
+    // Even when max_width is tighter than the natural width itself, FitWidth must not
+    // widen beyond natural.
+    let tighter =
+        layout_with_control(&graph, &[], &fit_options(50.0), &mut NoopWorkControl).unwrap();
+    assert!(
+        tighter.bounds.width <= natural.bounds.width,
+        "tight FitWidth widened past natural: {:?} vs {:?}",
+        tighter.bounds,
+        natural.bounds
+    );
+}
+
+#[test]
+fn fit_width_preserves_natural_disconnected_grid_when_natural_fits_budget() {
+    let widths = [220.0, 40.0, 40.0, 220.0, 40.0, 40.0];
+    let graph = Graph {
+        nodes: widths
+            .into_iter()
+            .enumerate()
+            .map(|(seq, width)| {
+                NodeSpec::new(
+                    Size {
+                        width,
+                        height: 40.0,
+                    },
+                    seq as u32,
+                )
+            })
+            .collect(),
+        ..Default::default()
+    };
+
+    let natural = solve(&graph, &[]);
+    assert!(
+        natural.bounds.width <= 600.0,
+        "natural 3-column layout should fit within 600px: {:?}",
+        natural.bounds
+    );
+    let fit_options = |max_width| Options {
+        routing: RoutingStyle::Orthogonal,
+        capture_node_ranks: true,
+        width_policy: crate::WidthPolicy::FitWidth {
+            max_width,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: true,
+        },
+        ..Default::default()
+    };
+    let fitted =
+        layout_with_control(&graph, &[], &fit_options(600.0), &mut NoopWorkControl).unwrap();
+    assert_eq!(
+        fitted, natural,
+        "FitWidth(600.0) must return exact Natural layout instead of wrapping early"
+    );
+
+    // When the budget is strictly smaller than the natural width, FitWidth still wraps.
+    let tighter_limit = natural.bounds.width - 20.0;
+    let wrapped = layout_with_control(
+        &graph,
+        &[],
+        &fit_options(tighter_limit),
+        &mut NoopWorkControl,
+    )
+    .unwrap();
+    assert!(
+        wrapped.bounds.width <= tighter_limit,
+        "FitWidth({tighter_limit}) should wrap overflowing disconnected nodes: {:?}",
+        wrapped.bounds
+    );
+}

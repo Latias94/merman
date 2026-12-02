@@ -29,6 +29,7 @@ pub(super) struct ClassNoteRenderContext<'a> {
     pub rough_backing: bool,
     pub mermaid_config: &'a merman_model::presentation::PresentationConfig,
     pub math_renderer: Option<&'a (dyn merman_render_core::math::MathRenderer + Send + Sync)>,
+    pub prepared_math: Option<&'a str>,
     pub look: &'a str,
     pub hand_drawn_seed: roughr::core::RoughRandomness,
     pub timing: RenderTiming,
@@ -233,13 +234,15 @@ pub(super) fn render_class_note_node<O: SvgOutput>(
         );
         super::label::open_class_note_label(out, note_label_style);
         let sanitize_start = ctx.timing.start();
-        let note_html = if let Some(math_html) =
+        let note_html = if let Some(math) = ctx.prepared_math {
+            std::borrow::Cow::Borrowed(math)
+        } else if let Some(math_html) =
             class_math_html_label(note_src, Some(ctx.mermaid_config), ctx.math_renderer)
         {
-            math_html
+            std::borrow::Cow::Owned(math_html)
         } else {
             let html = crate::class::class_note_html_fragment(note_src, ctx.mermaid_config);
-            format!("<p>{html}</p>")
+            std::borrow::Cow::Owned(format!("<p>{html}</p>"))
         };
         if let Some(s) = sanitize_start {
             stats.notes_sanitize += s.elapsed();

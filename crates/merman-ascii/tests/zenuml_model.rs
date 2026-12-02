@@ -1,6 +1,4 @@
-#![cfg(feature = "diagram-zenuml")]
-
-mod support;
+use crate::support;
 
 use merman_ascii::{
     AsciiColorMode, AsciiDiagram, AsciiError, AsciiGraphPresentation, AsciiLayoutProfile,
@@ -427,7 +425,6 @@ fn ambiguous_identities_endpoints_groups_and_lifetimes_use_complete_primaries() 
     cases.push(group);
     cases.push(model("zenuml\nnew A\nnew A"));
     cases.push(model("zenuml\nA->B: used\nnew B"));
-    cases.push(model("zenuml\nif(x) { new A }"));
     cases.push(model("zenuml\n@Starter(A)\nmethod()"));
     cases.push(model("zenuml\nref(UnknownContext)"));
     cases.push(model("zenuml\n@Starter(Client)\nref(Pre,A)\nnew A"));
@@ -674,4 +671,95 @@ fn record_only_wide_models_are_stopped_during_preflight() {
         )
         .unwrap_err();
     assert!(matches!(error, AsciiError::Cancelled(_)), "{error:?}");
+}
+
+#[test]
+fn creation_inside_fragment_renders_diagrammatically() {
+    let output = detached(&model("zenuml\nif(x) { new A }"));
+    assert_eq!(
+        output.projection,
+        AsciiProjection::Diagrammatic,
+        "{}",
+        output.text
+    );
+    assert_eq!(output.outcome, AsciiOutputOutcome::Primary);
+    assert!(
+        output.text.contains("alt x")
+            && output.text.contains("new: «create»")
+            && output.text.contains("P2 A"),
+        "creation inside fragment should render spatial frame, create arrow, and actor box:\n{}",
+        output.text
+    );
+}
+
+#[test]
+fn divider_inside_nested_fragment_respects_frame_depth_inset() {
+    let output = detached(&model(
+        "zenuml\n@Starter(Client)\nif(outer) {\n  if(inner) {\n    == Phase ==\n    A.call()\n  }\n}\n",
+    ));
+    assert_eq!(
+        output.projection,
+        AsciiProjection::Diagrammatic,
+        "{}",
+        output.text
+    );
+    let divider_lines: Vec<&str> = output
+        .text
+        .lines()
+        .filter(|line| line.contains("===="))
+        .collect();
+    assert!(
+        !divider_lines.is_empty(),
+        "expected nested divider rule in output:\n{}",
+        output.text
+    );
+    for line in divider_lines {
+        assert!(
+            line.starts_with("| |=") && line.ends_with("=| |"),
+            "depth-2 divider must inset inside both outer and inner frame borders:\n{line}\nfull:\n{}",
+            output.text
+        );
+    }
+}
+
+#[test]
+fn zenuml_preserves_ansi_and_html_colors_and_escapes_untrusted_esc() {
+    let source = "zenuml\nA as \"Alpha\u{1b}[31m\"\nB as \"Beta\"\nA->B: Ping\n";
+    let plain = render(
+        source,
+        AsciiRenderOptions::ascii().with_color_mode(AsciiColorMode::Plain),
+        AsciiViewportPolicy::unrestricted(),
+    )
+    .unwrap();
+    let ansi = render(
+        source,
+        AsciiRenderOptions::ascii().with_color_mode(AsciiColorMode::TrueColor),
+        AsciiViewportPolicy::unrestricted(),
+    )
+    .unwrap();
+    let html = render(
+        source,
+        AsciiRenderOptions::ascii().with_color_mode(AsciiColorMode::Html),
+        AsciiViewportPolicy::unrestricted(),
+    )
+    .unwrap();
+
+    assert_eq!(ansi.emitted_extent, plain.emitted_extent);
+    assert_eq!(html.emitted_extent, plain.emitted_extent);
+    assert!(
+        ansi.text.contains("\u{1b}[38;2;"),
+        "expected ANSI TrueColor SGR:\n{}",
+        ansi.text
+    );
+    assert!(
+        ansi.text.contains("\\u{1B}[31m"),
+        "untrusted ESC must stay escaped:\n{}",
+        ansi.text
+    );
+    assert!(
+        html.text.contains("<span style=\""),
+        "expected HTML color spans:\n{}",
+        html.text
+    );
+    assert!(!html.text.contains('\u{1b}'));
 }

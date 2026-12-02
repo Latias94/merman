@@ -3,22 +3,22 @@
   "projectionSchemaVersion": 3,
   "selectionDecision": {
     "path": "tools/upstreams/MERMAID_SELECTION_DECISION.json",
-    "sha256": "46613bdea739e45a27d6dda03a1569b384683b7c0deb767c5d105caff1d05344"
+    "sha256": "f679d316fd99ada2b34987c5bd08f04690222c2459a12926232e4b3796f4dd79"
   },
   "release": {
     "id": "mermaid",
     "role": "core",
     "package": "mermaid",
-    "version": "12.4.0",
-    "declaredRange": "12.4.0",
-    "integrity": "sha512-j2gvsGUFeS/53WdYLl9H5G2YtMZX9G/PlCvV3E5Pf4j5XSnK19DwazU6wki7OTcKeYKed7+qujRDLhy8NV2zBg==",
-    "tarballUrl": "https://registry.npmjs.org/mermaid/-/mermaid-12.4.0.tgz",
-    "installedContentSha256": "e104992b5e4a0c794dd7f3834757173583836a9ee0387ee7460032327bc2ce63",
+    "version": "12.4.1",
+    "declaredRange": "12.4.1",
+    "integrity": "sha512-8uCLCSeow+N6CrNzAB54lbNFipC1DOPXZeOTeSlfvJaNUohg0A9eebmJNxs4Ik/OyEDqmF2thvyCzkwkmNnTtg==",
+    "tarballUrl": "https://registry.npmjs.org/mermaid/-/mermaid-12.4.1.tgz",
+    "installedContentSha256": "a454e1192d940651ab9eabc640f55aef3dd5a7652fb4810a33a73e945ea1072c",
     "source": {
       "repository": "https://github.com/mermaid-js/mermaid.git",
-      "reference": "mermaid@12.4.0",
-      "commit": "9f93a44a36e46a36b1379f9de72fb1ee5684ee3f",
-      "checkoutPath": "repo-ref/mermaid-12.4.0",
+      "reference": "mermaid@12.4.1",
+      "commit": "9667c1be1b0735890aa3d2663b4bc3a9cd5be613",
+      "checkoutPath": "repo-ref/mermaid-12.4.1",
       "packagePath": "packages/mermaid"
     },
     "requiredSurfaces": [
@@ -257,8 +257,8 @@
       ]
     },
     "workspace": "tools/mermaid-cli",
-    "packageJsonSha256": "5f638289fd05a3f23e20ca18dfbba3d46d97d117d7471559e5802cc19cb83458",
-    "packageLockSha256": "1f0ca38a5fb1a39125f887d17c8eb01965e69e002e13bdb1c2cea91987142cdf",
+    "packageJsonSha256": "48acd5c6263ca16f446dcb7703c44875665f3dd5d1ebcc4fd71745dc56b8cb68",
+    "packageLockSha256": "b10c84598d5a1de302441c8ae6a117f195c623ef21b659a8eaae18da7e3b93c0",
     "configSha256": "da34e9d1dae1882d3b32a479e6223bad495f31877e6d0a3f0a3e3a157832eacc"
   },
   "rendererTools": [
@@ -443,7 +443,7 @@
   },
   "featureDecision": {
     "addCargoFeature": false,
-    "reason": "Mermaid 12.4.0 registers Grid and Layered in its core package. No browser or reference-only companion adds a Cargo feature. The native providers have opt-in layout-grid and layout-layered features. The normal default keeps layout-elk, and lean builds can omit the ELK algorithm closure. The selected DOMPurify behavior and browser/reference dependency remain unchanged.",
+    "reason": "Mermaid 12.4.1 registers Grid and Layered in its core package. No browser or reference-only companion adds a Cargo feature. The native providers have opt-in layout-grid and layout-layered features. The normal default keeps layout-elk, and lean builds can omit the ELK algorithm closure. The selected DOMPurify behavior and browser/reference dependency remain unchanged.",
     "evidence": [
       "docs/FEATURES.md",
       "docs/release/PACKAGE_SURFACES.md",

@@ -6,7 +6,7 @@ use crate::{
 use std::sync::Arc;
 
 /// Owns the configuration through detection and classic Mermaid appearance selection.
-pub(super) struct OperationConfigBuilder {
+pub(crate) struct OperationConfigBuilder {
     effective: SourcePresentationConfig,
     source: MermaidConfig,
     before_detection: Option<Arc<DetectionBaseline>>,
@@ -22,11 +22,8 @@ impl OperationConfigBuilder {
             Ok(config) => config,
             Err(error) => return Ok(Err(error)),
         };
-        let source = if overrides.is_empty_object() {
-            overrides.clone()
-        } else {
-            crate::config::source_filtered_overrides(effective.as_config(), overrides, control)?
-        };
+        let source =
+            crate::config::source_filtered_overrides(effective.as_config(), overrides, control)?;
         Ok(Ok(Self {
             effective,
             source,
@@ -34,20 +31,24 @@ impl OperationConfigBuilder {
         }))
     }
 
-    pub(super) fn effective_for_detection(&mut self) -> &mut SourcePresentationConfig {
+    pub(super) fn effective_for_detection(
+        &mut self,
+        control: &OperationControl,
+    ) -> OperationControlResult<&mut SourcePresentationConfig> {
         if self.before_detection.is_none() {
-            self.effective.deep_merge(self.source.as_value());
+            self.effective
+                .deep_merge_controlled(self.source.as_value(), control)?;
             self.before_detection = Some(self.effective.begin_detection());
         }
-        &mut self.effective
+        Ok(&mut self.effective)
     }
 
     #[cfg(feature = "editor-facts")]
-    pub(super) const fn filtered_source(&self) -> &MermaidConfig {
+    pub(crate) const fn filtered_source(&self) -> &MermaidConfig {
         &self.source
     }
 
-    pub(super) fn finalize(
+    pub(crate) fn finalize(
         self,
         engine: &MermaidEngine,
         diagram_type: &str,
@@ -61,14 +62,10 @@ impl OperationConfigBuilder {
         let mut source_merged = before_detection.is_some();
         control.checkpoint()?;
         let defaults = crate::generated::upstream_default_config();
-        let decision = AppearanceDecision::resolve(
-            diagram_type,
-            &source,
-            engine.site_config_overrides.as_config(),
-            &defaults,
-        );
+        let decision =
+            AppearanceDecision::resolve(diagram_type, &source, engine.site.overrides(), &defaults);
         if !source_merged && decision.selected_theme().is_none() {
-            effective.deep_merge(source.as_value());
+            effective.deep_merge_controlled(source.as_value(), control)?;
             source_merged = true;
         }
         match decision.materialization_plan(
@@ -77,7 +74,7 @@ impl OperationConfigBuilder {
         ) {
             MaterializationPlan::InheritInitialized => {
                 if !source_merged {
-                    effective.deep_merge(source.as_value());
+                    effective.deep_merge_controlled(source.as_value(), control)?;
                 }
                 effective.finish_detection();
                 decision.apply_to_presentation(&mut effective);
@@ -95,24 +92,31 @@ impl OperationConfigBuilder {
                             &source,
                             engine.initialization.site_config.as_config(),
                         )) {
-                    engine
-                        .initialization
-                        .materialize_appearance(section, selected, || {
-                            Self::materialize_operation_theme(
-                                engine,
-                                &decision,
-                                &MermaidConfig::empty_object(),
-                                selected,
-                            )
-                        })
-                        .map(|mut config| {
+                    let cached =
+                        engine
+                            .initialization
+                            .materialize_appearance(section, selected, || {
+                                Self::materialize_operation_theme(
+                                    engine,
+                                    &decision,
+                                    &MermaidConfig::empty_object(),
+                                    selected,
+                                    control,
+                                )
+                            })?;
+                    match cached {
+                        Ok(mut config) => {
                             if !source_is_empty {
-                                config.deep_merge(source.as_value());
+                                config.deep_merge_controlled(source.as_value(), control)?;
                             }
-                            config
-                        })
+                            Ok(config)
+                        }
+                        Err(error) => Err(error),
+                    }
                 } else {
-                    Self::materialize_operation_theme(engine, &decision, &source, selected)
+                    Self::materialize_operation_theme(
+                        engine, &decision, &source, selected, control,
+                    )?
                 };
                 let mut projected = match projected {
                     Ok(config) => config,
@@ -127,9 +131,10 @@ impl OperationConfigBuilder {
                 effective = projected;
             }
         }
-        // The explicit keyword is the only detector-level layout selection retained in Mermaid 12.
-        if diagram_type == "flowchart-elk" {
-            effective.set_value("layout", serde_json::Value::String("elk".to_owned()));
+        // Apply any built-in detector-level config effect (e.g. `flowchart-elk` -> `layout: "elk"`).
+        if let Some((path, value)) = crate::detect::builtin_config_effect(diagram_type).assignment()
+        {
+            effective.set_value(path, serde_json::Value::String(value.to_owned()));
         }
         Ok(Ok(effective))
     }
@@ -139,7 +144,10 @@ impl OperationConfigBuilder {
         decision: &AppearanceDecision<'_>,
         source_config: &MermaidConfig,
         selected: crate::MermaidThemeId,
-    ) -> std::result::Result<SourcePresentationConfig, theme::ThemeResolutionError> {
+        control: &OperationControl,
+    ) -> OperationControlResult<
+        std::result::Result<SourcePresentationConfig, theme::ThemeResolutionError>,
+    > {
         #[cfg(feature = "benchmark-stages")]
         let _stage = merman_model::benchmark_stages::enter(
             merman_model::benchmark_stages::Stage::ThemePrepare,
@@ -152,14 +160,15 @@ impl OperationConfigBuilder {
         // Every actual theme recalculation consumes raw initialization and allowed source inputs.
         // The inherited path instead keeps ordinary updates to initialized derivations.
         let initial_variables = engine
-            .site_config_overrides
+            .site
+            .overrides()
             .get("themeVariables")
             .filter(|value| theme::is_js_truthy(value))
             .map(crate::json_value::clone_value_nonrecursive)
             .unwrap_or_else(|| serde_json::json!({}));
         raw_config.set_computed_value("themeVariables", initial_variables);
-        raw_config.deep_merge(source_config.as_value());
+        raw_config.deep_merge_controlled(source_config.as_value(), control)?;
         decision.apply_to_presentation(&mut raw_config);
-        theme::materialize_selected_theme(raw_config, selected)
+        Ok(theme::materialize_selected_theme(raw_config, selected))
     }
 }

@@ -14,6 +14,7 @@ import type {
   ThemeResolveOptions,
   ValidationResult,
 } from "@mermanjs/web";
+import type { MermaidCanvasTone } from "../lib/mermaid-canvas-tone.ts";
 import { projectError, type ErrorProjection } from "./error-projection.ts";
 import type { NavigableInlineSvg } from "./render-artifact.ts";
 import type { ConfiguredMermanOperationInput } from "./merman-operation-input.ts";
@@ -22,6 +23,7 @@ export {
   MERMAN_SVG_PIPELINES,
 } from "./merman-operation-input.ts";
 export type {
+  ConfiguredMermanOperationInput,
   MermanLayoutEnvironment,
   MermanSvgPipeline,
   MermanTextMeasurementMode,
@@ -42,6 +44,7 @@ export type MermanRenderFailureStage = "render" | "svg-validation";
 export type MermanRenderResult =
   | {
       readonly artifact: NavigableInlineSvg;
+      readonly canvasTone?: MermaidCanvasTone;
       readonly error: null;
       readonly metadata: SvgRenderMetadata | null;
       readonly renderTime: number;
@@ -54,6 +57,13 @@ export type MermanRenderResult =
       readonly stage: MermanRenderFailureStage;
       readonly status: "failure";
     };
+
+export interface PlaygroundAsciiRenderOptions {
+  readonly charset?: "unicode" | "ascii";
+  readonly color_mode?: "plain" | "html";
+  readonly layout_profile?: "canonical" | "compact" | "auto";
+  readonly max_width?: number;
+}
 
 export type MermanAsciiResult =
   | {
@@ -80,8 +90,11 @@ export interface MermanDomainFacade {
   layoutJson(input: ConfiguredMermanOperationInput): string;
   parseJson(input: ConfiguredMermanOperationInput): string;
   svgPlan(input: ConfiguredMermanOperationInput): SvgPlanResult;
-  render(input: ConfiguredMermanOperationInput): MermanRenderResult;
-  renderAscii(input: ConfiguredMermanOperationInput): MermanAsciiResult;
+  render(input: ConfiguredMermanOperationInput, detection?: DiagramDetectionFacts): MermanRenderResult;
+  renderAscii(
+    input: ConfiguredMermanOperationInput,
+    asciiOptions?: PlaygroundAsciiRenderOptions,
+  ): MermanAsciiResult;
   validate(code: string): ValidationResult;
 }
 

@@ -1,20 +1,33 @@
-use merman_render_core::config::{config_f64, config_font_family_or_first_array_css};
+use std::borrow::Cow;
+
+use merman_render_core::config::{
+    ConfigLookup, FontFamilyPolicy, ResolvedRootConfig, config_f64, value_at,
+};
 use merman_render_core::text::TextStyle;
 use serde_json::Value;
 
 const DEFAULT_BLOCK_PADDING: f64 = 8.0;
 const DEFAULT_BLOCK_FONT_SIZE: f64 = 16.0;
 
-pub(crate) struct BlockConfigView<'a> {
-    effective_config: &'a Value,
+pub(crate) struct BlockConfigView<'a, C: ConfigLookup + ?Sized = Value> {
+    effective_config: &'a C,
     block_config: &'a Value,
+    root: Cow<'a, ResolvedRootConfig>,
 }
 
-impl<'a> BlockConfigView<'a> {
-    pub(crate) fn new(effective_config: &'a Value) -> Self {
+impl<'a, C: ConfigLookup + ?Sized> BlockConfigView<'a, C> {
+    pub(crate) fn new(effective_config: &'a C) -> Self {
+        Self::with_root(
+            effective_config,
+            Cow::Owned(ResolvedRootConfig::from_config(effective_config)),
+        )
+    }
+
+    pub(crate) fn with_root(effective_config: &'a C, root: Cow<'a, ResolvedRootConfig>) -> Self {
         Self {
             effective_config,
             block_config: effective_config.get("block").unwrap_or(&Value::Null),
+            root,
         }
     }
 
@@ -22,12 +35,14 @@ impl<'a> BlockConfigView<'a> {
         BlockLayoutSettings {
             padding: self.padding(),
             text_style: TextStyle {
-                font_family: Some(config_font_family_or_first_array_css(self.effective_config)),
-                font_size: merman_render_core::config::config_theme_or_root_font_size_px_opt(
-                    self.effective_config,
-                )
-                .filter(|size| *size >= 0.0)
-                .unwrap_or(DEFAULT_BLOCK_FONT_SIZE),
+                font_family: Some(
+                    self.root
+                        .font_family_css(FontFamilyPolicy::ThemeThenRootOrFirstArray)
+                        .to_owned(),
+                ),
+                font_size: self
+                    .root
+                    .theme_or_root_font_size_px_or(DEFAULT_BLOCK_FONT_SIZE),
                 font_weight: None,
                 font_style: None,
             },
@@ -39,8 +54,8 @@ impl<'a> BlockConfigView<'a> {
     }
 
     fn shape_settings(&self, native: Option<&super::BlockNativeStyle>) -> BlockShapeSettings {
-        let neo_square = self.effective_config.get("look").and_then(Value::as_str) == Some("neo");
-        let shoal = self.effective_config.get("layout").and_then(Value::as_str) == Some("shoal");
+        let neo_square = self.root.look().is_neo();
+        let shoal = self.root.layout() == Some("shoal");
         if let Some(style) = native {
             return BlockShapeSettings {
                 neo_square,
@@ -49,7 +64,7 @@ impl<'a> BlockConfigView<'a> {
                 native_radii: Some((style.form.radius, style.form.container_radius)),
             };
         }
-        let radius = self.effective_config.pointer("/themeVariables/radius");
+        let radius = value_at(self.effective_config, &["themeVariables", "radius"]);
         let round_radius = radius
             .filter(|value| match value {
                 Value::Number(number) => number.as_f64().is_some_and(|value| value != 0.0),
@@ -86,7 +101,7 @@ pub(crate) struct BlockShapeSettings {
 
 impl BlockShapeSettings {
     pub(crate) fn resolve(
-        effective_config: &Value,
+        effective_config: &(impl ConfigLookup + ?Sized),
         native: Option<&super::BlockNativeStyle>,
     ) -> Self {
         BlockConfigView::new(effective_config).shape_settings(native)

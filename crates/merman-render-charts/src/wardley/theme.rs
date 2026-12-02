@@ -103,10 +103,10 @@ impl WardleyPaintBinding {
                 .or_else(|| root.and_then(authored_root))
                 .map_or_else(|| color.to_string(), str::to_owned)
         };
-        let guide = roles.stroke_guide.first_color();
-        let border = roles.stroke_border.first_color();
-        let connector = roles.stroke_connector.first_color();
-        let node = roles.surface_node.first_color();
+        let guide = roles.stroke_guide;
+        let border = roles.stroke_border;
+        let connector = roles.stroke_connector;
+        let node = roles.surface_node;
         let primary_text = Some("primaryTextColor");
         let line = Some("lineColor");
         self.axis_color = paint("axisColor", line, connector);
@@ -128,11 +128,7 @@ impl WardleyPaintBinding {
         self.buy_fill = paint("buyFill", None, theme.data.ink(1));
         self.outsource_fill = paint("outsourceFill", None, theme.data.ink(2));
         self.market_fill = paint("marketFill", None, theme.data.ink(3));
-        self.annotation_fill = paint(
-            "annotationBackgroundColor",
-            None,
-            roles.surface_callout.first_color(),
-        );
+        self.annotation_fill = paint("annotationBackgroundColor", None, roles.surface_callout);
         self.annotation_text = authored_local("annotationLabelColor").map_or_else(
             || paint("axisTextColor", primary_text, roles.text_callout),
             str::to_owned,

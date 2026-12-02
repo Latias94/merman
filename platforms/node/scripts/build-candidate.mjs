@@ -454,6 +454,7 @@ export function probeCandidateRuntime(stage, recipe) {
     ) {
       throw new Error(`${recipe.candidate} runtime SVG probe failed.`);
     }
+    const dataOnlySvgRequest = JSON.stringify({ ...svgRequest, include_metadata: false });
     if (recipe.candidate === "napi") {
       if (
         typeof engine.executeSvg !== "function" ||
@@ -466,6 +467,11 @@ export function probeCandidateRuntime(stage, recipe) {
       if (parseWireResponse(deadline?.errorJson).error?.details?.cancellation?.reason !== "deadline_exceeded") {
         throw new Error("Native candidate direct SVG must preserve deadline errors.");
       }
+    } else if (
+      typeof engine.executeSvgResponseSync !== "function" ||
+      engine.executeSvgResponseSync(dataOnlySvgRequest) !== success.result.data
+    ) {
+      throw new Error("WASM candidate direct SVG must match the wire response.");
     }
     const shoalRequest = {
       ...svgRequest,
@@ -552,7 +558,7 @@ export function probeCandidateRuntime(stage, recipe) {
     };
     engine.dispose();
     disposed = true;
-    assertDisposedCandidateEngine(engine, recipe.candidate, semanticRequest);
+    assertDisposedCandidateEngine(engine, recipe.candidate, semanticRequest, dataOnlySvgRequest);
     engine.dispose();
     return runtime;
   } finally {
@@ -600,12 +606,16 @@ function probeLocalMermaidLayout(engine, recipe, svgRequest) {
   }
 }
 
-function assertDisposedCandidateEngine(engine, candidate, requestJson) {
-  for (const [method, invoke] of [
+function assertDisposedCandidateEngine(engine, candidate, requestJson, dataOnlySvgRequest) {
+  const probes = [
     ["executeSync", () => engine.executeSync(requestJson)],
     ["runtimeCatalogJson", () => engine.runtimeCatalogJson()],
     ["metadataJson", () => engine.metadataJson("supported-diagrams")],
-  ]) {
+  ];
+  if (candidate === "node-wasm") {
+    probes.push(["executeSvgResponseSync", () => engine.executeSvgResponseSync(dataOnlySvgRequest)]);
+  }
+  for (const [method, invoke] of probes) {
     let cause;
     try {
       invoke();

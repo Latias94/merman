@@ -10,9 +10,15 @@ use merman_model::{
     families::flowchart::{FlowEdge, FlowNode},
     presentation::PresentationConfig,
 };
+#[cfg(any(
+    feature = "layout-grid",
+    feature = "layout-layered",
+    feature = "layout-shoal"
+))]
+use merman_render_core::text::TextMetrics;
 use merman_render_core::{
     Result,
-    config::mermaid_config_diagram_look,
+    config::ResolvedRootConfig,
     math::MathRenderer,
     mermaid_style::ParsedStyleDeclaration,
     text::{
@@ -20,12 +26,6 @@ use merman_render_core::{
         literal_label::FlowchartSvgWidthMode, measure_wrapped_markdown_with_inline_styles,
     },
 };
-#[cfg(any(
-    feature = "layout-grid",
-    feature = "layout-layered",
-    feature = "layout-shoal"
-))]
-use merman_render_core::{config::config_diagram_look, text::TextMetrics};
 
 #[cfg(any(
     feature = "layout-grid",
@@ -40,7 +40,8 @@ use crate::{
     },
     layout_config::{FlowchartConfigView, FlowchartLayoutSettings},
     node_geometry::{
-        LabelMinimum, NodeLayoutDimensionsRequest, flowchart_node_svg_width_mode, label_min_width,
+        LabelMinimum, NodeLayoutDimensionsRequest, configured_min_node_width,
+        flowchart_node_svg_width_mode, label_min_width_with_value,
     },
     projection::{FlowchartEdgeKey, FlowchartRenderModelRef},
     style::{
@@ -97,6 +98,8 @@ pub struct FlowchartMeasurement<'a> {
     model: FlowchartRenderModelRef<'a>,
     class_defs: &'a FlowchartClassDefinitions<'a>,
     effective_config: &'a PresentationConfig,
+    root: ResolvedRootConfig,
+    min_node_width: f64,
     measurer: &'a dyn TextMeasurer,
     math_renderer: Option<&'a (dyn MathRenderer + Send + Sync)>,
     svg_label_sidecar: Option<&'a FlowchartSvgLabelSidecarBuilder>,
@@ -116,14 +119,18 @@ impl<'a> FlowchartMeasurement<'a> {
         svg_label_sidecar: Option<&'a FlowchartSvgLabelSidecarBuilder>,
         edge_style_plan: &'a FlowchartEdgeStylePlan,
     ) -> Self {
+        let root = ResolvedRootConfig::from_presentation(effective_config);
+        let min_node_width = configured_min_node_width(effective_config);
         let settings = svg_label_sidecar.map_or_else(
-            || FlowchartConfigView::new(effective_config).layout_settings(),
+            || FlowchartConfigView::with_root(effective_config, &root).layout_settings(),
             |sidecar| sidecar.layout_settings(effective_config),
         );
         Self {
             model,
             class_defs,
             effective_config,
+            root,
+            min_node_width,
             measurer,
             math_renderer,
             svg_label_sidecar,
@@ -233,7 +240,7 @@ impl<'a> FlowchartMeasurement<'a> {
         index: usize,
         mode: WrapMode,
         max_width_px: Option<f64>,
-        charge: impl FnMut(usize) -> Result<()>,
+        mut charge: impl FnMut(usize) -> Result<()>,
     ) -> Result<TextMetrics> {
         let title = self.model.subgraph_title_for_render(index, group);
         let label_type = group.label_type.as_deref().unwrap_or("text");
@@ -249,9 +256,9 @@ impl<'a> FlowchartMeasurement<'a> {
                         title,
                         label_type,
                         mode == WrapMode::HtmlLike,
-                        config_diagram_look(self.effective_config).is_hand_drawn(),
+                        self.root.look().is_hand_drawn(),
                     ),
-                    charge,
+                    &mut charge,
                 )
             })
             .transpose()?;
@@ -269,6 +276,32 @@ impl<'a> FlowchartMeasurement<'a> {
         );
         if let Some(structural) = structural {
             structural.apply_to_content(&mut style.style);
+        }
+        #[cfg(feature = "layout-shoal")]
+        if self.shoal_svg_node_wrapping
+            && mode == WrapMode::HtmlLike
+            && style.terminal_foreground.is_none()
+            && merman_render_core::math::contains_delimited_math(title)
+            && let Some(ink) = self
+                .svg_label_sidecar
+                .and_then(FlowchartSvgLabelSidecarBuilder::prepared_math_title_ink)
+        {
+            let class_defs = self.class_defs.source();
+            for declaration in classes
+                .iter()
+                .filter_map(|class| class_defs.get(class))
+                .flatten()
+                .chain(styles)
+            {
+                charge(declaration.len().div_ceil(16).max(1))?;
+            }
+            let source = FlowchartNodeClassStyles::new(class_defs).compile(classes, styles, false);
+            style.terminal_foreground = authored_fill_label_ink(&source, ink).map(|ink| {
+                FlowchartTerminalForeground::new(
+                    ink,
+                    FlowchartTerminalForegroundProvenance::ThemeTitle,
+                )
+            });
         }
         let mut metrics = measure_flowchart_svg_label_for_layout_with_source_style(
             self.svg_label_sidecar,
@@ -417,7 +450,7 @@ impl<'a> FlowchartMeasurement<'a> {
             shape,
             sources,
             theme,
-            self.effective_config,
+            &self.root,
             self.class_defs,
             charge,
         )?;
@@ -451,7 +484,7 @@ impl<'a> FlowchartMeasurement<'a> {
             self.settings.wrapping_width
         };
         let wrapping_width = bpmn::wrapping_width(node.layout_shape.as_deref(), wrapping_width);
-        let look = mermaid_config_diagram_look(self.effective_config);
+        let look = self.root.look();
         let label_dom = FlowchartLabelDom::node(
             shape,
             raw_label,
@@ -526,10 +559,10 @@ impl<'a> FlowchartMeasurement<'a> {
 
         metrics = metrics.with_label_min_width(
             raw_label,
-            label_min_width(
+            label_min_width_with_value(
                 raw_label,
                 node.layout_shape.as_deref(),
-                self.effective_config,
+                self.min_node_width,
                 minimum,
             ),
             None,

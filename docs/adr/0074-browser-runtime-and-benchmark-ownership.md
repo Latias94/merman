@@ -7,7 +7,8 @@
   validation contracts unified); 2026-08-10 (facts schema 2 break and Flowchart-rich projection
   deletion recorded as a coordinated Unreleased migration); 2026-08-11 (Web transport API 4 makes
   the editor-owned completion trigger descriptor mandatory); 2026-08-13 (transport API 4 deadline
-  and cancellation boundaries aligned)
+  and cancellation boundaries aligned); 2026-11-30 (Config Editor site configuration separated
+  from authored source)
 - Baselines: Mermaid `11.16.0@7c0cafcf`, native ABI `3`, Web transport API `4`, editor-token and diagnostics schema `1`, facts schema `2`
 
 These version fields describe the first public contract shapes after the 0.8 refactor. Their
@@ -116,12 +117,13 @@ Compare runs the unmodified Mermaid runtime against its own browser clock. Its t
 therefore differ by the load/render delay on very short time axes or across midnight; it does not
 claim identical capture instants.
 
-The Mermaid source and Config editor document share one source-configuration boundary: the
-[operation builder](../../playground/src/lib/mermaid-config.ts) inserts the complete Config object
-after frontmatter and before authored directives. Host initialization admits only a known theme
-name and validated font-control choice; authored `secure`, `securityLevel`, `themeCSS`, startup
-controls and resource limits remain untrusted source inputs to each engine's sanitizer and cannot
-replace or weaken host-site policy in Compare or benchmark.
+The [Config Editor projection](../../playground/src/lib/mermaid-config.ts) leaves Mermaid source
+unchanged. Merman receives the editor settings as untrusted binding `site_config`, below source
+frontmatter and authored `init` directives. Native theme selection stays separate. Compare and
+benchmark share an explicit, validated projection of the fields that the Mermaid reference runtime
+can accept as site settings. A setting outside that projection fails the reference operation without
+blocking Merman. Neither projection permits the editor to set `secure`, `securityLevel`,
+`themeCSS`, startup controls, or resource limits.
 
 The product path performs no synthetic SVG warmup. Interactive render time is engine execution
 feedback for the actual source. `presentedAt` is recorded only after the corresponding validated SVG

@@ -21,9 +21,10 @@ use serde_json::Value;
 
 use super::measured::{MeasurementTarget, RelationTerminals, measure_into};
 use super::{
-    ClassDiagramLayout, ClassDiagramModel, ClassPreparedLabels, ClassRenderConfig, ClassRenderItem,
-    ClassRenderRoot, ClassRenderRootId, ClassRenderTree, EdgeTerminalMetrics,
-    apply_class_terminal_labels, class_namespace_label, compute_bounds, normalize_dir,
+    ClassDiagramLayout, ClassDiagramModel, ClassNamespaceLayoutIds, ClassPreparedLabels,
+    ClassRenderConfig, ClassRenderItem, ClassRenderRoot, ClassRenderRootId, ClassRenderTree,
+    EdgeTerminalMetrics, apply_class_terminal_labels, class_namespace_label, compute_bounds,
+    normalize_dir,
 };
 
 const GROUP_PAD: f64 = 20.0;
@@ -56,7 +57,36 @@ pub fn layout(
     math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
     render: &ClassRenderConfig,
     interface_text_layout: CreateTextLayoutPolicy,
-    work_control: &OperationLayoutWorkControl,
+    work_control: &mut OperationLayoutWorkControl,
+    work: &OperationWorkMeter,
+) -> Result<Option<(ClassDiagramLayout, ClassPreparedLabels)>> {
+    work_control.flush_for_direct_meter()?;
+    let result = layout_inner(
+        model,
+        config,
+        measurer,
+        math_renderer,
+        render,
+        interface_text_layout,
+        work_control,
+        work,
+    );
+    work_control.refresh_after_direct_meter();
+    result
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Class providers share prepared styles and operation-owned measurement inputs."
+)]
+fn layout_inner(
+    model: &ClassDiagramModel,
+    config: &PresentationConfig,
+    measurer: &dyn TextMeasurer,
+    math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
+    render: &ClassRenderConfig,
+    interface_text_layout: CreateTextLayoutPolicy,
+    work_control: &mut OperationLayoutWorkControl,
     work: &OperationWorkMeter,
 ) -> Result<Option<(ClassDiagramLayout, ClassPreparedLabels)>> {
     let namespace_count = model.namespaces().len();
@@ -65,6 +95,7 @@ pub fn layout(
     let edge_count = work_control.checked_add(model.notes().len(), model.relations().len())?;
     work.charge(work_control.checked_add(namespace_count, node_count)?)?;
     work.charge(edge_count)?;
+    let namespace_layout_ids = ClassNamespaceLayoutIds::new(model);
     let mut measured = ClassMeasurement {
         groups: buffer(namespace_count)?,
         nodes: buffer(node_count)?,
@@ -73,6 +104,7 @@ pub fn layout(
     };
     let mut labels = measure_into(
         model,
+        &namespace_layout_ids,
         config,
         measurer,
         math_renderer,
@@ -137,7 +169,7 @@ pub fn layout(
         let id = source.id;
         let rect = group.rect;
         let center = rect.center();
-        let title = class_namespace_label(model, id);
+        let title = class_namespace_label(model, namespace_layout_ids.semantic_id(id));
         work.charge(id.len().max(1))?;
         work.charge(title.len().max(1))?;
         let size = source.size;
@@ -298,7 +330,13 @@ impl<'a> MeasurementTarget<'a> for ClassMeasurement<'a, '_> {
         true
     }
 
-    fn namespace(&mut self, id: &'a str, parent: Option<&'a str>, size: (f64, f64)) -> Result<()> {
+    fn namespace(
+        &mut self,
+        id: &'a str,
+        parent: Option<&'a str>,
+        size: (f64, f64),
+        _work: Option<&OperationLayoutWorkControl>,
+    ) -> Result<()> {
         self.work.charge(id.len().max(1))?;
         self.groups.push(MeasuredItem {
             id,
@@ -308,7 +346,13 @@ impl<'a> MeasurementTarget<'a> for ClassMeasurement<'a, '_> {
         Ok(())
     }
 
-    fn node(&mut self, id: &'a str, parent: Option<&'a str>, size: (f64, f64)) -> Result<()> {
+    fn node(
+        &mut self,
+        id: &'a str,
+        parent: Option<&'a str>,
+        size: (f64, f64),
+        _work: Option<&OperationLayoutWorkControl>,
+    ) -> Result<()> {
         self.work.charge(id.len().max(1))?;
         self.nodes.push(MeasuredItem {
             id,
@@ -325,6 +369,7 @@ impl<'a> MeasurementTarget<'a> for ClassMeasurement<'a, '_> {
         id: Cow<'a, str>,
         size: (f64, f64),
         terminals: Option<RelationTerminals<'a>>,
+        _work: Option<&OperationLayoutWorkControl>,
     ) -> Result<()> {
         self.work.charge(id.len().max(1))?;
         self.edges.push(MeasuredRelation {

@@ -1,12 +1,15 @@
 //! Shared Mermaid configuration values with iterative ownership and pinned merge behavior.
 
+mod mermaid_compat_merge;
 mod theme_id;
+pub use mermaid_compat_merge::{mermaid_compat_merge, mermaid_compat_merge_controlled};
 pub use theme_id::{MermaidThemeId, MermaidThemeIdParseError};
 
 use crate::json::estimated_value_owned_heap_bytes;
 use crate::json::{
     ManagedJson, clone_object_nonrecursive_controlled, clone_value_nonrecursive,
-    clone_value_nonrecursive_controlled, drop_value_nonrecursive,
+    clone_value_nonrecursive_controlled, clone_value_nonrecursive_with_control,
+    drop_value_nonrecursive,
 };
 #[cfg(feature = "presentation-data")]
 use crate::resources::ModelComplexity;
@@ -16,7 +19,6 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, btree_map};
 use std::fmt;
 use std::iter::Peekable;
-use std::ops::ControlFlow;
 use std::sync::{Arc, OnceLock};
 
 /// Converts an inline configuration scalar using Mermaid's accepted value types.
@@ -51,6 +53,76 @@ struct ConfigValue {
 enum ConfigStorage {
     Json(ManagedJson),
     Sections(SectionOverrides),
+    #[cfg(feature = "presentation-data")]
+    Masked(MaskedConfig),
+}
+
+#[cfg(feature = "presentation-data")]
+pub(crate) const NATIVE_THEME_ROOT_KEYS: [&str; 6] = [
+    "theme",
+    "themeVariables",
+    "darkMode",
+    "fontFamily",
+    "fontSize",
+    "fontWeight",
+];
+
+#[cfg(feature = "presentation-data")]
+#[derive(Clone, Copy, Default)]
+struct MaskedRootKeys(u8);
+
+#[cfg(feature = "presentation-data")]
+impl MaskedRootKeys {
+    fn present_in(config: &MermaidConfig) -> Self {
+        let mut bits = 0;
+        for (index, key) in NATIVE_THEME_ROOT_KEYS.into_iter().enumerate() {
+            if config.get(key).is_some() {
+                bits |= 1 << index;
+            }
+        }
+        Self(bits)
+    }
+
+    fn contains(self, key: &str) -> bool {
+        NATIVE_THEME_ROOT_KEYS
+            .into_iter()
+            .enumerate()
+            .any(|(index, candidate)| self.0 & (1 << index) != 0 && key == candidate)
+    }
+}
+
+#[cfg(feature = "presentation-data")]
+#[derive(Clone)]
+struct MaskedConfig {
+    source: Arc<ConfigValue>,
+    keys: MaskedRootKeys,
+    flattened: OnceLock<ManagedJson>,
+}
+
+#[cfg(feature = "presentation-data")]
+impl MaskedConfig {
+    fn entries(&self) -> SectionEntries<'_> {
+        let mut entries = self
+            .source
+            .object_entries()
+            .expect("masked config is an object");
+        entries.masked_keys = self.keys;
+        entries
+    }
+
+    fn equals(&self, other: &ConfigValue) -> bool {
+        let Some(other_entries) = other.object_entries() else {
+            return false;
+        };
+        let mut entries = self.entries();
+        entries.root_len() == other_entries.root_len()
+            && entries.all(|(key, value)| {
+                other.get(key).is_some_and(|other| {
+                    std::ptr::eq(value, other)
+                        || matches!(values_equal_controlled(value, other, None), Ok(true))
+                })
+            })
+    }
 }
 
 /// The base is a flat object. A request copies a section only when it writes to that section.
@@ -116,11 +188,24 @@ impl SectionOverrides {
     }
 
     fn edit(&mut self, key: &str, default: impl FnOnce() -> Value) -> &mut Value {
+        self.edit_controlled(key, default, None)
+            .expect("section edit without operation control cannot cancel")
+    }
+
+    fn edit_controlled(
+        &mut self,
+        key: &str,
+        default: impl FnOnce() -> Value,
+        control: Option<&OperationControl>,
+    ) -> OperationControlResult<&mut Value> {
         if !self.changed.contains_key(key) {
-            let value = self
-                .base_object()
-                .get(key)
-                .map_or_else(default, clone_value_nonrecursive);
+            let value = match self.base_object().get(key) {
+                Some(existing) => match control {
+                    Some(control) => clone_value_nonrecursive_with_control(existing, control)?,
+                    None => clone_value_nonrecursive(existing),
+                },
+                None => default(),
+            };
             self.insert(key, value);
         }
         self.flattened.take();
@@ -128,30 +213,16 @@ impl SectionOverrides {
         let section = Arc::make_mut(section);
         #[cfg(feature = "presentation-data")]
         section.construction_complexity.take();
-        section.value.as_value_mut()
+        Ok(section.value.as_value_mut())
     }
 
     fn entries(&self) -> SectionEntries<'_> {
-        let base = self.base_object();
-        SectionEntries {
-            changed: &self.changed,
-            base_entries: base.iter().enumerate().peekable(),
-            #[cfg(feature = "presentation-data")]
-            base_section_complexities: &self.base.base_section_complexities,
-            #[cfg(feature = "presentation-data")]
-            base_len: base.len(),
-            changed_entries: self.changed.iter().peekable(),
-            added_in_insertion_order: json_map_preserves_insertion_order()
-                .then(|| self.added_in_insertion_order.iter()),
-        }
-    }
-
-    fn flatten(&self) -> ManagedJson {
-        let object = self
-            .entries()
-            .map(|(key, value)| (key.clone(), clone_value_nonrecursive(value)))
-            .collect();
-        ManagedJson::from_value(Value::Object(object))
+        SectionEntries::new(
+            &self.base,
+            &self.changed,
+            json_map_preserves_insertion_order().then(|| self.added_in_insertion_order.iter()),
+        )
+        .expect("config sections use one flat object")
     }
 }
 
@@ -169,14 +240,15 @@ fn json_map_preserves_insertion_order() -> bool {
 
 #[derive(Clone)]
 pub(crate) struct SectionEntries<'a> {
+    base: &'a Map<String, Value>,
     changed: &'a BTreeMap<String, Arc<SectionOverride>>,
     base_entries: Peekable<std::iter::Enumerate<serde_json::map::Iter<'a>>>,
     #[cfg(feature = "presentation-data")]
     base_section_complexities: &'a OnceLock<Vec<OnceLock<ModelComplexity>>>,
-    #[cfg(feature = "presentation-data")]
-    base_len: usize,
     changed_entries: Peekable<btree_map::Iter<'a, String, Arc<SectionOverride>>>,
     added_in_insertion_order: Option<std::slice::Iter<'a, String>>,
+    #[cfg(feature = "presentation-data")]
+    masked_keys: MaskedRootKeys,
 }
 
 #[derive(Clone, Copy)]
@@ -199,6 +271,47 @@ impl<'a> SectionValue<'a> {
 }
 
 impl<'a> SectionEntries<'a> {
+    fn new(
+        base: &'a ConfigValue,
+        changed: &'a BTreeMap<String, Arc<SectionOverride>>,
+        added_in_insertion_order: Option<std::slice::Iter<'a, String>>,
+    ) -> Option<Self> {
+        let ConfigStorage::Json(json) = &base.storage else {
+            return None;
+        };
+        let object = json.as_value().as_object()?;
+        Some(Self {
+            base: object,
+            changed,
+            base_entries: object.iter().enumerate().peekable(),
+            #[cfg(feature = "presentation-data")]
+            base_section_complexities: &base.base_section_complexities,
+            changed_entries: changed.iter().peekable(),
+            added_in_insertion_order,
+            #[cfg(feature = "presentation-data")]
+            masked_keys: MaskedRootKeys::default(),
+        })
+    }
+
+    fn root_len(&self) -> usize {
+        let additions = self
+            .changed
+            .keys()
+            .filter(|key| !self.base.contains_key(key.as_str()))
+            .count();
+        let len = self.base.len() + additions;
+        #[cfg(feature = "presentation-data")]
+        let len = len - self.masked_keys.0.count_ones() as usize;
+        len
+    }
+
+    fn clone_object(self) -> ManagedJson {
+        let object = self
+            .map(|(key, value)| (key.clone(), clone_value_nonrecursive(value)))
+            .collect();
+        ManagedJson::from_value(Value::Object(object))
+    }
+
     #[cfg(feature = "presentation-data")]
     pub(crate) fn cached_complexity(&self, section: SectionValue<'a>) -> Option<ModelComplexity> {
         let cached = match section {
@@ -218,8 +331,9 @@ impl<'a> SectionEntries<'a> {
                 .base_section_complexities
                 .get_or_init(|| {
                     let mut counts = Vec::new();
-                    if counts.try_reserve_exact(self.base_len).is_ok() {
-                        counts.resize_with(self.base_len, OnceLock::new);
+                    let len = self.base.len();
+                    if counts.try_reserve_exact(len).is_ok() {
+                        counts.resize_with(len, OnceLock::new);
                     }
                     counts
                 })
@@ -244,6 +358,19 @@ impl<'a> SectionEntries<'a> {
     }
 
     pub(crate) fn next_section(&mut self) -> Option<(&'a String, SectionValue<'a>)> {
+        #[cfg(feature = "presentation-data")]
+        if self.masked_keys.0 != 0 {
+            while let Some((key, value)) = self.next_unmasked_section() {
+                if !self.masked_keys.contains(key) {
+                    return Some((key, value));
+                }
+            }
+            return None;
+        }
+        self.next_unmasked_section()
+    }
+
+    fn next_unmasked_section(&mut self) -> Option<(&'a String, SectionValue<'a>)> {
         if self.added_in_insertion_order.is_some() {
             if let Some((key, original)) = self.next_base_section() {
                 let value = self
@@ -286,25 +413,72 @@ impl<'a> Iterator for SectionEntries<'a> {
 }
 
 impl ConfigValue {
+    fn new(storage: ConfigStorage) -> Self {
+        Self {
+            storage,
+            #[cfg(feature = "presentation-data")]
+            construction_complexity: OnceLock::new(),
+            #[cfg(feature = "presentation-data")]
+            base_section_complexities: OnceLock::new(),
+        }
+    }
+
     fn json(&self) -> &ManagedJson {
         match &self.storage {
             ConfigStorage::Json(json) => json,
-            ConfigStorage::Sections(sections) => {
-                sections.flattened.get_or_init(|| sections.flatten())
+            ConfigStorage::Sections(sections) => sections
+                .flattened
+                .get_or_init(|| sections.entries().clone_object()),
+            #[cfg(feature = "presentation-data")]
+            ConfigStorage::Masked(masked) => masked
+                .flattened
+                .get_or_init(|| masked.entries().clone_object()),
+        }
+    }
+
+    fn to_managed_json(&self) -> ManagedJson {
+        match &self.storage {
+            ConfigStorage::Json(json) => json.clone(),
+            ConfigStorage::Sections(sections) => sections
+                .flattened
+                .get()
+                .map_or_else(|| sections.entries().clone_object(), Clone::clone),
+            #[cfg(feature = "presentation-data")]
+            ConfigStorage::Masked(masked) => masked
+                .flattened
+                .get()
+                .map_or_else(|| masked.entries().clone_object(), Clone::clone),
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&Value> {
+        match &self.storage {
+            ConfigStorage::Json(json) => json.as_value().get(key),
+            ConfigStorage::Sections(sections) => sections.get(key),
+            #[cfg(feature = "presentation-data")]
+            ConfigStorage::Masked(masked) => {
+                if masked.keys.contains(key) {
+                    return None;
+                }
+                masked.source.get(key)
             }
+        }
+    }
+
+    #[cfg(feature = "presentation-data")]
+    fn object_entries(&self) -> Option<SectionEntries<'_>> {
+        static NO_OVERRIDES: BTreeMap<String, Arc<SectionOverride>> = BTreeMap::new();
+        match &self.storage {
+            ConfigStorage::Json(_) => SectionEntries::new(self, &NO_OVERRIDES, None),
+            ConfigStorage::Sections(sections) => Some(sections.entries()),
+            ConfigStorage::Masked(masked) => Some(masked.entries()),
         }
     }
 }
 
 impl From<ManagedJson> for ConfigValue {
     fn from(json: ManagedJson) -> Self {
-        Self {
-            storage: ConfigStorage::Json(json),
-            #[cfg(feature = "presentation-data")]
-            construction_complexity: OnceLock::new(),
-            #[cfg(feature = "presentation-data")]
-            base_section_complexities: OnceLock::new(),
-        }
+        Self::new(ConfigStorage::Json(json))
     }
 }
 
@@ -319,7 +493,19 @@ impl fmt::Debug for MermaidConfig {
 
 impl PartialEq for MermaidConfig {
     fn eq(&self, other: &Self) -> bool {
-        self.shares_storage_with(other) || self.value.json() == other.value.json()
+        if self.shares_storage_with(other) {
+            return true;
+        }
+        #[cfg(feature = "presentation-data")]
+        {
+            if let ConfigStorage::Masked(masked) = &self.value.storage {
+                return masked.equals(&other.value);
+            }
+            if let ConfigStorage::Masked(masked) = &other.value.storage {
+                return masked.equals(&self.value);
+            }
+        }
+        self.value.json() == other.value.json()
     }
 }
 
@@ -351,13 +537,7 @@ impl MermaidConfig {
 
     /// Takes an independent compatibility projection without retaining a second JSON tree.
     pub fn to_managed_json(&self) -> ManagedJson {
-        match &self.value.storage {
-            ConfigStorage::Json(json) => json.clone(),
-            ConfigStorage::Sections(sections) => sections
-                .flattened
-                .get()
-                .map_or_else(|| sections.flatten(), Clone::clone),
-        }
+        self.value.to_managed_json()
     }
 
     /// Enables copy-on-write at the root section boundary for an operation-local config fork.
@@ -369,10 +549,7 @@ impl MermaidConfig {
 
     /// Finds one root member without constructing a full JSON projection.
     pub fn get(&self, key: &str) -> Option<&Value> {
-        match &self.value.storage {
-            ConfigStorage::Json(json) => json.as_value().get(key),
-            ConfigStorage::Sections(sections) => sections.get(key),
-        }
+        self.value.get(key)
     }
 
     pub fn get_path(&self, path: &[&str]) -> Option<&Value> {
@@ -397,16 +574,44 @@ impl MermaidConfig {
     }
 
     pub(crate) fn section_entries(&self) -> Option<(usize, SectionEntries<'_>)> {
-        let ConfigStorage::Sections(sections) = &self.value.storage else {
-            return None;
+        let entries = match &self.value.storage {
+            ConfigStorage::Json(_) => return None,
+            ConfigStorage::Sections(sections) => sections.entries(),
+            #[cfg(feature = "presentation-data")]
+            ConfigStorage::Masked(masked) => masked.entries(),
         };
-        let base = sections.base_object();
-        let additions = sections
-            .changed
-            .keys()
-            .filter(|key| !base.contains_key(key.as_str()))
-            .count();
-        Some((base.len() + additions, sections.entries()))
+        Some((entries.root_len(), entries))
+    }
+
+    #[cfg(feature = "presentation-data")]
+    pub(crate) fn object_keys(&self) -> impl Iterator<Item = &str> {
+        self.value
+            .object_entries()
+            .into_iter()
+            .flatten()
+            .map(|(key, _)| key.as_str())
+    }
+
+    #[cfg(feature = "presentation-data")]
+    pub(crate) fn without_native_theme_keys_controlled(
+        &self,
+        control: &OperationControl,
+    ) -> OperationControlResult<Option<Self>> {
+        let keys = MaskedRootKeys::present_in(self);
+        if keys.0 == 0 {
+            return Ok(None);
+        }
+        control.checkpoint()?;
+        Ok(Some(Self {
+            #[cfg(test)]
+            before_value_release: None,
+            value: Arc::new(ConfigValue::new(ConfigStorage::Masked(MaskedConfig {
+                source: Arc::clone(&self.value),
+                keys,
+                flattened: OnceLock::new(),
+            }))),
+            share_sections_on_write: false,
+        }))
     }
 
     #[cfg(feature = "presentation-data")]
@@ -433,20 +638,11 @@ impl MermaidConfig {
             }
             Ok(())
         };
-        match &self.value.storage {
-            ConfigStorage::Sections(sections) => {
-                for (key, value) in sections.entries() {
-                    retain(key, value)?;
-                }
-            }
-            ConfigStorage::Json(json) => {
-                let Some(object) = json.as_value().as_object() else {
-                    return Ok(None);
-                };
-                for (key, value) in object {
-                    retain(key, value)?;
-                }
-            }
+        let Some(entries) = self.value.object_entries() else {
+            return Ok(None);
+        };
+        for (key, value) in entries {
+            retain(key, value)?;
         }
         Ok(Some(retained))
     }
@@ -487,6 +683,8 @@ impl MermaidConfig {
             ConfigStorage::Sections(sections) => {
                 sections.base_object().is_empty() && sections.changed.is_empty()
             }
+            #[cfg(feature = "presentation-data")]
+            ConfigStorage::Masked(masked) => masked.entries().next_section().is_none(),
         }
     }
 
@@ -494,6 +692,8 @@ impl MermaidConfig {
         match &self.value.storage {
             ConfigStorage::Json(json) => json.as_value().is_object(),
             ConfigStorage::Sections(_) => true,
+            #[cfg(feature = "presentation-data")]
+            ConfigStorage::Masked(_) => true,
         }
     }
 
@@ -574,7 +774,17 @@ impl MermaidConfig {
     }
 
     pub fn deep_merge(&mut self, other: &Value) {
-        self.merge_with_mutation_observer(other, &mut |_| {});
+        mermaid_compat_merge(self, other);
+    }
+
+    /// Merges Mermaid values using [`mermaid_compat_merge`] semantics while observing
+    /// cooperative cancellation checkpoints.
+    pub fn deep_merge_controlled(
+        &mut self,
+        other: &Value,
+        control: &OperationControl,
+    ) -> OperationControlResult<()> {
+        mermaid_compat_merge_controlled(self, other, control)
     }
 
     /// Merges Mermaid values while reporting accepted assignments in encounter order.
@@ -585,64 +795,50 @@ impl MermaidConfig {
     where
         F: FnMut(&[&str]),
     {
-        if matches!(other, Value::Object(map) if map.is_empty()) {
-            return;
-        }
-        if self.share_sections_on_write && self.is_object() {
-            match other {
-                Value::Object(updates) => self.merge_sections(updates, record),
-                Value::Array(items) => {
-                    let _ = visit_array_updates(items, |update| {
-                        if let Value::Object(updates) = update {
-                            self.merge_sections(updates, record);
-                        }
-                        ControlFlow::Continue(())
-                    });
-                }
-                _ => {}
-            }
-            return;
-        }
-        let mut path = Vec::new();
-        let mut reported_prefix = 0usize;
-        let first_write =
-            MergeTarget::Shared(self.as_value()).apply(other, 2, &mut path, &mut |path| {
-                record(path);
-                reported_prefix += 1;
-            });
-        if first_write.is_break() {
-            let result =
-                MergeTarget::Writable(self.value_mut()).apply(other, 2, &mut path, &mut |path| {
-                    if reported_prefix == 0 {
-                        record(path);
-                    } else {
-                        reported_prefix -= 1;
-                    }
-                });
-            debug_assert!(result.is_continue() && reported_prefix == 0);
-        }
+        mermaid_compat_merge::mermaid_compat_merge_with_observer_controlled(
+            self, other, None, record,
+        )
+        .expect("merge without operation control cannot cancel");
+    }
+
+    /// Controlled variant of [`Self::merge_with_mutation_observer`].
+    pub fn merge_with_mutation_observer_controlled<F>(
+        &mut self,
+        other: &Value,
+        control: &OperationControl,
+        record: &mut F,
+    ) -> OperationControlResult<()>
+    where
+        F: FnMut(&[&str]),
+    {
+        mermaid_compat_merge::mermaid_compat_merge_with_observer_controlled(
+            self,
+            other,
+            Some(control),
+            record,
+        )
     }
 
     fn sections_mut(&mut self) -> Option<&mut SectionOverrides> {
         if !self.share_sections_on_write {
             return None;
         }
+        #[cfg(feature = "presentation-data")]
+        if matches!(self.value.storage, ConfigStorage::Masked(_)) {
+            return None;
+        }
         if matches!(self.value.storage, ConfigStorage::Json(_)) {
             if !self.is_object() || Arc::get_mut(&mut self.value).is_some() {
                 return None;
             }
-            self.value = Arc::new(ConfigValue {
-                storage: ConfigStorage::Sections(SectionOverrides {
+            self.value = Arc::new(ConfigValue::new(ConfigStorage::Sections(
+                SectionOverrides {
                     base: Arc::clone(&self.value),
                     changed: BTreeMap::new(),
                     added_in_insertion_order: Vec::new(),
                     flattened: OnceLock::new(),
-                }),
-                #[cfg(feature = "presentation-data")]
-                construction_complexity: OnceLock::new(),
-                #[cfg(feature = "presentation-data")]
-                base_section_complexities: OnceLock::new(),
-            });
+                },
+            )));
         }
         let value = Arc::make_mut(&mut self.value);
         #[cfg(feature = "presentation-data")]
@@ -653,89 +849,37 @@ impl MermaidConfig {
         Some(sections)
     }
 
-    fn edit_section(
+    fn edit_section_controlled(
         &mut self,
         key: &str,
         default: impl FnOnce() -> Value,
-        edit: impl FnOnce(&mut Value),
-    ) {
+        control: Option<&OperationControl>,
+        edit: impl FnOnce(&mut Value) -> OperationControlResult<()>,
+    ) -> OperationControlResult<()> {
         if let Some(sections) = self.sections_mut() {
-            edit(sections.edit(key, default));
+            edit(sections.edit_controlled(key, default, control)?)
         } else {
             let object = self
                 .value_mut()
                 .as_object_mut()
                 .expect("config is an object");
-            edit(object.entry(key).or_insert_with(default));
-        }
-    }
-
-    fn merge_sections(&mut self, updates: &Map<String, Value>, record: &mut impl FnMut(&[&str])) {
-        let mut path = Vec::new();
-        for (key, update) in updates {
-            let destination = self.get(key);
-            match merge_member_action(destination, update) {
-                MergeMember::Ignore => {}
-                MergeMember::Assign => {
-                    record(&[key]);
-                    if !destination.is_some_and(|value| unchanged_scalar(value, update)) {
-                        let replacement = clone_value_nonrecursive(update);
-                        if let Some(sections) = self.sections_mut() {
-                            sections.insert(key, replacement);
-                        } else {
-                            self.edit_section(
-                                key,
-                                || Value::Null,
-                                |slot| replace_value_nonrecursive(slot, replacement),
-                            );
-                        }
-                    }
-                }
-                MergeMember::Merge => {
-                    path.push(key.as_str());
-                    let mut reported = 0usize;
-                    let needs_write = destination.is_none_or(|value| {
-                        MergeTarget::Shared(value)
-                            .apply(update, 1, &mut path, &mut |path| {
-                                record(path);
-                                reported += 1;
-                            })
-                            .is_break()
-                    });
-                    if needs_write {
-                        self.edit_section(
-                            key,
-                            || empty_container_for(update),
-                            |section| {
-                                let result = MergeTarget::Writable(section).apply(
-                                    update,
-                                    1,
-                                    &mut path,
-                                    &mut |path| {
-                                        if reported == 0 {
-                                            record(path);
-                                        } else {
-                                            reported -= 1;
-                                        }
-                                    },
-                                );
-                                debug_assert!(result.is_continue() && reported == 0);
-                            },
-                        );
-                    }
-                    path.pop();
-                }
-            }
+            edit(object.entry(key).or_insert_with(default))
         }
     }
 
     fn value_mut(&mut self) -> &mut Value {
         if let Some(value) = Arc::get_mut(&mut self.value) {
-            if let ConfigStorage::Sections(sections) = &mut value.storage {
-                let json = sections.flattened.take().unwrap_or_else(|| {
+            let projection = match &mut value.storage {
+                ConfigStorage::Json(_) => None,
+                ConfigStorage::Sections(sections) => Some(sections.flattened.take()),
+                #[cfg(feature = "presentation-data")]
+                ConfigStorage::Masked(masked) => Some(masked.flattened.take()),
+            };
+            if let Some(projection) = projection {
+                let json = projection.unwrap_or_else(|| {
                     #[cfg(any(test, feature = "test-support"))]
                     test_support::record_cow_copy();
-                    sections.flatten()
+                    value.to_managed_json()
                 });
                 value.storage = ConfigStorage::Json(json);
             }
@@ -787,268 +931,6 @@ pub fn values_equal_controlled(
         }
     }
     Ok(true)
-}
-
-/// The shared traversal stops at the first write. A writable traversal then replays its
-/// unchanged prefix and continues in the detached tree. Both descend by borrowing each
-/// child directly, keeping ancestor keys out of the inner object and array loops.
-enum MergeTarget<'value> {
-    Shared(&'value Value),
-    Writable(&'value mut Value),
-}
-
-enum MergeMember {
-    Ignore,
-    Assign,
-    Merge,
-}
-
-fn merge_member_action(destination: Option<&Value>, source: &Value) -> MergeMember {
-    if source.is_null() {
-        MergeMember::Ignore
-    } else if is_non_null_js_object(source) {
-        if destination.is_none_or(is_js_object) {
-            MergeMember::Merge
-        } else {
-            MergeMember::Ignore
-        }
-    } else if destination.is_none_or(|value| !is_js_object(value)) {
-        MergeMember::Assign
-    } else {
-        MergeMember::Ignore
-    }
-}
-
-fn visit_array_updates<'source>(
-    source_items: &'source [Value],
-    mut visit: impl FnMut(&'source Value) -> ControlFlow<()>,
-) -> ControlFlow<()> {
-    let mut pending = source_items.iter().rev().collect::<Vec<_>>();
-    while let Some(source) = pending.pop() {
-        if let Value::Array(items) = source {
-            pending.extend(items.iter().rev());
-        } else {
-            visit(source)?;
-        }
-    }
-    ControlFlow::Continue(())
-}
-
-impl MergeTarget<'_> {
-    fn value(&self) -> &Value {
-        match self {
-            Self::Shared(value) => value,
-            Self::Writable(value) => value,
-        }
-    }
-
-    fn child(&mut self, key: &str) -> MergeTarget<'_> {
-        match self {
-            Self::Shared(value) => MergeTarget::Shared(value.get(key).expect("merge child exists")),
-            Self::Writable(value) => {
-                MergeTarget::Writable(value.get_mut(key).expect("merge child exists"))
-            }
-        }
-    }
-
-    fn object_mut(&mut self) -> ControlFlow<(), &mut Map<String, Value>> {
-        match self {
-            Self::Shared(_) => ControlFlow::Break(()),
-            Self::Writable(value) => {
-                ControlFlow::Continue(value.as_object_mut().expect("merge parent is an object"))
-            }
-        }
-    }
-
-    fn apply<'source>(
-        &mut self,
-        source: &'source Value,
-        depth: usize,
-        path: &mut Vec<&'source str>,
-        record: &mut impl FnMut(&[&str]),
-    ) -> ControlFlow<()> {
-        if let Value::Array(source_items) = source {
-            match self.value() {
-                Value::Array(_) if !source_items.is_empty() => {
-                    record(path);
-                    return self.append_array_items(source_items);
-                }
-                Value::Object(_) => {
-                    return visit_array_updates(source_items, |source| {
-                        self.apply(source, depth, path, record)
-                    });
-                }
-                _ => {}
-            }
-            return ControlFlow::Continue(());
-        }
-
-        if self.value().is_null() {
-            return self.replace(source, path, record);
-        }
-        if source.is_null() {
-            return ControlFlow::Continue(());
-        }
-        if depth == 0 {
-            return self.shallow_assign(source, path, record);
-        }
-
-        let (Value::Object(_), Value::Object(source_map)) = (self.value(), source) else {
-            return ControlFlow::Continue(());
-        };
-        for (key, source_child) in source_map {
-            let destination_child = self.value().get(key);
-            match merge_member_action(destination_child, source_child) {
-                MergeMember::Ignore => {}
-                MergeMember::Assign => self.assign_member(key, source_child, path, record)?,
-                MergeMember::Merge => {
-                    if destination_child.is_none() {
-                        self.object_mut()?
-                            .insert(key.clone(), empty_container_for(source_child));
-                    }
-                    path.push(key);
-                    let result = self.child(key).apply(source_child, depth - 1, path, record);
-                    path.pop();
-                    result?;
-                }
-            }
-        }
-        ControlFlow::Continue(())
-    }
-
-    fn append_array_items(&mut self, source: &[Value]) -> ControlFlow<()> {
-        match self {
-            Self::Shared(Value::Array(destination)) => {
-                if source.iter().any(|item| !array_contains(destination, item)) {
-                    return ControlFlow::Break(());
-                }
-            }
-            Self::Writable(Value::Array(destination)) => {
-                for item in source {
-                    if !array_contains(destination, item) {
-                        destination.push(clone_value_nonrecursive(item));
-                    }
-                }
-            }
-            _ => unreachable!("array merge destination"),
-        }
-        ControlFlow::Continue(())
-    }
-
-    fn shallow_assign<'source>(
-        &mut self,
-        source: &'source Value,
-        path: &mut Vec<&'source str>,
-        record: &mut impl FnMut(&[&str]),
-    ) -> ControlFlow<()> {
-        match (self.value(), source) {
-            (Value::Object(_), Value::Object(source_map)) => {
-                for (key, source_child) in source_map {
-                    self.assign_member(key, source_child, path, record)?;
-                }
-                ControlFlow::Continue(())
-            }
-            // JavaScript arrays can own named properties, while JSON arrays cannot represent them.
-            (Value::Array(_), Value::Object(_)) => ControlFlow::Continue(()),
-            _ => self.replace(source, path, record),
-        }
-    }
-
-    fn replace(
-        &mut self,
-        source: &Value,
-        path: &[&str],
-        record: &mut impl FnMut(&[&str]),
-    ) -> ControlFlow<()> {
-        record(path);
-        match self {
-            Self::Shared(value) if unchanged_scalar(value, source) => {}
-            Self::Shared(_) => return ControlFlow::Break(()),
-            Self::Writable(value) if !unchanged_scalar(value, source) => {
-                replace_value_nonrecursive(value, clone_value_nonrecursive(source));
-            }
-            Self::Writable(_) => {}
-        }
-        ControlFlow::Continue(())
-    }
-
-    fn assign_member<'source>(
-        &mut self,
-        key: &'source str,
-        source: &Value,
-        path: &mut Vec<&'source str>,
-        record: &mut impl FnMut(&[&str]),
-    ) -> ControlFlow<()> {
-        path.push(key);
-        record(path);
-        path.pop();
-        if self
-            .value()
-            .get(key)
-            .is_some_and(|current| unchanged_scalar(current, source))
-        {
-            return ControlFlow::Continue(());
-        }
-        if let Some(previous) = self
-            .object_mut()?
-            .insert(key.to_owned(), clone_value_nonrecursive(source))
-        {
-            drop_value_nonrecursive(previous);
-        }
-        ControlFlow::Continue(())
-    }
-}
-
-fn array_contains(destination: &[Value], item: &Value) -> bool {
-    is_json_primitive(item)
-        && destination
-            .iter()
-            .any(|present| same_json_primitive(present, item))
-}
-
-fn unchanged_scalar(destination: &Value, source: &Value) -> bool {
-    match (destination, source) {
-        (Value::Number(old), Value::Number(new)) => {
-            old == new
-                && (!old.is_f64()
-                    || old.as_f64().map(f64::to_bits) == new.as_f64().map(f64::to_bits))
-        }
-        (Value::Null | Value::Bool(_) | Value::String(_), _) => destination == source,
-        _ => false,
-    }
-}
-
-fn empty_container_for(value: &Value) -> Value {
-    if value.is_array() {
-        Value::Array(Vec::new())
-    } else {
-        Value::Object(Map::new())
-    }
-}
-
-fn is_js_object(value: &Value) -> bool {
-    matches!(value, Value::Null | Value::Array(_) | Value::Object(_))
-}
-
-fn is_non_null_js_object(value: &Value) -> bool {
-    matches!(value, Value::Array(_) | Value::Object(_))
-}
-
-fn is_json_primitive(value: &Value) -> bool {
-    matches!(
-        value,
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)
-    )
-}
-
-fn same_json_primitive(left: &Value, right: &Value) -> bool {
-    match (left, right) {
-        (Value::Null, Value::Null) => true,
-        (Value::Bool(left), Value::Bool(right)) => left == right,
-        (Value::Number(left), Value::Number(right)) => left.as_f64() == right.as_f64(),
-        (Value::String(left), Value::String(right)) => left == right,
-        _ => false,
-    }
 }
 
 pub fn replace_value_nonrecursive(slot: &mut Value, value: Value) {
@@ -1824,5 +1706,194 @@ mod tests {
         );
         assert!(original.get("themeVariables").is_some());
         assert!(sections.flattened.get().is_none());
+    }
+
+    #[cfg(feature = "presentation-data")]
+    #[test]
+    fn native_theme_mask_borrows_live_sections_with_an_independent_projection_cache() {
+        let control = OperationControl::new();
+        for warm in [false, true] {
+            let base = MermaidConfig::from_value(
+                serde_json::from_str(
+                    r#"{"zBase":{"fontFamily":"nested"},"theme":"dark","flowchart":{"curve":"linear"},"aBase":null}"#,
+                )
+                .unwrap(),
+            );
+            let mut source = base.clone().with_shared_sections();
+            source.set_value("theme", Value::Null);
+            source.set_value("flowchart.curve", json!("basis"));
+            source.set_value("zAdded", json!(["value"]));
+            source.set_value("darkMode", json!(false));
+            source.set_value("aAdded", json!(true));
+            let ConfigStorage::Sections(sections) = &source.value.storage else {
+                panic!("expected layered source");
+            };
+            if warm {
+                let _ = source.as_value();
+            }
+
+            let view = source
+                .without_native_theme_keys_controlled(&control)
+                .unwrap()
+                .unwrap();
+            let ConfigStorage::Masked(masked) = &view.value.storage else {
+                panic!("expected a masked view");
+            };
+            assert!(Arc::ptr_eq(&masked.source, &source.value));
+            assert!(!view.shares_storage_with(&source));
+            assert!(std::ptr::eq(
+                view.get("zBase").unwrap(),
+                base.get("zBase").unwrap()
+            ));
+            assert!(std::ptr::eq(
+                view.get_path(&["flowchart", "curve"]).unwrap(),
+                source.get_path(&["flowchart", "curve"]).unwrap()
+            ));
+            assert!(std::ptr::eq(
+                view.get("zAdded").unwrap(),
+                source.get("zAdded").unwrap()
+            ));
+
+            let expected_object = json!({
+                "zBase": {"fontFamily": "nested"},
+                "flowchart": {"curve": "basis"},
+                "aBase": null,
+                "zAdded": ["value"],
+                "aAdded": true,
+            });
+            let bytes = estimated_value_owned_heap_bytes(&expected_object);
+            let expected = serde_json::to_vec(&expected_object).unwrap();
+            assert_ne!(view, source);
+            assert_eq!(MermaidConfig::from_value(expected_object), view);
+            let generic = view
+                .without_root_keys_controlled(&["aAdded", "theme"], &control)
+                .unwrap()
+                .unwrap();
+            assert!(generic.get("theme").is_none());
+            assert!(generic.get("aAdded").is_none());
+            assert_eq!(generic.get_str("flowchart.curve"), Some("basis"));
+            assert!(
+                view.clone_value_bounded_controlled(bytes - 1, 16, &control)
+                    .unwrap()
+                    .is_none()
+            );
+            let bounded = view
+                .clone_value_bounded_controlled(bytes, 16, &control)
+                .unwrap()
+                .unwrap();
+            assert_eq!(serde_json::to_vec(&bounded).unwrap(), expected);
+            assert_eq!(
+                serde_json::to_vec(&view.to_managed_json()).unwrap(),
+                expected
+            );
+            assert!(masked.flattened.get().is_none());
+
+            let clone = view.clone();
+            assert!(clone.shares_storage_with(&view));
+            assert_eq!(serde_json::to_vec(clone.as_value()).unwrap(), expected);
+            assert!(std::ptr::eq(clone.as_value(), view.as_value()));
+            assert!(std::ptr::eq(
+                view.get("flowchart").unwrap(),
+                source.get("flowchart").unwrap()
+            ));
+            assert!(masked.flattened.get().is_some());
+            assert_eq!(sections.flattened.get().is_some(), warm);
+        }
+    }
+
+    #[cfg(feature = "presentation-data")]
+    #[test]
+    fn native_theme_mask_detaches_on_mutation_without_restoring_hidden_values() {
+        let source = MermaidConfig::from_value(json!({
+            "themeVariables": {"hidden": true},
+            "theme": "dark",
+            "zRetained": {"nested": 1},
+            "aRetained": true,
+        }));
+        let control = OperationControl::new();
+        let masked = source
+            .without_native_theme_keys_controlled(&control)
+            .unwrap()
+            .unwrap();
+        let eager = source
+            .without_root_keys_controlled(&["theme", "themeVariables"], &control)
+            .unwrap()
+            .unwrap();
+        assert_ne!(masked, source);
+        for shared_sections in [false, true] {
+            let edit = |mut value: MermaidConfig| {
+                if shared_sections {
+                    value = value.with_shared_sections();
+                }
+                value.set_value("themeVariables.new", json!(42));
+                value.deep_merge(&json!({
+                    "themeVariables": {"added": true},
+                    "theme": null,
+                    "zRetained": {"new": false},
+                }));
+                value.as_value_mut()["aRetained"] = json!(false);
+                value
+            };
+            let actual = edit(masked.clone());
+            let expected = edit(eager.clone());
+            assert_eq!(
+                serde_json::to_vec(actual.as_value()).unwrap(),
+                serde_json::to_vec(expected.as_value()).unwrap()
+            );
+            assert!(actual.get_dotted_path("themeVariables.hidden").is_none());
+            assert!(actual.get("theme").is_none());
+            assert!(masked.get("themeVariables").is_none());
+        }
+
+        let _ = masked.as_value();
+        let mut unique = masked;
+        unique.as_value_mut()["themeVariables"] = json!({"replacement": true});
+        assert!(unique.get_dotted_path("themeVariables.hidden").is_none());
+        assert_eq!(source.get_bool("themeVariables.hidden"), Some(true));
+        assert_eq!(source.get_str("theme"), Some("dark"));
+    }
+
+    #[test]
+    fn deep_merge_controlled_observes_cancellation_checkpoints() {
+        let mut wide = Map::new();
+        for index in 0..256 {
+            wide.insert(format!("k{index:03}"), json!(index));
+        }
+        let updates = Value::Object(wide);
+
+        // Pre-cancelled control stops before mutating.
+        let mut config = MermaidConfig::from_value(json!({"existing": true}));
+        let cancelled = OperationControl::new();
+        cancelled.cancel();
+        assert!(config.deep_merge_controlled(&updates, &cancelled).is_err());
+        assert_eq!(config.as_value(), &json!({"existing": true}));
+
+        // Mid-merge cancellation inside wide object and section-fork merges.
+        for shared_sections in [false, true] {
+            let base = MermaidConfig::from_value(json!({"existing": true}));
+            let mut target = if shared_sections {
+                base.clone().with_shared_sections()
+            } else {
+                base.clone()
+            };
+            let control = OperationControl::new();
+            control.cancel_after_checkpoints(2);
+            assert!(
+                target.deep_merge_controlled(&updates, &control).is_err(),
+                "shared_sections={shared_sections}"
+            );
+        }
+
+        // Array deduplication loop also observes checkpoints.
+        let left_items: Vec<Value> = (0..128).map(|i| json!(i)).collect();
+        let right_items: Vec<Value> = (0..128).map(|i| json!(i + 128)).collect();
+        let mut array_target = MermaidConfig::from_value(json!({"items": left_items}));
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(2);
+        assert!(
+            array_target
+                .deep_merge_controlled(&json!({"items": right_items}), &control)
+                .is_err()
+        );
     }
 }

@@ -1516,6 +1516,28 @@ fn parse_options_rejects_removed_nested_analysis_parse_option() {
 
 #[test]
 fn every_binding_artifact_rejects_site_config_trust_controls() {
+    for (input, path) in [
+        (
+            r#"{"site_config":{"theme_css":""}}"#,
+            "site_config.theme_css",
+        ),
+        (
+            r#"{"analysis":{"site_config":{"maxTextSize":1}}}"#,
+            "site_config.maxTextSize",
+        ),
+        (
+            r#"{"merman":{"site_config":{"max_text_size":1}}}"#,
+            "site_config.max_text_size",
+        ),
+        (
+            r#"{"site_config":{"fontFamily":"Inter;"}}"#,
+            "site_config.fontFamily",
+        ),
+    ] {
+        let error = parse_options(input.as_bytes()).unwrap_err();
+        assert_eq!(error.status(), BindingStatus::OptionsJsonError);
+        assert!(error.message().contains(path), "{input}: {error:?}");
+    }
     for input in [
         r#"{"site_config":{"themeCSS":".node {}"}}"#,
         r#"{"site_config":{"secure":[]}}"#,
@@ -1580,6 +1602,19 @@ fn every_binding_artifact_rejects_unsafe_site_config_theme_variables() {
             "{input}: {error:?}"
         );
     }
+}
+
+#[test]
+fn binding_site_config_rejection_preserves_authored_css_member_order() {
+    let error =
+        parse_options(br#"{"site_config":{"themeVariables":{"zFirst":"red;","aSecond":"blue;"}}}"#)
+            .unwrap_err();
+    assert_eq!(error.status(), BindingStatus::OptionsJsonError);
+    assert!(
+        error
+            .message()
+            .contains("site_config.themeVariables.zFirst")
+    );
 }
 
 #[cfg(feature = "analysis")]
@@ -1651,4 +1686,63 @@ fn parse_options_rejects_mixed_direct_and_wrapped_analysis_options() {
             .contains("must not mix top-level analysis options"),
         "{err:?}"
     );
+}
+
+#[test]
+fn request_options_merge_site_config_with_site_config_state_semantics() {
+    let options = resolve_request_options(
+        br##"{
+            "site_config": {
+                "fontFamily": "Georgia",
+                "flowchart": { "padding": 24, "curve": "basis" },
+                "themeVariables": { "primaryColor": "#112233" },
+                "customTags": ["a", "b"]
+            }
+        }"##,
+        br##"{
+            "site_config": {
+                "flowchart": { "padding": null, "nodeSpacing": 80 },
+                "themeVariables": { "lineColor": "#445566" },
+                "customTags": ["b", "c"],
+                "theme": "unknown-theme"
+            }
+        }"##,
+        BindingResourceScope::Model,
+    )
+    .expect("site_config overlay should merge with SiteConfigState semantics");
+
+    let site_config = options
+        .analysis
+        .site_config
+        .expect("merged site_config object");
+    assert_eq!(site_config["flowchart"]["padding"], 24);
+    assert_eq!(site_config["flowchart"]["curve"], "basis");
+    assert_eq!(site_config["flowchart"]["nodeSpacing"], 80);
+    assert_eq!(site_config["themeVariables"]["primaryColor"], "#112233");
+    assert_eq!(site_config["themeVariables"]["lineColor"], "#445566");
+    assert_eq!(site_config["themeVariables"]["fontFamily"], "Georgia");
+    assert_eq!(
+        site_config["customTags"],
+        serde_json::json!(["a", "b", "c"])
+    );
+    assert_eq!(site_config["theme"], "default");
+
+    let conflict = resolve_request_options(
+        br#"{"site_config":{"flowchart":{"padding":24}}}"#,
+        br#"{"site_config":{"flowchart":"not-an-object"}}"#,
+        BindingResourceScope::Model,
+    )
+    .expect("Mermaid assignWithDepth ignores scalar-over-object conflicts");
+    assert_eq!(
+        conflict.analysis.site_config.unwrap()["flowchart"]["padding"],
+        24
+    );
+
+    let cleared = resolve_request_options(
+        br#"{"site_config":{"flowchart":{"padding":24}}}"#,
+        br#"{"site_config":null}"#,
+        BindingResourceScope::Model,
+    )
+    .expect("explicit null still clears base site_config");
+    assert_eq!(cleared.analysis.site_config, None);
 }

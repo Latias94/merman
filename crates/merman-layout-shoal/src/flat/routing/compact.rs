@@ -1,19 +1,20 @@
 //! Move straight lanes into free space above the current box in canonical Down coordinates.
 
-use super::super::{Component, Drawing, Expanded, canonical_size};
+use super::super::route_scene::{consume_budget as admit, point, visit_edge_labels};
+use super::super::{Component, Drawing, Expanded};
 use super::{LEAD, advance};
 use crate::geom::Bounds;
 use crate::work::{LayoutResult, Work, filled, push, reserved};
-use crate::{Axis, EdgeGeometry, EdgeSpec, Graph, MarkerMetrics, Options, Point, RoutePoint, Side};
+use crate::{Axis, EdgeGeometry, EdgeSpec, Graph, MarkerMetrics, Options, RoutePoint, Side};
 #[cfg(test)]
-use crate::{Rect, Size};
+use crate::{Point, Rect, Size};
 
 const MAX_WORK: usize = 64 * 1024;
 
 impl Bounds {
     fn terminal(at: RoutePoint, side: Side, marker: MarkerMetrics) -> Self {
         Self::marker(
-            Point { x: at.x, y: at.y },
+            point(at),
             side,
             MarkerMetrics {
                 length: marker.length.max(LEAD),
@@ -34,22 +35,10 @@ fn route_bounds(points: &[RoutePoint], sides: (Side, Side), spec: &EdgeSpec) -> 
     // The routed knots and outward leads enclose the shaft, curve controls, and rounded turns.
     let mut envelope = Bounds::terminal(*first, sides.0, spec.start_marker)
         .union(Bounds::terminal(*last, sides.1, spec.end_marker));
-    for knot in middle {
-        envelope.include(Point {
-            x: knot.x,
-            y: knot.y,
-        });
+    for &knot in middle {
+        envelope.include(point(knot));
     }
     envelope.finite().then_some(envelope)
-}
-
-fn admit(remaining: &mut usize, units: usize, work: &mut Work<'_>) -> LayoutResult<bool> {
-    let Some(rest) = remaining.checked_sub(units) else {
-        return Ok(false);
-    };
-    work.visit(units)?;
-    *remaining = rest;
-    Ok(true)
 }
 
 struct Scene {
@@ -75,22 +64,8 @@ impl Scene {
                 return Ok(None);
             };
             routes.push(bounds);
-            for (at, size) in [
-                (route.label_center, spec.label),
-                (route.start_label_center, spec.start_label),
-                (route.end_label_center, spec.end_label),
-            ] {
-                match (at, size) {
-                    (Some(at), Some(size)) => {
-                        let bounds = Bounds::centered(at, canonical_size(graph.direction, size));
-                        if !bounds.finite() {
-                            return Ok(None);
-                        }
-                        push(&mut labels, bounds)?;
-                    }
-                    (None, None) => {}
-                    _ => return Ok(None),
-                }
+            if !visit_edge_labels(route, spec, graph.direction, |b| push(&mut labels, b))? {
+                return Ok(None);
             }
         }
         Ok(Some(Self { routes, labels }))

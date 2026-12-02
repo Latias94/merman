@@ -9,8 +9,9 @@
 
 use merman_core::{MermaidEngine, ParseOptions, presentation::SourcePresentationConfig};
 use merman_render::environment::RenderEnvironment;
-use merman_render::theme::{Color, NativeTheme, ThemeCompiler};
+use merman_render::theme::{Color, NativeTheme};
 use merman_render::{LayoutOptions, family};
+use merman_theme_contract::v2::ThemeCompiler;
 use roxmltree::{Document, Node};
 use serde_json::{Value, json};
 
@@ -303,7 +304,7 @@ fn state_edge_label_paint_keeps_native_and_mermaid_defaults_independent() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
-fn state_shoal_backplate_keeps_neo_transition_masks_and_marker_geometry() {
+fn state_shoal_backplate_keeps_native_neo_transition_and_marker_geometry() {
     let config = json!({"layout": "shoal", "look": "neo", "htmlLabels": false});
     let source = "stateDiagram-v2\nA --> B: move\n";
     let auto = render(source, config.clone(), Some("auto"));
@@ -318,7 +319,7 @@ fn state_shoal_backplate_keeps_neo_transition_masks_and_marker_geometry() {
         ["style", "d", "data-points", "marker-end"]
             .map(|attr| path.attribute(attr).unwrap().to_owned())
     };
-    assert!(edge(&auto)[0].contains("stroke-dasharray"));
+    assert!(!edge(&auto)[0].contains("stroke-dasharray"));
     assert_eq!(edge(&auto), edge(&transparent));
     assert_eq!(
         backplate(label(&auto, "move")).unwrap().attribute("fill"),
@@ -447,11 +448,16 @@ class Active darkBox\n";
 fn shoal_state_authored_surfaces_pick_default_ink_in_both_label_modes() {
     let source = "stateDiagram-v2\n\
 classDef darkBox fill:#1e293b\n\
+classDef lightBox fill:#f8fafc\n\
 classDef customInk fill:#1e293b,color:#89abcdef\n\
 state Active {\n\
   Running --> Paused : pause\n\
 }\n\
+state Light {\n\
+  Idle\n\
+}\n\
 class Active,Running darkBox\n\
+class Light lightBox\n\
 class Paused customInk\n";
     for html in [false, true] {
         for look in ["classic", "handDrawn"] {
@@ -463,10 +469,22 @@ class Paused customInk\n";
             let document = Document::parse(&svg).unwrap();
             let label_tag = if html { "span" } else { "text" };
             let property = if html { "color" } else { "fill" };
+            // The custom surface.emphasis (#BA573A) already resolves text.on_emphasis to #FFFFFF,
+            // so Active inherits #FFFFFF from .cluster-label while Light adapts inline to #0F172A.
+            let expected_cluster_rule = if html {
+                ".cluster-label .nodeLabel{color:#FFFFFF;}"
+            } else {
+                ".cluster-label text{fill:#FFFFFF;}"
+            };
+            assert!(
+                svg.contains(expected_cluster_rule),
+                "{look} missing composite title rule {expected_cluster_rule}"
+            );
             for (text, ink) in [
-                ("Active", "#FFFFFF"),
-                ("Running", "#FFFFFF"),
-                ("Paused", "#89abcdef"),
+                ("Active", None),
+                ("Light", Some("#0F172A")),
+                ("Running", Some("#FFFFFF")),
+                ("Paused", Some("#89abcdef")),
             ] {
                 let label = document
                     .descendants()
@@ -480,14 +498,20 @@ class Paused customInk\n";
                                 == text
                     })
                     .unwrap_or_else(|| panic!("missing {look} {label_tag} for {text}"));
-                assert!(
-                    label
-                        .attribute("style")
-                        .unwrap_or_default()
-                        .contains(&format!("{property}:{ink}")),
-                    "{look} {text}: {}",
-                    &svg[label.range()]
-                );
+                let style = label.attribute("style").unwrap_or_default();
+                if let Some(ink) = ink {
+                    assert!(
+                        style.contains(&format!("{property}:{ink}")),
+                        "{look} {text}: {}",
+                        &svg[label.range()]
+                    );
+                } else {
+                    assert!(
+                        !style.contains(&format!("{property}:")),
+                        "{look} {text} should inherit already-contrasting composite ink: {}",
+                        &svg[label.range()]
+                    );
+                }
             }
             assert_eq!(
                 backplate(label(&document, "pause"))

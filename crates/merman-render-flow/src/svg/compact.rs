@@ -3,7 +3,6 @@
 use std::ops::Range;
 
 use kurbo::{Rect, Vec2};
-use merman_markup::theme_color::ThemeColor;
 use merman_model::{
     OperationPhase,
     families::flowchart::{FlowEdgeMarker, FlowEdgeStroke, FlowEdgeVisibility},
@@ -32,7 +31,7 @@ use rustc_hash::FxHashMap;
 
 use crate::{
     graph::FlowchartHierarchyPlan,
-    markers::FlowchartPointMarkerWidth,
+    markers::{FlowchartPointMarkerWidth, themed_point_marker},
     projection::{FlowchartRenderEdge, FlowchartRenderEdgeRef},
 };
 
@@ -100,9 +99,9 @@ fn admit_token(text: &str, meter: &OperationWorkMeter) -> Result<()> {
 
 fn resolved_color(text: &str, meter: &OperationWorkMeter) -> Result<SceneColor> {
     admit_token(text, meter)?;
-    let color = ThemeColor::parse(text.trim())
-        .map_err(|_| unsupported(meter, "flowchart-paint"))?
-        .rgba_channels();
+    let color = merman_model::css_color::parse(text.trim())
+        .ok_or_else(|| unsupported(meter, "flowchart-paint"))?
+        .rgba;
     meter.checkpoint(OperationPhase::Emit)?;
     Ok(color)
 }
@@ -143,17 +142,6 @@ fn admit_native_paint<'a>(
             .any(|texture| !matches!(texture, Texture::None))
     {
         return Err(unsupported(meter, "flowchart-canvas-texture"));
-    }
-    if let Some(native) = native
-        && [
-            &native.roles.surface_node,
-            &native.roles.stroke_border,
-            &native.roles.stroke_connector,
-        ]
-        .into_iter()
-        .any(|paint| !matches!(paint, Paint::Solid(_)))
-    {
-        return Err(unsupported(meter, "flowchart-native-material"));
     }
     let elevation = native.map_or(&Elevation::Flat, |theme| &theme.elevation);
     let shadows = HardShadows::resolve(elevation)
@@ -352,7 +340,7 @@ struct EdgeSpan {
     stroke_width: f64,
     dotted: bool,
     marker_width: FlowchartPointMarkerWidth,
-    marker_diameters: [Option<f64>; 2],
+    marker_ink: [Option<Rect>; 2],
     shaft: Rect,
     caption: Option<Rect>,
 }
@@ -421,6 +409,63 @@ fn command_endpoint(command: &ScenePathCommand) -> Option<[f64; 2]> {
         | ScenePathCommand::ArcTo { end: point, .. } => Some(point),
         ScenePathCommand::Close => None,
     }
+}
+
+fn compact_marker_ink(
+    commands: &[ScenePathCommand],
+    start: bool,
+    mode: (MarkerStyle, bool),
+    width: FlowchartPointMarkerWidth,
+) -> Result<Rect> {
+    let (terminal, neighbor) = if start {
+        (commands.first(), commands.get(1))
+    } else {
+        (
+            commands.last(),
+            commands.get(commands.len().saturating_sub(2)),
+        )
+    };
+    let reference = terminal
+        .and_then(command_endpoint)
+        .ok_or_else(|| invalid("missing Flowchart compact marker position"))?;
+    let radius = if mode.1
+        && let Some(marker) = themed_point_marker(mode.0, width)
+    {
+        // Canonical graph edges keep their marker leads straight.
+        if let (true, Some(ScenePathCommand::LineTo(lead))) = (start, neighbor)
+            && let Some(bounds) = marker
+                .at_reference(reference, *lead)
+                .and_then(|mark| mark.bounds())
+        {
+            return Ok(Rect::new(
+                bounds.min_x,
+                bounds.min_y,
+                bounds.max_x,
+                bounds.max_y,
+            ));
+        }
+        if !start
+            && matches!(terminal, Some(ScenePathCommand::LineTo(_)))
+            && let Some(lead) = neighbor.and_then(command_endpoint)
+            && let Some(bounds) = marker
+                .at_reference(reference, lead)
+                .and_then(|mark| mark.bounds())
+        {
+            return Ok(Rect::new(
+                bounds.min_x,
+                bounds.min_y,
+                bounds.max_x,
+                bounds.max_y,
+            ));
+        }
+        marker.rotation_radius()
+    } else {
+        compact_point_viewport(start, mode, width).rotation_radius()
+    };
+    Ok(Rect::from_center_size(
+        (reference[0], reference[1]),
+        (2.0 * radius, 2.0 * radius),
+    ))
 }
 
 fn mirrored_arrow_commands(
@@ -582,16 +627,8 @@ fn render_scene(
     let marker_mode = (marker_style, ctx.layout.route_contract.is_canonical_axis());
     let start_viewport = compact_point_viewport(true, marker_mode, Default::default());
 
-    let native_roles = services.native_family_theme.map(|theme| &theme.roles);
-    if cluster_count != 0
-        && native_roles.is_some_and(|roles| !matches!(roles.surface_container, Paint::Solid(_)))
-    {
-        return Err(unsupported(meter, "flowchart-native-material"));
-    }
-    let non_solid_emphasis =
-        native_roles.is_some_and(|roles| !matches!(roles.surface_emphasis, Paint::Solid(_)));
     let mut clusters = Clusters::new(cluster_count)?;
-    let mut prepared_nodes = PreparedNodes::new(node_count, non_solid_emphasis)?;
+    let mut prepared_nodes = PreparedNodes::new(node_count)?;
     if let Some((order, offsets)) = order.as_ref().zip(group_offsets.as_mut()) {
         for &(cluster, world_y) in &order.clusters {
             clusters.push(
@@ -778,19 +815,23 @@ fn render_scene(
         #[cfg(any(feature = "canonical-edge-paint", test))]
         let marker_width = if marker_mode.1 {
             ctx.edge_style_plan
-                .point_marker_width_for(edge.key, edge.edge)?
+                .point_marker_width_for(edge.key, edge.edge, marker_style)?
         } else {
             marker_width
         };
-        let marker_diameters = [
-            (true, edge.edge.start_marker),
-            (false, edge.edge.end_marker),
-        ]
-        .map(|(start, marker)| {
-            (marker == FlowEdgeMarker::Point).then(|| {
-                2.0 * compact_point_viewport(start, marker_mode, marker_width).rotation_radius()
-            })
-        });
+        let markers = [edge.edge.start_marker, edge.edge.end_marker]
+            .map(|marker| marker == FlowEdgeMarker::Point);
+        let marker_bounds = |enabled: bool, at_start| {
+            enabled
+                .then(|| {
+                    compact_marker_ink(&commands[start..], at_start, marker_mode, marker_width)
+                })
+                .transpose()
+        };
+        let marker_ink = [
+            marker_bounds(markers[0], true)?,
+            marker_bounds(markers[1], false)?,
+        ];
         let shaft = Rect::new(
             route_bounds.min_x,
             route_bounds.min_y,
@@ -800,19 +841,12 @@ fn render_scene(
         bounds = bounds.union(shaft);
         if line_color.alpha > 0.0 {
             let miter_outset = canonicalize_number(stroke_width) / 2.0 * SVG_DEFAULT_MITER_LIMIT;
-            let mut ink = shaft.inflate(miter_outset, miter_outset);
-            for (command, diameter) in [commands.get(start), commands.last()]
+            let ink = marker_ink
                 .into_iter()
-                .zip(marker_diameters)
-            {
-                let Some(diameter) = diameter else {
-                    continue;
-                };
-                let [left, top] = command
-                    .and_then(command_endpoint)
-                    .ok_or_else(|| invalid("missing Flowchart compact marker position"))?;
-                ink = ink.union(Rect::from_center_size((left, top), (diameter, diameter)));
-            }
+                .flatten()
+                .fold(shaft.inflate(miter_outset, miter_outset), |ink, marker| {
+                    ink.union(marker)
+                });
             edge_ink = Some(edge_ink.map_or(ink, |bounds| bounds.union(ink)));
         }
         let caption = captions.push(
@@ -833,7 +867,7 @@ fn render_scene(
             stroke_width,
             dotted: edge.edge.stroke_kind == FlowEdgeStroke::Dotted,
             marker_width,
-            marker_diameters,
+            marker_ink,
             shaft,
             caption,
         });
@@ -910,7 +944,9 @@ fn render_scene(
         .view_box()
         .ok_or_else(|| invalid("Flowchart compact viewport has no viewBox"))?;
 
-    let end_commands = arrow_commands(marker_style);
+    let end_commands = (!marker_mode.1)
+        .then(|| arrow_commands(marker_style))
+        .flatten();
     let start_commands = end_commands
         .filter(|_| marker_count == 2)
         .map(|commands| mirrored_arrow_commands(commands, start_viewport.view_box[0], meter))
@@ -938,7 +974,7 @@ fn render_scene(
     for (index, edge) in ranges.into_iter().enumerate() {
         let key = ordered_edges[index].key;
         let base = fills.ink(key);
-        let [start_marker, end_marker] = edge.marker_diameters.map(|diameter| diameter.is_some());
+        let [start_marker, end_marker] = edge.marker_ink.map(|ink| ink.is_some());
         let width = edge.marker_width;
         let path = ScenePath {
             commands: &commands[edge.commands],

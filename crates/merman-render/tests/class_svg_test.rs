@@ -67,7 +67,8 @@ fn render_class_svg_from_text_with_session(
 #[cfg(feature = "layout-dagre")]
 #[test]
 fn native_theme_v2_class_owns_global_paints_and_keeps_local_styles() {
-    use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let source = |theme_config: &str| {
         format!(
@@ -109,8 +110,7 @@ Customer <|-- Invoice
     let resolved = theme.family("class");
     let default_relation = format!(
         ".relation{{stroke:{};stroke-width:{};",
-        resolved.roles.stroke_connector.first_color(),
-        resolved.form.connector_width,
+        resolved.roles.stroke_connector, resolved.form.connector_width,
     );
     let local_relation = ".relation { stroke: #157A55; }";
     let render = |text: &str, site_theme, native| {
@@ -182,7 +182,8 @@ Customer <|-- Invoice
 #[cfg(feature = "layout-dagre")]
 #[test]
 fn native_theme_v2_class_density_scales_default_padding() {
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let render = |density: &str, padding: &str| {
         let theme =

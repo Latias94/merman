@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 
 use merman_ascii::{
     AsciiColorMode, AsciiColorRole, AsciiColorTheme, AsciiError, AsciiLayoutProfile,
@@ -384,4 +384,84 @@ fn diamond_self_loop_source_head_keeps_its_straight_berth_and_bend() {
             }
         }
     }
+}
+
+#[test]
+fn asymmetric_shapes_keep_upright_orientation_under_rl_and_bt() {
+    let cases = [
+        ("trapezoid", "A[/Trap\\]", "┌─", "╱", "╲"),
+        ("trapezoid-alt", "A[\\Inv/]", "╲", "╱", "└─"),
+        ("lean-right", "A[/LeanR/]", "╱", "╱", "─"),
+        ("lean-left", "A[\\LeanL\\]", "╲", "╲", "─"),
+        ("asymmetric", "A>Flag]", ">", "─", "┐"),
+        (
+            "document",
+            "A@{ shape: doc, label: \"Doc\" }",
+            "╭",
+            "╰",
+            "~",
+        ),
+        (
+            "manual-input",
+            "A@{ shape: sl-rect, label: \"Man\" }",
+            "╱",
+            "│",
+            "└",
+        ),
+        (
+            "stacked",
+            "A@{ shape: procs, label: \"Stack\" }",
+            "┌",
+            "┐",
+            "┘",
+        ),
+    ];
+
+    for (name, decl, _, _, _) in cases {
+        let lr = render_flowchart(
+            &format!("flowchart LR\n{decl}\n"),
+            &AsciiRenderOptions::unicode(),
+        )
+        .unwrap_or_else(|err| panic!("{name} LR should render: {err}"));
+        for dir in ["RL", "BT"] {
+            let other = render_flowchart(
+                &format!("flowchart {dir}\n{decl}\n"),
+                &AsciiRenderOptions::unicode(),
+            )
+            .unwrap_or_else(|err| panic!("{name} {dir} should render: {err}"));
+            assert_eq!(
+                other, lr,
+                "single {name} node must preserve upright shape orientation in {dir}:\nLR:\n{lr}\n{dir}:\n{other}"
+            );
+        }
+    }
+}
+
+#[test]
+fn flowchart_style_declarations_parse_rgb_hsl_and_translucent_rgba_with_commas() {
+    let source = concat!(
+        "flowchart LR\n",
+        "A[Alpha] ==> B[Beta]\n",
+        "style A fill:rgb(10, 20, 30),stroke:hsl(120, 100%, 25%),color:rgba(255, 0, 0, 0.5)\n",
+    );
+    let rendered = render_flowchart(
+        source,
+        &AsciiRenderOptions::unicode().with_color_mode(AsciiColorMode::TrueColor),
+    )
+    .expect("functional CSS colors with commas should render");
+    // Background fill rgb(10, 20, 30)
+    assert!(
+        rendered.contains("\u{1b}[48;2;10;20;30m") || rendered.contains(";48;2;10;20;30m"),
+        "missing rgb fill background in {rendered:?}"
+    );
+    // Border stroke hsl(120, 100%, 25%) = rgb(0, 128, 0)
+    assert!(
+        rendered.contains("38;2;0;128;0"),
+        "missing hsl stroke foreground in {rendered:?}"
+    );
+    // Text color rgba(255, 0, 0, 0.5) composited over default surface backdrop (non-empty)
+    assert!(
+        rendered.contains("Alpha") && rendered.contains("Beta"),
+        "node labels should remain intact:\n{rendered}"
+    );
 }

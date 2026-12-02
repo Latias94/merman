@@ -1,6 +1,4 @@
-#![cfg(feature = "diagram-usecase")]
-
-mod support;
+use crate::support;
 
 use merman_ascii::{
     AsciiDiagram, AsciiError, AsciiFallbackReason, AsciiGraphPresentation, AsciiLayoutProfile,

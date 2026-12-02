@@ -25,9 +25,9 @@ impl GitGraphNativeStyle {
         let typography = &theme.typography;
         Self {
             data: theme.data.clone(),
-            node: roles.surface_node.first_color(),
-            callout: roles.surface_callout.first_color(),
-            border: roles.stroke_border.first_color(),
+            node: roles.surface_node,
+            callout: roles.surface_callout,
+            border: roles.stroke_border,
             primary: roles.text_primary,
             muted: roles.text_muted,
             title: roles.text_title,

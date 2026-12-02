@@ -1,6 +1,4 @@
-#![cfg(feature = "diagram-c4")]
-
-mod support;
+use crate::support;
 
 use merman_ascii::{
     AsciiColorMode, AsciiDiagram, AsciiError, AsciiFallbackReason, AsciiGraphPresentation,
@@ -1064,4 +1062,43 @@ fn final_output_bytes_alone_do_not_admit_retained_overview_and_serialization() {
             matches!(result, Err(AsciiError::ResourceLimitExceeded(details)) if details.limit == AsciiResourceLimitId::MaxOutputBytes)
         );
     }
+}
+
+#[test]
+fn c4_preserves_ansi_and_html_colors_and_escapes_untrusted_esc() {
+    let source = BASIC.replace("Customer", "Customer\u{1b}[31m");
+    let plain = report(
+        &source,
+        AsciiRenderOptions::ascii().with_color_mode(AsciiColorMode::Plain),
+        AsciiViewportPolicy::unrestricted(),
+    );
+    let ansi = report(
+        &source,
+        AsciiRenderOptions::ascii().with_color_mode(AsciiColorMode::TrueColor),
+        AsciiViewportPolicy::unrestricted(),
+    );
+    let html = report(
+        &source,
+        AsciiRenderOptions::ascii().with_color_mode(AsciiColorMode::Html),
+        AsciiViewportPolicy::unrestricted(),
+    );
+
+    assert_eq!(ansi.emitted_extent, plain.emitted_extent);
+    assert_eq!(html.emitted_extent, plain.emitted_extent);
+    assert!(
+        ansi.text.contains("\u{1b}[38;2;"),
+        "expected ANSI TrueColor SGR:\n{}",
+        ansi.text
+    );
+    assert!(
+        ansi.text.contains("\\u{1B}[31m"),
+        "untrusted ESC must stay escaped:\n{}",
+        ansi.text
+    );
+    assert!(
+        html.text.contains("<span style=\""),
+        "expected HTML color spans:\n{}",
+        html.text
+    );
+    assert!(!html.text.contains('\u{1b}'));
 }

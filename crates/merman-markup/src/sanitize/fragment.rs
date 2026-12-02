@@ -69,20 +69,16 @@ impl Node {
 }
 
 /// Keep caller-specific errors outside the HTML5 parser's concrete types. Admission
-/// combines its checkpoint and storage check without changing their order, and the
-/// final serialization callback keeps the parser alive through output generation.
+/// combines its checkpoint and storage check without changing their order, and output
+/// callbacks keep serialization independent of the concrete sink type.
 trait ParseCallbacks {
     fn checkpoint(&self) -> Result<(), ()>;
     fn admit(&self, input_bytes: usize, nodes: usize, retained: usize) -> Result<(), ()>;
     fn charge_parse_work(&self, additional: usize) -> Result<(), ()>;
     fn parse_work_limit(&self, input_bytes: usize) -> Option<usize>;
-    fn serialize(
-        &self,
-        nodes: &mut [Node],
-        root: usize,
-        cfg: Option<&DompurifyEffectiveConfig>,
-        output: Output,
-    ) -> Result<String, ()>;
+    fn output_buffer(&self, capacity: usize) -> Result<Vec<u8>, ()>;
+    fn push_output_chunk(&self, output: &mut Vec<u8>, chunk: &[u8]) -> Result<(), ()>;
+    fn record_invalid_utf8_output(&self);
 }
 
 /// Moves the original sink error back to the caller without requiring boxing,
@@ -126,14 +122,24 @@ impl<S: SanitizeOutputSink> ParseCallbacks for ParseAdapter<'_, S> {
         self.sink.parse_work_limit(input_bytes)
     }
 
-    fn serialize(
-        &self,
-        nodes: &mut [Node],
-        root: usize,
-        cfg: Option<&DompurifyEffectiveConfig>,
-        output: Output,
-    ) -> Result<String, ()> {
-        self.record(serialize(nodes, root, cfg, self.sink, output))
+    fn output_buffer(&self, capacity: usize) -> Result<Vec<u8>, ()> {
+        self.record(
+            self.sink
+                .output_buffer(capacity)
+                .map_err(SanitizeFailure::Output),
+        )
+    }
+
+    fn push_output_chunk(&self, output: &mut Vec<u8>, chunk: &[u8]) -> Result<(), ()> {
+        self.record(
+            self.sink
+                .push_output_chunk(output, chunk)
+                .map_err(SanitizeFailure::Output),
+        )
+    }
+
+    fn record_invalid_utf8_output(&self) {
+        *self.error.borrow_mut() = Some(SanitizeFailure::InvalidUtf8Output);
     }
 }
 
@@ -792,7 +798,7 @@ fn parse_and_serialize_with_callbacks(
     if root == NONE {
         return Ok(String::new());
     }
-    sink.serialize(&mut state.nodes, root, cfg, output)
+    serialize(&mut state.nodes, root, cfg, sink, output)
 }
 
 fn tokenizer_attribute_work(previous_bytes: usize, total_bytes: usize) -> usize {
@@ -905,24 +911,24 @@ fn is_literal_html_tag(tag: &str) -> bool {
     )
 }
 
-fn unsafe_literal_html<S: SanitizeOutputSink>(
+fn unsafe_literal_html(
     nodes: &[Node],
     index: usize,
-    sink: &S,
-) -> Result<bool, SanitizeFailure<S::Error>> {
+    sink: &dyn ParseCallbacks,
+) -> Result<bool, ()> {
     // DOMPurify SAFE_FOR_XML rejects element children or markup-like literal text,
     // including noscript. Match across text nodes without concatenation or recursion.
     let mut child = nodes[index].first;
     let mut markup_start = false;
     while child != NONE {
-        sink.checkpoint().map_err(SanitizeFailure::Output)?;
+        sink.checkpoint()?;
         match &nodes[child].kind {
             Kind::Element { .. } => return Ok(true),
             Kind::Text(text) => {
                 let mut next_checkpoint = 0;
                 for (offset, character) in text.char_indices() {
                     if offset >= next_checkpoint {
-                        sink.checkpoint().map_err(SanitizeFailure::Output)?;
+                        sink.checkpoint()?;
                         next_checkpoint = offset.saturating_add(CHUNK_BYTES);
                     }
                     if !is_xml_1_0_char(character)
@@ -942,34 +948,27 @@ fn unsafe_literal_html<S: SanitizeOutputSink>(
     Ok(false)
 }
 
-struct Writer<'a, S> {
+struct Writer<'a> {
     value: Vec<u8>,
-    sink: &'a S,
+    sink: &'a dyn ParseCallbacks,
 }
-impl<S: SanitizeOutputSink> Writer<'_, S> {
-    fn push(&mut self, value: &str) -> Result<(), SanitizeFailure<S::Error>> {
+impl Writer<'_> {
+    fn push(&mut self, value: &str) -> Result<(), ()> {
         self.sink
             .push_output_chunk(&mut self.value, value.as_bytes())
-            .map_err(SanitizeFailure::Output)
     }
-    fn name(&mut self, name: &QualName) -> Result<(), SanitizeFailure<S::Error>> {
+    fn name(&mut self, name: &QualName) -> Result<(), ()> {
         if let Some(prefix) = &name.prefix {
             self.push(prefix)?;
             self.push(":")?;
         }
         self.push(&name.local)
     }
-    fn escaped(
-        &mut self,
-        text: &str,
-        attr: bool,
-        escape_gt: bool,
-        xhtml: bool,
-    ) -> Result<(), SanitizeFailure<S::Error>> {
+    fn escaped(&mut self, text: &str, attr: bool, escape_gt: bool, xhtml: bool) -> Result<(), ()> {
         let mut start = 0;
         for (i, (offset, ch)) in text.char_indices().enumerate() {
             if i % 64 == 0 {
-                self.sink.checkpoint().map_err(SanitizeFailure::Output)?;
+                self.sink.checkpoint()?;
             }
             let replacement = match ch {
                 '&' => Some("&amp;"),
@@ -993,19 +992,20 @@ impl<S: SanitizeOutputSink> Writer<'_, S> {
     }
 }
 
-fn serialize<S: SanitizeOutputSink>(
+#[inline(never)]
+fn serialize(
     nodes: &mut [Node],
     root: usize,
     cfg: Option<&DompurifyEffectiveConfig>,
-    sink: &S,
+    sink: &dyn ParseCallbacks,
     mode: Output,
-) -> Result<String, SanitizeFailure<S::Error>> {
+) -> Result<String, ()> {
     let xhtml = matches!(mode, Output::Xhtml);
     // All XHTML fragments are embedded beneath an XHTML parent, independently of
     // the HTML5 parsing context that produced their expanded element names.
     let context = ns!(html);
     let mut out = Writer {
-        value: sink.output_buffer(0).map_err(SanitizeFailure::Output)?,
+        value: sink.output_buffer(0)?,
         sink,
     };
     // The HTML5 fragment builder's synthetic html root is not part of the fragment.
@@ -1015,7 +1015,7 @@ fn serialize<S: SanitizeOutputSink>(
         stack.push((child, false, None));
     }
     while let Some((index, close, parent_name)) = stack.pop() {
-        sink.checkpoint().map_err(SanitizeFailure::Output)?;
+        sink.checkpoint()?;
         // Defer one sibling before a filter can skip this node or its subtree.
         // Descending and closing still take precedence over the next sibling.
         if !close && nodes[index].next != NONE {
@@ -1075,7 +1075,7 @@ fn serialize<S: SanitizeOutputSink>(
                         continue;
                     }
                     if xhtml && !is_xml_local_name(&name.local) {
-                        return Err(SanitizeFailure::RejectedInput);
+                        return Err(());
                     }
                     if xhtml || cfg.is_some() {
                         attrs.retain(|attr| {
@@ -1201,7 +1201,7 @@ fn serialize<S: SanitizeOutputSink>(
             }
         }
     }
-    String::from_utf8(out.value).map_err(|_| SanitizeFailure::InvalidUtf8Output)
+    String::from_utf8(out.value).map_err(|_| sink.record_invalid_utf8_output())
 }
 
 #[cfg(test)]

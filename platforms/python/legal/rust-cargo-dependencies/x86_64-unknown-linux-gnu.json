@@ -105,13 +105,13 @@
     {
       "artifact_profile_id": "python-uniffi-native",
       "target": "x86_64-unknown-linux-gnu",
-      "package_count": 183,
-      "packages_sha256": "0b081c976e77fd3ec1ce73c70e706a4f4a33d25297bcba04545f3f43c6d49fa6"
+      "package_count": 181,
+      "packages_sha256": "999c1d48c9f241a9b6197cd1bed8da83607679d50420109674ecffed69d7d14b"
     }
   ],
   "dependency_closure": {
-    "package_count": 183,
-    "packages_sha256": "0b081c976e77fd3ec1ce73c70e706a4f4a33d25297bcba04545f3f43c6d49fa6"
+    "package_count": 181,
+    "packages_sha256": "999c1d48c9f241a9b6197cd1bed8da83607679d50420109674ecffed69d7d14b"
   },
   "licenses": [
     {
@@ -305,14 +305,6 @@
             "Erick Tryzelaar <erick.tryzelaar@gmail.com>"
           ],
           "repository": "https://github.com/serde-rs/serde"
-        },
-        {
-          "name": "serde-saphyr",
-          "version": "2.1.1",
-          "source": "registry+https://github.com/rust-lang/crates.io-index",
-          "license_expression": "MIT OR Apache-2.0",
-          "authors": [],
-          "repository": "https://github.com/bourumir-wyngs/serde-saphyr"
         },
         {
           "name": "serde_core",
@@ -1312,16 +1304,6 @@
           "license_expression": "Apache-2.0 OR MIT",
           "authors": [],
           "repository": "https://github.com/linebender/kurbo"
-        },
-        {
-          "name": "nohash-hasher",
-          "version": "0.2.0",
-          "source": "registry+https://github.com/rust-lang/crates.io-index",
-          "license_expression": "Apache-2.0 OR MIT",
-          "authors": [
-            "Parity Technologies <admin@parity.io>"
-          ],
-          "repository": "https://github.com/paritytech/nohash-hasher"
         },
         {
           "name": "polycool",

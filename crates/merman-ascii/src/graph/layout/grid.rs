@@ -1032,12 +1032,26 @@ fn build_node_layouts(
     }
     let mut layouts = Vec::new();
     try_reserve_vec(&mut layouts, placements.len())?;
+    let mirror =
+        !super::super::surface::OutputTransform::for_direction(graph.direction).is_identity();
     for (coord, node) in placements.into_iter().zip(graph.nodes.iter()) {
         checkpoint_projection(execution, checkpoint_iteration)?;
+        // Under RL/BT output mirroring, pre-invert LeanRight/LeanLeft in canonical routing space
+        // so mirrored route contacts land flush on the upright post-transform parallelogram edges.
+        let shape = if mirror {
+            use super::super::model::GraphNodeShape;
+            match node.shape {
+                GraphNodeShape::LeanRight => GraphNodeShape::LeanLeft,
+                GraphNodeShape::LeanLeft => GraphNodeShape::LeanRight,
+                other => other,
+            }
+        } else {
+            node.shape
+        };
         layouts.push(NodeLayout {
             id: node.id.clone(),
             label: GraphLabel::unmaterialized_with_profile(width_profile),
-            shape: node.shape,
+            shape,
             style: node.style,
             grid: coord,
             x: column_projection.position(coord.x),

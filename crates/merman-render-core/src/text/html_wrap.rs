@@ -276,13 +276,13 @@ impl Candidate {
         }
     }
 
-    fn append<E>(
+    fn append(
         &mut self,
         text: &str,
         source: &NormalizedHtmlText,
         offset: usize,
-        checkpoint: &mut impl FnMut() -> Result<(), E>,
-    ) -> Result<(), E> {
+        checkpoint: &mut dyn FnMut() -> Result<(), ()>,
+    ) -> Result<(), ()> {
         let mut regular_start = 0;
         for (index, (relative, ch)) in text.char_indices().enumerate() {
             if index.is_multiple_of(64) {
@@ -353,15 +353,15 @@ impl Candidate {
         self.non_hanging_width = self.width.clone();
     }
 
-    fn measured<E>(
+    fn measured(
         text: &mut String,
         source_start: Option<usize>,
         end: usize,
         state: &Option<BuiltinHtmlLineWidth>,
         hyphen: bool,
-        measure: &mut impl FnMut(&str, Range<usize>, bool) -> Result<f64, E>,
-        checkpoint: &mut impl FnMut() -> Result<(), E>,
-    ) -> Result<f64, E> {
+        measure: &mut DynMeasureFn<'_>,
+        checkpoint: &mut DynCheckpointFn<'_>,
+    ) -> Result<f64, ()> {
         checkpoint()?;
         let result = if let Some(width) = state {
             let mut width = width.clone();
@@ -403,12 +403,12 @@ impl Candidate {
         Ok(result)
     }
 
-    fn fit_width<E>(
+    fn fit_width(
         &mut self,
         hyphen: bool,
-        measure: &mut impl FnMut(&str, Range<usize>, bool) -> Result<f64, E>,
-        checkpoint: &mut impl FnMut() -> Result<(), E>,
-    ) -> Result<f64, E> {
+        measure: &mut DynMeasureFn<'_>,
+        checkpoint: &mut DynCheckpointFn<'_>,
+    ) -> Result<f64, ()> {
         Self::measured(
             &mut self.text,
             self.source_start,
@@ -420,14 +420,14 @@ impl Candidate {
         )
     }
 
-    fn finish<E>(
+    fn finish(
         mut self,
         soft: bool,
         hyphen: bool,
         limit: Option<f64>,
-        measure: &mut impl FnMut(&str, Range<usize>, bool) -> Result<f64, E>,
-        checkpoint: &mut impl FnMut() -> Result<(), E>,
-    ) -> Result<PlannedHtmlLine, E> {
+        measure: &mut DynMeasureFn<'_>,
+        checkpoint: &mut DynCheckpointFn<'_>,
+    ) -> Result<PlannedHtmlLine, ()> {
         self.text.truncate(self.trimmed);
         let start = self.source_start.unwrap_or(0);
         let source_range = start..start + self.text.len();
@@ -503,6 +503,9 @@ pub fn plan_html_lines_with_measurer<E>(
     plan_html_lines_with_ranges(source, max_width, builtin, measure, checkpoint)
 }
 
+type DynMeasureFn<'a> = dyn FnMut(&str, Range<usize>, bool) -> Result<f64, ()> + 'a;
+type DynCheckpointFn<'a> = dyn FnMut() -> Result<(), ()> + 'a;
+
 /// Retains exact normalized-source ranges for consumers that preserve inline text styles.
 pub(super) fn plan_html_lines_with_ranges<E>(
     source: &NormalizedHtmlText,
@@ -511,6 +514,47 @@ pub(super) fn plan_html_lines_with_ranges<E>(
     measure: &mut impl FnMut(&str, Range<usize>, bool) -> Result<f64, E>,
     checkpoint: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<Vec<PlannedHtmlLine>, E> {
+    let error: std::cell::Cell<Option<E>> = std::cell::Cell::new(None);
+    let mut dyn_measure = |text: &str, range: Range<usize>, trimmed: bool| -> Result<f64, ()> {
+        match measure(text, range, trimmed) {
+            Ok(width) => Ok(width),
+            Err(err) => {
+                error.set(Some(err));
+                Err(())
+            }
+        }
+    };
+    let mut dyn_checkpoint = || -> Result<(), ()> {
+        match checkpoint() {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                error.set(Some(err));
+                Err(())
+            }
+        }
+    };
+    match plan_html_lines_with_ranges_dyn(
+        source,
+        max_width,
+        builtin,
+        &mut dyn_measure,
+        &mut dyn_checkpoint,
+    ) {
+        Ok(lines) => Ok(lines),
+        Err(()) => Err(error
+            .into_inner()
+            .expect("plan_html_lines_with_ranges_dyn failed without error")),
+    }
+}
+
+#[inline(never)]
+fn plan_html_lines_with_ranges_dyn(
+    source: &NormalizedHtmlText,
+    max_width: Option<f64>,
+    builtin: Option<BuiltinHtmlLineWidth>,
+    measure: &mut DynMeasureFn<'_>,
+    checkpoint: &mut DynCheckpointFn<'_>,
+) -> Result<Vec<PlannedHtmlLine>, ()> {
     let limit = max_width.filter(|width| width.is_finite() && *width > 0.0);
     let mut lines = Vec::new();
     let mut base = 0;
@@ -700,18 +744,18 @@ mod tests {
         let source = NormalizedHtmlText::single_mode(text, HtmlWhiteSpace::BreakSpaces);
         for (fail_at, callback_error) in [(0, false), (1, false), (2, false), (0, true)] {
             let mut candidate = Candidate::new(None);
-            candidate
-                .append(text, &source, 0, &mut || Ok::<_, &str>(()))
-                .unwrap();
+            candidate.append(text, &source, 0, &mut || Ok(())).unwrap();
             assert_eq!(candidate.non_hanging, candidate.text.len());
             let events = RefCell::new(Vec::new());
             let checks = Cell::new(0);
+            let error = Cell::new(None);
             let mut measure = |value: &str, range: Range<usize>, selected| {
                 events
                     .borrow_mut()
                     .push(Event::Measure(value.to_string(), range, selected));
                 if callback_error {
-                    Err("measurement failed")
+                    error.set(Some("measurement failed"));
+                    Err(())
                 } else {
                     Ok(if selected { 17.0 } else { 9.0 })
                 }
@@ -720,7 +764,8 @@ mod tests {
                 events.borrow_mut().push(Event::Check);
                 checks.set(checks.get() + 1);
                 if checks.get() == fail_at {
-                    Err("canceled")
+                    error.set(Some("canceled"));
+                    Err(())
                 } else {
                     Ok(())
                 }
@@ -731,13 +776,16 @@ mod tests {
             assert_eq!(candidate.non_hanging, text.len());
             let selected = Event::Measure("x\u{00ad}f-".to_string(), 0..text.len(), true);
             if fail_at == 1 {
-                assert_eq!(result, Err("canceled"));
+                assert_eq!(result, Err(()));
+                assert_eq!(error.get(), Some("canceled"));
                 assert_eq!(*events.borrow(), [Event::Check]);
             } else if callback_error {
-                assert_eq!(result, Err("measurement failed"));
+                assert_eq!(result, Err(()));
+                assert_eq!(error.get(), Some("measurement failed"));
                 assert_eq!(*events.borrow(), [Event::Check, selected]);
             } else if fail_at == 2 {
-                assert_eq!(result, Err("canceled"));
+                assert_eq!(result, Err(()));
+                assert_eq!(error.get(), Some("canceled"));
                 assert_eq!(*events.borrow(), [Event::Check, selected, Event::Check]);
             } else {
                 assert_eq!(result, Ok(17.0));
@@ -765,9 +813,7 @@ mod tests {
         let text = "a\u{00ad}b ";
         let source = NormalizedHtmlText::single_mode(text, HtmlWhiteSpace::BreakSpaces);
         let mut candidate = Candidate::new(None);
-        candidate
-            .append(text, &source, 0, &mut || Ok::<_, Infallible>(()))
-            .unwrap();
+        candidate.append(text, &source, 0, &mut || Ok(())).unwrap();
         for (end, expected) in [(1, "a-"), (3, "a-"), (text.len(), "a\u{00ad}b -")] {
             let mut probes = Vec::new();
             assert_eq!(
@@ -779,7 +825,7 @@ mod tests {
                     true,
                     &mut |value, range, selected| {
                         probes.push((value.to_string(), range, selected));
-                        Ok::<_, Infallible>(7.0)
+                        Ok(7.0)
                     },
                     &mut || Ok(()),
                 )
@@ -1118,9 +1164,7 @@ mod tests {
         let style = super::super::TextStyle::default();
         let state = BuiltinHtmlLineWidth::deterministic(&style, 0.0);
         let mut candidate = Candidate::new(Some(state));
-        candidate
-            .append(&text, &source, 0, &mut || Ok::<(), Infallible>(()))
-            .unwrap();
+        candidate.append(&text, &source, 0, &mut || Ok(())).unwrap();
         assert_eq!(candidate.text, text);
         let width = candidate.width.unwrap();
         assert_eq!(width.width_px(), 0.43 * style.font_size);

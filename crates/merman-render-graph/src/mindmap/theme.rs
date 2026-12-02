@@ -1,8 +1,10 @@
+use std::borrow::Cow;
+
 use merman_model::presentation::PresentationConfig;
 
 use merman_render_core::text::TextStyle;
 
-use super::{MindmapCssBinding, MindmapNativeStyle};
+use super::{MindmapCssBinding, MindmapNativeStyle, MindmapNodeModel, mindmap_node_is_root};
 
 #[derive(Debug)]
 pub(crate) enum MindmapAppearance {
@@ -16,6 +18,33 @@ impl MindmapAppearance {
             Self::Mermaid(binding) => &binding.label_style,
             Self::Native(style) => &style.label,
         }
+    }
+
+    pub(crate) fn html_label_ink(&self, node: &MindmapNodeModel) -> Cow<'_, str> {
+        let is_root = mindmap_node_is_root(node);
+        let ink = match self {
+            Self::Native(style) => {
+                return Cow::Owned(style.node_ink(is_root, node.section).to_string());
+            }
+            Self::Mermaid(binding) => {
+                let neo = binding.model_look(&node.look) == "neo";
+                if !neo
+                    && node.icon.is_some()
+                    && let Some(ink) = binding.label_text.as_deref()
+                {
+                    ink
+                } else if is_root {
+                    binding.root_html_label_ink(neo)
+                } else {
+                    let slot = node
+                        .section
+                        .and_then(|section| usize::try_from(i64::from(section) + 1).ok())
+                        .filter(|&slot| slot < binding.sections.len());
+                    slot.map_or("#333", |slot| binding.branch_label_ink(slot, neo))
+                }
+            }
+        };
+        Cow::Borrowed(ink)
     }
 }
 

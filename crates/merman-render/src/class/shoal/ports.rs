@@ -134,11 +134,7 @@ pub(super) fn reserve_dense_terminal_faces(
     let node_count = graph.nodes.len();
     work.charge_adapter(work.checked_mul(node_count, 2)?)?;
     work.charge_adapter(work.checked_mul(graph.edges.len(), 2)?)?;
-    let mut demands = Vec::new();
-    demands
-        .try_reserve_exact(node_count)
-        .map_err(|_| work.map_shoal_error(LayoutError::AllocationLimit))?;
-    demands.resize(node_count, [FaceDemand::default(); 2]);
+    let mut demands = work.try_filled(node_count, [FaceDemand::default(); 2])?;
     let spacing = Spacing::default();
     for edge in &graph.edges {
         work.checkpoint()?;
@@ -219,7 +215,7 @@ pub(super) fn parallel_ports(
         return Ok(Vec::new());
     }
     work.charge_adapter(graph.nodes.len())?;
-    let mut face_counts = vec![[0usize; 4]; graph.nodes.len()];
+    let mut face_counts = work.try_filled(graph.nodes.len(), [0usize; 4])?;
     let mut bundles: FxHashMap<_, Vec<ParallelMember>> = FxHashMap::default();
     for (index, (edge, spec)) in solved.edges.iter().zip(&graph.edges).enumerate() {
         work.charge_adapter(0)?;
@@ -253,23 +249,43 @@ pub(super) fn parallel_ports(
             Axis::Vertical => label.width,
         };
         bundles
+            .try_reserve(1)
+            .map_err(|_| work.map_shoal_error(LayoutError::AllocationLimit))?;
+        let members = bundles
             .entry((nodes, sides.map(|side| side as usize)))
-            .or_default()
-            .push(ParallelMember {
-                edge: index,
-                reversed,
-                ports,
-                ink_width: label_width.max(spec.start_marker.width.max(spec.end_marker.width)),
-            });
+            .or_default();
+        members
+            .try_reserve(1)
+            .map_err(|_| work.map_shoal_error(LayoutError::AllocationLimit))?;
+        members.push(ParallelMember {
+            edge: index,
+            reversed,
+            ports,
+            ink_width: label_width.max(spec.start_marker.width.max(spec.end_marker.width)),
+        });
     }
 
-    let mut hints = Vec::new();
-    for ((nodes, face_indices), mut members) in bundles {
+    if bundles.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut qualifying = work.try_vec_with_capacity(bundles.len())?;
+    for ((nodes, face_indices), members) in bundles {
         let count = members.len();
         // Preserve any face order that the solver shares with connections outside this bundle.
         if count < 3 || (0..2).any(|end| face_counts[nodes[end]][face_indices[end]] != count) {
             continue;
         }
+        qualifying.push(((nodes, face_indices), members));
+    }
+    if qualifying.len() > 1 {
+        let levels = qualifying.len().ilog2() as usize + 1;
+        work.charge_adapter(work.checked_mul(qualifying.len(), levels)?)?;
+        qualifying.sort_unstable_by_key(|(key, _)| *key);
+    }
+
+    let mut hints = Vec::new();
+    for ((nodes, _), mut members) in qualifying {
+        let count = members.len();
         work.charge_adapter(work.checked_mul(count, count.ilog2() as usize + 1)?)?;
         members
             .sort_unstable_by(|a, b| a.ports[0].total_cmp(&b.ports[0]).then(a.edge.cmp(&b.edge)));
@@ -352,10 +368,7 @@ pub(super) fn reserve_terminal_faces(
     }
     let capacity = work.checked_mul(edges.len(), 2)?;
     work.charge_adapter(capacity)?;
-    let mut contacts = Vec::new();
-    contacts
-        .try_reserve_exact(capacity)
-        .map_err(|_| work.map_shoal_error(LayoutError::AllocationLimit))?;
+    let mut contacts = work.try_vec_with_capacity(capacity)?;
     for (edge, (spec, physical)) in edges.iter().zip(&solved.edges).enumerate() {
         work.charge_adapter(0)?;
         let [first, .., last] = physical.points.as_slice() else {
@@ -695,5 +708,113 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn parallel_ports_charges_multiple_bundles_in_deterministic_key_order() {
+        use crate::resources::ResourceLimitId;
+
+        let size = Size {
+            width: 80.0,
+            height: 80.0,
+        };
+        let make_edge = |source, target| MeasuredEdge {
+            source: Endpoint::Node(source),
+            target: Endpoint::Node(target),
+            min_rank_span: 1,
+            weight: 1.0,
+            label: Some(Size {
+                width: 24.0,
+                height: 10.0,
+            }),
+            start_label: None,
+            end_label: None,
+            start_marker: Default::default(),
+            end_marker: Default::default(),
+        };
+        let make_solved = |source, target, offset: f64| SolvedEdge {
+            source: Endpoint::Node(source),
+            target: Endpoint::Node(target),
+            points: vec![
+                RoutePoint::new(80.0, offset, Axis::Horizontal),
+                RoutePoint::new(160.0, offset, Axis::Horizontal),
+            ],
+            ports: (Side::Right, Side::Left),
+            label: None,
+            start_label: None,
+            end_label: None,
+            corridor_clearance: 0.0,
+            reversed_for_ranking: false,
+        };
+
+        // Bundle ([2, 3], ...) has 4 edges; bundle ([0, 1], ...) has 3 edges.
+        // Regardless of FxHashMap bucket order, sorted key order processes ([0, 1]) before ([2, 3]).
+        let edges = vec![
+            make_edge(2, 3),
+            make_edge(2, 3),
+            make_edge(2, 3),
+            make_edge(2, 3),
+            make_edge(0, 1),
+            make_edge(0, 1),
+            make_edge(0, 1),
+        ];
+        let solved_edges = vec![
+            make_solved(2, 3, 0.0),
+            make_solved(2, 3, 1.0),
+            make_solved(2, 3, 2.0),
+            make_solved(2, 3, 3.0),
+            make_solved(0, 1, 0.0),
+            make_solved(0, 1, 1.0),
+            make_solved(0, 1, 2.0),
+        ];
+        let graph = MeasuredGraph {
+            direction: Direction::Right,
+            routing: RoutingStyle::Orthogonal,
+            node_spacing: 0.0,
+            rank_spacing: 0.0,
+            component_spacing: 0.0,
+            inherit_crossed_group_direction: false,
+            nodes: (0..4)
+                .map(|seq| MeasuredNode::new(size, seq, None))
+                .collect(),
+            groups: Vec::new(),
+            edges,
+        };
+        let solved = SolvedGraph {
+            direction: graph.direction,
+            bounds: Default::default(),
+            nodes: Vec::new(),
+            node_ranks: Vec::new(),
+            groups: Vec::new(),
+            edges: solved_edges,
+            border_stitches: Vec::new(),
+        };
+        let profiles = vec![ShapePortProfile::rectangle(size.width, size.height); 4];
+
+        // Exact accounting in deterministic key order:
+        // edges (7) + nodes (4) + sort 2 bundles (2 * 2 = 4)
+        // + bundle [0,1] (3 * 2 = 6) + initialize_hints (7)
+        // + bundle [2,3] (4 * 3 = 12) = 40.
+        let meter = Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+        ));
+        let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
+        let hints = parallel_ports(&graph, &profiles, &solved, &mut work).unwrap();
+        work.finish().unwrap();
+        assert_eq!(hints.len(), 7);
+        assert_eq!(meter.used(), 40);
+
+        // With ceiling 20, bundle [0,1] (cost 6 -> total 21) always trips before [2,3] (cost 12 -> 27).
+        let policy = RenderResourcePolicy::constrained()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 20)
+            .unwrap();
+        let meter = Arc::new(OperationWorkMeter::new(policy));
+        let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
+        let crate::Error::ResourceLimitExceeded(error) =
+            parallel_ports(&graph, &profiles, &solved, &mut work).unwrap_err()
+        else {
+            panic!("expected deterministic ceiling error on first sorted bundle");
+        };
+        assert_eq!((error.actual, error.max), (21, 20));
     }
 }

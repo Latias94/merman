@@ -2,7 +2,10 @@ use super::document::{
     ElevationEffect, ElevationSpec, FillInk, FormPatch, RoleOverrides, ThemeDocumentFields,
     TypographyPatch,
 };
-use super::{FontRole, Paint, SCHEMA_VERSION, Texture, ThemeError};
+use super::{
+    FontRole, MAX_FAMILIES_PER_OVERRIDE, MAX_FAMILY_OVERRIDES, Paint, SCHEMA_VERSION, Texture,
+    ThemeError,
+};
 
 pub(super) fn document(doc: &ThemeDocumentFields) -> Result<(), ThemeError> {
     if doc.schema_version != SCHEMA_VERSION {
@@ -49,7 +52,12 @@ pub(super) fn document(doc: &ThemeDocumentFields) -> Result<(), ThemeError> {
     if let Some(patch) = &doc.typography {
         typography("typography", patch)?;
     }
-    bounds("overrides", doc.overrides.len() as f64, 0.0, 32.0)?;
+    bounds(
+        "overrides",
+        doc.overrides.len() as f64,
+        0.0,
+        MAX_FAMILY_OVERRIDES as f64,
+    )?;
 
     for appearance in doc.appearances() {
         let path = format!("appearances.{appearance}");
@@ -115,7 +123,7 @@ pub(super) fn document(doc: &ThemeDocumentFields) -> Result<(), ThemeError> {
             &format!("{path}.families"),
             patch.families.len() as f64,
             1.0,
-            34.0,
+            MAX_FAMILIES_PER_OVERRIDE as f64,
         )?;
         if patch.families.iter().any(|family| family.is_empty()) {
             return Err(ThemeError::invalid(
@@ -162,33 +170,23 @@ fn fields(path: &str, values: &[(&str, Option<f64>, f64, f64)]) -> Result<(), Th
 }
 
 fn roles(path: &str, patch: &RoleOverrides) -> Result<(), ThemeError> {
-    for (name, paint) in [
-        ("canvas", &patch.canvas),
-        ("surface.node", &patch.surface_node),
-        ("surface.container", &patch.surface_container),
-        ("surface.callout", &patch.surface_callout),
-        ("surface.emphasis", &patch.surface_emphasis),
-        ("stroke.border", &patch.stroke_border),
-        ("stroke.connector", &patch.stroke_connector),
-        ("stroke.guide", &patch.stroke_guide),
-    ] {
-        if let Some(Paint::LinearGradient(gradient)) = paint {
-            let path = format!("{path}.{name}");
-            bounds(&format!("{path}.angle_deg"), gradient.angle_deg, 0.0, 360.0)?;
-            bounds(
-                &format!("{path}.stops"),
-                gradient.stops.len() as f64,
-                2.0,
-                8.0,
-            )?;
-            let mut previous = 0.0;
-            for (index, stop) in gradient.stops.iter().enumerate() {
-                let path = format!("{path}.stops[{index}]");
-                bounds(&format!("{path}.offset"), stop.offset, previous, 1.0)?;
-                bounds(&format!("{path}.opacity"), stop.opacity, 0.0, 1.0)?;
-                previous = stop.offset;
-            }
-        }
+    let Some(Paint::LinearGradient(gradient)) = &patch.canvas else {
+        return Ok(());
+    };
+    let path = format!("{path}.canvas");
+    bounds(&format!("{path}.angle_deg"), gradient.angle_deg, 0.0, 360.0)?;
+    bounds(
+        &format!("{path}.stops"),
+        gradient.stops.len() as f64,
+        2.0,
+        8.0,
+    )?;
+    let mut previous = 0.0;
+    for (index, stop) in gradient.stops.iter().enumerate() {
+        let path = format!("{path}.stops[{index}]");
+        bounds(&format!("{path}.offset"), stop.offset, previous, 1.0)?;
+        bounds(&format!("{path}.opacity"), stop.opacity, 0.0, 1.0)?;
+        previous = stop.offset;
     }
     Ok(())
 }

@@ -2245,6 +2245,11 @@ fn completion_offers_frontmatter_templates_at_document_start() {
 
     assert_eq!(item.insert_text_format, CompletionInsertTextFormat::Snippet);
     assert!(item.insert_text.as_ref().unwrap().contains("config:"));
+    assert!(
+        list.items
+            .iter()
+            .all(|item| !item.label.contains("themeCSS"))
+    );
 }
 
 #[test]
@@ -2260,17 +2265,30 @@ fn completion_offers_frontmatter_at_the_start_of_a_complete_diagram() {
         .expect("test source should be accepted");
     let list = completion_for_snapshot(&snapshot, Position::new(0, 0));
 
-    assert!(list.items.iter().any(|item| {
-        item.data
-            .as_ref()
-            .is_some_and(|data| data.kind == CompletionDataKind::Frontmatter)
-    }));
+    let config = list
+        .items
+        .iter()
+        .find(|item| item.label == "config:")
+        .expect("frontmatter block insertion");
+    assert_eq!(
+        config.data.as_ref().unwrap().kind,
+        CompletionDataKind::Frontmatter
+    );
+    let edit = config.text_edit.as_ref().unwrap();
+    assert_eq!(
+        edit.range,
+        Range::new(Position::new(0, 0), Position::new(0, 0))
+    );
+    assert_eq!(
+        edit.new_text,
+        "---\nconfig:\n  theme: ${1|default,dark,forest,neutral,base|}\n---\n"
+    );
 }
 
 #[test]
 fn incomplete_frontmatter_opening_keeps_authoring_completion_across_line_endings() {
     for (ending_name, ending) in [("lf", "\n"), ("crlf", "\r\n"), ("cr", "\r")] {
-        let source = format!("---{ending}");
+        let source = format!("\u{feff}  --- \t{ending}  ");
         let harness = SnapshotHarness::new();
         let snapshot = harness
             .analyze(
@@ -2280,49 +2298,70 @@ fn incomplete_frontmatter_opening_keeps_authoring_completion_across_line_endings
                 DocumentKind::Diagram,
             )
             .expect("incomplete frontmatter source should remain analyzable");
-        let list = completion_for_snapshot(&snapshot, Position::new(1, 0));
+        let list = completion_for_snapshot(&snapshot, Position::new(1, 2));
 
-        assert!(
-            list.items.iter().any(|item| {
-                item.data
-                    .as_ref()
-                    .is_some_and(|data| data.kind == CompletionDataKind::Frontmatter)
-            }),
-            "{ending_name} opening should retain frontmatter completion"
+        assert_eq!(
+            list.items
+                .iter()
+                .map(|item| item.label.as_str())
+                .collect::<Vec<_>>(),
+            ["config:", "title:", "displayMode:"],
+            "{ending_name} opening should retain root frontmatter completion"
+        );
+        let edit = list.items[0].text_edit.as_ref().unwrap();
+        assert_eq!(
+            edit.range,
+            Range::new(Position::new(1, 2), Position::new(1, 2))
+        );
+        assert_eq!(
+            edit.new_text,
+            format!("config:{ending}    theme: ${{1|default,dark,forest,neutral,base|}}")
         );
     }
 }
 
 #[test]
-fn completion_offers_themecss_inside_frontmatter_across_line_endings() {
+fn completion_frontmatter_preserves_line_endings_and_trailing_spaces() {
     for (ending_name, ending) in [("lf", "\n"), ("crlf", "\r\n"), ("cr", "\r")] {
         let harness = SnapshotHarness::new();
         let snapshot = harness
             .analyze(
-                format!("file:///tmp/frontmatter-themecss-{ending_name}.mmd"),
+                format!("file:///tmp/frontmatter-theme-variables-{ending_name}.mmd"),
                 1,
-                format!("---{ending}config:{ending}  theme{ending}---{ending}flowchart TD{ending}A-->B{ending}"),
+                [
+                    "---",
+                    "config:",
+                    "  themeV  ",
+                    "---",
+                    "flowchart TD",
+                    "A-->B",
+                ]
+                .join(ending),
                 DocumentKind::Diagram,
             )
             .expect("test source should be accepted");
-        let list = completion_for_snapshot(&snapshot, Position::new(2, 7));
+        for column in [8, 10] {
+            let list = completion_for_snapshot(&snapshot, Position::new(2, column));
+            let [item] = list.items.as_slice() else {
+                panic!("{ending_name} must offer only the matching themeVariables completion");
+            };
 
-        let item = list
-            .items
-            .iter()
-            .find(|item| item.label == "themeCSS: |")
-            .unwrap_or_else(|| panic!("{ending_name} must offer themeCSS completion"));
-
-        assert_eq!(
-            item.insert_text_format,
-            CompletionInsertTextFormat::Snippet,
-            "{ending_name}"
-        );
-        assert_eq!(
-            item.data.as_ref().unwrap().kind,
-            CompletionDataKind::Frontmatter,
-            "{ending_name}"
-        );
+            assert_eq!(item.label, "themeVariables:");
+            assert_eq!(item.insert_text_format, CompletionInsertTextFormat::Snippet);
+            assert_eq!(
+                item.data.as_ref().unwrap().kind,
+                CompletionDataKind::Frontmatter
+            );
+            let edit = item.text_edit.as_ref().unwrap();
+            assert_eq!(
+                edit.range,
+                Range::new(Position::new(2, 2), Position::new(2, 10))
+            );
+            assert_eq!(
+                edit.new_text,
+                format!("themeVariables:  {ending}    ${{1:primaryColor}}: \"${{2:#f4f4f4}}\"")
+            );
+        }
     }
 }
 
@@ -2344,6 +2383,30 @@ fn completion_does_not_offer_frontmatter_items_in_diagram_body() {
             .as_ref()
             .is_some_and(|data| data.kind == CompletionDataKind::Frontmatter)
     }));
+}
+
+#[test]
+fn completion_frontmatter_requires_an_opening_delimiter_line() {
+    for opening in ["----", "--- not frontmatter", "  --"] {
+        let snapshot = SnapshotHarness::new()
+            .analyze(
+                "file:///tmp/no-frontmatter.mmd",
+                1,
+                format!("{opening}\nconfig:\n  the"),
+                DocumentKind::Diagram,
+            )
+            .expect("draft source should remain analyzable");
+        assert!(
+            !completion_for_snapshot(&snapshot, Position::new(2, 5))
+                .items
+                .iter()
+                .any(|item| item
+                    .data
+                    .as_ref()
+                    .is_some_and(|data| data.kind == CompletionDataKind::Frontmatter)),
+            "{opening:?}"
+        );
+    }
 }
 
 #[test]
@@ -2403,22 +2466,79 @@ fn completion_uses_core_frontmatter_semantics_for_indented_frontmatter() {
         .analyze(
             "file:///tmp/example.mmd",
             1,
-            "  ---\n  config:\n    theme\n  ---\nflowchart TD\nA-->B\n".to_string(),
+            concat!(
+                "\u{feff}  --- \n  \n  'config': # Presentation\n    # Keep this comment\n    \n",
+                "    themeVariables:\n      theme\n    themeCSS\n    look: classic\n",
+                "  title: Demo\n  --- \nflowchart TD\nA-->B\n",
+            ),
             DocumentKind::Diagram,
         )
         .expect("test source should be accepted");
-    let list = completion_for_snapshot(&snapshot, Position::new(2, 9));
 
-    let item = list
+    for (position, labels) in [
+        (
+            Position::new(1, 2),
+            &["config:", "title:", "displayMode:"][..],
+        ),
+        (
+            Position::new(4, 4),
+            &["theme:", "themeVariables:", "look:", "layout:"][..],
+        ),
+        (Position::new(6, 11), &[]),
+        (Position::new(7, 12), &[]),
+        (Position::new(8, 17), &[]),
+        (Position::new(9, 7), &[]),
+        (Position::new(10, 5), &[]),
+    ] {
+        let list = completion_for_snapshot(&snapshot, position);
+        assert_eq!(
+            list.items
+                .iter()
+                .map(|item| item.label.as_str())
+                .collect::<Vec<_>>(),
+            labels,
+            "{position:?}"
+        );
+    }
+}
+
+#[test]
+fn completion_frontmatter_start_edit_preserves_bom_and_markdown_offsets() {
+    let source = "# 图😀\r\n\r\n```mermaid\r\n\u{feff}  con  \r\n```\r\nAfter\r\n";
+    let snapshot = SnapshotHarness::new()
+        .analyze(
+            "file:///tmp/frontmatter.md",
+            1,
+            source,
+            DocumentKind::Markdown,
+        )
+        .expect("test source should be accepted");
+    let list = completion_for_snapshot(&snapshot, Position::new(3, 6));
+    let edit = list
         .items
         .iter()
-        .find(|item| item.label == "themeCSS: |")
-        .expect("themeCSS frontmatter completion");
-
-    assert_eq!(item.insert_text_format, CompletionInsertTextFormat::Snippet);
+        .find(|item| item.label == "config:")
+        .and_then(|item| item.text_edit.as_ref())
+        .expect("frontmatter config edit");
     assert_eq!(
-        item.data.as_ref().unwrap().kind,
-        CompletionDataKind::Frontmatter
+        edit.range,
+        Range::new(Position::new(3, 3), Position::new(3, 8))
+    );
+    let start = snapshot.byte_offset_for_position(edit.range.start).unwrap();
+    let end = snapshot.byte_offset_for_position(edit.range.end).unwrap();
+    let mut edited = source.to_owned();
+    edited.replace_range(start..end, &edit.new_text);
+    assert_eq!(
+        edited,
+        concat!(
+            "# 图😀\r\n\r\n```mermaid\r\n\u{feff}  ---  \r\n  config:\r\n",
+            "    theme: ${1|default,dark,forest,neutral,base|}\r\n  ---\r\n```\r\nAfter\r\n",
+        )
+    );
+    assert!(
+        completion_for_snapshot(&snapshot, Position::new(4, 0))
+            .items
+            .is_empty()
     );
 }
 

@@ -6,10 +6,16 @@ use merman_render_core::{
     Bounds, Result,
     number_format::canonical_number as fmt,
     resources::OperationWorkMeter,
-    root_svg::{self, RootDocument, RootViewportContext, RootViewportSpec, RootedSvg},
+    root_svg::{
+        self, DeferredRootSpec, DiagramBounds, RootDocument, RootViewportContext, RootViewportSpec,
+        RootedSvg,
+    },
     svg_css::{CssSelectorDiagramId, PreparedLookDefs, SvgId},
     svg_output::{BoundedSvgOutput, SvgOutput},
-    theme_svg::NEO_SHADOW_OFFSET_PX,
+    theme_svg::{
+        NEO_SHADOW_OFFSET_PX,
+        viewport::{MeasuredTitle, ViewportSolver},
+    },
     xml::{escape_attr_display, escape_xml, escape_xml_into},
 };
 
@@ -42,7 +48,7 @@ pub struct FlowchartSvgDocumentRequest<'a> {
 pub struct FlowchartSvgDocument<'a> {
     use_max_width: bool,
     root_viewport: RootViewportContext<'a>,
-    root_spec: RootViewportSpec,
+    root_bounds: DiagramBounds,
     document_scope: &'a FlowchartDocumentScope,
     uses_elk_adapter_dom: bool,
     layout_fallback: Option<&'static str>,
@@ -51,33 +57,23 @@ pub struct FlowchartSvgDocument<'a> {
     diagram_title: Option<&'a str>,
     title_anchor_x: f64,
     title_top_margin: f64,
+    diagram_padding: f64,
 }
 
 pub fn prepare_flowchart_svg_document(
     request: FlowchartSvgDocumentRequest<'_>,
 ) -> FlowchartSvgDocument<'_> {
-    let mut root_bounds = flowchart_root_bounds(
+    let root_bounds = flowchart_root_bounds(
         request.bbox_min_x,
         request.bbox_min_y,
         request.bbox_max_x,
         request.bbox_max_y,
         request.diagram_padding,
     );
-    if let Some(paint) = request.source_paint_bounds {
-        root_bounds = root_svg::DiagramBounds::from_extents(
-            root_bounds.min_x.min(paint.min_x),
-            root_bounds.min_y.min(paint.min_y),
-            (root_bounds.min_x + root_bounds.width).max(paint.max_x),
-            (root_bounds.min_y + root_bounds.height).max(paint.max_y),
-            0.0,
-        );
-    }
-    let root_spec = RootViewportSpec::mermaid(root_bounds, request.use_max_width)
-        .with_max_width(root_svg::RootMaxWidth::CssSixSignificant(root_bounds.width));
     FlowchartSvgDocument {
         use_max_width: request.use_max_width,
         root_viewport: request.root_viewport,
-        root_spec,
+        root_bounds: include_paint(root_bounds, request.source_paint_bounds),
         document_scope: request.document_scope,
         uses_elk_adapter_dom: request.uses_elk_adapter_dom,
         layout_fallback: request.layout_fallback,
@@ -86,7 +82,19 @@ pub fn prepare_flowchart_svg_document(
         diagram_title: request.diagram_title,
         title_anchor_x: request.title_anchor_x,
         title_top_margin: request.title_top_margin,
+        diagram_padding: request.diagram_padding,
     }
+}
+
+fn include_paint(bounds: DiagramBounds, paint: Option<Bounds>) -> DiagramBounds {
+    let Some(paint) = paint else { return bounds };
+    DiagramBounds::from_extents(
+        bounds.min_x.min(paint.min_x),
+        bounds.min_y.min(paint.min_y),
+        (bounds.min_x + bounds.width).max(paint.max_x),
+        (bounds.min_y + bounds.height).max(paint.max_y),
+        0.0,
+    )
 }
 
 fn flowchart_root_bounds(
@@ -123,12 +131,27 @@ impl FlowchartSvgDocument<'_> {
         stylesheet: FlowchartStylesheetRequest<'_, FlowchartDocumentId<'_>>,
         emit_graph_children: impl FnOnce(&mut BoundedSvgOutput<'work>) -> Result<bool>,
     ) -> Result<WrittenFlowchartSvg<'work>> {
+        self.write_with_node_paint(work_meter, stylesheet, false, None, |out| {
+            emit_graph_children(out).map(|animated| (animated, None))
+        })
+    }
+
+    pub(crate) fn write_with_node_paint<'work>(
+        self,
+        work_meter: &'work OperationWorkMeter,
+        stylesheet: FlowchartStylesheetRequest<'_, FlowchartDocumentId<'_>>,
+        defer_viewport: bool,
+        measured_title: Option<&MeasuredTitle>,
+        emit_graph_children: impl FnOnce(&mut BoundedSvgOutput<'work>) -> Result<(bool, Option<Bounds>)>,
+    ) -> Result<WrittenFlowchartSvg<'work>> {
         let mut out = BoundedSvgOutput::new(work_meter);
         let diagram_id = stylesheet.diagram_id;
         let diagram_type = stylesheet.diagram_type;
         let gradient_id = stylesheet.gradient_id;
         let look_defs = &stylesheet.theme.compatibility.look_defs;
-        let root_document = self.push_root_open(&mut out, diagram_id, diagram_type)?;
+        let defer_viewport = defer_viewport || measured_title.is_some();
+        let root_document =
+            self.push_root_open(&mut out, diagram_id, diagram_type, defer_viewport)?;
         self.push_accessibility_metadata(&mut out);
         let deferred_palette = write_flowchart_stylesheet(&mut out, work_meter, stylesheet)?;
 
@@ -137,7 +160,7 @@ impl FlowchartSvgDocument<'_> {
             out.checkpoint()?;
         }
         out.push_str("<g>");
-        let has_step_animation = emit_graph_children(&mut out)?;
+        let (has_step_animation, node_paint) = emit_graph_children(&mut out)?;
         out.push_str("</g>");
         if self.uses_elk_adapter_dom {
             // ELK writes the look filters as a sibling after the marker/root wrapper.
@@ -147,7 +170,26 @@ impl FlowchartSvgDocument<'_> {
 
         push_flowchart_gradient(&mut out, gradient_id, look_defs);
         out.checkpoint()?;
-        if let Some(title) = self.diagram_title {
+        let mut bounds = include_paint(self.root_bounds, node_paint);
+        if let Some(title) = measured_title {
+            let mut viewport = ViewportSolver::new(work_meter);
+            viewport.include(
+                Bounds {
+                    min_x: bounds.min_x,
+                    min_y: bounds.min_y,
+                    max_x: bounds.min_x + bounds.width,
+                    max_y: bounds.min_y + bounds.height,
+                },
+                0.0,
+            )?;
+            let mut extents = title.extents();
+            extents.left += self.diagram_padding;
+            extents.right += self.diagram_padding;
+            extents.ascent += self.diagram_padding;
+            let at = viewport.place_title(extents, self.title_top_margin)?;
+            bounds = include_paint(bounds, viewport.into_bounds());
+            title.write_text(&mut out, title_css_class(diagram_type), at, "")?;
+        } else if let Some(title) = self.diagram_title {
             let title_x = self.title_anchor_x;
             let title_y = -self.title_top_margin;
             let _ = write!(
@@ -168,6 +210,12 @@ impl FlowchartSvgDocument<'_> {
         if let Some(palette) = deferred_palette {
             palette.insert(&mut out)?;
         }
+        let root_document = if defer_viewport {
+            self.root_viewport
+                .finish_document(&mut out, root_document, self.root_spec(bounds))?
+        } else {
+            root_document
+        };
         Ok(WrittenFlowchartSvg {
             output: out,
             root_document,
@@ -192,6 +240,7 @@ impl FlowchartSvgDocument<'_> {
         out: &mut impl SvgOutput,
         diagram_id: SvgId<'_>,
         diagram_type: &str,
+        defer_viewport: bool,
     ) -> Result<RootDocument> {
         // RootChrome borrows complete attribute values. Materialize these two document-level
         // IDs after the bounded sink exists. Other IDs stay streaming views.
@@ -222,8 +271,21 @@ impl FlowchartSvgDocument<'_> {
             root_chrome.dom.fixed_style_placement =
                 root_svg::RootStylePlacement::AfterRoleDescription;
         }
-        self.root_viewport
-            .write_open(out, self.root_spec, root_chrome)
+        if defer_viewport {
+            self.root_viewport.begin_document(
+                out,
+                DeferredRootSpec::mermaid(self.use_max_width),
+                root_chrome,
+            )
+        } else {
+            self.root_viewport
+                .write_open(out, self.root_spec(self.root_bounds), root_chrome)
+        }
+    }
+
+    fn root_spec(&self, bounds: DiagramBounds) -> RootViewportSpec {
+        RootViewportSpec::mermaid(bounds, self.use_max_width)
+            .with_max_width(root_svg::RootMaxWidth::CssSixSignificant(bounds.width))
     }
 
     fn push_accessibility_metadata(&self, out: &mut impl SvgOutput) {

@@ -1349,6 +1349,15 @@ mod tests {
 
     #[cfg(feature = "math")]
     #[test]
+    fn ratex_formula_only_metrics_keep_nonbreaking_space_in_the_prose_path() {
+        assert!(ratex_math_only_lines(" $$x$$\t $$y$$ ").is_some());
+        for source in ["\u{a0}$$x$$", "$$x$$\u{a0}", "$$x$$\u{a0}$$y$$"] {
+            assert!(ratex_math_only_lines(source).is_none(), "{source:?}");
+        }
+    }
+
+    #[cfg(feature = "math")]
+    #[test]
     fn ratex_math_renderer_renders_at_depth_limit_and_declines_deeper_input() {
         let renderer = RatexMathRenderer;
         let config = PresentationConfig::default();

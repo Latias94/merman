@@ -137,6 +137,7 @@ pub(super) fn render_state_node_svg(
     origin_y: f64,
     timing: super::timing::RenderTiming,
     details: &mut StateRenderDetails,
+    viewport: &mut StateViewport<'_>,
 ) -> Result<()> {
     let Some(node) = ctx.nodes_by_id.get(node_id).copied() else {
         return Ok(());
@@ -150,6 +151,7 @@ pub(super) fn render_state_node_svg(
 
     let cx = ln.x - origin_x;
     let cy = ln.y - origin_y;
+    let offset = state_svg_offset(cx, cy);
     let w = ln.width.max(1.0);
     let h = ln.height.max(1.0);
 
@@ -198,6 +200,16 @@ pub(super) fn render_state_node_svg(
         node_style.and_then(crate::state::StateNodeStylePlan::stroke_width_override);
     let radius_override = node_style.and_then(crate::state::StateNodeStylePlan::radius_override);
     let padding_override = node_style.and_then(crate::state::StateNodeStylePlan::padding_override);
+    let neo_path_width = (viewport.is_painted() && data_look == "neo").then(|| {
+        stroke_width_override
+            .unwrap_or_else(|| state_paint_stroke_width(&compatibility.neo_stroke_width_px))
+    });
+    let rough_widths = |attribute_width| {
+        [
+            neo_path_width.unwrap_or(0.0),
+            neo_path_width.unwrap_or(attribute_width),
+        ]
+    };
 
     let small_shadow_attr = if matches!(node.shape.as_str(), "stateStart" | "stateEnd")
         && w < 25.0
@@ -312,6 +324,7 @@ pub(super) fn render_state_node_svg(
                 let stroke_width = stroke_width_override
                     .unwrap_or_else(|| compatibility.terminal_stroke_width_value(surface))
                     .max(0.0);
+                viewport.include_path(&path_d, offset, stroke_width)?;
                 let fill_style = escape_attr(fill_path_style_attr);
                 let stroke_style = escape_attr(stroke_path_style_attr);
                 let _g_emit = detail_guard(timing, &mut details.leaf_nodes_emit);
@@ -335,6 +348,10 @@ pub(super) fn render_state_node_svg(
                 out.push_str(&link_close);
                 return Ok(());
             }
+            viewport.include_rect(
+                state_svg_rect(-7.0, -7.0, 14.0, 14.0) + offset,
+                stroke_width_override.unwrap_or(1.0) / 2.0,
+            )?;
             let mut semantic_style = String::new();
             if !small_shadow_attr.is_empty() {
                 let _ = write!(
@@ -422,6 +439,13 @@ pub(super) fn render_state_node_svg(
             let inner_stroke_width = compatibility
                 .terminal_stroke_width_value(inner_surface)
                 .max(0.0);
+            let outer_width = neo_path_width.unwrap_or(outer_stroke_width);
+            viewport.include_path(&outer_d, offset, outer_width)?;
+            viewport.include_path(
+                &inner_d,
+                offset,
+                neo_path_width.unwrap_or(inner_stroke_width),
+            )?;
             let fill_path_style_escaped = escape_attr(fill_path_style_attr);
             let stroke_path_style_escaped = escape_attr(stroke_path_style_attr);
             let inner_fill_path_style_escaped = escape_attr(
@@ -503,6 +527,12 @@ pub(super) fn render_state_node_svg(
             let stroke_width_attr = stroke_width_override
                 .unwrap_or_else(|| compatibility.terminal_stroke_width_value(surface))
                 .max(0.0);
+            viewport.include_rough_pair(
+                &fill_d,
+                &stroke_d,
+                offset,
+                rough_widths(stroke_width_attr),
+            )?;
             let fill_path_style_escaped = escape_attr(fill_path_style_attr);
             let stroke_path_style_escaped = escape_attr(stroke_path_style_attr);
             let _g_emit = detail_guard(timing, &mut details.leaf_nodes_emit);
@@ -563,6 +593,12 @@ pub(super) fn render_state_node_svg(
             let stroke_width_attr = stroke_width_override
                 .unwrap_or_else(|| compatibility.terminal_stroke_width_value(surface))
                 .max(0.0);
+            viewport.include_rough_pair(
+                &fill_d,
+                &stroke_d,
+                offset,
+                rough_widths(stroke_width_attr),
+            )?;
             let fill_path_style_escaped = escape_attr(fill_path_style_attr);
             let stroke_path_style_escaped = escape_attr(stroke_path_style_attr);
             let _g_emit = detail_guard(timing, &mut details.leaf_nodes_emit);
@@ -668,6 +704,13 @@ pub(super) fn render_state_node_svg(
             let stroke_width_attr = stroke_width_override
                 .unwrap_or_else(|| compatibility.terminal_stroke_width_value(surface))
                 .max(0.0);
+            viewport.include_rough_pair(
+                &fill_d,
+                &stroke_d,
+                offset,
+                rough_widths(stroke_width_attr),
+            )?;
+            viewport.include_rect(state_svg_rect(-lw / 2.0, -lh / 2.0, lw, lh) + offset, 0.0)?;
             let fill_path_style_escaped = escape_attr_display(fill_path_style_attr);
             let stroke_path_style_escaped = escape_attr_display(stroke_path_style_attr);
             let label_style_escaped = escape_attr_display(text_style_attr);
@@ -812,10 +855,36 @@ pub(super) fn render_state_node_svg(
             let geometry = crate::state::RectWithTitleGeometry::from_metrics(
                 title_w, title_h, desc_w, desc_h, padding,
             );
+            if viewport.is_painted() {
+                let surface = compatibility
+                    .node_shape_surface(node, crate::state::StateNodeKind::Ordinary)
+                    .expect("titled State node must have a compatibility surface");
+                let stroke_width = stroke_width_override
+                    .unwrap_or_else(|| compatibility.terminal_stroke_width_value(surface));
+                let outset = stroke_width / 2.0;
+                viewport.include_rect(state_svg_rect(-w / 2.0, -h / 2.0, w, h) + offset, outset)?;
+                viewport.include_rect(
+                    state_svg_rect(-w / 2.0, geometry.divider_y, w, 0.0) + offset,
+                    outset,
+                )?;
+                let label_offset = offset + state_svg_offset(geometry.label_x, geometry.label_y);
+                viewport.include_rect(
+                    state_svg_rect(0.0, 0.0, title_w, title_h)
+                        + label_offset
+                        + state_svg_offset(geometry.title_x, 0.0),
+                    0.0,
+                )?;
+                viewport.include_rect(
+                    state_svg_rect(0.0, 0.0, desc_w, desc_h)
+                        + label_offset
+                        + state_svg_offset(geometry.description_x, geometry.description_y),
+                    0.0,
+                )?;
+            }
             let label_html_start = timing.start();
             let label_span_style = (!text_style_attr.is_empty()).then_some(text_style_attr);
             let (title_dom, desc_dom) = if ctx.html_labels {
-                let html_style = label_span_style.filter(|_| ctx.uses_canonical_routes());
+                let html_style = label_span_style.filter(|_| ctx.uses_native_paint());
                 (
                     crate::state::label_svg::state_node_label_plain_html_with_style(
                         &title, html_style,
@@ -988,6 +1057,7 @@ pub(super) fn render_state_node_svg(
             };
             let center_svg_text = !ctx.html_labels && ctx.uses_canonical_routes();
             let label_x = if center_svg_text { 0.0 } else { -lw / 2.0 };
+            viewport.include_rect(state_svg_rect(-lw / 2.0, -lh / 2.0, lw, lh) + offset, 0.0)?;
             let label_html_start = timing.start();
             let label_dom = if ctx.html_labels {
                 state_node_label_html_with_style(
@@ -1031,6 +1101,15 @@ pub(super) fn render_state_node_svg(
 
             if effective_look != "handDrawn" {
                 let body = StateRectBody::new(ln, node_style, compatibility);
+                viewport.include_rect(
+                    state_svg_rect(
+                        -body.width / 2.0,
+                        -body.height / 2.0,
+                        body.width,
+                        body.height,
+                    ) + offset,
+                    stroke_width_attr / 2.0,
+                )?;
                 let _g_emit = detail_guard(timing, &mut details.leaf_nodes_emit);
                 let _ = write!(
                     out,
@@ -1090,6 +1169,12 @@ pub(super) fn render_state_node_svg(
             if let Some(s) = rough_start {
                 details.leaf_nodes_roughjs += s.elapsed();
             }
+            viewport.include_rough_pair(
+                &fill_d,
+                &stroke_d,
+                offset,
+                rough_widths(stroke_width_attr),
+            )?;
 
             let _g_emit = detail_guard(timing, &mut details.leaf_nodes_emit);
             if ctx.html_labels {

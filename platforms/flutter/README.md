@@ -122,7 +122,7 @@ print(output.metadata.runtimePolicy);
 print(output.metadata.rawJson); // Includes additive fields from newer producers.
 ```
 
-Convenience methods use `execute` to expose operations such as `analysisFactsJson`, `svgPlanJson`, and Theme v2 authoring. `renderPng`, `renderJpeg`, and `renderPdf` retain their simple byte-returning forms; the matching `renderPngResult`, `renderJpegResult`, and `renderPdfResult` methods expose metadata and effective resource-limited output plans. Known raster and PDF plans have typed classes, while a future plan kind becomes `MermanUnknownOutputPlan` with preserved JSON.
+Convenience methods use `execute` to expose operations such as `analysisFactsJson`, `svgPlanJson`, and Theme v2 authoring. `renderPng`, `renderJpeg`, `renderPdf`, and `renderAscii` retain their simple byte- or text-returning forms; the matching `renderPngResult`, `renderJpegResult`, `renderPdfResult`, and `renderAsciiResult` methods expose metadata and effective resource-limited output plans. Known raster, PDF, and ASCII plans have typed classes, while a future plan kind becomes `MermanUnknownOutputPlan` with preserved JSON.
 
 The target assets provide SVG including math, semantic and layout JSON, Cytoscape and ELK layout,
 ASCII, analysis, validation, and document analysis. PNG, JPEG, PDF and native runtime adapters
@@ -203,27 +203,31 @@ Set `theme` to a preset ID, a selector with `preset` or `document`, or an inline
 ```dart
 import 'dart:convert';
 
-final exported = merman.execute(MermanOperation.exportThemePreset, 'studio');
-final themeJson = exported.utf8Text;
-final checked = merman.execute(
-  MermanOperation.resolveTheme,
-  jsonEncode({'document': themeJson, 'appearance': 'dark'}),
-).jsonObject;
-if (checked['ok'] != true) {
-  throw FormatException(checked['message'] as String);
+final document = merman.exportThemePreset('studio');
+final checked = merman.resolveTheme(document, appearance: 'dark');
+if (checked case MermanThemeResolutionDiagnostic(:final message)) {
+  throw FormatException(message);
 }
 final rendered = merman.execute(
   MermanOperation.svg,
   'flowchart LR\nA[Review] --> B[Publish]',
   optionsJson: jsonEncode({
-    'theme': {'document': exported.jsonObject, 'appearance': 'dark'},
+    'theme': {'document': document.jsonObject, 'appearance': 'dark'},
     'background': 'transparent',
   }),
 );
 print(rendered.metadata.themeOutcome);
 ```
 
-`exportThemePreset` takes the raw preset ID and returns editable JSON. `resolveTheme` accepts the document as a JSON object or original JSON text, and supports `auto_fix_contrast` in the request envelope. Send the original text to retain document-relative `line`, `column`, and `path` in errors. SVG metadata includes the render's `theme_outcome`, exposed as `themeOutcome` in Dart.
+Both `Merman` and `MermanEngine` provide `exportThemePreset` and `resolveTheme`.
+`MermanThemeDocument.jsonText` retains the exact export. Use
+`MermanThemeDocument.fromJsonText(editorText)` to resolve text from an editor, including malformed
+JSON or duplicate keys. For object edits, modify a fresh `document.jsonObject` and pass the edited
+map to `MermanThemeDocument.fromJson`. Pass `autoFixContrast: true` to preview contrast adjustments.
+Resolution returns `MermanThemeResolutionSuccess` with `resolved` settings and `notices`, or a
+`MermanThemeResolutionDiagnostic` with `message` and optional `line`, `column`, and `path` fields.
+Operation failures still throw `MermanException`. SVG metadata exposes the render's `theme_outcome`
+as `themeOutcome` in Dart.
 
 `background` overrides the theme canvas with a color or `"transparent"`. On custom artifacts with PNG, JPEG, or PDF export, use `export_matte` for an opaque export backing color. Native themes supply palettes for truecolor and 256-color ASCII. Set `ascii.theme` to provide an explicit terminal palette. [Theme authoring smoke](https://github.com/Latias94/merman/blob/main/platforms/flutter/tool/theme_authoring_smoke.dart) · [Theme v2 schema](https://github.com/Latias94/merman/blob/main/schemas/theme-v2.schema.json)
 
@@ -368,6 +372,7 @@ dart run ffigen --config ffigen.yaml
 flutter analyze
 dart run tool/native_abi_contract_test.dart
 dart run tool/native_assets_contract_test.dart
+dart run tool/theme_authoring_contract_test.dart
 dart run example/main.dart
 dart run example/smoke.dart
 dart run tool/theme_authoring_smoke.dart

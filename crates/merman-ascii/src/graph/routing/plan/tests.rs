@@ -396,7 +396,6 @@ fn cell(x: usize, y: usize, ch: char, kind: PlannedRouteCellKind) -> PlannedRout
         coord: CanvasCoord { x, y },
         ch,
         kind,
-        segment: PlannedRouteSegment::Direct,
         stroke: GraphEdgeStroke::Normal,
         directions: 0,
         unicode: false,

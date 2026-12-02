@@ -1,5 +1,4 @@
 use super::super::actor::{self, ActorPlacement};
-#[cfg(feature = "layout-shoal")]
 use super::sketch::{ShapeStyle, UsecaseSketch, ellipse_path, outline_path};
 use super::*;
 use merman_model::families::usecase::UsecaseNode;
@@ -22,7 +21,7 @@ pub(super) fn write_dagre_helper(
         fmt(node.x),
         fmt(node.y)
     );
-    if config_bool(config.as_value(), &["htmlLabels"]).unwrap_or(true) {
+    if config_bool(config, &["htmlLabels"]).unwrap_or(true) {
         out.push_str(r#"<foreignObject width="0" height="0"><div xmlns="http://www.w3.org/1999/xhtml" style="display:table-cell;white-space:nowrap;line-height:1.5;max-width:10px;text-align:center"><span class="nodeLabel"/></div></foreignObject>"#);
     } else {
         out.push_str(r#"<g><rect class="background" style="stroke: none"/><text y="-10.1" style=""><tspan class="text-outer-tspan row" x="0" y="-0.1em" dy="1.1em"/></text></g>"#);
@@ -35,7 +34,7 @@ pub(super) fn write_empty_edge_label(
     id: &str,
     config: &merman_model::presentation::PresentationConfig,
 ) {
-    let html = config_bool(config.as_value(), &["htmlLabels"]).unwrap_or(true);
+    let html = config_bool(config, &["htmlLabels"]).unwrap_or(true);
     let _ = write!(
         out,
         r#"<g class="edgeLabel"><g class="label" data-id="{}" transform="translate({},0)">"#,
@@ -81,10 +80,9 @@ pub(super) fn write_box(
     origin: (f64, f64),
     size: (f64, f64),
     style: &str,
-    #[cfg(feature = "layout-shoal")] sketch: Option<(&UsecaseSketch<'_>, &str)>,
-    #[cfg(feature = "layout-shoal")] translation: Vec2,
+    sketch: Option<(&UsecaseSketch<'_>, &str)>,
+    translation: Vec2,
 ) -> Result<()> {
-    #[cfg(feature = "layout-shoal")]
     if let Some((sketch, id)) = sketch {
         let bounds = Rect::from_origin_size(origin, size);
         return sketch.write_shape(
@@ -110,7 +108,6 @@ pub(super) struct UsecaseNodeRenderContext<'a> {
     pub(super) canonical: bool,
     #[cfg(feature = "layout-shoal")]
     pub(super) actor_caption: Option<TransparentCanvasCaption>,
-    #[cfg(feature = "layout-shoal")]
     pub(super) sketch: Option<&'a UsecaseSketch<'a>>,
 }
 
@@ -131,7 +128,6 @@ fn write_usecase_body(
         let size = node_shape_size(node, plan);
         let (rx, ry) = (size.width / 2.0, size.height / 2.0);
         match context {
-            #[cfg(feature = "layout-shoal")]
             UsecaseNodeRenderContext {
                 sketch: Some(sketch),
                 ..
@@ -179,9 +175,7 @@ fn write_usecase_body(
             (-node.width / 2.0, -node.height / 2.0),
             (node.width, node.height),
             style,
-            #[cfg(feature = "layout-shoal")]
             context.sketch.map(|sketch| (sketch, node.id.as_str())),
-            #[cfg(feature = "layout-shoal")]
             Vec2::new(node.x, node.y),
         )?;
     }
@@ -264,7 +258,6 @@ pub(super) fn write_node<O: SvgOutput>(
             escape_attr(&plan.source_style)
         );
         let write_glyph = |out: &mut O, class: &str, outline: &str, filled: bool| -> Result<()> {
-            #[cfg(feature = "layout-shoal")]
             if let Some(sketch) = context.sketch {
                 return sketch.write_shape(
                     out,
@@ -285,7 +278,6 @@ pub(super) fn write_node<O: SvgOutput>(
             }
             UsecaseActorType::Hollow => {
                 match context {
-                    #[cfg(feature = "layout-shoal")]
                     UsecaseNodeRenderContext {
                         sketch: Some(_), ..
                     } => {
@@ -314,7 +306,6 @@ pub(super) fn write_node<O: SvgOutput>(
             }
             UsecaseActorType::Icon => {
                 match context {
-                    #[cfg(feature = "layout-shoal")]
                     UsecaseNodeRenderContext {
                         sketch: Some(_), ..
                     } => {
@@ -408,9 +399,7 @@ pub(super) fn write_node<O: SvgOutput>(
             (-node.width / 2.0, -node.height / 2.0),
             (node.width, node.height),
             &plan.source_style,
-            #[cfg(feature = "layout-shoal")]
             context.sketch.map(|sketch| (sketch, node.id.as_str())),
-            #[cfg(feature = "layout-shoal")]
             Vec2::new(node.x, node.y),
         )?;
         let inner_width = node.width - 2.0 * table.border_width;
@@ -487,7 +476,6 @@ pub(super) fn write_node<O: SvgOutput>(
         out.push_str("</g>");
     } else {
         match context {
-            #[cfg(feature = "layout-shoal")]
             UsecaseNodeRenderContext {
                 note: true,
                 sketch: Some(sketch),

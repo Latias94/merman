@@ -9,7 +9,8 @@ use merman_render::resources::{
     RenderResourcePolicy, ResourceLimitCause, ResourceLimitId, ResourceLimitPhase,
 };
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
-use merman_render::theme::{NativeTheme, ThemeCompiler};
+use merman_render::theme::NativeTheme;
+use merman_theme_contract::v2::ThemeCompiler;
 
 fn render_timeline_svg_from_text(text: &str) -> String {
     render_timeline_svg_from_text_with_engine(text, legacy_init_theme_compat_engine())

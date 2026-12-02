@@ -243,7 +243,8 @@ fn a_side_marker_cannot_overlap_the_opposite_stem_marker() {
     let walls = Bvh::build_with_work(
         vec![Wall {
             bounds: stem.marker_box().unwrap(),
-            owner: Owner::Marker { edge: 0, end: 1 },
+            owner: WallOwner::Marker { edge: 0, end: 1 },
+            shape: WallShape::Area,
         }],
         |wall| wall.bounds,
         &mut work,
@@ -546,7 +547,7 @@ fn a_foreign_loop_label_can_seal_the_bus() {
     c.loops.push(super::super::Loop {
         edge: loop_id,
         node: 1,
-        right: true,
+        side: Side::Right,
         reach: 22.0,
     });
     drawing.edges.push((

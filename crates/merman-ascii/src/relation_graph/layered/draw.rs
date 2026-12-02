@@ -96,7 +96,7 @@ pub(crate) fn centered_label_lines_with_role(
             .ok_or_else(|| grid_overflow(resources))?;
         let mut styled = crate::text::StyledLine::with_resources(label.width_profile(), resources);
         styled.try_push_role_repeat(' ', left_padding, role)?;
-        styled.try_push_deferred_text(line, role)?;
+        styled.try_push_safe_line(line, role)?;
         lines.push(RelationGraphLine::from_styled(styled));
     }
     Ok(lines)
@@ -115,7 +115,7 @@ pub(crate) fn label_lines_with_role(
     })?;
     for line in label.lines() {
         let mut styled = crate::text::StyledLine::with_resources(label.width_profile(), resources);
-        styled.try_push_deferred_text(line, role)?;
+        styled.try_push_safe_line(line, role)?;
         lines.push(RelationGraphLine::from_styled(styled));
     }
     Ok(lines)
@@ -170,7 +170,7 @@ pub(crate) fn write_centered_relation_label(
         let Some(start_x) = center_x.checked_sub(line.width() / 2) else {
             continue;
         };
-        canvas.write_deferred_text_role(start_x, y, line, role)?;
+        canvas.write_safe_line_role(start_x, y, line, role)?;
     }
     Ok(())
 }

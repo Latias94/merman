@@ -93,6 +93,17 @@ impl<'a> ErLayeredLabels<'a> {
         settings: &ErLayoutSettings,
         work: &Arc<OperationWorkMeter>,
     ) -> Result<Self> {
+        Self::prepare_with_cascade(model, config, measurer, settings, false, work)
+    }
+
+    pub(super) fn prepare_with_cascade(
+        model: &'a ErDiagramModel,
+        config: &(impl ConfigLookup + ?Sized),
+        measurer: &dyn TextMeasurer,
+        settings: &ErLayoutSettings,
+        css_cascade: bool,
+        work: &Arc<OperationWorkMeter>,
+    ) -> Result<Self> {
         let mut group_slots = table(model.subgraphs.len(), work)?;
         let mut titles = buffer(model.subgraphs.len(), work)?;
         for (index, group) in model.subgraphs.iter().rev().enumerate() {
@@ -114,7 +125,7 @@ impl<'a> ErLayeredLabels<'a> {
             model,
             config,
             measurer,
-            settings,
+            (settings, css_cascade),
             leaves.iter().map(|&(_, entity)| entity),
             work,
         )?;
@@ -205,14 +216,15 @@ impl<'a> Input<'a> {
             .checked_add(node_count)
             .ok_or_else(|| work.arithmetic_overflow())?;
         let mut endpoints = table(total, work)?;
-        let mut parents = FxHashMap::default();
+        let mut parent_forest = merman_model::ContainmentForest::new();
         for group in model.subgraphs.iter().rev() {
             for member in &group.nodes {
                 work.charge(member.len().max(1))?;
-                parents.try_reserve(1).map_err(|_| allocation_error())?;
-                parents.insert(member.as_str(), group.id.as_str());
+                parent_forest
+                    .try_set_parent(member.as_str(), group.id.as_str(), || work.charge(1))?;
             }
         }
+        let parents = parent_forest.into_parents();
         let parent = |id: &str| {
             parents
                 .get(id)

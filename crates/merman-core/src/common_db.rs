@@ -1,6 +1,6 @@
-use crate::MermaidConfig;
 use crate::diagrams::scan::is_ecmascript_whitespace;
-use crate::sanitize::sanitize_text;
+use crate::sanitize::{sanitize_text, sanitize_text_controlled};
+use crate::{MermaidConfig, OperationControl, OperationControlResult};
 #[cfg(feature = "diagram-packet")]
 pub(crate) use merman_core_preprocess::scan::langium::LangiumCommonDbFields;
 #[cfg(feature = "presentation")]
@@ -56,6 +56,18 @@ pub(crate) fn sanitize_acc_title(s: &str, config: &MermaidConfig) -> String {
 
 pub(crate) fn sanitize_acc_descr(s: &str, config: &MermaidConfig) -> String {
     collapse_newline_whitespace(&sanitize_text(s, config))
+}
+
+pub(crate) fn sanitize_frontmatter_title_controlled(
+    title: Option<&str>,
+    config: &MermaidConfig,
+    control: &OperationControl,
+) -> OperationControlResult<Option<String>> {
+    let Some(title) = title else {
+        return Ok(None);
+    };
+    let title = sanitize_text_controlled(title, config, control)?;
+    Ok((!title.is_empty()).then_some(title))
 }
 
 #[allow(

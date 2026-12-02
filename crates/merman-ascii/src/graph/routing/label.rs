@@ -441,7 +441,7 @@ fn write_label_overlay(
     for grapheme in label.graphemes(width_profile) {
         match color {
             CanvasColor::Role(role) => {
-                canvas.write_text_role(x + offset, y, grapheme.text(), role)?
+                canvas.write_text_role(x + offset, y, grapheme.text(), role.to_role())?
             }
             CanvasColor::Direct(color) => {
                 canvas.write_text_color(x + offset, y, grapheme.text(), color)?
@@ -529,7 +529,7 @@ mod tests {
             &EdgeLabel {
                 placement: RoutedLabelPlacement::new(0, 0, text.width()),
                 text: &text,
-                color: CanvasColor::Role(crate::color::AsciiColorRole::EdgeLabel),
+                color: CanvasColor::role(crate::color::AsciiColorRole::EdgeLabel),
                 mirrored_horizontally: false,
             },
         )
@@ -567,7 +567,7 @@ mod tests {
                         &EdgeLabel {
                             text: &text,
                             placement: RoutedLabelPlacement::new(0, 0, text.width()),
-                            color: CanvasColor::Role(crate::color::AsciiColorRole::EdgeLabel),
+                            color: CanvasColor::role(crate::color::AsciiColorRole::EdgeLabel),
                             mirrored_horizontally,
                         },
                     )

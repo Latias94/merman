@@ -51,11 +51,156 @@ fn loop_margins_alternate_and_components_follow_their_earliest_declaration() {
     assert_eq!(
         c[1].loops
             .iter()
-            .map(|l| (l.edge, l.node, l.right))
+            .map(|l| (l.edge, l.node, l.side))
             .collect::<Vec<_>>(),
-        [(0, 1, true), (1, 1, false), (2, 1, true)]
+        [(0, 1, Side::Right), (1, 1, Side::Left), (2, 1, Side::Right)]
     );
     assert_eq!(c[1].loops[2].reach, c[1].margin_right[1]);
+}
+
+#[test]
+fn named_self_loop_banks_reserve_distinct_contacts_on_short_faces() {
+    use crate::MarkerMetrics;
+
+    for (direction, side, size) in [
+        (
+            Direction::Down,
+            Side::Right,
+            Size {
+                width: 40.0,
+                height: 0.0,
+            },
+        ),
+        (
+            Direction::Down,
+            Side::Top,
+            Size {
+                width: 4.0,
+                height: 30.0,
+            },
+        ),
+        (
+            Direction::Left,
+            Side::Right,
+            Size {
+                width: 40.0,
+                height: 4.0,
+            },
+        ),
+    ] {
+        let mut graph = graph(1);
+        graph.direction = direction;
+        graph.nodes[0].size = size;
+        let marker = MarkerMetrics {
+            length: 12.0,
+            width: 8.0,
+        };
+        graph.edges = (0..3)
+            .map(|_| {
+                let mut loop_edge = edge(0, 0);
+                loop_edge.source_port = PortSideHint::Side(side);
+                loop_edge.target_port = PortSideHint::Side(side);
+                loop_edge.start_marker = marker;
+                loop_edge.end_marker = marker;
+                loop_edge
+            })
+            .collect();
+        let drawing = crate::layout(&graph, &Options::default()).unwrap();
+        let node = drawing.nodes[0];
+        let mut contacts = Vec::new();
+        for route in drawing.edges {
+            assert_eq!(route.ports, (side, side));
+            for endpoint in [route.points[0], *route.points.last().unwrap()] {
+                contacts.push(match side {
+                    Side::Right => {
+                        assert!((endpoint.x - (node.x + node.width)).abs() < 1e-6);
+                        endpoint.y
+                    }
+                    Side::Top => {
+                        assert!((endpoint.y - node.y).abs() < 1e-6);
+                        endpoint.x
+                    }
+                    _ => unreachable!(),
+                });
+            }
+            assert!(
+                route
+                    .points
+                    .windows(2)
+                    .all(|pair| pair[0].x != pair[1].x || pair[0].y != pair[1].y)
+            );
+        }
+        contacts.sort_unstable_by(f64::total_cmp);
+        assert_eq!(contacts.len(), 6);
+        assert!(
+            contacts
+                .windows(2)
+                .all(|pair| pair[1] - pair[0] >= marker.width - 1e-6),
+            "{direction:?}, {side:?}: {contacts:?}"
+        );
+    }
+}
+
+#[test]
+fn opposite_self_loop_banks_do_not_collapse_each_contact_pair_on_a_point() {
+    let mut graph = graph(1);
+    graph.nodes[0].size = Size::default();
+    let marker = crate::MarkerMetrics {
+        length: 12.0,
+        width: 16.0,
+    };
+    graph.edges = (0..2)
+        .map(|_| {
+            let mut edge = edge(0, 0);
+            edge.start_marker = marker;
+            edge.end_marker = marker;
+            edge
+        })
+        .collect();
+    let drawing = crate::layout(&graph, &Options::default()).unwrap();
+    assert_eq!(drawing.edges[0].ports, (Side::Right, Side::Right));
+    assert_eq!(drawing.edges[1].ports, (Side::Left, Side::Left));
+    for route in drawing.edges {
+        let [first, .., last] = route.points.as_slice() else {
+            panic!("a self-loop needs two contacts");
+        };
+        assert!((last.y - first.y).abs() >= marker.width - 1e-7);
+    }
+}
+
+#[test]
+fn rankward_self_loop_keeps_its_marker_runway_before_the_next_rank() {
+    let mut graph = graph(2);
+    graph.nodes[0].size = Size {
+        width: 50.0,
+        height: 0.0,
+    };
+    graph.nodes[1].size.width = 180.0;
+    let mut loop_edge = edge(0, 0);
+    loop_edge.start_marker = crate::MarkerMetrics {
+        length: 24.0,
+        width: 3.0,
+    };
+    loop_edge.end_marker = loop_edge.start_marker;
+    graph.edges = vec![loop_edge, edge(0, 1)];
+    let mut options = Options::default();
+    options.spacing.rank = 8.0;
+
+    let drawing = crate::layout(&graph, &options).unwrap();
+    let route = &drawing.edges[0];
+    assert_eq!(route.ports, (Side::Bottom, Side::Bottom));
+    let [first, next, .., previous, last] = route.points.as_slice() else {
+        panic!("a marked loop needs two runway legs");
+    };
+    assert_eq!(first.x, next.x);
+    assert_eq!(last.x, previous.x);
+    assert!(next.y - first.y >= 24.0 && previous.y - last.y >= 24.0);
+    assert!(
+        route
+            .points
+            .iter()
+            .all(|point| point.y < drawing.nodes[1].y)
+    );
 }
 
 #[derive(Default)]

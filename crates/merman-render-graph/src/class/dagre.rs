@@ -45,6 +45,7 @@ pub fn layout(
         prepared_labels,
         node_label_metrics_by_id,
         namespace_label_metrics_by_id,
+        namespace_layout_ids,
     } = measure_class_diagram(
         model,
         effective_config,
@@ -108,7 +109,8 @@ pub fn layout(
     // compound layout (not a post-hoc union of class-node bboxes). Use the computed namespace
     // node x/y/width/height and mirror `clusters.js` sizing tweaks for title width.
     for id in namespace_ids {
-        let Some(ns_node) = fragments.nodes.get(id) else {
+        let layout_id = namespace_layout_ids.layout_id(id);
+        let Some(ns_node) = fragments.nodes.get(layout_id) else {
             continue;
         };
         let cx = ns_node.x;
@@ -117,7 +119,7 @@ pub fn layout(
         let base_h = ns_node.height.max(1.0);
 
         let title = class_namespace_label(model, id).to_string();
-        let (tw, th) = namespace_label_metrics_by_id[id];
+        let (tw, th) = namespace_label_metrics_by_id[layout_id];
         let min_title_w = (tw + namespace_padding).max(1.0);
         let width = if base_w <= min_title_w {
             min_title_w
@@ -138,7 +140,7 @@ pub fn layout(
         };
 
         clusters.push(LayoutCluster {
-            id: id.to_string(),
+            id: layout_id.to_string(),
             x: cx,
             y: cy,
             width,

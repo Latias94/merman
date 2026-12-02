@@ -205,7 +205,8 @@ fn svg_literal_node_wrap_keeps_classic_backends_and_shoal_swimlane() {
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn native_shoal_decisions_measure_and_paint_their_natural_label() {
-    use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let theme = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, None)
@@ -280,7 +281,8 @@ fn native_shoal_decisions_measure_and_paint_their_natural_label() {
 #[test]
 fn shoal_triangles_route_to_the_measured_paint_outline() {
     use kurbo::{BezPath, Shape};
-    use merman_render::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let theme = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, None)
@@ -485,15 +487,16 @@ fn shoal_compact_uses_only_physical_routes() {
 fn shoal_compact_open_markers_anchor_at_the_tip_and_scale_thick_edges() {
     use kurbo::{BezPath, ParamCurve};
     use merman_render::svg::{SvgGeneration, SvgOutputProfile};
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
     use merman_theme_contract::v2::Color;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let parsed = parse(concat!(
         "---\nconfig: {layout: shoal, look: classic, htmlLabels: false, flowchart: {curve: linear}}\n---\n",
         "flowchart LR\nA <--> B\nB ==> C\n",
     ));
     let theme = ThemeCompiler::new().compile_json(
-        br#"{"schema_version":2,"extends":"paper","form":{"marker_style":"open","edge_style":"straight","connector_width":4}}"#,
+        br#"{"schema_version":2,"extends":"paper","form":{"marker_style":"open","edge_style":"straight","connector_width":3}}"#,
         None,
     ).unwrap();
     let session = RenderEnvironment::deterministic()
@@ -530,7 +533,8 @@ fn shoal_compact_open_markers_anchor_at_the_tip_and_scale_thick_edges() {
         assert_eq!(marker.attribute("refX"), Some("10"));
         assert_eq!(marker.attribute("overflow"), Some("visible"));
         if let Some(start) = find_marker("marker-start") {
-            assert_eq!(start.attribute("refX"), Some("0"));
+            assert_eq!(start.attribute("refX"), Some("10"));
+            assert_eq!(start.attribute("orient"), Some("auto-start-reverse"));
             assert_eq!(start.attribute("overflow"), Some("visible"));
         }
         let path = BezPath::from_svg(edge.attribute("d").unwrap()).unwrap();
@@ -548,7 +552,10 @@ fn shoal_compact_open_markers_anchor_at_the_tip_and_scale_thick_edges() {
             .min_by(f64::total_cmp)
             .unwrap();
         let width = numeric(marker, "markerWidth");
-        let radius = width.min(numeric(marker, "markerHeight")) / 20.0;
+        let glyph = marker.first_element_child().unwrap();
+        let radius =
+            width.min(numeric(marker, "markerHeight")) * numeric(glyph, "stroke-width") / 20.0;
+        assert!((2.0 * radius - numeric(edge, "stroke-width")).abs() < 1e-6);
         assert!(
             (left - tip.x - radius).abs() < 1e-6,
             "{left} {tip:?} {radius}"
@@ -774,7 +781,8 @@ fn shoal_fork_join_follows_the_inherited_direction_in_natural_layout() {
 #[test]
 fn shoal_prepares_native_rectangle_radii_before_growing_parallel_faces() {
     use merman_render::model::FlowchartLayout;
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let theme = ThemeCompiler::new()
         .compile_json(
@@ -1508,7 +1516,8 @@ fn shoal_docks_both_labeled_decision_branches_on_their_side_vertices() {
 #[test]
 fn shoal_docks_labeled_branches_on_the_native_wide_diamond() {
     use merman_render::model::FlowchartLayout;
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let parsed = parse(
         "---\nconfig:\n  layout: shoal\n  htmlLabels: false\n  flowchart:\n    curve: rounded\n---\nflowchart TB\nA[Start] --> B{Condition?}\nB yes@-->|Yes| C[Execute]\nB no@-->|No| D[End]",
@@ -1821,7 +1830,8 @@ fn render_native_title_fixture(
     merman_render::model::FlowchartLayout,
     merman_render::family::RenderedFamilySvg,
 ) {
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
 
     let parsed = parse(source);
     let theme = ThemeCompiler::new().compile_json(theme, None).unwrap();
@@ -1902,7 +1912,8 @@ fn flowchart_shoal_nested_title_clears_entering_edge_in_both_label_modes() {
 #[test]
 fn compound_step_routes_preserve_title_clearance_and_svg_references_across_themes() {
     use merman_render::svg::SvgPipeline;
-    use merman_render::theme::{Appearance, BuiltinPreset, Color, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Appearance, Color, NativeTheme};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
     use std::collections::HashSet;
 
     let compiler = ThemeCompiler::new();
@@ -2077,12 +2088,24 @@ fn agentflow_shoal_exterior_return_uses_one_sweep() {
             _ => None,
         })
         .collect();
-    let [sweep] = curves.as_slice() else {
-        panic!("expected one exterior sweep: {d}");
+    // With `client` anchored at the top above `root_flow`, `done -> client` exits
+    // upward onto the exterior rail (two rounded right-angle corners) and merges
+    // into `client` via one clean vertical exterior S-sweep.
+    let sweeps: Vec<_> = curves
+        .iter()
+        .copied()
+        .filter(|curve| {
+            (curve.p0.x - curve.p1.x).abs() < 1e-6 && (curve.p2.x - curve.p3.x).abs() < 1e-6
+        })
+        .collect();
+    let [sweep] = sweeps.as_slice() else {
+        panic!("expected one exterior vertical sweep: {d}");
     };
-    assert_eq!(sweep.p0.x, sweep.p1.x);
-    assert_eq!(sweep.p2.x, sweep.p3.x);
-    assert!(sweep.p0.y < sweep.p1.y && sweep.p1.y <= sweep.p2.y && sweep.p2.y < sweep.p3.y);
+    assert_eq!(curves.len(), 3, "expected 2 exit corners + 1 sweep: {d}");
+    assert!(
+        sweep.p0.y > sweep.p1.y && sweep.p1.y >= sweep.p2.y && sweep.p2.y > sweep.p3.y,
+        "expected upward return sweep into top client: {sweep:?}"
+    );
 }
 
 #[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
@@ -2200,7 +2223,8 @@ fn agentflow_shoal_consumes_its_family_spacing() {
 
 #[cfg(feature = "layout-shoal")]
 fn render_studio_shoal(source: &str) -> String {
-    use merman_render::theme::{NativeTheme, ThemeCompiler};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
     let parsed = parse(source);
     let theme = ThemeCompiler::new()
         .compile_json(br#"{"schema_version":2,"extends":"studio"}"#, None)
@@ -2497,5 +2521,107 @@ classDiagram\n\
             class_svg.contains("text-align: left;"),
             "Shoal Class member foreignObject divs must include explicit left alignment"
         );
+    }
+}
+
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
+#[test]
+fn shoal_hand_drawn_loop_shafts_fit_the_zero_padding_viewport() {
+    let parsed = parse(
+        "---\nconfig: {layout: shoal, look: handDrawn, handDrawnSeed: 11, htmlLabels: false, flowchart: {diagramPadding: 0}}\n---\nflowchart LR\nA --- A\nA --- A\nlinkStyle default stroke-width:8px\n",
+    );
+    let session = RenderEnvironment::deterministic().begin_session().unwrap();
+    let output = family::prepare(&parsed, &LayoutOptions::default(), session)
+        .unwrap()
+        .render_svg(&Default::default(), &Default::default())
+        .unwrap();
+    let document = roxmltree::Document::parse(output.svg()).unwrap();
+    let mut loops = 0;
+    for edge in document.descendants().filter(|node| {
+        node.has_tag_name("path") && node.attribute("data-merman-centerline").is_some()
+    }) {
+        assert!(
+            edge.attribute("style")
+                .unwrap()
+                .contains("stroke-width:8px")
+        );
+        assert_path_inside_viewport(&document, edge, 4.0);
+        loops += 1;
+    }
+    assert_eq!(loops, 2);
+}
+
+#[cfg(feature = "layout-shoal")]
+fn assert_path_inside_viewport(
+    document: &roxmltree::Document<'_>,
+    path: roxmltree::Node<'_, '_>,
+    half_stroke: f64,
+) {
+    let [x, y, width, height]: [f64; 4] = document
+        .root_element()
+        .attribute("viewBox")
+        .unwrap()
+        .split_ascii_whitespace()
+        .map(|number| number.parse().unwrap())
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    let d = path.attribute("d").unwrap();
+    let bounds = merman_render_core::svg_bounds::svg_path_bounds_from_d(d).unwrap();
+    assert!(
+        bounds.min_x - half_stroke >= x - 1e-8,
+        "{d} exceeds the left root edge"
+    );
+    assert!(
+        bounds.min_y - half_stroke >= y - 1e-8,
+        "{d} exceeds the top root edge"
+    );
+    assert!(
+        bounds.max_x + half_stroke <= x + width + 1e-8,
+        "{d} exceeds the right root edge"
+    );
+    assert!(
+        bounds.max_y + half_stroke <= y + height + 1e-8,
+        "{d} exceeds the bottom root edge"
+    );
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_hand_drawn_container_shells_fit_the_zero_padding_viewport() {
+    for (keyword, declaration, count) in [
+        #[cfg(feature = "diagram-flowchart")]
+        ("flowchart", "subgraph", 1),
+        #[cfg(feature = "diagram-agentflow")]
+        ("agentflow-beta", "flow", 1),
+        #[cfg(feature = "diagram-swimlane")]
+        ("swimlane-beta", "subgraph", 2),
+    ] {
+        let parsed = parse(&format!(
+            "---\nconfig: {{layout: shoal, look: handDrawn, handDrawnSeed: 11, htmlLabels: false, flowchart: {{diagramPadding: 0}}, agentflow: {{diagramPadding: 0}}, swimlane: {{diagramPadding: 0}}}}\n---\n{keyword} TB\n{declaration} Shell[Shell]\nA\nend\nstyle Shell stroke-width:8px\n",
+        ));
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let output = family::prepare(&parsed, &LayoutOptions::default(), session)
+            .unwrap()
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let document = roxmltree::Document::parse(output.svg()).unwrap();
+        let cluster = document
+            .descendants()
+            .find(|node| {
+                node.attribute("data-et") == Some("cluster")
+                    && node.attribute("data-id") == Some("Shell")
+            })
+            .unwrap();
+        let painted = cluster
+            .descendants()
+            .filter(|node| node.has_tag_name("path") && node.attribute("stroke-width").is_some());
+        let mut actual = 0;
+        for path in painted {
+            let width: f64 = path.attribute("stroke-width").unwrap().parse().unwrap();
+            assert_path_inside_viewport(&document, path, width / 2.0);
+            actual += 1;
+        }
+        assert_eq!(actual, count, "{keyword}: drawn container outlines");
     }
 }

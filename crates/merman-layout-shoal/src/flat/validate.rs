@@ -58,7 +58,6 @@ pub(super) fn partition(
         return Err(LayoutError::Unsupported("subgraphs"));
     }
     validate::options(options)?;
-    let s = options.spacing;
     let mut boundaries = false;
     let mut pinned = false;
     let mut has_editor_hints = false;
@@ -162,57 +161,42 @@ pub(super) fn partition(
         }
         component.margin_left = filled(component.ids.len(), 0.0)?;
         component.margin_right = filled(component.ids.len(), 0.0)?;
+        component.margin_top = filled(component.ids.len(), 0.0)?;
+        component.margin_bottom = filled(component.ids.len(), 0.0)?;
         push(&mut components, component)?;
         if whole {
             break;
         }
     }
-    let mut loop_count = filled(n, 0usize)?;
+    let mut pending_loops = Vec::<(u32, usize)>::new();
     let (edge_ends, rank_ends) = endpoints.split_at(m);
     for (e, &(a, b)) in edge_ends.iter().enumerate() {
-        let c = &mut components[owner[a as usize] as usize];
-        let spec = &graph.edges[e];
-        let from = local[a as usize];
-        let to = local[b as usize];
         if a != b {
+            let c = &mut components[owner[a as usize] as usize];
+            let spec = &graph.edges[e];
             push(
                 &mut c.links,
                 Link {
-                    from,
-                    to,
+                    from: local[a as usize],
+                    to: local[b as usize],
                     edge: e as u32,
                     span: spec.min_rank_span.max(1),
                     weight: spec.weight,
                 },
             )?;
-            continue;
-        }
-        let right = loop_count[a as usize].is_multiple_of(2);
-        loop_count[a as usize] += 1;
-        let margin = if right {
-            &mut c.margin_right
         } else {
-            &mut c.margin_left
-        };
-        let label = canonical_size(graph.direction, spec.label.unwrap_or_default());
-        let runway = spec.start_marker.length.max(spec.end_marker.length);
-        let turn_room = s.port_pitch.max(8.0);
-        let depth = s.port_pitch.max(s.edge).max(runway + turn_room);
-        margin[from as usize] += depth + label.width + s.loop_gap;
-        let reach = margin[from as usize];
-        if !reach.is_finite() {
-            return Err(LayoutError::InvalidInput(
-                "self-loop clearance exceeds finite coordinates",
-            ));
+            push(&mut pending_loops, (e as u32, a as usize))?;
         }
-        push(
-            &mut c.loops,
-            Loop {
-                edge: e as u32,
-                node: from,
-                right,
-                reach,
-            },
+    }
+    if !pending_loops.is_empty() {
+        loops::reserve_margins(
+            &mut components,
+            &owner,
+            &local,
+            &pending_loops,
+            graph,
+            options,
+            work,
         )?;
     }
     for (&(a, b), constraint) in rank_ends.iter().zip(&graph.rank_constraints) {

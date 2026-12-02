@@ -1,6 +1,5 @@
 use std::{borrow::Cow, ops::Range, sync::Arc};
 
-use merman_markup::theme_color::ThemeColor;
 use merman_model::{
     OperationPhase,
     families::sequence::{
@@ -11,7 +10,7 @@ use merman_model::{
 };
 use merman_render_core::{
     Bounds, Error, LayoutEdge, LayoutNode,
-    config::config_diagram_look,
+    config::ResolvedRootConfig,
     entities::decode_mermaid_entities_for_render_text,
     mermaid_style::resolve_explicit_css_absolute_font_size_px,
     number_format::canonicalize_number,
@@ -472,9 +471,9 @@ fn resolved_fill(raw: &str, meter: &OperationWorkMeter) -> Result<Option<SceneCo
     if raw.eq_ignore_ascii_case("none") {
         return Ok(None);
     }
-    let color = ThemeColor::parse(raw)
-        .map_err(|_| unsupported(meter, "unresolved-paint"))?
-        .rgba_channels();
+    let color = merman_model::css_color::parse(raw)
+        .ok_or_else(|| unsupported(meter, "unresolved-paint"))?
+        .rgba;
     meter.checkpoint(OperationPhase::Emit)?;
     Ok(Some(color))
 }
@@ -779,7 +778,7 @@ struct SequenceCompactPrepared<'a> {
     viewport: SceneViewport,
     accessible_title: Option<Label<'a>>,
     description: Option<Label<'a>>,
-    marker: SceneMarker<'static>,
+    marker: Option<SceneMarker<'static>>,
     fonts: [Option<TerminalFont>; TextRole::COUNT],
     projected: Projected<'a>,
 }
@@ -809,11 +808,7 @@ impl SequenceCompactPrepared<'_> {
                     .map(|label| label.text.as_ref()),
                 description: self.description.as_ref().map(|label| label.text.as_ref()),
             },
-            markers: if self.projected.uses_arrow {
-                std::slice::from_ref(&self.marker)
-            } else {
-                &[]
-            },
+            markers: self.marker.as_slice(),
             groups: &groups,
         };
         Ok(paint_scene::write_svg(&scene, diagram_id, meter)?)
@@ -833,15 +828,14 @@ fn prepare_sequence_compact<'a>(
     let layout = prepared.layout();
     let compat = prepared.typography().compat_binding();
     let native = prepared.native();
-    if let Some(css) = config.get_str("themeCSS")
-        && has_authored_css(css, meter)?
-    {
+    let root = ResolvedRootConfig::from_presentation(config);
+    if has_authored_css(config.get_str("themeCSS").unwrap_or(""), meter)? {
         if !policy.allows_trusted_theme_css {
             return Err(Error::UntrustedThemeCss.into());
         }
         return Err(unsupported(meter, "authored-css"));
     }
-    if compat.actor_palette.enabled() || config_diagram_look(config).as_str() != "classic" {
+    if compat.actor_palette.enabled() || root.look().as_str() != "classic" {
         return Err(unsupported(meter, "sequence-look-or-palette"));
     }
     let elevation = native.map_or(&Elevation::Flat, |theme| &theme.elevation);
@@ -873,7 +867,7 @@ fn prepare_sequence_compact<'a>(
     let settings = SequenceRenderSettings::from_resolved_typography(config, prepared.typography());
     let native_width = native.map(|theme| theme.form.stroke_width as f32);
     let native_radius = native.map(|theme| theme.form.radius as f32);
-    let connector_width = native.map(|theme| theme.form.connector_width as f32);
+    let connector_width = native.map(|theme| theme.connector_width());
     let header_radius = native_radius.map_or(3.0, f64::from);
     let overlay_radius = native_radius.map_or(0.0, f64::from);
     let overlay_width = native_width.map_or(1.0, f64::from);
@@ -1156,7 +1150,7 @@ fn prepare_sequence_compact<'a>(
         let start = projected.items.len();
         let shaft = SceneStroke {
             dash: (semantics.stroke == SequenceMessageStroke::Dotted).then_some([3.0, 3.0]),
-            ..stroke(signal_color, connector_width.map_or(1.5, f64::from))
+            ..stroke(signal_color, connector_width.unwrap_or(1.5))
         };
         let is_self = message.from == message.to;
         if is_self {
@@ -1265,21 +1259,20 @@ fn prepare_sequence_compact<'a>(
         projected.group(SceneRole::Annotation, start)?;
     }
 
-    let message_bounds = SequenceMessagePaintPlan::prepare(
+    let message_paint = SequenceMessagePaintPlan::prepare(
         model,
         &nodes,
         &edges,
-        connector_width,
+        native,
         settings.right_angles,
         settings.actor_height,
         checks,
-    )?
-    .bounds;
+    )?;
     let root_bounds = sequence_root_bounds(
         layout,
         native_width.map(f64::from).unwrap_or(0.0) / 2.0,
         &[
-            message_bounds.as_ref(),
+            message_paint.bounds.as_ref(),
             compact_message_paint.bounds.as_ref(),
             note_bounds.as_ref(),
             activation_bounds.as_ref(),
@@ -1296,22 +1289,28 @@ fn prepare_sequence_compact<'a>(
         .view_box()
         .ok_or_else(|| invalid("Sequence compact viewport has no viewBox"))?;
 
-    let arrowhead =
-        sequence_arrowhead(native.map_or(MarkerStyle::Classic, |native| native.form.marker_style));
-    let marker = SceneMarker {
-        view_box: None,
-        reference: ARROWHEAD_REFERENCE,
-        width: ARROWHEAD_SIZE[0],
-        height: ARROWHEAD_SIZE[1],
-        units: SceneMarkerUnits::UserSpaceOnUse,
-        orient: SceneMarkerOrient::AutoStartReverse,
-        round_stroke: false,
-        commands: arrowhead.commands,
-        paint: ScenePaint {
-            fill: arrowhead.has_fill.then_some(signal_color),
-            stroke: Some(stroke(signal_color, 1.0)),
-        },
-    };
+    let marker = projected.uses_arrow.then(|| {
+        if let Some(spec) = message_paint.open_marker {
+            return spec.compact(signal_color);
+        }
+        let arrowhead = sequence_arrowhead(
+            native.map_or(MarkerStyle::Classic, |native| native.form.marker_style),
+        );
+        SceneMarker {
+            view_box: None,
+            reference: ARROWHEAD_REFERENCE,
+            width: ARROWHEAD_SIZE[0],
+            height: ARROWHEAD_SIZE[1],
+            units: SceneMarkerUnits::UserSpaceOnUse,
+            orient: SceneMarkerOrient::AutoStartReverse,
+            round_stroke: false,
+            commands: arrowhead.commands,
+            paint: ScenePaint {
+                fill: Some(signal_color),
+                stroke: Some(stroke(signal_color, 1.0)),
+            },
+        }
+    });
     let metadata_label =
         |label| Label::prepare(label, meter, decode_mermaid_entities_for_render_text);
     let accessible_title = model.acc_title.as_deref().map(metadata_label).transpose()?;

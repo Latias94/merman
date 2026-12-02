@@ -2,9 +2,10 @@ use merman_markup::theme_color::{darken, lighten};
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
     Result,
-    config::{config_string, json_value_is_truthy},
+    config::{ConfigLookup, config_string, json_value_is_truthy},
     svg_css::{PreparedCommonCss, default_section_colors},
 };
+#[cfg(test)]
 use serde_json::Value;
 
 #[derive(Debug)]
@@ -28,9 +29,7 @@ pub(crate) struct KanbanCssBinding {
 
 pub(super) fn dark_mode(config: &PresentationConfig) -> bool {
     let variable = config
-        .as_value()
-        .get("themeVariables")
-        .and_then(|variables| variables.get("darkMode"))
+        .get_path(&["themeVariables", "darkMode"])
         .map(json_value_is_truthy);
     // Mermaid's stylesheet reads themeVariables. Keep an explicitly configured root alias,
     // but do not let its initialized false value shadow the selected or authored theme.
@@ -47,10 +46,14 @@ pub(super) fn dark_mode(config: &PresentationConfig) -> bool {
 
 impl KanbanCssBinding {
     pub(super) fn mermaid(config: &PresentationConfig, common: PreparedCommonCss) -> Result<Self> {
-        Self::from_common(config.as_value(), common, dark_mode(config))
+        Self::from_common(config, common, dark_mode(config))
     }
 
-    fn from_common(config: &Value, common: PreparedCommonCss, dark_mode: bool) -> Result<Self> {
+    fn from_common(
+        config: &(impl ConfigLookup + ?Sized),
+        common: PreparedCommonCss,
+        dark_mode: bool,
+    ) -> Result<Self> {
         let color = |key: &str, fallback: &str| {
             config_string(config, &["themeVariables", key]).unwrap_or_else(|| fallback.to_string())
         };

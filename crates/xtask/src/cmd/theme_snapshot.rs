@@ -9,7 +9,8 @@ use super::{sort_json_value_keys, write_pretty_json};
 use crate::XtaskError;
 use serde::Deserialize;
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
-use std::collections::BTreeSet;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -17,8 +18,8 @@ use std::process::Command;
 pub(super) const THEME_RUNTIME_OUTPUT: &str =
     "crates/merman-core/src/generated/theme_variables.json";
 pub(super) const THEME_AUDIT_OUTPUT: &str = "fixtures/_verification/theme_variables_oracle.json";
-const THEME_RUNTIME_SCHEMA_VERSION: u32 = 4;
-const THEME_AUDIT_SCHEMA_VERSION: u32 = 2;
+const THEME_RUNTIME_SCHEMA_VERSION: u32 = 6;
+const THEME_AUDIT_SCHEMA_VERSION: u32 = 3;
 const GENERATOR_COMMAND: &str = "cargo run -p xtask -- gen-theme-snapshot";
 const THEME_NAMES: &[&str] = &[
     "default",
@@ -33,6 +34,7 @@ const THEME_NAMES: &[&str] = &[
     "redux-color",
     "redux-dark-color",
 ];
+const GOLDEN_ONLY_RESOLVED_THEMES: &[&str] = &["base", "dark", "forest", "neutral"];
 const COMMON_ORACLE_CASE_IDS: &[&str] = &[
     "primary-null",
     "primary-empty",
@@ -368,32 +370,268 @@ fn build_theme_artifacts(
         "mermaidSourceCommit": runtime.source_commit,
     });
     let dark_mode_true_overrides = theme_overrides(&projection.themes, &projection.dark_mode_true)?;
+    let (runtime_themes, oracle_themes) = partition_resolved_themes(projection.themes);
+    let (runtime_dark, oracle_dark) = partition_resolved_themes(dark_mode_true_overrides);
     // Keep the upstream projection complete for validation and retain only the constructor
     // values the evaluator reads in the runtime artifact.
     let constructors = &projection.prepared_constructors;
+    let compact_runtime =
+        encode_compact_runtime_sections(constructors, &runtime_themes, &runtime_dark)?;
     let mut runtime_artifact = json!({
         "schemaVersion": THEME_RUNTIME_SCHEMA_VERSION,
         "provenance": provenance.clone(),
-        "preparedConstructors": {
-            "base": constructors["base"],
-            "dark": constructors["dark"],
-            "default": { "xyChart": constructors["default"]["xyChart"] },
-            "forest": constructors["forest"],
-            "neutral": constructors["neutral"],
-        },
-        "themes": projection.themes,
-        "darkModeTrueOverrides": dark_mode_true_overrides,
+        "keyTable": compact_runtime.key_table,
+        "valueTable": compact_runtime.value_table,
+        "preparedConstructors": compact_runtime.prepared_constructors,
+        "themes": compact_runtime.themes,
+        "darkModeTrueOverrides": compact_runtime.dark_mode_true_overrides,
         "oracleCaseCount": oracle_case_count,
     });
     let mut audit_artifact = json!({
         "schemaVersion": THEME_AUDIT_SCHEMA_VERSION,
         "provenance": provenance,
+        "themes": oracle_themes,
+        "darkModeTrueOverrides": oracle_dark,
         "oracleCases": projection.oracle_cases,
         "stageOracleCases": projection.stage_oracle_cases,
     });
     sort_json_value_keys(&mut runtime_artifact);
     sort_json_value_keys(&mut audit_artifact);
     Ok((runtime_artifact, audit_artifact))
+}
+
+struct CompactRuntimeSections {
+    key_table: Vec<String>,
+    value_table: Vec<JsonValue>,
+    prepared_constructors: JsonValue,
+    themes: JsonValue,
+    dark_mode_true_overrides: JsonValue,
+}
+
+#[derive(Default)]
+struct CompactTableEncoder {
+    key_counts: BTreeMap<String, usize>,
+    value_counts: BTreeMap<String, (JsonValue, usize)>,
+}
+
+struct CompactTableCodec {
+    key_table: Vec<String>,
+    key_indices: BTreeMap<String, usize>,
+    value_table: Vec<JsonValue>,
+    value_indices: BTreeMap<String, usize>,
+}
+
+fn canonical_json_leaf(value: &JsonValue) -> Result<(String, JsonValue), XtaskError> {
+    let mut normalized = value.clone();
+    sort_json_value_keys(&mut normalized);
+    let key = serde_json::to_string(&normalized)?;
+    Ok((key, normalized))
+}
+
+impl CompactTableEncoder {
+    fn record_object(&mut self, map: &JsonMap<String, JsonValue>) -> Result<(), XtaskError> {
+        for (key, value) in map {
+            *self.key_counts.entry(key.clone()).or_default() += 1;
+            if let JsonValue::Object(child) = value {
+                self.record_object(child)?;
+            } else {
+                let (canonical, normalized) = canonical_json_leaf(value)?;
+                self.value_counts
+                    .entry(canonical)
+                    .and_modify(|(_, count)| *count += 1)
+                    .or_insert((normalized, 1));
+            }
+        }
+        Ok(())
+    }
+
+    fn record_override(&mut self, override_obj: &JsonValue) -> Result<(), XtaskError> {
+        let set = override_obj["set"].as_object().ok_or_else(|| {
+            XtaskError::ThemeSnapshotProjection(
+                "compact encoder requires object `set` in dark mode overrides".to_string(),
+            )
+        })?;
+        self.record_object(set)?;
+        let remove = override_obj["remove"].as_array().ok_or_else(|| {
+            XtaskError::ThemeSnapshotProjection(
+                "compact encoder requires array `remove` in dark mode overrides".to_string(),
+            )
+        })?;
+        for removed in remove {
+            let key = removed.as_str().ok_or_else(|| {
+                XtaskError::ThemeSnapshotProjection(
+                    "compact encoder requires string keys in `remove`".to_string(),
+                )
+            })?;
+            *self.key_counts.entry(key.to_string()).or_default() += 1;
+        }
+        Ok(())
+    }
+
+    fn finalize(self) -> CompactTableCodec {
+        let mut keys: Vec<(String, usize)> = self.key_counts.into_iter().collect();
+        keys.sort_by(|a, b| Reverse(a.1).cmp(&Reverse(b.1)).then_with(|| a.0.cmp(&b.0)));
+        let mut key_table = Vec::with_capacity(keys.len());
+        let mut key_indices = BTreeMap::new();
+        for (index, (key, _)) in keys.into_iter().enumerate() {
+            key_indices.insert(key.clone(), index);
+            key_table.push(key);
+        }
+
+        let mut values: Vec<(String, JsonValue, usize)> = self
+            .value_counts
+            .into_iter()
+            .map(|(canonical, (value, count))| (canonical, value, count))
+            .collect();
+        values.sort_by(|a, b| Reverse(a.2).cmp(&Reverse(b.2)).then_with(|| a.0.cmp(&b.0)));
+        let mut value_table = Vec::with_capacity(values.len());
+        let mut value_indices = BTreeMap::new();
+        for (index, (canonical, value, _)) in values.into_iter().enumerate() {
+            value_indices.insert(canonical, index);
+            value_table.push(value);
+        }
+
+        CompactTableCodec {
+            key_table,
+            key_indices,
+            value_table,
+            value_indices,
+        }
+    }
+}
+
+impl CompactTableCodec {
+    fn encode_object(&self, map: &JsonMap<String, JsonValue>) -> Result<JsonValue, XtaskError> {
+        let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        let mut encoded = Vec::with_capacity(keys.len() * 2);
+        for key in keys {
+            let key_idx = self.key_indices[key];
+            encoded.push(JsonValue::from(key_idx));
+            let value = &map[key];
+            if let JsonValue::Object(child) = value {
+                encoded.push(self.encode_object(child)?);
+            } else {
+                let (canonical, _) = canonical_json_leaf(value)?;
+                encoded.push(JsonValue::from(self.value_indices[&canonical]));
+            }
+        }
+        Ok(JsonValue::Array(encoded))
+    }
+
+    fn encode_override(&self, override_obj: &JsonValue) -> Result<JsonValue, XtaskError> {
+        let set = override_obj["set"].as_object().ok_or_else(|| {
+            XtaskError::ThemeSnapshotProjection(
+                "compact encoder requires object `set` in dark mode overrides".to_string(),
+            )
+        })?;
+        let remove = override_obj["remove"].as_array().ok_or_else(|| {
+            XtaskError::ThemeSnapshotProjection(
+                "compact encoder requires array `remove` in dark mode overrides".to_string(),
+            )
+        })?;
+        let mut remove_indices = Vec::with_capacity(remove.len());
+        for removed in remove {
+            let key = removed.as_str().ok_or_else(|| {
+                XtaskError::ThemeSnapshotProjection(
+                    "compact encoder requires string keys in `remove`".to_string(),
+                )
+            })?;
+            remove_indices.push(JsonValue::from(self.key_indices[key]));
+        }
+        Ok(json!({
+            "set": self.encode_object(set)?,
+            "remove": remove_indices,
+        }))
+    }
+}
+
+fn encode_compact_runtime_sections(
+    constructors: &JsonValue,
+    runtime_themes: &JsonValue,
+    runtime_dark: &JsonValue,
+) -> Result<CompactRuntimeSections, XtaskError> {
+    let base_ctor = constructors["base"].as_object().ok_or_else(|| {
+        XtaskError::ThemeSnapshotProjection("prepared constructor `base` must be an object".into())
+    })?;
+    let dark_ctor = constructors["dark"].as_object().ok_or_else(|| {
+        XtaskError::ThemeSnapshotProjection("prepared constructor `dark` must be an object".into())
+    })?;
+    let default_xy = constructors["default"]["xyChart"]
+        .as_object()
+        .ok_or_else(|| {
+            XtaskError::ThemeSnapshotProjection(
+                "prepared constructor `default.xyChart` must be an object".into(),
+            )
+        })?;
+    let forest_ctor = constructors["forest"].as_object().ok_or_else(|| {
+        XtaskError::ThemeSnapshotProjection(
+            "prepared constructor `forest` must be an object".into(),
+        )
+    })?;
+    let neutral_ctor = constructors["neutral"].as_object().ok_or_else(|| {
+        XtaskError::ThemeSnapshotProjection(
+            "prepared constructor `neutral` must be an object".into(),
+        )
+    })?;
+    let themes_map = runtime_themes.as_object().ok_or_else(|| {
+        XtaskError::ThemeSnapshotProjection("runtime themes must be an object".into())
+    })?;
+    let dark_map = runtime_dark.as_object().ok_or_else(|| {
+        XtaskError::ThemeSnapshotProjection("runtime dark overrides must be an object".into())
+    })?;
+
+    let mut encoder = CompactTableEncoder::default();
+    for map in [base_ctor, dark_ctor, default_xy, forest_ctor, neutral_ctor] {
+        encoder.record_object(map)?;
+    }
+    for snapshot in themes_map.values() {
+        let obj = snapshot.as_object().ok_or_else(|| {
+            XtaskError::ThemeSnapshotProjection("runtime theme snapshot must be an object".into())
+        })?;
+        encoder.record_object(obj)?;
+    }
+    for override_obj in dark_map.values() {
+        encoder.record_override(override_obj)?;
+    }
+
+    let codec = encoder.finalize();
+    let prepared_constructors = json!({
+        "base": codec.encode_object(base_ctor)?,
+        "dark": codec.encode_object(dark_ctor)?,
+        "default": { "xyChart": codec.encode_object(default_xy)? },
+        "forest": codec.encode_object(forest_ctor)?,
+        "neutral": codec.encode_object(neutral_ctor)?,
+    });
+    let mut encoded_themes = JsonMap::new();
+    for (name, snapshot) in themes_map {
+        encoded_themes.insert(
+            name.clone(),
+            codec.encode_object(snapshot.as_object().unwrap())?,
+        );
+    }
+    let mut encoded_dark = JsonMap::new();
+    for (name, override_obj) in dark_map {
+        encoded_dark.insert(name.clone(), codec.encode_override(override_obj)?);
+    }
+
+    Ok(CompactRuntimeSections {
+        key_table: codec.key_table,
+        value_table: codec.value_table,
+        prepared_constructors,
+        themes: JsonValue::Object(encoded_themes),
+        dark_mode_true_overrides: JsonValue::Object(encoded_dark),
+    })
+}
+
+fn partition_resolved_themes(themes: JsonValue) -> (JsonValue, JsonValue) {
+    let JsonValue::Object(themes) = themes else {
+        unreachable!("validated theme snapshots are objects");
+    };
+    let (oracles, runtime): (JsonMap<_, _>, JsonMap<_, _>) = themes
+        .into_iter()
+        .partition(|(theme, _)| GOLDEN_ONLY_RESOLVED_THEMES.contains(&theme.as_str()));
+    (JsonValue::Object(runtime), JsonValue::Object(oracles))
 }
 
 /// Exact top-level set/remove deltas against each default theme.
@@ -1240,10 +1478,53 @@ mod tests {
 
     #[test]
     fn generated_artifacts_separate_runtime_data_from_test_oracles() {
-        let projection = complete_projection();
+        let mut projection = complete_projection();
+        for &theme in THEME_NAMES {
+            projection.dark_mode_true[theme] = json!({"darkMode": true});
+        }
         let full_constructors = projection.prepared_constructors.clone();
+        let full_themes = projection.themes.clone();
         let (runtime, oracles) =
             build_theme_artifacts(projection, &MermaidProjectionRuntime::selected()).unwrap();
+
+        fn decode_compact_object(
+            encoded: &JsonValue,
+            keys: &[JsonValue],
+            values: &[JsonValue],
+        ) -> JsonValue {
+            let entries = encoded.as_array().expect("compact object is an array");
+            let (pairs, remainder) = entries.as_chunks::<2>();
+            assert!(remainder.is_empty());
+            let mut map = JsonMap::new();
+            for [key_token, value_token] in pairs {
+                let key = keys[key_token.as_u64().unwrap() as usize]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+                let value = match value_token {
+                    JsonValue::Number(idx) => values[idx.as_u64().unwrap() as usize].clone(),
+                    JsonValue::Array(_) => decode_compact_object(value_token, keys, values),
+                    other => panic!("unexpected compact value: {other}"),
+                };
+                map.insert(key, value);
+            }
+            JsonValue::Object(map)
+        }
+
+        fn decode_compact_override(
+            encoded: &JsonValue,
+            keys: &[JsonValue],
+            values: &[JsonValue],
+        ) -> JsonValue {
+            let set = decode_compact_object(&encoded["set"], keys, values);
+            let remove = encoded["remove"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|idx| keys[idx.as_u64().unwrap() as usize].clone())
+                .collect::<Vec<_>>();
+            json!({ "set": set, "remove": remove })
+        }
 
         assert_eq!(
             runtime
@@ -1253,12 +1534,14 @@ mod tests {
                 .map(String::as_str)
                 .collect::<BTreeSet<_>>(),
             [
+                "darkModeTrueOverrides",
+                "keyTable",
+                "oracleCaseCount",
                 "preparedConstructors",
                 "provenance",
-                "themes",
-                "darkModeTrueOverrides",
-                "oracleCaseCount",
                 "schemaVersion",
+                "themes",
+                "valueTable",
             ]
             .into_iter()
             .collect()
@@ -1271,31 +1554,62 @@ mod tests {
                 .map(String::as_str)
                 .collect::<BTreeSet<_>>(),
             [
+                "darkModeTrueOverrides",
                 "oracleCases",
                 "provenance",
                 "schemaVersion",
-                "stageOracleCases"
+                "stageOracleCases",
+                "themes",
             ]
             .into_iter()
             .collect()
         );
-        assert_eq!(runtime["schemaVersion"], 4);
+        assert_eq!(runtime["schemaVersion"], 6);
+        let key_table = runtime["keyTable"].as_array().unwrap();
+        let value_table = runtime["valueTable"].as_array().unwrap();
         let constructors = runtime["preparedConstructors"].as_object().unwrap();
         assert_eq!(constructors.len(), 5);
         for theme in ["base", "dark", "forest", "neutral"] {
-            assert_eq!(constructors[theme], full_constructors[theme]);
+            assert_eq!(
+                decode_compact_object(&constructors[theme], key_table, value_table),
+                full_constructors[theme]
+            );
         }
         assert_eq!(
-            constructors["default"],
-            json!({"xyChart": full_constructors["default"]["xyChart"]})
+            decode_compact_object(&constructors["default"]["xyChart"], key_table, value_table),
+            full_constructors["default"]["xyChart"]
         );
-        assert_eq!(oracles["schemaVersion"], 2);
+        assert_eq!(oracles["schemaVersion"], 3);
         assert_eq!(runtime["provenance"], oracles["provenance"]);
-        for theme in THEME_NAMES {
-            assert_eq!(
-                runtime["darkModeTrueOverrides"][theme],
-                json!({"set": {}, "remove": []})
-            );
+        for &theme in THEME_NAMES {
+            let is_golden_only = matches!(theme, "base" | "dark" | "forest" | "neutral");
+            let (owner, other) = if is_golden_only {
+                (&oracles, &runtime)
+            } else {
+                (&runtime, &oracles)
+            };
+            if is_golden_only {
+                assert_eq!(owner["themes"][theme], full_themes[theme]);
+                assert_eq!(
+                    owner["darkModeTrueOverrides"][theme],
+                    json!({"set": {"darkMode": true}, "remove": ["primaryColor"]})
+                );
+            } else {
+                assert_eq!(
+                    decode_compact_object(&owner["themes"][theme], key_table, value_table),
+                    full_themes[theme]
+                );
+                assert_eq!(
+                    decode_compact_override(
+                        &owner["darkModeTrueOverrides"][theme],
+                        key_table,
+                        value_table
+                    ),
+                    json!({"set": {"darkMode": true}, "remove": ["primaryColor"]})
+                );
+            }
+            assert!(other["themes"].get(theme).is_none());
+            assert!(other["darkModeTrueOverrides"].get(theme).is_none());
         }
     }
 

@@ -634,8 +634,8 @@ fn compact_keeps_native_roles_with_a_transparent_host_canvas() {
         .compile_preset(BuiltinPreset::Prism, None)
         .unwrap();
     let resolved = theme.family("sequence");
-    let actor_fill = resolved.roles.surface_node.first_color().to_string();
-    let signal_stroke = resolved.roles.stroke_connector.first_color().to_string();
+    let actor_fill = resolved.roles.surface_node.to_string();
+    let signal_stroke = resolved.roles.stroke_connector.to_string();
     let meter = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::interactive()));
     with_pair(
         FIXTURE,
@@ -774,7 +774,7 @@ fn compact_frames_keep_parity_geometry_paint_and_host_probe_order() {
                 .filter(|node| node.attribute("data-et") == Some("control-structure"))
                 .collect::<Vec<_>>();
             let compat = request.prepared.typography().compat_binding();
-            let rgba = |color: &str| ThemeColor::parse(color).unwrap().rgba_channels();
+            let rgba = |color: &str| merman_model::css_color::parse(color).unwrap().rgba;
             for (frame, parity_frame, keyword, separators) in [
                 (overlays[0], parity_frames[0], "alt", 2),
                 (overlays[2], parity_frames[1], "loop", 0),

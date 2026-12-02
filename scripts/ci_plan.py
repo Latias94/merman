@@ -44,6 +44,7 @@ LANE_NAMES = (
 )
 
 FUZZ_TARGET_GROUPS = (
+    "ascii",
     "ffi",
     "parse",
     "render",
@@ -60,6 +61,33 @@ _CORE_OWNERS = frozenset({"core", "hygiene"})
 _CORE_LANES = frozenset({"feature_matrix", "host_matrix", "shoal_stress", "theme_contracts"})
 _LIVE_PUSH_OWNERS = _ALL_OWNERS - {"arch"}
 _ZERO_OID = "0" * 40
+_GIT_OBJECT_ID = re.compile(r"[0-9a-f]{40}")
+
+_PAGES_DEPLOY_WORKFLOWS = frozenset({
+    ".github/workflows/pages-deploy.yml",
+    ".github/workflows/pages.yml",
+})
+_PAGES_DEPLOY_FILES = frozenset({
+    "Cargo.lock",
+    "Cargo.toml",
+    "THIRD_PARTY_NOTICES.md",
+    "distribution/tree-sitter-mermaid/tree-sitter-mermaid.wasm",
+    "distribution/tree-sitter-mermaid/queries/portable/highlights.scm",
+    "scripts/check-svg-safety-policy.mjs",
+    "scripts/generate-svg-safety-policy.mjs",
+    "scripts/svg-safety-policy.mjs",
+    "scripts/sync-release-legal-materials.py",
+    "tools/vscode-extension/src/preview-svg-safety-policy.ts",
+})
+_PAGES_DEPLOY_DIRECTORIES = (
+    "contracts/abi/",
+    "THIRD_PARTY_LICENSES/",
+    "crates/",
+    "platforms/web/",
+    "playground/",
+)
+_PAGES_DEPLOY_LICENSE_PREFIX = "LICENSE-"
+_PAGES_DEPLOY_PATH_LIMIT = 300
 
 
 @dataclass(frozen=True)
@@ -112,6 +140,16 @@ _CRATE_SPECS: tuple[_CrateSpec, ...] = (
         lanes=frozenset({"feature_matrix", "host_matrix"}),
     ),
     _CrateSpec(
+        "crates/merman-fs-tx/",
+        frozenset({"cli", "core", "hygiene"}),
+        lanes=frozenset({"feature_matrix", "host_matrix"}),
+    ),
+    _CrateSpec(
+        "crates/merman-icon-fetch/",
+        frozenset({"cli", "core", "hygiene"}),
+        lanes=frozenset({"feature_matrix", "host_matrix"}),
+    ),
+    _CrateSpec(
         "crates/merman-ffi/",
         frozenset({"core", "fuzz", "hygiene", "platform"}),
         lanes=frozenset({"feature_matrix", "host_matrix"}),
@@ -157,7 +195,12 @@ _CRATE_SPECS: tuple[_CrateSpec, ...] = (
     _CrateSpec("crates/dugong/", _CORE_OWNERS, svg_parity=True),
     _CrateSpec("crates/dugong-graphlib/", _CORE_OWNERS, svg_parity=True),
     _CrateSpec("crates/manatee/", _CORE_OWNERS, svg_parity=True),
-    _CrateSpec("crates/merman-ascii/", _CORE_OWNERS, lanes=frozenset({"feature_matrix"})),
+    _CrateSpec(
+        "crates/merman-ascii/",
+        frozenset({"core", "fuzz", "hygiene"}),
+        lanes=frozenset({"feature_matrix"}),
+        fuzz_groups=frozenset({"ascii"}),
+    ),
     _CrateSpec("crates/merman-core/", **_CORE_PARSER_CRATE),
     _CrateSpec("crates/merman-core-flow/", **_CORE_PARSER_CRATE),
     _CrateSpec("crates/merman-core-graph/", **_CORE_PARSER_CRATE),
@@ -738,7 +781,12 @@ def plan_changes(
     )
 
 
-def _git_diff_changes(repository: Path, base: str, head: str) -> tuple[list[Change] | None, str | None]:
+def _git_diff_changes(
+    repository: Path, base: str, head: str, *, detect_renames: bool = True,
+) -> tuple[list[Change] | None, str | None]:
+    diff_options = (
+        ["--find-renames"] if detect_renames else ["--no-renames", "--ignore-submodules=none"]
+    )
     command = [
         "git",
         "-C",
@@ -746,7 +794,7 @@ def _git_diff_changes(repository: Path, base: str, head: str) -> tuple[list[Chan
         "diff",
         "--name-status",
         "-z",
-        "--find-renames",
+        *diff_options,
         "--no-ext-diff",
         base,
         head,
@@ -787,10 +835,12 @@ def plan_push_full(
     base: str,
     head: str,
     reason: str,
+    event_path: Path | None = None,
 ) -> dict[str, Any]:
     """Select the full live post-merge sweep, gating stale release-snapshot checks by diff.
 
-    All live code owners and lanes run on every main push. The two external published-release
+    All live code owners and lanes run unless Pages covers Web for this exact push.
+    The two external published-release
     checks (`arch` -> v0.9.0 AUR tarball, `github_action` -> v0.9.0 download smoke) only run
     when their packaging/workflow files changed, or fail closed if the push diff is unavailable.
     """
@@ -798,6 +848,8 @@ def plan_push_full(
     if not reason.strip():
         raise ValueError("push full-plan reason must not be empty")
 
+    base = base if _GIT_OBJECT_ID.fullmatch(base) else _ZERO_OID
+    head = head if _GIT_OBJECT_ID.fullmatch(head) else _ZERO_OID
     include_arch = False
     include_github_action = False
     if base == _ZERO_OID:
@@ -814,6 +866,8 @@ def plan_push_full(
             include_github_action = diff_plan["lanes"]["github_action"]
 
     owners = {name: (name in _LIVE_PUSH_OWNERS or (name == "arch" and include_arch)) for name in OWNER_NAMES}
+    if event_path is not None and _pages_deploy_covers_push(repository, base, head, event_path):
+        owners["web"] = False
     lanes = {
         name: (True if name != "github_action" else include_github_action)
         for name in LANE_NAMES
@@ -831,6 +885,66 @@ def plan_push_full(
         fallback=False,
         fallback_reason=None,
         empty=False,
+    )
+
+
+def _pages_deploy_covers_push(repository: Path, base: str, head: str, event_path: Path) -> bool:
+    if base == head or _ZERO_OID in (base, head):
+        return False
+    try:
+        event = json.loads(event_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    if (
+        not isinstance(event, dict)
+        or event.get("ref") != "refs/heads/main"
+        or event.get("before") != base
+        or event.get("after") != head
+        or any(event.get(flag) is not False for flag in ("forced", "created", "deleted"))
+    ):
+        return False
+
+    git = ["git", "-C", os.fspath(repository)]
+    try:
+        commits = subprocess.run(
+            [*git, "rev-parse", f"{base}^{{commit}}", f"{head}^{{commit}}"],
+            check=True,
+            capture_output=True,
+        ).stdout.splitlines()
+        if commits != [base.encode("ascii"), head.encode("ascii")]:
+            return False
+        subprocess.run(
+            [*git, "merge-base", "--is-ancestor", base, head], check=True, capture_output=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return False
+    changes, error = _git_diff_changes(repository, base, head, detect_renames=False)
+    return error is None and changes is not None and _pages_deploy_matches(changes)
+
+
+def _pages_deploy_matches(changes: Sequence[Change]) -> bool:
+    if len(changes) > _PAGES_DEPLOY_PATH_LIMIT:
+        return False
+    matching: set[str] = set()
+    other: set[str] = set()
+    for change in changes:
+        if change.status not in {"A", "D", "M", "T"}:
+            return False
+        (path,) = change.paths
+        if path in _PAGES_DEPLOY_WORKFLOWS:
+            return False
+        if (
+            path in _PAGES_DEPLOY_FILES
+            or path.startswith(_PAGES_DEPLOY_DIRECTORIES)
+            or (path.startswith(_PAGES_DEPLOY_LICENSE_PREFIX) and "/" not in path)
+        ):
+            matching.add(change.status)
+        else:
+            other.add(change.status)
+    return (
+        bool(matching & {"M", "T"})
+        or ("A" in matching and "D" not in other)
+        or ("D" in matching and "A" not in other)
     )
 
 
@@ -1588,6 +1702,7 @@ def _build_parser() -> argparse.ArgumentParser:
     plan_parser.add_argument("--head", required=True)
     plan_parser.add_argument("--repository", type=Path, default=Path.cwd())
     plan_parser.add_argument("--select-all", action="store_true")
+    plan_parser.add_argument("--push-event", type=Path, help="GitHub push event payload for --push-full")
     plan_parser.add_argument(
         "--push-full",
         action="store_true",
@@ -1631,11 +1746,14 @@ def main(argv: Iterable[str] | None = None) -> int:
             raise SystemExit("--select-svg-parity requires --select-all or --select-owner")
         if args.merge_group and explicit_modes > 0:
             raise SystemExit("--merge-group applies only to diff-based planning")
+        if args.push_event is not None and not args.push_full:
+            raise SystemExit("--push-event requires --push-full")
         if args.select_all:
             plan = plan_all(base=args.base, head=args.head, reason=args.reason)
         elif args.push_full:
             plan = plan_push_full(
-                args.repository, base=args.base, head=args.head, reason=args.reason
+                args.repository, base=args.base, head=args.head, reason=args.reason,
+                event_path=args.push_event,
             )
         elif args.select_owner:
             plan = plan_selected(

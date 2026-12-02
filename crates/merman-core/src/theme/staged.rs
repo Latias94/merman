@@ -104,7 +104,8 @@ impl ThemeProgram {
     }
 
     fn prepared_constructor(self) -> &'static Map<String, Value> {
-        let constructors = &generated_theme_runtime().prepared_constructors;
+        let runtime = generated_theme_runtime();
+        let constructors = &runtime.prepared_constructors;
         let snapshot = match self.staged {
             StagedProgram::Base => &constructors.base,
             StagedProgram::Dark => &constructors.dark,
@@ -114,16 +115,19 @@ impl ThemeProgram {
                 unreachable!("snapshot-backed themes do not use a full constructor")
             }
         };
-        snapshot.resolved()
+        runtime.resolved_snapshot(snapshot)
     }
 
     pub(super) fn generated_snapshot(self) -> &'static Map<String, Value> {
-        generated_theme_runtime().themes[self.id.as_str()].resolved()
+        let runtime = generated_theme_runtime();
+        runtime.resolved_snapshot(&runtime.themes[self.id.as_str()])
     }
 
     pub(super) fn generated_dark_mode_snapshot(self) -> &'static Map<String, Value> {
-        generated_theme_runtime().dark_mode_true_overrides[self.id.as_str()]
-            .resolved_with_base(|| self.generated_snapshot())
+        let runtime = generated_theme_runtime();
+        runtime.resolved_override(&runtime.dark_mode_true_overrides[self.id.as_str()], || {
+            self.generated_snapshot()
+        })
     }
 
     fn calculation_snapshot(self, explicit: &Map<String, Value>) -> &'static Map<String, Value> {

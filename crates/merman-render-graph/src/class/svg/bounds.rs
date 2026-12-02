@@ -74,7 +74,6 @@ pub(super) fn include_class_marker_paint_bounds(
     path_points: &[LayoutPoint],
     is_start: bool,
     marker: ClassMarkerPaintSpec,
-    relation_stroke_width: f64,
     dx: f64,
     dy: f64,
 ) {
@@ -105,6 +104,28 @@ pub(super) fn include_class_marker_paint_bounds(
             (endpoint.x - adjacent.x, endpoint.y - adjacent.y)
         }
     });
+    if let Some(marker) = class_marker_paint_bounds_at(
+        (endpoint.x, endpoint.y),
+        (tangent_x, tangent_y),
+        marker,
+        (dx, dy),
+    ) {
+        include_rect(
+            bounds,
+            marker.min_x,
+            marker.min_y,
+            marker.max_x,
+            marker.max_y,
+        );
+    }
+}
+
+pub(super) fn class_marker_paint_bounds_at(
+    (anchor_x, anchor_y): (f64, f64),
+    (tangent_x, tangent_y): (f64, f64),
+    marker: ClassMarkerPaintSpec,
+    (dx, dy): (f64, f64),
+) -> Option<Bounds> {
     let tangent_length = tangent_x.hypot(tangent_y);
     let (cos_angle, sin_angle) = if tangent_length > f64::EPSILON {
         (tangent_x / tangent_length, tangent_y / tangent_length)
@@ -114,7 +135,6 @@ pub(super) fn include_class_marker_paint_bounds(
 
     let local_bounds = marker.local_paint_bounds();
     let (ref_x, ref_y) = marker.reference_point();
-    let scale = marker.coordinate_scale(relation_stroke_width);
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
@@ -126,19 +146,24 @@ pub(super) fn include_class_marker_paint_bounds(
         (local_bounds.max_x, local_bounds.min_y),
         (local_bounds.max_x, local_bounds.max_y),
     ] {
-        let local_x = (x - ref_x) * scale;
-        let local_y = (y - ref_y) * scale;
-        let world_x = endpoint.x + local_x * cos_angle - local_y * sin_angle + dx;
-        let world_y = endpoint.y + local_x * sin_angle + local_y * cos_angle + dy;
+        let local_x = x - ref_x;
+        let local_y = y - ref_y;
+        let world_x = anchor_x + local_x * cos_angle - local_y * sin_angle + dx;
+        let world_y = anchor_y + local_x * sin_angle + local_y * cos_angle + dy;
         min_x = min_x.min(world_x);
         min_y = min_y.min(world_y);
         max_x = max_x.max(world_x);
         max_y = max_y.max(world_y);
     }
 
-    if min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite() {
-        include_rect(bounds, min_x, min_y, max_x, max_y);
-    }
+    (min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite()).then_some(
+        Bounds {
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+        },
+    )
 }
 
 #[cfg(test)]
@@ -166,7 +191,6 @@ mod tests {
             &points,
             true,
             class_marker_paint_spec(0, true, false).expect("aggregation start marker"),
-            10.0,
             0.0,
             0.0,
         );
@@ -175,7 +199,6 @@ mod tests {
             &points,
             false,
             class_marker_paint_spec(2, false, false).expect("composition end marker"),
-            10.0,
             0.0,
             0.0,
         );
@@ -200,7 +223,6 @@ mod tests {
             &points,
             true,
             class_marker_paint_spec(1, true, false).expect("extension start marker"),
-            10.0,
             0.0,
             0.0,
         );
@@ -209,7 +231,6 @@ mod tests {
             &points,
             false,
             class_marker_paint_spec(3, false, false).expect("dependency end marker"),
-            10.0,
             0.0,
             0.0,
         );
@@ -224,10 +245,9 @@ mod tests {
     #[test]
     fn lollipop_marker_radius_is_independent_of_relation_stroke() {
         let marker = class_marker_paint_spec(4, true, false).expect("lollipop start marker");
-        let radius = marker.conservative_radius(4.0);
+        let radius = marker.conservative_radius();
 
         assert!(radius.is_finite());
         assert!(radius > 14.0 && radius < 15.0, "radius={radius}");
-        assert_close(radius, marker.conservative_radius(1.0));
     }
 }

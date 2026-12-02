@@ -69,6 +69,7 @@ enum SequenceFontProperty {
 
 pub struct SequenceConfigView<'a> {
     effective_config: &'a dyn ConfigLookup,
+    root: mermaid_config::ResolvedRootConfig,
     sequence_config: &'a Value,
     config_provenance: Option<&'a PresentationConfig>,
 }
@@ -77,6 +78,7 @@ impl<'a> SequenceConfigView<'a> {
     pub fn new(effective_config: &'a dyn ConfigLookup) -> Self {
         Self {
             effective_config,
+            root: mermaid_config::ResolvedRootConfig::from_config(effective_config),
             sequence_config: effective_config.get("sequence").unwrap_or(&Value::Null),
             config_provenance: None,
         }
@@ -84,8 +86,10 @@ impl<'a> SequenceConfigView<'a> {
 
     pub(crate) fn from_mermaid_config(effective_config: &'a PresentationConfig) -> Self {
         Self {
+            effective_config,
+            root: mermaid_config::ResolvedRootConfig::from_presentation(effective_config),
+            sequence_config: effective_config.get("sequence").unwrap_or(&Value::Null),
             config_provenance: Some(effective_config),
-            ..Self::new(effective_config)
         }
     }
 
@@ -207,12 +211,11 @@ impl<'a> SequenceConfigView<'a> {
         let role_font_family = self.sequence_string(family_key);
         let theme_variable_font_family =
             mermaid_config::config_string(self.effective_config, &["themeVariables", "fontFamily"]);
-        let theme_variable_font_family_owns = self
-            .explicitly_configured("themeVariables.fontFamily")
-            && theme_variable_font_family.is_some();
+        let theme_variable_font_family_owns =
+            self.root.explicit().theme_font_family() && theme_variable_font_family.is_some();
         let root_font_family_present = root_font_family_value.is_some();
         let root_font_family_owns =
-            root_font_family_present && self.explicitly_configured("fontFamily");
+            root_font_family_present && self.root.explicit().root_font_family();
         let role_font_family_owns =
             role_font_family.is_some() && self.explicitly_configured(family_path);
         // Mermaid mirrors truthy root font values over the role-local Sequence value.
@@ -234,13 +237,16 @@ impl<'a> SequenceConfigView<'a> {
             .effective_config
             .get("fontSize")
             .filter(|value| mermaid_config::json_value_is_truthy(value));
-        let root_font_size = root_font_size_value.and_then(mermaid_config::json_f64_css_px);
+        let root_font_size = root_font_size_value
+            .is_some()
+            .then_some(self.root.root_font_size_css_px())
+            .flatten();
         let role_font_size = self
             .sequence_config
             .get(size_key)
             .and_then(mermaid_config::json_f64_css_px);
         let root_font_size_present = root_font_size_value.is_some();
-        let root_font_size_owns = root_font_size_present && self.explicitly_configured("fontSize");
+        let root_font_size_owns = root_font_size_present && self.root.explicit().root_font_size();
         let role_font_size_owns = role_font_size.is_some() && self.explicitly_configured(size_path);
         let (font_size, _font_size_measurement_winner) = if root_font_size_present {
             (
@@ -336,7 +342,7 @@ impl SequenceLayoutSettings {
         effective_config: &PresentationConfig,
         typography: &super::typography::SequenceTypographyPlan,
     ) -> Self {
-        let config = SequenceConfigView::new(effective_config);
+        let config = SequenceConfigView::from_mermaid_config(effective_config);
 
         let diagram_margin_x = config.sequence_compat_f64("diagramMarginX", 50.0);
         let diagram_margin_y = config.sequence_compat_f64("diagramMarginY", 10.0);
@@ -352,7 +358,7 @@ impl SequenceLayoutSettings {
         let label_box_width = config.sequence_compat_f64("labelBoxWidth", 50.0);
         let mirror_actors = config.sequence_bool("mirrorActors", true);
         let right_angles = config.sequence_bool("rightAngles", false);
-        let is_neo = mermaid_config::config_diagram_look(effective_config).is_neo();
+        let is_neo = config.root.look().is_neo();
         let activation_width = config.sequence_compat_f64_min("activationWidth", 10.0, 1.0);
 
         Self {

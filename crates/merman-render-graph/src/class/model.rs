@@ -19,6 +19,18 @@ pub struct ClassPreparedHtmlLabel {
     pub metrics: merman_render_core::text::TextMetrics,
     pub max_width_px: i64,
     pub xhtml: String,
+    pub(super) math: Option<super::ClassPreparedMath>,
+    pub(super) unprepared_math: bool,
+}
+
+impl ClassPreparedHtmlLabel {
+    pub(super) fn prepared_xhtml(&self) -> Option<&str> {
+        if let Some(math) = &self.math {
+            Some(math.label.browser_xhtml())
+        } else {
+            (!self.unprepared_math).then_some(&self.xhtml)
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -31,11 +43,32 @@ pub struct ClassPreparedHtmlNodeLabels {
         Option<merman_render_core::resources::PreparedTextRetainedReservation>,
 }
 
+impl ClassPreparedHtmlNodeLabels {
+    pub(super) fn labels(&self) -> impl Iterator<Item = &ClassPreparedHtmlLabel> {
+        std::iter::once(&self.title)
+            .chain(&self.annotation)
+            .chain(&self.members)
+            .chain(&self.methods)
+    }
+}
+
 /// Prepared labels share ownership through `Arc` without copying their admitted allocations.
 #[derive(Debug)]
 pub enum ClassNodeLabelPlan {
     RowMetrics(ClassNodeRowMetrics),
     PreparedHtml(ClassPreparedHtmlNodeLabels),
+}
+
+impl ClassNodeLabelPlan {
+    pub(super) fn math_labels(&self) -> impl Iterator<Item = &super::ClassPreparedMath> {
+        let html = match self {
+            Self::PreparedHtml(labels) => Some(labels),
+            Self::RowMetrics(_) => None,
+        };
+        html.into_iter()
+            .flat_map(ClassPreparedHtmlNodeLabels::labels)
+            .filter_map(|label| label.math.as_ref())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

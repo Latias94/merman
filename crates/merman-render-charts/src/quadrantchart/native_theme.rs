@@ -1,7 +1,7 @@
 use merman_model::presentation::PresentationConfig;
 
 use merman_render_core::mermaid_style::font_family_css;
-use merman_theme_contract::v2::{Color, FamilyTheme};
+use merman_theme_contract::v2::FamilyTheme;
 
 use super::{QuadrantChartCssBinding, QuadrantChartLayoutSettings};
 
@@ -19,7 +19,7 @@ pub(super) struct QuadrantNativeStyle {
     point_size: Option<f64>,
     internal_border_width: Option<f64>,
     external_border_width: Option<f64>,
-    pub(super) points: Option<Box<[String]>>,
+    pub(super) points: Box<[String]>,
 }
 
 impl QuadrantNativeStyle {
@@ -31,88 +31,26 @@ impl QuadrantNativeStyle {
         let roles = &theme.roles;
         let typography = &theme.typography;
         let owns = |key: &str| config.explicit_config_owns_path(key);
-        let node = roles.surface_node.first_color();
-        let container = roles.surface_container.first_color();
-        let paint = |slot: &mut String, key: &str, native: Color| {
-            if !owns(&format!("themeVariables.{key}")) {
-                *slot = native.to_string();
-            }
-        };
-        for (slot, key, color) in [
-            (&mut css.quadrant1_fill, "quadrant1Fill", node),
-            (&mut css.quadrant2_fill, "quadrant2Fill", container),
-            (
-                &mut css.quadrant3_fill,
-                "quadrant3Fill",
-                node.composite(container, 0.75),
-            ),
-            (
-                &mut css.quadrant4_fill,
-                "quadrant4Fill",
-                node.composite(container, 0.25),
-            ),
-            (
-                &mut css.quadrant_internal_border_stroke_fill,
-                "quadrantInternalBorderStrokeFill",
-                roles.stroke_connector.first_color(),
-            ),
-            (
-                &mut css.quadrant_external_border_stroke_fill,
-                "quadrantExternalBorderStrokeFill",
-                roles.stroke_border.first_color(),
-            ),
-        ] {
-            paint(slot, key, color);
-        }
-        if !owns("themeVariables.primaryTextColor") {
-            for (slot, key, color) in [
-                (
-                    &mut css.quadrant1_text_fill,
-                    "quadrant1TextFill",
-                    roles.text_primary,
-                ),
-                (
-                    &mut css.quadrant2_text_fill,
-                    "quadrant2TextFill",
-                    roles.text_primary,
-                ),
-                (
-                    &mut css.quadrant3_text_fill,
-                    "quadrant3TextFill",
-                    roles.text_primary,
-                ),
-                (
-                    &mut css.quadrant4_text_fill,
-                    "quadrant4TextFill",
-                    roles.text_primary,
-                ),
-                (
-                    &mut css.quadrant_point_text_fill,
-                    "quadrantPointTextFill",
-                    roles.text_primary,
-                ),
-                (
-                    &mut css.quadrant_x_axis_text_fill,
-                    "quadrantXAxisTextFill",
-                    roles.text_muted,
-                ),
-                (
-                    &mut css.quadrant_y_axis_text_fill,
-                    "quadrantYAxisTextFill",
-                    roles.text_muted,
-                ),
-                (
-                    &mut css.quadrant_title_fill,
-                    "quadrantTitleFill",
-                    roles.text_title,
-                ),
-            ] {
-                paint(slot, key, color);
-            }
-        }
-        let theme_font = !owns("fontFamily") && !owns("themeVariables.fontFamily");
-        let base_size = (!owns("fontSize") && !owns("themeVariables.fontSize"))
-            .then_some(typography.base_size_px);
+        let node = roles.surface_node;
+        let container = roles.surface_container;
+        css.quadrant1_fill = node.to_string();
+        css.quadrant2_fill = container.to_string();
+        css.quadrant3_fill = node.composite(container, 0.75).to_string();
+        css.quadrant4_fill = node.composite(container, 0.25).to_string();
+        css.quadrant_internal_border_stroke_fill = roles.stroke_connector.to_string();
+        css.quadrant_external_border_stroke_fill = roles.stroke_border.to_string();
+        let primary_text = roles.text_primary.to_string();
+        css.quadrant1_text_fill.clone_from(&primary_text);
+        css.quadrant2_text_fill.clone_from(&primary_text);
+        css.quadrant3_text_fill.clone_from(&primary_text);
+        css.quadrant4_text_fill.clone_from(&primary_text);
+        css.quadrant_point_text_fill = primary_text;
+        let muted_text = roles.text_muted.to_string();
+        css.quadrant_x_axis_text_fill.clone_from(&muted_text);
+        css.quadrant_y_axis_text_fill = muted_text;
+        css.quadrant_title_fill = roles.text_title.to_string();
+        let theme_font = !owns("fontFamily");
+        let base_size = (!owns("fontSize")).then_some(typography.base_size_px);
         let size =
             |path: &str, scale: f64| base_size.filter(|_| !owns(path)).map(|size| size * scale);
         Self {
@@ -132,8 +70,7 @@ impl QuadrantNativeStyle {
                 .then_some(theme.form.connector_width),
             external_border_width: (!owns("quadrantChart.quadrantExternalBorderStrokeWidth"))
                 .then_some(theme.form.stroke_width),
-            points: (!owns("themeVariables.quadrantPointFill"))
-                .then(|| theme.data.ink.iter().map(ToString::to_string).collect()),
+            points: theme.data.ink.iter().map(ToString::to_string).collect(),
         }
     }
 

@@ -14,7 +14,7 @@ use merman_render::text::{
 };
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 #[cfg(not(target_family = "wasm"))]
 use std::fs;
@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
     all(not(target_family = "wasm"), any(test, feature = "system-fonts"))
 ))]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
 #[cfg(all(
     feature = "experimental-system-font-query",
@@ -396,15 +396,15 @@ struct FontContextInner {
     identity: String,
     limits: NativeFontLimits,
     control: OperationControl,
-    state: Mutex<MeasurementState>,
+    strict_glyph_coverage: bool,
+    state: RwLock<MeasurementState>,
     fatal: OnceLock<NativeFontError>,
 }
 
 #[derive(Default)]
 struct MeasurementState {
-    strict_glyph_coverage: bool,
     // None records proven missing glyph coverage for the same complete probe and font context.
-    cache: BTreeMap<String, Option<NativeMetrics>>,
+    cache: HashMap<String, Option<NativeMetrics>>,
     cache_bytes: usize,
     measurements: usize,
     selected_faces: BTreeSet<String>,
@@ -490,20 +490,14 @@ impl NativeFontContext {
     #[must_use]
     pub fn with_strict_glyph_coverage(self, enabled: bool) -> Self {
         let mut inner = self.operation_inner(&self.0.control);
-        inner.state = Mutex::new(MeasurementState {
-            strict_glyph_coverage: enabled,
-            ..Default::default()
-        });
+        inner.strict_glyph_coverage = enabled;
+        inner.state = RwLock::new(MeasurementState::default());
         inner.update_policy_identity(enabled);
         Self(Arc::new(inner))
     }
 
     pub(crate) fn strict_glyph_coverage(&self) -> bool {
-        self.0
-            .state
-            .lock()
-            .map(|state| state.strict_glyph_coverage)
-            .unwrap_or(true)
+        self.0.strict_glyph_coverage
     }
 
     /// Names and indices within admitted font data selected by successful shaping probes.
@@ -512,7 +506,7 @@ impl NativeFontContext {
     pub fn selected_faces(&self) -> Vec<String> {
         self.0
             .state
-            .lock()
+            .read()
             .map(|state| state.selected_faces.iter().cloned().collect())
             .unwrap_or_default()
     }
@@ -633,10 +627,8 @@ impl NativeFontContext {
             identity: self.0.identity.clone(),
             limits: self.0.limits.clone(),
             control: control.clone(),
-            state: Mutex::new(MeasurementState {
-                strict_glyph_coverage: self.strict_glyph_coverage(),
-                ..Default::default()
-            }),
+            strict_glyph_coverage: self.0.strict_glyph_coverage,
+            state: RwLock::new(MeasurementState::default()),
             fatal: OnceLock::new(),
         }
     }
@@ -669,10 +661,8 @@ impl NativeFontContext {
             identity: self.0.identity.clone(),
             limits: self.0.limits.clone(),
             control: control.clone(),
-            state: Mutex::new(MeasurementState {
-                strict_glyph_coverage: self.strict_glyph_coverage(),
-                ..Default::default()
-            }),
+            strict_glyph_coverage: self.0.strict_glyph_coverage,
+            state: RwLock::new(MeasurementState::default()),
             fatal: OnceLock::new(),
         }));
         control.terminal_checkpoint_at(OperationPhase::Export)?;
@@ -910,7 +900,8 @@ impl FontLoader {
             identity,
             limits: loader.limits,
             control: control.clone(),
-            state: Mutex::new(MeasurementState::default()),
+            strict_glyph_coverage: false,
+            state: RwLock::new(MeasurementState::default()),
             fatal: OnceLock::new(),
         })))
     }
@@ -1479,49 +1470,71 @@ impl NativeFontContext {
                 &self.0.language,
             )
         );
-        let mut state = self.0.state.lock().map_err(|_| {
-            NativeFontError::Measurement("measurement state is poisoned".to_owned())
-        })?;
-        self.checkpoint(control)?;
-        if let Some(&metrics) = state.cache.get(&key) {
-            return metrics.ok_or(NativeFontError::MissingGlyphCoverage);
+        {
+            let state = self.0.state.read().map_err(|_| {
+                NativeFontError::Measurement("measurement state is poisoned".to_owned())
+            })?;
+            self.checkpoint(control)?;
+            if let Some(&metrics) = state.cache.get(&key) {
+                return metrics.ok_or(NativeFontError::MissingGlyphCoverage);
+            }
         }
-        state.measurements = state.measurements.saturating_add(1);
-        check_limit(
-            "measurements",
-            state.measurements,
-            self.0.limits.max_measurements,
-        )?;
+        {
+            let mut state = self.0.state.write().map_err(|_| {
+                NativeFontError::Measurement("measurement state is poisoned".to_owned())
+            })?;
+            self.checkpoint(control)?;
+            if let Some(&metrics) = state.cache.get(&key) {
+                return metrics.ok_or(NativeFontError::MissingGlyphCoverage);
+            }
+            state.measurements = state.measurements.saturating_add(1);
+            check_limit(
+                "measurements",
+                state.measurements,
+                self.0.limits.max_measurements,
+            )?;
+        }
         let result = self.shape_uncached(
             text,
             style,
             control,
-            &mut state,
             ProbeSemantics {
                 preserve,
                 tspan_preserve,
                 baseline,
             },
         );
-        let cacheable = match &result {
-            Ok(metrics) => Some(Some(*metrics)),
-            Err(NativeFontError::MissingGlyphCoverage) => Some(None),
-            Err(_) => None,
+        let (result, selected_faces, cacheable) = match result {
+            Ok((metrics, faces)) => (Ok(metrics), faces, Some(Some(metrics))),
+            Err(NativeFontError::MissingGlyphCoverage) => (
+                Err(NativeFontError::MissingGlyphCoverage),
+                Vec::new(),
+                Some(None),
+            ),
+            Err(error) => (Err(error), Vec::new(), None),
         };
-        if let Some(metrics) = cacheable {
-            let bytes = key
-                .len()
-                .saturating_add(std::mem::size_of::<Option<NativeMetrics>>());
-            if state.cache.len() < self.0.limits.max_cache_entries
-                && bytes
-                    <= self
-                        .0
-                        .limits
-                        .max_cache_bytes
-                        .saturating_sub(state.cache_bytes)
+        if !selected_faces.is_empty() || cacheable.is_some() {
+            let mut state = self.0.state.write().map_err(|_| {
+                NativeFontError::Measurement("measurement state is poisoned".to_owned())
+            })?;
+            state.selected_faces.extend(selected_faces);
+            if let Some(metrics) = cacheable
+                && !state.cache.contains_key(&key)
             {
-                state.cache_bytes += bytes;
-                state.cache.insert(key, metrics);
+                let bytes = key
+                    .len()
+                    .saturating_add(std::mem::size_of::<Option<NativeMetrics>>());
+                if state.cache.len() < self.0.limits.max_cache_entries
+                    && bytes
+                        <= self
+                            .0
+                            .limits
+                            .max_cache_bytes
+                            .saturating_sub(state.cache_bytes)
+                {
+                    state.cache_bytes += bytes;
+                    state.cache.insert(key, metrics);
+                }
             }
         }
         result
@@ -1543,9 +1556,8 @@ impl NativeFontContext {
         text: &str,
         style: &TextStyle,
         control: &OperationControl,
-        state: &mut MeasurementState,
         semantics: ProbeSemantics,
-    ) -> Result<NativeMetrics, NativeFontError> {
+    ) -> Result<(NativeMetrics, Vec<String>), NativeFontError> {
         let ProbeSemantics {
             preserve,
             tspan_preserve,
@@ -1638,15 +1650,14 @@ impl NativeFontContext {
             // Native glyph coverage is incomplete; the report records this operation's fallback.
             return Err(NativeFontError::MissingGlyphCoverage);
         }
+        let mut selected_faces = Vec::new();
         for glyph in start
             .layouted()
             .iter()
             .flat_map(|span| &span.positioned_glyphs)
         {
             if let Some(face) = tree.fontdb().face(glyph.font) {
-                state
-                    .selected_faces
-                    .insert(format!("{}#{}", face.post_script_name, face.index));
+                selected_faces.push(format!("{}#{}", face.post_script_name, face.index));
             }
         }
         let metric = start.bounding_box();
@@ -1693,7 +1704,7 @@ impl NativeFontContext {
             ));
         }
         self.checkpoint(control)?;
-        Ok(metrics)
+        Ok((metrics, selected_faces))
     }
 }
 

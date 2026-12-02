@@ -1,5 +1,5 @@
 [graph]
-features = ["xtask/render-parity"]
+features = ["xtask/render-parity", "merman-cli/network-icons"]
 
 [advisories]
 ignore = [

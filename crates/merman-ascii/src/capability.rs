@@ -147,7 +147,7 @@ impl AsciiCapability {
             &[]
         } else {
             match definition.diagram_type {
-                "flowchart" | "sequence" => FLOWCHART_SEQUENCE_LAYOUT_PROFILES,
+                "flowchart" | "sequence" | "swimlane" => FLOWCHART_SEQUENCE_LAYOUT_PROFILES,
                 _ => CANONICAL_LAYOUT_PROFILES,
             }
         };
@@ -947,6 +947,39 @@ const ASCII_CAPABILITY_DEFINITIONS: &[AsciiCapabilityDefinition] = &[
         ],
     },
     AsciiCapabilityDefinition {
+        diagram_type: "swimlane",
+        display_name: "Swimlane",
+        semantic_coverage: Some(AsciiSemanticCoverage::Partial),
+        primary_projection: AsciiPrimaryProjection::Diagrammatic,
+        structured_text_fallback: true,
+        supported_semantics: &[
+            "swimlane lane subgraphs and nested groups",
+            "root directions",
+            "boxed nodes and common shapes",
+            "terminal-cell wrapped node labels",
+            "cross-lane and intra-lane edge routing with edge labels",
+            "open dotted and thick edges",
+            "terminal color roles",
+        ],
+        limits: &[
+            "swimlane diagrams render through the Flowchart terminal graph projection rather than fixed-band lane headers",
+            "icon glyphs and image pixels are not rendered; asset metadata is disclosed as text",
+            "callbacks and links are not terminal output",
+        ],
+        evidence: &[
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::SupportMatrix,
+                source: "docs/rendering/ASCII_SUPPORT_MATRIX.md#capability-dimensions",
+                note: "Swimlane shares the Flowchart terminal projection with Canonical/Compact/Auto and Strict/Adaptive admission",
+            },
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::LocalSemanticProbe,
+                source: "crates/merman-ascii/tests/flowchart_model.rs",
+                note: "local Flowchart projection tests exercise subgraphs, directions, wrapping, and terminal color roles shared by Swimlane",
+            },
+        ],
+    },
+    AsciiCapabilityDefinition {
         diagram_type: "timeline",
         display_name: "Timeline",
         semantic_coverage: Some(AsciiSemanticCoverage::Partial),
@@ -1152,21 +1185,21 @@ pub fn ascii_capabilities() -> &'static [AsciiCapability] {
                 }
                 let capability = ASCII_CAPABILITY_DEFINITIONS
                     .iter()
-                    .find(|definition| {
-                        family
+                    .find(|definition| definition.diagram_type == diagram_type)
+                    .or_else(|| {
+                        let render_id = family
                             .render_model_kind
                             .and_then(merman_model::family::diagram_type_metadata_id)
-                            .map(capability_diagram_type)
-                            == Some(definition.diagram_type)
+                            .map(capability_diagram_type)?;
+                        ASCII_CAPABILITY_DEFINITIONS
+                            .iter()
+                            .find(|definition| definition.diagram_type == render_id)
                     })
                     .filter(|_| local_handler_available(family.logical_family_kind))
                     .copied()
                     .map(|definition| {
                         let mut capability = AsciiCapability::from_definition(definition);
                         capability.diagram_type = diagram_type;
-                        if diagram_type == "swimlane" {
-                            capability.display_name = "Swimlane";
-                        }
                         capability
                     })
                     .unwrap_or_else(|| AsciiCapability::unsupported(diagram_type));
@@ -1181,10 +1214,10 @@ pub fn ascii_capabilities() -> &'static [AsciiCapability] {
 pub(crate) fn capability_for_diagram_type(diagram_type: &str) -> Option<AsciiCapability> {
     let metadata_id =
         merman_model::family::diagram_type_metadata_id(diagram_type).unwrap_or(diagram_type);
-    let metadata_id = if metadata_id == "gitGraph" {
-        "gitgraph"
-    } else {
-        metadata_id
+    let metadata_id = match metadata_id {
+        "gitGraph" => "gitgraph",
+        "railroadEbnf" | "railroadAbnf" | "railroadPeg" => "railroad",
+        other => other,
     };
     ascii_capabilities()
         .iter()
@@ -1333,6 +1366,11 @@ mod tests {
             "docs/rendering/ascii/ASCII_REFERENCE_COMPARISON.md",
             "intentional-differences",
             "## Intentional Differences",
+        ),
+        (
+            "docs/rendering/ASCII_SUPPORT_MATRIX.md",
+            "capability-dimensions",
+            "## Capability Dimensions",
         ),
         (
             "docs/rendering/ASCII_SUPPORT_MATRIX.md",
@@ -1864,6 +1902,35 @@ mod tests {
             limit.contains("accessibility title and description metadata")
                 && limit.contains("intentionally omitted")
         }));
+    }
+
+    #[test]
+    fn railroad_dialects_resolve_to_railroad_and_swimlane_has_dedicated_evidence() {
+        for dialect in ["railroad", "railroadEbnf", "railroadAbnf", "railroadPeg"] {
+            let cap = capability_for_diagram_type(dialect)
+                .unwrap_or_else(|| panic!("expected capability record for {dialect}"));
+            assert_eq!(cap.diagram_type, "railroad");
+            assert!(!cap.is_supported());
+        }
+
+        let swimlane = find("swimlane");
+        assert_eq!(swimlane.display_name, "Swimlane");
+        assert_eq!(swimlane.layout_profiles, FLOWCHART_SEQUENCE_LAYOUT_PROFILES);
+        assert_eq!(swimlane.graph_presentations, CORE_GRAPH_PRESENTATIONS);
+        assert!(
+            swimlane
+                .supported_semantics
+                .iter()
+                .any(|item| item.contains("swimlane")),
+            "swimlane should carry dedicated swimlane semantics"
+        );
+        assert!(
+            swimlane
+                .evidence
+                .iter()
+                .all(|ev| !matches!(ev.kind, AsciiEvidenceKind::MermaidAsciiOracle)),
+            "swimlane should not clone Flowchart oracle evidence"
+        );
     }
 
     fn find(diagram_type: &str) -> AsciiCapability {

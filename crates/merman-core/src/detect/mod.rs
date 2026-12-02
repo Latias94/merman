@@ -27,7 +27,8 @@ pub(crate) enum DetectorConfigEffect {
 }
 
 impl DetectorConfigEffect {
-    fn assignment(self) -> Option<(&'static str, &'static str)> {
+    #[cfg_attr(not(feature = "presentation"), allow(dead_code))]
+    pub(crate) fn assignment(self) -> Option<(&'static str, &'static str)> {
         match self {
             Self::None => None,
             Self::ElkLayout => Some(("layout", "elk")),
@@ -72,7 +73,7 @@ fn detect_builtin_cleaned_controlled(
     Ok(detect_precleaned_controlled(
         text.as_ref(),
         crate::family::detector_facts(),
-        |fact, text| (fact.detector)(text),
+        |fact, text, _| Ok((fact.detector)(text)),
         control,
     )?
     .copied())
@@ -81,7 +82,7 @@ fn detect_builtin_cleaned_controlled(
 fn detect_precleaned_controlled<'a, T>(
     text: &str,
     detectors: &'a [T],
-    mut matches: impl FnMut(&T, &str) -> bool,
+    mut matches: impl FnMut(&T, &str, &OperationControl) -> OperationControlResult<bool>,
     control: &OperationControl,
 ) -> OperationControlResult<Result<&'a T>> {
     control.checkpoint()?;
@@ -89,7 +90,7 @@ fn detect_precleaned_controlled<'a, T>(
         if index % 16 == 0 {
             control.checkpoint()?;
         }
-        if matches(detector, text) {
+        if matches(detector, text, control)? {
             return Ok(Ok(detector));
         }
     }

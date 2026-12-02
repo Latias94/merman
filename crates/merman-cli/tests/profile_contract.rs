@@ -27,6 +27,7 @@ const ICON_BODY: &str = r#"{
   }
 }"#;
 
+#[cfg(feature = "shell-completions")]
 const ALL_OPTIONAL_COMMANDS: &[&str] = &[
     "batch",
     "completion",
@@ -51,7 +52,6 @@ const DEFAULT_CAPABILITIES: &[&str] = &[
     "layout-elk",
     "markdown",
     "native-fonts",
-    "network-icons",
     "parallel-markdown",
     "pdf",
     "png",
@@ -208,7 +208,7 @@ fn expected_capabilities(case: &str) -> Vec<&'static str> {
         "default" => DEFAULT_CAPABILITIES.to_vec(),
         "release" => {
             let mut capabilities = DEFAULT_CAPABILITIES.to_vec();
-            capabilities.push("math");
+            capabilities.extend(["math", "network-icons"]);
             capabilities.sort_unstable();
             capabilities
         }
@@ -316,7 +316,7 @@ fn expected_commands(capabilities: &[&str]) -> Vec<String> {
     if capabilities.contains("svg") {
         commands.extend(["layout", "mmdc", "render", "theme"].map(str::to_string));
     } else if capabilities.contains("ascii") {
-        commands.insert("render".to_string());
+        commands.extend(["render", "theme"].map(str::to_string));
     }
     if capabilities.contains("markdown") {
         commands.insert("batch".to_string());
@@ -871,20 +871,32 @@ fn workflow_local_icons() {
         let icon_path = temp.path().join("icons.json");
         fs::write(&icon_path, ICON_BODY).expect("write local icon fixture");
         let source = format!("test#{}", icon_path.display());
-        let output = run(
-            &[
-                "render",
-                "--format",
-                "svg",
-                "--icon-pack-source",
-                &source,
-                "-",
-            ],
-            ICON_SOURCE.as_bytes(),
-            None,
-        );
+        let render = |source: &str| {
+            run(
+                &[
+                    "render",
+                    "--format",
+                    "svg",
+                    "--icon-pack-source",
+                    source,
+                    "-",
+                ],
+                ICON_SOURCE.as_bytes(),
+                None,
+            )
+        };
+        let output = render(&source);
         assert_success(&output, "local icon render");
         assert!(String::from_utf8_lossy(&output.stdout).contains("data-profile-icon=\"rocket\""));
+
+        #[cfg(not(feature = "network-icons"))]
+        {
+            let remote = render("test#https://example.invalid/icons.json");
+            let stderr = String::from_utf8_lossy(&remote.stderr);
+            assert_eq!(remote.status.code(), Some(2), "{stderr}");
+            assert!(remote.stdout.is_empty());
+            assert!(stderr.contains("--features network-icons"), "{stderr}");
+        }
     }
     #[cfg(not(feature = "icons"))]
     panic!("icons matrix case was built without feature icons");
@@ -1492,124 +1504,286 @@ fn parse_with_adapter(adapter_args: &[&str], source: &[u8], environment: &[(&str
     serde_json::from_slice(&output.stdout).expect("adapter parse JSON")
 }
 
-fn workflow_standard_cli() {
-    workflow_base();
-    workflow_analysis();
-    workflow_svg();
-    workflow_ascii();
-    workflow_local_icons();
-    workflow_batch("svg", None);
-    workflow_network_icons();
-    workflow_raster("png", b"\x89PNG\r\n\x1a\n");
-    workflow_raster("jpg", &[0xff, 0xd8, 0xff]);
-    workflow_raster("pdf", b"%PDF-");
-    workflow_batch("pdf", Some("2"));
-    workflow_cytoscape();
-    workflow_elk();
-    #[cfg(feature = "math")]
-    workflow_math();
-    workflow_rustdoc();
-    workflow_completions();
-    for flag in [
-        "--system-clock",
-        "--system-timezone",
-        "--system-random",
-        "--system-timing",
-    ] {
-        workflow_adapter(flag);
-    }
+fn active_case() -> String {
+    let case = selected_case();
+    const VALID_CASES: &[&str] = &[
+        "base",
+        "analysis",
+        "svg",
+        "ascii",
+        "local-icons",
+        "markdown",
+        "parallel-markdown",
+        "network-icons",
+        "png",
+        "jpeg",
+        "pdf",
+        "parallel-pdf",
+        "cytoscape-layout",
+        "elk-layout",
+        "grid-layout",
+        "layered-layout",
+        "math",
+        "rustdoc",
+        "completions",
+        "svg-completions",
+        "system-clock",
+        "system-timezone",
+        "system-random",
+        "system-timing",
+        "default",
+        "release",
+        "auto",
+    ];
+    assert!(
+        VALID_CASES.contains(&case.as_str()),
+        "unknown {CASE_ENV} value {case:?}"
+    );
+    case
 }
 
-fn workflow_auto() {
-    workflow_base();
-    #[cfg(feature = "analysis")]
-    workflow_analysis();
-    #[cfg(all(
-        feature = "svg",
-        feature = "diagram-flowchart",
-        feature = "layout-dagre"
-    ))]
-    workflow_svg();
-    if compiled_capabilities_for_auto_detection().contains(&"layout-grid") {
-        workflow_grid();
-    }
-    if compiled_capabilities_for_auto_detection().contains(&"layout-layered") {
-        workflow_layered();
-    }
-    #[cfg(feature = "ascii")]
-    workflow_ascii();
-    #[cfg(feature = "icons")]
-    workflow_local_icons();
-    #[cfg(feature = "markdown")]
-    workflow_batch("svg", None);
-    #[cfg(feature = "network-icons")]
-    workflow_network_icons();
-    #[cfg(feature = "png")]
-    workflow_raster("png", b"\x89PNG\r\n\x1a\n");
-    #[cfg(feature = "jpeg")]
-    workflow_raster("jpg", &[0xff, 0xd8, 0xff]);
-    #[cfg(feature = "pdf")]
-    workflow_raster("pdf", b"%PDF-");
-    #[cfg(all(feature = "parallel-markdown", feature = "pdf"))]
-    workflow_batch("pdf", Some("2"));
-    #[cfg(all(feature = "parallel-markdown", not(feature = "pdf")))]
-    workflow_batch("svg", Some("2"));
-    #[cfg(feature = "layout-cytoscape")]
-    workflow_cytoscape();
-    #[cfg(feature = "layout-elk")]
-    workflow_elk();
-    #[cfg(feature = "math")]
-    workflow_math();
-    #[cfg(feature = "rustdoc")]
-    workflow_rustdoc();
-    #[cfg(feature = "shell-completions")]
-    workflow_completions();
-    #[cfg(feature = "system-clock")]
-    workflow_adapter("--system-clock");
-    #[cfg(feature = "system-timezone")]
-    workflow_adapter("--system-timezone");
-    #[cfg(feature = "system-random")]
-    workflow_adapter("--system-random");
-    #[cfg(feature = "system-timing")]
-    workflow_adapter("--system-timing");
+#[test]
+fn compiled_surface_matches_profile_contract() {
+    let case = active_case();
+    assert_compiled_surface(&case);
 }
 
-fn execute_primary_workflow(case: &str) {
-    match case {
-        "base" => workflow_base(),
-        "analysis" => workflow_analysis(),
-        "svg" => workflow_svg(),
-        "ascii" => workflow_ascii(),
-        "local-icons" => workflow_local_icons(),
-        "markdown" => workflow_batch("svg", None),
-        "parallel-markdown" => workflow_batch("svg", Some("2")),
-        "network-icons" => workflow_network_icons(),
-        "png" => workflow_raster("png", b"\x89PNG\r\n\x1a\n"),
-        "jpeg" => workflow_raster("jpg", &[0xff, 0xd8, 0xff]),
-        "pdf" => workflow_raster("pdf", b"%PDF-"),
-        "parallel-pdf" => workflow_batch("pdf", Some("2")),
-        "cytoscape-layout" => workflow_cytoscape(),
-        "elk-layout" => workflow_elk(),
-        "grid-layout" => workflow_grid(),
-        "layered-layout" => workflow_layered(),
-        "math" => workflow_math(),
-        "rustdoc" => workflow_rustdoc(),
-        "completions" => workflow_completions(),
-        "svg-completions" => workflow_completions(),
-        "system-clock" => workflow_adapter("--system-clock"),
-        "system-timezone" => workflow_adapter("--system-timezone"),
-        "system-random" => workflow_adapter("--system-random"),
-        "system-timing" => workflow_adapter("--system-timing"),
-        "default" | "release" => workflow_standard_cli(),
-        "auto" => workflow_auto(),
-        other => panic!("unknown {CASE_ENV} value {other:?}"),
+#[test]
+fn mmdc_native_format_guidance_matches_profile_contract() {
+    let _ = active_case();
+    workflow_mmdc_native_format_guidance();
+}
+
+#[test]
+fn profile_workflow_base() {
+    if matches!(
+        active_case().as_str(),
+        "base" | "default" | "release" | "auto"
+    ) {
+        workflow_base();
     }
 }
 
 #[test]
-fn exact_compiled_profile_is_callable() {
-    let case = selected_case();
-    assert_compiled_surface(&case);
-    execute_primary_workflow(&case);
-    workflow_mmdc_native_format_guidance();
+fn profile_workflow_analysis() {
+    let case = active_case();
+    if matches!(case.as_str(), "analysis" | "default" | "release")
+        || (case == "auto" && cfg!(feature = "analysis"))
+    {
+        workflow_analysis();
+    }
+}
+
+#[test]
+fn profile_workflow_svg() {
+    let case = active_case();
+    if matches!(case.as_str(), "svg" | "default" | "release")
+        || (case == "auto"
+            && cfg!(all(
+                feature = "svg",
+                feature = "diagram-flowchart",
+                feature = "layout-dagre"
+            )))
+    {
+        workflow_svg();
+    }
+}
+
+#[test]
+fn profile_workflow_ascii() {
+    let case = active_case();
+    if matches!(case.as_str(), "ascii" | "default" | "release")
+        || (case == "auto" && cfg!(feature = "ascii"))
+    {
+        workflow_ascii();
+    }
+}
+
+#[test]
+fn profile_workflow_local_icons() {
+    let case = active_case();
+    if matches!(case.as_str(), "local-icons" | "default" | "release")
+        || (case == "auto" && cfg!(feature = "icons"))
+    {
+        workflow_local_icons();
+    }
+}
+
+#[test]
+fn profile_workflow_markdown_batch() {
+    let case = active_case();
+    if matches!(case.as_str(), "markdown" | "default" | "release")
+        || (case == "auto" && cfg!(feature = "markdown"))
+    {
+        workflow_batch("svg", None);
+    }
+}
+
+#[test]
+fn profile_workflow_parallel_batch() {
+    let case = active_case();
+    match case.as_str() {
+        "parallel-markdown" => workflow_batch("svg", Some("2")),
+        "parallel-pdf" | "default" | "release" => workflow_batch("pdf", Some("2")),
+        "auto" => {
+            #[cfg(all(feature = "parallel-markdown", feature = "pdf"))]
+            workflow_batch("pdf", Some("2"));
+            #[cfg(all(feature = "parallel-markdown", not(feature = "pdf")))]
+            workflow_batch("svg", Some("2"));
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn profile_workflow_network_icons() {
+    let case = active_case();
+    if matches!(case.as_str(), "network-icons" | "release")
+        || (case == "auto" && cfg!(feature = "network-icons"))
+    {
+        workflow_network_icons();
+    }
+}
+
+#[test]
+fn profile_workflow_png() {
+    let case = active_case();
+    if matches!(case.as_str(), "png" | "default" | "release")
+        || (case == "auto" && cfg!(feature = "png"))
+    {
+        workflow_raster("png", b"\x89PNG\r\n\x1a\n");
+    }
+}
+
+#[test]
+fn profile_workflow_jpeg() {
+    let case = active_case();
+    if matches!(case.as_str(), "jpeg" | "default" | "release")
+        || (case == "auto" && cfg!(feature = "jpeg"))
+    {
+        workflow_raster("jpg", &[0xff, 0xd8, 0xff]);
+    }
+}
+
+#[test]
+fn profile_workflow_pdf() {
+    let case = active_case();
+    if matches!(case.as_str(), "pdf" | "default" | "release")
+        || (case == "auto" && cfg!(feature = "pdf"))
+    {
+        workflow_raster("pdf", b"%PDF-");
+    }
+}
+
+#[test]
+fn profile_workflow_cytoscape() {
+    let case = active_case();
+    if matches!(case.as_str(), "cytoscape-layout" | "default" | "release")
+        || (case == "auto" && cfg!(feature = "layout-cytoscape"))
+    {
+        workflow_cytoscape();
+    }
+}
+
+#[test]
+fn profile_workflow_elk() {
+    let case = active_case();
+    if matches!(case.as_str(), "elk-layout" | "default" | "release")
+        || (case == "auto" && cfg!(feature = "layout-elk"))
+    {
+        workflow_elk();
+    }
+}
+
+#[test]
+fn profile_workflow_grid() {
+    let case = active_case();
+    if case == "grid-layout"
+        || (case == "auto" && compiled_capabilities_for_auto_detection().contains(&"layout-grid"))
+    {
+        workflow_grid();
+    }
+}
+
+#[test]
+fn profile_workflow_layered() {
+    let case = active_case();
+    if case == "layered-layout"
+        || (case == "auto"
+            && compiled_capabilities_for_auto_detection().contains(&"layout-layered"))
+    {
+        workflow_layered();
+    }
+}
+
+#[test]
+fn profile_workflow_math() {
+    let case = active_case();
+    if case == "math"
+        || (matches!(case.as_str(), "default" | "release" | "auto") && cfg!(feature = "math"))
+    {
+        workflow_math();
+    }
+}
+
+#[test]
+fn profile_workflow_rustdoc() {
+    let case = active_case();
+    if matches!(case.as_str(), "rustdoc" | "default" | "release")
+        || (case == "auto" && cfg!(feature = "rustdoc"))
+    {
+        workflow_rustdoc();
+    }
+}
+
+#[test]
+fn profile_workflow_completions() {
+    let case = active_case();
+    if matches!(
+        case.as_str(),
+        "completions" | "svg-completions" | "default" | "release"
+    ) || (case == "auto" && cfg!(feature = "shell-completions"))
+    {
+        workflow_completions();
+    }
+}
+
+#[test]
+fn profile_workflow_system_clock() {
+    let case = active_case();
+    if matches!(case.as_str(), "system-clock" | "default" | "release")
+        || (case == "auto" && cfg!(feature = "system-clock"))
+    {
+        workflow_adapter("--system-clock");
+    }
+}
+
+#[test]
+fn profile_workflow_system_timezone() {
+    let case = active_case();
+    if matches!(case.as_str(), "system-timezone" | "default" | "release")
+        || (case == "auto" && cfg!(feature = "system-timezone"))
+    {
+        workflow_adapter("--system-timezone");
+    }
+}
+
+#[test]
+fn profile_workflow_system_random() {
+    let case = active_case();
+    if matches!(case.as_str(), "system-random" | "default" | "release")
+        || (case == "auto" && cfg!(feature = "system-random"))
+    {
+        workflow_adapter("--system-random");
+    }
+}
+
+#[test]
+fn profile_workflow_system_timing() {
+    let case = active_case();
+    if matches!(case.as_str(), "system-timing" | "default" | "release")
+        || (case == "auto" && cfg!(feature = "system-timing"))
+    {
+        workflow_adapter("--system-timing");
+    }
 }

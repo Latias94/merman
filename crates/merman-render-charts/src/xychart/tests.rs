@@ -78,6 +78,8 @@ fn xychart_background_preserves_the_authored_paint_attribute() {
             viewport: RootViewportContext::new(DiagramFamilyId::XY_CHART, diagram_id),
             work_meter: &work_meter,
             native_theme: None,
+            canvas_background: None,
+            export_backdrop: None,
         },
     )
     .unwrap();

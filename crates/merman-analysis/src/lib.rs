@@ -16,6 +16,8 @@ pub mod editor;
 mod fence_locator;
 #[cfg(all(test, feature = "diagram-flowchart"))]
 mod fix_generation_tests;
+#[cfg(feature = "fixes")]
+pub mod fix_plan;
 pub mod markdown;
 pub mod options_json;
 mod payload;
@@ -57,6 +59,11 @@ pub use document::{
 };
 pub use editor::{ByteSpan, FenceTextIndex, FenceTextIndexSource};
 pub use fence_locator::{EditorHostFence, locate_editor_host_fences_cancellable};
+#[cfg(feature = "fixes")]
+pub use fix_plan::{
+    CanonicalEdit, FixCandidate, FixCatalog, FixId, FixIdParseError, FixOrigin, FixPlan,
+    FixPlanError, FixSelection, SkippedFixConflict,
+};
 pub use options_json::{
     AnalysisOptionsJson, AnalysisOptionsJsonError, LintOptionsJson, LintRuleSeverityOverrideJson,
     ResourceOptionsJson, analysis_options_from_json_value, analysis_options_json_from_json_value,

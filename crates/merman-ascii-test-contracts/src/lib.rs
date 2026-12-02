@@ -11,6 +11,22 @@ pub struct AsciiResourceBoundary {
     pub exact: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum AsciiBoundaryExpectation {
+    Exact { exact: u64 },
+    BoundedRange { min: u64, max: u64 },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AsciiBindingBoundary {
+    pub id: String,
+    pub phase: String,
+    pub source: String,
+    #[serde(flatten)]
+    pub expectation: AsciiBoundaryExpectation,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AsciiTransportRepresentativeBoundaries {
@@ -25,7 +41,7 @@ pub struct AsciiResourceBoundaryContract {
     schema_version: u32,
     purpose: String,
     update_policy: String,
-    pub binding_core_interactive: Vec<AsciiResourceBoundary>,
+    pub binding_core_interactive: Vec<AsciiBindingBoundary>,
     pub transport_representatives: AsciiTransportRepresentativeBoundaries,
 }
 
@@ -47,12 +63,44 @@ fn validate_boundary(
     );
 }
 
+fn validate_binding_boundary(
+    boundary: &AsciiBindingBoundary,
+    expected_id: &str,
+    expected_phase: &str,
+    owner: &str,
+) {
+    assert_eq!(boundary.id, expected_id, "{owner} has the wrong limit id");
+    assert_eq!(
+        boundary.phase, expected_phase,
+        "{owner} has the wrong phase"
+    );
+    assert!(
+        !boundary.source.is_empty(),
+        "{owner} boundary must provide source"
+    );
+    match boundary.expectation {
+        AsciiBoundaryExpectation::Exact { exact } => {
+            assert!(exact > 0, "{owner} exact boundary must be positive");
+        }
+        AsciiBoundaryExpectation::BoundedRange { min, max } => {
+            assert_eq!(
+                expected_id, "max_ascii_layout_work_units",
+                "only synthetic internal max_ascii_layout_work_units may use a bounded range"
+            );
+            assert!(
+                min > 0 && min <= max,
+                "{owner} bounded range must satisfy 0 < min <= max (got {min}..={max})"
+            );
+        }
+    }
+}
+
 pub fn ascii_resource_boundary_contract() -> AsciiResourceBoundaryContract {
     let contract: AsciiResourceBoundaryContract =
         serde_json::from_str(include_str!("ascii_resource_boundaries.json"))
             .expect("ASCII resource boundary contract must be valid JSON");
     assert_eq!(
-        contract.schema_version, 3,
+        contract.schema_version, 4,
         "unsupported ASCII resource boundary contract schema"
     );
     assert!(
@@ -88,7 +136,7 @@ pub fn ascii_resource_boundary_contract() -> AsciiResourceBoundaryContract {
             1,
             "Binding Core ASCII resource boundary {expected_id} must appear exactly once"
         );
-        validate_boundary(
+        validate_binding_boundary(
             matches[0],
             expected_id,
             expected_phase,

@@ -151,7 +151,7 @@ export function generateProjectHandoff(
   if (operation.configurationError) throw new ProjectHandoffError("invalid-configuration", operation.configurationError.summary);
   const optionsJson = operation.bindingOptionsJson;
   const files: Record<string, string> = {
-    "diagram.mmd": operation.configuredSource,
+    "diagram.mmd": operation.source,
     "options.json": optionsJson,
   };
   if (scope === "diagram") {
@@ -213,9 +213,9 @@ export function generateProjectHandoff(
       source_file: "diagram.mmd",
       original_source_file: scope === "diagram" ? "source.mmd" : null,
       authored_config_file: scope === "diagram" ? "playground-config.json" : null,
-      authored_config_location: scope === "diagram" ? "source init directive after frontmatter" : null,
+      authored_config_location: scope === "diagram" ? "site_config" : null,
       site_config_file: files["site-config.json"] ? "site-config.json" : null,
-      injected_config_span: operation.injectedConfigSpan,
+      injected_config_span: null,
       binding_options_file: "options.json",
     },
     environment: {
@@ -357,7 +357,7 @@ function consumerReadme(snapshot: ProjectHandoffSnapshot, target: ProjectUseTarg
   const directory = [...Object.keys(files), "README.txt"].sort()
     .map((filename) => filename === "src/main.rs" ? "  src/\n    main.rs" : `  ${filename}`).join("\n");
   const rustInputs = target !== "rust" ? ""
-    : `\nRust input placement\ninclude_str! paths are relative to src/main.rs, not the working directory. Keep these files at the project root beside Cargo.toml:\n- ../diagram.mmd loads the configured diagram.\n${files["theme.json"] !== undefined ? "- ../theme.json loads the editable Theme v2 document.\n" : ""}${files["site-config.json"] !== undefined ? "- ../site-config.json loads the host initialization config.\n" : ""}`;
+    : `\nRust input placement\ninclude_str! paths are relative to src/main.rs, not the working directory. Keep these files at the project root beside Cargo.toml:\n- ../diagram.mmd loads the diagram source.\n${files["theme.json"] !== undefined ? "- ../theme.json loads the editable Theme v2 document.\n" : ""}${files["site-config.json"] !== undefined ? "- ../site-config.json loads the effective site settings.\n" : ""}`;
   const checkout = snapshot.buildIdentity;
   return `Merman project materials
 
@@ -387,12 +387,11 @@ Appearance selection
 - theme.json, when present, keeps every authored appearance and shared reference. Change the explicit appearance selector to render another declared appearance; do not duplicate or flatten the theme.
 
 Configuration provenance
-- diagram.mmd is the render-ready configured source, including the sample or authored diagram configuration. No extra sample-config step is needed. Do not inject playground-config.json again.
+- diagram.mmd contains the diagram source and its original frontmatter and directives.
 - For current-diagram materials, source.mmd and playground-config.json retain the original editor inputs.
-- Authored Playground config stays in a source init directive after frontmatter. It is never moved into site_config or CLI --config-file.
-- site-config.json, when present, contains only the frozen operation's host initialization config. The generated consumer already applies it.
-- theme.json supplies the editable Theme v2 document. diagram.mmd supplies the diagram and its configuration.
-- options.json retains the complete Web binding request, including the selected theme and host initialization config. The Web consumer already loads them through options.json; no second manual theme.json load or configuration merge is needed.
+- site-config.json, when present, contains the Config Editor settings and applicable Playground defaults. The Rust and CLI consumers already apply it.
+- theme.json supplies the editable Theme v2 document.
+- options.json contains the complete Web binding request, including the selected theme and site settings. The Web consumer loads these settings directly.
 - The generated Rust, CLI and Web consumers retain the captured clock instant and local UTC offset. Rendering these materials later replays the original instant, including Gantt's today marker.
 - handoff.json records versions, layout, measurement and file provenance. Builtin preset IDs require a matching runtime catalog; a package version alone does not pin a source revision.
 

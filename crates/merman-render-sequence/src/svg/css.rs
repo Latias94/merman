@@ -84,8 +84,7 @@ pub(super) fn write_sequence_css(
     let final_lifeline_stroke = &theme.actor_line;
     let final_message_stroke = &theme.signal_color;
     let native_width = native.map(|theme| theme.form.stroke_width as f32);
-    let message_width =
-        native.map(|theme| format!("{}px", fmt(f64::from(theme.form.connector_width as f32))));
+    let message_width = native.map(|theme| format!("{}px", fmt(theme.connector_width())));
     let message_width = message_width.as_deref().unwrap_or("1.5");
     let final_sequence_number_fill = &theme.sequence_number;
     let final_keyword_fill = &theme.label_box_fill;
@@ -145,20 +144,18 @@ pub(super) fn write_sequence_css(
     );
     // Native SVG parsing supports exact attribute matches, not CSS suffix selectors.
     // Keep browser specificity so source themeCSS retains its browser cascade priority.
+    // The canonical open marker carries its own stroked paint in the definition.
+    if native.and_then(|theme| theme.open_marker()).is_none() {
+        let _ = write!(&mut out, r#"#{id} [id="{id}-arrowhead"] path,"#);
+    }
     let _ = write!(
         &mut out,
-        r#"#{id} [id="{id}-arrowhead"] path,#{id} [id="{id}-crosshead"] path,#{id} [id="{id}-filled-head"] path,#{id} [id="{id}-solidTopArrowHead"] path,#{id} [id="{id}-solidBottomArrowHead"] path{{fill:{final_message_stroke};stroke:{final_message_stroke};}}"#,
+        r#"#{id} [id="{id}-crosshead"] path,#{id} [id="{id}-filled-head"] path,#{id} [id="{id}-solidTopArrowHead"] path,#{id} [id="{id}-solidBottomArrowHead"] path{{fill:{final_message_stroke};stroke:{final_message_stroke};}}"#,
     );
     let _ = write!(
         &mut out,
         r#"#{id} [id="{id}-stickTopArrowHead"] path,#{id} [id="{id}-stickBottomArrowHead"] path{{stroke:{final_message_stroke};}}#{id} [id="{id}-sequencenumber"]{{fill:{final_message_stroke};}}"#,
     );
-    if prepared.native().is_some() {
-        let _ = write!(
-            &mut out,
-            r#"#{id} [id="{id}-arrowhead"] path.merman-sequence-open-arrow{{fill:none;}}"#,
-        );
-    }
     let _ = write!(
         &mut out,
         r#"#{} .sequenceNumber,#{} .sequenceNumber>tspan{{fill:{};}}"#,

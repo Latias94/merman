@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use serde_json::Value;
 
 use super::{ConfigLookup, config_f64, json_f64, value_at};
@@ -104,22 +106,28 @@ pub fn config_font_family_or_first_array_css(cfg: &(impl ConfigLookup + ?Sized))
         .unwrap_or_else(|| MERMAID_DEFAULT_FONT_FAMILY_CSS.to_owned())
 }
 
-fn json_str_or_first_array_ref(value: &Value) -> Option<&str> {
+pub(super) fn json_str_or_first_array_ref(value: &Value) -> Option<&str> {
     value
         .as_str()
         .or_else(|| value.as_array().and_then(|values| values.first()?.as_str()))
 }
 
-pub fn normalized_config_font_family(font_family: &str) -> Option<String> {
+pub(super) fn normalized_config_font_family_cow(font_family: &str) -> Option<Cow<'static, str>> {
     if matches!(
         font_family,
-        MERMAID_DEFAULT_FONT_FAMILY_CONFIG | MERMAID_DEFAULT_ROOT_FONT_FAMILY_CONFIG
+        MERMAID_DEFAULT_FONT_FAMILY_CONFIG
+            | MERMAID_DEFAULT_ROOT_FONT_FAMILY_CONFIG
+            | MERMAID_DEFAULT_FONT_FAMILY_CSS
     ) {
-        return Some(MERMAID_DEFAULT_FONT_FAMILY_CSS.to_owned());
+        return Some(Cow::Borrowed(MERMAID_DEFAULT_FONT_FAMILY_CSS));
     }
 
     let font_family = normalize_css_font_family(font_family);
-    (!font_family.is_empty()).then_some(font_family)
+    (!font_family.is_empty()).then_some(Cow::Owned(font_family))
+}
+
+pub fn normalized_config_font_family(font_family: &str) -> Option<String> {
+    normalized_config_font_family_cow(font_family).map(Cow::into_owned)
 }
 
 pub fn config_theme_or_root_font_size_px_opt(cfg: &(impl ConfigLookup + ?Sized)) -> Option<f64> {

@@ -1,5 +1,5 @@
 use merman_render_core::{
-    config::{config_f64, json_f64, value_at},
+    config::{ConfigLookup, config_f64, json_f64, value_at},
     mermaid_style::{
         is_resource_free_css_value, is_safe_css_interpolation_value,
         resolve_explicit_css_absolute_font_size_px,
@@ -21,7 +21,7 @@ impl RadarRoleFontSize {
         })
     }
 
-    fn configured(config: &serde_json::Value, key: &str, default: f64) -> Self {
+    fn configured(config: &(impl ConfigLookup + ?Sized), key: &str, default: f64) -> Self {
         let configured = value_at(config, &["radar", key])
             .or_else(|| value_at(config, &["themeVariables", "radar", key]));
         let Some(value) = configured else {
@@ -98,20 +98,25 @@ pub(crate) struct RadarCssBinding {
 }
 
 impl RadarCssBinding {
-    fn safe_color_at<'a>(config: &'a serde_json::Value, path: &[&str]) -> Option<&'a str> {
+    fn safe_color_at<'a>(
+        config: &'a (impl ConfigLookup + ?Sized),
+        path: &[&str],
+    ) -> Option<&'a str> {
         value_at(config, path)
             .and_then(serde_json::Value::as_str)
             .filter(|value| is_safe_css_interpolation_value(value))
     }
 
     pub(super) fn configured_color<'a>(
-        config: &'a serde_json::Value,
+        config: &'a (impl ConfigLookup + ?Sized),
         key: &str,
     ) -> Option<&'a str> {
         Self::safe_color_at(config, &["themeVariables", key])
     }
 
-    fn configured_axis_color(config: &serde_json::Value) -> Option<(&str, &'static str)> {
+    fn configured_axis_color(
+        config: &(impl ConfigLookup + ?Sized),
+    ) -> Option<(&str, &'static str)> {
         Self::safe_color_at(config, &["radar", "axisColor"])
             .map(|color| (color, "radar.axisColor"))
             .or_else(|| {
@@ -121,7 +126,7 @@ impl RadarCssBinding {
     }
 
     #[cfg(test)]
-    pub(crate) fn resolve(config: &serde_json::Value) -> Self {
+    pub(crate) fn resolve(config: &(impl ConfigLookup + ?Sized)) -> Self {
         Self::resolve_styles(config)
     }
 
@@ -131,7 +136,7 @@ impl RadarCssBinding {
             .unwrap_or_else(|| "16px".to_owned())
     }
 
-    pub(super) fn resolve_styles(config: &serde_json::Value) -> Self {
+    pub(super) fn resolve_styles(config: &(impl ConfigLookup + ?Sized)) -> Self {
         let color = |key: &str, fallback: &str| {
             Self::configured_color(config, key)
                 .unwrap_or(fallback)

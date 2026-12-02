@@ -42,7 +42,8 @@ fn shoal_preserves_a_class_sharing_its_name_with_a_namespace() {
             panic!("expected one namespace")
         };
         let class = layout.nodes.iter().find(|node| node.id == "Core").unwrap();
-        assert_eq!(namespace.id, "Core");
+        assert_eq!(namespace.id, "Core-namespace");
+        assert_eq!(namespace.title, "Core");
         assert_eq!(layout.nodes.len(), if belongs_to_core { 1 } else { 2 });
         let (x0, y0, x1, y1) = rect_from_cluster(namespace);
         let frame = Rect::new(x0, y0, x1, y1);
@@ -71,7 +72,7 @@ fn shoal_preserves_a_class_sharing_its_name_with_a_namespace() {
         let root_id = doc.root_element().attribute("id").unwrap();
         for id in [
             format!("{root_id}-{class_dom_id}"),
-            format!("{root_id}-Core"),
+            format!("{root_id}-Core-namespace"),
         ] {
             assert_eq!(
                 doc.descendants()
@@ -115,9 +116,9 @@ fn shoal_keeps_a_member_class_and_the_same_named_root_namespace_separate() {
             let (x0, y0, x1, y1) = rect_from_node(node);
             Rect::new(x0, y0, x1, y1)
         };
-        assert!(frame("A").intersect(frame("B")).is_zero_area());
+        assert!(frame("A").intersect(frame("B-namespace")).is_zero_area());
         assert!(frame("A").contains_rect(leaf("B")));
-        assert!(frame("B").contains_rect(leaf("D")));
+        assert!(frame("B-namespace").contains_rect(leaf("D")));
         for (edge, (from, to)) in layout.edges.iter().zip([("B", "D"), ("D", "B")]) {
             assert_eq!((edge.from.as_str(), edge.to.as_str()), (from, to));
             assert!(edge.from_cluster.is_none() && edge.to_cluster.is_none());
@@ -171,7 +172,8 @@ fn shoal_class_namespace_id_stays_unique_when_it_matches_a_class_dom_id() {
 
 #[cfg(feature = "layout-shoal")]
 fn namespace_inheritance_stress_layout() -> ClassDiagramLayout {
-    use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Appearance, NativeTheme};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let parsed = parse_class(include_str!(
         "../../../fixtures/_verification/shoal-stress/mmd/S97_class_massive_inheritance_generics_handdrawn.mmd"
@@ -402,8 +404,9 @@ classDiagram
 #[test]
 fn shoal_class_multiplicity_stays_with_its_own_arrow_on_a_busy_face() {
     use kurbo::{Line, ParamCurveNearest, Point, Rect};
-    use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Appearance, NativeTheme};
     use merman_render_graph::class::class_canonical_marker;
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let source = r#"---
 config:
@@ -510,7 +513,8 @@ Gateway ..> PostgresRepo : healthcheck
 #[test]
 fn shoal_class_keeps_six_parallel_cardinalities_near_their_ports() {
     use kurbo::{Point, Rect};
-    use merman_render::theme::{Appearance, BuiltinPreset, NativeTheme, ThemeCompiler};
+    use merman_render::theme::{Appearance, NativeTheme};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
     let parsed = parse_class(
         r#"---

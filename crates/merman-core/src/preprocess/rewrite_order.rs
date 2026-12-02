@@ -5,10 +5,8 @@ pub(super) use merman_core_preprocess::MAX_CONFIG_REWRITE_DEPTH as MAX_REWRITE_D
 use merman_core_preprocess::directives::{
     MAX_DIRECTIVE_CONFIG_PARSE_BYTES, read_ordered_init_directive_controlled,
 };
-use merman_core_preprocess::frontmatter::{
-    FrontmatterFields, parse_frontmatter_insert_order_json, read_ordered_frontmatter_controlled,
-};
-use merman_core_preprocess::yaml::YamlInsertOrder;
+use merman_core_preprocess::frontmatter::parse_frontmatter_order_json;
+use merman_core_preprocess::yaml::{YamlConfigReplacement, YamlInsertOrder};
 use merman_model::config::values_equal_controlled;
 use merman_model::json::clone_value_nonrecursive_controlled;
 use merman_model::json::ordered::OrderedJson;
@@ -38,12 +36,11 @@ impl FrontmatterInsertOrder {
     }
 
     pub fn estimated_owned_heap_bytes(&self) -> usize {
-        let size = |text: &str| text.len().saturating_add(2 * std::mem::size_of::<usize>());
         let compatibility = match &self.compatibility {
-            YamlInsertOrder::Captured(json) => size(json),
+            YamlInsertOrder::Captured(json) => owned_text_bytes(json),
             YamlInsertOrder::NoRoutes | YamlInsertOrder::ExceededBudget => 0,
         };
-        compatibility.saturating_add(self.display_mode.as_deref().map_or(0, size))
+        compatibility.saturating_add(self.display_mode.as_deref().map_or(0, owned_text_bytes))
     }
 
     fn compatible_order_controlled(
@@ -71,7 +68,7 @@ impl FrontmatterInsertOrder {
         {
             return Ok(None);
         }
-        let Some(order) = parse_frontmatter_insert_order_json(json) else {
+        let Some(order) = parse_frontmatter_order_json(json) else {
             return Ok(None);
         };
         let Some(compatibility) = clone_value_nonrecursive_controlled(
@@ -84,13 +81,57 @@ impl FrontmatterInsertOrder {
             return Ok(None);
         };
         let mut replay = MermaidConfig::from_value(compatibility);
-        replay.deep_merge(config);
+        replay.deep_merge_controlled(config, control)?;
         crate::config::mirror_legacy_font_family_into_theme_variables(&mut replay);
         if let Some(mode) = display_mode {
             replay.set_value("gantt.displayMode", Value::String(mode.to_owned()));
         }
         let equal = values_equal_controlled(replay.as_value(), config, Some(control))?;
         Ok(equal.then_some(order))
+    }
+}
+
+fn owned_text_bytes(text: &str) -> usize {
+    text.len().saturating_add(2 * std::mem::size_of::<usize>())
+}
+
+/// Original-source replacement range and bounded order evidence for an explicit `config` value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrontmatterConfigReplacement {
+    pub(super) value_span: SourceSpan,
+    ordered_config: Arc<str>,
+    order: FrontmatterInsertOrder,
+}
+
+impl FrontmatterConfigReplacement {
+    pub(super) fn from_yaml_capture(
+        replacement: YamlConfigReplacement,
+        display_mode: Option<&str>,
+    ) -> Option<Self> {
+        Some(Self {
+            value_span: replacement.value_span,
+            ordered_config: replacement.ordered_config,
+            order: FrontmatterInsertOrder::from_yaml_capture(
+                replacement.compatibility,
+                display_mode,
+            )?,
+        })
+    }
+
+    pub const fn value_span(&self) -> SourceSpan {
+        self.value_span
+    }
+
+    pub fn estimated_owned_heap_bytes(&self) -> usize {
+        owned_text_bytes(&self.ordered_config)
+            .saturating_add(self.order.estimated_owned_heap_bytes())
+    }
+
+    fn config_order(&self, max_bytes: usize, max_nesting_depth: usize) -> Option<OrderedJson> {
+        if max_nesting_depth != MAX_REWRITE_DEPTH || self.ordered_config.len() > max_bytes {
+            return None;
+        }
+        parse_frontmatter_order_json(&self.ordered_config)
     }
 }
 
@@ -112,12 +153,15 @@ pub enum FrontmatterRewrite<'a> {
         /// Authored overrides already bounded by the caller's migration budget.
         config: &'a Value,
     },
-    Replace(SourceSpan),
+    Replace {
+        frontmatter: &'a FrontmatterConfigReplacement,
+        config: &'a Value,
+    },
 }
 
 /// Authored order hints for a frontmatter code action. The original parse owns the values.
 pub struct SourceConfigRewriteOrder {
-    pub frontmatter: Option<OrderedJson>,
+    pub frontmatter_config: Option<OrderedJson>,
     pub compatibility_config: OrderedJson,
     pub directives: Vec<(OrderedJson, Value)>,
 }
@@ -138,23 +182,24 @@ pub fn source_config_rewrite_order_controlled(
     if directives.len() > MAX_REWRITE_DIRECTIVES {
         return Ok(None);
     }
-    let (frontmatter, compatibility_config) = match frontmatter {
-        FrontmatterRewrite::Replace(span) => {
-            let Some(text) = source
-                .get(span.start..span.end)
-                .filter(|s| s.len() <= max_bytes)
+    let (frontmatter_config, compatibility_config) = match frontmatter {
+        FrontmatterRewrite::Replace {
+            frontmatter,
+            config,
+        } => {
+            let Some(order) = frontmatter.config_order(max_bytes, max_nesting_depth) else {
+                return Ok(None);
+            };
+            let Some(compatibility) = frontmatter.order.compatible_order_controlled(
+                config,
+                max_bytes,
+                max_nesting_depth,
+                control,
+            )?
             else {
                 return Ok(None);
             };
-            let Some(fields) =
-                read_ordered_frontmatter_controlled(text, max_bytes, max_nesting_depth, control)?
-            else {
-                return Ok(None);
-            };
-            let compatibility = fields
-                .as_ref()
-                .map_or_else(empty_order, FrontmatterFields::project_compatibility_order);
-            (fields, compatibility)
+            (Some(order), compatibility)
         }
         FrontmatterRewrite::Insert {
             frontmatter,
@@ -211,7 +256,7 @@ pub fn source_config_rewrite_order_controlled(
     }
     control.checkpoint()?;
     Ok(Some(SourceConfigRewriteOrder {
-        frontmatter,
+        frontmatter_config,
         compatibility_config,
         directives: directive_order,
     }))

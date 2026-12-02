@@ -122,16 +122,19 @@ pub fn layout(
             if allow_dagre_retry {
                 work.charge(super::requirement_layout_work_units(model))?;
                 let measured = measure_requirement(model, config, measurer, settings, work)?;
-                let mut control = merman_render_core::layout_work::OperationLayoutWorkControl::new(
-                    Arc::clone(work),
-                );
-                let mut fallback = super::dagre::layout(
-                    &model.relationships,
-                    measured,
-                    settings,
-                    measurer,
-                    &mut control,
-                )?;
+                let mut fallback =
+                    merman_render_core::layout_work::OperationLayoutWorkControl::scope(
+                        Arc::clone(work),
+                        |control| {
+                            super::dagre::layout(
+                                &model.relationships,
+                                measured,
+                                settings,
+                                measurer,
+                                control,
+                            )
+                        },
+                    )?;
                 fallback.layered = Some(Paint::DagreFallback);
                 return Ok(fallback);
             }

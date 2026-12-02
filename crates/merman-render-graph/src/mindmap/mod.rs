@@ -1,13 +1,16 @@
 //! Mindmap labels, layout projections, theme binding, and balanced SVG emission.
 
-use merman_model::presentation::PresentationConfig;
 use merman_model::{OperationControl, OperationControlResult};
+use merman_model::{family::DiagramFamilyId, presentation::PresentationConfig};
 use merman_render_core::config::config_f64_css_px;
 use merman_render_core::{
     Bounds, Error, LayoutCluster, LayoutEdge, LayoutNode, RenderCapability, Result, config, html,
     icon_registry::IconRegistry,
     layout_work::OperationLayoutWorkControl,
-    math::{self, MathRenderer},
+    math::{
+        self, MathRenderer, PrepareMathLabelRequest, PreparedMathEvidenceLease, PreparedMathLabel,
+        PreparedMathOccurrenceId,
+    },
     mermaid_style::native_typography::unsupported_retained_html_style,
     resources::{self, OperationWorkMeter, RenderResourcePolicy},
     swimlane::OutlineSizeResolver,
@@ -77,6 +80,12 @@ pub(crate) fn mindmap_node_look<'a>(
 type MindmapModel = merman_model::families::mindmap::MindmapDiagramRenderModel;
 type MindmapNodeModel = merman_model::families::mindmap::MindmapDiagramRenderNode;
 type MindmapEdgeModel = merman_model::families::mindmap::MindmapDiagramRenderEdge;
+
+fn mindmap_node_is_root(node: &MindmapNodeModel) -> bool {
+    node.css_classes
+        .split_whitespace()
+        .any(|class| class == "section-root")
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MindmapDiagramLayout {
@@ -162,12 +171,18 @@ pub struct MindmapPreparedArtifact {
     layout: MindmapDiagramLayout,
     appearance: MindmapAppearance,
     prepared_labels: MindmapPreparedLabels,
+    math_evidence: PreparedMathEvidenceLease,
     routing: MindmapEdgeRouting,
 }
 
 impl MindmapPreparedArtifact {
     pub const fn layout(&self) -> &MindmapDiagramLayout {
         &self.layout
+    }
+
+    #[doc(hidden)]
+    pub fn math_evidence(&self) -> PreparedMathEvidenceLease {
+        self.math_evidence.clone()
     }
 }
 
@@ -179,6 +194,7 @@ impl MindmapPreparedArtifact {
 #[derive(Debug, Default)]
 pub(crate) struct MindmapPreparedLabels {
     labels: BTreeMap<String, MindmapPreparedLabel>,
+    math: BTreeMap<String, MindmapPreparedMath>,
     icons: BTreeMap<String, MindmapIconLabel>,
     icon_registry: Option<IconRegistry>,
 }
@@ -198,6 +214,12 @@ struct MindmapPreparedLabel {
     _retained_reservation: resources::PreparedTextRetainedReservation,
 }
 
+#[derive(Debug)]
+struct MindmapPreparedMath {
+    label: Arc<PreparedMathLabel>,
+    _retained: resources::PreparedTextRetainedReservation,
+}
+
 impl MindmapPreparedLabels {
     pub(crate) fn prepare(
         model: &MindmapModel,
@@ -205,7 +227,7 @@ impl MindmapPreparedLabels {
         work_meter: &Arc<resources::OperationWorkMeter>,
     ) -> Result<Self> {
         let mut prepared = Self::default();
-        if !config::config_effective_html_labels(config.as_value()) {
+        if !config::config_effective_html_labels(config) {
             return Ok(prepared);
         }
         for node in &model.nodes {
@@ -220,7 +242,10 @@ impl MindmapPreparedLabels {
     }
 
     pub(crate) fn xhtml_for(&self, node_id: &str) -> Option<&str> {
-        self.labels.get(node_id).map(|label| label.xhtml.as_str())
+        self.math
+            .get(node_id)
+            .map(|math| math.label.browser_xhtml())
+            .or_else(|| self.labels.get(node_id).map(|label| label.xhtml.as_str()))
     }
 }
 
@@ -741,163 +766,225 @@ fn prepare_mindmap_attempt(
     };
     let text_style = appearance.text_style();
     let backend = &context.backend;
-    let work_meter = Arc::clone(context.work_meter);
-    let mut work = OperationLayoutWorkControl::new(Arc::clone(&work_meter));
-    let adapter_work = mindmap_layout_adapter_work(
-        model,
-        matches!(backend, MindmapLayoutBackend::TidyTree),
-        &work,
-    )?;
-    work.charge_adapter(adapter_work)?;
-
-    let effective_config = config.as_value();
-    let text_measurer = context.text_measurer;
-    let math_renderer = context.math_renderer;
-
-    let mut nodes: Vec<LayoutNode> = Vec::with_capacity(model.nodes.len());
-    let mut prepared_labels = MindmapPreparedLabels::prepare(model, config, &work_meter)?;
-    // Mermaid's Mindmap DB emits nodes in parser preorder, and Cytoscape consumes that order
-    // directly. The typed model already preserves it; re-sorting numeric-looking ids here added
-    // O(N log N) work and changed the geometry of manually constructed source-order models.
-    for n in &model.nodes {
-        work_meter.checkpoint(merman_model::OperationPhase::Layout)?;
-        let (mut label_width, mut label_height) = mindmap_label_bbox_px_with_math(
-            &n.label,
-            text_measurer,
-            text_style,
-            mindmap_label_wrapping_width_px(n, effective_config),
-            config,
-            math_renderer,
-            prepared_labels.xhtml_for(&n.id),
-            context.create_text_layout,
-        )?;
-        if let Some((registry, icon)) = icon_registry.zip(n.icon.as_deref()) {
-            work.charge_adapter(icon.len())?;
-            if registry.resolve_icon(icon, None).is_some() {
-                prepared_labels.icons.insert(
-                    n.id.clone(),
-                    MindmapIconLabel {
-                        text_width: label_width,
-                        text_height: label_height,
-                    },
-                );
-                label_width += ICON_SIZE + ICON_GAP;
-                label_height = label_height.max(ICON_SIZE);
-            }
-        }
-        let (width, height, label_width, label_height) = mindmap_node_dimensions_from_label_bbox(
-            n,
-            label_width,
-            label_height,
-            mindmap_node_look(&n.look, effective_config),
-        );
-
-        nodes.push(LayoutNode {
-            id: n.id.clone(),
-            // Mermaid mindmap uses Cytoscape COSE-Bilkent and initializes node positions at (0,0).
-            // We keep that behavior so `manatee` can reproduce upstream placements deterministically.
-            x: 0.0,
-            y: 0.0,
-            width: width.max(1.0),
-            height: height.max(1.0),
-            is_cluster: false,
-            label_width: Some(label_width.max(0.0)),
-            label_height: Some(label_height.max(0.0)),
-        });
-    }
-    if !prepared_labels.icons.is_empty() {
-        prepared_labels.icon_registry = icon_registry.cloned();
-    }
-    let mut id_to_idx: rustc_hash::FxHashMap<&str, usize> =
-        rustc_hash::FxHashMap::with_capacity_and_hasher(nodes.len(), Default::default());
-    for (idx, n) in nodes.iter().enumerate() {
-        id_to_idx.insert(n.id.as_str(), idx);
-    }
-
-    let mut edge_indices: Vec<(usize, usize)> = Vec::with_capacity(model.edges.len());
-    for e in &model.edges {
-        let Some(&a) = id_to_idx.get(e.start.as_str()) else {
-            return Err(Error::InvalidModel {
-                message: format!("edge start node not found: {}", e.start),
-            }
-            .into());
-        };
-        let Some(&b) = id_to_idx.get(e.end.as_str()) else {
-            return Err(Error::InvalidModel {
-                message: format!("edge end node not found: {}", e.end),
-            }
-            .into());
-        };
-        edge_indices.push((a, b));
-    }
-
-    let (layout, routing) = match backend {
-        #[cfg(feature = "layout-grid")]
-        MindmapLayoutBackend::Grid => {
-            let (layout, paint) = grid::layout(model, nodes, &edge_indices, config, &work_meter)?;
-            (layout, MindmapEdgeRouting::Grid(paint))
-        }
-        #[cfg(feature = "layout-layered")]
-        MindmapLayoutBackend::Layered { .. } => {
-            let (layout, paint) =
-                layered::layout(model, nodes, &edge_indices, config, &work_meter)?;
-            (layout, MindmapEdgeRouting::Layered(paint))
-        }
-        MindmapLayoutBackend::Swimlane(outline) => (
-            registered::swimlane(model, nodes, config, work_meter, *outline)?,
-            MindmapEdgeRouting::Swimlane,
-        ),
-        #[cfg(feature = "layout-dagre")]
-        MindmapLayoutBackend::Dagre => (
-            registered::dagre(model, nodes, effective_config, &mut work)?,
-            MindmapEdgeRouting::Dagre,
-        ),
-        #[cfg(feature = "layout-elk")]
-        MindmapLayoutBackend::Elk {
-            algorithm,
-            operation_seed,
-        } => (
-            registered::elk(
+    let (layout, routing, prepared_labels) = OperationLayoutWorkControl::try_scope(
+        Arc::clone(context.work_meter),
+        |work| -> std::result::Result<_, MindmapAttemptError> {
+            let adapter_work = mindmap_layout_adapter_work(
                 model,
-                nodes,
-                effective_config,
-                *algorithm,
-                *operation_seed,
-                &mut work,
-            )?,
-            MindmapEdgeRouting::Elk,
-        ),
-        #[cfg(feature = "layout-cytoscape")]
-        MindmapLayoutBackend::CoseBilkent => (
-            registered::cose_bilkent(model, nodes, &edge_indices, &mut work)?,
-            MindmapEdgeRouting::CoseBilkent,
-        ),
-        MindmapLayoutBackend::TidyTree => {
-            let edges = tidy_tree::layout(
-                &mut nodes,
-                &model.nodes,
-                &model.edges,
-                &edge_indices,
-                native_theme.is_some(),
-                work_meter.as_ref(),
+                matches!(backend, MindmapLayoutBackend::TidyTree),
+                work,
             )?;
-            let bounds = compute_bounds(&nodes, &edges);
-            (
-                MindmapDiagramLayout {
-                    swimlane_lanes: Vec::new(),
-                    nodes,
-                    edges,
-                    bounds,
-                },
-                MindmapEdgeRouting::TidyTree,
-            )
-        }
-        MindmapLayoutBackend::Unavailable(error) => return Err(error().into()),
-    };
+            work.charge_adapter(adapter_work)?;
+
+            let effective_config = config.as_value();
+            let text_measurer = context.text_measurer;
+            let math_renderer = context.math_renderer;
+
+            let mut nodes: Vec<LayoutNode> = Vec::with_capacity(model.nodes.len());
+            let mut prepared_labels = work
+                .with_direct_meter(|meter| MindmapPreparedLabels::prepare(model, config, meter))?;
+            let html_labels = config::config_effective_html_labels(effective_config);
+            let math_renderer_for_html = math_renderer.filter(|_| html_labels);
+            // Mermaid's Mindmap DB emits nodes in parser preorder, and Cytoscape consumes that order
+            // directly. The typed model already preserves it; re-sorting numeric-looking ids here added
+            // O(N log N) work and changed the geometry of manually constructed source-order models.
+            for (index, n) in model.nodes.iter().enumerate() {
+                work.checkpoint()?;
+                let wrap_width = mindmap_label_wrapping_width_px(n, effective_config);
+                let formula = if let Some(renderer) = math_renderer_for_html
+                    && math::contains_delimited_math(&n.label)
+                {
+                    let occurrence = PreparedMathOccurrenceId::indexed(
+                        DiagramFamilyId::MINDMAP,
+                        "node-label",
+                        index,
+                    );
+                    let owner_bytes = std::mem::size_of::<(String, MindmapPreparedMath)>()
+                        .saturating_add(std::mem::size_of::<usize>())
+                        .saturating_add(n.id.len());
+                    let ink = appearance.html_label_ink(n);
+                    let request = PrepareMathLabelRequest::flowchart(
+                        mindmap_label_text_for_layout(&n.label),
+                        config,
+                        text_style,
+                        &ink,
+                        Some(wrap_width),
+                        WrapMode::HtmlLike,
+                    )
+                    .with_text_measurer(text_measurer)
+                    .with_occurrence_id(&occurrence)
+                    .with_owner_retained_bytes(owner_bytes);
+                    work.prepare_renderer_owned_math_label(renderer, request)?
+                        .map(|label| {
+                            let retained = work.reserve_prepared_text_retained_bytes(
+                                label.retained_bytes().saturating_add(owner_bytes),
+                            )?;
+                            Ok::<_, Error>(MindmapPreparedMath {
+                                label,
+                                _retained: retained,
+                            })
+                        })
+                        .transpose()?
+                } else {
+                    None
+                };
+                let (mut label_width, mut label_height) = if let Some(formula) = formula {
+                    let metrics = formula.label.metrics();
+                    prepared_labels.math.insert(n.id.clone(), formula);
+                    (metrics.width.max(0.0), metrics.height.max(0.0))
+                } else {
+                    mindmap_label_bbox_px_with_math(
+                        &n.label,
+                        text_measurer,
+                        text_style,
+                        wrap_width,
+                        config,
+                        math_renderer,
+                        prepared_labels.xhtml_for(&n.id),
+                        context.create_text_layout,
+                    )?
+                };
+                if let Some((registry, icon)) = icon_registry.zip(n.icon.as_deref()) {
+                    work.charge_adapter(icon.len())?;
+                    if registry.resolve_icon(icon, None).is_some() {
+                        prepared_labels.icons.insert(
+                            n.id.clone(),
+                            MindmapIconLabel {
+                                text_width: label_width,
+                                text_height: label_height,
+                            },
+                        );
+                        label_width += ICON_SIZE + ICON_GAP;
+                        label_height = label_height.max(ICON_SIZE);
+                    }
+                }
+                let (width, height, label_width, label_height) =
+                    mindmap_node_dimensions_from_label_bbox(
+                        n,
+                        label_width,
+                        label_height,
+                        mindmap_node_look(&n.look, effective_config),
+                    );
+
+                nodes.push(LayoutNode {
+                    id: n.id.clone(),
+                    // Mermaid mindmap uses Cytoscape COSE-Bilkent and initializes node positions at (0,0).
+                    // We keep that behavior so `manatee` can reproduce upstream placements deterministically.
+                    x: 0.0,
+                    y: 0.0,
+                    width: width.max(1.0),
+                    height: height.max(1.0),
+                    is_cluster: false,
+                    label_width: Some(label_width.max(0.0)),
+                    label_height: Some(label_height.max(0.0)),
+                });
+            }
+            if !prepared_labels.icons.is_empty() {
+                prepared_labels.icon_registry = icon_registry.cloned();
+            }
+            let mut id_to_idx: rustc_hash::FxHashMap<&str, usize> =
+                rustc_hash::FxHashMap::with_capacity_and_hasher(nodes.len(), Default::default());
+            for (idx, n) in nodes.iter().enumerate() {
+                id_to_idx.insert(n.id.as_str(), idx);
+            }
+
+            let mut edge_indices: Vec<(usize, usize)> = Vec::with_capacity(model.edges.len());
+            for e in &model.edges {
+                let Some(&a) = id_to_idx.get(e.start.as_str()) else {
+                    return Err(Error::InvalidModel {
+                        message: format!("edge start node not found: {}", e.start),
+                    }
+                    .into());
+                };
+                let Some(&b) = id_to_idx.get(e.end.as_str()) else {
+                    return Err(Error::InvalidModel {
+                        message: format!("edge end node not found: {}", e.end),
+                    }
+                    .into());
+                };
+                edge_indices.push((a, b));
+            }
+
+            let (layout, routing) = match backend {
+                #[cfg(feature = "layout-grid")]
+                MindmapLayoutBackend::Grid => work.with_direct_meter(|meter| {
+                    let (layout, paint) = grid::layout(model, nodes, &edge_indices, config, meter)?;
+                    Ok((layout, MindmapEdgeRouting::Grid(paint)))
+                })?,
+                #[cfg(feature = "layout-layered")]
+                MindmapLayoutBackend::Layered { .. } => work.try_with_direct_meter(|meter| {
+                    let (layout, paint) =
+                        layered::layout(model, nodes, &edge_indices, config, meter)?;
+                    Ok::<_, MindmapAttemptError>((layout, MindmapEdgeRouting::Layered(paint)))
+                })?,
+                MindmapLayoutBackend::Swimlane(outline) => work.with_direct_meter(|meter| {
+                    Ok((
+                        registered::swimlane(model, nodes, config, Arc::clone(meter), *outline)?,
+                        MindmapEdgeRouting::Swimlane,
+                    ))
+                })?,
+                #[cfg(feature = "layout-dagre")]
+                MindmapLayoutBackend::Dagre => (
+                    registered::dagre(model, nodes, effective_config, work)?,
+                    MindmapEdgeRouting::Dagre,
+                ),
+                #[cfg(feature = "layout-elk")]
+                MindmapLayoutBackend::Elk {
+                    algorithm,
+                    operation_seed,
+                } => (
+                    registered::elk(
+                        model,
+                        nodes,
+                        effective_config,
+                        *algorithm,
+                        *operation_seed,
+                        work,
+                    )?,
+                    MindmapEdgeRouting::Elk,
+                ),
+                #[cfg(feature = "layout-cytoscape")]
+                MindmapLayoutBackend::CoseBilkent => (
+                    registered::cose_bilkent(model, nodes, &edge_indices, work)?,
+                    MindmapEdgeRouting::CoseBilkent,
+                ),
+                MindmapLayoutBackend::TidyTree => work.with_direct_meter(|meter| {
+                    let edges = tidy_tree::layout(
+                        &mut nodes,
+                        &model.nodes,
+                        &model.edges,
+                        &edge_indices,
+                        native_theme.is_some(),
+                        meter.as_ref(),
+                    )?;
+                    let bounds = compute_bounds(&nodes, &edges);
+                    Ok((
+                        MindmapDiagramLayout {
+                            swimlane_lanes: Vec::new(),
+                            nodes,
+                            edges,
+                            bounds,
+                        },
+                        MindmapEdgeRouting::TidyTree,
+                    ))
+                })?,
+                MindmapLayoutBackend::Unavailable(error) => return Err(error().into()),
+            };
+            Ok((layout, routing, prepared_labels))
+        },
+    )?;
+    let math_evidence = PreparedMathEvidenceLease::for_labels(
+        prepared_labels
+            .math
+            .values()
+            .map(|math| (math.label.as_ref(), 1)),
+        context.work_meter,
+    )?;
     Ok(MindmapPreparedArtifact {
         layout,
         appearance,
         prepared_labels,
+        math_evidence,
         routing,
     })
 }

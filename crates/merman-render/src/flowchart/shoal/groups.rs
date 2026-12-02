@@ -31,14 +31,15 @@ pub(super) fn bundle_faces(
     let root_horizontal = horizontal(graph.direction);
     let root = [!root_horizontal || fit_width, root_horizontal];
     work.charge_adapter(graph.groups.len())?;
-    let mut faces = vec![None; graph.groups.len()];
-    let mut visited = vec![false; graph.groups.len()];
-    let mut path = Vec::new();
+    let mut faces = work.try_filled(graph.groups.len(), [false; 2])?;
+    let mut visited = work.try_filled(graph.groups.len(), false)?;
+    let mut path = work.try_vec_with_capacity(graph.groups.len())?;
     for index in 0..faces.len() {
         let mut next = Some(index);
         let mut inherited = loop {
             let Some(group) = next else { break root };
-            if let Some(axes) = faces[group] {
+            let axes = faces[group];
+            if axes[0] || axes[1] {
                 break axes;
             }
             if visited[group] {
@@ -54,10 +55,10 @@ pub(super) fn bundle_faces(
             if let Some(direction) = graph.groups[group].direction {
                 inherited[usize::from(horizontal(direction))] = true;
             }
-            faces[group] = Some(inherited);
+            faces[group] = inherited;
         }
     }
-    Ok(faces.into_iter().map(|face| face.unwrap_or(root)).collect())
+    Ok(faces)
 }
 
 fn title_position(raw: &str) -> Option<TitlePosition> {
@@ -189,9 +190,10 @@ fn shape_directions(
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Vec<Direction>> {
     work.charge_adapter(graph.groups.len())?;
-    let mut resolved = Vec::from_iter(graph.groups.iter().map(|group| group.direction));
-    let mut visited = vec![false; resolved.len()];
-    let mut path = Vec::new();
+    let mut resolved = work.try_vec_with_capacity(graph.groups.len())?;
+    resolved.extend(graph.groups.iter().map(|group| group.direction));
+    let mut visited = work.try_filled(resolved.len(), false)?;
+    let mut path = work.try_vec_with_capacity(resolved.len())?;
     for start in 0..resolved.len() {
         let mut next = Some(start);
         let direction = loop {
@@ -213,10 +215,13 @@ fn shape_directions(
             resolved[group] = Some(direction);
         }
     }
-    Ok(resolved
-        .into_iter()
-        .map(|dir| dir.unwrap_or(graph.direction))
-        .collect())
+    let mut directions = work.try_vec_with_capacity(resolved.len())?;
+    directions.extend(
+        resolved
+            .into_iter()
+            .map(|dir| dir.unwrap_or(graph.direction)),
+    );
+    Ok(directions)
 }
 
 pub(super) fn project(
@@ -314,12 +319,9 @@ fn agentflow_title_pressure(
 ) -> Result<Vec<bool>> {
     let pitch = merman_layout_shoal::Spacing::default().port_pitch;
     work.charge_adapter(work.checked_add(solved.groups.len(), solved.border_stitches.len())?)?;
-    let mut pressure: Vec<_> = solved
-        .groups
-        .iter()
-        .map(|group| group.title_struck)
-        .collect();
-    let mut lanes = Vec::new();
+    let mut pressure = work.try_vec_with_capacity(solved.groups.len())?;
+    pressure.extend(solved.groups.iter().map(|group| group.title_struck));
+    let mut lanes = work.try_vec_with_capacity(solved.border_stitches.len())?;
     for stitch in &solved.border_stitches {
         work.charge_adapter(0)?;
         if stitch.side != Side::Top || solved.groups[stitch.group as usize].title.is_none() {

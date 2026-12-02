@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "repos": {
     "mermaid": {
-      "path": "repo-ref/mermaid-12.4.0",
+      "path": "repo-ref/mermaid-12.4.1",
       "url": "https://github.com/mermaid-js/mermaid.git",
-      "ref": "mermaid@12.4.0",
-      "commit": "9f93a44a36e46a36b1379f9de72fb1ee5684ee3f"
+      "ref": "mermaid@12.4.1",
+      "commit": "9667c1be1b0735890aa3d2663b4bc3a9cd5be613"
     },
     "monaqa-tree-sitter-mermaid": {
       "path": "repo-ref/tree-sitter-mermaid-monaqa",

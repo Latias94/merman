@@ -7,7 +7,9 @@ use super::actors::{
 use super::arrowhead::write_arrowhead_def;
 use super::frames::{SequenceFrameRenderOptions, render_sequence_backgrounds};
 use super::interactions::{SequenceInteractionRenderContext, render_sequence_interaction_overlays};
-use super::messages::{SequenceMessageRenderContext, render_sequence_messages};
+use super::messages::{
+    SequenceMessagePaintPlan, SequenceMessageRenderContext, render_sequence_messages,
+};
 use super::prelude::*;
 use super::root::write_sequence_svg_root_open;
 use super::settings::SequenceRenderSettings;
@@ -16,6 +18,7 @@ use crate::activation::SequenceActivationPlan;
 use kurbo::{Rect, Shape};
 use merman_render_core::{
     LayoutEdge,
+    svg_css::scoped_svg_id,
     svg_output::XmlTextOutput,
     theme_svg::{NEO_SHADOW_OFFSET_PX, elevation as elevation_svg},
 };
@@ -148,12 +151,23 @@ impl SequenceDefsPlan {
         out: &mut impl SvgOutput,
         id: SvgDiagramId<'_>,
         marker: MarkerStyle,
+        messages: &SequenceMessagePaintPlan,
+        ink: &str,
     ) -> Result<()> {
         let Some((start, end)) = self.native_arrowhead else {
             return self.write_base(out, id);
         };
         self.base.write(out, 0..start, id)?;
-        write_arrowhead_def(out, id, marker)?;
+        if let Some(spec) = messages.open_marker {
+            if messages.uses_open_marker {
+                out.push_str("<defs>");
+                spec.write_definition(out, scoped_svg_id(id, "arrowhead"), ink)?;
+                out.push_str("</defs>");
+                out.checkpoint()?;
+            }
+        } else {
+            write_arrowhead_def(out, id, marker)?;
+        }
         self.base.write(out, end..self.base.fragment.len(), id)?;
         self.extra.write(out, 0..self.extra.fragment.len(), id)
     }
@@ -213,11 +227,11 @@ pub fn render_parity(request: SequenceSvgRequest<'_>) -> Result<root_svg::Rooted
         checkpoints.checkpoint_loop(edge_index)?;
         edges_by_id.insert(edge.id.as_str(), edge);
     }
-    let message_paint = super::messages::SequenceMessagePaintPlan::prepare(
+    let message_paint = SequenceMessagePaintPlan::prepare(
         model,
         &nodes_by_id,
         &edges_by_id,
-        native.map(|theme| theme.form.connector_width as f32),
+        native,
         settings.right_angles,
         settings.actor_height,
         checkpoints,
@@ -268,6 +282,9 @@ pub fn render_parity(request: SequenceSvgRequest<'_>) -> Result<root_svg::Rooted
         defer_paint_bounds,
     )?;
 
+    let security_level_loose =
+        merman_render_core::config::ResolvedRootConfig::from_presentation(sanitize_config)
+            .is_security_level_loose();
     {
         let actor_ctx = SequenceActorRenderContext {
             rect_style: actor_rect_style,
@@ -275,7 +292,7 @@ pub fn render_parity(request: SequenceSvgRequest<'_>) -> Result<root_svg::Rooted
             diagram_id,
             compat,
             native: native.is_some(),
-            security_level_loose: sanitize_config.get_str("securityLevel") == Some("loose"),
+            security_level_loose,
             nodes_by_id: &nodes_by_id,
             edges_by_id: &edges_by_id,
             math_sidecar: prepared.math_sidecar(),
@@ -331,7 +348,13 @@ pub fn render_parity(request: SequenceSvgRequest<'_>) -> Result<root_svg::Rooted
     out.checkpoint()?;
     // Mermaid's sequence output includes a shared set of <defs> for icons/markers.
     if let Some(native) = native {
-        SEQUENCE_DEFS.write_native(&mut out, diagram_id, native.form.marker_style)?;
+        SEQUENCE_DEFS.write_native(
+            &mut out,
+            diagram_id,
+            native.form.marker_style,
+            &message_paint,
+            &compat.signal_color,
+        )?;
     } else {
         SEQUENCE_DEFS.write_base(&mut out, diagram_id)?;
     }
@@ -396,7 +419,7 @@ pub fn render_parity(request: SequenceSvgRequest<'_>) -> Result<root_svg::Rooted
         diagram_id,
         compat,
         native: native.is_some(),
-        security_level_loose: sanitize_config.get_str("securityLevel") == Some("loose"),
+        security_level_loose,
         nodes_by_id: &nodes_by_id,
         edges_by_id: &edges_by_id,
         math_sidecar: prepared.math_sidecar(),
@@ -442,11 +465,11 @@ pub fn render_parity(request: SequenceSvgRequest<'_>) -> Result<root_svg::Rooted
         &mut out,
         model,
         &nodes_by_id,
-        sanitize_config,
         SequenceActorPopupOptions {
             is_neo: compat.is_neo,
             force_menus: settings.force_menus,
             mirror_actors: settings.mirror_actors,
+            security_level_loose,
             actor_text_style: &settings.actor_text_style,
         },
         prepared,
@@ -514,6 +537,7 @@ fn write_native_actor_depths(
         return Ok(None);
     }
     let mut bounds: Option<Rect> = None;
+    let mut depth_filters = elevation_svg::DepthFilters::default();
     for (index, actor_id) in ctx.model.actor_order.iter().enumerate() {
         ctx.checkpoints.checkpoint_loop(index)?;
         if !ctx
@@ -536,18 +560,13 @@ fn write_native_actor_depths(
             };
             let (x, y) = super::geometry::node_left_top(node);
             let surface = Rect::from_origin_size((x, y), (node.width, node.height));
-            let silhouette = surface.to_rounded_rect(native.form.radius).to_path(0.1);
+            let local = Rect::from_origin_size((0.0, 0.0), (node.width, node.height));
+            let silhouette = local.to_rounded_rect(native.form.radius).to_path(0.1);
             let scoped = format!(
                 "{}-actor-{index}-{placement}",
                 ctx.diagram_id.semantic_str()
             );
-            let _ = elevation_svg::write_depth(
-                out,
-                &native.elevation,
-                &scoped,
-                &silhouette,
-                (0.0, 0.0),
-            );
+            let _ = depth_filters.write_depth(out, &native.elevation, &scoped, &silhouette, (x, y));
             out.checkpoint()?;
             let depth = elevation_svg::bounds(&native.elevation, surface);
             bounds = Some(bounds.map_or(depth, |bounds| bounds.union(depth)));
@@ -659,10 +678,16 @@ mod tests {
         let plan = SequenceDefsPlan::new(r#"<defs><marker id="arrowhead"></marker></defs>"#, "");
         let id = SvgDiagramId::new("x").unwrap();
         let mut expected = DefsTrace::default();
-        write_arrowhead_def(&mut expected, id, MarkerStyle::Open).unwrap();
+        write_arrowhead_def(&mut expected, id, MarkerStyle::Filled).unwrap();
         let mut output = DefsTrace::default();
-        plan.write_native(&mut output, id, MarkerStyle::Open)
-            .unwrap();
+        plan.write_native(
+            &mut output,
+            id,
+            MarkerStyle::Filled,
+            &SequenceMessagePaintPlan::default(),
+            "#333",
+        )
+        .unwrap();
         assert_eq!(output, expected);
     }
 
@@ -677,8 +702,14 @@ mod tests {
             let mut expected = DefsTrace::default();
             plan.write_base(&mut expected, id).unwrap();
             let mut output = DefsTrace::default();
-            plan.write_native(&mut output, id, MarkerStyle::Open)
-                .unwrap();
+            plan.write_native(
+                &mut output,
+                id,
+                MarkerStyle::Filled,
+                &SequenceMessagePaintPlan::default(),
+                "#333",
+            )
+            .unwrap();
             assert_eq!(output, expected);
         }
     }

@@ -1,4 +1,4 @@
-use super::super::layout::{CanvasCoord, GraphLayout};
+use super::super::layout::{CanvasCoord, GraphLayout, ROUTING_GRID_MARGIN};
 use super::super::model::GraphGroupKind;
 use super::cell::{
     DIR_DOWN, DIR_LEFT, DIR_RIGHT, DIR_UP, route_char_directions, stroke_route_char,
@@ -8,7 +8,7 @@ use super::label::RoutedLabelPlacement;
 use super::path::StepDirection;
 use super::plan::{
     LabelAnchor, MAX_MARKER_CANDIDATES, MarkerCandidate, MarkerEndpoint, NodeAttachments,
-    PlannedCellId, PlannedRouteCellKind, PlannedRouteSegment, RoutePlan,
+    PlannedCellId, PlannedRouteCellKind, RoutePlan,
 };
 use super::{PreparedRoute, RouteOwner, layout_allocation_failed};
 use crate::error::{AsciiError, Result};
@@ -262,6 +262,17 @@ impl RouteCandidateScore {
         (self.target_port_reuse, self.source_port_reuse)
     }
 
+    pub(super) fn total_cost(self) -> usize {
+        self.total_cost
+    }
+
+    pub(super) fn has_no_tie_breaker_penalties(self) -> bool {
+        self.ambiguous_shared_cells == 0
+            && self.shared_cells == 0
+            && self.scene_growth == 0
+            && self.marker_pressure == 0
+    }
+
     pub(super) fn has_congestion(self) -> bool {
         self.target_port_reuse != 0
             || self.source_port_reuse != 0
@@ -290,7 +301,6 @@ impl RouteBounds {
 pub(super) struct RouteCellOwner {
     pub(super) route_index: usize,
     pub(super) cell: PlannedCellId,
-    pub(super) segment: PlannedRouteSegment,
 }
 
 #[derive(Debug)]
@@ -419,10 +429,102 @@ impl ProtectedGeometry<'_> {
     }
 }
 
+const CELL_FLAG_ROUTE: u8 = 1 << 0;
+const CELL_FLAG_MARKER: u8 = 1 << 1;
+const CELL_FLAG_CLAIM: u8 = 1 << 2;
+const CELL_FLAG_LABEL_TEXT: u8 = 1 << 3;
+const CELL_FLAG_LABEL_CLEARANCE: u8 = 1 << 4;
+const CELL_FLAG_ANY_LABEL: u8 = CELL_FLAG_LABEL_TEXT | CELL_FLAG_LABEL_CLEARANCE;
+const CELL_FLAG_UNKNOWN: u8 = 0xFF;
+const MAX_OCCUPANCY_GRID_CELLS: usize = 262_144;
+
+/// Flat O(1) cell-occupancy bitmask grid paired with sparse `FxHashMap` ownership tables.
+/// Cells inside `(width, height)` answer negative queries in a single byte load; cells outside
+/// `(width, height)` conservatively return `CELL_FLAG_UNKNOWN` and fall back to the sparse maps.
+#[derive(Debug)]
+struct OccupancyBitGrid {
+    width: usize,
+    height: usize,
+    cells: Vec<u8>,
+}
+
+impl OccupancyBitGrid {
+    const fn empty() -> Self {
+        Self {
+            width: 0,
+            height: 0,
+            cells: Vec::new(),
+        }
+    }
+
+    fn try_new(extent: CanvasCoord, route_capacity: usize) -> Result<Self> {
+        if route_capacity == 0 {
+            return Ok(Self::empty());
+        }
+        let Some(width) = extent.x.checked_add(ROUTING_GRID_MARGIN + 2) else {
+            return Ok(Self::empty());
+        };
+        let Some(height) = extent.y.checked_add(ROUTING_GRID_MARGIN + 2) else {
+            return Ok(Self::empty());
+        };
+        let Some(cell_count) = width.checked_mul(height) else {
+            return Ok(Self::empty());
+        };
+        if cell_count > MAX_OCCUPANCY_GRID_CELLS {
+            return Ok(Self::empty());
+        }
+        let mut cells = Vec::new();
+        cells
+            .try_reserve_exact(cell_count)
+            .map_err(|_| layout_allocation_failed())?;
+        cells.resize(cell_count, 0);
+        Ok(Self {
+            width,
+            height,
+            cells,
+        })
+    }
+
+    #[inline]
+    fn get(&self, coord: CanvasCoord) -> u8 {
+        if coord.x < self.width && coord.y < self.height {
+            self.cells[coord.y * self.width + coord.x]
+        } else {
+            CELL_FLAG_UNKNOWN
+        }
+    }
+
+    #[inline]
+    fn set(&mut self, coord: CanvasCoord, bits: u8) {
+        if coord.x < self.width && coord.y < self.height {
+            self.cells[coord.y * self.width + coord.x] |= bits;
+        }
+    }
+
+    #[inline]
+    fn clear(&mut self, coord: CanvasCoord, bits: u8) {
+        if coord.x < self.width && coord.y < self.height {
+            self.cells[coord.y * self.width + coord.x] &= !bits;
+        }
+    }
+}
+
+enum LabelCandidateMode<'a> {
+    Uncommitted {
+        plan: &'a RoutePlan,
+        reading_guards: &'a [CanvasCoord],
+    },
+    Committed {
+        route_index: usize,
+        owner: &'a RouteOwner,
+    },
+}
+
 #[derive(Debug)]
 pub(super) struct SceneOccupancy<'layout> {
     graph_layout: &'layout GraphLayout,
     route_capacity: usize,
+    bit_grid: OccupancyBitGrid,
     pub(super) route_cells: HashMap<CanvasCoord, RouteCellOccupancy>,
     pub(super) route_bounds: Vec<Option<RouteBounds>>,
     terminal_claims: HashMap<CanvasCoord, Vec<TerminalClaim>>,
@@ -433,16 +535,65 @@ pub(super) struct SceneOccupancy<'layout> {
     labels: HashMap<CanvasCoord, LabelCellKind>,
     label_owners: Vec<LabelOccupant>,
     blockers: RefCell<Option<BlockerWitnesses>>,
+    pub(super) astar_scratch: RefCell<super::terminal::AStarScratch>,
     pub(super) protected: Rc<ProtectedScene<'layout>>,
-    label_regions: Rc<LabelRegionCache<'layout>>,
+    pub(super) label_regions: Rc<LabelRegionCache<'layout>>,
     pub(super) label_lane_radius: usize,
     control: OperationControl,
     occupied_extent: CanvasCoord,
 }
 
 impl<'layout> SceneOccupancy<'layout> {
+    #[inline]
+    fn cell_flags(&self, coord: CanvasCoord) -> u8 {
+        if self.bit_grid.cells.is_empty()
+            && self.route_cells.is_empty()
+            && self.markers.is_empty()
+            && self.terminal_claims.is_empty()
+            && self.labels.is_empty()
+        {
+            return 0;
+        }
+        self.bit_grid.get(coord)
+    }
+
+    #[inline]
+    pub(super) fn has_route_or_marker(&self, coord: CanvasCoord) -> bool {
+        self.cell_flags(coord) & (CELL_FLAG_ROUTE | CELL_FLAG_MARKER) != 0
+    }
+
+    /// O(1) fast path proving a cell is completely unoccupied (no route/marker/claim/label/
+    /// protected geometry) and therefore both clear and zero-congestion. Returns the layout-work
+    /// miss units to batch-charge on the caller's behalf, or `None` when full semantic inspection
+    /// is required.
+    #[inline]
+    pub(super) fn route_cell_fast_clear_uncongested(
+        &self,
+        coord: CanvasCoord,
+        directions: u8,
+    ) -> Option<usize> {
+        if self.cell_flags(coord) != 0 {
+            return None;
+        }
+        if !self.labels.is_empty() && directions & (DIR_UP | DIR_DOWN) != 0 {
+            return None;
+        }
+        if self.protected.may_contain_point(coord) {
+            return None;
+        }
+        Some(self.protected.miss_work_units())
+    }
+
     pub(super) fn occupied_extent(&self) -> CanvasCoord {
         self.occupied_extent
+    }
+
+    pub(super) fn protected_min_extent(&self) -> CanvasCoord {
+        self.protected.min_extent
+    }
+
+    pub(super) fn is_collecting_blockers(&self) -> bool {
+        self.collecting_blockers()
     }
     pub(super) fn target_port_usage(&self, attachment: super::plan::NodeAttachment) -> usize {
         self.target_ports
@@ -467,6 +618,9 @@ impl<'layout> SceneOccupancy<'layout> {
         coord: CanvasCoord,
         resources: &mut ResourceContext,
     ) -> Result<usize> {
+        if self.cell_flags(coord) & CELL_FLAG_ROUTE == 0 {
+            return Ok(0);
+        }
         let Some(occupied) = self.route_cells.get(&coord) else {
             return Ok(0);
         };
@@ -533,9 +687,11 @@ impl<'layout> SceneOccupancy<'layout> {
         resources.checkpoint()?;
         let marker_capacity = resources.checked_work_mul(route_capacity, 2)?;
         let occupied_extent = protected.extent;
+        let bit_grid = OccupancyBitGrid::try_new(occupied_extent, route_capacity)?;
         let mut scene = Self {
             graph_layout: label_regions.layout(),
             route_capacity,
+            bit_grid,
             route_cells: HashMap::default(),
             route_bounds: Vec::new(),
             terminal_claims: HashMap::default(),
@@ -545,6 +701,7 @@ impl<'layout> SceneOccupancy<'layout> {
             labels: HashMap::default(),
             label_owners: Vec::new(),
             blockers: RefCell::new(None),
+            astar_scratch: RefCell::new(super::terminal::AStarScratch::default()),
             protected,
             label_regions,
             label_lane_radius,
@@ -919,7 +1076,9 @@ impl<'layout> SceneOccupancy<'layout> {
             )? {
                 return Ok(None);
             }
-            if self.route_cells.contains_key(&cell.coord) {
+            if self.cell_flags(cell.coord) & CELL_FLAG_ROUTE != 0
+                && self.route_cells.contains_key(&cell.coord)
+            {
                 let penalty = self.route_cell_congestion(
                     existing_routes,
                     owner,
@@ -1055,7 +1214,8 @@ impl<'layout> SceneOccupancy<'layout> {
         resources: &mut ResourceContext,
     ) -> Result<bool> {
         self.checkpoint_layout()?;
-        if self.labels.contains_key(&coord) {
+        let flags = self.cell_flags(coord);
+        if flags & CELL_FLAG_ANY_LABEL != 0 && self.labels.contains_key(&coord) {
             self.record_label_blockers(coord, resources)?;
             return Ok(false);
         }
@@ -1067,13 +1227,17 @@ impl<'layout> SceneOccupancy<'layout> {
                 self.checkpoint_layout()?;
                 resources.charge_layout_work(1)?;
                 let neighbor = CanvasCoord { x, ..coord };
-                if self.labels.get(&neighbor) == Some(&LabelCellKind::Text) {
+                if self.cell_flags(neighbor) & CELL_FLAG_LABEL_TEXT != 0
+                    && self.labels.get(&neighbor) == Some(&LabelCellKind::Text)
+                {
                     self.record_label_blockers(neighbor, resources)?;
                     return Ok(false);
                 }
             }
         }
-        if !self.protected.all_at(coord, resources, |protected| {
+        if !self.protected.may_contain_point(coord) {
+            resources.charge_layout_work(self.protected.miss_work_units())?;
+        } else if !self.protected.all_at(coord, resources, |protected| {
             let is_endpoint_port = protected.allows_endpoint_port(&owner.from, coord)
                 || protected.allows_endpoint_port(&owner.to, coord);
             let is_owned_group_border = protected.kind == ProtectedKind::GroupBorder
@@ -1114,7 +1278,12 @@ impl<'layout> SceneOccupancy<'layout> {
             self.record_static_restriction(resources)?;
             return Ok(false);
         }
-        if let Some(marker) = self.markers.get(&coord) {
+        if flags & (CELL_FLAG_MARKER | CELL_FLAG_CLAIM | CELL_FLAG_ROUTE) == 0 {
+            return Ok(true);
+        }
+        if flags & CELL_FLAG_MARKER != 0
+            && let Some(marker) = self.markers.get(&coord)
+        {
             self.checkpoint_layout()?;
             resources.charge_layout_work(1)?;
             let existing = &existing_routes[marker.route_index];
@@ -1147,7 +1316,8 @@ impl<'layout> SceneOccupancy<'layout> {
                 return Ok(false);
             }
         }
-        if let Some(claims) = self.terminal_claims.get(&coord)
+        if flags & CELL_FLAG_CLAIM != 0
+            && let Some(claims) = self.terminal_claims.get(&coord)
             && !terminal_claims_allow_route_cell(
                 existing_routes,
                 owner,
@@ -1167,7 +1337,9 @@ impl<'layout> SceneOccupancy<'layout> {
             return Ok(false);
         }
         let mut clear = true;
-        if let Some(occupied) = self.route_cells.get(&coord) {
+        if flags & CELL_FLAG_ROUTE != 0
+            && let Some(occupied) = self.route_cells.get(&coord)
+        {
             self.checkpoint_layout()?;
             resources.charge_layout_work(occupied.owners.len().max(1))?;
             for (owner_index, shared_owner) in occupied.owners.iter().enumerate() {
@@ -1301,7 +1473,8 @@ impl<'layout> SceneOccupancy<'layout> {
                     resources.charge_layout_work(1)?;
                     if cell.coord != start
                         && cell.coord != end
-                        && label_anchor_contains(anchor, cell.coord, cell.segment)
+                        && label_anchor_contains(anchor, cell.coord)
+                        && self.cell_flags(cell.coord) & CELL_FLAG_ROUTE != 0
                         && self.route_cells.contains_key(&cell.coord)
                     {
                         if self.collecting_blockers() {
@@ -1385,22 +1558,57 @@ impl<'layout> SceneOccupancy<'layout> {
         reading_guards: &[CanvasCoord],
         resources: &mut ResourceContext,
     ) -> Result<bool> {
-        if !self.label_preserves_route_reading(reading_guards, candidate, resources)? {
-            return Ok(false);
-        }
+        self.label_candidate_is_clear_inner(
+            existing_routes,
+            LabelCandidateMode::Uncommitted {
+                plan,
+                reading_guards,
+            },
+            anchor,
+            candidate,
+            resources,
+        )
+    }
+
+    fn label_candidate_is_clear_inner(
+        &self,
+        existing_routes: &[PreparedRoute],
+        mode: LabelCandidateMode<'_>,
+        anchor: LabelAnchor,
+        candidate: OccupiedRect,
+        resources: &mut ResourceContext,
+    ) -> Result<bool> {
+        let committed_route_index = match mode {
+            LabelCandidateMode::Uncommitted { reading_guards, .. } => {
+                if !self.label_preserves_route_reading(reading_guards, candidate, resources)? {
+                    return Ok(false);
+                }
+                None
+            }
+            LabelCandidateMode::Committed { route_index, .. } => Some(route_index),
+        };
         let Some(reservation) =
             label_reservation(anchor, candidate, self.label_lane_radius, resources)?
         else {
             return Ok(false);
         };
+        if let LabelCandidateMode::Committed { owner, .. } = mode
+            && !self.label_region_is_clear(owner, candidate, resources)?
+        {
+            return Ok(false);
+        }
         if !self.protected.all_in(reservation, resources, |protected| {
             !protected.shape.intersects(reservation)
         })? {
             self.record_static_restriction(resources)?;
             return Ok(false);
         }
-
-        if !self.label_reading_clearance_is_clear(existing_routes, None, candidate, resources)? {
+        if !self.label_reading_clearance_is_clear(
+            existing_routes,
+            committed_route_index,
+            candidate,
+            resources,
+        )? {
             return Ok(false);
         }
 
@@ -1410,15 +1618,71 @@ impl<'layout> SceneOccupancy<'layout> {
                 self.checkpoint_layout()?;
                 resources.charge_layout_work(1)?;
                 let coord = CanvasCoord { x, y };
-                if self.markers.contains_key(&coord)
-                    || self.labels.contains_key(&coord)
-                    || self.route_cells.contains_key(&coord)
-                {
-                    self.record_reserved_cell_blockers(existing_routes, coord, resources)?;
-                    if !self.collecting_blockers() {
-                        return Ok(false);
+                let flags = self.cell_flags(coord);
+                if flags & (CELL_FLAG_MARKER | CELL_FLAG_ANY_LABEL | CELL_FLAG_ROUTE) == 0 {
+                    continue;
+                }
+                match mode {
+                    LabelCandidateMode::Uncommitted { .. } => {
+                        if (flags & CELL_FLAG_MARKER != 0 && self.markers.contains_key(&coord))
+                            || (flags & CELL_FLAG_ANY_LABEL != 0
+                                && self.labels.contains_key(&coord))
+                            || (flags & CELL_FLAG_ROUTE != 0
+                                && self.route_cells.contains_key(&coord))
+                        {
+                            self.record_reserved_cell_blockers(existing_routes, coord, resources)?;
+                            if !self.collecting_blockers() {
+                                return Ok(false);
+                            }
+                            clear = false;
+                        }
                     }
-                    clear = false;
+                    LabelCandidateMode::Committed { route_index, .. } => {
+                        let has_marker =
+                            flags & CELL_FLAG_MARKER != 0 && self.markers.contains_key(&coord);
+                        let has_label =
+                            flags & CELL_FLAG_ANY_LABEL != 0 && self.labels.contains_key(&coord);
+                        if has_marker || has_label {
+                            if let Some(marker) = self.markers.get(&coord) {
+                                self.record_marker_blockers(
+                                    existing_routes,
+                                    coord,
+                                    *marker,
+                                    resources,
+                                )?;
+                            }
+                            if has_label {
+                                self.record_label_blockers(coord, resources)?;
+                            }
+                            if !self.collecting_blockers() {
+                                return Ok(false);
+                            }
+                            clear = false;
+                        }
+                        if flags & CELL_FLAG_ROUTE != 0
+                            && let Some(route_cell) = self.route_cells.get(&coord)
+                        {
+                            self.checkpoint_layout()?;
+                            resources.charge_layout_work(route_cell.owners.len())?;
+                            for (owner_index, owner) in route_cell.owners.iter().enumerate() {
+                                self.checkpoint_layout_scan(owner_index)?;
+                                if owner.route_index != route_index
+                                    || !label_anchor_contains(anchor, coord)
+                                {
+                                    self.record_route_blocker(
+                                        existing_routes,
+                                        owner.route_index,
+                                        ReservationKind::Route,
+                                        resources,
+                                    )?;
+                                    if !self.collecting_blockers() {
+                                        return Ok(false);
+                                    }
+                                    clear = false;
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1426,14 +1690,16 @@ impl<'layout> SceneOccupancy<'layout> {
             return Ok(false);
         }
 
-        self.checkpoint_layout()?;
-        resources.charge_layout_work(plan.cells.len())?;
-        for (cell_index, (_, cell)) in plan.active_cells().enumerate() {
-            self.checkpoint_layout_scan(cell_index)?;
-            if reservation.contains(cell.coord.x, cell.coord.y)
-                && !label_anchor_contains(anchor, cell.coord, cell.segment)
-            {
-                return Ok(false);
+        if let LabelCandidateMode::Uncommitted { plan, .. } = mode {
+            self.checkpoint_layout()?;
+            resources.charge_layout_work(plan.cells.len())?;
+            for (cell_index, (_, cell)) in plan.active_cells().enumerate() {
+                self.checkpoint_layout_scan(cell_index)?;
+                if reservation.contains(cell.coord.x, cell.coord.y)
+                    && !label_anchor_contains(anchor, cell.coord)
+                {
+                    return Ok(false);
+                }
             }
         }
         Ok(true)
@@ -1444,17 +1710,7 @@ impl<'layout> SceneOccupancy<'layout> {
         plan: &RoutePlan,
         resources: &ResourceContext,
     ) -> Result<Vec<CanvasCoord>> {
-        let mut borders = Vec::new();
-        for protected in self.protected.iter() {
-            self.checkpoint_layout()?;
-            resources.charge_layout_work(1)?;
-            if protected.kind == ProtectedKind::GroupBorder {
-                borders
-                    .try_reserve(1)
-                    .map_err(|_| layout_allocation_failed())?;
-                borders.push(protected);
-            }
-        }
+        let has_borders = self.protected.has_group_borders();
         let mut guards = Vec::new();
         // A label can replace its own host stroke, but not the immediate continuation
         // of a frame crossing: otherwise the frame looks connected to the label itself.
@@ -1477,42 +1733,39 @@ impl<'layout> SceneOccupancy<'layout> {
                     .map_err(|_| layout_allocation_failed())?;
                 guards.push(cell.coord);
             }
-            for protected in &borders {
-                resources.charge_layout_work(1)?;
-                let Some(border) = protected
-                    .shape
-                    .transverse_border_directions(cell.coord, directions)
-                else {
-                    continue;
-                };
-                let neighbors = if border == (DIR_LEFT | DIR_RIGHT) {
-                    [
-                        cell.coord
-                            .y
-                            .checked_sub(1)
-                            .map(|y| CanvasCoord { y, ..cell.coord }),
-                        cell.coord
-                            .y
-                            .checked_add(1)
-                            .map(|y| CanvasCoord { y, ..cell.coord }),
-                    ]
-                } else {
-                    [
-                        cell.coord
-                            .x
-                            .checked_sub(1)
-                            .map(|x| CanvasCoord { x, ..cell.coord }),
-                        cell.coord
-                            .x
-                            .checked_add(1)
-                            .map(|x| CanvasCoord { x, ..cell.coord }),
-                    ]
-                };
-                for coord in neighbors.into_iter().flatten() {
-                    guards
-                        .try_reserve(1)
-                        .map_err(|_| layout_allocation_failed())?;
-                    guards.push(coord);
+            if has_borders && self.protected.may_contain_point(cell.coord) {
+                let mut border_dirs = 0u8;
+                self.protected.all_at(cell.coord, resources, |protected| {
+                    if protected.kind == ProtectedKind::GroupBorder
+                        && let Some(border) = protected
+                            .shape
+                            .transverse_border_directions(cell.coord, directions)
+                    {
+                        border_dirs |= border;
+                    }
+                    true
+                })?;
+                if border_dirs & (DIR_LEFT | DIR_RIGHT) != 0 {
+                    for y in [cell.coord.y.checked_sub(1), cell.coord.y.checked_add(1)]
+                        .into_iter()
+                        .flatten()
+                    {
+                        guards
+                            .try_reserve(1)
+                            .map_err(|_| layout_allocation_failed())?;
+                        guards.push(CanvasCoord { y, ..cell.coord });
+                    }
+                }
+                if border_dirs & (DIR_UP | DIR_DOWN) != 0 {
+                    for x in [cell.coord.x.checked_sub(1), cell.coord.x.checked_add(1)]
+                        .into_iter()
+                        .flatten()
+                    {
+                        guards
+                            .try_reserve(1)
+                            .map_err(|_| layout_allocation_failed())?;
+                        guards.push(CanvasCoord { x, ..cell.coord });
+                    }
                 }
             }
         }
@@ -1547,136 +1800,249 @@ impl<'layout> SceneOccupancy<'layout> {
         candidate: MarkerCandidate,
         resources: &mut ResourceContext,
     ) -> Result<MarkerCandidateDisposition> {
-        if !self.marker_reading_clearance_is_clear(
+        self.marker_candidate_disposition_inner(
             existing_routes,
+            None,
             owner,
             plan,
             endpoint,
             candidate,
             resources,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn marker_candidate_disposition_inner(
+        &self,
+        routes: &[PreparedRoute],
+        committed_route_index: Option<usize>,
+        owner: &RouteOwner,
+        plan: &RoutePlan,
+        endpoint: MarkerEndpoint,
+        candidate: MarkerCandidate,
+        resources: &mut ResourceContext,
+    ) -> Result<MarkerCandidateDisposition> {
+        if !self.marker_reading_clearance_is_clear(
+            routes, owner, plan, endpoint, candidate, resources,
         )? {
             return Ok(MarkerCandidateDisposition::Blocked);
         }
         let endpoint_id = owner.endpoint_id(endpoint);
-        if !self
-            .protected
-            .all_at(candidate.coord, resources, |protected| {
-                !protected.shape.contains(candidate.coord)
-                    || (candidate.is_primary()
-                        && (protected.allows_endpoint_port(endpoint_id, candidate.coord)
-                            || own_terminal_marker_escape(
-                                protected,
-                                endpoint_id,
-                                plan,
-                                endpoint,
-                                candidate,
-                            )
-                            || self.divider_allows_terminal_marker(
-                                protected, plan, endpoint, candidate,
-                            )
-                            || (protected.kind == ProtectedKind::GroupBorder
-                                && (protected.allows_endpoint_port(&owner.from, candidate.coord)
-                                    || protected
-                                        .allows_endpoint_port(&owner.to, candidate.coord)))))
-            })?
+        if self.protected.may_contain_point(candidate.coord)
+            && !self
+                .protected
+                .all_at(candidate.coord, resources, |protected| {
+                    !protected.shape.contains(candidate.coord)
+                        || (candidate.is_primary()
+                            && (protected.allows_endpoint_port(endpoint_id, candidate.coord)
+                                || own_terminal_marker_escape(
+                                    protected,
+                                    endpoint_id,
+                                    plan,
+                                    endpoint,
+                                    candidate,
+                                )
+                                || self.divider_allows_terminal_marker(
+                                    protected, plan, endpoint, candidate,
+                                )
+                                || (protected.kind == ProtectedKind::GroupBorder
+                                    && (protected
+                                        .allows_endpoint_port(&owner.from, candidate.coord)
+                                        || protected
+                                            .allows_endpoint_port(&owner.to, candidate.coord)))))
+                })?
         {
             self.record_static_restriction(resources)?;
             return Ok(MarkerCandidateDisposition::Blocked);
         }
 
-        if let Some(marker) = self.markers.get(&candidate.coord) {
+        let flags = self.cell_flags(candidate.coord);
+        if flags & CELL_FLAG_MARKER != 0
+            && let Some(marker) = self.markers.get(&candidate.coord)
+        {
             let disposition =
-                occupied_marker_disposition(existing_routes, owner, endpoint, candidate, *marker);
+                occupied_marker_disposition(routes, owner, endpoint, candidate, *marker);
             if disposition == MarkerCandidateDisposition::Blocked {
-                self.record_marker_blockers(existing_routes, candidate.coord, *marker, resources)?;
+                self.record_marker_blockers(routes, candidate.coord, *marker, resources)?;
             }
             return Ok(disposition);
         }
 
-        let claims = self.terminal_claims.get(&candidate.coord);
-        if let Some(claims) = claims {
-            let mut clear = true;
-            for claim in claims {
-                self.checkpoint_layout()?;
-                resources.charge_layout_work(1)?;
-                if !terminal_claim_is_compatible(
-                    existing_routes,
-                    claim,
-                    endpoint_id,
-                    candidate.point_direction,
-                ) {
-                    self.record_route_blocker(
-                        existing_routes,
-                        claim.route_index,
-                        ReservationKind::Port,
-                        resources,
-                    )?;
-                    if !self.collecting_blockers() {
-                        return Ok(MarkerCandidateDisposition::Blocked);
+        let claims = if flags & CELL_FLAG_CLAIM != 0 {
+            self.terminal_claims.get(&candidate.coord)
+        } else {
+            None
+        };
+        let route_cell = if flags & CELL_FLAG_ROUTE != 0 {
+            self.route_cells.get(&candidate.coord)
+        } else {
+            None
+        };
+
+        let Some(route_index) = committed_route_index else {
+            if let Some(claims) = claims {
+                let mut clear = true;
+                for claim in claims {
+                    self.checkpoint_layout()?;
+                    resources.charge_layout_work(1)?;
+                    if !terminal_claim_is_compatible(
+                        routes,
+                        claim,
+                        endpoint_id,
+                        candidate.point_direction,
+                    ) {
+                        self.record_route_blocker(
+                            routes,
+                            claim.route_index,
+                            ReservationKind::Port,
+                            resources,
+                        )?;
+                        if !self.collecting_blockers() {
+                            return Ok(MarkerCandidateDisposition::Blocked);
+                        }
+                        clear = false;
                     }
-                    clear = false;
+                }
+                if !clear {
+                    return Ok(MarkerCandidateDisposition::Blocked);
                 }
             }
-            if !clear {
-                return Ok(MarkerCandidateDisposition::Blocked);
-            }
-        }
-
-        if let Some(cell) = self.route_cells.get(&candidate.coord) {
-            let Some(claims) = claims else {
-                if self.collecting_blockers() {
-                    for cell_owner in &cell.owners {
+            if let Some(cell) = route_cell {
+                let Some(claims) = claims else {
+                    if self.collecting_blockers() {
+                        for cell_owner in &cell.owners {
+                            self.checkpoint_layout()?;
+                            resources.charge_layout_work(1)?;
+                            self.record_route_blocker(
+                                routes,
+                                cell_owner.route_index,
+                                ReservationKind::Route,
+                                resources,
+                            )?;
+                        }
+                    }
+                    return Ok(MarkerCandidateDisposition::Blocked);
+                };
+                let mut clear = true;
+                for cell_owner in &cell.owners {
+                    self.checkpoint_layout()?;
+                    resources.charge_layout_work(1)?;
+                    let mut matched = false;
+                    for claim in claims {
                         self.checkpoint_layout()?;
                         resources.charge_layout_work(1)?;
+                        if claim.route_index == cell_owner.route_index
+                            && terminal_claim_is_compatible(
+                                routes,
+                                claim,
+                                endpoint_id,
+                                candidate.point_direction,
+                            )
+                        {
+                            matched = true;
+                            break;
+                        }
+                    }
+                    if !matched {
                         self.record_route_blocker(
-                            existing_routes,
+                            routes,
+                            cell_owner.route_index,
+                            ReservationKind::Route,
+                            resources,
+                        )?;
+                        if !self.collecting_blockers() {
+                            return Ok(MarkerCandidateDisposition::Blocked);
+                        }
+                        clear = false;
+                    }
+                }
+                if !clear {
+                    return Ok(MarkerCandidateDisposition::Blocked);
+                }
+            }
+            return Ok(MarkerCandidateDisposition::Available);
+        };
+
+        let Some(route_cell) = route_cell else {
+            return Ok(MarkerCandidateDisposition::Blocked);
+        };
+        self.checkpoint_layout()?;
+        resources.charge_layout_work(route_cell.owners.len())?;
+        let mut owns_candidate = false;
+        for (owner_index, cell_owner) in route_cell.owners.iter().enumerate() {
+            self.checkpoint_layout_scan(owner_index)?;
+            if cell_owner.route_index == route_index && cell_owner.cell == candidate.cell {
+                owns_candidate = true;
+                break;
+            }
+        }
+        if !owns_candidate {
+            return Ok(MarkerCandidateDisposition::Blocked);
+        }
+        let Some(claims) = claims else {
+            if route_cell.owners.len() != 1 && self.collecting_blockers() {
+                for cell_owner in &route_cell.owners {
+                    self.checkpoint_layout()?;
+                    resources.charge_layout_work(1)?;
+                    if cell_owner.route_index != route_index {
+                        self.record_route_blocker(
+                            routes,
                             cell_owner.route_index,
                             ReservationKind::Route,
                             resources,
                         )?;
                     }
                 }
-                return Ok(MarkerCandidateDisposition::Blocked);
-            };
-            let mut clear = true;
-            for cell_owner in &cell.owners {
-                self.checkpoint_layout()?;
-                resources.charge_layout_work(1)?;
-                let mut matched = false;
-                for claim in claims {
-                    self.checkpoint_layout()?;
-                    resources.charge_layout_work(1)?;
-                    if claim.route_index == cell_owner.route_index
-                        && terminal_claim_is_compatible(
-                            existing_routes,
-                            claim,
-                            endpoint_id,
-                            candidate.point_direction,
-                        )
-                    {
-                        matched = true;
-                        break;
-                    }
+            }
+            return Ok(if route_cell.owners.len() == 1 {
+                MarkerCandidateDisposition::Available
+            } else {
+                MarkerCandidateDisposition::Blocked
+            });
+        };
+        let mut clear = true;
+        for cell_owner in &route_cell.owners {
+            if cell_owner.route_index == route_index {
+                if cell_owner.cell != candidate.cell {
+                    return Ok(MarkerCandidateDisposition::Blocked);
                 }
-                if !matched {
-                    self.record_route_blocker(
-                        existing_routes,
-                        cell_owner.route_index,
-                        ReservationKind::Route,
-                        resources,
-                    )?;
-                    if !self.collecting_blockers() {
-                        return Ok(MarkerCandidateDisposition::Blocked);
-                    }
-                    clear = false;
+                continue;
+            }
+            self.checkpoint_layout()?;
+            resources.charge_layout_work(claims.len())?;
+            let mut compatible = false;
+            for (claim_index, claim) in claims.iter().enumerate() {
+                self.checkpoint_layout_scan(claim_index)?;
+                if claim.route_index == cell_owner.route_index
+                    && terminal_claim_is_compatible(
+                        routes,
+                        claim,
+                        endpoint_id,
+                        candidate.point_direction,
+                    )
+                {
+                    compatible = true;
+                    break;
                 }
             }
-            if !clear {
-                return Ok(MarkerCandidateDisposition::Blocked);
+            if !compatible {
+                self.record_route_blocker(
+                    routes,
+                    cell_owner.route_index,
+                    ReservationKind::Route,
+                    resources,
+                )?;
+                if !self.collecting_blockers() {
+                    return Ok(MarkerCandidateDisposition::Blocked);
+                }
+                clear = false;
             }
         }
-
-        Ok(MarkerCandidateDisposition::Available)
+        Ok(if clear {
+            MarkerCandidateDisposition::Available
+        } else {
+            MarkerCandidateDisposition::Blocked
+        })
     }
 
     fn marker_reading_clearance_is_clear(
@@ -1705,7 +2071,9 @@ impl<'layout> SceneOccupancy<'layout> {
                     x,
                     ..candidate.coord
                 };
-                if self.labels.contains_key(&coord) {
+                if self.cell_flags(coord) & CELL_FLAG_ANY_LABEL != 0
+                    && self.labels.contains_key(&coord)
+                {
                     self.record_label_blockers(coord, resources)?;
                     return Ok(false);
                 }
@@ -1736,7 +2104,9 @@ impl<'layout> SceneOccupancy<'layout> {
         for coord in neighbors.into_iter().flatten() {
             self.checkpoint_layout()?;
             resources.charge_layout_work(1)?;
-            if let Some(marker) = self.markers.get(&coord) {
+            if self.cell_flags(coord) & CELL_FLAG_MARKER != 0
+                && let Some(marker) = self.markers.get(&coord)
+            {
                 let existing = &routes[marker.route_index];
                 if marker_occupant_is_compatible(
                     routes,
@@ -1802,14 +2172,15 @@ impl<'layout> SceneOccupancy<'layout> {
         owner: &RouteOwner,
         resources: &mut ResourceContext,
     ) -> Result<()> {
-        if owner.boundary_group_indices.is_empty() {
+        if owner.boundary_group_indices.is_empty() || !self.protected.has_group_borders() {
             return Ok(());
         }
         for cell in &mut plan.cells {
             self.checkpoint_layout()?;
-            resources.charge_layout_work(self.protected.len())?;
-            for (index, protected) in self.protected.iter().enumerate() {
-                self.checkpoint_layout_scan(index)?;
+            if !self.protected.may_contain_point(cell.coord) {
+                continue;
+            }
+            self.protected.all_at(cell.coord, resources, |protected| {
                 if protected.kind != ProtectedKind::GroupBorder
                     || protected.group_index.is_none_or(|group_index| {
                         owner
@@ -1818,7 +2189,7 @@ impl<'layout> SceneOccupancy<'layout> {
                             .is_err()
                     })
                 {
-                    continue;
+                    return true;
                 }
                 let directions = route_char_directions(cell.ch);
                 if let Some(border_directions) = protected
@@ -1834,7 +2205,8 @@ impl<'layout> SceneOccupancy<'layout> {
                     cell.directions = directions;
                     cell.kind = PlannedRouteCellKind::EdgeLine;
                 }
-            }
+                true
+            })?;
         }
         Ok(())
     }
@@ -1915,8 +2287,8 @@ impl<'layout> SceneOccupancy<'layout> {
             let owner = RouteCellOwner {
                 route_index,
                 cell: PlannedCellId::new(cell_index),
-                segment: cell.segment,
             };
+            self.bit_grid.set(cell.coord, CELL_FLAG_ROUTE);
             match self.route_cells.entry(cell.coord) {
                 Entry::Occupied(mut occupied) => {
                     occupied
@@ -1947,6 +2319,7 @@ impl<'layout> SceneOccupancy<'layout> {
                 .try_reserve(1)
                 .map_err(|_| layout_allocation_failed())?;
             claims.push(claim);
+            self.bit_grid.set(coord, CELL_FLAG_CLAIM);
             return Ok(());
         }
 
@@ -1959,6 +2332,7 @@ impl<'layout> SceneOccupancy<'layout> {
             .map_err(|_| layout_allocation_failed())?;
         claims.push(claim);
         self.terminal_claims.insert(coord, claims);
+        self.bit_grid.set(coord, CELL_FLAG_CLAIM);
         Ok(())
     }
 
@@ -1970,144 +2344,15 @@ impl<'layout> SceneOccupancy<'layout> {
         candidate: MarkerCandidate,
         resources: &mut ResourceContext,
     ) -> Result<MarkerCandidateDisposition> {
-        if !self.marker_reading_clearance_is_clear(
+        self.marker_candidate_disposition_inner(
             routes,
+            Some(route_index),
             &routes[route_index].owner,
             &routes[route_index].plan,
             endpoint,
             candidate,
             resources,
-        )? {
-            return Ok(MarkerCandidateDisposition::Blocked);
-        }
-        let endpoint_id = routes[route_index].owner.endpoint_id(endpoint);
-        if !self
-            .protected
-            .all_at(candidate.coord, resources, |protected| {
-                !protected.shape.contains(candidate.coord)
-                    || (candidate.is_primary()
-                        && (protected.allows_endpoint_port(endpoint_id, candidate.coord)
-                            || own_terminal_marker_escape(
-                                protected,
-                                endpoint_id,
-                                &routes[route_index].plan,
-                                endpoint,
-                                candidate,
-                            )
-                            || self.divider_allows_terminal_marker(
-                                protected,
-                                &routes[route_index].plan,
-                                endpoint,
-                                candidate,
-                            )
-                            || (protected.kind == ProtectedKind::GroupBorder
-                                && (protected.allows_endpoint_port(
-                                    &routes[route_index].owner.from,
-                                    candidate.coord,
-                                ) || protected.allows_endpoint_port(
-                                    &routes[route_index].owner.to,
-                                    candidate.coord,
-                                )))))
-            })?
-        {
-            self.record_static_restriction(resources)?;
-            return Ok(MarkerCandidateDisposition::Blocked);
-        }
-
-        if let Some(marker) = self.markers.get(&candidate.coord) {
-            let disposition = occupied_marker_disposition(
-                routes,
-                &routes[route_index].owner,
-                endpoint,
-                candidate,
-                *marker,
-            );
-            if disposition == MarkerCandidateDisposition::Blocked {
-                self.record_marker_blockers(routes, candidate.coord, *marker, resources)?;
-            }
-            return Ok(disposition);
-        }
-
-        let Some(route_cell) = self.route_cells.get(&candidate.coord) else {
-            return Ok(MarkerCandidateDisposition::Blocked);
-        };
-        self.checkpoint_layout()?;
-        resources.charge_layout_work(route_cell.owners.len())?;
-        let mut owns_candidate = false;
-        for (owner_index, owner) in route_cell.owners.iter().enumerate() {
-            self.checkpoint_layout_scan(owner_index)?;
-            if owner.route_index == route_index && owner.cell == candidate.cell {
-                owns_candidate = true;
-                break;
-            }
-        }
-        if !owns_candidate {
-            return Ok(MarkerCandidateDisposition::Blocked);
-        }
-        let Some(claims) = self.terminal_claims.get(&candidate.coord) else {
-            if route_cell.owners.len() != 1 && self.collecting_blockers() {
-                for owner in &route_cell.owners {
-                    self.checkpoint_layout()?;
-                    resources.charge_layout_work(1)?;
-                    if owner.route_index != route_index {
-                        self.record_route_blocker(
-                            routes,
-                            owner.route_index,
-                            ReservationKind::Route,
-                            resources,
-                        )?;
-                    }
-                }
-            }
-            return Ok(if route_cell.owners.len() == 1 {
-                MarkerCandidateDisposition::Available
-            } else {
-                MarkerCandidateDisposition::Blocked
-            });
-        };
-        let mut clear = true;
-        for owner in &route_cell.owners {
-            if owner.route_index == route_index {
-                if owner.cell != candidate.cell {
-                    return Ok(MarkerCandidateDisposition::Blocked);
-                }
-                continue;
-            }
-            self.checkpoint_layout()?;
-            resources.charge_layout_work(claims.len())?;
-            let mut compatible = false;
-            for (claim_index, claim) in claims.iter().enumerate() {
-                self.checkpoint_layout_scan(claim_index)?;
-                if claim.route_index == owner.route_index
-                    && terminal_claim_is_compatible(
-                        routes,
-                        claim,
-                        endpoint_id,
-                        candidate.point_direction,
-                    )
-                {
-                    compatible = true;
-                    break;
-                }
-            }
-            if !compatible {
-                self.record_route_blocker(
-                    routes,
-                    owner.route_index,
-                    ReservationKind::Route,
-                    resources,
-                )?;
-                if !self.collecting_blockers() {
-                    return Ok(MarkerCandidateDisposition::Blocked);
-                }
-                clear = false;
-            }
-        }
-        Ok(if clear {
-            MarkerCandidateDisposition::Available
-        } else {
-            MarkerCandidateDisposition::Blocked
-        })
+        )
     }
 
     fn suppress_route_terminal_tail(
@@ -2140,6 +2385,7 @@ impl<'layout> SceneOccupancy<'layout> {
             }
             if remove_coord {
                 self.route_cells.remove(&cell.coord);
+                self.bit_grid.clear(cell.coord, CELL_FLAG_ROUTE);
             }
         }
 
@@ -2200,6 +2446,7 @@ impl<'layout> SceneOccupancy<'layout> {
             }
             Entry::Vacant(vacant) => {
                 vacant.insert(marker);
+                self.bit_grid.set(coord, CELL_FLAG_MARKER);
                 Ok(())
             }
         }
@@ -2214,72 +2461,13 @@ impl<'layout> SceneOccupancy<'layout> {
         candidate: OccupiedRect,
         resources: &mut ResourceContext,
     ) -> Result<bool> {
-        let Some(reservation) =
-            label_reservation(anchor, candidate, self.label_lane_radius, resources)?
-        else {
-            return Ok(false);
-        };
-        if !self.label_region_is_clear(owner, candidate, resources)? {
-            return Ok(false);
-        }
-        if !self.protected.all_in(reservation, resources, |protected| {
-            !protected.shape.intersects(reservation)
-        })? {
-            self.record_static_restriction(resources)?;
-            return Ok(false);
-        }
-
-        if !self.label_reading_clearance_is_clear(
+        self.label_candidate_is_clear_inner(
             existing_routes,
-            Some(route_index),
+            LabelCandidateMode::Committed { route_index, owner },
+            anchor,
             candidate,
             resources,
-        )? {
-            return Ok(false);
-        }
-
-        let mut clear = true;
-        for y in reservation.y..reservation.bottom {
-            for x in reservation.x..reservation.right {
-                self.checkpoint_layout()?;
-                resources.charge_layout_work(1)?;
-                let coord = CanvasCoord { x, y };
-                if self.markers.contains_key(&coord) || self.labels.contains_key(&coord) {
-                    if let Some(marker) = self.markers.get(&coord) {
-                        self.record_marker_blockers(existing_routes, coord, *marker, resources)?;
-                    }
-                    if self.labels.contains_key(&coord) {
-                        self.record_label_blockers(coord, resources)?;
-                    }
-                    if !self.collecting_blockers() {
-                        return Ok(false);
-                    }
-                    clear = false;
-                }
-                if let Some(route_cell) = self.route_cells.get(&coord) {
-                    self.checkpoint_layout()?;
-                    resources.charge_layout_work(route_cell.owners.len())?;
-                    for (owner_index, owner) in route_cell.owners.iter().enumerate() {
-                        self.checkpoint_layout_scan(owner_index)?;
-                        if owner.route_index != route_index
-                            || !label_anchor_contains(anchor, coord, owner.segment)
-                        {
-                            self.record_route_blocker(
-                                existing_routes,
-                                owner.route_index,
-                                ReservationKind::Route,
-                                resources,
-                            )?;
-                            if !self.collecting_blockers() {
-                                return Ok(false);
-                            }
-                            clear = false;
-                        }
-                    }
-                }
-            }
-        }
-        Ok(clear)
+        )
     }
 
     fn label_region_is_clear(
@@ -2339,7 +2527,13 @@ impl<'layout> SceneOccupancy<'layout> {
                 self.checkpoint_layout()?;
                 resources.charge_layout_work(1)?;
                 let coord = CanvasCoord { x, y };
-                if let Some(cell) = self.route_cells.get(&coord) {
+                let flags = self.cell_flags(coord);
+                if flags & (CELL_FLAG_ROUTE | CELL_FLAG_ANY_LABEL | CELL_FLAG_MARKER) == 0 {
+                    continue;
+                }
+                if flags & CELL_FLAG_ROUTE != 0
+                    && let Some(cell) = self.route_cells.get(&coord)
+                {
                     for owner in &cell.owners {
                         self.checkpoint_layout()?;
                         resources.charge_layout_work(1)?;
@@ -2366,24 +2560,24 @@ impl<'layout> SceneOccupancy<'layout> {
                         }
                     }
                 }
-                if self.labels.contains_key(&coord)
-                    || self.markers.get(&coord).is_some_and(|marker| {
+                let has_label =
+                    flags & CELL_FLAG_ANY_LABEL != 0 && self.labels.contains_key(&coord);
+                let vertical_marker = if flags & CELL_FLAG_MARKER != 0 {
+                    self.markers.get(&coord).copied().filter(|marker| {
                         matches!(
                             marker.point_direction,
                             StepDirection::Up | StepDirection::Down
                         )
                     })
-                {
-                    if self.labels.contains_key(&coord) {
+                } else {
+                    None
+                };
+                if has_label || vertical_marker.is_some() {
+                    if has_label {
                         self.record_label_blockers(coord, resources)?;
                     }
-                    if let Some(marker) = self.markers.get(&coord)
-                        && matches!(
-                            marker.point_direction,
-                            StepDirection::Up | StepDirection::Down
-                        )
-                    {
-                        self.record_marker_blockers(existing_routes, coord, *marker, resources)?;
+                    if let Some(marker) = vertical_marker {
+                        self.record_marker_blockers(existing_routes, coord, marker, resources)?;
                     }
                     if !self.collecting_blockers() {
                         return Ok(false);
@@ -2427,12 +2621,15 @@ impl<'layout> SceneOccupancy<'layout> {
             for x in footprint.x..footprint.right {
                 self.checkpoint_layout()?;
                 resources.charge_layout_work(1)?;
-                let kind = if text.contains(x, y) {
-                    LabelCellKind::Text
+                let (kind, flag) = if text.contains(x, y) {
+                    (LabelCellKind::Text, CELL_FLAG_LABEL_TEXT)
                 } else {
-                    LabelCellKind::HostClearance
+                    (LabelCellKind::HostClearance, CELL_FLAG_LABEL_CLEARANCE)
                 };
-                self.labels.insert(CanvasCoord { x, y }, kind);
+                let coord = CanvasCoord { x, y };
+                self.labels.insert(coord, kind);
+                self.bit_grid.clear(coord, CELL_FLAG_ANY_LABEL);
+                self.bit_grid.set(coord, flag);
             }
         }
         Ok(())

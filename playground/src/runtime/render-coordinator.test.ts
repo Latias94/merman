@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import type { LayoutOptions, SvgPlanResult, SvgRenderMetadata, ThemeOutcome } from "@mermanjs/web";
+import type { DiagramDetectionFacts, LayoutOptions, SvgPlanResult, SvgRenderMetadata, ThemeOutcome } from "@mermanjs/web";
+import { resolveMermaidCanvasTone } from "../lib/mermaid-canvas-tone.ts";
 import { projectNavigableInlineSvg } from "./render-artifact.ts";
 
 import type { MermanDomainFacade } from "./merman-core.ts";
@@ -77,6 +78,41 @@ test("freezes one canonical environment into Merman and Mermaid inputs", async (
   assert.deepEqual(renderedOperation.viewport, { width: 800, height: 600 });
   assert.deepEqual(compare.calls[0]?.viewport, { width: 800, height: 600 });
   assert.equal(compare.calls[0]?.screenAvailableWidth, 800);
+});
+
+test("a Merman site palette limitation still sends the exact input to the reference realm", async (t) => {
+  const compare = fakeCompare([Promise.resolve(mermaidSuccess("reference-sentinel", "dark"))]);
+  const base = facade();
+  const domain: MermanDomainFacade = {
+    ...base,
+    detectDiagram(operation) {
+      const facts = base.detectDiagram(operation);
+      assert.equal(facts.status, "available");
+      return { ...facts, effectiveLayoutId: "tidy-tree" };
+    },
+    render(operation) {
+      assert.equal(operation.configurationError, null);
+      assert.ok(operation.pendingSitePaletteIssue);
+      return rawFailureFacade(new Error(operation.pendingSitePaletteIssue)).render(operation);
+    },
+  };
+  const coordinator = createRenderCoordinator({ compare, debounceMs: 0 });
+  t.after(() => coordinator.dispose());
+  coordinator.setFeatures({ asciiEnabled: false, compareEnabled: true, diagnosticsEnabled: false });
+  const source = "---\r\ntitle: 雪😀\r\n---\r\nflowchart LR\r\nA --> B\r\n";
+  const config = '{"theme":"null","layout":"tidy-tree"}';
+  coordinator.setInput(input(source, domain, { diagramTheme: "dark", mermaidConfig: config }));
+  await waitFor(() => coordinator.store.getState().status === "partial");
+  const state = coordinator.store.getState();
+  assert.equal(state.status, "partial");
+  assert.equal(state.merman.status, "failure");
+  assert.equal(state.mermaid?.status, "success");
+  assert.equal(selectVisibleCanvasTone(state), "dark");
+  assert.equal(compare.calls.length, 1);
+  assert.deepEqual(Buffer.from(compare.calls[0].source, "utf8"), Buffer.from(source, "utf8"));
+  assert.equal(compare.calls[0].configJson, config);
+  assert.equal(compare.calls[0].theme, "dark");
+  assert.deepEqual(compare.calls[0].externalRequirements.layoutModules, ["tidy-tree"]);
 });
 
 test("host Follow switches the native literal for both engines without changing source", async (t) => {
@@ -284,6 +320,39 @@ test("successful Merman outcome remains authoritative when Mermaid reports a dif
   }));
   await waitFor(() => coordinator.store.getState().status === "success");
   assert.equal(selectVisibleCanvasTone(coordinator.store.getState()), "light");
+});
+
+test("the preview backs a family site palette until source appearance takes precedence", async (t) => {
+  const base = facade();
+  const coordinator = createRenderCoordinator({ compare: fakeCompare([]), debounceMs: 0 });
+  t.after(() => coordinator.dispose());
+  for (const [label, authoredTheme, expected] of [
+    ["site", null, "dark"],
+    ["source", "forest", "light"],
+    ["inherit", "null", "light"],
+  ] as const) {
+    coordinator.setInput(input(label, {
+      ...base,
+      detectDiagram(operation) {
+        return {
+          ...base.detectDiagram(operation),
+          scopedSiteTheme: "dark",
+          appearance: {
+            state: "known",
+            theme: authoredTheme === null ? null : {
+              value: authoredTheme,
+              origin: { kind: "directive", directive_index: 0 },
+              construct_span: { start: 0, end: 1 },
+            },
+            font: null,
+            look: null,
+          },
+        };
+      },
+    }, { mermaidConfig: '{"theme":"default","flowchart":{"theme":"dark"}}' }));
+    await waitFor(() => coordinator.store.getState().status === "success");
+    assert.equal(selectVisibleCanvasTone(coordinator.store.getState()), expected, label);
+  }
 });
 
 for (const [selected, materialized, selectedAppearance, actualAppearance] of [
@@ -2166,15 +2235,28 @@ function facade(packageVersion = "test-merman"): MermanDomainFacade {
       effectiveLayoutId: "dagre",
     }),
     getAsciiSupportedDiagrams: () => ["flowchart"],
-    render: (input: ConfiguredMermanOperationInput) => ({
-      artifact: projectNavigableInlineSvg(
-        `<svg xmlns="http://www.w3.org/2000/svg"><text>${input.source}</text></svg>`,
-      ),
-      error: null,
-      metadata: renderMetadata(input.source),
-      renderTime: 2,
-      status: "success",
-    }),
+    render: (input: ConfiguredMermanOperationInput, detection?: DiagramDetectionFacts) => {
+      const declared = detection?.appearance?.state === "known" ? detection.appearance.theme?.value : undefined;
+      const site = input.bindingOptions.site_config as Record<string, unknown> | undefined;
+      const scopedTheme =
+        detection?.diagramType && typeof site?.[detection.diagramType] === "object" && site[detection.diagramType] !== null
+          ? (site[detection.diagramType] as { theme?: unknown }).theme
+          : undefined;
+      const effective =
+        declared === "null"
+          ? site?.theme
+          : declared ?? scopedTheme ?? site?.theme;
+      return {
+        artifact: projectNavigableInlineSvg(
+          `<svg xmlns="http://www.w3.org/2000/svg"><text>${input.source}</text></svg>`,
+        ),
+        canvasTone: resolveMermaidCanvasTone(effective),
+        error: null,
+        metadata: renderMetadata(input.source),
+        renderTime: 2,
+        status: "success",
+      };
+    },
     renderAscii: (input: ConfiguredMermanOperationInput) => ({
       ascii: input.source,
       error: null,

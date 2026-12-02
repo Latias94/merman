@@ -5,6 +5,7 @@ use crate::error::{CliError, safe_path};
 use crate::input::IO_CHUNK_BYTES;
 use crate::resources::{ByteLedgerKind, ResolvedResourcePolicy};
 use crate::runtime::SharedWriter;
+use merman_fs_tx::same_file;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::Read;
@@ -422,7 +423,6 @@ pub(crate) fn check(
         previous.ensure_owner(config, &receipt_path)?;
     }
     let generated = super::generate(config, resources, control, stderr)?;
-    super::document::verify_input_snapshots(config, &generated, resources, control)?;
     let expected = ExpectedRustdocBundle::new(config, generated, resources)?;
     expected.check_disk(resources, control)?;
     super::document::verify_input_snapshots(config, expected.generated(), resources, control)?;
@@ -1115,11 +1115,11 @@ mod tests {
         .unwrap_err();
 
         assert!(matches!(
-            error,
-            CliError::Render(merman::RenderError::Cancelled(merman::OperationCancelled {
+            error.as_cancelled(),
+            Some(merman::OperationCancelled {
                 phase: merman::OperationPhase::Admission,
                 reason: merman::CancelReason::Requested,
-            }))
+            })
         ));
     }
 
@@ -1133,11 +1133,11 @@ mod tests {
             .unwrap_err();
 
         assert!(matches!(
-            error,
-            CliError::Render(merman::RenderError::Cancelled(merman::OperationCancelled {
+            error.as_cancelled(),
+            Some(merman::OperationCancelled {
                 phase: merman::OperationPhase::Emit,
                 reason: merman::CancelReason::Requested,
-            }))
+            })
         ));
     }
 }

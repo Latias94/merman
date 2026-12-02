@@ -6,6 +6,7 @@ use super::SvgDiagramId;
 use super::bounds::include_xywh;
 use super::context::ClassEmitCheckpoint;
 use super::label::{class_math_html_label, write_class_svg_plain_node_text};
+use super::relation_ink::ClassRelationInk;
 use super::{SvgOutput, escape_attr_display, escape_xml_display, fmt};
 use merman_render_core::Result;
 use merman_render_core::html::html_label_overflow_attr;
@@ -13,6 +14,7 @@ use merman_render_core::svg_output::timing::RenderTiming;
 
 #[derive(Clone, Copy)]
 pub(super) struct ClassNamespaceClusterGroupContext<'a> {
+    pub prepared_labels: &'a crate::class::ClassPreparedLabels,
     pub diagram_id: SvgDiagramId<'a>,
     pub namespace_ids: &'a HashMap<&'a str, String>,
     pub content_tx: f64,
@@ -62,12 +64,23 @@ pub(super) fn render_class_namespace_cluster_group<'a>(
     content_bounds: &mut Option<Bounds>,
     clusters: impl IntoIterator<Item = &'a LayoutCluster>,
     ctx: ClassNamespaceClusterGroupContext<'_>,
+    mut relation_ink: Option<&mut ClassRelationInk<'_>>,
 ) -> merman_render_core::Result<std::time::Duration> {
     let clusters_start = ctx.timing.start();
     out.push_str(r#"<g class="clusters">"#);
     out.checkpoint()?;
     for c in clusters {
-        render_class_namespace_cluster(out, content_bounds, c, ctx)?;
+        render_class_namespace_cluster_at(
+            out,
+            content_bounds,
+            c,
+            (
+                c.x - c.width.max(1.0) / 2.0 + ctx.content_tx,
+                c.y - c.height.max(1.0) / 2.0 + ctx.content_ty,
+            ),
+            ctx,
+            relation_ink.as_deref_mut(),
+        )?;
     }
     out.push_str("</g>");
     out.checkpoint()?;
@@ -76,30 +89,13 @@ pub(super) fn render_class_namespace_cluster_group<'a>(
         .unwrap_or_default())
 }
 
-fn render_class_namespace_cluster(
-    out: &mut impl SvgOutput,
-    content_bounds: &mut Option<Bounds>,
-    cluster: &LayoutCluster,
-    ctx: ClassNamespaceClusterGroupContext<'_>,
-) -> Result<()> {
-    render_class_namespace_cluster_at(
-        out,
-        content_bounds,
-        cluster,
-        (
-            cluster.x - cluster.width.max(1.0) / 2.0 + ctx.content_tx,
-            cluster.y - cluster.height.max(1.0) / 2.0 + ctx.content_ty,
-        ),
-        ctx,
-    )
-}
-
 fn render_class_namespace_cluster_at(
     out: &mut impl SvgOutput,
     content_bounds: &mut Option<Bounds>,
     cluster: &LayoutCluster,
     (left, top): (f64, f64),
     ctx: ClassNamespaceClusterGroupContext<'_>,
+    relation_ink: Option<&mut ClassRelationInk<'_>>,
 ) -> Result<()> {
     let w = cluster.width.max(1.0);
     let h = cluster.height.max(1.0);
@@ -110,6 +106,12 @@ fn render_class_namespace_cluster_at(
         w,
         h,
     );
+    if let Some(ink) = relation_ink {
+        ink.push_namespace(kurbo::Rect::from_origin_size(
+            (left + ctx.bounds_dx, top + ctx.bounds_dy),
+            (w, h),
+        ))?;
+    }
 
     let label_w = cluster.title_label.width.max(0.0);
     let label_h = cluster.title_label.height.max(0.0);
@@ -152,8 +154,12 @@ fn render_class_namespace_cluster_at(
         fmt(label_x),
         fmt(label_y),
     );
-    if ctx.use_html_labels {
-        let title_html = class_namespace_title_html(&cluster.title, ctx);
+    let math = ctx.prepared_labels.namespace_math.get(&cluster.id);
+    if ctx.use_html_labels || math.is_some() {
+        let title_html = math.map_or_else(
+            || std::borrow::Cow::Owned(class_namespace_title_html(&cluster.title, ctx)),
+            |math| std::borrow::Cow::Borrowed(math.label.browser_xhtml()),
+        );
         let _ = write!(
             out,
             r#"<foreignObject width="{}" height="{}"{}><div xmlns="http://www.w3.org/1999/xhtml" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: {}px; text-align: center;"><span class="nodeLabel">{title_html}</span></div></foreignObject>"#,
@@ -195,6 +201,7 @@ pub(super) fn render_class_namespace_clusters_in_root(
     root_ns_id: &str,
     root_dx: f64,
     root_dy: f64,
+    mut relation_ink: Option<&mut ClassRelationInk<'_>>,
 ) -> merman_render_core::Result<()> {
     out.push_str(r#"<g class="clusters">"#);
     out.checkpoint()?;
@@ -224,6 +231,7 @@ pub(super) fn render_class_namespace_clusters_in_root(
                 bounds_dy: root_dy + ctx.bounds_dy,
                 ..ctx
             },
+            relation_ink.as_deref_mut(),
         )?;
     }
     out.push_str("</g>");

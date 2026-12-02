@@ -1,9 +1,12 @@
 use std::ops::ControlFlow::{Break, Continue};
 
-use kurbo::{BezPath, Line, ParamCurve, ParamCurveNearest, PathSeg, Point, Rect, Shape, Vec2};
+use kurbo::{BezPath, Line, ParamCurve, ParamCurveNearest, PathSeg, Point, Rect, Vec2};
 use merman_layout_shoal::geom::{Bounds, BoundsIndex, Bvh, BvhEntry};
 use merman_render_core::text::line_break::split_mermaid_common_br_lines;
-use merman_render_graph::c4::{C4TextBlockLayout, SHAFT_CLEARANCE, measure_c4_relation_label};
+use merman_render_graph::c4::{
+    C4PaintedShaft as PaintedShaft, C4ShaftSegment as ShaftSegment, C4TextBlockLayout,
+    SHAFT_CLEARANCE, measure_c4_relation_label,
+};
 
 use super::super::{C4Measurement, c4_relation_markers};
 use crate::Result;
@@ -76,96 +79,71 @@ impl RelationLabel {
     }
 }
 
-struct ShaftSegment {
-    path: PathSeg,
-    bounds: Rect,
+fn shaft_intersects(segment: &ShaftSegment, rect: Rect) -> bool {
+    if !rects_touch(segment.bounds, rect) {
+        return false;
+    }
+    if rect.contains(segment.path.start()) || rect.contains(segment.path.end()) {
+        return true;
+    }
+    if let PathSeg::Line(line) = segment.path
+        && (line.p0.x == line.p1.x || line.p0.y == line.p1.y)
+    {
+        // For a straight axis-aligned leg the bounds test is exact, including contact.
+        return true;
+    }
+    let corners = [
+        Point::new(rect.x0, rect.y0),
+        Point::new(rect.x1, rect.y0),
+        Point::new(rect.x1, rect.y1),
+        Point::new(rect.x0, rect.y1),
+    ];
+    (0..4).any(|i| {
+        !segment
+            .path
+            .intersect_line(Line::new(corners[i], corners[(i + 1) % 4]))
+            .is_empty()
+    })
 }
 
-impl ShaftSegment {
-    fn new(path: PathSeg) -> Self {
-        Self {
-            bounds: path.bounding_box(),
-            path,
-        }
-    }
-
-    fn intersects(&self, rect: Rect) -> bool {
-        if !rects_touch(self.bounds, rect) {
-            return false;
-        }
-        if rect.contains(self.path.start()) || rect.contains(self.path.end()) {
-            return true;
-        }
-        if let PathSeg::Line(line) = self.path
-            && (line.p0.x == line.p1.x || line.p0.y == line.p1.y)
-        {
-            // For a straight axis-aligned leg the bounds test is exact, including contact.
-            return true;
-        }
-        let corners = [
-            Point::new(rect.x0, rect.y0),
-            Point::new(rect.x1, rect.y0),
-            Point::new(rect.x1, rect.y1),
-            Point::new(rect.x0, rect.y1),
-        ];
-        (0..4).any(|i| {
-            !self
-                .path
-                .intersect_line(Line::new(corners[i], corners[(i + 1) % 4]))
-                .is_empty()
-        })
-    }
-
-    fn side_offset(&self, preferred: Point, anchor: Point, dx: f64, dy: f64) -> Vec2 {
-        let normal = if self.bounds.width() >= self.bounds.height() {
-            Vec2::new(0.0, dy)
-        } else {
-            Vec2::new(dx, 0.0)
-        };
-        if (preferred - anchor).dot(normal) < 0.0 {
-            -normal
-        } else {
-            normal
-        }
+fn side_offset(bounds: Rect, preferred: Point, anchor: Point, dx: f64, dy: f64) -> Vec2 {
+    let normal = if bounds.width() >= bounds.height() {
+        Vec2::new(0.0, dy)
+    } else {
+        Vec2::new(dx, 0.0)
+    };
+    if (preferred - anchor).dot(normal) < 0.0 {
+        -normal
+    } else {
+        normal
     }
 }
 
-pub(super) struct PaintedShaft {
-    bounds: Rect,
-    segments: Vec<ShaftSegment>,
-    markers: [Option<Rect>; 2],
-}
-
-impl PaintedShaft {
-    pub(super) fn from_segments(
-        route: &CanonicalPaintedEdge,
-        segments: &[PathSeg],
-        rough: Option<&BezPath>,
-        markers: &[Option<DiagramBounds>; 2],
-        work: &mut OperationLayoutWorkControl,
-    ) -> Result<Self> {
-        let capacity = rough.map_or(segments.len(), |path| path.elements().len());
-        work.charge_adapter(capacity)?;
-        let mut indexed = Vec::new();
-        indexed
-            .try_reserve_exact(capacity)
-            .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
-        if let Some(rough) = rough {
-            indexed.extend(rough.segments().map(ShaftSegment::new));
-        } else {
-            indexed.extend(segments.iter().copied().map(ShaftSegment::new));
-        }
-        let bounds = &route.path.bounds;
-        Ok(Self {
-            bounds: Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y),
-            segments: indexed,
-            markers: markers.each_ref().map(|marker| {
-                marker
-                    .as_ref()
-                    .map(|marker| Rect::new(marker.min_x, marker.min_y, marker.max_x, marker.max_y))
-            }),
-        })
+pub(super) fn prepare_shaft(
+    route: &CanonicalPaintedEdge,
+    segments: &[PathSeg],
+    rough: Option<&BezPath>,
+    markers: &[Option<DiagramBounds>; 2],
+    work: &mut OperationLayoutWorkControl,
+) -> Result<PaintedShaft> {
+    let capacity = rough.map_or(segments.len(), |path| path.elements().len());
+    work.charge_adapter(capacity)?;
+    let mut indexed = work.try_vec_with_capacity(capacity)?;
+    if let Some(rough) = rough {
+        indexed.extend(rough.segments().map(ShaftSegment::new));
+    } else {
+        indexed.extend(segments.iter().copied().map(ShaftSegment::new));
     }
+    let bounds = &route.path.bounds;
+    Ok(PaintedShaft {
+        bounds: Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y),
+        segments: indexed,
+        markers: markers.each_ref().map(|marker| {
+            marker
+                .as_ref()
+                .map(|marker| Rect::new(marker.min_x, marker.min_y, marker.max_x, marker.max_y))
+        }),
+    })
 }
 
 pub(super) struct ShaftIndex<'a> {
@@ -232,7 +210,7 @@ impl<'a> ShaftIndex<'a> {
                 work.charge_adapter(shaft.segments.len())?;
                 for segment in &shaft.segments {
                     for (hit, guard) in hits.iter_mut().zip(guards) {
-                        *hit |= !*hit && segment.intersects(guard);
+                        *hit |= !*hit && shaft_intersects(segment, guard);
                     }
                     if hits == [true; 3] {
                         break;
@@ -340,7 +318,7 @@ impl<'a> ShaftIndex<'a> {
         }
         let region = guard.union(Rect::from_center_size(center, (2.0 * reach, 2.0 * reach)));
         self.blocks(region, caption, Some(edge), work, |segment, work| {
-            if segment.intersects(guard) {
+            if shaft_intersects(segment, guard) {
                 return Ok(true);
             }
             let vicinity = Rect::from_center_size(center, (2.0 * reach, 2.0 * reach));
@@ -441,13 +419,27 @@ pub(super) fn place_exterior(
     relations: &[C4RelLayout],
     diagram: &DiagramBounds,
     horizontal: Option<[f64; 2]>,
-    measure: &C4Measurement<'_>,
+    (typography, conf, measurer): (
+        &merman_render_graph::c4::C4TypographyThemePlan,
+        &merman_render_graph::c4::C4LayoutSettings,
+        &dyn crate::text::TextMeasurer,
+    ),
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
     work.charge_adapter(work.checked_mul(routes.len(), 2)?)?;
     let max_width = horizontal.map(|[left, right]| right - left);
-    let reference_cutout = |reference: &mut C4RelLayout| -> Result<Option<Rect>> {
-        Ok(measure_c4_relation_label(reference, measure, true)?.map(|(cutout, _)| cutout))
+    let reference_cutout = |reference: &mut C4RelLayout,
+                            work: &mut OperationLayoutWorkControl|
+     -> Result<Option<Rect>> {
+        work.with_direct_meter(|meter| {
+            let measure = C4Measurement {
+                typography,
+                conf,
+                measurer,
+                work: meter,
+            };
+            Ok(measure_c4_relation_label(reference, &measure, true)?.map(|(cutout, _)| cutout))
+        })
     };
     let mut bottom = diagram.max_y;
     for route in routes.iter().filter(|route| route.seated) {
@@ -470,18 +462,25 @@ pub(super) fn place_exterior(
         reference.techn = None;
         reference.label.text = format!("{} {arrow} {} ({})", relation.from, relation.to, index + 1);
         reference.label.line_count = split_mermaid_common_br_lines(&reference.label.text).len();
-        let mut cutout = reference_cutout(&mut reference)?;
+        let mut cutout = reference_cutout(&mut reference, work)?;
         if let Some(width) = max_width
-            && cutout.is_some_and(|cutout| {
-                measure.typography.routed_caption_footprint(cutout).width() > width
-            })
+            && cutout
+                .is_some_and(|cutout| typography.routed_caption_footprint(cutout).width() > width)
         {
-            reference.label.text = measure.wrap_routed_reference(&reference.label.text, width)?;
+            reference.label.text = work.with_direct_meter(|meter| {
+                let measure = C4Measurement {
+                    typography,
+                    conf,
+                    measurer,
+                    work: meter,
+                };
+                measure.wrap_routed_reference(&reference.label.text, width)
+            })?;
             reference.label.line_count = split_mermaid_common_br_lines(&reference.label.text).len();
-            cutout = reference_cutout(&mut reference)?;
+            cutout = reference_cutout(&mut reference, work)?;
         }
         if let Some(cutout) = cutout {
-            let ink = measure.typography.routed_caption_footprint(cutout);
+            let ink = typography.routed_caption_footprint(cutout);
             let y = label.ink.y0 - SHAFT_CLEARANCE - ink.y1;
             let shift = Vec2::new(label.origin.x, y);
             reference.label.y = y - label.origin.y;
@@ -600,7 +599,7 @@ impl SeatScene<'_> {
             .min_by(|(_, a), (_, b)| a.distance_sq.total_cmp(&b.distance_sq));
         if let Some((segment, nearest)) = nearest {
             let anchor = segment.path.eval(nearest.t);
-            let shoulder = segment.side_offset(preferred, anchor, dx, dy) / 2.0;
+            let shoulder = side_offset(segment.bounds, preferred, anchor, dx, dy) / 2.0;
             for offset in [shoulder, Vec2::ZERO, -shoulder] {
                 if let Some(shift) = probe(anchor, offset, work)? {
                     return Ok(Some(shift));
@@ -633,7 +632,7 @@ impl SeatScene<'_> {
                         continue;
                     }
                     let anchor = segment.path.eval(t);
-                    let side = scale * segment.side_offset(preferred, anchor, dx, dy);
+                    let side = scale * side_offset(segment.bounds, preferred, anchor, dx, dy);
                     let offsets = [side, -side, Vec2::ZERO];
                     let offsets = if scale == 0.5 {
                         &offsets[..]
@@ -717,6 +716,7 @@ mod tests {
     use super::*;
     use crate::graph_layout::route_paint::PaintedRoute;
     use crate::resources::{OperationWorkMeter, RenderResourcePolicy, ResourceLimitId};
+    use kurbo::Shape;
     use std::sync::Arc;
 
     #[test]
@@ -726,10 +726,10 @@ mod tests {
             (10.0, 0.0),
             (10.0, 10.0),
         )));
-        assert!(!elbow.intersects(Rect::new(0.0, 8.0, 2.0, 10.0)));
-        assert!(elbow.intersects(Rect::new(6.0, 2.0, 9.0, 3.0)));
+        assert!(!shaft_intersects(&elbow, Rect::new(0.0, 8.0, 2.0, 10.0)));
+        assert!(shaft_intersects(&elbow, Rect::new(6.0, 2.0, 9.0, 3.0)));
         let line = ShaftSegment::new(PathSeg::Line(Line::new((-5.0, 0.0), (5.0, 0.0))));
-        assert!(line.intersects(Rect::new(-2.0, 0.0, 2.0, 1.0)));
+        assert!(shaft_intersects(&line, Rect::new(-2.0, 0.0, 2.0, 1.0)));
     }
 
     fn constrained_work() -> OperationLayoutWorkControl {

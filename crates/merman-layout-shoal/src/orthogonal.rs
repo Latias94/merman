@@ -2,13 +2,14 @@
 
 mod channels;
 
-use crate::geom::Bounds;
+use crate::geom::{Bounds, Bvh, BvhEntry};
 use crate::ortho::{OrthoRequest, OrthoRouter, OrthoSegment};
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
     Axis, EdgeGeometry, EdgeSpec, Endpoint, Graph, LayoutError, LayoutOutput, MIN_MARKER_LEAD,
     MarkerMetrics, Options, Point, Rect, RoutePoint, RoutingStyle, Side, Size, Solved,
 };
+use std::ops::ControlFlow::Continue;
 
 const MAX_ROUTES: usize = 256;
 const MAX_BODIES: usize = 512;
@@ -43,17 +44,15 @@ pub(crate) fn refine_with(
     });
     let Some(Some((changes, crossings))) = (match trial {
         Ok(result) => result,
-        // The original drawing already passed validation, even if optional clearance arithmetic
-        // or an allocation for the visibility graph was unavailable.
         Err(LayoutError::InvalidInput(_) | LayoutError::AllocationLimit) => None,
         Err(error) => return Err(error),
     }) else {
         return Ok(());
     };
-    for (geometry, change) in drawing.output.edges.iter_mut().zip(changes) {
+    for (geom, change) in drawing.output.edges.iter_mut().zip(changes) {
         if let Some(points) = change {
-            geometry.points = points;
-            geometry.corridor_clearance = 0.0;
+            geom.points = points;
+            geom.corridor_clearance = 0.0;
         }
     }
     drawing.output.stats.routed_crossings = crossings;
@@ -79,7 +78,6 @@ fn measured_refinement(
     if graph.groups.is_empty() && graph.lane_order.is_empty() {
         return Ok(Some((changes, before.saturating_sub(removed))));
     }
-    // Compound crossings have their own shared-terminal and interpolation semantics.
     let swap = |drawing: &mut LayoutOutput, changes: &mut Changes| {
         for (edge, points) in drawing.edges.iter_mut().zip(changes) {
             if let Some(points) = points {
@@ -101,89 +99,117 @@ fn route(
     options: &Options,
     work: &mut Work<'_>,
 ) -> LayoutResult<(Changes, u64)> {
-    work.charge(graph.edges.len() + graph.groups.len() + 1)?;
-    let mut scopes = reserved(graph.groups.len() + 1)?;
-    scopes.resize_with(graph.groups.len() + 1, Vec::new);
     let root = graph.groups.len();
+    work.charge(graph.edges.len() + root + 1)?;
+    let mut scopes = filled(root + 1, Vec::<usize>::new())?;
     let mut fixed = filled(graph.edges.len(), false)?;
-    for stitch in &drawing.border_stitches {
+    for edge in drawing
+        .border_stitches
+        .iter()
+        .map(|s| s.edge)
+        .chain(drawing.truncated_routes.iter().map(|t| t.edge))
+    {
         work.visit(1)?;
-        fixed[stitch.edge.0 as usize] = true;
-    }
-    for truncated in &drawing.truncated_routes {
-        work.visit(1)?;
-        fixed[truncated.edge.0 as usize] = true;
+        fixed[edge.0 as usize] = true;
     }
     for (edge, spec) in graph.edges.iter().enumerate() {
         work.visit(1)?;
-        let (Endpoint::Node(source), Endpoint::Node(target)) = (spec.source, spec.target) else {
+        let (Endpoint::Node(s), Endpoint::Node(t)) = (spec.source, spec.target) else {
             continue;
         };
-        let source_scope = graph.nodes[source.0 as usize].parent;
-        let target_scope = graph.nodes[target.0 as usize].parent;
-        if !fixed[edge]
-            && !drawing.edges[edge].shared_bus
-            && source != target
-            && source_scope == target_scope
-            && unlabelled(spec)
+        let (ss, ts) = (
+            graph.nodes[s.0 as usize].parent,
+            graph.nodes[t.0 as usize].parent,
+        );
+        if !fixed[edge] && !drawing.edges[edge].shared_bus && s != t && ss == ts && unlabelled(spec)
         {
-            push(
-                &mut scopes[source_scope.map_or(root, |group| group.0 as usize)],
-                edge,
-            )?;
+            push(&mut scopes[ss.map_or(root, |g| g.0 as usize)], edge)?;
         }
     }
-
     if scopes.iter().all(Vec::is_empty) {
         return Ok((filled(graph.edges.len(), None)?, 0));
     }
     let mut routes = Routes::new(&drawing.edges, work)?;
     let mut removed_crossings = 0;
     let walls = obstacles(graph, drawing, work)?;
+    let wall_bvh = if drawing.groups.is_empty() {
+        None
+    } else {
+        work.charge(walls.len())?;
+        let mut wb = reserved(walls.len())?;
+        wb.extend(walls.iter().copied().map(Bounds::of));
+        Some(Bvh::from_bounds(wb, work)?)
+    };
     let root_bounds = root_bounds(drawing);
-    for (scope, edges) in scopes
-        .iter()
-        .enumerate()
-        .filter(|(_, edges)| !edges.is_empty())
-    {
-        work.charge(walls.len() + drawing.groups.len())?;
-        let mut local = reserved(walls.len() + drawing.groups.len())?;
-        local.extend_from_slice(&walls);
-        let parent = (scope != root).then_some(crate::GroupId(scope as u32));
-        local.extend(
-            drawing
-                .groups
-                .iter()
-                .filter(|g| g.parent == parent)
-                .map(|g| g.rect),
-        );
+    let margin = options.spacing.edge * 0.5;
+    let (mut local, mut child_bounds) = (Vec::new(), Vec::new());
+    for (scope, edges) in scopes.iter().enumerate().filter(|(_, e)| !e.is_empty()) {
         let bounds = drawing.groups.get(scope).map_or(root_bounds, |g| g.rect);
+        let scope_walls: &[Rect] = if let Some(wall_bvh) = &wall_bvh {
+            local.clear();
+            child_bounds.clear();
+            let parent = (scope != root).then_some(crate::GroupId(scope as u32));
+            for g in &drawing.groups {
+                work.visit(1)?;
+                if g.parent == parent {
+                    push(&mut local, g.rect)?;
+                    push(&mut child_bounds, Bounds::of(g.rect))?;
+                }
+            }
+            let query = Bounds::of(bounds).pad(margin);
+            let _ = wall_bvh.visit(|entry| -> LayoutResult<_> {
+                work.visit(1)?;
+                Ok(match entry {
+                    BvhEntry::Node(b) => Continue(b.overlaps(query)),
+                    BvhEntry::Item(&wall) => {
+                        if wall.overlaps(query) {
+                            work.visit(child_bounds.len())?;
+                            if !child_bounds.iter().any(|c| c.encloses(wall)) {
+                                push(
+                                    &mut local,
+                                    Rect {
+                                        x: wall.x[0],
+                                        y: wall.y[0],
+                                        width: wall.x[1] - wall.x[0],
+                                        height: wall.y[1] - wall.y[0],
+                                    },
+                                )?;
+                            }
+                        }
+                        Continue(true)
+                    }
+                })
+            })?;
+            &local
+        } else {
+            &walls
+        };
         let mut router = OrthoRouter::new(
-            &local,
+            scope_walls,
             options.spacing.edge,
             options.caps.max_ortho_grid_nodes,
             work,
         )?;
         for &edge in edges {
-            let geometry = &drawing.edges[edge];
-            let old = &geometry.points;
-            if let Some(candidate) = propose(
+            let geom = &drawing.edges[edge];
+            let old = &geom.points;
+            if let Some(cand) = propose(
                 &mut router,
                 &graph.edges[edge],
-                geometry,
+                geom,
                 Some(bounds),
                 options.spacing.edge,
                 work,
-            )? && !same_route(old, &candidate, work)?
-                && extent_preserved(old, &candidate, root_bounds, work)?
+            )? && !same_route(old, &cand, work)?
+                && extent_preserved(old, &cand, root_bounds, work)?
             {
-                let candidate = Candidate::new(candidate, work)?;
+                let cand = Candidate::new(cand, work)?;
                 let before =
                     routes.quality(edge, routes.edge_bounds[edge], routes.view(edge), work)?;
-                let after = routes.quality(edge, candidate.bounds, candidate.view(), work)?;
+                let after = routes.quality(edge, cand.bounds, cand.view(), work)?;
                 if after.overlaps <= before.overlaps && after.better_than(before) {
                     removed_crossings += before.crossings - after.crossings;
-                    routes.replace(edge, candidate);
+                    routes.replace(edge, cand, work)?;
                 }
             }
             router.record_route(routes.points(edge), work)?;
@@ -223,10 +249,9 @@ fn extent_preserved(
     bounds: Rect,
     work: &mut Work<'_>,
 ) -> LayoutResult<bool> {
-    let touches = |points: &[RoutePoint]| {
-        points.iter().fold(0, |flags, p| {
-            flags
-                | u8::from(p.x == bounds.x)
+    let touches = |pts: &[RoutePoint]| {
+        pts.iter().fold(0u8, |f, p| {
+            f | u8::from(p.x == bounds.x)
                 | (u8::from(p.y == bounds.y) << 1)
                 | (u8::from(p.x == bounds.x + bounds.width) << 2)
                 | (u8::from(p.y == bounds.y + bounds.height) << 3)
@@ -253,19 +278,19 @@ fn obstacles(
             push(&mut walls, label(center, size))?;
         }
     }
-    for (spec, geometry) in graph.edges.iter().zip(&drawing.edges) {
+    for (spec, geom) in graph.edges.iter().zip(&drawing.edges) {
         for (size, center) in [
-            (spec.label, geometry.label_center),
-            (spec.start_label, geometry.start_label_center),
-            (spec.end_label, geometry.end_label_center),
+            (spec.label, geom.label_center),
+            (spec.start_label, geom.start_label_center),
+            (spec.end_label, geom.end_label_center),
         ] {
             if let (Some(size), Some(center)) = (size, center) {
                 push(&mut walls, label(center, size))?;
             }
         }
         for (end, (marker, side, contact)) in [
-            (spec.start_marker, geometry.ports.0, geometry.points.first()),
-            (spec.end_marker, geometry.ports.1, geometry.points.last()),
+            (spec.start_marker, geom.ports.0, geom.points.first()),
+            (spec.end_marker, geom.ports.1, geom.points.last()),
         ]
         .into_iter()
         .enumerate()
@@ -274,14 +299,12 @@ fn obstacles(
                 && marker.length > 0.0
                 && let Some(&contact) = contact
             {
-                let mut distance = marker.length * 0.5;
+                let mut dist = marker.length * 0.5;
                 if !graph.lane_order.is_empty() {
-                    // A lane endpoint connected to a member can use the inward normal. The
-                    // public side still identifies the physical face for contour clipping.
                     let next = if end == 0 {
-                        geometry.points.get(1)
+                        geom.points.get(1)
                     } else {
-                        geometry.points.iter().rev().nth(1)
+                        geom.points.iter().rev().nth(1)
                     };
                     if next.is_some_and(|p| match side {
                         Side::Top => p.y > contact.y,
@@ -289,13 +312,14 @@ fn obstacles(
                         Side::Bottom => p.y < contact.y,
                         Side::Left => p.x > contact.x,
                     }) {
-                        distance = -distance;
+                        dist = -dist;
                     }
                 }
-                let at = offset(contact, side, distance);
-                let (width, height) = match side.axis() {
-                    Axis::Horizontal => (marker.length, marker.width),
-                    Axis::Vertical => (marker.width, marker.length),
+                let at = offset(contact, side, dist);
+                let (width, height) = if side.axis() == Axis::Horizontal {
+                    (marker.length, marker.width)
+                } else {
+                    (marker.width, marker.length)
                 };
                 push(&mut walls, label(point(at), Size { width, height }))?;
             }
@@ -371,16 +395,16 @@ fn lead(
 fn propose(
     router: &mut OrthoRouter,
     spec: &EdgeSpec,
-    geometry: &EdgeGeometry,
+    geom: &EdgeGeometry,
     bounds: Option<Rect>,
     spacing: f64,
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<Vec<RoutePoint>>> {
-    let [first, .., last] = geometry.points.as_slice() else {
+    let [first, .., last] = geom.points.as_slice() else {
         return Ok(None);
     };
-    let knots = geometry.points.iter().copied();
-    let (start_side, end_side) = geometry.ports;
+    let knots = geom.points.iter().copied();
+    let (start_side, end_side) = geom.ports;
     let Some(start) = lead(
         knots.clone(),
         start_side,
@@ -397,14 +421,14 @@ fn propose(
     if point(start) == point(end) {
         return Ok(None);
     }
-    let request = OrthoRequest {
+    let req = OrthoRequest {
         start,
         end,
         start_side: Some(start_side),
         end_side: Some(end_side),
         bounds,
     };
-    let Some(mut route) = router.route(request, work)? else {
+    let Some(mut route) = router.route(req, work)? else {
         return Ok(None);
     };
     work.charge(route.len() + 2)?;
@@ -436,22 +460,40 @@ struct Routes<'a> {
     changes: Changes,
     edge_bounds: Vec<Bounds>,
     projections: Vec<Projection>,
+    index: Bvh<usize>,
+    indexed_bounds: Vec<Bounds>,
+    dirty: Vec<usize>,
+    is_dirty: Vec<bool>,
 }
 
 impl<'a> Routes<'a> {
+    fn build_index(bounds: &[Bounds], work: &mut Work<'_>) -> LayoutResult<Bvh<usize>> {
+        work.charge(bounds.len())?;
+        let mut ids = reserved(bounds.len())?;
+        ids.extend(0..bounds.len());
+        Bvh::build_with_work(ids, |&edge| bounds[edge], work)
+    }
+
     fn new(original: &'a [EdgeGeometry], work: &mut Work<'_>) -> LayoutResult<Self> {
-        let mut edge_bounds = reserved(original.len())?;
-        let mut projections = reserved(original.len())?;
+        let n = original.len();
+        let (mut edge_bounds, mut projections) = (reserved(n)?, reserved(n)?);
         for edge in original {
             let (bounds, projection) = Projection::new(&edge.points, work)?;
             edge_bounds.push(bounds);
             projections.push(projection);
         }
+        let mut indexed_bounds = reserved(n)?;
+        indexed_bounds.extend_from_slice(&edge_bounds);
+        let index = Self::build_index(&edge_bounds, work)?;
         Ok(Self {
             original,
-            changes: filled(original.len(), None)?,
+            changes: filled(n, None)?,
             edge_bounds,
             projections,
+            index,
+            indexed_bounds,
+            dirty: Vec::new(),
+            is_dirty: filled(n, false)?,
         })
     }
 
@@ -468,10 +510,55 @@ impl<'a> Routes<'a> {
         }
     }
 
-    fn replace(&mut self, edge: usize, candidate: Candidate) {
+    fn replace(
+        &mut self,
+        edge: usize,
+        candidate: Candidate,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
         self.edge_bounds[edge] = candidate.bounds;
         self.projections[edge] = candidate.projection;
         self.changes[edge] = Some(candidate.points);
+        if !self.indexed_bounds[edge].encloses(candidate.bounds) && !self.is_dirty[edge] {
+            self.is_dirty[edge] = true;
+            push(&mut self.dirty, edge)?;
+            if self.dirty.len() >= 32.max(self.edge_bounds.len() / 8) {
+                self.index = Self::build_index(&self.edge_bounds, work)?;
+                self.indexed_bounds.clear();
+                self.indexed_bounds.extend_from_slice(&self.edge_bounds);
+                for edge in self.dirty.drain(..) {
+                    self.is_dirty[edge] = false;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn visit_overlaps(
+        &self,
+        query: Bounds,
+        work: &mut Work<'_>,
+        mut visit: impl FnMut(usize, &mut Work<'_>) -> LayoutResult<()>,
+    ) -> LayoutResult<()> {
+        let _ = self.index.visit(|entry| -> LayoutResult<_> {
+            work.visit(1)?;
+            Ok(match entry {
+                BvhEntry::Node(b) => Continue(b.overlaps(query)),
+                BvhEntry::Item(&other) => {
+                    if !self.is_dirty[other] && query.overlaps(self.edge_bounds[other]) {
+                        visit(other, work)?;
+                    }
+                    Continue(true)
+                }
+            })
+        })?;
+        for &other in &self.dirty {
+            work.visit(1)?;
+            if query.overlaps(self.edge_bounds[other]) {
+                visit(other, work)?;
+            }
+        }
+        Ok(())
     }
 
     fn quality(
@@ -482,14 +569,14 @@ impl<'a> Routes<'a> {
         work: &mut Work<'_>,
     ) -> LayoutResult<Quality> {
         let mut quality = route.projection.shape;
-        work.visit(self.edge_bounds.len() - 1)?;
-        for (other, &peer_bounds) in self.edge_bounds.iter().enumerate() {
-            if other != edge && bounds.overlaps(peer_bounds) {
-                let (crossings, overlaps) = intersections(route, self.view(other), work)?;
-                quality.crossings += crossings;
-                quality.overlaps += overlaps;
+        self.visit_overlaps(bounds, work, |other, work| {
+            if other != edge {
+                let (c, o) = intersections(route, self.view(other), work)?;
+                quality.crossings += c;
+                quality.overlaps += o;
             }
-        }
+            Ok(())
+        })?;
         Ok(quality)
     }
 }
@@ -538,7 +625,6 @@ struct Projection {
 
 const INLINE_LEGS: usize = 8;
 
-// Keep the common `<= 8`-leg orthogonal projections stack-inline to avoid per-edge heap allocations.
 #[allow(clippy::large_enum_variant)]
 enum ProjectedLegs {
     Inline {
@@ -582,8 +668,7 @@ impl Projection {
             y: [f64::INFINITY, f64::NEG_INFINITY],
         };
         let mut legs = ProjectedLegs::new(points.len().saturating_sub(1))?;
-        let mut shape = Quality::default();
-        let mut previous = None;
+        let (mut shape, mut prev) = (Quality::default(), None);
         work.visit(1)?;
         if let Some(&first) = points.first() {
             bounds.include(point(first));
@@ -595,15 +680,15 @@ impl Projection {
             let leg = if point(a) == point(b) {
                 ProjectedLeg::Point
             } else if let Some(line) = OrthoSegment::between(a, b) {
-                let direction = (line.axis, a.x < b.x || a.y < b.y);
-                shape.bends += usize::from(previous.is_some_and(|prior| prior != direction));
-                previous = Some(direction);
+                let dir = (line.axis, a.x < b.x || a.y < b.y);
+                shape.bends += usize::from(prev.is_some_and(|p| p != dir));
+                prev = Some(dir);
                 shape.length += line.max - line.min;
                 ProjectedLeg::Orthogonal(line)
             } else {
                 shape.bends += 2;
                 shape.length += (a.x - b.x).abs() + (a.y - b.y).abs();
-                previous = None;
+                prev = None;
                 ProjectedLeg::Diagonal
             };
             legs.store(index, leg);
@@ -622,8 +707,7 @@ fn intersections(
     if peer_legs.is_empty() {
         return Ok((0, 0));
     }
-    let mut crossed = false;
-    let mut overlaps = 0;
+    let (mut crossed, mut overlaps) = (false, 0);
     for (i, &main) in a.projection.legs.as_slice().iter().enumerate() {
         for (chunk, peers) in peer_legs.chunks(BATCH).enumerate() {
             work.visit(peers.len())?;
@@ -647,8 +731,6 @@ fn intersections(
                     _ => !crossed,
                 };
                 if may_cross {
-                    // Keep the orientation test for candidates, including diagonal legs and
-                    // coordinates whose products can underflow.
                     let j = chunk * BATCH + j;
                     crossed = crosses(&a.points[i..i + 2], &b.points[j..j + 2]);
                 }
@@ -662,8 +744,8 @@ fn crosses(a: &[RoutePoint], b: &[RoutePoint]) -> bool {
     fn straddles(leg: &[RoutePoint], pair: &[RoutePoint]) -> bool {
         let (a, b) = (leg[0], leg[1]);
         let cross = |p: RoutePoint| (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
-        let [left, right] = [cross(pair[0]), cross(pair[1])];
-        (left < 0.0 && right > 0.0) || (left > 0.0 && right < 0.0)
+        let [l, r] = [cross(pair[0]), cross(pair[1])];
+        (l < 0.0 && r > 0.0) || (l > 0.0 && r < 0.0)
     }
     straddles(a, b) && straddles(b, a)
 }

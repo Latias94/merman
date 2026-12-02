@@ -181,7 +181,7 @@ pub use error::{AsciiError, Result};
 pub use model::{AsciiDiagram, AsciiSourceContext};
 pub use options::{
     AsciiCharset, AsciiDirection, AsciiGraphPresentation, AsciiGraphRoutingSpace,
-    AsciiLayoutProfile, AsciiRenderOptions, TerminalWidthProfile,
+    AsciiLayoutProfile, AsciiOptionParseError, AsciiRenderOptions, TerminalWidthProfile,
 };
 pub use output::{
     ASCII_OUTPUT_SCHEMA_VERSION, AsciiExtent, AsciiFallbackCapability, AsciiFallbackReason,
@@ -342,8 +342,10 @@ impl AsciiRenderer {
         } = request;
         viewport.validate()?;
         let render_ledger = resource::ResourceContext::new(resources);
-        let graph_planning =
-            operation::GraphPlanningBudget::for_presentation(self.options.graph_presentation);
+        let graph_planning = operation::GraphPlanningBudget::for_presentation_and_policy(
+            self.options.graph_presentation,
+            resources,
+        );
         let execution = operation::AsciiExecution::new(control, &resources)
             .with_viewport(viewport)
             .with_render_ledger(&render_ledger)

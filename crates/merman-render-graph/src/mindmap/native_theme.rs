@@ -21,6 +21,15 @@ pub(crate) struct MindmapNativeStyle {
 }
 
 impl MindmapNativeStyle {
+    pub(crate) fn node_ink(&self, is_root: bool, section: Option<i32>) -> Color {
+        if is_root {
+            self.on_emphasis
+        } else {
+            self.branch_slot(section)
+                .map_or(self.primary, |slot| self.data.fill_ink(slot))
+        }
+    }
+
     pub(crate) fn resolve(theme: &FamilyTheme) -> Self {
         let typography = &theme.typography;
         let roles = &theme.roles;
@@ -33,12 +42,12 @@ impl MindmapNativeStyle {
             },
             title: roles.text_title,
             data: theme.data.clone(),
-            node: roles.surface_node.first_color(),
-            emphasis: roles.surface_emphasis.first_color(),
+            node: roles.surface_node,
+            emphasis: roles.surface_emphasis,
             primary: roles.text_primary,
             on_emphasis: roles.text_on_emphasis,
-            border: roles.stroke_border.first_color(),
-            connector: roles.stroke_connector.first_color(),
+            border: roles.stroke_border,
+            connector: roles.stroke_connector,
             radius: theme.form.radius,
             stroke_width: theme.form.stroke_width,
             connector_width: theme.form.connector_width,

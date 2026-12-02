@@ -5,7 +5,7 @@ use super::path::RouteObstacles;
 use super::plan::{EdgeRouteRequest, MarkerEndpoint, RoutePlan};
 use super::terminal::{self, SearchBudget};
 use super::{
-    PreparedRoute, RouteCandidateScore, RouteOwner, admit_route_candidate,
+    EndpointIndexTable, PreparedRoute, RouteCandidateScore, RouteOwner, admit_route_candidate,
     allocate_committed_route_labels, allocate_committed_route_marker_berths, endpoint_layout,
 };
 use crate::error::{AsciiError, Result};
@@ -67,14 +67,15 @@ impl Drop for SceneRepairBudget<'_> {
 /// Give a blocked edge priority over a bounded conflict set. The original occupancy
 /// remains live until every replacement, its markers, and its labels are valid.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn repair_blocked_scene(
+pub(super) fn repair_blocked_scene<'layout>(
     request: EdgeRouteRequest<'_>,
+    endpoints: Option<&EndpointIndexTable<'layout>>,
     topology: Option<&GraphGroupTopology<'_>>,
     labels: &RoutedLabelCatalogPlan<'_>,
     owner: &RouteOwner,
     witnesses: &BlockerWitnesses,
     routes: &mut Vec<PreparedRoute>,
-    occupancy: &mut SceneOccupancy<'_>,
+    occupancy: &mut SceneOccupancy<'layout>,
     budget: &mut SceneRepairBudget<'_>,
     resources: &mut ResourceContext,
     execution: AsciiExecution<'_>,
@@ -187,17 +188,38 @@ pub(super) fn repair_blocked_scene(
             for (_, displaced) in &displaced {
                 let edge_index = displaced.owner.canonical_edge_index;
                 let edge = &request.edges[edge_index];
-                let Some(from) = endpoint_layout(request.graph_layout, &edge.from, request.charset)
-                else {
-                    return Ok(false);
+                let owned_from;
+                let from = if let Some(endpoints) = endpoints {
+                    let Some(from) = endpoints.get(&edge.from) else {
+                        return Ok(false);
+                    };
+                    from
+                } else {
+                    let Some(from) =
+                        endpoint_layout(request.graph_layout, &edge.from, request.charset)
+                    else {
+                        return Ok(false);
+                    };
+                    owned_from = from;
+                    &owned_from
                 };
-                let Some(to) = endpoint_layout(request.graph_layout, &edge.to, request.charset)
-                else {
-                    return Ok(false);
+                let owned_to;
+                let to = if let Some(endpoints) = endpoints {
+                    let Some(to) = endpoints.get(&edge.to) else {
+                        return Ok(false);
+                    };
+                    to
+                } else {
+                    let Some(to) = endpoint_layout(request.graph_layout, &edge.to, request.charset)
+                    else {
+                        return Ok(false);
+                    };
+                    owned_to = to;
+                    &owned_to
                 };
                 let displaced_request = EdgeRouteRequest {
-                    from: &from,
-                    to: &to,
+                    from,
+                    to,
                     edge_index,
                     edge,
                     ..request
@@ -229,13 +251,19 @@ pub(super) fn repair_blocked_scene(
                 )?;
             }
             execution.checkpoint(OperationPhase::Layout)?;
-            let valid = super::validate::first_invalid_retained_route(
+            let valid = super::validate::first_invalid_retained_route_with_context(
                 request.graph,
                 request.graph_layout,
                 request.edges,
                 routes,
                 labels,
                 request.charset,
+                super::validate::ValidationContext {
+                    endpoints,
+                    topology,
+                    protected: &trial.protected,
+                    label_regions: &trial.label_regions,
+                },
                 resources,
                 execution,
             )?
@@ -368,7 +396,7 @@ fn reorder_failed_route(
         .take_blocker_collection(resources)?
         .unwrap_or_default();
     repair_blocked_scene(
-        request, topology, labels, owner, &witnesses, routes, occupancy, budget, resources,
+        request, None, topology, labels, owner, &witnesses, routes, occupancy, budget, resources,
         execution,
     )
 }

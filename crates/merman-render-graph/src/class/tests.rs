@@ -41,7 +41,7 @@ fn class_html_and_fallback_plans_enforce_retained_limits_and_release_partial_pre
         for uses_elk_adapter in [false, true] {
             let measure = |policy| {
                 let meter = Arc::new(OperationWorkMeter::new(policy));
-                let work = super::OperationLayoutWorkControl::new(Arc::clone(&meter));
+                let mut work = super::OperationLayoutWorkControl::new(Arc::clone(&meter));
                 let result = super::measured::measure_class_diagram(
                     model,
                     &config,
@@ -50,7 +50,7 @@ fn class_html_and_fallback_plans_enforce_retained_limits_and_release_partial_pre
                     &render_config,
                     uses_elk_adapter,
                     CreateTextLayoutPolicy::NominalImages,
-                    Some(&work),
+                    Some(&mut work),
                 );
                 (result, meter)
             };
@@ -116,6 +116,8 @@ fn class_html_plan_accounts_for_spare_xhtml_and_container_capacity() {
             },
             max_width_px: 100,
             xhtml,
+            math: None,
+            unprepared_math: false,
         }
     };
     let mut labels = super::ClassPreparedHtmlNodeLabels {
@@ -204,7 +206,7 @@ fn class_html_prepared_plans_release_on_mid_preparation_cancellation() {
         RenderResourcePolicy::unbounded_for_trusted_input(),
         control.clone(),
     ));
-    let work = super::OperationLayoutWorkControl::new(Arc::clone(&meter));
+    let mut work = super::OperationLayoutWorkControl::new(Arc::clone(&meter));
     let measurer = CancellingMeasurer {
         meter: Arc::clone(&meter),
         control,
@@ -217,7 +219,7 @@ fn class_html_prepared_plans_release_on_mid_preparation_cancellation() {
         &render_config,
         false,
         CreateTextLayoutPolicy::NominalImages,
-        Some(&work),
+        Some(&mut work),
     );
     assert!(matches!(
         result,
@@ -252,7 +254,7 @@ fn class_svg_prepared_labels_own_retained_bytes_and_release_partial_preparation(
     for uses_elk_adapter in [false, true] {
         let measure = |policy| {
             let meter = std::sync::Arc::new(OperationWorkMeter::new(policy));
-            let work = super::OperationLayoutWorkControl::new(std::sync::Arc::clone(&meter));
+            let mut work = super::OperationLayoutWorkControl::new(std::sync::Arc::clone(&meter));
             let result = super::measured::measure_class_diagram(
                 model,
                 &config,
@@ -261,7 +263,7 @@ fn class_svg_prepared_labels_own_retained_bytes_and_release_partial_preparation(
                 &render_config,
                 uses_elk_adapter,
                 CreateTextLayoutPolicy::NominalImages,
-                Some(&work),
+                Some(&mut work),
             );
             (result, meter)
         };
@@ -535,9 +537,10 @@ fn class_model_with_namespace_chain(count: usize) -> super::ClassDiagramModel {
 #[test]
 fn class_namespace_hierarchy_accepts_the_shared_depth_boundary() {
     let model = class_model_with_namespace_chain(merman_model::MAX_DIAGRAM_NESTING_DEPTH + 1);
+    let layout_ids = super::ClassNamespaceLayoutIds::new(&model);
 
     for shared_ids in [true, false] {
-        super::validate_class_namespace_hierarchy(&model, shared_ids)
+        super::validate_class_namespace_hierarchy(&model, shared_ids, &layout_ids)
             .expect("the shared maximum namespace nesting depth is valid");
     }
 }
@@ -545,9 +548,10 @@ fn class_namespace_hierarchy_accepts_the_shared_depth_boundary() {
 #[test]
 fn class_namespace_hierarchy_rejects_excessive_depth_without_recursion() {
     let model = class_model_with_namespace_chain(merman_model::MAX_DIAGRAM_NESTING_DEPTH + 2);
+    let layout_ids = super::ClassNamespaceLayoutIds::new(&model);
 
     for shared_ids in [true, false] {
-        let error = super::validate_class_namespace_hierarchy(&model, shared_ids)
+        let error = super::validate_class_namespace_hierarchy(&model, shared_ids, &layout_ids)
             .expect_err("namespace nesting beyond the shared limit must be rejected");
         assert_eq!(
             error.to_string(),
@@ -565,12 +569,34 @@ fn class_namespace_hierarchy_rejects_parent_cycles() {
     let mut model = class_model_with_namespace_chain(3).into_model();
     model.namespaces["ns0"].parent = Some("ns2".to_string());
     let model = super::ClassDiagramModel::new(model, &merman_model::MermaidConfig::default());
+    let layout_ids = super::ClassNamespaceLayoutIds::new(&model);
 
     for shared_ids in [true, false] {
-        let error = super::validate_class_namespace_hierarchy(&model, shared_ids)
+        let error = super::validate_class_namespace_hierarchy(&model, shared_ids, &layout_ids)
             .expect_err("namespace parent cycles must be rejected");
         assert!(error.to_string().contains("namespace parent cycle"));
     }
+}
+
+#[test]
+fn class_namespace_layout_ids_avoid_direct_model_class_payload_ids() {
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(
+            "classDiagram\nnamespace A {\n  class A\n}\nclass X\n",
+            ParseOptions::default(),
+        )
+        .unwrap()
+        .unwrap()
+        .into_presentation();
+    let RenderSemanticModel::Class(model) = parsed.model() else {
+        panic!("expected Class model");
+    };
+    let mut raw = model.clone().into_model();
+    raw.classes["X"].id = "A-namespace".to_string();
+    let model = super::ClassDiagramModel::new(raw, &merman_model::MermaidConfig::default());
+    let layout_ids = super::ClassNamespaceLayoutIds::new(&model);
+    assert_eq!(layout_ids.layout_id("A"), "A-namespace-1");
+    assert_eq!(layout_ids.semantic_id("A-namespace-1"), "A");
 }
 
 #[test]
@@ -693,10 +719,13 @@ fn class_html_row_relative_fonts_are_applied_once() {
         font_size: 24.0,
         ..default_style()
     };
-    let context = super::ClassBoxMeasureCtx {
+    let mut context = super::ClassBoxMeasureCtx {
+        source_css_cascade: false,
         measurer: &FontSizeMeasurer,
         mermaid_config: &config,
         math_renderer: None,
+        work: None,
+        label_ink: "#333",
         text_style: &style,
         code_text_style: &style,
         native_title_style: None,
@@ -707,7 +736,7 @@ fn class_html_row_relative_fonts_are_applied_once() {
         hide_empty_members_box: false,
         capture_row_metrics: true,
     };
-    let (_, _, plan, _) = super::class_box_dimensions(&node, &context);
+    let (_, _, plan, _) = super::class_box_dimensions(&node, &node.id, &mut context).unwrap();
     let Some(super::ClassNodeLabelPlan::PreparedHtml(labels)) = plan else {
         panic!("expected prepared HTML labels");
     };
@@ -804,10 +833,13 @@ fn class_svg_math_title_keeps_math_renderer_width_in_box_geometry() {
     .expect("Class node");
     let config = merman_model::presentation::PresentationConfig::default();
     let text_style = default_style();
-    let context = super::ClassBoxMeasureCtx {
+    let mut context = super::ClassBoxMeasureCtx {
+        source_css_cascade: false,
         measurer: &ClassMathGeometryMeasurer,
         mermaid_config: &config,
         math_renderer: Some(&ClassMathGeometryRenderer),
+        work: None,
+        label_ink: "#333",
         text_style: &text_style,
         code_text_style: &text_style,
         native_title_style: None,
@@ -819,7 +851,7 @@ fn class_svg_math_title_keeps_math_renderer_width_in_box_geometry() {
         capture_row_metrics: false,
     };
 
-    let (width, _, _, _) = super::class_box_dimensions(&node, &context);
+    let (width, _, _, _) = super::class_box_dimensions(&node, &node.id, &mut context).unwrap();
 
     assert_eq!(width, 139.0);
 }

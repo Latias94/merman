@@ -273,21 +273,13 @@ remain open strings.
 Decode `client.themeCatalogJson()` to discover the schema-2 catalog with 13 built-in presets, classic Mermaid IDs, and native theme capability flags by family. Each preset lists its supported appearances, default appearance, and six swatches for the default.
 
 ```swift
-let request = MermanOperationRequestV4(
-    operationId: "export-theme-preset", source: "studio", uri: nil,
-    optionsJson: nil, control: nil
-)
-let exported = try client.execute(request: request)
-let themeJson = String(decoding: exported.data, as: UTF8.self)
-let input = try JSONSerialization.data(withJSONObject: ["document": themeJson, "appearance": "dark"])
-let resolution = try client.execute(request: MermanOperationRequestV4(
-    operationId: "resolve-theme", source: String(decoding: input, as: UTF8.self),
-    uri: nil, optionsJson: nil, control: nil
-))
-let checked = try JSONSerialization.jsonObject(with: resolution.data) as? [String: Any]
-let document = try JSONSerialization.jsonObject(with: exported.data)
+let document = try client.exportThemePreset("studio")
+let checked = try client.resolveTheme(document, appearance: .dark)
+if case let .diagnostic(diagnostic) = checked {
+    throw MermanThemeAuthoringError.invalidThemeDocument(diagnostic.message)
+}
 let options = try JSONSerialization.data(withJSONObject: [
-    "theme": ["document": document, "appearance": "dark"],
+    "theme": ["document": try document.jsonObject(), "appearance": "dark"],
     "background": "transparent",
 ] as [String: Any])
 let rendered = try client.execute(request: MermanOperationRequestV4(
@@ -298,7 +290,7 @@ let rendered = try client.execute(request: MermanOperationRequestV4(
 let metadata = try JSONSerialization.jsonObject(with: Data(rendered.metadata.rawJson.utf8))
 ```
 
-`export-theme-preset` takes the raw preset ID and returns editable Theme v2 JSON. In `resolve-theme`, pass the document as an object or as original JSON text. Successful responses contain `resolved` and `notices`. Document errors carry `line`, `column`, `path`, and `message`. Set `auto_fix_contrast` in the request envelope to enable contrast correction. SVG results describe the actual theme in `metadata.rawJson` under `theme_outcome`. [Authoring smoke](examples/smoke/Sources/MermanAppleSmoke/ThemeAuthoring.swift)
+Both `Merman` and `MermanEngine` provide typed `exportThemePreset(_:control:)` and `resolveTheme(_:appearance:autoFixContrast:expand:control:)` helpers (plus a `MermanThemeResolveOptions` overload). `MermanThemeDocument(jsonText:)` retains the exact source text so document diagnostics preserve `line`, `column`, and `path` even for malformed JSON or duplicate keys; edit a fresh `try document.jsonObject()` copy and snapshot it with `try MermanThemeDocument(jsonObject:)`. Resolution returns `.success(MermanThemeResolutionSuccess)` or `.diagnostic(MermanThemeResolutionDiagnostic)`, while transport and execution errors still throw `MermanError`. SVG results describe the actual theme in `metadata.rawJson` under `theme_outcome`. [Authoring smoke](examples/smoke/Sources/MermanAppleSmoke/ThemeAuthoring.swift)
 
 For rendering, `theme` accepts a preset ID, an inline Theme v2 document, or a selector with `preset` or `document` and optional `appearance` and `precedence`. For a reusable engine, omit `theme` to inherit the selection or pass `"none"` to clear it for one request. Choose classic Mermaid themes with `site_config.theme`. Use `background` to replace the canvas with a color or `"transparent"`. On custom artifacts with PNG, JPEG, or PDF export, use `export_matte` for an opaque export backing color. [Theme v2 schema](../../schemas/theme-v2.schema.json)
 

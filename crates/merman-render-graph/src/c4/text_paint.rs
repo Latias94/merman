@@ -179,18 +179,41 @@ impl C4TextPaintPlan {
             .iter()
             .map(|boundary| {
                 (!boundary.parent_boundary.is_empty()).then(|| {
-                    source_boundaries
-                        .get(boundary.alias.as_str())
+                    let source = source_boundaries.get(boundary.alias.as_str()).copied();
+                    let source_font = source
                         .and_then(|boundary| boundary.font_color.as_deref())
-                        .filter(|value| is_safe_css_interpolation_value(value))
-                        .or_else(|| config_color("c4.boundary_font_color"))
+                        .filter(|value| is_safe_css_interpolation_value(value));
+                    let config_font = config_color("c4.boundary_font_color");
+                    #[cfg(feature = "layout-shoal")]
+                    let authored_text = source_font.is_some()
+                        || (config_font.is_some()
+                            && config.explicit_config_owns_path("c4.boundary_font_color"));
+                    let text = source_font
+                        .or(config_font)
                         .or(dark_text)
                         .unwrap_or_else(|| {
                             typography
                                 .native_style()
                                 .map_or("#444444", |native| native.text_ink.as_str())
-                        })
-                        .to_owned()
+                        });
+                    #[cfg(feature = "layout-shoal")]
+                    let text = {
+                        let bg = source
+                            .and_then(|boundary| boundary.bg_color.as_deref())
+                            .filter(|value| is_safe_css_interpolation_value(value))
+                            .or_else(|| config_color("c4.boundary_bg_color"));
+                        if (uses_shoal || typography.native_style().is_some())
+                            && !authored_text
+                            && let Some(bg) = bg
+                            && let (Some(backdrop), Some(ink)) =
+                                (literal_fill(bg), literal_fill(text))
+                        {
+                            adaptive_text_ink(backdrop, ink).unwrap_or(text)
+                        } else {
+                            text
+                        }
+                    };
+                    text.to_owned()
                 })
             })
             .collect();

@@ -6,16 +6,27 @@ use super::super::*;
 use crate::node_body::RoughBacking;
 use crate::shapes::FlowchartShape;
 use crate::style::node::label_over_node_fill;
+use merman_render_core::config::DiagramLook;
 use merman_render_core::svg_output::timing::RenderTiming;
-use merman_render_core::theme_svg::edge_label_background::literal_fill;
+use merman_render_core::theme_svg::edge_label_background::{adaptive_text_ink, literal_fill};
 
 mod depth;
 pub(in crate::svg) mod geom;
 pub(in crate::svg) mod helpers;
 mod label;
+#[cfg(feature = "canonical-edge-paint")]
+pub(in crate::svg) mod paint_bounds;
 pub(in crate::svg) use depth::{native_silhouette, render_flowchart_node_depth};
 pub(in crate::svg) use merman_render_core::rough_svg::paths as roughjs;
 pub(in crate::svg) mod shapes;
+
+pub(in crate::svg) fn collects_node_paint(ctx: &FlowchartRenderCtx<'_>) -> bool {
+    matches!(
+        ctx.diagram_type,
+        "flowchart" | "flowchart-v2" | "agentflow" | "swimlane"
+    ) && ctx.layout.route_contract.is_canonical_axis()
+        && (ctx.compatibility.look.is_neo() || ctx.compatibility.look.is_hand_drawn())
+}
 
 pub(in crate::svg::render) struct FlowchartNodeRenderCommon<'a> {
     geometry: FlowchartNodeGeometry<'a>,
@@ -28,6 +39,7 @@ pub(in crate::svg::render) struct FlowchartNodeRenderCommon<'a> {
     pub theme_style: &'a str,
     pub rough_group_style: &'a str,
     pub rough_backing: Option<RoughBacking<'a>>,
+    pub collapsed_palette_fill: Option<Color>,
     pub fill_color: &'a str,
     pub stroke_color: &'a str,
     pub wrapped_in_a: bool,
@@ -36,7 +48,7 @@ pub(in crate::svg::render) struct FlowchartNodeRenderCommon<'a> {
 pub(in crate::svg::render) struct FlowchartNodeGeometry<'a> {
     pub node_id: &'a str,
     pub shape: &'a str,
-    pub look: &'a str,
+    look: &'a DiagramLook<'static>,
     pub layout_node: &'a merman_render_core::LayoutNode,
     pub canonical_axis: bool,
     pub node_classes: &'a [String],
@@ -59,10 +71,10 @@ pub(in crate::svg::render) struct FlowchartNodeGeometry<'a> {
 
 impl FlowchartNodeGeometry<'_> {
     pub(super) fn look_is_neo(&self) -> bool {
-        self.look == "neo"
+        self.look.is_neo()
     }
     pub(super) fn look_is_hand_drawn(&self) -> bool {
-        self.look == "handDrawn"
+        self.look.is_hand_drawn()
     }
     pub(super) fn label_metrics(
         &self,
@@ -93,6 +105,7 @@ pub(in crate::svg::render) struct FlowchartNodeLabelState<'a> {
     pub dy: f64,
 }
 
+#[cfg(feature = "test-support")]
 #[allow(
     clippy::too_many_arguments,
     reason = "The node renderer borrows the document's label-style buffer separately from timing details."
@@ -107,10 +120,42 @@ pub fn render_flowchart_node(
     details: &mut FlowchartRenderDetails,
     div_style_scratch: &mut String,
 ) -> merman_render_core::Result<()> {
+    render_node_with_paint(
+        out,
+        ctx,
+        node_id,
+        (origin_x, origin_y),
+        timing,
+        details,
+        div_style_scratch,
+        #[cfg(feature = "canonical-edge-paint")]
+        None,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The node renderer borrows graph timing, text buffers and the viewport separately."
+)]
+pub(in crate::svg) fn render_node_with_paint(
+    out: &mut impl crate::svg::SvgOutput,
+    ctx: &FlowchartRenderCtx<'_>,
+    node_id: &str,
+    (origin_x, origin_y): (f64, f64),
+    timing: RenderTiming,
+    details: &mut FlowchartRenderDetails,
+    div_style_scratch: &mut String,
+    #[cfg(feature = "canonical-edge-paint")] paint: Option<(
+        &mut paint_bounds::NodePaintBounds,
+        kurbo::Vec2,
+    )>,
+) -> merman_render_core::Result<()> {
     let Some(layout_node) = ctx.layout_nodes_by_id.get(node_id) else {
         return Ok(());
     };
 
+    #[cfg(feature = "canonical-edge-paint")]
+    let paint = paint.map(|(bounds, root)| (bounds, root, out.len()));
     let x = layout_node.x + ctx.tx - origin_x;
     let y = layout_node.y + ctx.ty - origin_y;
 
@@ -134,13 +179,13 @@ pub fn render_flowchart_node(
     let tooltip = ctx.tooltips.get(node_id).map(|s| s.as_str()).unwrap_or("");
     let tooltip_enabled = !tooltip.trim().is_empty();
 
-    let look = ctx.compatibility.look.as_str();
+    let look = &ctx.compatibility.look;
     let node_dom_id = ctx.document_ids().node(node_id).ok_or_else(|| {
         merman_render_core::Error::InvalidModel {
             message: format!("missing prepared Flowchart DOM id for node `{node_id}`"),
         }
     })?;
-    let class_attr_base = if look == "handDrawn" {
+    let class_attr_base = if look.is_hand_drawn() {
         match resolved.class_attr_base {
             "node default" => "rough-node default",
             "node" => "rough-node",
@@ -159,6 +204,7 @@ pub fn render_flowchart_node(
         .flatten();
     let node_classes = resolved.node_classes;
     let bpmn_classes = crate::bpmn::BpmnShape::resolve(shape).map(|shape| shape.classes());
+    let color_slot = super::super::agentflow::container_color_slot(ctx, node_id);
 
     let empty_classes: &[String] = &[];
     let node_classes_for_wrapper = match shape {
@@ -185,8 +231,8 @@ pub fn render_flowchart_node(
             y,
             tooltip_enabled,
             tooltip,
-            look,
-            color_slot: super::super::agentflow::container_color_slot(ctx, node_id),
+            look: look.as_str(),
+            color_slot,
             canonical_stadium: canonical_shape == Some(FlowchartShape::Stadium),
         },
     );
@@ -207,7 +253,23 @@ pub fn render_flowchart_node(
     }
     let native_label_color = selection.native_label_color.as_deref();
     let default_ink = native_label_color.unwrap_or(&ctx.compatibility.node_text_color);
-    let over_fill = label_over_node_fill(canonical_shape);
+    let collapsed_agentflow =
+        canonical_axis && ctx.diagram_type == "agentflow" && shape == "collapsedGroup";
+    let over_fill = collapsed_agentflow || label_over_node_fill(canonical_shape);
+    let collapsed_palette_fill = if collapsed_agentflow
+        && ctx.native.is_none()
+        && compiled_styles.fill.is_none()
+        && !prepared.has_structural_fill
+        && !compiled_styles.resets_paint
+        && compiled_styles.known_fill_opacity == Some(1.0)
+        && !ctx.root.has_theme_css()
+    {
+        color_slot
+            .and_then(|slot| ctx.palette.background_color(slot))
+            .and_then(literal_fill)
+    } else {
+        None
+    };
     let resolved_label_color = match ctx.swimlane_direction {
         Some(_) if !prepared.has_structural_label_foreground => super::cluster::swimlane_label_ink(
             ctx,
@@ -220,7 +282,7 @@ pub fn render_flowchart_node(
                 None => (canonical_shape == Some(FlowchartShape::Text)
                     && native_fill_style.is_none()
                     && !prepared.has_structural_fill
-                    && ctx.config.get_str("themeCSS").is_none_or(str::is_empty))
+                    && ctx.theme_css.is_empty())
                 .then_some(Color::TRANSPARENT),
             },
             default_ink,
@@ -228,6 +290,16 @@ pub fn render_flowchart_node(
         )?,
         None if over_fill => prepared
             .authored_fill_label_ink(default_ink)
+            .or_else(|| {
+                let fill = collapsed_palette_fill?;
+                if prepared.has_structural_label_foreground
+                    || compiled_styles.has_source_label_foreground()
+                    || ctx.root.explicit().node_or_root_text_color()
+                {
+                    return None;
+                }
+                adaptive_text_ink(fill, literal_fill(default_ink)?)
+            })
             .map(Cow::Borrowed),
         _ => None,
     };
@@ -247,7 +319,7 @@ pub fn render_flowchart_node(
     );
 
     let suppress_look_filter =
-        ctx.native.is_some() && !compiled_styles.has_source_filter() && look == "neo";
+        ctx.native.is_some() && !compiled_styles.has_source_filter() && look.is_neo();
     let effect_filter_style = if suppress_look_filter {
         ";filter:none !important"
     } else {
@@ -278,6 +350,7 @@ pub fn render_flowchart_node(
         }),
         #[cfg(not(feature = "canonical-edge-paint"))]
         rough_backing: None,
+        collapsed_palette_fill,
         fill_color,
         stroke_color,
         wrapped_in_a,
@@ -294,6 +367,8 @@ pub fn render_flowchart_node(
         dy: 0.0,
     };
 
+    #[cfg(feature = "canonical-edge-paint")]
+    let mut rectangle = None;
     if shape == "collapsedGroup" {
         // Mermaid appends the separator and ellipsis after the labelHelper output.
         let geometry = shapes::render_collapsed_group_body(out, ctx, &common, &mut label, details);
@@ -317,14 +392,44 @@ pub fn render_flowchart_node(
         if common.wrapped_in_a {
             out.push_str("</a>");
         }
-    } else if !shapes::render_flowchart_shape(out, ctx, &common, &mut label, details)? {
-        label::render_flowchart_node_label(out, ctx, &common, &label, details, div_style_scratch);
+    } else {
+        let shape_emission =
+            shapes::render_flowchart_shape(out, ctx, &common, &mut label, details)?;
+        #[cfg(feature = "canonical-edge-paint")]
+        if let shapes::ShapeEmission::Rectangle(rect) = shape_emission {
+            rectangle = Some(rect);
+        }
+        if !matches!(shape_emission, shapes::ShapeEmission::WithLabel) {
+            label::render_flowchart_node_label(
+                out,
+                ctx,
+                &common,
+                &label,
+                details,
+                div_style_scratch,
+            );
+        }
     }
 
     // HandDrawn RoughJS generation may reject before the bounded SVG sink sees its output. Replay
     // that terminal here so a fallback shape cannot silently turn a resource rejection into a
     // successful render.
     ctx.checkpoint_emit()?;
+    #[cfg(feature = "canonical-edge-paint")]
+    if let Some((paint, root, start)) = paint {
+        out.checkpoint()?;
+        if let Some(rect) = rectangle
+            && !wrapped_in_a
+            && matches!(class_attr_base, "node" | "node default")
+        {
+            use merman_render_core::number_format::canonicalize_number;
+
+            let at = kurbo::Vec2::new(canonicalize_number(x), canonicalize_number(y));
+            paint.include_rectangle(ctx, rect, root + at, style, suppress_look_filter)?;
+        } else {
+            paint.include_node(ctx, &out.as_str()[start..], root)?;
+        }
+    }
     Ok(())
 }
 
@@ -348,7 +453,7 @@ fn prepare_node_geometry<'a>(
     Ok(FlowchartNodeGeometry {
         node_id,
         shape: resolved.shape,
-        look: ctx.compatibility.look.as_str(),
+        look: &ctx.compatibility.look,
         layout_node,
         canonical_axis: ctx.layout.route_contract.is_canonical_axis(),
         node_classes: resolved.node_classes,
