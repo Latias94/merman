@@ -305,6 +305,18 @@ impl ArtifactNamespace {
         encoding: PathEncoding,
         evidence: &Path,
     ) -> Result<Self, TransactionError> {
+        if encoding != PathEncoding::native() {
+            return Err(TransactionError::invalid_state(
+                evidence,
+                "artifact namespace path encoding does not match this host",
+            ));
+        }
+        if wire.directory.len() >= MAX_COMPONENTS {
+            return Err(TransactionError::invalid_state(
+                evidence,
+                "artifact namespace has invalid directory, stem, or extension",
+            ));
+        }
         let namespace = Self {
             directory: wire
                 .directory
@@ -314,12 +326,6 @@ impl ArtifactNamespace {
             stem: decode_component(&wire.stem, evidence)?,
             extension: decode_component(&wire.extension, evidence)?,
         };
-        if encoding != PathEncoding::native() {
-            return Err(TransactionError::invalid_state(
-                evidence,
-                "artifact namespace path encoding does not match this host",
-            ));
-        }
         namespace.validate(evidence)?;
         Ok(namespace)
     }
@@ -763,6 +769,13 @@ impl JournalState {
                 newer.next_index == newer.entries.len()
             }
             (JournalPhase::RollingBack, JournalPhase::RollingBack) => {
+                // Keep newly persisted rollback cursors monotone via `min(index)` in
+                // `WorkingTransaction::rollback_all_best_effort`, while still accepting legacy
+                // v0.8-v0.10 rollback retry journals whose cursor moved forward to another
+                // in-range entry index (`< entries.len()`). Rollback recovery always inspects
+                // and restores every entry by observed generation rather than skipping entries
+                // based on `next_index`. Jumping back up to `entries.len()` from a lower cursor
+                // remains rejected.
                 newer.next_index <= self.next_index || newer.next_index < newer.entries.len()
             }
             (JournalPhase::RollingBack, JournalPhase::RolledBack) => newer.next_index == 0,
@@ -1529,6 +1542,71 @@ fn hex_decode(encoded: &str, evidence: &Path) -> Result<Vec<u8>, TransactionErro
         .collect()
 }
 
+#[cfg(unix)]
+fn open_regular_for_read(path: &Path) -> Result<File, TransactionError> {
+    use rustix::fs::{Mode, OFlags, open};
+    use std::os::unix::fs::MetadataExt;
+
+    let fd = match open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(errno)
+            if crate::engine::is_nofollow_symlink_errno(errno)
+                || errno == rustix::io::Errno::ISDIR =>
+        {
+            return Err(TransactionError::invalid_state(
+                path,
+                "state path is a symlink or non-regular file",
+            ));
+        }
+        Err(errno) => {
+            if std::fs::symlink_metadata(path).is_ok_and(|metadata| !metadata.file_type().is_file())
+            {
+                return Err(TransactionError::invalid_state(
+                    path,
+                    "state path is a symlink or non-regular file",
+                ));
+            }
+            return Err(TransactionError::operational(
+                "open state file",
+                path,
+                std::io::Error::from_raw_os_error(errno.raw_os_error()),
+            ));
+        }
+    };
+    let file = File::from(fd);
+    let opened = file
+        .metadata()
+        .map_err(|source| TransactionError::operational("inspect open state file", path, source))?;
+    if !opened.file_type().is_file() {
+        return Err(TransactionError::invalid_state(
+            path,
+            "opened state object is not a regular file",
+        ));
+    }
+    crate::engine::clear_nonblocking(&file, path, "open state file")?;
+    let current = std::fs::symlink_metadata(path).map_err(|source| {
+        TransactionError::operational("inspect state path identity", path, source)
+    })?;
+    if !current.file_type().is_file() {
+        return Err(TransactionError::invalid_state(
+            path,
+            "state path is a symlink or non-regular file",
+        ));
+    }
+    if opened.dev() != current.dev() || opened.ino() != current.ino() {
+        return Err(TransactionError::invalid_state(
+            path,
+            "state path identity changed while it was opened",
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(not(unix))]
 fn open_regular_for_read(path: &Path) -> Result<File, TransactionError> {
     let metadata = std::fs::symlink_metadata(path)
         .map_err(|source| TransactionError::operational("inspect state file", path, source))?;
@@ -1564,4 +1642,184 @@ fn open_regular_for_read(path: &Path) -> Result<File, TransactionError> {
         ));
     }
     Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn artifact_namespace_from_encoded_checks_encoding_before_decoding_components() {
+        let foreign_encoding = match PathEncoding::native() {
+            PathEncoding::UnixBytes => PathEncoding::WindowsUtf16,
+            PathEncoding::WindowsUtf16 | PathEncoding::Utf8Hex => PathEncoding::UnixBytes,
+        };
+        let wire = ArtifactNamespaceWire {
+            directory: vec!["not-valid-hex".to_owned()],
+            stem: "not-valid-hex".to_owned(),
+            extension: "not-valid-hex".to_owned(),
+        };
+        let err = ArtifactNamespace::from_encoded(
+            wire,
+            foreign_encoding,
+            Path::new(".merman-manifest.json"),
+        )
+        .expect_err("non-native path encoding must fail before hex decoding");
+        assert!(
+            matches!(err, TransactionError::InvalidState { ref reason, .. }
+                if reason.contains("path encoding does not match this host")),
+            "expected upfront encoding mismatch error, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn artifact_namespace_from_encoded_checks_component_limit_before_decoding_components() {
+        let wire = ArtifactNamespaceWire {
+            directory: vec!["not-valid-hex".to_owned(); MAX_COMPONENTS],
+            stem: "not-valid-hex".to_owned(),
+            extension: "not-valid-hex".to_owned(),
+        };
+        let err = ArtifactNamespace::from_encoded(
+            wire,
+            PathEncoding::native(),
+            Path::new(".merman-manifest.json"),
+        )
+        .expect_err("directory count at MAX_COMPONENTS must fail before hex decoding");
+        assert!(
+            matches!(err, TransactionError::InvalidState { ref reason, .. }
+                if reason.contains("invalid directory, stem, or extension")),
+            "expected upfront component limit error, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn rolling_back_successor_enforces_upper_bound_and_accepts_monotone_or_legacy_cursors() {
+        let evidence = Path::new(".merman.transaction");
+        let make_state = |sequence: u64, next_index: usize| JournalState {
+            id: "0123456789abcdef0123456789abcdef".to_owned(),
+            owner: GenerationOwner::test_fixture(),
+            sequence,
+            phase: JournalPhase::RollingBack,
+            next_index,
+            entries: vec![
+                JournalEntry {
+                    role: TransactionRole::Artifact,
+                    operation: TransactionOperation::Write,
+                    target: RelativeTarget::from_components(
+                        vec![OsString::from("a.svg")],
+                        evidence,
+                    )
+                    .expect("valid target"),
+                    prior: PriorState::Missing,
+                    prior_mode: None,
+                    installed_identity: None,
+                },
+                JournalEntry {
+                    role: TransactionRole::Artifact,
+                    operation: TransactionOperation::Write,
+                    target: RelativeTarget::from_components(
+                        vec![OsString::from("b.svg")],
+                        evidence,
+                    )
+                    .expect("valid target"),
+                    prior: PriorState::Missing,
+                    prior_mode: None,
+                    installed_identity: None,
+                },
+                JournalEntry {
+                    role: TransactionRole::Artifact,
+                    operation: TransactionOperation::Write,
+                    target: RelativeTarget::from_components(
+                        vec![OsString::from("c.svg")],
+                        evidence,
+                    )
+                    .expect("valid target"),
+                    prior: PriorState::Missing,
+                    prior_mode: None,
+                    installed_identity: None,
+                },
+                JournalEntry {
+                    role: TransactionRole::Manifest,
+                    operation: TransactionOperation::Write,
+                    target: RelativeTarget::from_components(
+                        vec![OsString::from(".merman-manifest.json")],
+                        evidence,
+                    )
+                    .expect("valid target"),
+                    prior: PriorState::Missing,
+                    prior_mode: None,
+                    installed_identity: None,
+                },
+            ],
+        };
+
+        // Monotone decreasing and equal cursors (including entries.len() -> entries.len()) succeed.
+        for (old_cursor, new_cursor) in [(4, 4), (4, 3), (3, 2), (2, 2), (2, 0), (0, 0)] {
+            let old = make_state(10, old_cursor);
+            let newer = make_state(11, new_cursor);
+            old.validate_successor(&newer, evidence)
+                .unwrap_or_else(|err| {
+                    panic!("expected cursor {old_cursor} -> {new_cursor} to succeed, got {err:?}")
+                });
+        }
+
+        // Legacy v0.8-v0.10 forward-moving rollback retry cursors strictly below entries.len() succeed.
+        for (old_cursor, new_cursor) in [(0, 1), (0, 3), (1, 2)] {
+            let old = make_state(10, old_cursor);
+            let newer = make_state(11, new_cursor);
+            old.validate_successor(&newer, evidence)
+                .unwrap_or_else(|err| {
+                    panic!(
+                        "expected legacy rollback cursor {old_cursor} -> {new_cursor} to succeed, got {err:?}"
+                    )
+                });
+        }
+
+        // Jumping from below entries.len() back up to entries.len() is rejected as InvalidState.
+        for old_cursor in [0, 1, 2, 3] {
+            let old = make_state(10, old_cursor);
+            let newer = make_state(11, 4);
+            let err = old
+                .validate_successor(&newer, evidence)
+                .expect_err(&format!(
+                    "jumping rollback cursor {old_cursor} -> 4 (entries.len()) must be rejected"
+                ));
+            assert!(
+                matches!(err, TransactionError::InvalidState { .. }),
+                "expected InvalidState for cursor {old_cursor} -> 4, got {err:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_bounded_rejects_fifo_and_symlink_without_blocking() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fifo = temp.path().join("manifest.fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("invoke mkfifo");
+        assert!(status.success(), "mkfifo failed with {status}");
+
+        let err = GenerationManifest::read_bounded(&fifo, temp.path())
+            .expect_err("FIFO manifest must be rejected without blocking");
+        assert!(
+            matches!(err, TransactionError::InvalidState { .. }),
+            "expected InvalidState for FIFO manifest, got {err:?}"
+        );
+
+        let target = temp.path().join("real-manifest.json");
+        std::fs::write(&target, b"{}").expect("write real target");
+        let link = temp.path().join("manifest.link");
+        symlink(&target, &link).expect("create symlink");
+        let err = GenerationManifest::read_bounded(&link, temp.path())
+            .expect_err("symlink manifest must be rejected without following");
+        assert!(
+            matches!(err, TransactionError::InvalidState { .. }),
+            "expected InvalidState for symlink manifest, got {err:?}"
+        );
+    }
 }
