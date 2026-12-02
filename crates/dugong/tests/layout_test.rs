@@ -82,6 +82,184 @@ fn controlled_budget_graph() -> Graph<NodeLabel, EdgeLabel, GraphLabel> {
     graph
 }
 
+#[test]
+fn greedy_breaks_cycles_with_zero_or_fractional_edge_weights() {
+    for weight in [0.0, 0.25] {
+        let mut graph = Graph::new(GraphOptions::default());
+        graph.set_graph(GraphLabel {
+            acyclicer: Some("greedy".into()),
+            ranker: Some("longest-path".into()),
+            ..Default::default()
+        });
+        let node = NodeLabel {
+            width: 10.0,
+            height: 10.0,
+            ..Default::default()
+        };
+        graph.set_node("a", node.clone());
+        graph.set_node("b", node);
+        for (source, target) in [("a", "b"), ("b", "a")] {
+            graph.set_edge_with_label(
+                source,
+                target,
+                EdgeLabel {
+                    weight,
+                    ..Default::default()
+                },
+            );
+        }
+
+        layout(&mut graph).unwrap();
+
+        assert!(graph.node("a").unwrap().y.unwrap() < graph.node("b").unwrap().y.unwrap());
+        assert_eq!(graph.edge_count(), 2);
+        for (source, target) in [("a", "b"), ("b", "a")] {
+            let points = &graph.edge(source, target, None).unwrap().points;
+            assert!(points.len() >= 2);
+            assert_eq!(
+                points.first().unwrap().y < points.last().unwrap().y,
+                source == "a"
+            );
+        }
+    }
+}
+
+#[test]
+fn layout_rejects_non_finite_input_geometry() {
+    let mut graph = controlled_budget_graph();
+    graph.graph_mut().ranksep = f64::NAN;
+    assert_eq!(
+        layout(&mut graph),
+        Err(LayoutError::NonFiniteGeometry {
+            field: "graph.ranksep"
+        })
+    );
+    assert!(graph.graph().ranksep.is_nan());
+    assert_eq!(graph.node("a").unwrap().x, Some(-10.0));
+
+    let bad_node_graph = || {
+        let mut graph = controlled_budget_graph();
+        graph.node_mut("b").unwrap().height = f64::INFINITY;
+        graph
+    };
+    let mut graph = bad_node_graph();
+    assert_eq!(
+        layout(&mut graph),
+        Err(LayoutError::NonFiniteGeometry {
+            field: "node dimensions"
+        })
+    );
+    assert_budget_graph_layout_eq(&graph, &bad_node_graph());
+
+    let bad_edge_graph = || {
+        let mut graph = controlled_budget_graph();
+        graph.edge_mut("a", "b", None).unwrap().labeloffset = f64::NEG_INFINITY;
+        graph
+    };
+    let mut graph = bad_edge_graph();
+    assert_eq!(
+        layout(&mut graph),
+        Err(LayoutError::NonFiniteGeometry {
+            field: "edge label"
+        })
+    );
+    assert_budget_graph_layout_eq(&graph, &bad_edge_graph());
+
+    let bad_route_graph = || {
+        let mut graph = controlled_budget_graph();
+        graph.edge_mut("a", "b", None).unwrap().points[0].x = f64::INFINITY;
+        graph
+    };
+    let mut graph = bad_route_graph();
+    assert_eq!(
+        layout(&mut graph),
+        Err(LayoutError::NonFiniteGeometry {
+            field: "edge route"
+        })
+    );
+    assert_budget_graph_layout_eq(&graph, &bad_route_graph());
+}
+
+#[test]
+fn layout_rejects_non_finite_graph_bounds_and_node_positions() {
+    let mut graph = controlled_budget_graph();
+    graph.graph_mut().width = f64::INFINITY;
+    assert!(matches!(
+        layout(&mut graph),
+        Err(LayoutError::NonFiniteGeometry {
+            field: "graph.width"
+        })
+    ));
+    graph.graph_mut().width = -30.0;
+    graph.graph_mut().height = f64::NAN;
+    assert!(matches!(
+        layout(&mut graph),
+        Err(LayoutError::NonFiniteGeometry {
+            field: "graph.height"
+        })
+    ));
+    graph.graph_mut().height = -40.0;
+    graph.node_mut("a").unwrap().x = Some(f64::NAN);
+    assert!(matches!(
+        layout(&mut graph),
+        Err(LayoutError::NonFiniteGeometry {
+            field: "node position"
+        })
+    ));
+    graph.node_mut("a").unwrap().x = Some(-10.0);
+    graph.node_mut("a").unwrap().y = Some(f64::NEG_INFINITY);
+    assert!(matches!(
+        layout(&mut graph),
+        Err(LayoutError::NonFiniteGeometry {
+            field: "node position"
+        })
+    ));
+    graph.node_mut("a").unwrap().y = Some(-20.0);
+    assert_budget_graph_layout_eq(&graph, &controlled_budget_graph());
+    layout(&mut graph).unwrap();
+}
+
+#[test]
+fn layout_rejects_a_rank_span_before_materializing_dummy_nodes() {
+    let make_graph = || {
+        let mut graph = Graph::new(GraphOptions::default());
+        graph.set_edge_with_label(
+            "a",
+            "b",
+            EdgeLabel {
+                minlen: 100_000_000,
+                ..Default::default()
+            },
+        );
+        graph
+    };
+    let mut graph = make_graph();
+
+    assert_eq!(
+        layout(&mut graph),
+        Err(LayoutError::Work(WorkError::AllocationLimit))
+    );
+    assert_budget_graph_layout_eq(&graph, &make_graph());
+}
+
+#[test]
+fn finite_margin_overflow_preserves_the_input_graph() {
+    let large_margin_graph = || {
+        let mut graph = controlled_budget_graph();
+        graph.graph_mut().marginx = f64::MAX;
+        graph
+    };
+    let mut graph = large_margin_graph();
+
+    assert_eq!(
+        layout(&mut graph),
+        Err(LayoutError::NonFiniteGeometry {
+            field: "graph bounds"
+        })
+    );
+    assert_budget_graph_layout_eq(&graph, &large_margin_graph());
+}
+
 fn controlled_self_loop_graph(rankdir: RankDir) -> Graph<NodeLabel, EdgeLabel, GraphLabel> {
     let mut graph = Graph::new(GraphOptions {
         multigraph: true,
