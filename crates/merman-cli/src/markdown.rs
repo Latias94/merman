@@ -1,7 +1,8 @@
 use crate::cli::RenderFormat;
 use crate::error::CliError;
 use crate::io::{is_native_markdown_path, lexical_absolute};
-use std::ffi::OsString;
+use std::borrow::Cow;
+use std::ffi::OsStr;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
@@ -18,9 +19,16 @@ pub(crate) struct MarkdownFenceLocation {
 pub(crate) struct MarkdownChart<'source> {
     source_span: Range<usize>,
     #[cfg(test)]
-    definition_span: Range<usize>,
-    definition: &'source str,
+    definition_span: Option<Range<usize>>,
+    definition: Cow<'source, str>,
     location: MarkdownFenceLocation,
+    separator: MarkdownSeparator<'source>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct MarkdownSeparator<'source> {
+    line_ending: &'source str,
+    prefix: &'source str,
 }
 
 impl<'source> MarkdownChart<'source> {
@@ -34,10 +42,11 @@ impl<'source> MarkdownChart<'source> {
         debug_assert!(definition_span.end <= source_span.end);
         Self {
             source_span,
-            definition: &source[definition_span.clone()],
+            definition: Cow::Borrowed(&source[definition_span.clone()]),
             #[cfg(test)]
-            definition_span,
+            definition_span: Some(definition_span),
             location,
+            separator: MarkdownSeparator::default(),
         }
     }
 
@@ -47,11 +56,13 @@ impl<'source> MarkdownChart<'source> {
 
     #[cfg(test)]
     fn definition_span(&self) -> Range<usize> {
-        self.definition_span.clone()
+        self.definition_span
+            .clone()
+            .expect("strict scanner definitions have a contiguous span")
     }
 
-    pub(crate) fn definition(&self) -> &'source str {
-        self.definition
+    pub(crate) fn definition(&self) -> &str {
+        &self.definition
     }
 
     pub(crate) fn location(&self) -> MarkdownFenceLocation {
@@ -78,11 +89,20 @@ fn scan_native(source: &str) -> Vec<MarkdownChart<'_>> {
     scan_native_limited(source, None).expect("an unbounded scan cannot exceed its chart limit")
 }
 
+#[cfg(test)]
 pub(crate) fn scan_native_limited(
     source: &str,
     max_charts: Option<u64>,
 ) -> Result<Vec<MarkdownChart<'_>>, MarkdownChartLimitExceeded> {
-    native::scan(source, max_charts)
+    Ok(scan_native_document(source, max_charts, None)?.charts)
+}
+
+pub(crate) fn scan_native_document<'source>(
+    source: &'source str,
+    max_charts: Option<u64>,
+    relocation: Option<&'source MarkdownLinkRelocation>,
+) -> Result<ScannedMarkdown<'source>, MarkdownChartLimitExceeded> {
+    native::scan(source, max_charts, relocation)
 }
 
 pub(crate) fn scan_mmdc_11_16_0_limited(
@@ -132,72 +152,143 @@ pub(super) fn next_line_end(source: &str, start: usize) -> usize {
     source.len()
 }
 
-pub(crate) fn rewritten_markdown_len(
-    source: &str,
-    charts: &[MarkdownChart<'_>],
-    images: &[MarkdownImage],
-) -> Result<usize, CliError> {
-    if charts.len() != images.len() {
-        return Err(CliError::InvalidOutput(format!(
-            "Markdown rewrite expected {} images for {} charts",
-            images.len(),
-            charts.len()
-        )));
-    }
-    let pair_count = charts.len();
-    let removed = charts
-        .iter()
-        .take(pair_count)
-        .try_fold(0_usize, |total, chart| {
-            let source_span = chart.source_span();
-            let span = source_span
-                .end
-                .checked_sub(source_span.start)
-                .ok_or_else(|| {
-                    CliError::InvalidOutput("invalid Markdown chart span".to_string())
-                })?;
-            total.checked_add(span).ok_or_else(|| {
-                CliError::InvalidOutput("rewritten Markdown size overflow".to_string())
-            })
-        })?;
-    let retained = source
-        .len()
-        .checked_sub(removed)
-        .ok_or_else(|| CliError::InvalidOutput("invalid Markdown chart spans".to_string()))?;
-    images
-        .iter()
-        .take(pair_count)
-        .try_fold(retained, |total, image| {
-            total
-                .checked_add(markdown_image_len(image)?)
-                .ok_or_else(|| {
-                    CliError::InvalidOutput("rewritten Markdown size overflow".to_string())
-                })
-        })
+#[derive(Debug)]
+pub(crate) struct MarkdownLinkRelocation {
+    directory_prefix: String,
+    document_path: String,
 }
 
-pub(crate) fn replace_known_charts_with_images(
-    source: &str,
-    charts: &[MarkdownChart<'_>],
-    images: &[MarkdownImage],
-    capacity: usize,
-) -> String {
-    if charts.is_empty() {
-        return source.to_string();
+impl MarkdownLinkRelocation {
+    pub(crate) fn between(
+        source: &Path,
+        destination: &Path,
+        cwd: &Path,
+    ) -> Result<Option<Self>, CliError> {
+        let source_dir = lexical_absolute(source.parent().unwrap_or(Path::new(".")), cwd);
+        let destination_dir = lexical_absolute(destination.parent().unwrap_or(Path::new(".")), cwd);
+        if source_dir == destination_dir {
+            return Ok(None);
+        }
+        let directory_prefix = match relative_path(&destination_dir, &source_dir) {
+            Some(relative) => format!("{}/", path_to_markdown_url(&relative)),
+            None => url::Url::from_directory_path(source_dir)
+                .map(|url| {
+                    url.as_str()
+                        .replace('(', "%28")
+                        .replace(')', "%29")
+                        .replace('&', "%26")
+                })
+                .map_err(|()| {
+                    CliError::InvalidOutput(
+                        "cannot express Markdown link base as a file URL".into(),
+                    )
+                })?,
+        };
+        let file_name = source.file_name().expect("Markdown input has a file name");
+        let document_path = format!(
+            "{directory_prefix}{}",
+            path_to_markdown_url(file_name.as_ref())
+        );
+        Ok(Some(Self {
+            directory_prefix,
+            document_path,
+        }))
     }
-    debug_assert_eq!(charts.len(), images.len());
+}
 
-    let mut out = String::with_capacity(capacity);
-    let mut last = 0;
-    for (chart, image) in charts.iter().zip(images) {
-        let source_span = chart.source_span();
-        out.push_str(&source[last..source_span.start]);
-        out.push_str(&markdown_image(image));
-        last = source_span.end;
+#[derive(Debug)]
+struct LinkEdit<'source> {
+    span: Range<usize>,
+    replacement: &'source str,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ScannedMarkdown<'source> {
+    pub(crate) charts: Vec<MarkdownChart<'source>>,
+    links: Vec<LinkEdit<'source>>,
+}
+
+impl<'source> ScannedMarkdown<'source> {
+    pub(crate) fn without_link_edits(charts: Vec<MarkdownChart<'source>>) -> Self {
+        Self {
+            charts,
+            links: Vec::new(),
+        }
     }
-    out.push_str(&source[last..]);
-    debug_assert_eq!(out.len(), capacity);
-    out
+
+    pub(crate) fn rewritten_len(
+        &self,
+        source: &str,
+        images: &[MarkdownImage],
+    ) -> Result<usize, CliError> {
+        if self.charts.len() != images.len() {
+            return Err(CliError::InvalidOutput(format!(
+                "Markdown rewrite expected {} images for {} charts",
+                images.len(),
+                self.charts.len()
+            )));
+        }
+        let overflow = || CliError::InvalidOutput("rewritten Markdown size overflow".to_string());
+        let removed = self
+            .charts
+            .iter()
+            .map(|chart| chart.source_span.len())
+            .chain(self.links.iter().map(|link| link.span.len()))
+            .try_fold(0_usize, usize::checked_add)
+            .ok_or_else(overflow)?;
+        let retained = source
+            .len()
+            .checked_sub(removed)
+            .ok_or_else(|| CliError::InvalidOutput("invalid Markdown rewrite spans".to_string()))?;
+        let with_links = self.links.iter().try_fold(retained, |total, link| {
+            total
+                .checked_add(link.replacement.len())
+                .ok_or_else(overflow)
+        })?;
+        self.charts
+            .iter()
+            .zip(images)
+            .try_fold(with_links, |total, (chart, image)| {
+                total
+                    .checked_add(markdown_image_len(image)?)
+                    .and_then(|total| total.checked_add(chart.separator.line_ending.len()))
+                    .and_then(|total| total.checked_add(chart.separator.prefix.len()))
+                    .ok_or_else(overflow)
+            })
+    }
+
+    pub(crate) fn rewrite(
+        &self,
+        source: &str,
+        images: &[MarkdownImage],
+        capacity: usize,
+    ) -> String {
+        let mut out = String::with_capacity(capacity);
+        let mut last = 0;
+        let mut links = self.links.iter().peekable();
+        for (chart, image) in self.charts.iter().zip(images) {
+            let span = chart.source_span();
+            while links.peek().is_some_and(|link| link.span.end <= span.start) {
+                let link = links.next().expect("peeked link edit");
+                out.push_str(&source[last..link.span.start]);
+                out.push_str(link.replacement);
+                last = link.span.end;
+            }
+            out.push_str(&source[last..span.start]);
+            out.push_str(&markdown_image(image));
+            out.push_str(chart.separator.line_ending);
+            out.push_str(chart.separator.prefix);
+            last = span.end;
+        }
+        for link in links {
+            out.push_str(&source[last..link.span.start]);
+            out.push_str(link.replacement);
+            last = link.span.end;
+        }
+        out.push_str(&source[last..]);
+        debug_assert_eq!(out.len(), capacity);
+        out
+    }
 }
 
 #[cfg(test)]
@@ -379,13 +470,12 @@ fn escape_title(value: &str) -> String {
 }
 
 fn relative_path(base: &Path, target: &Path) -> Option<PathBuf> {
-    let base = normalized_components(base);
-    let target = normalized_components(target);
-
-    if base.first()? != target.first()? {
+    if base.has_root() != target.has_root() || path_prefix(base) != path_prefix(target) {
         return None;
     }
 
+    let base = normalized_components(base);
+    let target = normalized_components(target);
     let common_len = base
         .iter()
         .zip(target.iter())
@@ -407,24 +497,45 @@ fn relative_path(base: &Path, target: &Path) -> Option<PathBuf> {
     }
 }
 
-fn normalized_components(path: &Path) -> Vec<OsString> {
+fn path_prefix(path: &Path) -> Option<std::path::Prefix<'_>> {
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) => Some(prefix.kind()),
+        _ => None,
+    }
+}
+
+fn normalized_components(path: &Path) -> Vec<&OsStr> {
     path.components()
         .filter_map(|component| match component {
-            Component::Prefix(prefix) => Some(prefix.as_os_str().to_os_string()),
-            Component::RootDir => Some(OsString::from(std::path::MAIN_SEPARATOR.to_string())),
-            Component::CurDir => None,
-            Component::ParentDir => Some(OsString::from("..")),
-            Component::Normal(value) => Some(value.to_os_string()),
+            Component::ParentDir | Component::Normal(_) => Some(component.as_os_str()),
+            _ => None,
         })
         .collect()
 }
 
 fn path_to_markdown_url(path: &Path) -> String {
-    percent_encode_markdown_url(&path.to_string_lossy().replace('\\', "/"))
+    let mut url = String::new();
+    let mut separate = false;
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => push_encoded_url(
+                &mut url,
+                &prefix.as_os_str().to_string_lossy().replace('\\', "/"),
+            ),
+            Component::RootDir => url.push('/'),
+            _ => {
+                if separate {
+                    url.push('/');
+                }
+                push_encoded_url(&mut url, &component.as_os_str().to_string_lossy());
+                separate = true;
+            }
+        }
+    }
+    url
 }
 
-fn percent_encode_markdown_url(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
+fn push_encoded_url(out: &mut String, value: &str) {
     for byte in value.bytes() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'.' | b'-' | b'_' | b'~' => {
@@ -432,11 +543,10 @@ fn percent_encode_markdown_url(value: &str) -> String {
             }
             _ => {
                 use std::fmt::Write as _;
-                write!(&mut out, "%{byte:02X}").expect("writing to a String should not fail");
+                write!(out, "%{byte:02X}").expect("writing to a String should not fail");
             }
         }
     }
-    out
 }
 
 #[cfg(test)]
@@ -515,16 +625,12 @@ mod tests {
             title: Some(r#"a "title""#.to_string()),
             alt: r"diagram [一]".to_string(),
         }];
-        let charts = scan_native(source);
+        let document = scan_native_document(source, None, None).unwrap();
         let expected = r#"![diagram \[一\]](./out-1.svg "a \"title\"")"#;
-        let capacity =
-            rewritten_markdown_len(source, &charts, &images).expect("valid rewrite length");
+        let capacity = document.rewritten_len(source, &images).unwrap();
 
         assert_eq!(capacity, expected.len());
-        assert_eq!(
-            replace_known_charts_with_images(source, &charts, &images, capacity),
-            expected
-        );
+        assert_eq!(document.rewrite(source, &images, capacity), expected);
     }
 
     #[test]
@@ -533,15 +639,14 @@ mod tests {
             "```mermaid\nflowchart LR\nA-->B\n```\nafter\n",
             "```mermaid\r\nflowchart LR\r\nA-->B\r\n```\r\nafter\r\n",
         ] {
-            let charts = scan_native(source);
+            let document = scan_native_document(source, None, None).unwrap();
             let images = [MarkdownImage {
                 url: "./out.svg".to_string(),
                 title: None,
                 alt: "diagram".to_string(),
             }];
-            let capacity =
-                rewritten_markdown_len(source, &charts, &images).expect("valid rewrite length");
-            let rewritten = replace_known_charts_with_images(source, &charts, &images, capacity);
+            let capacity = document.rewritten_len(source, &images).unwrap();
+            let rewritten = document.rewrite(source, &images, capacity);
 
             assert!(
                 rewritten.contains("![diagram](./out.svg)\nafter")
@@ -572,9 +677,11 @@ mod tests {
     #[test]
     fn rewrite_rejects_a_partial_image_set() {
         let source = "```mermaid\nflowchart LR\nA-->B\n```\n";
-        let charts = scan_native(source);
+        let document = scan_native_document(source, None, None).unwrap();
 
-        let error = rewritten_markdown_len(source, &charts, &[]).expect_err("image mismatch");
+        let error = document
+            .rewritten_len(source, &[])
+            .expect_err("image mismatch");
 
         assert!(error.to_string().contains("0 images for 1 charts"));
     }
@@ -599,6 +706,15 @@ mod tests {
         assert_eq!(
             path_to_markdown_url(Path::new("images/流程.svg")),
             "images/%E6%B5%81%E7%A8%8B.svg"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn markdown_urls_encode_literal_backslashes_in_unix_components() {
+        assert_eq!(
+            path_to_markdown_url(Path::new(r"../guide\images/figure\1.svg")),
+            "../guide%5Cimages/figure%5C1.svg"
         );
     }
 }

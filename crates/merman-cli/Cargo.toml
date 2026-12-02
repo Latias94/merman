@@ -305,7 +305,9 @@ system-timing = ["merman/system-timing", "merman-analysis?/system-timing"]
 # Tool leaves own both their user-visible surface and their direct dependency.
 icons = ["svg", "dep:url"]
 markdown = [
+    "dep:pulldown-cmark",
     "dep:sha2",
+    "dep:url",
     "svg",
     "dep:merman-fs-tx",
     "merman-fs-tx/journal",
@@ -332,6 +334,7 @@ merman-analysis = { workspace = true, optional = true, default-features = false 
 merman-doc = { workspace = true, optional = true }
 merman-fs-tx = { workspace = true, optional = true }
 merman-icon-fetch = { workspace = true, optional = true }
+pulldown-cmark = { workspace = true, optional = true }
 rayon = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true

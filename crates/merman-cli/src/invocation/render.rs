@@ -203,6 +203,12 @@ pub(super) fn normalize_batch(
     let render_format = RenderFormat::from(format);
     validate_graphical_output_options(render_format, &args.options.graphical)?;
     let output_path = output_dir.join(&source_file_name);
+    let cwd = working_directory(facts)?;
+    let link_relocation = crate::markdown::MarkdownLinkRelocation::between(
+        input.file().unwrap_or(&source_file_name),
+        &output_path,
+        cwd,
+    )?;
     let output = resolved_graphical_output(
         render_format,
         ResolvedDestination::File(output_path),
@@ -222,7 +228,7 @@ pub(super) fn normalize_batch(
         args.operation,
         runtime_policy,
         resources,
-        working_directory(facts)?,
+        cwd,
         #[cfg(feature = "native-fonts")]
         font_context,
     )?;
@@ -231,6 +237,7 @@ pub(super) fn normalize_batch(
         input,
         output_root: output_dir,
         output,
+        link_relocation,
         common,
         #[cfg(feature = "parallel-markdown")]
         jobs,

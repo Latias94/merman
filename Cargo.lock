@@ -2440,6 +2440,7 @@ dependencies = [
  "merman-fs-tx",
  "merman-icon-fetch",
  "png",
+ "pulldown-cmark",
  "rayon",
  "roxmltree 0.21.2",
  "serde",
