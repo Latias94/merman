@@ -35,7 +35,7 @@ class TreeSitterWindowsWorkflowTests(unittest.TestCase):
         self.assertIn("timeout-minutes: 10", setup)
         self.assertIn("shell: pwsh", setup)
         self.assertIn("working-directory: distribution/tree-sitter-mermaid", setup)
-        self.assertIn("node node_modules/node-gyp/bin/node-gyp.js install --ensure", setup)
+        self.assertIn("npm run prepare:node-gyp", setup)
         self.assertIn("$PSNativeCommandUseErrorActionPreference = $false", setup)
         self.assertIn("$maxAttempts = 3", setup)
         self.assertIn("$attempt -le $maxAttempts", setup)
@@ -215,15 +215,19 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         self.assertIn("default: false", dispatch)
         planner = workflow_job(ci, "ci-plan")
         self.assertIn("ALL_OWNERS: ${{ inputs.all_owners || false }}", planner)
+        self.assertIn(
+            "cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}",
+            ci,
+        )
         push_case = planner.split("push)", 1)[1].split(";;", 1)[0]
-        self.assertIn('extra+=(--push-full --reason "main push full lifecycle")', push_case)
+        self.assertIn('extra+=(--push-diff --reason "main push diff-scoped lifecycle")', push_case)
         merge_case = planner.split("merge_group)", 1)[1].split(";;", 1)[0]
         self.assertIn("extra=(--merge-group)", merge_case)
         manual = planner.split("schedule|workflow_dispatch)", 1)[1].split(";;", 1)[0]
         self.assertIn('if [[ "$EVENT_NAME" == workflow_dispatch && "$ALL_OWNERS" == true ]]; then', manual)
         self.assertIn('--select-all --reason "manual full owner verification"', manual)
         self.assertIn('elif [[ "$EVENT_NAME" == schedule ]]; then', manual)
-        self.assertIn("--select-owner core --select-owner arch --select-svg-parity", manual)
+        self.assertIn('--select-all --reason "scheduled full owner safety net"', manual)
         self.assertIn('--select-owner core --select-svg-parity --reason "manual full host safety net"', manual)
         hygiene = workflow_job(ci, "hygiene")
         source_check = hygiene.split("- name: Check whitespace (manual or scheduled source)", 1)[1].split("\n      - ", 1)[0]
@@ -582,30 +586,43 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         self.assertIn("-v \"$HOME/.cargo/registry:/usr/local/cargo/registry\"", node)
         self.assertIn("-v \"$HOME/.cargo/git:/usr/local/cargo/git\"", node)
 
-    def test_wave3_sccache_nix_and_companion_consolidation(self) -> None:
+    def test_wave3_bevy_cache_governance_nix_and_companion_consolidation(self) -> None:
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        for job_name in (
-            "cli-contracts",
-            "build-test",
-            "shoal-stress",
-            "feature-contracts",
-            "theme-contracts",
-            "svg-parity",
-            "typst-package",
-            "platform-bindings",
-            "python-uniffi-wheel",
-            "c-ffi-example",
+        self.assertNotIn("mozilla-actions/sccache-action", ci)
+        self.assertNotIn("SCCACHE_GHA_ENABLED", ci)
+        self.assertNotIn("RUSTC_WRAPPER: sccache", ci)
+        for job_name, cache_targets in (
+            ("cli-contracts", "true"),
+            ("build-test", "true"),
+            ("shoal-stress", "true"),
+            ("feature-contracts", "true"),
+            ("theme-contracts", "true"),
+            ("svg-parity", "true"),
+            ("typst-package", "true"),
+            ("platform-bindings", "true"),
+            ("python-uniffi-wheel", "false"),
+            ("c-ffi-example", "false"),
         ):
             with self.subTest(job=job_name):
                 job = workflow_job(ci, job_name)
-                self.assertIn("mozilla-actions/sccache-action@v0.0.11", job)
-                self.assertIn('SCCACHE_GHA_ENABLED: "true"', job)
-                self.assertIn("RUSTC_WRAPPER: sccache", job)
+                self.assertIn("Swatinem/rust-cache@v2.9.3", job)
+                self.assertIn(f"shared-key: ci-{job_name}", job)
+                self.assertIn(f"cache-targets: {cache_targets}", job)
+                self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", job)
+                self.assertIn("cache-on-failure: false", job)
                 self.assertIn('CARGO_INCREMENTAL: "0"', job)
 
         nix = workflow_job(ci, "nix-cli-package")
         self.assertIn("nix-community/cache-nix-action@v7.0.2", nix)
         self.assertIn("gc-max-store-size: 2G", nix)
+
+        update_caches = (ROOT / ".github/workflows/update-caches.yml").read_text(encoding="utf-8")
+        self.assertIn("contents: read", update_caches)
+        self.assertIn("cancel-in-progress: false", update_caches)
+        self.assertIn("shared-key: ci-build-test", update_caches)
+        self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", update_caches)
+        self.assertIn("cache-targets: true", update_caches)
+        self.assertIn("persist-credentials: false", update_caches)
 
         grammar = (ROOT / ".github/workflows/tree-sitter-mermaid.yml").read_text(encoding="utf-8")
         self.assertIn("  linux:\n", grammar)
@@ -613,22 +630,28 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         self.assertNotIn("  wasm:\n", grammar)
         self.assertNotIn("  packages:\n", grammar)
         self.assertNotIn("--build-jobs 1", grammar)
+        self.assertNotIn("mozilla-actions/sccache-action", grammar)
+        self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", grammar)
 
         vscode = (ROOT / ".github/workflows/vscode-extension.yml").read_text(encoding="utf-8")
         self.assertIn("MERMAN_VSCODE_SKIP_BUILD:", vscode)
         self.assertIn("tools/vscode-extension/.vscode-test", vscode)
+        self.assertNotIn("mozilla-actions/sccache-action", vscode)
+        self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", vscode)
 
-    def test_wave4_apple_and_android_pr_fast_lanes_and_sccache(self) -> None:
+    def test_wave4_apple_and_android_pr_fast_lanes_and_read_only_pr_cache(self) -> None:
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         apple = workflow_job(ci, "apple-uniffi-smoke")
         android = workflow_job(ci, "android-instrumentation")
 
         for name, job in (("apple-uniffi-smoke", apple), ("android-instrumentation", android)):
             with self.subTest(job=name):
-                self.assertIn("mozilla-actions/sccache-action@v0.0.11", job)
-                self.assertIn('SCCACHE_GHA_ENABLED: "true"', job)
-                self.assertIn("RUSTC_WRAPPER: sccache", job)
+                self.assertIn("Swatinem/rust-cache@v2.9.3", job)
+                self.assertIn(f"shared-key: ci-{name}", job)
                 self.assertIn("cache-targets: false", job)
+                self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", job)
+                self.assertIn("cache-on-failure: false", job)
+                self.assertNotIn("mozilla-actions/sccache-action", job)
 
         self.assertIn("aarch64-apple-darwin,aarch64-apple-ios-sim", apple)
         self.assertIn("aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin", apple)

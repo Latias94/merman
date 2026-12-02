@@ -150,6 +150,7 @@ fn print_help(topic: Option<&str>) {
     println!("usage: xtask <command> ...");
     println!();
     println!("Common commands:");
+    println!("  ci [--plan | --lint | --test | --ascii | --audit | --workflows | --all]");
     println!("  verify (starts the render-parity verifier when needed)");
     println!("  verify-generated (requires --features render-parity)");
     println!("  verify-default-config");
@@ -265,6 +266,7 @@ fn main() -> Result<(), XtaskError> {
     }
 
     match cmd_name.as_str() {
+        "ci" => cmd::ci::run(args.collect()),
         "gen-default-config" => cmd::gen_default_config(args.collect()),
         "gen-dompurify-defaults" => cmd::gen_dompurify_defaults(args.collect()),
         "gen-theme-contract" => cmd::gen_theme_contract(args.collect()),
