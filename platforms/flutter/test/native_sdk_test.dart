@@ -1,9 +1,15 @@
+import 'dart:convert';
 import 'dart:ffi' as ffi;
 import 'dart:io';
 
 import 'package:merman/merman.dart';
+import 'package:merman/src/generated/binding_contract.dart' as binding;
+import 'package:merman/src/generated/native_abi.dart' as native;
 import 'package:merman/src/merman_ffi.dart'
-    show operationControlTimeoutMilliseconds;
+    show
+        oneShotOptionsJsonForTesting,
+        operationControlTimeoutMilliseconds,
+        validateTextMeasurementLineCountForTesting;
 import 'package:test/test.dart';
 
 void main() {
@@ -81,6 +87,129 @@ void main() {
         throwsA(isA<MermanException>()),
       );
     }
+  });
+
+  test(
+    'one-shot options split keeps duplicate and nested runtime_policy intact',
+    () {
+      final catalog = _testRuntimeCatalog();
+
+      const deterministic =
+          '{"runtime_policy":"deterministic","theme":"studio"}';
+      final deterministicSplit = oneShotOptionsJsonForTesting(
+        deterministic,
+        catalog,
+      );
+      expect(deterministicSplit.engine, '{"runtime_policy":"deterministic"}');
+      expect(deterministicSplit.request?.trimRight(), '{"theme":"studio"}');
+      expect(
+        utf8.encode(deterministicSplit.request!).length,
+        utf8.encode(deterministic).length,
+      );
+
+      const nativePolicy = '{"runtime_policy":"native"}';
+      final nativeSplit = oneShotOptionsJsonForTesting(nativePolicy, catalog);
+      expect(nativeSplit.engine, '{"runtime_policy":"native"}');
+      expect(nativeSplit.request?.trimRight(), '{}');
+      expect(
+        utf8.encode(nativeSplit.request!).length,
+        utf8.encode(nativePolicy).length,
+      );
+
+      for (final raw in const [
+        '{"runtime_policy":"deterministic","runtime_policy":"native"}',
+        '{"merman":{"runtime_policy":"native"}}',
+        '{"analysis":{"runtime_policy":"bogus"}}',
+        '{"runtime_policy":"deterministic","analysis":{"runtime_policy":"native"}}',
+      ]) {
+        final split = oneShotOptionsJsonForTesting(raw, catalog);
+        expect(split.engine, isNull, reason: raw);
+        expect(split.request, raw, reason: raw);
+      }
+    },
+  );
+
+  test(
+    'icon registry staging resource limits populate exactResourceDetails',
+    () {
+      expect(
+        () => MermanIconPackSet.fromPacks([
+          MermanIconPack(
+            json: '{"prefix":"test","icons":{}}',
+            registrationName: 'a' * 65,
+          ),
+        ]),
+        throwsA(
+          isA<MermanException>()
+              .having(
+                (error) => error.code,
+                'code',
+                native.MERMAN_NATIVE_STATUS_RESOURCE_LIMIT_EXCEEDED,
+              )
+              .having(
+                (error) => error.resourceDetails?.limitId.id,
+                'resourceDetails.limitId',
+                'max_icon_registry_prefix_bytes',
+              )
+              .having(
+                (error) => error.exactResourceDetails?.cause,
+                'exactResourceDetails.cause',
+                'ceiling',
+              )
+              .having(
+                (error) => error.exactResourceDetails?.limitId.id,
+                'exactResourceDetails.limitId',
+                'max_icon_registry_prefix_bytes',
+              )
+              .having(
+                (error) => error.exactResourceDetails?.actual,
+                'exactResourceDetails.actual',
+                '65',
+              )
+              .having(
+                (error) => error.exactResourceDetails?.max,
+                'exactResourceDetails.max',
+                '64',
+              )
+              .having(
+                (error) => error.exactResourceDetails?.profile,
+                'exactResourceDetails.profile',
+                'constructor-fixed',
+              ),
+        ),
+      );
+    },
+  );
+
+  test('text measurement lineCount rejects 32-bit size_t overflow', () {
+    expect(
+      () => validateTextMeasurementLineCountForTesting(0xffffffff, 4),
+      returnsNormally,
+    );
+    expect(
+      () => validateTextMeasurementLineCountForTesting(0x100000000, 4),
+      throwsRangeError,
+    );
+    expect(
+      () => validateTextMeasurementLineCountForTesting(0x100000000, 8),
+      returnsNormally,
+    );
+    expect(
+      () => validateTextMeasurementLineCountForTesting(0x7fffffffffffffff, 8),
+      returnsNormally,
+    );
+    expect(
+      () => MermanTextMeasureResult.metrics(width: 1, height: 1, lineCount: 0),
+      throwsRangeError,
+    );
+    expect(
+      () => MermanTextMeasureResult.wrappedWithRawWidth(
+        width: 1,
+        height: 1,
+        lineCount: 0,
+      ),
+      throwsRangeError,
+    );
   });
 
   final library = Platform.environment['MERMAN_TEST_LIBRARY'];
@@ -182,6 +311,35 @@ void main() {
               ),
             ),
           );
+          expect(
+            () => client.renderSvg(
+              source,
+              optionsJson:
+                  '{"runtime_policy":"deterministic","runtime_policy":"native"}',
+            ),
+            throwsA(
+              isA<MermanException>().having(
+                (error) => error.code,
+                'code',
+                native.MERMAN_NATIVE_STATUS_OPTIONS_JSON_ERROR,
+              ),
+            ),
+          );
+          for (final nested in const [
+            '{"merman":{"runtime_policy":"native"}}',
+            '{"analysis":{"runtime_policy":"bogus"}}',
+          ]) {
+            expect(
+              () => client.renderSvg(source, optionsJson: nested),
+              throwsA(
+                isA<MermanException>().having(
+                  (error) => error.code,
+                  'code',
+                  native.MERMAN_NATIVE_STATUS_OPTIONS_JSON_ERROR,
+                ),
+              ),
+            );
+          }
           final engine = MermanEngine.openPath(library);
           addTearDown(engine.close);
           expect(
@@ -246,4 +404,128 @@ void main() {
         ? 'set MERMAN_TEST_LIBRARY to a locally built merman-ffi library'
         : false,
   );
+}
+
+MermanRuntimeCatalog _testRuntimeCatalog() {
+  const capabilityIds = <String>['svg'];
+  const outputIds = <String>['svg'];
+  const operationIds = <String>['semantic-json', 'svg'];
+  final optionGroupIds =
+      binding.mermanBindingOptionGroupSpecs.values
+          .where(
+            (spec) =>
+                spec.alwaysAvailable ||
+                spec.requiresSvgPipeline ||
+                spec.anyCapabilityIds.any(capabilityIds.contains),
+          )
+          .map((spec) => spec.id)
+          .toList()
+        ..sort();
+  final transport = binding.mermanBindingTransportExposureSpecs['native-c']!;
+  final serviceSpecs =
+      binding.mermanBindingConstructorServiceSpecs.values
+          .where(
+            (spec) =>
+                transport.constructorServiceCandidateIds.contains(spec.id) &&
+                spec.id != 'native-font-context',
+          )
+          .toList()
+        ..sort((left, right) => left.id.compareTo(right.id));
+  final providers = <String>{
+    binding.mermanDeterministicTextMeasurementProviderId,
+    for (final spec in serviceSpecs) ...spec.providedTextMeasurementProviderIds,
+  }.toList()..sort();
+  final metadataIds =
+      binding.mermanBindingMetadataSpecs.values
+          .where(
+            (spec) =>
+                spec.requiredCapabilityId == null ||
+                capabilityIds.contains(spec.requiredCapabilityId),
+          )
+          .map((spec) => spec.id)
+          .toList()
+        ..sort();
+  return MermanRuntimeCatalog.fromJson({
+    'schema_version': 1,
+    'transport_api_version': native.MERMAN_NATIVE_ABI_VERSION,
+    'package_version': 'test',
+    'options_schema_versions': const [
+      binding.mermanBindingOptionsContractSchemaVersion,
+    ],
+    'payload_schemas': const [
+      {'id': 'binding-result', 'version': 1},
+      {'id': 'operation-metadata', 'version': 1},
+    ],
+    'metadata_ids': metadataIds,
+    'capabilities': {
+      'capability_ids': capabilityIds,
+      'output_ids': outputIds,
+      'operation_ids': operationIds,
+      'system_adapter_ids': const <String>[],
+      'text_measurement': {'protocol_version': 1, 'provider_ids': providers},
+    },
+    'option_group_ids': optionGroupIds,
+    'constructor_service_ids': serviceSpecs.map((spec) => spec.id).toList(),
+    'constructor_service_contracts': <Object?>[
+      for (final spec in serviceSpecs)
+        <String, Object?>{
+          'id': spec.id,
+          'provided_text_measurement_provider_ids':
+              spec.providedTextMeasurementProviderIds.toList()..sort(),
+          'resource_limits': <Object?>[
+            for (final limit in spec.resourceLimits)
+              <String, Object?>{
+                'id': limit.id,
+                'phase': limit.phase,
+                'unit': limit.unit,
+                'description': limit.description,
+                'value': limit.value,
+              },
+          ],
+        },
+    ],
+    'output_contracts': const <Object?>[
+      {
+        'id': 'svg',
+        'media_type': 'image/svg+xml',
+        'system_fonts': null,
+        'embedded_images': null,
+      },
+    ],
+    'registry': {'diagram_family_count': 35},
+    'resources': <String, Object?>{
+      'general_binding_default_profile': MermanResourceProfile.interactive.id,
+      'cli_default_profile': MermanResourceProfile.trustedNative.id,
+      'limits': <Object?>[
+        for (final limit in MermanResourceLimitId.knownValues)
+          <String, Object?>{
+            'id': limit.id,
+            'phase': limit.phase,
+            'description': 'Test descriptor for ${limit.id}',
+            'overridable': limit.overridable,
+            'hard_cap': !limit.overridable!,
+            'minimum_value': limit.minimumValue,
+            'operation_ids': operationIds,
+          },
+      ],
+      'profiles': <Object?>[
+        for (final profile in MermanResourceProfile.values)
+          <String, Object?>{
+            'id': profile.id,
+            'purpose': 'Test purpose for ${profile.id}',
+            'trust_assumption': 'Test trust assumption for ${profile.id}',
+            'recommended_binding_default':
+                profile == MermanResourceProfile.interactive,
+            'limits': <String, Object?>{
+              for (final limit in MermanResourceLimitId.knownValues)
+                limit.id:
+                    profile == MermanResourceProfile.unboundedForTrustedInput &&
+                        limit.overridable!
+                    ? null
+                    : 4096,
+            },
+          },
+      ],
+    },
+  });
 }
