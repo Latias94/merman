@@ -148,9 +148,15 @@ fn state_svg_charges_ancestors_skipped_through_note_groups() {
 #[cfg(feature = "layout-shoal")]
 mod shoal {
     use super::*;
-    use merman_model::OperationControl;
-    use merman_model::families::state::{StateDiagramRenderModel, StateStyleClass};
-    use merman_model::resources::InputResourcePolicy;
+    use merman_core::SemanticParser;
+    use merman_model::families::state::{
+        StateDiagramRenderModel, StateStyleClass, StateTerminalView,
+    };
+    use merman_model::presentation::PresentationDataError;
+    use merman_model::resources::{
+        InputResourceLimitId, InputResourcePolicy, model_complexity_from_semantic_model,
+    };
+    use merman_model::{OperationControl, SemanticDiagramModel};
     use merman_render::environment::RenderEnvironment;
     use merman_render::family::{self, FamilyRenderArtifact};
     use merman_render::model::StateDiagramLayout;
@@ -162,10 +168,14 @@ mod shoal {
     use roxmltree::Document;
     use serde_json::json;
 
-    fn parse_shoal(config: &str, body: &str) -> PresentationDiagram {
-        parse(&format!(
+    fn shoal_source(config: &str, body: &str) -> String {
+        format!(
             "---\nconfig:\n  layout: shoal\n  look: classic\n{config}---\nstateDiagram-v2\n{body}"
-        ))
+        )
+    }
+
+    fn parse_shoal(config: &str, body: &str) -> PresentationDiagram {
+        parse(&shoal_source(config, body))
     }
 
     fn edit_state(
@@ -226,39 +236,180 @@ mod shoal {
         assert!(message.contains("state parent cycle"), "{message}");
     }
 
-    #[test]
-    fn state_shoal_note_wrappers_count_toward_final_depth() {
-        const GROUPS: usize = 8;
-        let parsed = edit_state(parse_shoal("", "Seed\n"), |state| {
-            let mut rows = Vec::new();
-            for slot in 0..GROUPS {
-                let parent = slot.checked_sub(1).map(|index| format!("S{index}"));
-                rows.extend([
-                    json!({"id":format!("S{slot}"), "shape":"roundedWithTitle", "isGroup":true, "parentId":parent}),
-                    json!({"id":format!("S{slot}----parent"), "shape":"noteGroup", "isGroup":true}),
-                ]);
-            }
-            rows.push(json!({
-                "id":"Leaf", "shape":"rect", "parentId":format!("S{}", GROUPS - 1)
-            }));
-            state.nodes = serde_json::from_value(json!(rows)).unwrap();
-            assert_eq!(state.model_complexity().nesting_depth, GROUPS);
-        });
-        let policy = RenderResourcePolicy::interactive()
-            .with_limit(ResourceLimitId::MaxModelNestingDepth, GROUPS + 4)
-            .unwrap();
-        let session = RenderEnvironment::deterministic()
-            .with_resource_policy(policy)
-            .begin_session()
-            .unwrap();
-        let error = family::prepare(&parsed, &LayoutOptions::default(), session)
-            .err()
-            .expect("the final note wrappers increase the effective State depth");
-        let Error::ResourceLimitExceeded(limit) = error else {
-            panic!("expected the State depth limit, got {error}");
+    fn assert_source_depth_admission(source: &str, depth: usize) {
+        let semantic = SemanticParser::new().parse_diagram_sync(source).unwrap();
+        let complexity = model_complexity_from_semantic_model(&semantic.model);
+        let SemanticDiagramModel::State(model) = &semantic.model else {
+            panic!("expected semantic State");
         };
-        assert_eq!(limit.limit, "max_model_nesting_depth");
-        assert_eq!(limit.actual, 2 * GROUPS);
+        assert_eq!(complexity.nesting_depth, depth);
+        assert_eq!(
+            StateTerminalView::from_semantic(model).complexity(),
+            complexity
+        );
+        let parsed = parse(source);
+        let RenderSemanticModel::State(state) = parsed.model() else {
+            panic!("expected presentation State");
+        };
+        assert_eq!(
+            StateTerminalView::from_render(state)
+                .complexity()
+                .nesting_depth,
+            depth
+        );
+        assert_eq!(state.model_complexity().nesting_depth, depth);
+
+        for maximum in [depth, depth - 1] {
+            let input_policy = InputResourcePolicy::default()
+                .with_limit(InputResourceLimitId::MaxModelNestingDepth, maximum)
+                .unwrap();
+            let semantic_admission = input_policy.check_model_complexity(complexity);
+            let (metadata, model, context) = parsed.clone().into_parts();
+            let frozen_admission = PresentationDiagram::try_from_frozen(
+                metadata,
+                model,
+                context,
+                &input_policy,
+                &OperationControl::new(),
+            )
+            .unwrap();
+            let render_policy = RenderResourcePolicy::interactive()
+                .with_limit(ResourceLimitId::MaxModelNestingDepth, maximum)
+                .unwrap();
+            let session = RenderEnvironment::deterministic()
+                .with_resource_policy(render_policy)
+                .begin_session()
+                .unwrap();
+            let layout_admission = family::prepare(&parsed, &LayoutOptions::default(), session);
+            if maximum == depth {
+                semantic_admission.unwrap();
+                frozen_admission.unwrap();
+                layout_admission.unwrap();
+            } else {
+                let semantic_limit = semantic_admission.unwrap_err();
+                let PresentationDataError::ResourceLimit(frozen_limit) =
+                    frozen_admission.unwrap_err()
+                else {
+                    panic!("expected frozen State depth rejection");
+                };
+                let Some(Error::ResourceLimitExceeded(layout_limit)) = layout_admission.err()
+                else {
+                    panic!("expected State layout depth rejection");
+                };
+                assert_eq!(semantic_limit.limit, "max_model_nesting_depth");
+                assert_eq!(semantic_limit.actual, depth);
+                assert_eq!(semantic_limit.max, maximum);
+                assert_eq!(frozen_limit, semantic_limit);
+                assert_eq!(layout_limit.limit, semantic_limit.limit);
+                assert_eq!(layout_limit.actual, semantic_limit.actual);
+                assert_eq!(layout_limit.max, semantic_limit.max);
+            }
+        }
+    }
+
+    #[test]
+    fn state_shoal_source_note_wrappers_share_parse_and_layout_depth() {
+        use std::fmt::Write as _;
+
+        const GROUPS: usize = 8;
+        let mut body = String::new();
+        for slot in 0..GROUPS {
+            writeln!(
+                body,
+                "state S{slot} {{\n  S{}\n}}\nnote right of S{slot} : Bound",
+                slot + 1
+            )
+            .unwrap();
+        }
+        assert_source_depth_admission(&shoal_source("", &body), 2 * GROUPS);
+    }
+
+    #[test]
+    fn state_shoal_source_structure_shares_parse_and_layout_depth() {
+        use std::fmt::Write as _;
+
+        assert_source_depth_admission(&shoal_source("", "A --> B\n"), 6);
+
+        const DEPTH: usize = 10;
+        let mut body = String::new();
+        for slot in 0..DEPTH {
+            writeln!(body, "state S{slot} {{").unwrap();
+        }
+        body.push_str("Leaf\n");
+        body.push_str(&"}\n".repeat(DEPTH));
+        assert_source_depth_admission(&shoal_source("", &body), DEPTH);
+    }
+
+    #[test]
+    fn state_hidden_note_prefixes_do_not_inflate_frozen_or_layout_depth() {
+        use merman_model::families::state::{StateNote, StateRecord};
+        use merman_render_core::resources::OperationWorkMeter;
+        use merman_render_core::text::DeterministicTextMeasurer;
+        use merman_render_graph::state::StatePreparation;
+        use std::sync::Arc;
+
+        const HIDDEN_STATES: usize = 32;
+        const ALLOWED_DEPTH: usize = 8;
+        let (metadata, mut model, context) = parse_shoal("", "Seed\n").into_parts();
+        let RenderSemanticModel::State(state) = &mut model else {
+            panic!("expected State");
+        };
+        state.states.insert(
+            "Hidden".to_owned(),
+            StateRecord {
+                note: Some(StateNote {
+                    text: "Floating".to_owned(),
+                    position: None,
+                }),
+                ..Default::default()
+            },
+        );
+        for slot in 0..HIDDEN_STATES {
+            state.nodes.push(
+                serde_json::from_value(json!({
+                    "id": format!("Hidden----{slot}"),
+                    "shape": "roundedWithTitle",
+                    "isGroup": true,
+                    "parentId": slot.checked_sub(1).map(|parent| format!("Hidden----{parent}")),
+                }))
+                .unwrap(),
+            );
+        }
+        state.nodes[0].parent_id = Some(format!("Hidden----{}", HIDDEN_STATES - 1));
+        let input_policy = InputResourcePolicy::default()
+            .with_limit(InputResourceLimitId::MaxModelNestingDepth, ALLOWED_DEPTH)
+            .unwrap();
+        let parsed = PresentationDiagram::try_from_frozen(
+            metadata,
+            model,
+            context,
+            &input_policy,
+            &OperationControl::new(),
+        )
+        .unwrap()
+        .expect("hidden note prefixes are not effective ancestors");
+        let RenderSemanticModel::State(state) = parsed.model() else {
+            panic!("expected State");
+        };
+        let render_policy = RenderResourcePolicy::interactive()
+            .with_limit(ResourceLimitId::MaxModelNestingDepth, ALLOWED_DEPTH)
+            .unwrap();
+        StatePreparation {
+            model: state,
+            config: &parsed.metadata().effective_config,
+            native_theme: None,
+            canvas_background: None,
+            measurer: &DeterministicTextMeasurer::default(),
+            work_meter: &Arc::new(OperationWorkMeter::new(render_policy)),
+        }
+        .prepare_canonical(|style, _, _| {
+            assert_eq!(style.containment().unwrap().parent_slot(0), None);
+            Ok((
+                serde_json::from_value(json!({"nodes": [], "edges": [], "clusters": []})).unwrap(),
+                (),
+            ))
+        })
+        .unwrap();
     }
 
     #[test]

@@ -1,3 +1,5 @@
+#![cfg(feature = "diagram-xychart")]
+
 mod common;
 
 use common::legacy_init_theme_compat_engine;

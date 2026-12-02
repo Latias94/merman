@@ -1,3 +1,5 @@
+#![cfg(feature = "diagram-sequence")]
+
 #[allow(dead_code)]
 mod common;
 

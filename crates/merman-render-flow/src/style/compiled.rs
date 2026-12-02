@@ -163,9 +163,14 @@ impl<'a> FlowchartNodeClassStyles<'a> {
     ) -> FlowchartCompiledStyles {
         let compiled = if include_default_class {
             let classes = flowchart_effective_node_class_names(self.source, classes);
-            self.compile_for_names(classes, inline_styles, None)
+            self.compile_for_names(classes, inline_styles, None, None)
         } else {
-            self.compile_for_names(classes.iter().map(String::as_str), inline_styles, None)
+            self.compile_for_names(
+                classes.iter().map(String::as_str),
+                inline_styles,
+                None,
+                None,
+            )
         };
         compiled.expect("unmetered node style compilation cannot fail")
     }
@@ -180,6 +185,7 @@ impl<'a> FlowchartNodeClassStyles<'a> {
         self.compile_for_names(
             classes.iter().map(String::as_str),
             inline_styles,
+            Some("cluster"),
             Some(work),
         )
     }
@@ -188,9 +194,10 @@ impl<'a> FlowchartNodeClassStyles<'a> {
         &mut self,
         classes: impl Iterator<Item = &'b str> + Clone,
         inline_styles: &[String],
+        rectangle_class: Option<&'static str>,
         work: Option<&resources::OperationWorkMeter>,
     ) -> std::result::Result<FlowchartCompiledStyles, resources::OperationWorkError> {
-        for name in classes.clone() {
+        for name in rectangle_class.into_iter().chain(classes.clone()) {
             charge_style_work(work, 1)?;
             if !self.prepared.classes.contains_key(name)
                 && let Some((name, declarations)) = self.source.get_key_value(name)
@@ -204,6 +211,7 @@ impl<'a> FlowchartNodeClassStyles<'a> {
             classes,
             inline_styles,
             &[],
+            rectangle_class,
             work,
         )
     }
@@ -703,7 +711,24 @@ pub fn flowchart_compile_prepared_styles(
         classes.iter().map(String::as_str),
         inline_styles_a,
         inline_styles_b,
+        None,
         work_meter,
+    )
+}
+
+pub(crate) fn flowchart_compile_prepared_solved_group_styles(
+    class_styles: &FlowchartPreparedClassStyles,
+    classes: &[String],
+    inline_styles: &[String],
+    work: &resources::OperationWorkMeter,
+) -> std::result::Result<FlowchartCompiledStyles, resources::OperationWorkError> {
+    flowchart_compile_prepared_styles_for_class_names(
+        class_styles,
+        classes.iter().map(String::as_str),
+        inline_styles,
+        &[],
+        Some("cluster"),
+        Some(work),
     )
 }
 
@@ -712,6 +737,7 @@ fn flowchart_compile_prepared_styles_for_class_names<'a>(
     classes: impl Iterator<Item = &'a str>,
     inline_styles_a: &[String],
     inline_styles_b: &[String],
+    rectangle_class: Option<&'static str>,
     work_meter: Option<&resources::OperationWorkMeter>,
 ) -> std::result::Result<FlowchartCompiledStyles, resources::OperationWorkError> {
     // Preserve Mermaid's insertion order from compileStyles() and styles2String(). Merman
@@ -830,6 +856,15 @@ fn flowchart_compile_prepared_styles_for_class_names<'a>(
     let mut label_style = String::new();
     let mut label_div_decls = Vec::new();
     let mut rectangle_size = FlowchartRectangleCssSize::default();
+    if let Some(structural_class) = rectangle_class.and_then(|name| class_styles.classes.get(name))
+    {
+        charge_style_work(work_meter, structural_class.declaration_count)?;
+        for declaration in &structural_class.declarations {
+            rectangle_size.observe(declaration.property(), declaration.important(), || {
+                declaration.svg_rect_length_px()
+            });
+        }
+    }
     for declaration in emission.values() {
         rectangle_size.observe(declaration.property(), declaration.important(), || {
             declaration.svg_rect_length_px()

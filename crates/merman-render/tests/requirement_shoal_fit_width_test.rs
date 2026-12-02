@@ -412,6 +412,69 @@ fn requirement_shoal_budgets_the_exterior_relationship_caption() {
 }
 
 #[test]
+fn requirement_shoal_fit_width_counts_absolute_card_stroke_outsets() {
+    let widths = |stroke| {
+        let source = format!(
+            "---\nconfig: {{layout: shoal, look: classic}}\n---\n\
+             requirementDiagram\nrequirement Card {{\nid: 1\n}}\n\
+             style Card stroke:#557799,stroke-width:{stroke}\n"
+        );
+        let (_, rendered, observation) = render_family(&source, false, LayoutAdaptation::FitWidth);
+        let doc = Document::parse(rendered.svg()).unwrap();
+        (observation.unwrap().actual_width(), view_box_width(&doc))
+    };
+    let (plain_fit, plain_svg) = widths("0");
+    let (painted_fit, painted_svg) = widths("2.5pc");
+    assert!((painted_fit - plain_fit - 40.0).abs() < 1e-6);
+    assert!((painted_svg - plain_svg - 40.0).abs() < 1e-6);
+}
+
+#[test]
+fn requirement_shoal_classic_natural_keeps_default_spacing_with_flowchart_only() {
+    let source = r#"---
+config:
+  layout: shoal
+  look: classic
+  htmlLabels: false
+  flowchart: {nodeSpacing: 90, rankSpacing: 100}
+---
+requirementDiagram
+direction TB
+element Source {
+  type: service
+}
+element Left {
+  type: service
+}
+element Right {
+  type: service
+}
+Source - verifies -> Left
+Source - verifies -> Right
+"#;
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let session = RenderEnvironment::deterministic().begin_session().unwrap();
+    let options = LayoutOptions::default().with_adaptation(LayoutAdaptation::None);
+    let artifact = family::prepare_layout(parsed.presentation(), &options, session).unwrap();
+    let layout: RequirementDiagramLayout = serde_json::from_value(
+        artifact.layout_geometry_json().unwrap()["layout"]["RequirementDiagram"].clone(),
+    )
+    .unwrap();
+    let node = |id| layout.nodes.iter().find(|node| node.id == id).unwrap();
+    let source = node("Source");
+    let mut targets = [node("Left"), node("Right")];
+    targets.sort_by(|left, right| left.x.total_cmp(&right.x));
+    let [left, right] = targets;
+    let node_gap = right.x - (left.x + left.width);
+    let rank_gap = left.y.min(right.y) - (source.y + source.height);
+    assert!((node_gap - 50.0).abs() < 1e-6, "node gap: {node_gap}");
+    assert!((rank_gap - 50.0).abs() < 1e-6, "rank gap: {rank_gap}");
+}
+
+#[test]
 fn studio_requirement_rank_gap_respects_explicit_spacing() {
     let studio = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, None)

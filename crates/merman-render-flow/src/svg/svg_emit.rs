@@ -210,9 +210,9 @@ pub fn render_parity(
                     && (!model.class_defs.is_empty()
                         || model.nodes.iter().any(|node| !node.styles.is_empty())
                         || model.subgraphs.iter().any(|group| !group.styles.is_empty())));
-            let collect_rough_clusters = cfg!(feature = "canonical-edge-paint")
+            let collect_cluster_paint = cfg!(feature = "canonical-edge-paint")
                 && ctx.layout.route_contract.is_canonical_axis()
-                && ctx.compatibility.look.is_hand_drawn();
+                && (swimlane_layout.is_some() || ctx.compatibility.look.is_hand_drawn());
             let document = document.write_with_node_paint(
                 services.work_meter,
                 FlowchartStylesheetRequest {
@@ -229,7 +229,7 @@ pub fn render_parity(
                     swimlane: swimlane_styles,
                     allow_deferred_palette: services.defer_palette_stylesheet,
                 },
-                collect_node_paint || collect_rough_clusters,
+                collect_node_paint || collect_cluster_paint,
                 title.as_ref(),
                 |out| {
                     edge_fills.write_clips(out, ctx)?;

@@ -3,7 +3,10 @@ use kurbo::{Point, Rect, RoundedRect, Shape};
 use rustc_hash::FxBuildHasher;
 
 use super::*;
-use crate::state::{StateNodeKind, StateNodeStylePlan, StateTerminalPaintProperty};
+use crate::state::{
+    StateContainment, StateNodeKind, StateNodeStylePlan, StateTerminalPaintProperty,
+    containment::allocation_failed,
+};
 use merman_render_core::theme_svg::{
     canvas::write_color,
     edge_label_background::{adaptive_text_ink, literal_fill},
@@ -80,11 +83,11 @@ pub(super) fn composite_body_geometry(
 
 pub(super) fn prepare_composite_paints<'a>(
     ctx: &StateRenderCtx<'a>,
+    containment: &StateContainment,
 ) -> Result<StateCompositePaints<'a>> {
     if ctx.layout_clusters_by_id.is_empty() {
         return Ok(StateCompositePaints::default());
     }
-    ctx.work_meter.charge_emit_work(ctx.node_order.len())?;
     let compatibility = ctx.style_plan.compatibility();
     let canonical = ctx.uses_canonical_routes();
     let authored_header_fill = ctx.uses_native_paint();
@@ -102,8 +105,9 @@ pub(super) fn prepare_composite_paints<'a>(
     } else {
         None
     };
-    let mut paints = Vec::with_capacity(ctx.layout_clusters_by_id.len());
+    let mut buckets = DepthBuckets::new();
     for &id in &ctx.node_order {
+        ctx.work_meter.charge_emit_work(id.len().max(1))?;
         let (Some(&node), Some(&cluster)) =
             (ctx.nodes_by_id.get(id), ctx.layout_clusters_by_id.get(id))
         else {
@@ -116,13 +120,9 @@ pub(super) fn prepare_composite_paints<'a>(
             continue;
         }
 
-        let mut depth = 0;
-        let mut parent = ctx.parent.get(id);
-        while let Some(&id) = parent {
-            ctx.work_meter.charge_emit_work(1)?;
-            depth += 1;
-            parent = ctx.parent.get(id);
-        }
+        let depth = containment
+            .paint_depth(id)
+            .expect("checked State node identity");
         let Some(surface) = compatibility.node_shape_surface(node, StateNodeKind::Composite) else {
             continue;
         };
@@ -178,36 +178,80 @@ pub(super) fn prepare_composite_paints<'a>(
                 radius
             }
         };
-        paints.push((
+        buckets.push(
+            ctx.work_meter,
             depth,
-            id,
-            StateCompositePaint {
-                outer: Rect::from_origin_size((x, y), (width, cluster.height.max(1.0)))
-                    .to_rounded_rect(radius(header_radius)),
-                inner: Rect::from_origin_size((x, inner_y), (width, inner_height))
-                    .to_rounded_rect(radius(body_radius)),
-                header,
-                body,
-                canonical,
-                #[cfg(feature = "layout-shoal")]
-                authored: fill_override.is_some() || opacity != Some(1.0),
-                adaptive_title_ink,
-            },
-        ));
+            (
+                id,
+                StateCompositePaint {
+                    outer: Rect::from_origin_size((x, y), (width, cluster.height.max(1.0)))
+                        .to_rounded_rect(radius(header_radius)),
+                    inner: Rect::from_origin_size((x, inner_y), (width, inner_height))
+                        .to_rounded_rect(radius(body_radius)),
+                    header,
+                    body,
+                    canonical,
+                    #[cfg(feature = "layout-shoal")]
+                    authored: fill_override.is_some() || opacity != Some(1.0),
+                    adaptive_title_ink,
+                },
+            ),
+        )?;
     }
-    // Parent paint is laid down before the nested composite. Preserve source order at each depth
-    // without monomorphizing slice::sort for the full composite paint tuple.
-    for i in 1..paints.len() {
-        let mut j = i;
-        while j > 0 && paints[j - 1].0 > paints[j].0 {
-            paints.swap(j - 1, j);
-            j -= 1;
+    ctx.work_meter.charge_emit_work(buckets.len)?;
+    let mut paints = StateCompositePaints::default();
+    paints
+        .try_reserve(buckets.len)
+        .map_err(|_| allocation_failed())?;
+    buckets.emit(ctx.work_meter, |(id, paint)| {
+        ctx.work_meter.charge_emit_work(id.len().max(1))?;
+        paints.insert(id, paint);
+        Ok(())
+    })?;
+    Ok(paints)
+}
+
+struct DepthBuckets<T> {
+    rows: Vec<Vec<T>>,
+    len: usize,
+}
+
+impl<T> DepthBuckets<T> {
+    fn new() -> Self {
+        Self {
+            rows: Vec::new(),
+            len: 0,
         }
     }
-    Ok(paints
-        .into_iter()
-        .map(|(_, id, paint)| (id, paint))
-        .collect())
+
+    fn push(&mut self, work: &OperationWorkMeter, depth: usize, value: T) -> Result<()> {
+        if depth >= self.rows.len() {
+            let slots = depth + 1;
+            let additional = slots - self.rows.len();
+            work.charge_emit_work(additional)?;
+            self.rows
+                .try_reserve(additional)
+                .map_err(|_| allocation_failed())?;
+            self.rows.resize_with(slots, Vec::new);
+        }
+        work.charge_emit_work(1)?;
+        let bucket = &mut self.rows[depth];
+        bucket.try_reserve(1).map_err(|_| allocation_failed())?;
+        bucket.push(value);
+        self.len += 1;
+        Ok(())
+    }
+
+    fn emit(self, work: &OperationWorkMeter, mut paint: impl FnMut(T) -> Result<()>) -> Result<()> {
+        for bucket in self.rows {
+            work.charge_emit_work(1)?;
+            for value in bucket {
+                work.charge_emit_work(1)?;
+                paint(value)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(feature = "layout-shoal")]
@@ -314,5 +358,52 @@ impl StateCompositePaint {
         }
         out.push_str("</linearGradient></defs>");
         Some(format!("url(#{id})"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merman_model::{OperationLedgerError, OperationPhase};
+    use merman_render_core::resources::{RenderResourcePolicy, ResourceLimitId};
+
+    #[test]
+    fn composite_depth_buckets_are_stable_and_charge_linear_emit_work() {
+        const DEPTHS: usize = 512;
+        const WORK: usize = 6 * DEPTHS;
+        for limit in [WORK, WORK - 1] {
+            let policy = RenderResourcePolicy::constrained()
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, limit)
+                .unwrap();
+            let meter = OperationWorkMeter::new(policy);
+            let mut buckets = DepthBuckets::new();
+            for depth in (0..DEPTHS).rev() {
+                buckets.push(&meter, depth, (depth, "first")).unwrap();
+                buckets.push(&meter, depth, (depth, "second")).unwrap();
+            }
+            let mut emitted = Vec::new();
+            let result = buckets.emit(&meter, |paint| {
+                emitted.push(paint);
+                Ok(())
+            });
+            assert_eq!(meter.used(), limit);
+            if limit == WORK {
+                result.unwrap();
+                let expected = (0..DEPTHS)
+                    .flat_map(|depth| [(depth, "first"), (depth, "second")])
+                    .collect::<Vec<_>>();
+                assert_eq!(emitted, expected);
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(merman_render_core::Error::ResourceLimitExceeded(_))
+                ));
+                assert!(matches!(
+                    meter.control().terminal_checkpoint_at(OperationPhase::Emit),
+                    Err(OperationLedgerError::ResourceLimitExceeded(error))
+                        if error.phase == OperationPhase::Emit
+                ));
+            }
+        }
     }
 }

@@ -1,3 +1,5 @@
+#![cfg(feature = "diagram-git-graph")]
+
 use kurbo::{Affine, BezPath, Line, ParamCurve, PathSeg, Point, Shape};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_model::families::git_graph::GitGraphDiagramModel;

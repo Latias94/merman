@@ -216,34 +216,46 @@ pub(super) fn write_node<O: SvgOutput>(
         };
         let glyph_y = placement.glyph_y;
         #[cfg(feature = "layout-shoal")]
-        if let Some(plate) = context.actor_caption
-            && let Some(caption) =
-                actor_caption_bounds(plan, placement.caption_top, context.css_binding)
-        {
+        let actor_caption = context.actor_caption.and_then(|plate| {
+            let caption = actor_caption_bounds(plan, placement.caption_top, context.css_binding)?;
             let _ = plate.write_footprint(
                 out,
                 plate.footprint(caption),
                 "usecase-actor-caption-background",
             );
-        }
+            Some(plate)
+        });
         if let Some(stereotype) = &plan.stereotype {
+            let labels = context.labels;
+            #[cfg(feature = "layout-shoal")]
+            let labels = {
+                let preferred = if config_bool(labels.config, &["htmlLabels"]).unwrap_or(true) {
+                    &context.css_binding.actor_text
+                } else {
+                    &context.css_binding.text
+                };
+                labels.with_caption_ink(actor_caption, preferred)
+            };
             write_label(
                 out,
                 stereotype,
                 caption_kind("label usecase-stereotype"),
                 0.0,
                 placement.caption_top + stereotype.metrics.height / 2.0,
-                context.labels,
+                labels,
             );
         }
         let name = actor::name_bounds(plan, placement.caption_top);
+        let labels = context.labels;
+        #[cfg(feature = "layout-shoal")]
+        let labels = labels.with_caption_ink(actor_caption, &context.css_binding.actor_text);
         write_label(
             out,
             &plan.label,
             caption_kind("label actor-label usecase-actor-label"),
             0.0,
             name.y0 + plan.label.metrics.height / 2.0,
-            context.labels,
+            labels,
         );
         let variant = match actor.actor_type {
             UsecaseActorType::Normal => "shape usecase-actor-normal",

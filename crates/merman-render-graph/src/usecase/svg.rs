@@ -1,5 +1,7 @@
 //! Mermaid 12 Usecase paint over its prepared graph and measured labels.
 
+#[cfg(feature = "layout-shoal")]
+use super::theme::UsecaseCssPaint;
 use super::{
     UsecaseCssBinding, UsecaseEdgePlan, UsecaseLabelPlan, UsecaseNodePlan, UsecasePrepared,
     accessible_html_text, create_text_source,
@@ -14,7 +16,9 @@ use merman_model::families::usecase::{
 };
 use merman_model::runtime::OperationContext;
 #[cfg(feature = "layout-shoal")]
-use merman_render_core::theme_svg::edge_label_background::TransparentCanvasCaption;
+use merman_render_core::theme_svg::edge_label_background::{
+    TransparentCanvasCaption, adaptive_text_ink,
+};
 use merman_render_core::{
     Bounds, Error, LayoutLabel, LayoutNode, Result,
     config::{config_f64, config_string, json_bool, value_at},
@@ -238,6 +242,21 @@ struct UsecaseLabelRenderContext<'a> {
     ink: Option<&'static str>,
 }
 
+#[cfg(feature = "layout-shoal")]
+impl UsecaseLabelRenderContext<'_> {
+    fn with_caption_ink(
+        mut self,
+        plate: Option<TransparentCanvasCaption>,
+        preferred: &UsecaseCssPaint,
+    ) -> Self {
+        if let Some(plate) = plate {
+            self.ink = paint::unowned_ink(preferred, self.config)
+                .and_then(|ink| adaptive_text_ink(plate.text_backdrop(ink), ink));
+        }
+        self
+    }
+}
+
 enum UsecaseLabelKind<'a> {
     Node(&'a str),
     PositionedNode(&'a str),
@@ -276,7 +295,7 @@ fn write_label(
         .styles
         .iter()
         .map(|(key, value)| {
-            let key = if !html && key == "color" {
+            let key = if !html && key.eq_ignore_ascii_case("color") {
                 "fill"
             } else {
                 key.as_str()
@@ -1943,6 +1962,10 @@ pub fn render_usecase_diagram_svg_model(
             let edge = edge_geometry[plan.id.as_str()];
             if let Some(position) = &edge.label {
                 let panel_override = panel_background_override(index);
+                #[cfg(feature = "layout-shoal")]
+                let plate = caption_plate(index, label);
+                #[cfg(feature = "layout-shoal")]
+                let labels = labels.with_caption_ink(plate, &css_binding.text);
                 write_label(
                     &mut out,
                     label,
@@ -1950,7 +1973,7 @@ pub fn render_usecase_diagram_svg_model(
                         id: &plan.id,
                         panel_override,
                         #[cfg(feature = "layout-shoal")]
-                        plate: caption_plate(index, label),
+                        plate,
                     },
                     position.x,
                     position.y + label_y_offset,

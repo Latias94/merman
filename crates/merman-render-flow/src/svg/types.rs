@@ -378,7 +378,7 @@ impl<'a> FlowchartRenderCtx<'a> {
                     if !self.layout.route_contract.is_canonical_axis() {
                         LabelMinimum::Mermaid
                     } else if self.swimlane_direction.is_some() {
-                        LabelMinimum::canonical(false)
+                        LabelMinimum::shoal_swimlane(self.config, false)
                     } else {
                         LabelMinimum::shoal_flowchart(
                             self.config,

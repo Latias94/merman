@@ -561,6 +561,58 @@ fn html_text_box(svg: &str, text: &str) -> (f64, f64) {
     )
 }
 
+#[cfg(feature = "layout-dagre")]
+#[test]
+fn er_html_group_title_measurement_uses_each_painted_font_property() {
+    for (property, value) in [
+        ("font-family", "TitleFace"),
+        ("font-size", "32px"),
+        ("font-weight", "900"),
+        ("font-style", "oblique"),
+    ] {
+        let source = format!(
+            "erDiagram\nsubgraph Orders [\"TitleProbe\"]\n CUSTOMER\nend\n\
+             subgraph Peer [\"TitleProbe\"]\n SUPPLIER\nend\n\
+             style Orders {property}:{value}\n"
+        );
+        let (svg, calls) = render(&source, true, "dagre");
+        let measured_value = |style: &TextStyle| match property {
+            "font-family" => style.font_family.clone().unwrap_or_default(),
+            "font-size" => format!("{}px", style.font_size),
+            "font-weight" => style.font_weight.clone().unwrap_or_default(),
+            "font-style" => style.font_style.clone().unwrap_or_default(),
+            _ => unreachable!(),
+        };
+        let titles = || calls.iter().filter(|call| call.text == "TitleProbe");
+        assert!(
+            titles().any(|call| measured_value(&call.style) == value),
+            "the styled title was not measured with {property}:{value}"
+        );
+        assert!(
+            titles().any(|call| measured_value(&call.style) != value),
+            "the identically spelled peer title must use inherited typography"
+        );
+
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let diagram_id = document.root_element().attribute("id").unwrap();
+        let title_span = |group| {
+            let id = format!("{diagram_id}-{group}");
+            document
+                .descendants()
+                .find(|node| node.attribute("id") == Some(id.as_str()))
+                .unwrap()
+                .descendants()
+                .find(|node| node.attribute("class") == Some("nodeLabel"))
+                .unwrap()
+        };
+        assert_eq!(
+            title_span("Orders").attribute("style"),
+            Some(format!("{property}:{value} !important").as_str())
+        );
+        assert_eq!(title_span("Peer").attribute("style").unwrap_or(""), "");
+    }
+}
+
 #[test]
 fn er_html_rem_uses_the_document_root_across_entities_relationships_and_groups() {
     for layout in layouts().chain(["swimlane"]) {

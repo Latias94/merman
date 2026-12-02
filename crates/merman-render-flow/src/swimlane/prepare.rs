@@ -23,6 +23,8 @@ use super::lanes::LaneModel;
 use super::working::{ProducerLaneRole, WorkingEdge, WorkingLayout, WorkingNode, WorkingNodeKind};
 use crate::{
     bpmn,
+    class_style::FlowchartLabelDom,
+    hierarchy::swimlane::FlowSwimlaneHierarchy,
     lane_title::zero_width_lane_title_rows,
     layout_config::{FlowchartConfigView, FlowchartLayoutSettings},
     node_geometry::{
@@ -35,7 +37,7 @@ use crate::{
         ProjectedFlowchartEdge,
     },
     style::{
-        FlowchartEdgeStylePlan, flowchart_apply_html_node_class_box_metrics,
+        FlowchartEdgeStylePlan, flowchart_apply_swimlane_html_node_class_box_metrics,
         flowchart_effective_text_style_for_classes_with_provenance, flowchart_node_layout_style,
     },
     svg_label::{
@@ -178,12 +180,8 @@ fn measure_content_node(
     let label = render_label;
     let semantic_label = node.label.as_deref().unwrap_or(&node.id);
     let label_type = node.label_type.as_deref().unwrap_or("text");
-    let svg_width_mode = flowchart_node_svg_width_mode(
-        label,
-        label_type,
-        wrap_mode,
-        node.layout_shape.as_deref().unwrap_or("squareRect"),
-    );
+    let shape = node.layout_shape.as_deref().unwrap_or("squareRect");
+    let svg_width_mode = flowchart_node_svg_width_mode(label, label_type, wrap_mode, shape);
     let mut metrics = measure_flowchart_svg_label_for_layout_with_source_style(
         ctx.svg_label_sidecar,
         owner,
@@ -202,14 +200,15 @@ fn measure_content_node(
         svg_width_mode,
     );
     if wrap_mode == WrapMode::HtmlLike && ctx.settings.edge_html_labels {
-        flowchart_apply_html_node_class_box_metrics(
+        flowchart_apply_swimlane_html_node_class_box_metrics(
             &mut metrics,
-            label,
-            label_type,
+            (label, label_type),
             style.as_ref(),
             &ctx.model.class_defs,
             &node.classes,
-        );
+            FlowchartLabelDom::node(shape, label, label_type, true, ctx.look.is_hand_drawn()),
+            ctx.work_meter,
+        )?;
     }
     let metrics = metrics.with_label_min_width(
         label,
@@ -476,8 +475,9 @@ fn measure_group_title(
 }
 
 /// Prepares nodes, lanes and edge labels in the admitted projection's order.
-pub fn prepare_working_layout(
+pub(super) fn prepare_working_layout(
     model: &FlowchartRenderModelRef<'_>,
+    hierarchy: &mut FlowSwimlaneHierarchy,
     (visible_edges, transport_plan): (
         &[(FlowchartEdgeKey, ProjectedFlowchartEdge<'_>)],
         &FlowchartEdgeTransportPlan<'_>,
@@ -514,10 +514,9 @@ pub fn prepare_working_layout(
         direction,
         settings: &settings,
         minimum: if canonical {
-            LabelMinimum::canonical(
-                native
-                    && settings.node_wrap_mode != WrapMode::HtmlLike
-                    && !effective_config.explicit_config_owns_path("flowchart.minNodeWidth"),
+            LabelMinimum::shoal_swimlane(
+                effective_config,
+                native && settings.node_wrap_mode != WrapMode::HtmlLike,
             )
         } else {
             LabelMinimum::Mermaid
@@ -530,9 +529,7 @@ pub fn prepare_working_layout(
         work_meter,
     };
 
-    // FlowDB builds parentDB by walking subgraphs from last to first.
-    let parent_by_id: HashMap<&str, &str> = model.visible_memberships().collect();
-    let parent_id = |id: &str| parent_by_id.get(id).map(|parent| (*parent).to_owned());
+    let parent_id = |id: &str| hierarchy.parent(id).map(str::to_owned);
     let group_indices: HashMap<&str, usize> = model
         .subgraphs
         .iter()
@@ -747,10 +744,14 @@ pub fn prepare_working_layout(
         }
     }
 
+    hierarchy.record_groups(&nodes, canonical, work_meter)?;
     for (subgraph_index, subgraph) in model.subgraphs.iter().enumerate() {
         if group_indices.get(subgraph.id.as_str()) != Some(&subgraph_index) {
             continue;
         }
+        let Some(kind) = hierarchy.group_kind(&subgraph.id) else {
+            continue;
+        };
         let Some(group) = nodes.get_mut(&subgraph.id).filter(|node| node.is_group()) else {
             continue;
         };
@@ -759,7 +760,7 @@ pub fn prepare_working_layout(
             subgraph_index,
             subgraph,
             render_title,
-            matches!(group.shape.as_str(), "swimlane" | "pool"),
+            kind.is_shell(),
             &measure_ctx,
         );
     }

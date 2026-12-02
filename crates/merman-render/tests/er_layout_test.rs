@@ -1,3 +1,5 @@
+#![cfg(feature = "diagram-er")]
+
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_model::families::er::{ErDiagramModel, ErSubgraph};
 use merman_model::presentation::{
@@ -31,6 +33,128 @@ fn layout_er_in_session(text: &str, session: RenderSession) -> ErDiagramLayout {
     let artifact = family::prepare(&parsed, &LayoutOptions::default(), session).expect("ER layout");
     let projection = artifact.layout_json().expect("serialize ER layout");
     serde_json::from_value(projection["layout"]["ErDiagram"].clone()).expect("ER layout projection")
+}
+
+#[cfg(any(feature = "layout-dagre", feature = "layout-shoal"))]
+#[test]
+fn er_bare_group_members_keep_the_first_claim_before_cycle_breaking() {
+    use kurbo::Rect;
+
+    for backend in [
+        #[cfg(feature = "layout-dagre")]
+        "dagre",
+        #[cfg(feature = "layout-shoal")]
+        "shoal",
+    ] {
+        let source = format!(
+            "---\nconfig: {{layout: {backend}, htmlLabels: false}}\n---\n\
+             erDiagram\nsubgraph A\n  B\nend\nsubgraph B\n  C\nend\nsubgraph C\n  B\nend\n"
+        );
+        let layout = layout_er(&source);
+        assert_eq!(layout.clusters.len(), 3, "{backend}");
+        let frames = layout
+            .clusters
+            .iter()
+            .map(|group| {
+                (
+                    group.id.as_str(),
+                    Rect::from_center_size((group.x, group.y), (group.width, group.height)),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let parent = |id: &str| {
+            let child = frames[id];
+            frames
+                .iter()
+                .filter(|&(&candidate, frame)| {
+                    candidate != id
+                        && frame.area() > child.area()
+                        && frame.inflate(1e-6, 1e-6).contains_rect(child)
+                })
+                .min_by(|(_, first), (_, second)| first.area().total_cmp(&second.area()))
+                .map(|(&parent, _)| parent)
+        };
+        assert_eq!(parent("A"), None, "{backend}: {frames:?}");
+        assert_eq!(parent("B"), Some("A"), "{backend}: {frames:?}");
+        assert_eq!(parent("C"), Some("B"), "{backend}: {frames:?}");
+    }
+}
+
+#[cfg(feature = "layout-dagre")]
+#[test]
+fn er_dagre_html_group_title_reserves_height_and_width_before_layout() {
+    use kurbo::Rect;
+
+    for direction in ["TB", "BT", "LR", "RL"] {
+        let source = format!(
+            "---\nconfig: {{layout: dagre, htmlLabels: true}}\n---\n\
+             erDiagram\ndirection {direction}\n\
+             subgraph Outer\n\
+             subgraph Orders [\"Wide group title\"]\nCUSTOMER\nend\n\
+             subgraph Peer\nSUPPLIER\nend\n\
+             end\nWAREHOUSE ||--|| CUSTOMER : stocks\n"
+        );
+        let normal = layout_er(&source);
+        let styled = layout_er(&format!("{source}style Orders font-size:200px\n"));
+        let group = |id| styled.clusters.iter().find(|group| group.id == id).unwrap();
+        let rect = |center, size| Rect::from_center_size(center, size);
+        let group_rect = |id| {
+            let group = group(id);
+            rect((group.x, group.y), (group.width, group.height))
+        };
+        let orders = group("Orders");
+        let orders_rect = group_rect("Orders");
+        let peer_rect = group_rect("Peer");
+        let title = &orders.title_label;
+        let title_rect = rect((title.x, title.y), (title.width, title.height));
+        let customer = styled
+            .nodes
+            .iter()
+            .find(|node| node.id.starts_with("entity-CUSTOMER-"))
+            .unwrap();
+        let normal_customer = normal
+            .nodes
+            .iter()
+            .find(|node| node.id == customer.id)
+            .unwrap();
+        let customer_rect = rect((customer.x, customer.y), (customer.width, customer.height));
+
+        assert!(
+            title.height >= 200.0 && title.width > customer.width,
+            "{direction}"
+        );
+        assert!(
+            orders.width >= title.width + 2.0 * orders.padding - 1e-6,
+            "{direction}"
+        );
+        assert!(title_rect.y1 <= customer_rect.y0 + 1e-6, "{direction}");
+        assert!(
+            orders_rect.inflate(1e-6, 1e-6).contains_rect(customer_rect),
+            "{direction}"
+        );
+        assert!(
+            group_rect("Outer")
+                .inflate(1e-6, 1e-6)
+                .contains_rect(orders_rect),
+            "{direction}"
+        );
+        assert!(
+            orders_rect.intersect(peer_rect).area() <= 1e-6,
+            "{direction}"
+        );
+        assert_eq!(
+            (customer.width, customer.height),
+            (normal_customer.width, normal_customer.height)
+        );
+        assert_eq!(styled.nodes.len(), normal.nodes.len());
+        let contact = styled.edges[0].points.last().unwrap();
+        let contact_point = (contact.x, contact.y);
+        assert!(
+            customer_rect.inflate(1e-6, 1e-6).contains(contact_point)
+                && !customer_rect.inflate(-1e-6, -1e-6).contains(contact_point),
+            "{direction}: {contact:?} is not on {customer_rect:?}"
+        );
+    }
 }
 
 #[cfg(feature = "layout-shoal")]

@@ -2,10 +2,8 @@
 
 #[cfg(feature = "layout-shoal")]
 use super::StateNode;
-use merman_model::OperationPhase;
 use merman_model::families::state::StateDiagramRenderModel as StateDiagramModel;
 use merman_render_core::layout_work::OperationLayoutWorkControl;
-use merman_render_core::resources::OperationWorkMeter;
 use merman_render_core::{Error, Result};
 use std::collections::HashMap;
 
@@ -71,111 +69,30 @@ pub(super) fn state_layout_adapter_work(
 }
 
 #[derive(Debug, Default)]
-struct HiddenPrefixTrieNode {
-    children: HashMap<char, usize>,
-    terminal: bool,
-}
-
-#[derive(Debug, Default)]
 pub struct HiddenPrefixMatcher {
-    nodes: Vec<HiddenPrefixTrieNode>,
+    index: HashMap<(usize, Option<char>), usize>,
 }
 
 impl HiddenPrefixMatcher {
-    fn from_prefixes(prefixes: impl IntoIterator<Item = String>) -> Self {
-        let mut matcher = Self::default();
-        for prefix in prefixes {
-            matcher
-                .insert(&prefix)
-                .expect("allocate State hidden-note prefixes");
-        }
-        matcher
-    }
-
-    pub(super) fn for_model(
-        model: &StateDiagramModel,
-        work: &OperationWorkMeter,
-        phase: OperationPhase,
-    ) -> Result<Self> {
-        let mut matcher = Self::default();
-        for (id, state) in &model.states {
-            let Some(note) = state.note.as_ref().filter(|note| note.position.is_none()) else {
-                work.checkpoint(phase)?;
-                continue;
-            };
-            work.charge_work(note.text.len(), phase)?;
-            if !note.text.trim().is_empty() {
-                work.charge_work(id.len(), phase)?;
-                matcher.insert(id)?;
-            }
-        }
-        Ok(matcher)
-    }
-
-    fn insert(&mut self, prefix: &str) -> Result<()> {
-        use super::containment::allocation_failed;
-        if self.nodes.is_empty() {
-            self.nodes.try_reserve(1).map_err(|_| allocation_failed())?;
-            self.nodes.push(HiddenPrefixTrieNode::default());
-        }
-        let mut node_idx = 0;
-        for ch in prefix.chars() {
-            if let Some(&next) = self.nodes[node_idx].children.get(&ch) {
-                node_idx = next;
-                continue;
-            }
-            self.nodes.try_reserve(1).map_err(|_| allocation_failed())?;
-            self.nodes[node_idx]
-                .children
-                .try_reserve(1)
-                .map_err(|_| allocation_failed())?;
-            let next = self.nodes.len();
-            self.nodes.push(HiddenPrefixTrieNode::default());
-            self.nodes[node_idx].children.insert(ch, next);
-            node_idx = next;
-        }
-        self.nodes[node_idx].terminal = true;
-        Ok(())
+    pub(super) fn new(index: HashMap<(usize, Option<char>), usize>) -> Self {
+        Self { index }
     }
 
     pub fn is_hidden(&self, id: &str) -> bool {
-        if self.nodes.is_empty() {
-            return false;
-        }
-        let mut node_idx = 0usize;
-        for (byte_idx, ch) in id.char_indices() {
-            let Some(&next) = self.nodes[node_idx].children.get(&ch) else {
-                return false;
-            };
-            node_idx = next;
-            let rest = &id[byte_idx + ch.len_utf8()..];
-            if self.nodes[node_idx].terminal && (rest.is_empty() || rest.starts_with("----")) {
-                return true;
-            }
-        }
-        self.nodes[node_idx].terminal
+        StateDiagramModel::is_hidden_state_id(&self.index, id)
     }
 }
 
 pub fn state_hidden_prefixes(model: &StateDiagramModel) -> HiddenPrefixMatcher {
-    let mut hidden_prefixes: Vec<String> = Vec::new();
-    for (id, st) in &model.states {
-        let Some(note) = st.note.as_ref() else {
-            continue;
-        };
-        if note.text.trim().is_empty() {
-            continue;
-        }
-        if note.position.is_none() {
-            hidden_prefixes.push(id.clone());
-        }
-    }
-    HiddenPrefixMatcher::from_prefixes(hidden_prefixes)
+    HiddenPrefixMatcher::new(
+        model
+            .hidden_prefix_index(|_| Ok(()), super::containment::allocation_failed)
+            .expect("allocate State hidden-note prefixes"),
+    )
 }
 
 pub fn note_group_owner_id(id: &str) -> Option<&str> {
-    let (owner, _) = id.rsplit_once("----parent")?;
-    (!owner.is_empty()).then_some(owner)
+    StateDiagramModel::note_group_owner_id(id)
 }
 
 #[cfg(feature = "layout-shoal")]
@@ -395,12 +312,22 @@ mod tests {
 
     #[test]
     fn hidden_prefix_matcher_preserves_note_boundary_semantics() {
-        let matcher = HiddenPrefixMatcher::from_prefixes([
-            "note-root".to_string(),
-            "分组".to_string(),
-            "note-root".to_string(),
-        ]);
+        use merman_model::families::state::{StateNote, StateRecord};
 
+        let mut model = StateDiagramModel::default();
+        for id in ["note-root", "分组"] {
+            model.states.insert(
+                id.to_owned(),
+                StateRecord {
+                    note: Some(StateNote {
+                        position: None,
+                        text: "Hidden note".to_owned(),
+                    }),
+                    ..Default::default()
+                },
+            );
+        }
+        let matcher = state_hidden_prefixes(&model);
         assert!(matcher.is_hidden("note-root"));
         assert!(matcher.is_hidden("note-root----edge"));
         assert!(matcher.is_hidden("分组----节点"));

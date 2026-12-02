@@ -16,11 +16,8 @@ pub(crate) enum LabelMinimum {
 }
 
 impl LabelMinimum {
-    pub(crate) fn canonical(natural_decision: bool) -> Self {
-        Self::Canonical {
-            natural_decision,
-            natural_triangles: true,
-        }
+    pub(crate) fn shoal_swimlane(config: &PresentationConfig, natural_decision: bool) -> Self {
+        Self::shoal_flowchart(config, natural_decision, false)
     }
 
     pub(crate) fn shoal_flowchart(

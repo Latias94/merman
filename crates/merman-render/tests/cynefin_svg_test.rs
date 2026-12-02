@@ -1,3 +1,5 @@
+#![cfg(feature = "diagram-cynefin")]
+
 mod common;
 
 use std::sync::Arc;

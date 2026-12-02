@@ -1106,10 +1106,17 @@ fn build_state_graph(
         parsed_item: &'a StateStatementState,
         alt_flag: bool,
     ) -> std::result::Result<(), StateBuildError> {
-        let item_id = parsed_item.id.clone();
-        if item_id == "root" || item_id.is_empty() {
+        let id = parsed_item.id.as_str();
+        if id == "root" || id.is_empty() {
             return Ok(());
         }
+        if let Some(parent) = parent.filter(|parent| parent.id != "root") {
+            let control = ctx.control;
+            ctx.parents
+                .try_set_parent(id, &parent.id, || control.checkpoint())?;
+        }
+        let parent_id = ctx.parents.parent_of(id).map(str::to_owned);
+        let item_id = id.to_owned();
 
         let states = ctx.states;
         let classes = ctx.classes;
@@ -1213,14 +1220,6 @@ fn build_state_graph(
             entry.css_classes = css;
         }
 
-        if let Some(p) = parent
-            && p.id != "root"
-        {
-            let control = ctx.control;
-            ctx.parents
-                .try_set_parent(&parsed_item.id, &p.id, || control.checkpoint())?;
-        }
-
         #[cfg(feature = "presentation")]
         let entry = if needs_color_slot {
             let shape = entry.shape.clone();
@@ -1254,7 +1253,7 @@ fn build_state_graph(
             description: None,
             is_group: entry.is_group,
             node_type: entry.node_type.clone(),
-            parent_id: ctx.parents.parent_of(&item_id).map(str::to_owned),
+            parent_id,
             css_classes: entry.css_classes.clone(),
             css_compiled_styles: Vec::new(),
             css_styles: entry.css_styles.clone(),

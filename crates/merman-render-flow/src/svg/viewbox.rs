@@ -363,6 +363,9 @@ fn builtin_neo_paint_bounds(
     let shadow_offset = merman_render_core::theme_svg::NEO_SHADOW_OFFSET_PX;
     for cluster in ctx.layout_clusters_by_id.values() {
         ctx.work_meter.charge(1)?;
+        if ctx.swimlane_layout.is_some() && !ctx.subgraph_has_children(&cluster.id) {
+            continue;
+        }
         let frame = painted_cluster_frame(ctx, cluster).bounds();
         if frame.is_zero_area() {
             continue;

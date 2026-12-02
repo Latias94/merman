@@ -1,5 +1,6 @@
 use super::*;
 use indexmap::IndexMap;
+use merman_render_core::mermaid_style::parse_css_absolute_length_px;
 use merman_render_core::theme_svg::edge_label_background::{literal_fill, literal_opacity};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -130,7 +131,7 @@ fn parse_node_style_overrides(css_styles: &[String], html_labels: bool) -> NodeS
     let opacity = styles.get("opacity").cloned();
     let stroke_width = styles
         .get("stroke-width")
-        .and_then(|v| v.trim_end_matches("px").trim().parse::<f64>().ok());
+        .and_then(|value| parse_css_absolute_length_px(value));
     let stroke_is_hidden = ["opacity", "stroke-opacity"].iter().any(|property| {
         styles
             .get(*property)

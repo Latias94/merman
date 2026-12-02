@@ -95,11 +95,165 @@ fn prepare_state_caption_cutouts(
 mod tests {
     use super::*;
     use kurbo::{BezPath, Point, Shape, Vec2};
-    use merman_model::{family::DiagramFamilyId, runtime::RuntimePolicy};
+    use merman_model::{
+        family::DiagramFamilyId, presentation::PresentationConfig, runtime::RuntimePolicy,
+    };
     use merman_render_core::{
-        resources::RenderResourcePolicy, route_types::Marker, text::DeterministicTextMeasurer,
+        layout_backend::GraphLayoutBackend, resources::RenderResourcePolicy, route_types::Marker,
+        text::DeterministicTextMeasurer,
     };
     use serde_json::json;
+
+    fn render_canonical_state_without_edges(
+        layout: &StateDiagramLayout,
+        model: &StateSvgModel,
+        styles: &crate::state::StateStylePlan,
+        meter: &OperationWorkMeter,
+    ) -> Result<root_svg::RootedSvg> {
+        fn unexpected_edge<'points>(
+            _: &LayoutEdge,
+            _: Vec2,
+            _: f64,
+            _: Option<&RoughRandomness>,
+            _: &'points mut CanonicalPaintScratch,
+        ) -> Result<StateCanonicalEdge<'points>> {
+            unreachable!("fixture has no edges")
+        }
+
+        let operation = RuntimePolicy::deterministic().begin_operation().unwrap();
+        let diagram_id = SvgDiagramId::new("state-containment-test").unwrap();
+        render_state_diagram_svg_model(
+            layout,
+            model,
+            &Default::default(),
+            styles,
+            &json!({"look": "classic", "htmlLabels": false}),
+            None,
+            &DeterministicTextMeasurer::default(),
+            &StateSvgContext {
+                diagram_id,
+                viewport: root_svg::RootViewportContext::new(DiagramFamilyId::STATE, diagram_id),
+                route: StateSvgRoute::Canonical(&unexpected_edge),
+                work_meter: meter,
+                operation: &operation,
+                render_seed: 1,
+                timing: timing::RenderTiming::disabled(),
+                include_edges: false,
+                include_nodes: true,
+                native_theme: None,
+            },
+        )
+    }
+
+    #[test]
+    fn state_svg_requires_the_exact_prepared_model_node_id_sequence() {
+        let model = StateSvgModel {
+            nodes: serde_json::from_value(json!([
+                {"id":"A", "shape":"roundedWithTitle", "isGroup":true},
+                {"id":"B", "shape":"rect", "parentId":"A"}
+            ]))
+            .unwrap(),
+            ..Default::default()
+        };
+        let policy = RenderResourcePolicy::constrained();
+        let styles = crate::state::StateStylePlan::resolve_for_layout(
+            &model,
+            &PresentationConfig::default(),
+            GraphLayoutBackend::Shoal,
+            None,
+            None,
+            Some(&OperationWorkMeter::new(policy)),
+        )
+        .unwrap();
+        let layout =
+            serde_json::from_value(json!({"nodes": [], "clusters": [], "edges": []})).unwrap();
+        assert!(
+            render_canonical_state_without_edges(
+                &layout,
+                &model.clone(),
+                &styles,
+                &OperationWorkMeter::new(policy),
+            )
+            .is_ok()
+        );
+
+        let mut shorter = model.clone();
+        shorter.nodes.remove(0);
+        let mut longer = model.clone();
+        let mut extra = model.nodes[1].clone();
+        extra.id = "C".to_owned();
+        longer.nodes.push(extra);
+        let mut reordered = model.clone();
+        reordered.nodes.swap(0, 1);
+        let mut replaced = model.clone();
+        replaced.nodes[1].id = "C".to_owned();
+        for wrong_model in [shorter, longer, reordered, replaced] {
+            let result = render_canonical_state_without_edges(
+                &layout,
+                &wrong_model,
+                &styles,
+                &OperationWorkMeter::new(policy),
+            );
+            assert!(matches!(
+                result,
+                Err(merman_render_core::Error::InvalidModel { message })
+                    if message.contains("SVG model node ID sequence")
+            ));
+        }
+    }
+
+    #[test]
+    fn state_native_composite_paint_does_not_walk_each_ancestor_chain() {
+        const GROUPS: usize = 384;
+        fn render_work(nested: bool) -> usize {
+            let model = StateSvgModel {
+                nodes: (0..GROUPS)
+                    .rev()
+                    .map(|slot| {
+                        serde_json::from_value(json!({
+                            "id": format!("G{slot:03}"),
+                            "shape": "roundedWithTitle",
+                            "isGroup": true,
+                            "parentId": slot.checked_sub(1)
+                                .filter(|_| nested)
+                                .map(|parent| format!("G{parent:03}")),
+                        }))
+                        .unwrap()
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            let clusters = model
+                .nodes
+                .iter()
+                .map(|node| {
+                    json!({
+                        "id": node.id, "x": 80, "y": 80, "width": 160, "height": 160,
+                        "diff": 0, "offset_y": 0, "title": node.id,
+                        "title_label": {"x": 80, "y": 12, "width": 40, "height": 16},
+                        "effective_dir": "TB", "padding": 8,
+                        "title_margin_top": 0, "title_margin_bottom": 0,
+                    })
+                })
+                .collect::<Vec<_>>();
+            let layout =
+                serde_json::from_value(json!({"nodes": [], "clusters": clusters, "edges": []}))
+                    .unwrap();
+            let config = json!({"look": "classic", "htmlLabels": false});
+            let styles = crate::state::StateStylePlan::resolve_classic(&model, &config, false);
+            let meter =
+                OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+            render_canonical_state_without_edges(&layout, &model, &styles, &meter).unwrap();
+            meter.used()
+        }
+
+        let flat = render_work(false);
+        let deep = render_work(true);
+        assert!(
+            deep <= flat + 64 * GROUPS,
+            "flat {flat}, deeply nested {deep} emit work units"
+        );
+    }
 
     #[test]
     fn state_classic_caption_paint_controls_foreign_cutouts_and_keeps_the_terminal() {
@@ -306,6 +460,20 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
 
     let _g_build_ctx = timing.section(&mut timings.build_ctx);
 
+    let fallback;
+    let containment = if let Some(containment) = style_plan.containment() {
+        containment.validate_svg_model(model, options.work_meter)?;
+        containment
+    } else {
+        #[cfg(feature = "layout-shoal")]
+        let wrap_notes = canonical_routes.is_some();
+        #[cfg(not(feature = "layout-shoal"))]
+        let wrap_notes = false;
+        fallback =
+            StateContainment::build(model, wrap_notes, options.work_meter, OperationPhase::Emit)?;
+        &fallback
+    };
+
     // Keep the top-level origin at (0,0). Mermaid applies its viewport padding without
     // translating the rendered graph to the origin.
     let origin_x = 0.0;
@@ -332,19 +500,6 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
 
     let has_acc_title = model.acc_title.as_deref().is_some_and(|s| !s.is_empty());
     let has_acc_descr = model.acc_descr.as_deref().is_some_and(|s| !s.is_empty());
-
-    let fallback;
-    let containment = if let Some(containment) = style_plan.containment() {
-        containment
-    } else {
-        #[cfg(feature = "layout-shoal")]
-        let wrap_notes = canonical_routes.is_some();
-        #[cfg(not(feature = "layout-shoal"))]
-        let wrap_notes = false;
-        fallback =
-            StateContainment::build(model, wrap_notes, options.work_meter, OperationPhase::Emit)?;
-        &fallback
-    };
 
     fn map<K: Eq + std::hash::Hash, V>(capacity: usize) -> Result<FxHashMap<K, V>> {
         let mut rows = FxHashMap::default();
@@ -494,7 +649,7 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
     }
     let roots = bucket_roots(&ctx)?;
     if ctx.uses_native_paint() {
-        ctx.composite_paints = composite_paint::prepare_composite_paints(&ctx)?;
+        ctx.composite_paints = composite_paint::prepare_composite_paints(&ctx, containment)?;
     }
     #[cfg(feature = "layout-shoal")]
     if ctx.uses_canonical_routes() && ctx.include_edges {

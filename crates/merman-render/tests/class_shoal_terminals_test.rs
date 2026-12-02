@@ -415,6 +415,47 @@ A "3" -- "3" B
 }
 
 #[test]
+fn shoal_class_absolute_relation_widths_share_ports_fit_width_and_viewbox() {
+    use merman_render::LayoutAdaptation;
+
+    let prepare = |stroke| {
+        let source = format!(
+            "---\nconfig:\n  layout: shoal\n  htmlLabels: false\n  themeVariables: {{strokeWidth: {stroke}}}\n---\n\
+             classDiagram\ndirection LR\nA -- B\nA -- B\nA -- B\n"
+        );
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let options = LayoutOptions::headless_svg_defaults()
+            .with_adaptation(LayoutAdaptation::FitWidth)
+            .with_container_size(340.0, 600.0);
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let artifact = family::prepare(&parsed, &options, session).unwrap();
+        let layout =
+            artifact.layout_geometry_json().unwrap()["layout"]["ClassDiagramV2"]["edges"].clone();
+        let actual_width = artifact.layout_adaptation().unwrap().actual_width();
+        let svg = artifact
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let doc = roxmltree::Document::parse(svg.svg()).unwrap();
+        (
+            layout,
+            actual_width,
+            doc.root_element().attribute("viewBox").unwrap().to_owned(),
+        )
+    };
+
+    for (absolute, pixels) in [("18pt", "24px"), ("24pt", "32px"), ("1in", "96px")] {
+        let with_absolute = prepare(absolute);
+        let with_pixels = prepare(pixels);
+        assert_eq!(with_absolute.0.as_array().unwrap().len(), 3);
+        assert_eq!(with_absolute, with_pixels, "{absolute} / {pixels}");
+    }
+}
+
+#[test]
 fn shoal_class_keeps_namespace_leads_and_multiplicities_clear() {
     let namespaces = "namespace World {\n  namespace LeftGroup {\n    class A\n  }\n\
                       namespace RightGroup {\n    class B\n  }\n}\n";

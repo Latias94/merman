@@ -1,3 +1,5 @@
+#![cfg(feature = "diagram-block")]
+
 mod common;
 
 use base64::Engine as _;

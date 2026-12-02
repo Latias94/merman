@@ -1,3 +1,5 @@
+#![cfg(feature = "diagram-c4")]
+
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::LayoutOptions;
 use merman_render::environment::{

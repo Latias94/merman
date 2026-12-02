@@ -23,6 +23,7 @@ use merman_layout_shoal::RankConstraint;
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::graph_layout::shoal::project_endpoint;
 use merman_render_core::route_types::Marker;
+use merman_render_flow::cluster_shell::swimlane::measure_shell_stroke_outsets;
 use merman_render_flow::edge_labels::SwimlaneLabelBacking;
 use merman_render_flow::layout_config::FlowchartConfigView;
 use merman_render_flow::node_geometry::contour as flow_contour;
@@ -50,8 +51,103 @@ struct Bindings {
     shaft_widths: Vec<f64>,
     edge_stroke_outset: f64,
     node_stroke_outsets: Vec<[f64; 2]>,
+    shell_stroke_outsets: Vec<f64>,
     flow_relative_nodes: Vec<(usize, Axis)>,
     rank_constraints: Vec<RankConstraint>,
+}
+
+struct FitWidthViewport {
+    base_insets: [f64; 2],
+    canvas_padding: f64,
+    trial_outset: f64,
+    trial_node_outsets: Vec<[f64; 2]>,
+}
+
+impl FitWidthViewport {
+    fn new(
+        config: &FlowchartConfigView<'_, PresentationConfig>,
+        theme: &FlowchartPreparedTheme,
+        execution: &LayoutExecution<'_>,
+        bindings: &Bindings,
+        header: [f64; 2],
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<Self> {
+        let base_insets = merman_render_flow::document::shoal_viewport_x_insets(
+            theme,
+            config,
+            false,
+            bindings.edge_stroke_outset,
+        );
+        let canvas_padding = execution
+            .family
+            .session()
+            .native_theme()
+            .map_or(0.0, |theme| theme.resolved().canvas().padding_px);
+        work.charge_adapter(bindings.shell_stroke_outsets.len())?;
+        let shell_outset = bindings
+            .shell_stroke_outsets
+            .iter()
+            .copied()
+            .fold(0.0, f64::max);
+        let trial_insets = [
+            base_insets[0].max(shell_outset) + header[0],
+            base_insets[1].max(shell_outset) + header[1],
+        ];
+        let trial_outset = canvas_padding + trial_insets[0].midpoint(trial_insets[1]);
+        work.charge_adapter(bindings.node_stroke_outsets.len())?;
+        let mut trial_node_outsets = Vec::new();
+        for (slot, &[before, after]) in bindings.node_stroke_outsets.iter().enumerate() {
+            let residual = [
+                (before - trial_insets[0]).max(0.0),
+                (after - trial_insets[1]).max(0.0),
+            ];
+            if residual != [0.0; 2] {
+                if trial_node_outsets.is_empty() {
+                    trial_node_outsets =
+                        work.try_filled(bindings.node_stroke_outsets.len(), [0.0; 2])?;
+                }
+                trial_node_outsets[slot] = residual;
+            }
+        }
+        Ok(Self {
+            base_insets,
+            canvas_padding,
+            trial_outset,
+            trial_node_outsets,
+        })
+    }
+
+    fn observed_width(
+        &self,
+        solved: &SolvedGraph,
+        [left, right]: [f64; 2],
+        bindings: &Bindings,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<f64> {
+        if solved.nodes.is_empty() && solved.groups.is_empty() {
+            return Ok(0.0);
+        }
+        let mut left = left - self.base_insets[0];
+        let mut right = right + self.base_insets[1];
+        work.charge_adapter(bindings.shell_stroke_outsets.len())?;
+        for (group, &stroke) in solved.groups.iter().zip(&bindings.shell_stroke_outsets) {
+            let rect = group.rect;
+            if stroke > 0.0 && rect.width > 0.0 && rect.height > 0.0 {
+                left = left.min(rect.x - stroke);
+                right = right.max(rect.x + rect.width + stroke);
+            }
+        }
+        work.charge_adapter(bindings.node_stroke_outsets.len())?;
+        for (node, &[before, after]) in solved.nodes.iter().zip(&bindings.node_stroke_outsets) {
+            left = left.min(node.x - before);
+            right = right.max(node.x + node.width + after);
+        }
+        let width = right - left + 2.0 * self.canvas_padding;
+        if !width.is_finite() {
+            return Err(work.record_arithmetic_overflow().into());
+        }
+        Ok(width)
+    }
 }
 
 type PaintInputs<'a> = (
@@ -100,9 +196,18 @@ pub(super) fn solve(
     routing: RoutingStyle,
     execution: &LayoutExecution<'_>,
     paint: PaintInputs<'_>,
+    diagram_title: Option<&str>,
 ) -> Result<SwimlaneShoal> {
     OperationLayoutWorkControl::scope(execution.work_meter(), |work| {
-        solve_with_work(input, effective_config, routing, execution, paint, work)
+        solve_with_work(
+            input,
+            effective_config,
+            routing,
+            execution,
+            paint,
+            diagram_title,
+            work,
+        )
     })
 }
 
@@ -112,6 +217,7 @@ fn solve_with_work(
     routing: RoutingStyle,
     execution: &LayoutExecution<'_>,
     (labels, edge_styles, theme): PaintInputs<'_>,
+    diagram_title: Option<&str>,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<SwimlaneShoal> {
     let native = theme.native.as_ref();
@@ -125,7 +231,7 @@ fn solve_with_work(
             config_view.effective_html_labels(),
         ),
     };
-    let (graph, columns, mut bindings) = measure(
+    let (graph, columns, bindings) = measure(
         &input,
         effective_config,
         routing,
@@ -143,37 +249,17 @@ fn solve_with_work(
     } = input;
     let ids = |&slot: &usize| working.nodes[slot].id.as_str();
     let edge_ports = columns.edge_ports(&graph, work)?;
-    let viewport_x_outset = if fit_width {
-        let canvas_padding = execution
-            .family
-            .session()
-            .native_theme()
-            .map_or(0.0, |theme| theme.resolved().canvas().padding_px);
-        let insets = merman_render_flow::document::shoal_viewport_x_insets(
-            theme,
-            config_view.render_diagram_padding(),
-            bindings.edge_stroke_outset,
-        );
-        work.charge_adapter(bindings.node_stroke_outsets.len())?;
-        let mut has_outset = false;
-        for stroke in &mut bindings.node_stroke_outsets {
-            for (side, inset) in stroke.iter_mut().zip(insets) {
-                *side = (*side - inset).max(0.0);
-                has_outset |= *side > 0.0;
-            }
-        }
-        if !has_outset {
-            bindings.node_stroke_outsets.clear();
-        }
-        canvas_padding + insets[0].midpoint(insets[1])
-    } else {
-        0.0
-    };
-    let pool_width = if fit_width {
-        columns.horizontal_header_width
-    } else {
-        0.0
-    };
+    let viewport = fit_width
+        .then(|| {
+            let width = columns.horizontal_header_width;
+            let header = match working.direction {
+                SwimlaneDirection::Lr => [width, 0.0],
+                SwimlaneDirection::Rl => [0.0, width],
+                _ => [0.0; 2],
+            };
+            FitWidthViewport::new(&config_view, theme, execution, &bindings, header, work)
+        })
+        .transpose()?;
     let (mut solved, mut placement) = placement::solve(
         &graph,
         bindings.node_slots.iter().map(ids),
@@ -187,8 +273,13 @@ fn solve_with_work(
             edge_shaft_widths: &bindings.shaft_widths,
             rank_constraints: &bindings.rank_constraints,
             resolved_spacing: Some(spacing),
-            viewport_x_outset: viewport_x_outset + pool_width * 0.5,
-            fit_width_node_outsets: &bindings.node_stroke_outsets,
+            viewport_x_outset: viewport
+                .as_ref()
+                .map_or(0.0, |viewport| viewport.trial_outset),
+            fit_width_node_outsets: viewport
+                .as_ref()
+                .map(|viewport| viewport.trial_node_outsets.as_slice())
+                .unwrap_or_default(),
             capture_ranks: true,
             // Pool header minima were apportioned to the child columns on the authored axis.
             allow_turn: !columns.has_expanded_shells(),
@@ -197,26 +288,31 @@ fn solve_with_work(
         work,
     )?;
     drop(graph);
-    let [mut left, mut right] = columns.restore_shells(&mut solved, work)?;
-    if let Some(observation) = placement.adaptation
-        && ((right - left - solved.bounds.width - pool_width).abs() > 1e-7
-            || (pool_width > 0.0 && !bindings.node_stroke_outsets.is_empty()))
-    {
-        work.charge_adapter(bindings.node_stroke_outsets.len())?;
-        for (node, &[before, after]) in solved.nodes.iter().zip(&bindings.node_stroke_outsets) {
-            left = left.min(node.x - before);
-            right = right.max(node.x + node.width + after);
-        }
-        let width = right - left + 2.0 * viewport_x_outset;
-        if !width.is_finite() {
-            return Err(work.record_arithmetic_overflow().into());
-        }
-        if (width - observation.actual_width()).abs() > 1e-7 {
-            placement.adaptation = Some(LayoutAdaptationObservation::fit_width(
+    let extent = columns.restore_shells(&mut solved, work)?;
+    if let (Some(observation), Some(viewport)) = (placement.adaptation, viewport) {
+        let mut width = viewport.observed_width(&solved, extent, &bindings, work)?;
+        if let Some(title) = diagram_title
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+        {
+            let title_style = merman_render_flow::document::diagram_title_style(
+                native,
+                &config_view.font_family(),
+            );
+            let title_width = merman_render_flow::document::shoal_title_viewport_width(
+                title,
+                &title_style,
                 observation.requested_width(),
-                width,
-            ));
+                config_view.render_diagram_padding() + viewport.canvas_padding,
+                execution.text_measurer(),
+                work,
+            )?;
+            width = width.max(title_width);
         }
+        placement.adaptation = Some(LayoutAdaptationObservation::fit_width(
+            observation.requested_width(),
+            width,
+        ));
     }
     let routes = bindings.project(
         working,
@@ -353,6 +449,20 @@ fn measure(
             .rev()
             .map(|(ordinal, group)| (group.id.as_str(), ordinal)),
     );
+    let shell_stroke_outsets = if fit_width {
+        let sources = group_slots.iter().map(|&slot| {
+            let group = &working.nodes[slot];
+            is_lane_shell(group).then(|| {
+                group_ordinals
+                    .get(group.id.as_str())
+                    .map(|&ordinal| view.effective_subgraph_css(ordinal, &view.subgraphs[ordinal]))
+                    .unwrap_or_default()
+            })
+        });
+        measure_shell_stroke_outsets(view, sources, theme.compatibility.look, work)?
+    } else {
+        Vec::new()
+    };
     let neo = crate::config::mermaid_config_diagram_look(effective_config).is_neo();
     let configured_radius =
         crate::config::config_f64(effective_config, &["themeVariables", "radius"])
@@ -564,6 +674,7 @@ fn measure(
             shaft_widths,
             edge_stroke_outset: widest_shaft,
             node_stroke_outsets,
+            shell_stroke_outsets,
             flow_relative_nodes,
             rank_constraints,
         },

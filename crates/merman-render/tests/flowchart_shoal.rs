@@ -931,6 +931,44 @@ fn shoal_fit_width_accounts_for_explicit_group_frame_and_classic_diagram_padding
     assert!(fixed.actual_width() >= 416.0);
 }
 
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
+#[test]
+fn shoal_classic_group_structural_dimensions_match_frame_port_and_rect() {
+    for html in [false, true] {
+        let source = format!(
+            "---\nconfig: {{layout: shoal, look: classic, htmlLabels: {html}}}\n---\n\
+             flowchart LR\nsubgraph G[Group]\nA\nend\nG --- B\n\
+             classDef cluster width:380px,height:640px\n"
+        );
+        let (layout, svg) = render(&source, "FlowchartV2");
+        let frame = &layout.clusters[0];
+        assert_eq!((frame.width, frame.height), (380.0, 640.0));
+
+        let edge = layout.edges.iter().find(|edge| edge.to == "B").unwrap();
+        let port = &edge.points[0];
+        assert!((port.x - (frame.x + frame.width / 2.0)).abs() < 1e-6);
+        assert!((port.y - frame.y).abs() <= frame.height / 2.0);
+
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let rect = doc
+            .descendants()
+            .find(|node| node.attribute("data-id") == Some("G"))
+            .unwrap()
+            .children()
+            .find(|node| node.has_tag_name("rect"))
+            .unwrap();
+        assert_eq!(rect.attribute("width"), Some("380"));
+        assert_eq!(rect.attribute("height"), Some("640"));
+        assert!(
+            rect.attribute("style")
+                .unwrap_or_default()
+                .contains("width:380px !important;height:640px !important"),
+            "unexpected style: {:?}",
+            rect.attribute("style")
+        );
+    }
+}
+
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_fit_width_observes_the_top_level_title_ink() {

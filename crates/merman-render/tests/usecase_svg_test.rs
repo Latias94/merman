@@ -2567,6 +2567,37 @@ class Data earlier,heavy
     }
 }
 
+#[cfg(feature = "layout-dagre")]
+#[test]
+fn usecase_dagre_json_insets_resolve_absolute_stroke_lengths() {
+    let (_, svg) = render(
+        r#"usecase-beta
+json Data@{"key":"value"}
+style Data stroke-width:9pt
+"#,
+        "dagre",
+    );
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let x = |class| {
+        doc.descendants()
+            .find(|node| {
+                node.has_tag_name("rect")
+                    && node.attribute("class").is_some_and(|classes| {
+                        classes.split_ascii_whitespace().any(|name| name == class)
+                    })
+            })
+            .unwrap()
+            .attribute("x")
+            .unwrap()
+            .parse::<f64>()
+            .unwrap()
+    };
+    assert_eq!(
+        x("usecase-json-title-cell") - x("usecase-json-border"),
+        12.0
+    );
+}
+
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn usecase_shoal_business_nodes_share_typography_and_json_text_has_no_stroke() {
@@ -2804,6 +2835,30 @@ fn usecase_shoal_hand_drawn_paints_shells_glyphs_and_relationships() {
                     && node.attribute("d").unwrap().matches('M').count() > 1
             })
     );
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn usecase_shoal_sketch_viewport_resolves_absolute_stroke_lengths() {
+    let viewport_width = |width| {
+        let (_, svg) = render_config(
+            &format!("usecase-beta\nactor User(\"User\")\nstyle User stroke-width:{width}\n"),
+            json!({"layout": "shoal", "look": "handDrawn", "handDrawnSeed": 17,
+                "htmlLabels": false, "usecase": {"diagramPadding": 0}}),
+        );
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        doc.root_element()
+            .attribute("viewBox")
+            .unwrap()
+            .split_whitespace()
+            .nth(2)
+            .unwrap()
+            .parse::<f64>()
+            .unwrap()
+    };
+    let wide = viewport_width("48px");
+    assert!(wide > viewport_width("1px"));
+    assert_eq!(viewport_width("0.5in"), wide);
 }
 
 #[cfg(feature = "layout-dagre")]
@@ -3694,10 +3749,10 @@ A[Source]
 B[Target]
 A wide@-- B
 A narrow@-- B
-classDef heavy stroke-width:32px !important
+classDef heavy stroke-width:24pt !important
 class wide heavy
 style wide stroke-width:2px
-style narrow stroke-width:24px
+style narrow stroke-width:0.25in
 "#;
     let theme = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::PaperCut, None)
@@ -3730,7 +3785,7 @@ style narrow stroke-width:24px
         );
     }
     let document = roxmltree::Document::parse(&svg).unwrap();
-    for (id, width) in [("wide", 32), ("narrow", 24)] {
+    for (id, width) in [("wide", "24pt"), ("narrow", "0.25in")] {
         let edge = document
             .descendants()
             .find(|node| node.has_tag_name("path") && node.attribute("data-id") == Some(id))
@@ -3738,7 +3793,7 @@ style narrow stroke-width:24px
         assert!(
             edge.attribute("style")
                 .unwrap()
-                .contains(&format!("stroke-width:{width}px"))
+                .contains(&format!("stroke-width:{width}"))
         );
     }
 }
@@ -3759,11 +3814,12 @@ systemBoundary Orders("Orders")
   C[Select]
   D[Confirm]
 end
-A -- payment --> B
-C -- order --> D
-classDef local fill:#DACCFF
+A payment@-- payment --> B
+C order@-- order --> D
+classDef local fill:#1A1A2E
 class Payments local
-style Orders fill:#BDDCEE
+style Orders fill:#26374A
+style order COLOR:#777777
 "#;
     let theme = ThemeCompiler::new()
         .compile_json(
@@ -3782,7 +3838,7 @@ style Orders fill:#BDDCEE
             session,
         );
         let document = roxmltree::Document::parse(&svg).unwrap();
-        for (id, fill) in [("edge-0", "#DACCFF"), ("edge-1", "#BDDCEE")] {
+        for (id, fill) in [("payment", "#1A1A2E"), ("order", "#26374A")] {
             let caption = document
                 .descendants()
                 .find(|node| {
@@ -3804,6 +3860,33 @@ style Orders fill:#BDDCEE
                 Color::parse(fill).ok(),
                 "{id}, html={html}"
             );
+            let terminal = caption
+                .descendants()
+                .find(|node| node.has_tag_name(if html { "span" } else { "text" }))
+                .unwrap();
+            let property = if html { "color" } else { "fill" };
+            let paint = terminal
+                .attribute("style")
+                .unwrap()
+                .split(';')
+                .rev()
+                .find_map(|declaration| {
+                    let (key, value) = declaration.split_once(':')?;
+                    key.eq_ignore_ascii_case(property).then_some(value)
+                })
+                .unwrap()
+                .trim_end_matches(" !important");
+            if id == "payment" {
+                assert!(
+                    Color::parse(paint)
+                        .unwrap()
+                        .contrast(Color::parse(fill).unwrap())
+                        >= 4.5,
+                    "{paint} on {fill}, html={html}"
+                );
+            } else {
+                assert_eq!(paint, "#777777", "html={html}");
+            }
         }
     }
 }
@@ -4069,7 +4152,7 @@ A forward@--> B
 C reverse@<-- D
 A required@..> : include C
 B optional@..> : extend D
-style optional stroke:#e51765,stroke-width:4px
+style optional stroke:#e51765,stroke-width:3pt
 "#;
     for preset in ["paper", "blueprint"] {
         let theme = ThemeCompiler::new()

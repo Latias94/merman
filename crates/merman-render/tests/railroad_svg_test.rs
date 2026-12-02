@@ -1,3 +1,5 @@
+#![cfg(feature = "diagram-railroad")]
+
 use std::sync::Arc;
 
 use merman_core::{MermaidEngine, ParseOptions};

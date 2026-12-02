@@ -955,14 +955,18 @@ pub fn resolve_mermaid_font_size_px(raw: &str, context: CssFontSizeContext) -> O
         .resolve_font_size_px(context)
 }
 
-/// Resolves only absolute CSS lengths and the legacy unitless numeric form.
+/// Resolves nonnegative absolute CSS lengths and the legacy unitless numeric form.
 ///
 /// CSS tokens own unit case/escaping and numeric precision. Relative lengths, keywords,
 /// and functions need a separate context or host and are intentionally not resolved here.
-pub fn resolve_mermaid_absolute_font_size_px(raw: &str) -> Option<f64> {
+pub fn parse_css_absolute_length_px(raw: &str) -> Option<f64> {
     parse_css_value(raw, CssValuePolicy::MermaidSourceStyle)?
         .analysis
         .absolute_length_or_number_px()
+}
+
+pub fn resolve_mermaid_absolute_font_size_px(raw: &str) -> Option<f64> {
+    parse_css_absolute_length_px(raw)
 }
 
 /// Resolves CSS absolute dimension tokens, excluding legacy unitless configuration numbers.

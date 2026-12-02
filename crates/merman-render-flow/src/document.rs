@@ -166,7 +166,7 @@ pub fn shoal_title_viewport_width(
     Ok(width)
 }
 
-/// Horizontal viewport allowances for native Shoal geometry outside its layout bounds.
+/// Horizontal viewport allowances outside Shoal layout bounds, including authored padding.
 ///
 /// The connector allowance is shared. Authored node strokes are accounted for at their
 /// positions in each candidate.
@@ -174,11 +174,20 @@ pub fn shoal_title_viewport_width(
 #[doc(hidden)]
 pub fn shoal_viewport_x_insets(
     theme: &crate::theme::FlowchartPreparedTheme,
-    diagram_padding: f64,
+    config: &crate::layout_config::FlowchartConfigView<
+        '_,
+        merman_model::presentation::PresentationConfig,
+    >,
+    agentflow: bool,
     stroke_outset: f64,
 ) -> [f64; 2] {
+    let diagram_padding = config.render_diagram_padding();
     let Some(native) = theme.native.as_ref() else {
-        return [0.0; 2];
+        return if config.has_authored_diagram_padding(agentflow) {
+            [diagram_padding; 2]
+        } else {
+            [0.0; 2]
+        };
     };
     let depth =
         merman_render_core::theme_svg::elevation::bounds(&native.elevation, kurbo::Rect::ZERO);

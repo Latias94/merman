@@ -531,6 +531,7 @@ impl StateStylePlan {
                 }
             }
             let cacheable = rect
+                && StateNodeKind::from_node(node) == StateNodeKind::Ordinary
                 && matched.iter().all(|(_, structural)| *structural)
                 && matched.len() <= 1
                 && node.css_styles.is_empty()
@@ -1177,6 +1178,39 @@ mod tests {
         node.css_compiled_styles.clear();
         node.css_styles.clear();
         node
+    }
+
+    #[test]
+    fn plain_rect_style_cache_never_shares_with_a_typed_group() {
+        let mut group = semantic_node("Group", "rect");
+        group.node_type = Some("group".to_owned());
+        let ordinary = semantic_node("Ordinary", "rect");
+        let other = semantic_node("Other", "rect");
+        for nodes in [
+            vec![group.clone(), ordinary.clone(), other.clone()],
+            vec![ordinary.clone(), group, other],
+        ] {
+            let mut model = StateDiagramRenderModel {
+                nodes,
+                ..Default::default()
+            };
+            model.style_classes.insert(
+                "node".to_owned(),
+                StateStyleClass {
+                    id: "node".to_owned(),
+                    styles: vec!["stroke-width:4px".to_owned()],
+                    text_styles: Vec::new(),
+                },
+            );
+            let plan = StateStylePlan::resolve_classic(&model, &json!({"look": "classic"}), true);
+            let ordinary = plan.node("Ordinary").unwrap();
+            let other = plan.node("Other").unwrap();
+            let group = plan.node("Group").unwrap();
+            assert_eq!(ordinary.stroke_width_override(), Some(4.0));
+            assert_eq!(group.stroke_width_override(), None);
+            assert!(std::ptr::eq(ordinary, other));
+            assert!(!std::ptr::eq(ordinary, group));
+        }
     }
 
     #[test]

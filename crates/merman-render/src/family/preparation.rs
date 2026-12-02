@@ -467,7 +467,7 @@ fn prepare_flowchart_family<'parsed>(
                         inputs.labels,
                         inputs.edge_style_plan,
                         #[cfg(feature = "layout-shoal")]
-                        inputs.theme,
+                        (inputs.theme, meta.title.as_deref()),
                     )
                     .map_err(FlowchartLayoutFailure::Render)
                 },

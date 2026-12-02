@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use kurbo::{Arc as EllipseArc, BezPath, Point, Rect, SvgArc, Vec2};
+use kurbo::{Arc as EllipseArc, PathEl, Point, Rect, SvgArc, Vec2};
 use merman_model::OperationPhase;
 use merman_render_core::{
-    LayoutLabel, Result,
+    Error, LayoutLabel, Result,
     math::contains_delimited_math,
     paint_scene::{
         SceneColor, SceneItem, ScenePaint, ScenePathCommand, SceneRect, SceneStroke,
@@ -59,13 +59,16 @@ pub(super) fn shaft_windows(
         return Ok(windows);
     }
     reserve(&mut windows, edges.len())?;
-    let mut path = BezPath::new();
+    let mut elements_scratch = Vec::new();
     for edge in edges {
         let commands = &commands[edge.commands.clone()];
-        work.charge_emit_work(commands.len())?;
-        shaft_geometry(commands, &mut path);
+        shaft_elements(commands, &mut elements_scratch, work)?;
         let outset = canonicalize_number(edge.stroke_width) / 2.0;
-        let holes = captions.path_holes(&path, outset, work)?;
+        let holes = captions.segment_holes(
+            kurbo::segments(elements_scratch.iter().copied()),
+            outset,
+            work,
+        )?;
         let separate_markers = edge.marker_ink.iter().flatten().any(|ink| {
             let ink = ink.inflate(outset, outset);
             holes.iter().any(|&hole| ink.overlaps(hole))
@@ -89,20 +92,39 @@ fn svg_point(point: [f64; 2]) -> Point {
     Point::new(x, y)
 }
 
-pub(super) fn shaft_geometry(commands: &[ScenePathCommand], path: &mut BezPath) {
-    path.truncate(0);
-    for command in commands {
-        match *command {
-            ScenePathCommand::MoveTo(at) => path.move_to(svg_point(at)),
-            ScenePathCommand::LineTo(end) => path.line_to(svg_point(end)),
+pub(super) fn shaft_elements(
+    commands: &[ScenePathCommand],
+    elements: &mut Vec<PathEl>,
+    work: &OperationWorkMeter,
+) -> Result<()> {
+    let allocation_error = |_| Error::LayoutAllocationFailed {
+        backend: "Flowchart compact shaft",
+    };
+    work.charge_emit_work(commands.len())?;
+    elements.clear();
+    elements
+        .try_reserve(commands.len())
+        .map_err(allocation_error)?;
+    let mut current = Point::ORIGIN;
+    let mut subpath_start = Point::ORIGIN;
+    for (index, command) in commands.iter().enumerate() {
+        if index.is_multiple_of(64) {
+            work.checkpoint(OperationPhase::Emit)?;
+        }
+        let element = match *command {
+            ScenePathCommand::MoveTo(at) => {
+                subpath_start = svg_point(at);
+                PathEl::MoveTo(subpath_start)
+            }
+            ScenePathCommand::LineTo(end) => PathEl::LineTo(svg_point(end)),
             ScenePathCommand::QuadTo { control, end } => {
-                path.quad_to(svg_point(control), svg_point(end));
+                PathEl::QuadTo(svg_point(control), svg_point(end))
             }
             ScenePathCommand::CubicTo {
                 control1,
                 control2,
                 end,
-            } => path.curve_to(svg_point(control1), svg_point(control2), svg_point(end)),
+            } => PathEl::CurveTo(svg_point(control1), svg_point(control2), svg_point(end)),
             ScenePathCommand::ArcTo {
                 radii,
                 large_arc,
@@ -111,7 +133,7 @@ pub(super) fn shaft_geometry(commands: &[ScenePathCommand], path: &mut BezPath) 
             } => {
                 let [rx, ry] = radii.map(canonicalize_number);
                 let arc = SvgArc {
-                    from: path.current_position().unwrap_or_default(),
+                    from: current,
                     to: svg_point(end),
                     radii: Vec2::new(rx, ry),
                     x_rotation: 0.0,
@@ -119,14 +141,57 @@ pub(super) fn shaft_geometry(commands: &[ScenePathCommand], path: &mut BezPath) 
                     sweep: clockwise,
                 };
                 if let Some(arc) = EllipseArc::from_svg_arc(&arc) {
-                    arc.to_cubic_beziers(0.1, |a, b, end| path.curve_to(a, b, end));
-                } else {
-                    path.line_to(arc.to);
+                    for cubic in arc.append_iter(0.1) {
+                        work.charge_emit_work(1)?;
+                        elements.try_reserve(1).map_err(allocation_error)?;
+                        current = cubic.end_point().unwrap_or(current);
+                        elements.push(cubic);
+                    }
+                    continue;
                 }
+                PathEl::LineTo(arc.to)
             }
-            ScenePathCommand::Close => path.close_path(),
-        }
+            ScenePathCommand::Close => PathEl::ClosePath,
+        };
+        current = element.end_point().unwrap_or(subpath_start);
+        elements.try_reserve(1).map_err(allocation_error)?;
+        elements.push(element);
     }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn compact_shaft_charges_each_cubic_generated_by_an_arc() {
+    use merman_render_core::resources::{RenderResourcePolicy, ResourceLimitId};
+
+    let commands = [
+        ScenePathCommand::MoveTo([0.0, 0.0]),
+        ScenePathCommand::ArcTo {
+            radii: [5000.0, 5000.0],
+            large_arc: true,
+            clockwise: true,
+            end: [1000.0, 1000.0],
+        },
+    ];
+    let meter = |limit| {
+        OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, limit)
+                .unwrap(),
+        )
+    };
+    let mut elements = Vec::new();
+    let ample = meter(100);
+    shaft_elements(&commands, &mut elements, &ample).unwrap();
+    assert!(elements.len() > commands.len() + 1);
+    assert_eq!(ample.used(), commands.len() + elements.len() - 1);
+
+    let mut partial = Vec::new();
+    let limited = meter(ample.used() - 1);
+    let error = shaft_elements(&commands, &mut partial, &limited).unwrap_err();
+    assert!(matches!(error, Error::ResourceLimitExceeded(_)));
+    assert_eq!(partial, &elements[..elements.len() - 1]);
 }
 
 #[cfg(test)]

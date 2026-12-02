@@ -2,7 +2,9 @@ use merman_model::families::flowchart::FlowEdge;
 use merman_render_core::{Error, LayoutEdge, Result};
 
 use super::FlowchartEdgeKey;
+use crate::hierarchy::swimlane::FlowSwimlaneHierarchy;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Atomic ownership ledger aligned with a prepared layout's renderable edges.
 ///
@@ -12,6 +14,7 @@ use std::collections::HashMap;
 pub struct FlowchartEdgeOwners {
     keys: Vec<FlowchartEdgeKey>,
     solved_node_parents: Option<Vec<Option<u32>>>,
+    swimlane_hierarchy: Option<Arc<FlowSwimlaneHierarchy>>,
 }
 
 impl FlowchartEdgeOwners {
@@ -19,6 +22,7 @@ impl FlowchartEdgeOwners {
         Self {
             keys,
             solved_node_parents: None,
+            swimlane_hierarchy: None,
         }
     }
 
@@ -30,6 +34,19 @@ impl FlowchartEdgeOwners {
 
     pub(crate) fn solved_node_parents(&self) -> Option<&[Option<u32>]> {
         self.solved_node_parents.as_deref()
+    }
+
+    #[cfg(all(
+        feature = "layout-swimlane",
+        any(feature = "diagram-flowchart", feature = "diagram-swimlane")
+    ))]
+    pub(crate) fn with_swimlane_hierarchy(mut self, hierarchy: FlowSwimlaneHierarchy) -> Self {
+        self.swimlane_hierarchy = Some(Arc::new(hierarchy));
+        self
+    }
+
+    pub(crate) fn swimlane_hierarchy(&self) -> Option<&FlowSwimlaneHierarchy> {
+        self.swimlane_hierarchy.as_deref()
     }
 
     #[cfg(any(test, feature = "test-support"))]

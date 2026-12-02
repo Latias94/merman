@@ -1,3 +1,5 @@
+#![cfg(feature = "diagram-state")]
+
 mod common;
 
 use merman_core::{MermaidEngine, ParseOptions};

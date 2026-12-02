@@ -6,6 +6,19 @@ use merman_render::family;
 use merman_render::model::ClassDiagramLayout;
 use std::path::PathBuf;
 
+const CLASS_LAYOUT_BACKENDS: &[&str] = &[
+    #[cfg(feature = "layout-dagre")]
+    "dagre",
+    #[cfg(feature = "layout-elk")]
+    "elk",
+    #[cfg(feature = "layout-grid")]
+    "grid",
+    #[cfg(feature = "layout-layered")]
+    "layered",
+    #[cfg(feature = "layout-shoal")]
+    "shoal",
+];
+
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
@@ -18,6 +31,25 @@ fn parse_class(text: &str) -> PresentationDiagram {
         .expect("parse ok")
         .expect("diagram detected")
         .into_presentation()
+}
+
+#[cfg(all(feature = "diagram-class", not(feature = "layout-dagre")))]
+#[test]
+fn class_without_dagre_reports_the_missing_layout_capability() {
+    use merman_render::{DiagramFamilyId, RenderCapability};
+
+    let parsed = parse_class(
+        "---\nconfig: {layout: dagre}\n---\n\
+         classDiagram\nA --> B\n",
+    );
+    let session = RenderEnvironment::deterministic().begin_session().unwrap();
+    let plan = family::plan_render(&parsed, &session).unwrap();
+    assert_eq!(plan.family_id(), DiagramFamilyId::CLASS);
+    assert_eq!(
+        plan.required_capabilities(),
+        [RenderCapability::LayoutDagre]
+    );
+    assert_eq!(plan.missing_capabilities(), [RenderCapability::LayoutDagre]);
 }
 
 #[cfg(feature = "layout-shoal")]
@@ -175,18 +207,7 @@ fn class_accessibility_ids_are_reserved_before_namespace_ids() {
     use merman_render::svg::{SvgRenderOptions, rebase_svg_ids};
     use std::collections::HashSet;
 
-    for backend in [
-        #[cfg(feature = "layout-dagre")]
-        "dagre",
-        #[cfg(feature = "layout-elk")]
-        "elk",
-        #[cfg(feature = "layout-grid")]
-        "grid",
-        #[cfg(feature = "layout-layered")]
-        "layered",
-        #[cfg(feature = "layout-shoal")]
-        "shoal",
-    ] {
+    for &backend in CLASS_LAYOUT_BACKENDS {
         let parsed = parse_class(&format!(
             "---\nconfig: {{layout: {backend}, htmlLabels: false}}\n---\n\
              classDiagram\naccTitle: Accounts\naccDescr: Customer records\n\
@@ -873,18 +894,7 @@ fn independent_class_presentation_for_layout(
 fn class_namespaces_paint_ancestors_before_an_earlier_direct_child() {
     use serde_json::json;
 
-    for backend in [
-        #[cfg(feature = "layout-dagre")]
-        "dagre",
-        #[cfg(feature = "layout-elk")]
-        "elk",
-        #[cfg(feature = "layout-grid")]
-        "grid",
-        #[cfg(feature = "layout-layered")]
-        "layered",
-        #[cfg(feature = "layout-shoal")]
-        "shoal",
-    ] {
+    for &backend in CLASS_LAYOUT_BACKENDS {
         let parsed = independent_class_presentation_for_layout(
             json!({
                 "AChild": {"id": "AChild", "parent": " ZOuter "},

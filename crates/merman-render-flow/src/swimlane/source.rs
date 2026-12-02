@@ -11,6 +11,7 @@ use super::{
     working::WorkingLayout,
 };
 use crate::{
+    hierarchy::swimlane::FlowSwimlaneHierarchy,
     layout_config::{FlowchartConfigView, density_scales},
     projection::{
         FlowchartEdgeKey, FlowchartEdgeOwners, FlowchartEdgeTransportPlan, FlowchartRenderModelRef,
@@ -113,6 +114,7 @@ enum SourceRouting {
 
 struct PreparedFlowSwimlane<'a> {
     working: WorkingLayout,
+    hierarchy: FlowSwimlaneHierarchy,
     config: SwimlaneConfig,
     #[cfg(feature = "layout-shoal")]
     spacing: [ResolvedMetric; 2],
@@ -200,8 +202,10 @@ impl<'a> PreparedFlowSwimlane<'a> {
                     }
                 }),
         };
+        let mut hierarchy = FlowSwimlaneHierarchy::prepare(render_model, work_meter)?;
         let working = prepare_working_layout(
             &render_model,
+            &mut hierarchy,
             (&visible_edges, &transport_plan),
             &rank_edges,
             FlowSwimlanePreparation {
@@ -221,6 +225,7 @@ impl<'a> PreparedFlowSwimlane<'a> {
         )?;
         Ok(Self {
             working,
+            hierarchy,
             config,
             #[cfg(feature = "layout-shoal")]
             spacing,
@@ -282,7 +287,8 @@ impl<'a> PreparedFlowSwimlane<'a> {
             }
         }
         let edge_owners =
-            FlowchartEdgeOwners::new(self.visible_edges.iter().map(|(key, _)| *key).collect());
+            FlowchartEdgeOwners::new(self.visible_edges.iter().map(|(key, _)| *key).collect())
+                .with_swimlane_hierarchy(self.hierarchy);
         Ok(FlowSwimlaneLayout { parts, edge_owners })
     }
 }

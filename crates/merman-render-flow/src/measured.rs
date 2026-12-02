@@ -213,7 +213,11 @@ impl<'a> FlowchartMeasurement<'a> {
         work: &mut merman_render_core::layout_work::OperationLayoutWorkControl,
     ) -> Result<[Option<f64>; 2]> {
         let (classes, styles) = self.model.effective_subgraph_css(index, group);
-        if styles.is_empty() && (classes.is_empty() || self.class_defs.source().is_empty()) {
+        let class_defs = self.class_defs.source();
+        if styles.is_empty()
+            && (class_defs.is_empty()
+                || (classes.is_empty() && !class_defs.contains_key("cluster")))
+        {
             return Ok([None; 2]);
         }
         work.with_direct_meter(|meter| {

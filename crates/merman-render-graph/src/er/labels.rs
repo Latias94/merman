@@ -902,8 +902,8 @@ impl ErPreparedLabels {
                 source_css_cascade,
             )?;
             let html_title = source
-                .text_value("font-size")
-                .map(|_| source.text_style(&settings.label_style, HTML_DOCUMENT_ROOT_FONT_SIZE_PX));
+                .has_source_typography()
+                .then(|| source.text_style(&settings.label_style, HTML_DOCUMENT_ROOT_FONT_SIZE_PX));
             let style_bytes = html_title.as_ref().map_or(0, |style| {
                 [&style.font_family, &style.font_style, &style.font_weight]
                     .into_iter()

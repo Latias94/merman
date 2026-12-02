@@ -130,7 +130,9 @@ impl FlowchartEdgeTerminal<'_> {
             geometry.data_points,
             #[cfg(feature = "layout-layered")]
             axes,
-        );
+            out.len(),
+            ctx.work_meter,
+        )?;
         let neo_edge_mask = if data_look.is_neo()
             && !self.animation.is_active()
             && let Some(path_length) = geometry.neo_edge_path_length(edge)

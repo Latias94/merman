@@ -293,6 +293,9 @@ fn solve<'id>(
         && !graph.edges.is_empty())
     .then_some(72.0);
     let authored_spacing = execution
+        .filter(|run| {
+            run.native_family_theme().is_some() || run.adaptation != LayoutAdaptation::None
+        })
         .and_then(|run| run.presentation_config)
         .map(|config| RequirementConfigView::new(config).shoal_authored_spacing());
     placement::solve(

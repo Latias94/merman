@@ -1,3 +1,5 @@
+#![cfg(feature = "diagram-flowchart")]
+
 use futures::executor::block_on;
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_model::presentation::PresentationDiagram;

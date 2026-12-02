@@ -13,6 +13,7 @@ use super::label::{
     ClassHtmlLabelSpec, class_html_div_style, class_math_html_label, render_class_html_label,
     write_class_svg_edge_text,
 };
+use super::namespace::class_dom_id_allocation_error;
 use super::relation_ink::{ClassEdgeInk, ClassRelationInk};
 use super::rough::class_rough_hand_drawn_stroke_path_for_svg_path;
 use base64::Engine as _;
@@ -166,6 +167,8 @@ pub(super) use crate::class::class_arrow_type_for_relation_end;
 pub(super) struct ClassEdgePathEmission<'edges> {
     ordered_edges: Vec<&'edges LayoutEdge>,
     label_centers: FxHashMap<&'edges str, LayoutPoint>,
+    #[cfg(feature = "layout-grid")]
+    pub(super) grid_occupied_ids: super::grid::GridOccupiedIds<'edges>,
 }
 
 pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
@@ -184,7 +187,9 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
     #[cfg(feature = "layout-layered")]
     let mut layered_points = Vec::new();
     let mut edge_class_buf = String::with_capacity(64);
-    let mut edge_dom_id_buf = String::with_capacity(64);
+    let mut edge_dom_id_buf = String::new();
+    #[cfg(feature = "layout-grid")]
+    let mut grid_occupied_ids = super::grid::GridOccupiedIds::default();
     let mut edge_style_buf = String::new();
     #[cfg(feature = "layout-shoal")]
     let mut paint_scratch = CanonicalPaintScratch::default();
@@ -295,7 +300,7 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             continue;
         }
 
-        class_edge_dom_id_into(&mut edge_dom_id_buf, e, ctx.relation_index_by_id);
+        class_edge_dom_id_into(&mut edge_dom_id_buf, e, ctx.relation_index_by_id)?;
 
         if !uses_canonical_routes {
             edge_raw_points.clear();
@@ -974,6 +979,15 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             out.push_str("/>");
         }
         out.checkpoint()?;
+        #[cfg(feature = "layout-grid")]
+        if ctx.grid.is_some() {
+            super::grid::register_path_id(
+                &mut grid_occupied_ids,
+                ctx.diagram_id,
+                &edge_dom_id_buf,
+                ctx.work_meter,
+            )?;
+        }
     }
     out.push_str("</g>");
     out.checkpoint()?;
@@ -984,6 +998,8 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
     Ok(ClassEdgePathEmission {
         ordered_edges,
         label_centers: edge_label_centers,
+        #[cfg(feature = "layout-grid")]
+        grid_occupied_ids,
     })
 }
 
@@ -1054,7 +1070,7 @@ pub(super) fn render_class_edge_labels<O: SvgOutput>(
     ctx: &ClassEdgeGroupsRenderContext<'_>,
     path_emission: &ClassEdgePathEmission<'_>,
 ) -> merman_render_core::Result<()> {
-    let mut edge_dom_id_buf = String::with_capacity(64);
+    let mut edge_dom_id_buf = String::new();
     let edge_labels_start = ctx.timing.start();
     let ordered_edges = &path_emission.ordered_edges;
     out.push_str(r#"<g class="edgeLabels">"#);
@@ -1063,7 +1079,7 @@ pub(super) fn render_class_edge_labels<O: SvgOutput>(
     // ELK awaits each edge label and its terminals; Dagre inserts center labels concurrently.
     for e in ordered_edges.iter().copied() {
         ctx.emit.checkpoint()?;
-        class_edge_dom_id_into(&mut edge_dom_id_buf, e, ctx.relation_index_by_id);
+        class_edge_dom_id_into(&mut edge_dom_id_buf, e, ctx.relation_index_by_id)?;
         let relation = ctx.relations_by_id.get(e.id.as_str()).copied();
         let label_text = if ctx.uses_grid() {
             // Grid moved the center text to the nodes layer. Terminals retain the empty wrapper.
@@ -1512,7 +1528,9 @@ pub(super) fn class_edge_dom_id_into(
     out: &mut String,
     edge: &LayoutEdge,
     relation_index_by_id: &FxHashMap<&str, usize>,
-) {
+) -> merman_render_core::Result<()> {
+    const ORDINAL_BYTES: usize = usize::MAX.ilog10() as usize + 1;
+
     out.clear();
     if edge.id.starts_with("edgeNote") {
         if let Some(note_idx) = edge
@@ -1520,18 +1538,33 @@ pub(super) fn class_edge_dom_id_into(
             .strip_prefix("note")
             .and_then(|rest| rest.parse::<usize>().ok())
         {
+            out.try_reserve("edgeNote".len() + ORDINAL_BYTES)
+                .map_err(class_dom_id_allocation_error)?;
             let _ = write!(out, "edgeNote{note_idx}");
-            return;
+        } else {
+            out.try_reserve(edge.id.len())
+                .map_err(class_dom_id_allocation_error)?;
+            out.push_str(edge.id.as_str());
         }
-        out.push_str(edge.id.as_str());
-        return;
+        return Ok(());
     }
     // Mermaid uses `getEdgeId` with prefix `id`.
     let idx = relation_index_by_id
         .get(edge.id.as_str())
         .copied()
         .unwrap_or(1);
+    let bytes = edge
+        .from
+        .len()
+        .checked_add(edge.to.len())
+        .and_then(|len| len.checked_add("id___".len() + ORDINAL_BYTES))
+        .ok_or_else(|| merman_render_core::Error::InvalidModel {
+            message: "Class SVG edge ID length overflow".to_owned(),
+        })?;
+    out.try_reserve(bytes)
+        .map_err(class_dom_id_allocation_error)?;
     crate::class::write_class_relation_dom_id(out, &edge.from, &edge.to, idx);
+    Ok(())
 }
 
 pub(super) fn class_edge_pattern(line_type: i32) -> &'static str {

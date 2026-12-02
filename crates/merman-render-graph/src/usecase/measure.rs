@@ -19,6 +19,7 @@ use merman_render_core::text::{
 use merman_render_core::{
     Error,
     math::{PrepareMathLabelRequest, PreparedMathLabel, PreparedMathOccurrenceId},
+    mermaid_style::parse_css_absolute_length_px,
 };
 use std::{cell::Cell, collections::HashSet};
 
@@ -299,10 +300,13 @@ fn edge_stroke_geometry(style: &str, default_width: f64) -> (f64, bool) {
     let mut dash = None;
     visit_parsed_style_declarations(style, |declaration| {
         if declaration.property() == "stroke-width"
-            && declaration.svg_number_or_px().is_none()
+            && declaration
+                .analysis()
+                .absolute_length_or_number_px()
+                .is_none()
             && !matches!(
-                declaration.value().trim().to_ascii_lowercase().as_str(),
-                "initial" | "inherit" | "unset" | "revert"
+                declaration.analysis().single_ident(),
+                Some("initial" | "inherit" | "unset" | "revert")
             )
         {
             return;
@@ -312,11 +316,7 @@ fn edge_stroke_geometry(style: &str, default_width: f64) -> (f64, bool) {
     });
     let width = match width_decl.map(|winner| winner.value(true)) {
         Some(CssCascadedValue::Specified(value)) => {
-            let mut parsed = None;
-            visit_parsed_style_declarations(&format!("stroke-width:{value}"), |declaration| {
-                parsed = declaration.svg_number_or_px();
-            });
-            parsed.unwrap_or(default_width)
+            parse_css_absolute_length_px(value).unwrap_or(default_width)
         }
         Some(CssCascadedValue::Initial) => 1.0,
         Some(CssCascadedValue::Inherited | CssCascadedValue::Unresolved) | None => default_width,
@@ -1191,8 +1191,7 @@ fn measure_pass(
         let border_width = shape_css.as_ref().map_or_else(
             || {
                 css.get("stroke-width")
-                    .and_then(|value| value.trim_end_matches("px").parse::<f64>().ok())
-                    .filter(|value| value.is_finite() && *value >= 0.0)
+                    .and_then(|value| parse_css_absolute_length_px(value))
                     .unwrap_or(1.0)
             },
             OrderedShapeStyle::stroke_width,

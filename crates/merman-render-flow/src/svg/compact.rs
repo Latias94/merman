@@ -896,11 +896,10 @@ fn render_scene(
         FlowchartEdgeFillPlan::prepare_with_routes(ctx, hierarchy, services, |index, _| {
             let edge = &ranges[index];
             let commands = &commands[edge.commands.clone()];
-            meter.charge_emit_work(commands.len())?;
-            let mut shaft = kurbo::BezPath::new();
-            captions::shaft_geometry(commands, &mut shaft);
+            let mut elements = Vec::new();
+            captions::shaft_elements(commands, &mut elements, meter)?;
             Ok(Some(FillRoute {
-                shaft,
+                shaft: kurbo::BezPath::from_vec(elements),
                 tips: edge.tips,
                 layout_offset: Vec2::new(-ctx.tx, -ctx.ty),
             }))

@@ -104,15 +104,21 @@ impl ErEntitySourceStyle {
         cascade.finish().into_owned()
     }
 
+    fn typography_declarations(&self) -> impl Iterator<Item = &ErStyleDeclaration> {
+        self.text_declarations.iter().filter(|declaration| {
+            matches!(
+                declaration.property(),
+                "font-family" | "font-size" | "font-weight" | "font-style"
+            )
+        })
+    }
+
+    pub(super) fn has_source_typography(&self) -> bool {
+        self.typography_declarations().next().is_some()
+    }
+
     fn typography_style(&self) -> String {
-        self.text_declarations
-            .iter()
-            .filter(|declaration| {
-                matches!(
-                    declaration.property(),
-                    "font-family" | "font-size" | "font-weight" | "font-style"
-                )
-            })
+        self.typography_declarations()
             .map(|declaration| {
                 format!(
                     "{}:{} !important; ",

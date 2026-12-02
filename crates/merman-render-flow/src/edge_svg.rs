@@ -95,8 +95,58 @@ impl FlowchartEdgeDataPoints {
         &mut self,
         points: &[LayoutPoint],
         #[cfg(feature = "layout-layered")] axes: Option<&[merman_render_core::route_types::Axis]>,
-    ) -> &str {
+        document_bytes: usize,
+        work: &OperationWorkMeter,
+    ) -> Result<&str> {
+        #[cfg(not(feature = "layout-layered"))]
+        let axis_bytes = 0;
+        #[cfg(feature = "layout-layered")]
+        let axis_bytes = if let Some(axes) = axes {
+            if axes.len() != points.len() {
+                return Err(Error::InvalidModel {
+                    message: "Flowchart edge axis count does not match its point count".into(),
+                });
+            }
+            r#","axis":"h""#.len()
+        } else {
+            0
+        };
+        work.charge_emit_work(points.len())?;
+        let mut coordinate_len = |value: f64| {
+            if !value.is_finite() || value == 0.0 {
+                1
+            } else {
+                self.number.format_finite(value).len()
+            }
+        };
+        let json_bytes = points
+            .iter()
+            .enumerate()
+            .try_fold(2usize, |bytes, (index, point)| {
+                bytes.checked_add(
+                    usize::from(index > 0)
+                        + r#"{"x":,"y":}"#.len()
+                        + axis_bytes
+                        + coordinate_len(point.x)
+                        + coordinate_len(point.y),
+                )
+            })
+            .ok_or_else(|| work.arithmetic_overflow())?;
+        let base64_bytes =
+            base64::encoded_len(json_bytes, true).ok_or_else(|| work.arithmetic_overflow())?;
+        work.check_svg_append(document_bytes, base64_bytes)?;
+        work.charge_emit_work(json_bytes.div_ceil(16) + base64_bytes.div_ceil(16))?;
         self.json.clear();
+        self.base64.clear();
+        let allocation_error = |_| Error::LayoutAllocationFailed {
+            backend: "Flowchart edge data-points",
+        };
+        self.json
+            .try_reserve(json_bytes)
+            .map_err(allocation_error)?;
+        self.base64
+            .try_reserve(base64_bytes)
+            .map_err(allocation_error)?;
         #[cfg(feature = "layout-layered")]
         if let Some(axes) = axes {
             merman_render_core::svg_edge_parity::path_numbers::json_stringify_axis_points_into(
@@ -109,10 +159,11 @@ impl FlowchartEdgeDataPoints {
         if self.json.is_empty() {
             json_stringify_points_into(&mut self.json, points, &mut self.number);
         }
-        self.base64.clear();
+        debug_assert_eq!(self.json.len(), json_bytes);
         base64::engine::general_purpose::STANDARD
             .encode_string(self.json.as_bytes(), &mut self.base64);
-        &self.base64
+        debug_assert_eq!(self.base64.len(), base64_bytes);
+        Ok(&self.base64)
     }
 }
 
@@ -649,6 +700,63 @@ mod tests {
             .with_limit(ResourceLimitId::MaxLayoutWorkUnits, work_units)
             .unwrap();
         OperationWorkMeter::new(policy)
+    }
+
+    #[test]
+    fn edge_point_encoding_checks_exact_base64_budget_before_reserving_buffers() {
+        let points = [
+            LayoutPoint { x: -0.0, y: 1e-20 },
+            LayoutPoint {
+                x: f64::INFINITY,
+                y: 123456789.125,
+            },
+        ];
+        #[cfg(feature = "layout-layered")]
+        use merman_render_core::route_types::Axis;
+        #[cfg(feature = "layout-layered")]
+        let axes = [Axis::Horizontal, Axis::Vertical];
+        let mut expected_json = String::new();
+        #[cfg(feature = "layout-layered")]
+        merman_render_core::svg_edge_parity::path_numbers::json_stringify_axis_points_into(
+            &mut expected_json,
+            &points,
+            &axes,
+            &mut ryu_js::Buffer::new(),
+        );
+        #[cfg(not(feature = "layout-layered"))]
+        json_stringify_points_into(&mut expected_json, &points, &mut ryu_js::Buffer::new());
+
+        let expected = base64::engine::general_purpose::STANDARD.encode(expected_json);
+        let prefix_bytes = 17;
+        let exact = prefix_bytes + expected.len();
+        let mut scratch = FlowchartEdgeDataPoints::default();
+        let error = scratch
+            .encode(
+                &points,
+                #[cfg(feature = "layout-layered")]
+                Some(&axes),
+                prefix_bytes,
+                &meter_with_limits(exact - 1, usize::MAX),
+            )
+            .unwrap_err();
+        let Error::ResourceLimitExceeded(details) = error else {
+            panic!("expected structured SVG byte limit");
+        };
+        assert_eq!(details.limit, "max_svg_bytes");
+        assert_eq!(details.actual, exact);
+        assert_eq!((scratch.json.capacity(), scratch.base64.capacity()), (0, 0));
+        assert_eq!(
+            scratch
+                .encode(
+                    &points,
+                    #[cfg(feature = "layout-layered")]
+                    Some(&axes),
+                    prefix_bytes,
+                    &meter_with_limits(exact, usize::MAX),
+                )
+                .unwrap(),
+            expected,
+        );
     }
 
     #[test]

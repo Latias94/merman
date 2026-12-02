@@ -389,7 +389,7 @@ pub(super) fn render_class_flat_adapter_dom<O: SvgOutput>(
         relation_ink.as_mut(),
     )?;
 
-    let edge_label_centers = render_class_split_edge_paths(
+    let path_emission = render_class_split_edge_paths(
         out,
         content_bounds,
         detail,
@@ -405,7 +405,7 @@ pub(super) fn render_class_flat_adapter_dom<O: SvgOutput>(
         edge_ctx,
         0.0,
         0.0,
-        &edge_label_centers,
+        &path_emission,
     )?;
 
     out.push_str(r#"<g class="nodes">"#);
@@ -438,6 +438,7 @@ pub(super) fn render_class_flat_adapter_dom<O: SvgOutput>(
             content_bounds,
             &ctx.layout.nodes,
             &super::groups::local_edge_context(edge_ctx, 0.0, 0.0),
+            path_emission.grid_occupied_ids,
         )?;
     }
     out.push_str("</g>");

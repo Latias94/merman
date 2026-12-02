@@ -1,16 +1,17 @@
-use std::collections::HashMap;
-
+use indexmap::IndexSet;
 use merman_model::{OperationPhase, families::state::StateDiagramRenderModel};
 use merman_render_core::{Error, Result, resources::OperationWorkMeter};
 
-use super::{HiddenPrefixMatcher, note_group_owner_id, state_node_is_effective_group};
+use super::{HiddenPrefixMatcher, state_node_is_effective_group};
 
 #[derive(Debug)]
 pub struct StateContainment {
+    node_ids: IndexSet<String>,
     parents: Vec<Option<usize>>,
-    dangling: Vec<bool>,
+    dangling: Vec<Option<usize>>,
     aliases: Vec<usize>,
     wrappers: Vec<Option<usize>>,
+    depths: Vec<(usize, bool)>,
     hidden: HiddenPrefixMatcher,
 }
 
@@ -33,105 +34,36 @@ impl StateContainment {
         work: &OperationWorkMeter,
         phase: OperationPhase,
     ) -> Result<Self> {
-        let charge = || work.charge_work(1, phase).map_err(Error::from);
-        work.checkpoint(phase)?;
-        let hidden = HiddenPrefixMatcher::for_model(model, work, phase)?;
-        let count = model.nodes.len();
-        let mut slots = HashMap::new();
-        slots.try_reserve(count).map_err(|_| allocation_failed())?;
-        let mut last_by_owner = HashMap::new();
-        for (slot, node) in model.nodes.iter().enumerate() {
-            let id = node.id.as_str();
-            work.charge_work(id.len().max(1), phase)?;
-            if slots.insert(id, slot).is_some() {
-                return Err(Error::InvalidModel {
-                    message: format!("duplicate State node {id}"),
-                });
-            }
-            if !hidden.is_hidden(id)
-                && node.shape == "noteGroup"
-                && let Some(owner) = note_group_owner_id(id)
-            {
-                last_by_owner
-                    .try_reserve(1)
-                    .map_err(|_| allocation_failed())?;
-                last_by_owner.insert(owner, slot);
-            }
-        }
-
-        let mut aliases = buffer(count)?;
-        let mut wrappers = buffer(count)?;
-        for (slot, node) in model.nodes.iter().enumerate() {
-            work.charge_work(node.id.len().max(1), phase)?;
-            let replacement = (node.shape == "noteGroup" && !hidden.is_hidden(&node.id))
-                .then(|| note_group_owner_id(&node.id))
-                .flatten()
-                .and_then(|owner| last_by_owner.get(owner).copied());
-            aliases.push(replacement.unwrap_or(slot));
-            wrappers.push(
-                last_by_owner
-                    .get(node.id.as_str())
-                    .copied()
-                    .filter(|_| !hidden.is_hidden(&node.id)),
-            );
-        }
-
-        let mut parents = buffer(count)?;
-        let mut dangling = buffer(count)?;
-        for (slot, node) in model.nodes.iter().enumerate() {
-            work.charge_work(node.id.len().max(1), phase)?;
-            if let Some(parent) = &node.parent_id {
-                work.charge_work(parent.len().max(1), phase)?;
-            }
-            let parent_id = node.parent_id.as_deref().filter(|parent| {
-                aliases[slot] == slot && !hidden.is_hidden(parent) && !hidden.is_hidden(&node.id)
-            });
-            let parent_slot = parent_id
-                .and_then(|id| slots.get(id))
-                .map(|&slot| aliases[slot]);
-            if wrap_notes && let (Some(id), None) = (parent_id, parent_slot) {
-                return Err(invalid_group_parent(&node.id, id));
-            }
-            dangling.push(parent_id.is_some() && parent_slot.is_none());
-            parents.push(parent_slot);
-        }
-
-        if wrap_notes && !last_by_owner.is_empty() {
-            let mut moves = buffer(last_by_owner.len())?;
-            for (owner, &wrapper) in wrappers.iter().enumerate() {
-                charge()?;
-                if let Some(wrapper) = wrapper {
-                    let container = if parents[owner] == Some(wrapper) {
-                        parents[wrapper]
-                    } else {
-                        parents[owner]
-                    };
-                    moves.push((owner, wrapper, container));
-                }
-            }
-            for &(_, wrapper, container) in &moves {
-                charge()?;
-                parents[wrapper] = container;
-            }
-            for (owner, wrapper, _) in moves {
-                charge()?;
-                parents[owner] = Some(wrapper);
-            }
-        }
-
-        let depth = StateDiagramRenderModel::effective_parent_depth(
-            &parents,
-            charge,
+        let plan = model.effective_containment(
+            wrap_notes,
+            |units| work.charge_work(units, phase).map_err(Error::from),
             allocation_failed,
-            |slot| Error::InvalidModel {
-                message: format!("state parent cycle involving {}", model.nodes[slot].id),
+            |id| Error::InvalidModel {
+                message: format!("duplicate State node {id}"),
             },
         )?;
-        work.policy()
-            .check_model_complexity(merman_model::resources::ModelComplexity::new(0, 0, depth))?;
         if wrap_notes {
-            for (child, parent) in parents.iter().enumerate() {
-                charge()?;
+            for source in &plan.dangling {
+                work.charge_work(1, phase)?;
+                if let Some(source) = source {
+                    let node = &model.nodes[*source];
+                    let parent = node.parent_id.as_deref().expect("dangling State parent");
+                    return Err(invalid_group_parent(&node.id, parent));
+                }
+            }
+        }
+        let depths = plan.depth.map_err(|slot| Error::InvalidModel {
+            message: format!("state parent cycle involving {}", model.nodes[slot].id),
+        })?;
+        work.policy()
+            .check_model_complexity(merman_model::resources::ModelComplexity::new(
+                0,
+                0,
+                plan.maximum_depth,
+            ))?;
+        if wrap_notes {
+            for (child, parent) in plan.parents.iter().enumerate() {
+                work.charge_work(1, phase)?;
                 if let Some(parent) = parent
                     && !state_node_is_effective_group(&model.nodes[*parent])
                 {
@@ -142,13 +74,54 @@ impl StateContainment {
                 }
             }
         }
+        let mut node_ids = IndexSet::new();
+        node_ids
+            .try_reserve(model.nodes.len())
+            .map_err(|_| allocation_failed())?;
+        for node in &model.nodes {
+            work.charge_work(node.id.len().max(1), phase)?;
+            let mut id = String::new();
+            id.try_reserve_exact(node.id.len())
+                .map_err(|_| allocation_failed())?;
+            id.push_str(&node.id);
+            node_ids.insert(id);
+        }
         Ok(Self {
-            parents,
-            dangling,
-            aliases,
-            wrappers,
-            hidden,
+            node_ids,
+            parents: plan.parents,
+            dangling: plan.dangling,
+            aliases: plan.aliases,
+            wrappers: plan.wrappers,
+            depths,
+            hidden: HiddenPrefixMatcher::new(plan.hidden),
         })
+    }
+
+    pub(super) fn validate_svg_model(
+        &self,
+        model: &StateDiagramRenderModel,
+        work: &OperationWorkMeter,
+    ) -> Result<()> {
+        let mismatch = || Error::InvalidModel {
+            message: "State containment does not match the SVG model node ID sequence".to_owned(),
+        };
+        work.checkpoint(OperationPhase::Emit)?;
+        if self.node_ids.len() != model.nodes.len() {
+            return Err(mismatch());
+        }
+        for (expected, node) in self.node_ids.iter().zip(&model.nodes) {
+            work.charge_emit_work(expected.len().min(node.id.len()).max(1))?;
+            if *expected != node.id {
+                return Err(mismatch());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn paint_depth(&self, id: &str) -> Option<usize> {
+        let slot = self.canonical_slot(self.node_ids.get_index_of(id)?);
+        let (depth, dangling) = self.depths[slot];
+        Some(depth - 1 + usize::from(dangling))
     }
 
     pub fn canonical_slot(&self, slot: usize) -> usize {
@@ -176,9 +149,7 @@ impl StateContainment {
         self.parents[slot]
             .map(|parent| model.nodes[parent].id.as_str())
             .or_else(|| {
-                self.dangling[slot]
-                    .then(|| model.nodes[slot].parent_id.as_deref())
-                    .flatten()
+                self.dangling[slot].and_then(|source| model.nodes[source].parent_id.as_deref())
             })
     }
 }
@@ -186,5 +157,47 @@ impl StateContainment {
 fn invalid_group_parent(child: &str, parent: &str) -> Error {
     Error::InvalidModel {
         message: format!("State parent `{parent}` for `{child}` is not a group"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merman_render_core::resources::RenderResourcePolicy;
+    use serde_json::json;
+
+    #[test]
+    fn merged_note_wrappers_keep_the_last_nonempty_parent() {
+        for final_parent in [None, Some("")] {
+            let model = StateDiagramRenderModel {
+                nodes: serde_json::from_value(json!([
+                    {"id":"A", "shape":"rect"},
+                    {"id":"First", "shape":"roundedWithTitle", "isGroup":true},
+                    {"id":"Last", "shape":"roundedWithTitle", "isGroup":true},
+                    {"id":"A----parent", "shape":"noteGroup", "isGroup":true, "parentId":"First"},
+                    {"id":"A----parent-1", "shape":"noteGroup", "isGroup":true, "parentId":"Last"},
+                    {"id":"A----parent-2", "shape":"noteGroup", "isGroup":true, "parentId":final_parent},
+                    {"id":"A----note-0", "shape":"note", "parentId":"A----parent"}
+                ]))
+                .unwrap(),
+                ..Default::default()
+            };
+            for wrap_notes in [false, true] {
+                let work = OperationWorkMeter::new(RenderResourcePolicy::constrained());
+                let forest =
+                    StateContainment::build(&model, wrap_notes, &work, OperationPhase::Layout)
+                        .unwrap();
+                for slot in 3..=5 {
+                    assert_eq!(forest.canonical_slot(slot), 5);
+                    assert_eq!(forest.parent(&model, slot), Some("Last"));
+                }
+                assert_eq!(forest.parent(&model, 6), Some("A----parent-2"));
+                assert_eq!(forest.paint_depth("A----note-0"), Some(2));
+                assert_eq!(
+                    forest.parent(&model, 0),
+                    wrap_notes.then_some("A----parent-2")
+                );
+            }
+        }
     }
 }

@@ -231,16 +231,12 @@ pub(crate) fn layout_with_title(
             .map_or(0.0, |theme| theme.resolved().canvas().padding_px);
         let diagram_padding = config_view.render_diagram_padding();
         let viewport_x_outset = if fit_width {
-            let insets = if native.is_none() && config_view.has_authored_diagram_padding(agentflow)
-            {
-                [diagram_padding; 2]
-            } else {
-                merman_render_flow::document::shoal_viewport_x_insets(
-                    prepared_theme,
-                    diagram_padding,
-                    bindings.edge_stroke_outset,
-                )
-            };
+            let insets = merman_render_flow::document::shoal_viewport_x_insets(
+                prepared_theme,
+                &config_view,
+                agentflow,
+                bindings.edge_stroke_outset,
+            );
             work.charge_adapter(bindings.node_stroke_outsets.len())?;
             let mut has_outset = false;
             for stroke in &mut bindings.node_stroke_outsets {

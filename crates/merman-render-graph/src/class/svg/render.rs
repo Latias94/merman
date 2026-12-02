@@ -390,7 +390,7 @@ pub fn render_class_diagram_svg_with_title_cutouts(
             .map_err(super::namespace::class_dom_id_allocation_error)?;
         for edge in &layout.edges {
             let mut id = String::new();
-            super::edge::class_edge_dom_id_into(&mut id, edge, &relation_index_by_id);
+            super::edge::class_edge_dom_id_into(&mut id, edge, &relation_index_by_id)?;
             edge_dom_ids.push(id);
         }
     }

@@ -86,7 +86,11 @@ pub struct ClusterHandDrawn<'a> {
 
 impl ClusterHandDrawn<'_> {
     fn stroke_width(&self) -> f32 {
-        self.stroke_width
+        Self::resolve_stroke_width(self.stroke_width)
+    }
+
+    fn resolve_stroke_width(stroke_width: Option<&str>) -> f32 {
+        stroke_width
             .and_then(|raw| raw.trim_end_matches("px").trim().parse::<f32>().ok())
             .unwrap_or(1.3)
     }

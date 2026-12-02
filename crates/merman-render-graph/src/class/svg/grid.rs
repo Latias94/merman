@@ -1,6 +1,6 @@
 //! Class Grid route paint and `labelRect` nodes emitted after the ordinary Class nodes.
 
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 use merman_render_core::{
     Error, LayoutEdge, LayoutNode, LayoutPoint,
@@ -30,6 +30,8 @@ use super::edge::{
 use super::*;
 
 const LABEL_STYLE: &str = "display: inline-block";
+
+pub(super) type GridOccupiedIds<'a> = FxHashSet<Cow<'a, str>>;
 
 pub(super) fn shaft(
     source_points: &[LayoutPoint],
@@ -107,23 +109,37 @@ pub(super) fn line_hop_paths<'a>(
     Ok(paths)
 }
 
-pub(super) fn write_labels(
+pub(super) fn register_path_id(
+    occupied: &mut GridOccupiedIds<'_>,
+    diagram_id: SvgDiagramId<'_>,
+    dom_id: &str,
+    work: &OperationWorkMeter,
+) -> Result<()> {
+    let id = join_id(&[diagram_id.semantic_str(), "-", dom_id], work)?;
+    occupied.try_reserve(1).map_err(|_| allocation_error())?;
+    occupied.insert(Cow::Owned(id));
+    Ok(())
+}
+
+pub(super) fn write_labels<'a>(
     out: &mut impl SvgOutput,
     bounds: &mut Option<Bounds>,
-    nodes: &[LayoutNode],
-    ctx: &ClassEdgeGroupsRenderContext<'_>,
+    nodes: &'a [LayoutNode],
+    ctx: &ClassEdgeGroupsRenderContext<'a>,
+    mut occupied: GridOccupiedIds<'a>,
 ) -> Result<()> {
     let work = ctx.work_meter;
     work.charge_emit_work(nodes.len())?;
     work.charge_emit_work(ctx.edges.len())?;
-    let mut occupied = FxHashSet::default();
+    let diagram_id = ctx.diagram_id.semantic_str();
+    work.charge_emit_work(diagram_id.len())?;
     occupied
-        .try_reserve(nodes.len().saturating_add(1))
+        .try_reserve(nodes.len().checked_add(1).ok_or_else(allocation_error)?)
         .map_err(|_| allocation_error())?;
-    occupied.insert(ctx.diagram_id.semantic_str());
+    occupied.insert(Cow::Borrowed(diagram_id));
     for node in nodes {
         work.charge_emit_work(node.id.len())?;
-        occupied.insert(node.id.as_str());
+        occupied.insert(Cow::Borrowed(node.id.as_str()));
     }
     let mut dom_id = String::new();
     for edge in ctx.edges {
@@ -142,16 +158,28 @@ pub(super) fn write_labels(
         work.charge_emit_work(edge.id.len())?;
         work.charge_emit_work(edge.from.len())?;
         work.charge_emit_work(edge.to.len())?;
-        class_edge_dom_id_into(&mut dom_id, edge, ctx.relation_index_by_id);
-        let base = format!("edge-label-{}-{}-{dom_id}", edge.from, edge.to);
-        let mut id = std::borrow::Cow::Borrowed(base.as_str());
+        class_edge_dom_id_into(&mut dom_id, edge, ctx.relation_index_by_id)?;
+        let mut id = join_id(
+            &["edge-label-", &edge.from, "-", &edge.to, "-", &dom_id],
+            work,
+        )?;
+        let base_len = id.len();
         for suffix in 1..=occupied.len() {
-            work.charge_emit_work(id.len().max(1))?;
-            if !occupied.contains(id.as_ref()) {
+            if !occupied.contains(id.as_str()) {
                 break;
             }
-            id = std::borrow::Cow::Owned(format!("{base}-{suffix}"));
+            let suffix_bytes = 2 + suffix.ilog10() as usize;
+            work.charge_emit_work(
+                base_len
+                    .checked_add(suffix_bytes)
+                    .ok_or_else(allocation_error)?,
+            )?;
+            id.truncate(base_len);
+            id.try_reserve_exact(suffix_bytes)
+                .map_err(|_| allocation_error())?;
+            let _ = write!(id, "-{suffix}");
         }
+        occupied.try_reserve(1).map_err(|_| allocation_error())?;
         let x = label.x + ctx.content_tx;
         let y = label.y + ctx.content_ty;
         let left = -label.width / 2.0;
@@ -227,8 +255,24 @@ pub(super) fn write_labels(
         }
         out.push_str("</g></g>");
         out.checkpoint()?;
+        occupied.insert(Cow::Owned(id));
     }
     Ok(())
+}
+
+fn join_id(parts: &[&str], work: &OperationWorkMeter) -> Result<String> {
+    let bytes = parts
+        .iter()
+        .try_fold(0usize, |len, part| len.checked_add(part.len()))
+        .ok_or_else(allocation_error)?;
+    work.charge_emit_work(bytes)?;
+    let mut id = String::new();
+    id.try_reserve_exact(bytes)
+        .map_err(|_| allocation_error())?;
+    for part in parts {
+        id.push_str(part);
+    }
+    Ok(id)
 }
 
 fn allocation_error() -> Error {

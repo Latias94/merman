@@ -1,3 +1,5 @@
+#![cfg(feature = "diagram-swimlane")]
+
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::{RenderEnvironment, RenderSession};
 use merman_render::family;

@@ -264,7 +264,7 @@ fn native_requirement_viewport_contains_only_visible_card_stroke() {
             let source = format!(
                 "---\nconfig: {{layout: {layout}, look: classic, htmlLabels: false}}\n---\n\
                  requirementDiagram\nrequirement Card {{\nid: 1\n}}\n\
-                 style Card {stroke},stroke-width:40px\n"
+                 style Card {stroke},stroke-width:30pt\n"
             );
             let diagram = MermaidEngine::new()
                 .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
@@ -283,7 +283,11 @@ fn native_requirement_viewport_contains_only_visible_card_stroke() {
                 .descendants()
                 .find(|node| node.attribute("class") == Some("requirement-native-box"))
                 .unwrap();
-            assert!(card.attribute("style").unwrap().contains("stroke-width:40"));
+            assert!(
+                card.attribute("style")
+                    .unwrap()
+                    .contains("stroke-width:40;")
+            );
             let (center_x, center_y) =
                 translation(card.parent_element().unwrap().parent_element().unwrap());
             let number = |attribute| card.attribute(attribute).unwrap().parse::<f64>().unwrap();

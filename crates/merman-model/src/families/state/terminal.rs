@@ -9,6 +9,10 @@ use super::{StateDiagramModel, StateEdge, StateNode};
 #[cfg(feature = "presentation-data")]
 use super::{StateDiagramRenderEdge, StateDiagramRenderModel, StateDiagramRenderNode};
 use crate::resources::ModelComplexity;
+use crate::{OperationControl, OperationControlResult};
+
+#[path = "containment.rs"]
+mod containment;
 
 #[derive(Clone, Copy, Debug)]
 enum StateTerminalOwner<'a> {
@@ -121,18 +125,41 @@ impl<'a> StateTerminalView<'a> {
         }
     }
 
-    /// Counts this complete serialized shape, retaining the authored logical nesting bound.
+    /// Counts this complete serialized shape, including authored and effective nesting.
     pub fn complexity(self) -> ModelComplexity {
         let mut complexity = ModelComplexity::from_serializable(&self);
-        let document = match self.owner {
-            StateTerminalOwner::Semantic(model) => &model.document,
-            #[cfg(feature = "presentation-data")]
-            StateTerminalOwner::Render(model) => &model.document,
-        };
-        complexity.nesting_depth = complexity
-            .nesting_depth
-            .max(document.semantic_nesting_depth());
+        complexity.nesting_depth = self
+            .nesting_depth(Some(complexity.nesting_depth), None)
+            .expect("uncontrolled State accounting cannot be cancelled");
         complexity
+    }
+
+    pub(super) fn nesting_depth(
+        self,
+        flat_depth: Option<usize>,
+        control: Option<&OperationControl>,
+    ) -> OperationControlResult<usize> {
+        let parents = self.effective_parent_nesting_depth(control)?;
+        let structure = self.structural_nesting_depth(flat_depth, |_| {
+            control.map_or(Ok(()), OperationControl::checkpoint)
+        })?;
+        Ok(parents.max(structure))
+    }
+
+    fn structural_nesting_depth<E>(
+        self,
+        flat_depth: Option<usize>,
+        mut charge: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<usize, E> {
+        let flat_depth = match flat_depth {
+            Some(depth) => depth,
+            None => {
+                ModelComplexity::try_from_serializable_with_checkpoint(&self, |_| charge(1))?
+                    .nesting_depth
+            }
+        };
+        let authored_depth = self.document().semantic_nesting_depth(|| charge(1))?;
+        Ok(flat_depth.max(authored_depth))
     }
 }
 

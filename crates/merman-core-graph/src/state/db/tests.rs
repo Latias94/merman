@@ -11,6 +11,68 @@ fn parse_document(source: &str, control: &OperationControl) -> StateDocumentScra
 }
 
 #[test]
+fn deep_state_memberships_are_linear_and_cycle_ancestor_hops_are_metered() {
+    use std::fmt::Write as _;
+
+    const LINKS: usize = 512;
+    let mut source = String::from("stateDiagram-v2\n");
+    for parent in 0..LINKS {
+        writeln!(&mut source, "state S{parent} {{\n  S{}\n}}", parent + 1).unwrap();
+    }
+    writeln!(&mut source, "S{LINKS}").unwrap();
+    let make_db = |suffix: &str| {
+        let control = OperationControl::new();
+        StateSyntax::lex(&(source.clone() + suffix), &control)
+            .unwrap()
+            .into_source(&control)
+            .unwrap()
+            .unwrap()
+            .0
+    };
+    let same_parent = make_db("state S0 {\n  S1\n}\n");
+    let would_cycle = make_db(&format!("state S{LINKS} {{\n  S0\n}}\n"));
+    let build = |db: &StateDb, allowance| {
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(allowance);
+        build_state_graph(
+            &db.document,
+            &db.states,
+            &db.style_classes,
+            &MermaidConfig::default(),
+            #[cfg(feature = "presentation")]
+            false,
+            &control,
+        )
+    };
+
+    let mut low = 0;
+    let mut high = 4 * LINKS;
+    assert!(build(&same_parent, high).is_ok());
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if build(&same_parent, middle).is_ok() {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    assert!(matches!(
+        build(&would_cycle, low + LINKS - 1),
+        Err(StateBuildError::Cancelled(_))
+    ));
+    let graph = build(&would_cycle, low + LINKS).unwrap();
+    assert_eq!(graph.nodes.len(), LINKS + 1);
+    assert_eq!(graph.nodes[0].id, "S0");
+    assert_eq!(graph.nodes[0].parent_id, None);
+    for (slot, node) in graph.nodes.iter().enumerate().skip(1) {
+        assert_eq!(
+            node.parent_id.as_deref(),
+            Some(format!("S{}", slot - 1).as_str())
+        );
+    }
+}
+
+#[test]
 fn composite_state_upgrades_prior_transition_target_to_choice_fork_join() {
     let source = "\
 stateDiagram-v2

@@ -6,6 +6,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::projection::FlowchartRenderModelRef;
 
+pub(crate) mod swimlane;
+
 type SolvedParents<'a> = Option<&'a [Option<u32>]>;
 
 pub(crate) fn flowchart_physical_parents<'a>(

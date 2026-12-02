@@ -34,7 +34,7 @@ use crate::{
     style::{
         compiled::{
             FlowchartCompiledStyles, FlowchartNodeClassStyles, FlowchartPreparedClassStyles,
-            flowchart_compile_prepared_styles,
+            flowchart_compile_prepared_solved_group_styles, flowchart_compile_prepared_styles,
         },
         flowchart_effective_text_style_for_classes,
         flowchart_effective_text_style_for_node_classes,
@@ -163,7 +163,8 @@ impl<'a> FlowchartNodeInventoryInput<'a> {
                 entry.insert(subgraph);
                 subgraph_indices_by_id.insert(id, index);
             }
-            if !subgraph.nodes.is_empty()
+            if !layout.is_swimlane()
+                && !subgraph.nodes.is_empty()
                 && !render_context.is_subgraph_collapsed(id)
                 && render_context.collapsed_replacement(id).is_none()
             {
@@ -185,8 +186,27 @@ impl<'a> FlowchartNodeInventoryInput<'a> {
                 work_meter,
                 OperationPhase::Layout,
             )?,
-            FlowchartNodeLayoutView::Swimlane { .. } => {
-                render_model.visible_memberships().collect()
+            FlowchartNodeLayoutView::Swimlane {
+                nodes,
+                lanes,
+                edge_owners,
+                canonical,
+                ..
+            } => {
+                let hierarchy =
+                    edge_owners
+                        .swimlane_hierarchy()
+                        .ok_or_else(|| Error::InvalidModel {
+                            message: "missing prepared Swimlane hierarchy".into(),
+                        })?;
+                hierarchy.project(
+                    nodes,
+                    lanes,
+                    canonical,
+                    &mut subgraph_ids_with_children,
+                    work_meter,
+                    OperationPhase::Layout,
+                )?
             }
         };
         for id in helper_ids {
@@ -233,21 +253,6 @@ impl<'a> FlowchartNodeInventoryInput<'a> {
                 canonical,
                 ..
             } => {
-                if canonical {
-                    for lane in lanes {
-                        subgraph_ids_with_children.insert(lane.id.as_str());
-                        if let Some(owner) = &lane.parent_id {
-                            parent.insert(&lane.id, owner);
-                        } else {
-                            parent.remove(lane.id.as_str());
-                        }
-                    }
-                    for node in nodes {
-                        if let Some(owner) = &node.parent_id {
-                            parent.insert(&node.id, owner);
-                        }
-                    }
-                }
                 // FlowDB emits visible collapsed groups before authored vertices.
                 let order = nodes
                     .iter()
@@ -634,18 +639,21 @@ impl FlowchartPreparedNodes {
         let render_model = FlowchartRenderModelRef::new(model, render_context);
         let class_styles = FlowchartPreparedClassStyles::prepare(
             &model.class_defs,
-            cluster_ids.iter().flat_map(|id| {
-                input
-                    .subgraphs_by_id
-                    .get(id.as_str())
-                    .zip(input.subgraph_indices_by_id.get(id.as_str()))
-                    .map(|(subgraph, index)| {
-                        render_model.effective_subgraph_css(*index, subgraph).0
-                    })
-                    .unwrap_or_default()
-                    .iter()
-                    .map(String::as_str)
-            }),
+            cluster_ids
+                .iter()
+                .flat_map(|id| {
+                    input
+                        .subgraphs_by_id
+                        .get(id.as_str())
+                        .zip(input.subgraph_indices_by_id.get(id.as_str()))
+                        .map(|(subgraph, index)| {
+                            render_model.effective_subgraph_css(*index, subgraph).0
+                        })
+                        .unwrap_or_default()
+                        .iter()
+                        .map(String::as_str)
+                })
+                .chain(use_solved_group_size.then_some("cluster")),
             Some(work),
         )?;
         let mut clusters = FxHashMap::default();
@@ -690,13 +698,22 @@ impl FlowchartPreparedNodes {
                 .zip(input.subgraph_indices_by_id.get(id))
                 .map(|(subgraph, index)| render_model.effective_subgraph_css(*index, subgraph))
                 .unwrap_or_default();
-            let compiled = flowchart_compile_prepared_styles(
-                &class_styles,
-                source.0,
-                source.1,
-                &[],
-                Some(work),
-            )?;
+            let compiled = if use_solved_group_size {
+                flowchart_compile_prepared_solved_group_styles(
+                    &class_styles,
+                    source.0,
+                    source.1,
+                    work,
+                )?
+            } else {
+                flowchart_compile_prepared_styles(
+                    &class_styles,
+                    source.0,
+                    source.1,
+                    &[],
+                    Some(work),
+                )?
+            };
             let fill = (model.keyword == "agentflow-beta")
                 .then_some(compiled.fill.as_deref())
                 .flatten()
@@ -860,7 +877,12 @@ fn prepared_cluster_ids(
             );
         }
     } else if let FlowchartNodeLayoutView::Swimlane { lanes, .. } = layout {
-        ids.extend(lanes.iter().map(|lane| lane.id.clone()));
+        ids.extend(
+            lanes
+                .iter()
+                .filter(|lane| input.subgraph_has_children(&lane.id))
+                .map(|lane| lane.id.clone()),
+        );
     } else {
         for id in input.subgraphs_by_id.keys().copied() {
             if !input.subgraph_has_children(id) || !input.layout_clusters_by_id.contains_key(id) {

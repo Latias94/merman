@@ -1,10 +1,19 @@
+#![cfg(any(
+    feature = "diagram-flowchart",
+    feature = "diagram-ishikawa",
+    feature = "diagram-tree-view"
+))]
+
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_model::ManagedJson;
 use merman_model::presentation::PresentationConfig;
 use merman_render::LayoutOptions;
 use merman_render::environment::RenderEnvironment;
 use merman_render::family;
-use merman_render::model::{IshikawaDiagramLayout, TreeViewDiagramLayout};
+#[cfg(feature = "diagram-ishikawa")]
+use merman_render::model::IshikawaDiagramLayout;
+#[cfg(feature = "diagram-tree-view")]
+use merman_render::model::TreeViewDiagramLayout;
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -59,6 +68,7 @@ fn assert_live_ids_and_references(svg: &str) {
 }
 
 #[test]
+#[cfg(feature = "diagram-ishikawa")]
 fn ishikawa_omits_retired_text_bbox_metadata_but_keeps_layout_and_text_geometry() {
     let source = "ishikawa-beta\n Root cause\n  Process\n   Slow step\n   Missing spec\n  People\n   Missing owner\n";
     for look in ["classic", "handDrawn"] {
@@ -150,6 +160,7 @@ fn ishikawa_omits_retired_text_bbox_metadata_but_keeps_layout_and_text_geometry(
 }
 
 #[test]
+#[cfg(feature = "diagram-tree-view")]
 fn tree_view_omits_retired_edge_ids_but_keeps_line_geometry_and_paint() {
     let (projection, svg) = render(
         "treeView-beta\nRoot/\n    Child\n        Leaf\n",
@@ -196,6 +207,7 @@ fn tree_view_omits_retired_edge_ids_but_keeps_line_geometry_and_paint() {
 }
 
 #[test]
+#[cfg(feature = "diagram-flowchart")]
 fn hand_drawn_clusters_omit_retired_path_ids_but_keep_authored_paint_and_live_ids() {
     let source = "flowchart TB\nsubgraph Lane[Authored lane]\n A[Alpha] --> B[Beta]\nend\nstyle Lane fill:#123456,stroke:#654321\n";
     for layout in ["dagre", "swimlane"] {
