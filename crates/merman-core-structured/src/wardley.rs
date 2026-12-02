@@ -3,8 +3,8 @@
 use indexmap::IndexMap;
 use merman_core_preprocess::scan::{
     langium::{
-        LangiumCommonDbFields, LangiumCommonFacts, parse_langium_common, parse_langium_string,
-        strip_langium_inline_comment,
+        LangiumCommonDbFields, LangiumCommonFacts, is_ecmascript_line_terminator,
+        parse_langium_common, parse_langium_string, strip_langium_inline_comment,
     },
     physical_line_at,
 };
@@ -13,7 +13,9 @@ use merman_model::families::wardley::{
     WardleyFlowDirection, WardleyLink, WardleyNode, WardleyNote, WardleyPipeline, WardleyPoint,
     WardleySize, WardleySourceStrategy, WardleyTrend,
 };
-use merman_model::{OperationControl, OperationControlResult, SourceSpan};
+use merman_model::operation::ModelMaterializationBudget;
+use merman_model::{OperationControl, OperationControlResult, OperationLedgerError, SourceSpan};
+use std::collections::HashMap;
 
 #[cfg(feature = "editor-facts")]
 mod observations;
@@ -65,9 +67,16 @@ fn parse_wardley_source(
         Err(problem) => return Ok(Err(problem)),
     };
     control.checkpoint()?;
-    let model = match build_wardley_model_controlled(&ast, control)? {
-        Ok(model) => model,
-        Err(problem) => return Ok(Err(problem)),
+    let model = match build_wardley_model_controlled(&ast, control) {
+        Ok(Ok(model)) => model,
+        Ok(Err(problem)) => return Ok(Err(problem)),
+        Err(OperationLedgerError::Cancelled(cancelled)) => return Err(cancelled),
+        Err(resource) => {
+            return Ok(Err(WardleyParseProblem::new(
+                resource.to_string(),
+                SourceSpan::new(0, 0),
+            )));
+        }
     };
     control.checkpoint()?;
     Ok(Ok(model))
@@ -208,7 +217,6 @@ struct WardleyAst {
 
 #[derive(Debug, Clone)]
 struct PendingWardleyNode {
-    id: String,
     label: String,
     x: f64,
     y: f64,
@@ -219,6 +227,21 @@ struct PendingWardleyNode {
     is_pipeline_parent: bool,
     inertia: Option<bool>,
     source_strategy: Option<WardleySourceStrategy>,
+}
+
+impl PendingWardleyNode {
+    fn merge(&mut self, node: Self) {
+        self.label = node.label;
+        self.x = node.x;
+        self.y = node.y;
+        if node.class_name.is_some() {
+            self.class_name = node.class_name;
+        }
+        self.label_offset_x = node.label_offset_x.or(self.label_offset_x);
+        self.label_offset_y = node.label_offset_y.or(self.label_offset_y);
+        self.inertia = node.inertia;
+        self.source_strategy = node.source_strategy;
+    }
 }
 
 #[derive(Debug, Default)]
@@ -237,18 +260,11 @@ struct WardleyBuilder {
 }
 
 impl WardleyBuilder {
-    fn add_node(&mut self, node: PendingWardleyNode) {
-        if let Some(existing) = self.nodes.get_mut(&node.id) {
-            existing.label = node.label;
-            existing.x = node.x;
-            existing.y = node.y;
-            existing.class_name = node.class_name.or_else(|| existing.class_name.clone());
-            existing.label_offset_x = node.label_offset_x.or(existing.label_offset_x);
-            existing.label_offset_y = node.label_offset_y.or(existing.label_offset_y);
-            existing.inertia = node.inertia;
-            existing.source_strategy = node.source_strategy;
+    fn add_node(&mut self, id: String, node: PendingWardleyNode) {
+        if let Some(existing) = self.nodes.get_mut(&id) {
+            existing.merge(node);
         } else {
-            self.nodes.insert(node.id.clone(), node);
+            self.nodes.insert(id, node);
         }
     }
 
@@ -265,32 +281,13 @@ impl WardleyBuilder {
         }
     }
 
-    fn add_pipeline_component(&mut self, pipeline_node_id: &str, component_id: &str) {
-        if let Some(pipeline) = self.pipelines.get_mut(pipeline_node_id) {
-            pipeline.component_ids.push(component_id.to_string());
-        }
-        if let Some(node) = self.nodes.get_mut(component_id) {
+    fn add_pipeline_component(&mut self, pipeline_node_id: &str, component_id: String) {
+        if let Some(node) = self.nodes.get_mut(&component_id) {
             node.in_pipeline = true;
         }
-    }
-
-    fn resolve_node_id_controlled(
-        &self,
-        name: &str,
-        control: &OperationControl,
-    ) -> OperationControlResult<String> {
-        if self.nodes.contains_key(name) {
-            return Ok(name.to_string());
+        if let Some(pipeline) = self.pipelines.get_mut(pipeline_node_id) {
+            pipeline.component_ids.push(component_id);
         }
-        for (index, (id, node)) in self.nodes.iter().enumerate() {
-            if index % 128 == 0 {
-                control.checkpoint()?;
-            }
-            if node.label == name {
-                return Ok(id.clone());
-            }
-        }
-        Ok(name.to_string())
     }
 
     fn finish_controlled(
@@ -299,12 +296,12 @@ impl WardleyBuilder {
         control: &OperationControl,
     ) -> OperationControlResult<WardleyDiagramModel> {
         let mut nodes = Vec::with_capacity(self.nodes.len());
-        for (index, node) in self.nodes.into_values().enumerate() {
+        for (index, (id, node)) in self.nodes.into_iter().enumerate() {
             if index % 128 == 0 {
                 control.checkpoint()?;
             }
             nodes.push(WardleyNode {
-                id: node.id,
+                id,
                 label: node.label,
                 x: node.x,
                 y: node.y,
@@ -440,7 +437,7 @@ fn parse_wardley_ast(
 
         let leading = statement.len() - statement.trim_start().len();
         let statement_start = statement_start + leading;
-        let statement = &statement[leading..];
+        let mut statement = &statement[leading..];
         if let Some(parsed) = parse_langium_common(code, statement_start) {
             #[cfg(feature = "editor-facts")]
             if let Some(observe) = observe.as_deref_mut() {
@@ -458,6 +455,13 @@ fn parse_wardley_ast(
             continue;
         }
 
+        if ["note", "annotation"]
+            .iter()
+            .any(|keyword| keyword_body(statement, keyword).is_some())
+        {
+            (statement, offset) = quoted_statement_at(code, statement_start, control)?;
+        }
+
         if keyword_body(statement, "pipeline").is_some() {
             #[cfg(feature = "editor-facts")]
             if let Some(observe) = observe.as_deref_mut() {
@@ -470,7 +474,8 @@ fn parse_wardley_ast(
                 offset,
                 #[cfg(feature = "editor-facts")]
                 &mut observe,
-            );
+                control,
+            )?;
             offset = pipeline.next_offset;
             if let Some(problem) = pipeline.first_problem {
                 remember_wardley_problem(&mut first_problem, problem);
@@ -503,6 +508,52 @@ fn parse_wardley_ast(
         Some(problem) => Err(problem),
         None => Ok(ast),
     })
+}
+
+fn quoted_statement_at<'source>(
+    code: &'source str,
+    start: usize,
+    control: &OperationControl,
+) -> OperationControlResult<(&'source str, usize)> {
+    let mut quote = None;
+    let mut escaped = false;
+    let mut next_checkpoint = 0;
+    for (relative, ch) in code[start..].char_indices() {
+        if relative >= next_checkpoint {
+            control.checkpoint()?;
+            next_checkpoint = relative.saturating_add(4096);
+        }
+        let absolute = start + relative;
+        if let Some(delimiter) = quote {
+            if escaped {
+                if is_ecmascript_line_terminator(ch) {
+                    let (_, next_offset) = physical_line_at(code, absolute);
+                    return Ok((&code[start..absolute], next_offset));
+                }
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == delimiter {
+                quote = None;
+            }
+        } else if matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+        } else if ch == '\n' {
+            let statement = &code[start..absolute];
+            return Ok((
+                statement.strip_suffix('\r').unwrap_or(statement),
+                absolute + 1,
+            ));
+        } else if ch == '%' && code[absolute..].starts_with("%%") {
+            let (_, next_offset) = physical_line_at(code, absolute);
+            return Ok((&code[start..absolute], next_offset));
+        }
+    }
+    let statement = &code[start..];
+    Ok((
+        statement.strip_suffix('\r').unwrap_or(statement),
+        code.len(),
+    ))
 }
 
 fn remember_wardley_problem(
@@ -703,21 +754,22 @@ fn parse_pipeline(
     statement_start: usize,
     offset: usize,
     #[cfg(feature = "editor-facts")] observe: &mut Option<&mut WardleyObserver<'_>>,
-) -> WardleyPipelineOutcome {
+    control: &OperationControl,
+) -> OperationControlResult<WardleyPipelineOutcome> {
     let mut offset = offset;
     let mut first_problem = None;
     let body = keyword_body(statement, "pipeline").expect("pipeline dispatch checked keyword");
     let pipeline_body_start = body_start(statement, statement_start, body);
     let trimmed = body.trim();
     let Some(open_brace) = find_unquoted_char(trimmed, '{') else {
-        return WardleyPipelineOutcome {
+        return Ok(WardleyPipelineOutcome {
             pipeline: None,
             next_offset: offset,
             first_problem: Some(WardleyParseProblem::new(
                 "expected '{' after wardley pipeline parent",
                 trimmed_span(body, pipeline_body_start),
             )),
-        };
+        });
     };
     let leading = body.len() - body.trim_start().len();
     let opening_start = pipeline_body_start + leading + open_brace;
@@ -747,6 +799,7 @@ fn parse_pipeline(
     let mut components = Vec::new();
 
     loop {
+        control.checkpoint()?;
         if offset >= code.len() {
             remember_wardley_problem(
                 &mut first_problem,
@@ -755,21 +808,22 @@ fn parse_pipeline(
                     SourceSpan::new(code.len(), code.len()),
                 ),
             );
-            return WardleyPipelineOutcome {
+            return Ok(WardleyPipelineOutcome {
                 pipeline: None,
                 next_offset: offset,
                 first_problem,
-            };
+            });
         }
         let line_start = offset;
         let (line, next_offset) = physical_line_at(code, offset);
         offset = next_offset;
         let visible = strip_langium_inline_comment(line);
-        let trimmed_line = visible.trim();
+        let statement = visible.trim_start();
+        let trimmed_line = statement.trim_end();
         if trimmed_line.is_empty() {
             continue;
         }
-        let leading = visible.len() - visible.trim_start().len();
+        let leading = visible.len() - statement.len();
         let absolute = line_start + leading;
         if let Some(after_closing) = trimmed_line.strip_prefix('}') {
             if !after_closing.is_empty() {
@@ -797,17 +851,25 @@ fn parse_pipeline(
             } else {
                 None
             };
-            return WardleyPipelineOutcome {
+            return Ok(WardleyPipelineOutcome {
                 pipeline,
                 next_offset: offset,
                 first_problem,
-            };
+            });
         }
-        let Some(component_body) = keyword_body(trimmed_line, "component") else {
-            let span = SourceSpan::new(absolute, absolute + trimmed_line.len());
+        let (statement, next_offset) = if keyword_body(statement, "component").is_some() {
+            quoted_statement_at(code, absolute, control)?
+        } else {
+            (statement, offset)
+        };
+        offset = next_offset;
+        let Some(component_body) = keyword_body(statement, "component") else {
             remember_wardley_problem(
                 &mut first_problem,
-                WardleyParseProblem::new("expected component or '}' inside wardley pipeline", span),
+                WardleyParseProblem::new(
+                    "expected component or '}' inside wardley pipeline",
+                    trimmed_span(statement, absolute),
+                ),
             );
             continue;
         };
@@ -815,7 +877,7 @@ fn parse_pipeline(
         if let Some(observe) = observe.as_deref_mut() {
             observe(WardleyObservation::Directive("component"));
         }
-        let component_start = body_start(trimmed_line, absolute, component_body);
+        let component_start = body_start(statement, absolute, component_body);
         match parse_pipeline_component(component_body, component_start) {
             Ok(component) => {
                 #[cfg(feature = "editor-facts")]
@@ -1145,12 +1207,21 @@ fn parse_pipeline_component(
     body: &str,
     base: usize,
 ) -> std::result::Result<WardleyPipelineComponentAst, WardleyParseProblem> {
-    let bracket = find_unquoted_char(body, '[').ok_or_else(|| {
-        WardleyParseProblem::new(
+    let Some(bracket) = find_unquoted_char(body, '[') else {
+        let (name, start) = trim_horizontal(body, base);
+        if matches!(name.chars().next(), Some('\'' | '"'))
+            && parse_langium_string(name, start).is_none()
+        {
+            return Err(WardleyParseProblem::new(
+                "unterminated quoted wardley name",
+                SourceSpan::new(start, start + name.len()),
+            ));
+        }
+        return Err(WardleyParseProblem::new(
             "expected evolution coordinate after wardley pipeline component name",
             trimmed_span(body, base),
-        )
-    })?;
+        ));
+    };
     let name = parse_name(&body[..bracket], base)?;
     let mut cursor = WardleyCursor::new(&body[bracket..], base + bracket);
     cursor.consume_char('[', "before wardley pipeline component evolution")?;
@@ -1876,7 +1947,7 @@ fn trimmed_span(input: &str, base: usize) -> SourceSpan {
 fn build_wardley_model_controlled(
     ast: &WardleyAst,
     control: &OperationControl,
-) -> OperationControlResult<std::result::Result<WardleyDiagramModel, WardleyParseProblem>> {
+) -> Result<Result<WardleyDiagramModel, WardleyParseProblem>, OperationLedgerError> {
     macro_rules! wardley_try {
         ($expression:expr) => {
             match $expression {
@@ -1888,6 +1959,7 @@ fn build_wardley_model_controlled(
 
     control.checkpoint()?;
     let mut builder = WardleyBuilder::default();
+    let mut budget = ModelMaterializationBudget::new(control);
     if let Some(size) = &ast.size {
         builder.size = Some(WardleySize {
             width: size.width.value,
@@ -1923,19 +1995,21 @@ fn build_wardley_model_controlled(
             anchor.evolution,
             &format!("Anchor \"{}\"", anchor.name.text),
         ));
-        builder.add_node(PendingWardleyNode {
-            id: anchor.name.text.clone(),
-            label: anchor.name.text.clone(),
-            x: point.x,
-            y: point.y,
-            class_name: Some("anchor".to_string()),
-            label_offset_x: None,
-            label_offset_y: None,
-            in_pipeline: false,
-            is_pipeline_parent: false,
-            inertia: None,
-            source_strategy: None,
-        });
+        builder.add_node(
+            anchor.name.text.clone(),
+            PendingWardleyNode {
+                label: anchor.name.text.clone(),
+                x: point.x,
+                y: point.y,
+                class_name: Some("anchor".to_string()),
+                label_offset_x: None,
+                label_offset_y: None,
+                in_pipeline: false,
+                is_pipeline_parent: false,
+                inertia: None,
+                source_strategy: None,
+            },
+        );
     }
 
     for (index, component) in ast.components.iter().enumerate() {
@@ -1947,19 +2021,21 @@ fn build_wardley_model_controlled(
             component.positioned.evolution,
             &format!("Component \"{}\"", component.positioned.name.text),
         ));
-        builder.add_node(PendingWardleyNode {
-            id: component.positioned.name.text.clone(),
-            label: component.positioned.name.text.clone(),
-            x: point.x,
-            y: point.y,
-            class_name: Some("component".to_string()),
-            label_offset_x: component.label.as_ref().map(|label| label.offset_x.value),
-            label_offset_y: component.label.as_ref().map(|label| label.offset_y.value),
-            in_pipeline: false,
-            is_pipeline_parent: false,
-            inertia: Some(component.inertia),
-            source_strategy: component.source_strategy,
-        });
+        builder.add_node(
+            component.positioned.name.text.clone(),
+            PendingWardleyNode {
+                label: component.positioned.name.text.clone(),
+                x: point.x,
+                y: point.y,
+                class_name: Some("component".to_string()),
+                label_offset_x: component.label.as_ref().map(|label| label.offset_x.value),
+                label_offset_y: component.label.as_ref().map(|label| label.offset_y.value),
+                in_pipeline: false,
+                is_pipeline_parent: false,
+                inertia: Some(component.inertia),
+                source_strategy: component.source_strategy,
+            },
+        );
     }
 
     for (index, note) in ast.notes.iter().enumerate() {
@@ -1991,18 +2067,38 @@ fn build_wardley_model_controlled(
                 pipeline.parent.span,
             )));
         };
+        if budget.is_enabled()
+            && let Some(previous) = builder.pipelines.get(&pipeline.parent.text)
+        {
+            for (index, id) in previous.component_ids.iter().enumerate() {
+                if index.is_multiple_of(128) {
+                    control.checkpoint()?;
+                }
+                budget.release(1, id.len());
+            }
+        }
         builder.start_pipeline(&pipeline.parent.text);
         for (component_index, component) in pipeline.components.iter().enumerate() {
             if component_index % 128 == 0 {
                 control.checkpoint()?;
             }
-            let component_id = format!("{}_{}", pipeline.parent.text, component.name.text);
             let x = wardley_try!(to_percent(
                 component.evolution,
                 &format!("Pipeline component \"{}\" evolution", component.name.text),
             ));
-            builder.add_node(PendingWardleyNode {
-                id: component_id.clone(),
+            let id_bytes = pipeline
+                .parent
+                .text
+                .len()
+                .checked_add(1)
+                .and_then(|bytes| bytes.checked_add(component.name.text.len()));
+            budget.charge(control, Some(1), id_bytes)?;
+            let component_id = format!("{}_{}", pipeline.parent.text, component.name.text);
+            let existing = builder.nodes.get_mut(&component_id);
+            if existing.is_none() {
+                budget.charge(control, Some(1), id_bytes)?;
+            }
+            let node = PendingWardleyNode {
                 label: component.name.text.clone(),
                 x,
                 y: parent_y,
@@ -2013,11 +2109,36 @@ fn build_wardley_model_controlled(
                 is_pipeline_parent: false,
                 inertia: None,
                 source_strategy: None,
-            });
-            builder.add_pipeline_component(&pipeline.parent.text, &component_id);
+            };
+            if let Some(existing) = existing {
+                existing.merge(node);
+            } else {
+                builder.nodes.insert(component_id.clone(), node);
+            }
+            builder.add_pipeline_component(&pipeline.parent.text, component_id);
         }
     }
 
+    let mut first_id_by_label = HashMap::new();
+    if !ast.links.is_empty() {
+        first_id_by_label.reserve(builder.nodes.len());
+        for (index, (id, node)) in builder.nodes.iter().enumerate() {
+            if index.is_multiple_of(128) {
+                control.checkpoint()?;
+            }
+            first_id_by_label
+                .entry(node.label.as_str())
+                .or_insert(id.as_str());
+        }
+    }
+    let nodes = &builder.nodes;
+    let resolve = |name| {
+        nodes
+            .get_key_value(name)
+            .map(|(id, _)| id.as_str())
+            .or_else(|| first_id_by_label.get(name).copied())
+            .unwrap_or(name)
+    };
     for (index, link) in ast.links.iter().enumerate() {
         if index % 128 == 0 {
             control.checkpoint()?;
@@ -2039,12 +2160,23 @@ fn build_wardley_model_controlled(
         if flow.is_none() {
             flow = arrow_flow;
         }
-        let label = flow_label.or_else(|| link.label.as_ref().map(|label| label.text.clone()));
+        let source = resolve(link.from.text.as_str());
+        let target = resolve(link.to.text.as_str());
+        let authored_label = link.label.as_ref().map(|label| label.text.as_str());
+        let label = flow_label.or(authored_label);
+        budget.charge(
+            control,
+            Some(1),
+            source
+                .len()
+                .checked_add(target.len())
+                .and_then(|bytes| bytes.checked_add(label.map_or(0, str::len))),
+        )?;
         builder.links.push(WardleyLink {
-            source: builder.resolve_node_id_controlled(&link.from.text, control)?,
-            target: builder.resolve_node_id_controlled(&link.to.text, control)?,
+            source: source.to_string(),
+            target: target.to_string(),
             dashed,
-            label,
+            label: label.map(str::to_owned),
             flow,
         });
     }
@@ -2171,13 +2303,13 @@ fn flow_from_port(port: &str) -> Option<WardleyFlowDirection> {
     }
 }
 
-fn flow_from_arrow(arrow: &str) -> (Option<WardleyFlowDirection>, Option<String>) {
+fn flow_from_arrow(arrow: &str) -> (Option<WardleyFlowDirection>, Option<&str>) {
     if !arrow.starts_with('+') {
         return (None, None);
     }
     let label = arrow
         .strip_prefix("+'")
-        .and_then(|rest| rest.find('\'').map(|end| rest[..end].to_string()));
+        .and_then(|rest| rest.split_once('\'').map(|(label, _)| label));
     let flow = if arrow.contains("<>") {
         Some(WardleyFlowDirection::Bidirectional)
     } else if arrow.contains('<') {
@@ -2192,3 +2324,217 @@ fn flow_from_arrow(arrow: &str) -> (Option<WardleyFlowDirection>, Option<String>
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod audit_regressions {
+    use super::*;
+    use merman_model::resources::{InputResourceLimitId, InputResourcePolicy, ResourceProfile};
+    use std::fmt::Write;
+
+    #[test]
+    fn wardley_charges_synthetic_ids_and_borrowed_link_endpoints() {
+        let source = concat!(
+            "wardley-beta\ncomponent Service [0.5, 0.5]\n",
+            "pipeline Service {\ncomponent API [0.25]\n}\n",
+            "pipeline Service {\ncomponent API [0.5]\n}\n",
+            "API --> API\n",
+        );
+        let policy = InputResourcePolicy::for_profile(ResourceProfile::Constrained);
+        for (limit, actual) in [(21, 22), (43, 44)] {
+            let control = OperationControl::new().with_input_resource_policy(
+                policy
+                    .with_limit(InputResourceLimitId::MaxModelTextBytes, limit)
+                    .unwrap(),
+            );
+            assert!(
+                parse_wardley_source_controlled(source, &control)
+                    .unwrap()
+                    .is_err()
+            );
+            assert!(
+                matches!(control.terminal_checkpoint_at(merman_model::OperationPhase::Semantic),
+                    Err(OperationLedgerError::ResourceLimitExceeded(error))
+                        if error.id == "max_model_text_bytes" && error.requested == actual && error.limit == limit as u64
+                )
+            );
+        }
+        let control = OperationControl::new().with_input_resource_policy(
+            policy
+                .with_limit(InputResourceLimitId::MaxModelTextBytes, 44)
+                .unwrap(),
+        );
+        let model = parse_wardley_source_controlled(source, &control)
+            .unwrap()
+            .unwrap();
+        assert_eq!(model.nodes[1].id, "Service_API");
+        assert_eq!(model.pipelines[0].component_ids, ["Service_API"]);
+        assert_eq!(
+            (
+                model.links[0].source.as_str(),
+                model.links[0].target.as_str()
+            ),
+            ("Service_API", "Service_API")
+        );
+    }
+
+    #[test]
+    fn wardley_indexes_fallback_labels_once_and_preserves_endpoint_precedence() {
+        let mut source = String::from("wardley-beta\n");
+        for index in 0..512 {
+            writeln!(source, "component Node_{index} [0.5, 0.5]").unwrap();
+        }
+        source.push_str(concat!(
+            "component First [0.5, 0.5]\ncomponent Second [0.5, 0.5]\ncomponent Exact [0.5, 0.5]\n",
+            "pipeline First {\ncomponent Shared [0.5]\ncomponent Exact [0.5]\n}\n",
+            "pipeline Second {\ncomponent Shared [0.5]\n}\n",
+        ));
+        for _ in 0..256 {
+            source.push_str("Shared --> Exact\nMissing --> Second_Shared\n");
+        }
+        let ast = parse_wardley_ast(
+            &source,
+            #[cfg(feature = "editor-facts")]
+            None,
+            &OperationControl::new(),
+        )
+        .unwrap()
+        .unwrap();
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(32);
+        let model = build_wardley_model_controlled(&ast, &control)
+            .unwrap()
+            .unwrap();
+        for pair in model.links.as_chunks::<2>().0 {
+            assert_eq!(
+                (pair[0].source.as_str(), pair[0].target.as_str()),
+                ("First_Shared", "Exact")
+            );
+            assert_eq!(
+                (pair[1].source.as_str(), pair[1].target.as_str()),
+                ("Missing", "Second_Shared")
+            );
+        }
+        assert_eq!(model.links.len(), 512);
+    }
+
+    #[test]
+    fn wardley_pipeline_child_scan_observes_cancellation() {
+        let opening = "pipeline Parent {";
+        let source = format!("{opening}\n{}}}\n", "component Child [0.5]\n".repeat(12));
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(3);
+        assert!(
+            parse_pipeline(
+                &source,
+                opening,
+                0,
+                opening.len() + 1,
+                #[cfg(feature = "editor-facts")]
+                &mut None,
+                &control,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn wardley_multiline_note_preserves_text_and_coordinate_offsets() {
+        let source = "wardley-beta\r\nnote \"North \\\"\r\n%% América\" [0.25, 0.5] %% ignored\r\ncomponent Next [0.5, 0.5]\r\n";
+        let control = OperationControl::new();
+        let model = parse_wardley_source_controlled(source, &control)
+            .unwrap()
+            .unwrap();
+        assert_eq!(model.notes[0].text, "North \"\r\n%% América");
+        assert_eq!((model.notes[0].x, model.notes[0].y), (50.0, 25.0));
+        assert_eq!(model.nodes[0].id, "Next");
+
+        let invalid = source.replacen("0.25", "101.0", 1);
+        let issue = parse_wardley_source_controlled(&invalid, &control)
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(&invalid[issue.span.start..issue.span.end], "101.0");
+    }
+
+    #[test]
+    fn wardley_multiline_annotation_and_pipeline_names_keep_source_boundaries() {
+        let source = concat!(
+            "wardley-beta\r\ncomponent Service [0.5, 0.5]\r\n",
+            "annotation 1, [0.25, 0.5] \"North \\\"\r\n%% América\" %% ignored\r\n",
+            "pipeline Service {\r\ncomponent '北\r\n%% 京' [0.25]\r\n}\r\n",
+        );
+        let control = OperationControl::new();
+        let model = parse_wardley_source_controlled(source, &control)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            model.annotations[0].text.as_deref(),
+            Some("North \"\r\n%% América")
+        );
+        assert_eq!(model.nodes[1].id, "Service_北\r\n%% 京");
+        let invalid = source.replace("京'", "京");
+        let issue = parse_wardley_source_controlled(&invalid, &control)
+            .unwrap()
+            .unwrap_err();
+        assert!(issue.message.contains("unterminated quoted wardley name"));
+        assert_eq!(
+            &invalid[issue.span.start..issue.span.start + "'北".len()],
+            "'北"
+        );
+    }
+
+    #[test]
+    fn wardley_quoted_statement_checks_cancellation_inside_long_tokens() {
+        let source = format!("annotation 1, [0.25, 0.5] \"{}\"", "界".repeat(8192));
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(2);
+        assert!(quoted_statement_at(&source, 0, &control).is_err());
+    }
+
+    #[test]
+    fn wardley_pipeline_component_with_trailing_nbsp_reports_a_diagnostic() {
+        let source = "wardley-beta\npipeline P {\n  component\u{00a0}\n}";
+        let issue = parse_wardley_source_controlled(source, &OperationControl::new())
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(
+            issue.message,
+            "expected component or '}' inside wardley pipeline"
+        );
+        assert_eq!(
+            &source[issue.span.start..issue.span.end],
+            "component\u{00a0}"
+        );
+    }
+
+    #[test]
+    fn wardley_note_accepts_a_trailing_carriage_return_at_eof() {
+        let model = parse_wardley_source_controlled(
+            "wardley-beta\nnote \"x\" [0.5, 0.5]\r",
+            &OperationControl::new(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(model.notes[0].text, "x");
+        assert_eq!((model.notes[0].x, model.notes[0].y), (50.0, 50.0));
+    }
+
+    #[test]
+    fn wardley_quote_checkpoint_catches_a_utf8_character_crossing_the_threshold() {
+        let prefix = "note \"";
+        let source = format!("{prefix}{}界\" [0.5, 0.5]", "a".repeat(4095 - prefix.len()));
+        assert!(!source.is_char_boundary(4096));
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(1);
+        assert!(quoted_statement_at(&source, 0, &control).is_err());
+    }
+
+    #[test]
+    fn wardley_flow_label_is_borrowed_from_the_arrow() {
+        let arrow = String::from("+'北'>");
+        let (direction, label) = flow_from_arrow(&arrow);
+        assert_eq!(direction, Some(WardleyFlowDirection::Forward));
+        let label = label.unwrap();
+        assert_eq!(label, "北");
+        assert_eq!(label.as_ptr(), arrow[2..].as_ptr());
+    }
+}
