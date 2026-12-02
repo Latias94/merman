@@ -14,6 +14,12 @@ fn reference_options_json(
     )?;
     let mut options: Value = serde_json::from_slice(&normalized).unwrap();
     apply_typst_options_policy(&mut options)?;
+    if cfg!(feature = "svg")
+        && operation == OperationKey::Svg
+        && options["svg"]["pipeline"].is_null()
+    {
+        options["svg"]["pipeline"] = json!("resvg-safe");
+    }
     Ok(serde_json::to_vec(&options).unwrap())
 }
 
@@ -902,6 +908,64 @@ fn render_svg_json_returns_the_shared_success_envelope() {
     );
 }
 
+#[cfg(all(feature = "svg", feature = "diagram-flowchart"))]
+#[test]
+fn render_svg_json_defaults_raw_options_to_resvg_safe() {
+    let source = b"flowchart TD\nA[Hello] --> B[World]";
+    for options in [
+        b"".as_slice(),
+        b" \r\n { } ",
+        br#"{"svg":null}"#,
+        br#"{"svg":{"diagram_id":"raw-default"}}"#,
+        br#"{"svg":{"pipeline":null}}"#,
+        br#"{"site_config":{"look":"classic"}}"#,
+    ] {
+        let payload: Value = serde_json::from_slice(&render_svg_json(source, options)).unwrap();
+        assert_success_envelope(&payload, RENDER_OPERATION);
+        let svg = payload["data"]["svg"].as_str().unwrap();
+        assert!(!svg.contains("<foreignObject"), "{svg}");
+        assert!(svg.contains(">Hello</text>"), "{svg}");
+    }
+
+    let options = br#"{"svg":{"pipeline":"parity"}}"#;
+    let payload: Value = serde_json::from_slice(&render_svg_json(source, options)).unwrap();
+    assert_success_envelope(&payload, RENDER_OPERATION);
+    let svg = payload["data"]["svg"].as_str().unwrap();
+    assert!(svg.contains("<foreignObject"), "{svg}");
+}
+
+#[cfg(all(feature = "layout-dagre", feature = "diagram-flowchart"))]
+#[test]
+fn resvg_safe_static_keeps_classic_flowchart_body_and_elides_unused_rules() {
+    let source = b"flowchart TD\nA[Start] --> B{Ready?}\nB -->|Yes| C[Done]";
+    let render = |pipeline| {
+        let options = json!({
+            "site_config": {"layout": "dagre", "theme": "redux-color", "look": "classic"},
+            "svg": {"diagram_id": "typst-static", "pipeline": pipeline}
+        });
+        let payload: Value =
+            serde_json::from_slice(&render_svg_json(source, options.to_string().as_bytes()))
+                .unwrap();
+        assert_success_envelope(&payload, RENDER_OPERATION);
+        payload["data"]["svg"].as_str().unwrap().to_owned()
+    };
+    let full = render("resvg-safe-full");
+    let compact = render("resvg-safe");
+    let (full_style, full_body) = full.split_once("</style>").unwrap();
+    let (compact_style, compact_body) = compact.split_once("</style>").unwrap();
+    assert_eq!(compact_body, full_body);
+    assert!(compact_body.contains(">Ready?</text>"));
+    assert!(!compact.contains("<foreignObject"));
+    assert!(full_style.contains("data-color-id=\"color-0\""));
+    assert!(!compact_style.contains("data-color-id=\"color-0\""));
+    assert!(
+        compact.len() * 5 < full.len() * 3,
+        "{} bytes vs {} bytes",
+        compact.len(),
+        full.len()
+    );
+}
+
 #[cfg(feature = "svg")]
 #[test]
 fn render_svg_json_keeps_issue_89_typography_in_the_resvg_safe_transport() {
@@ -1077,7 +1141,7 @@ fn render_svg_json_mindmap_uses_default_and_explicit_layout_work_allowances() {
             "profile": "constrained",
             "limits": { "max_layout_work_units": 20_000_000 }
         },
-        "svg": { "diagram_id": "typst-mindmap-layout-work" }
+        "svg": { "diagram_id": "typst-mindmap-layout-work", "pipeline": "resvg-safe" }
     }))
     .unwrap();
     let raised: Value = serde_json::from_slice(&render_svg_json(source.as_bytes(), &options))

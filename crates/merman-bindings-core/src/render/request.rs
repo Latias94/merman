@@ -491,7 +491,7 @@ impl RenderOperationConfig {
         }
 
         let mut svg_options = merman::svg::SvgRenderOptions::default();
-        let mut static_generation = false;
+        let mut generation = None;
         if let Some(svg) = options.svg.as_ref() {
             svg_options.diagram_id.clone_from(&svg.diagram_id);
             if let Some(viewbox_padding) = svg.viewbox_padding {
@@ -502,7 +502,7 @@ impl RenderOperationConfig {
                 output.preset = match normalize_option(raw_pipeline).as_str() {
                     "parity" => merman::svg::SvgPipelinePreset::Parity,
                     "static" => {
-                        static_generation = true;
+                        generation = Some(SvgGeneration::Static);
                         merman::svg::SvgPipelinePreset::Parity
                     }
                     "readable" => merman::svg::SvgPipelinePreset::Readable,
@@ -527,8 +527,8 @@ impl RenderOperationConfig {
             }
         }
         let pipeline = output.pipeline();
-        let pipeline = if static_generation {
-            pipeline.with_generation(SvgGeneration::Static)
+        let pipeline = if let Some(generation) = generation {
+            pipeline.with_generation(generation)
         } else {
             pipeline
         };

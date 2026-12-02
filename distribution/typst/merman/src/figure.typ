@@ -1,22 +1,11 @@
-#import "options.typ": choose-value, dictionary-or-none, profile-field
+#import "options.typ": dictionary-or-none, profile-field
 #import "render.typ": mermaid
 
-#let figure-field(figure-profile, key, alt: none) = {
-  let figure-profile = dictionary-or-none(figure-profile, "merman figure profile")
-  if figure-profile == none {
-    none
-  } else if key in figure-profile {
-    figure-profile.at(key)
-  } else if alt != none and alt in figure-profile {
-    figure-profile.at(alt)
-  } else {
-    none
-  }
-}
+#let _unset = (merman-unset: true)
 
 #let figure-caption(caption, caption-position, caption-separator) = {
-  if caption == none {
-    none
+  if caption == none or (type(caption) == content and caption.func() == figure.caption) {
+    caption
   } else if caption-position != none and caption-separator != none {
     figure.caption(position: caption-position, separator: caption-separator, caption)
   } else if caption-position != none {
@@ -28,84 +17,34 @@
   }
 }
 
-#let build-figure-options(
-  profile,
-  caption,
-  placement,
-  scope,
-  supplement,
-  numbering,
-  outlined,
-  gap,
-  caption-position,
-  caption-separator,
-) = {
-  let figure-profile = profile-field(profile, "figure")
-  let placement = choose-value(figure-field(figure-profile, "placement"), placement)
-  let scope = choose-value(figure-field(figure-profile, "scope"), scope)
-  let supplement = choose-value(figure-field(figure-profile, "supplement"), supplement)
-  let numbering = choose-value(figure-field(figure-profile, "numbering"), numbering)
-  let outlined = choose-value(figure-field(figure-profile, "outlined"), outlined)
-  let gap = choose-value(figure-field(figure-profile, "gap"), gap)
-  let caption-position = choose-value(
-    figure-field(figure-profile, "caption-position", alt: "caption_position"),
-    caption-position,
-  )
-  let caption-separator = choose-value(
-    figure-field(figure-profile, "caption-separator", alt: "caption_separator"),
-    caption-separator,
-  )
-
-  let caption = figure-caption(caption, caption-position, caption-separator)
-  let out = if caption != none {
-    (caption: caption)
-  } else {
-    (:)
+#let build-figure-options(profile, caption, direct) = {
+  let defaults = dictionary-or-none(profile-field(profile, "figure"), "merman figure profile")
+  let out = (:)
+  for (key, value) in direct {
+    let value = if value == _unset and defaults != none {
+      defaults.at(key, default: defaults.at(key.replace("-", "_"), default: _unset))
+    } else { value }
+    if value != _unset { out.insert(key, value) }
   }
-  let out = if placement != none {
-    (: ..out, placement: placement)
-  } else {
-    out
-  }
-  let out = if scope != none {
-    (: ..out, scope: scope)
-  } else {
-    out
-  }
-  let out = if supplement != none {
-    (: ..out, supplement: supplement)
-  } else {
-    out
-  }
-  let out = if numbering != none {
-    (: ..out, numbering: numbering)
-  } else {
-    out
-  }
-  let out = if outlined != none {
-    (: ..out, outlined: outlined)
-  } else {
-    out
-  }
-  if gap != none {
-    (: ..out, gap: gap)
-  } else {
-    out
-  }
+  let position = out.remove("caption-position", default: none)
+  let separator = out.remove("caption-separator", default: none)
+  if caption != none { out.insert("caption", figure-caption(caption, position, separator)) }
+  out
 }
 
 #let mermaid-figure(
   source,
   caption: none,
   document-context: false,
-  placement: none,
-  scope: none,
-  supplement: none,
-  numbering: none,
-  outlined: none,
-  gap: none,
-  caption-position: none,
-  caption-separator: none,
+  kind: _unset,
+  placement: _unset,
+  scope: _unset,
+  supplement: _unset,
+  numbering: _unset,
+  outlined: _unset,
+  gap: _unset,
+  caption-position: _unset,
+  caption-separator: _unset,
   profile: none,
   width: auto,
   height: auto,
@@ -127,17 +66,16 @@
     error-mode: error-mode,
     ..args,
   )
-  let resolved-figure-options = build-figure-options(
-    profile,
-    caption,
-    placement,
-    scope,
-    supplement,
-    numbering,
-    outlined,
-    gap,
-    caption-position,
-    caption-separator,
-  )
+  let resolved-figure-options = build-figure-options(profile, caption, (
+    kind: kind,
+    placement: placement,
+    scope: scope,
+    supplement: supplement,
+    numbering: numbering,
+    outlined: outlined,
+    gap: gap,
+    caption-position: caption-position,
+    caption-separator: caption-separator,
+  ))
   figure(diagram, ..resolved-figure-options)
 }

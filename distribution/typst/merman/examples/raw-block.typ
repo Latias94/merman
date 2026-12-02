@@ -2,7 +2,6 @@
 
 #show raw.where(lang: "mermaid"): show-mermaid-blocks(
   document-context: true,
-  width: 100%,
   alt: "A Mermaid diagram rendered from a raw block",
 )
 

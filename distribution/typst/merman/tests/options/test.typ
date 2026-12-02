@@ -53,10 +53,38 @@
 
 #let opaque = (version: 4, theme: (preset: "studio", appearance: "dark"))
 #for config in (
-  render-config(options: opaque, theme: "ignored", appearance: "ignored", background: "ignored"),
-  render-config(profile: mermaid-profile(options: opaque), theme: "ignored", appearance: "ignored"),
+  render-config(options: opaque),
+  render-config(profile: mermaid-profile(options: opaque)),
 ) {
-  assert.eq(config.binding_options, opaque, message: "raw options must bypass all theme shorthands")
+  assert.eq(config.binding_options, opaque)
+  assert(not config.infer_context_width)
 }
+
+#let typed = render-config(
+  theme: "base",
+  background: luma(20),
+  typography: (size: 12pt),
+  site-config: (themeVariables: (primaryColor: rgb("#111827"), primaryTextColor: white)),
+  profile: mermaid-profile(layout: (screen_available_width: 14cm), container-height: 90pt),
+  layout: (container_width: 36pt, adaptation: "none"),
+  container-width: 72pt,
+).binding_options
+#assert.eq(typed.background, luma(20).to-hex())
+#assert.eq(typed.site_config.themeVariables, (
+  primaryColor: "#111827",
+  primaryTextColor: "#ffffff",
+  fontSize: "16px",
+))
+#assert.eq(typed.layout, (
+  screen_available_width: (14cm).pt() * (96 / 72),
+  container_width: 96,
+  container_height: 120,
+  adaptation: "none",
+))
+#assert.eq(render-config(background: "none").binding_options.background, "transparent")
+#assert.eq(
+  render-config(options: (background: white, layout: (container_width: 72pt))).binding_options,
+  (background: "#ffffff", layout: (container_width: 96)),
+)
 
 Options contract fixture passed.

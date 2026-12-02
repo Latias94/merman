@@ -53,10 +53,6 @@
 
 #let raw-options-result = mermaid-result(
   source,
-  profile: invalid-profile,
-  environment: "invalid-direct-environment",
-  text-measurement: "invalid-direct-text",
-  math-renderer: "invalid-direct-math",
   options: (
     version: 4,
     environment: (
@@ -65,21 +61,7 @@
     ),
   ),
 )
-#assert(raw-options-result.ok, message: "raw options should bypass every high-level environment field")
-
-#let raw-options-with-invalid-typography = mermaid-result(
-  source,
-  profile: mermaid-profile(typography: (unsupported: true)),
-  typography: (also-unsupported: true),
-  options: (
-    version: 4,
-    svg: (pipeline: "readable"),
-  ),
-)
-#assert(
-  raw-options-with-invalid-typography.ok,
-  message: "raw options should bypass invalid profile and direct typography shorthands",
-)
+#assert(raw-options-result.ok, message: "raw options should accept binding environment fields")
 
 #let invalid-text-result = mermaid-result(source, text-measurement: "typst-font-assets")
 #assert(not invalid-text-result.ok, message: "an unknown text measurement profile must fail closed")

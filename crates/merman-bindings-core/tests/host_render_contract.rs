@@ -523,19 +523,68 @@ fn bindings_apply_explicit_light_and_dark_configuration_to_reported_paint_surfac
                             .contains("with icon")
                     })
                     .unwrap();
-                let background = fallback
-                    .descendants()
-                    .find(|node| {
-                        node.has_tag_name("rect") && node.attribute("fill") != Some("none")
-                    })
-                    .unwrap();
-                assert_eq!(background.attribute("fill"), Some(canvas));
+                // ResvgSafe emits static SVG, which intentionally omits blank `.labelBkg`
+                // cutouts for unregistered external font icons while preserving label text fill.
+                assert!(
+                    fallback
+                        .descendants()
+                        .find(|node| {
+                            node.has_tag_name("rect") && node.attribute("fill") != Some("none")
+                        })
+                        .is_none(),
+                    "unregistered mindmap icon should omit blank labelBkg rect in static resvg-safe SVG"
+                );
                 let label = fallback
                     .descendants()
                     .find(|node| node.has_tag_name("text"))
                     .unwrap();
                 assert_eq!(explicit_fill(label), text);
                 assert!(!svg.contains("rgba(232, 232, 232, 0.5)"));
+
+                // When the referenced Iconify icon pack is registered, static resvg-safe output
+                // paints the configured `.labelBkg` canvas fill behind the resolved icon label.
+                const MINDMAP_ICONIFY: &str = "mindmap\nroot\n  child[Square]\n    plain\n    with icon\n    ::icon(mdi:fire)";
+                let mdi_pack =
+                    br#"{"prefix":"mdi","icons":{"fire":{"body":"<path d=\"M0 0H16V16H0z\"/>"}}}"#;
+                let registry = merman_bindings_core::build_icon_registry([
+                    merman_bindings_core::IconPack::new(mdi_pack),
+                ])
+                .unwrap();
+                let services =
+                    merman_bindings_core::BindingEngineServices::new().with_icon_registry(registry);
+                let engine = merman_bindings_core::BindingEngine::from_options_and_services(
+                    &serde_json::to_vec(&opts).unwrap(),
+                    services,
+                )
+                .unwrap();
+                let registered_svg =
+                    String::from_utf8(engine.render_svg(MINDMAP_ICONIFY.as_bytes()).unwrap())
+                        .unwrap();
+                let registered_doc = roxmltree::Document::parse(&registered_svg).unwrap();
+                let registered_fallback = registered_doc
+                    .descendants()
+                    .filter(|node| node.attribute("data-merman-foreignobject") == Some("fallback"))
+                    .map(|node| fallback_content(&registered_doc, node))
+                    .find(|node| {
+                        node.descendants()
+                            .filter_map(|part| part.text().filter(|_| part.is_text()))
+                            .collect::<String>()
+                            .contains("with icon")
+                    })
+                    .unwrap();
+                let background = registered_fallback
+                    .descendants()
+                    .find(|node| {
+                        node.has_tag_name("rect") && node.attribute("fill") != Some("none")
+                    })
+                    .unwrap();
+                assert_eq!(background.attribute("fill"), Some(canvas));
+                let registered_label = registered_fallback
+                    .descendants()
+                    .find(|node| node.has_tag_name("text"))
+                    .unwrap();
+                assert_eq!(explicit_fill(registered_label), text);
+                assert!(!registered_svg.contains("rgba(232, 232, 232, 0.5)"));
             }
         }
     }

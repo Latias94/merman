@@ -17,20 +17,20 @@
 )
 #let failed-result = mermaid-result("flowchart TD\n  A -->")
 
-Analysis schema: `#analysis.version`
+Analysis schema: #raw(str(analysis.version))
 
-Analysis valid: `#analysis.valid`
+Analysis valid: #raw(repr(analysis.valid))
 
-Render result: `#render-result.code_name`
+Render result: #raw(render-result.code_name)
 
-Failed render result: `#failed-result.code_name`
+Failed render result: #raw(failed-result.code_name)
 
 #mermaid(
   source,
   width: 95%,
   id: "typst-options-demo",
   scale: 1.05,
-  background: "#f8fafc",
+  background: rgb("#f8fafc"),
   theme: "base",
   site-config: (themeVariables: (
       primaryColor: "#0f172a",
@@ -44,9 +44,7 @@ Failed render result: `#failed-result.code_name`
 
 SVG starts with:
 
-```text
-#svg.slice(0, 80)
-```
+#raw(svg.slice(0, 80), block: true)
 
 Diagram errors can stay visible in drafts:
 

@@ -1,5 +1,12 @@
-#import "theme.typ": export-theme-preset, theme-catalog
-#import "units.typ": canonical-css-px-string, css-px-number-string, typst-length-to-css-px
+#import "theme.typ": native-theme-selection, theme-catalog
+#import "units.typ": binding-value, canonical-css-px-string, css-px-number-string, typst-length-to-css-px
+
+#let render-keys = (
+  "site-config", "typography", "theme", "appearance", "theme-precedence", "pipeline",
+  "id", "diagram-id", "background", "layout", "environment", "drop-native-duplicate-fallbacks",
+  "text-measurement", "math-renderer", "container-width", "container-height",
+  "fixed-today", "fixed-local-offset-minutes", "resources", "max-layout-work-units", "max-source-bytes",
+)
 
 #let dictionary-or-none(value, name) = {
   if value == none {
@@ -92,7 +99,29 @@
         panic("merman profile field `" + key + "` was removed; use `theme`, `appearance`, or `site-config`")
       }
     }
+    let allowed = ("options", "figure") + render-keys + render-keys.map(key => key.replace("-", "_"))
+    for key in profile.keys() {
+      if key not in allowed { panic("unsupported merman profile field: `" + key + "`") }
+    }
     profile
+  }
+}
+
+#let render-shorthands(args) = {
+  if args.pos().len() > 0 { panic("merman render settings must be named arguments") }
+  let fields = args.named()
+  for key in fields.keys() {
+    if key not in render-keys { panic("unexpected argument: " + key) }
+  }
+  fields.pairs().filter(pair => pair.last() != none).to-dict()
+}
+
+#let check-raw-options(options, fields, document-context: false) = {
+  if options == none { return }
+  let conflicts = render-keys.filter(key => key in fields)
+  if document-context { conflicts.push("document-context") }
+  if conflicts.len() > 0 {
+    panic("merman `options` cannot be combined with render shorthands: " + conflicts.join(", "))
   }
 }
 
@@ -128,7 +157,7 @@
   } else if type(size) == length {
     typst-length-to-css-px(size, name: "merman typography size")
   } else if type(size) == int or type(size) == float {
-    let validated = css-px-number-string(size, name: "merman typography size")
+    let _ = css-px-number-string(size, name: "merman typography size")
     size
   } else {
     panic("merman typography size must be a CSS px string, absolute Typst length, or pixel number")
@@ -147,7 +176,11 @@
 }
 
 #let context-text-style(font-family, font-size) = {
-  text-style-from-font(font-family, font-size)
+  let style = text-style-from-font(font-family, font-size)
+  if style != none and "font_size_px" in style {
+    style.font_size_px = calc.clamp(style.font_size_px, 10, 24)
+  }
+  style
 }
 
 #let field3(dict, a, b, c) = {
@@ -182,28 +215,22 @@
         panic("unsupported merman typography key: " + key)
       }
     }
-    text-style-from-font(
+    let style = text-style-from-font(
       field3(typography, "font", "font-family", "font_family"),
       field3(typography, "size", "font-size", "font_size"),
     )
+    if style != none and "font_size_px" in style and not (10 <= style.font_size_px and style.font_size_px <= 24) {
+      panic("merman typography size must be between 10 and 24 CSS px (7.5pt to 18pt)")
+    }
+    style
   }
 }
 
-#let merged-typography-style(context-text-style, profile-typography, typography, native: false) = {
-  let out = context-text-style
-  if native and out != none {
-    // Keep inferred document typography within the Theme v2 patch bounds.
-    if out.at("font_stack", default: ()).len() > 8 {
-      out.font_stack = out.font_stack.slice(0, 8)
-    }
-    if "font_size_px" in out { out.font_size_px = calc.clamp(out.font_size_px, 10, 24) }
-  }
-  let out = merge-dict(out, typography-text-style(profile-typography), "merman typography")
-  let out = merge-dict(out, typography-text-style(typography), "merman typography")
-  if out != none and out.at("font_stack", default: ()).any(font => font.trim() == "") {
+#let checked-text-style(style) = {
+  if style.at("font_stack", default: ()).any(font => font.trim() == "") {
     panic("merman typography font names must not be empty or whitespace")
   }
-  out
+  style
 }
 
 #let css-font-family(font) = {
@@ -230,11 +257,11 @@
 }
 
 #let apply-mermaid-style(site-config, theme, text-style) = {
-  if theme == none and text-style == none { return site-config }
+  if theme == none and text-style.len() == 0 { return site-config }
 
   let config = if site-config == none { (:) } else { site-config }
   if theme != none { config.insert("theme", theme) }
-  if text-style != none {
+  if text-style.len() > 0 {
     let variables = dictionary-or-none(
       config.at("themeVariables", default: none),
       "merman site-config.themeVariables",
@@ -253,271 +280,163 @@
   config
 }
 
-#let native-body-family(document, patch) = {
-  if "body_family" in patch { return patch.body_family }
-  let base = document.at("extends", default: none)
-  if type(base) != str or base.trim() == "" { return "sans" }
-  let preset = export-theme-preset(base)
-  preset.at("typography", default: (:)).at("body_family", default: "sans")
-}
-
-#let native-theme-selection(theme, appearance, text-style) = {
-  if type(theme) == str and text-style == none {
-    return if appearance == none { theme } else { (preset: theme, appearance: appearance) }
-  }
-
-  let document = if type(theme) == str { (schema_version: 2, extends: theme) } else { theme }
-  // A missing field starts a patch. Explicit values retain Theme v2 validation.
-  let patch = document.at("typography", default: (:))
-  if text-style != none and type(patch) == dictionary {
-    if "font_stack" in text-style {
-      let role = native-body-family(document, patch)
-      let fallbacks = (sans: "sans-serif", serif: "serif", mono: "monospace")
-      if type(role) == str and role in fallbacks {
-        let stack = text-style.font_stack
-        if stack.len() == 1 { stack.push(fallbacks.at(role)) }
-        patch.insert(role, stack)
-      }
+#let build-group-options(name, shorthands, profile, direct) = {
+  let out = (:)
+  for fields in (profile, direct) {
+    let group = fields.at(name, default: none)
+    if group != none { out = merge-dict(out, group, "merman " + name) }
+    for (key, wire-key) in shorthands {
+      if key in fields { out.insert(wire-key, fields.at(key)) }
     }
-    if "font_size_px" in text-style { patch.insert("base_size_px", text-style.font_size_px) }
-    document.insert("typography", patch)
   }
-  if appearance == none { document } else { (document: document, appearance: appearance) }
+  out
 }
 
-#let build-layout-options(
-  layout,
-  container-width,
-  container-height,
-  base-layout: none,
-) = {
-  if layout != none {
-    layout
-  } else {
-    let out = if base-layout != none {
-      dictionary-or-none(base-layout, "merman layout")
-    } else {
-      (:)
-    }
-    let out = if container-width != none {
-      (: ..out, container_width: container-width)
-    } else {
-      out
-    }
-    let out = if container-height != none {
-      (: ..out, container_height: container-height)
-    } else {
-      out
-    }
-    out
-  }
-}
-
-#let layout-container-width(layout) = {
-  let layout = dictionary-or-none(layout, "merman layout")
-  if layout != none and "container_width" in layout {
-    layout.at("container_width")
-  } else {
-    none
-  }
-}
-
-#let build-environment-options(
-  environment,
-  text-measurement,
-  math-renderer,
-  base-environment: none,
-) = {
-  let out = merge-dict(base-environment, environment, "merman environment")
-  let out = if text-measurement != none {
-    let out = if out == none { (:) } else { out }
-    (: ..out, text_measurement: text-measurement)
-  } else {
-    out
-  }
-  if math-renderer != none {
-    let out = if out == none { (:) } else { out }
-    (: ..out, math_renderer: math-renderer)
-  } else {
-    out
-  }
-}
-
-#let mermaid-profile(
-  options: none,
-  site-config: none,
-  typography: none,
-  theme: none,
-  appearance: none,
-  pipeline: none,
-  id: none,
-  diagram-id: none,
-  background: none,
-  layout: none,
-  environment: none,
-  drop-native-duplicate-fallbacks: none,
-  text-measurement: none,
-  math-renderer: none,
-  container-width: none,
-  container-height: none,
-  fixed-today: none,
-  fixed-local-offset-minutes: none,
-  figure: none,
-) = {
-  (
-    options: options,
-    site-config: site-config,
-    typography: typography,
-    theme: theme,
-    appearance: appearance,
-    pipeline: pipeline,
-    id: id,
-    diagram-id: diagram-id,
-    background: background,
-    layout: layout,
-    environment: environment,
-    drop-native-duplicate-fallbacks: drop-native-duplicate-fallbacks,
-    text-measurement: text-measurement,
-    math-renderer: math-renderer,
-    container-width: container-width,
-    container-height: container-height,
-    fixed-today: fixed-today,
-    fixed-local-offset-minutes: fixed-local-offset-minutes,
-    figure: figure,
+#let build-layout-options(profile, direct) = {
+  build-group-options(
+    "layout",
+    (container-width: "container_width", container-height: "container_height"),
+    profile,
+    direct,
   )
+}
+
+#let build-resource-options(profile, direct) = {
+  let out = (:)
+  let limits = (:)
+  let shorthands = (max-layout-work-units: "max_layout_work_units", max-source-bytes: "max_source_bytes")
+  for fields in (profile, direct) {
+    let resources = dictionary-or-none(fields.at("resources", default: none), "merman resources")
+    if resources != none {
+      out = (: ..out, ..resources)
+      limits = merge-dict(limits, resources.at("limits", default: none), "merman resources.limits")
+    }
+    for (key, wire-key) in shorthands {
+      if key in fields { limits.insert(wire-key, fields.at(key)) }
+    }
+  }
+  if limits.len() > 0 { out.insert("limits", limits) }
+  out
+}
+
+#let mermaid-profile(options: none, figure: none, ..args) = {
+  let fields = render-shorthands(args)
+  check-raw-options(options, fields)
+  (: ..fields, options: options, figure: figure)
 }
 
 #let render-config(
   options: none,
   profile: none,
-  typography: none,
+  use-document-context: false,
+  context-dark: false,
   context-text-style: none,
-  site-config: none,
-  theme: none,
-  appearance: none,
-  pipeline: none,
-  id: none,
-  diagram-id: none,
-  background: none,
-  layout: none,
-  environment: none,
-  drop-native-duplicate-fallbacks: none,
-  text-measurement: none,
-  math-renderer: none,
-  container-width: none,
-  container-height: none,
-  fixed-today: none,
-  fixed-local-offset-minutes: none,
+  ..args,
 ) = {
   let profile = validated-profile(profile)
+  let direct = render-shorthands(args)
+  let defaults = render-keys.map(key => (
+    key,
+    profile-field(profile, key, alt: key.replace("-", "_")),
+  )).filter(pair => pair.last() != none).to-dict()
   let raw-options = choose-value(profile-field(profile, "options"), options)
   if raw-options != none {
-    (binding_options: raw-options, infer_context_width: false)
-  } else {
-    let appearance = choose-value(
-      if theme == none { profile-field(profile, "appearance") } else { none },
-      appearance,
+    check-raw-options(
+      raw-options,
+      (: ..defaults, ..direct),
+      document-context: use-document-context or context-text-style != none or context-dark,
     )
-    let theme = choose-value(profile-field(profile, "theme"), theme)
-    if theme != none and type(theme) != dictionary and (type(theme) != str or theme.trim() == "") {
-      panic("merman theme must be a non-empty theme ID or a ThemeDocumentV2 dictionary")
-    }
-    if appearance != none and not ("light", "dark").contains(appearance) {
-      panic("merman appearance must be `light` or `dark`")
-    }
-    let classic-theme = if (
-      type(theme) == str and theme != "none" and theme-catalog().mermaid_themes.contains(theme)
-    ) {
-      theme
-    } else { none }
-    let native = theme != none and theme != "none" and classic-theme == none
-    if appearance != none and not native {
-      panic("merman appearance requires a Merman theme preset or document")
-    }
-    let profile-layout = profile-field(profile, "layout")
-    let profile-environment = profile-field(profile, "environment")
-    let profile-text-measurement = profile-field(profile, "text-measurement")
-    let profile-math-renderer = profile-field(profile, "math-renderer")
-
-    let site-config = dictionary-or-none(
-      choose-value(profile-field(profile, "site-config", alt: "site_config"), site-config),
-      "merman site-config",
-    )
-    let pipeline = choose-value(profile-field(profile, "pipeline"), pipeline, default: "resvg-safe")
-    let profile-id = profile-field(profile, "id")
-    let profile-diagram-id = profile-field(profile, "diagram-id", alt: "diagram_id")
-    let background = choose-value(profile-field(profile, "background"), background)
-    let drop-native-duplicate-fallbacks = choose-value(
-      profile-field(
-        profile,
-        "drop-native-duplicate-fallbacks",
-        alt: "drop_native_duplicate_fallbacks",
-      ),
-      drop-native-duplicate-fallbacks,
-    )
-    let container-width = choose-value(
-      profile-field(profile, "container-width", alt: "container_width"),
-      container-width,
-    )
-    let container-height = choose-value(
-      profile-field(profile, "container-height", alt: "container_height"),
-      container-height,
-    )
-    let fixed-today = choose-value(profile-field(profile, "fixed-today", alt: "fixed_today"), fixed-today)
-    let fixed-local-offset-minutes = choose-value(
-      profile-field(profile, "fixed-local-offset-minutes", alt: "fixed_local_offset_minutes"),
-      fixed-local-offset-minutes,
-    )
-    let text-style = merged-typography-style(
-      context-text-style,
-      profile-field(profile, "typography"),
-      typography,
-      native: native,
-    )
-    let binding-options = (
-      version: 4,
-      fixed_today: fixed-today,
-      fixed_local_offset_minutes: fixed-local-offset-minutes,
-      site_config: apply-mermaid-style(site-config, classic-theme, if native { none } else { text-style }),
-      layout: build-layout-options(
-        layout,
-        container-width,
-        container-height,
-        base-layout: profile-layout,
-      ),
-      environment: build-environment-options(
-        environment,
-        text-measurement,
-        math-renderer,
-        base-environment: build-environment-options(
-          profile-environment,
-          profile-text-measurement,
-          profile-math-renderer,
-        ),
-      ),
-      svg: (
-        diagram_id: resolve-diagram-id(
-          profile-id,
-          profile-diagram-id,
-          id,
-          diagram-id,
-        ),
-        pipeline: pipeline,
-        drop_native_duplicate_fallbacks: drop-native-duplicate-fallbacks,
-      ),
-    )
-    if native {
-      binding-options.insert("theme", native-theme-selection(theme, appearance, text-style))
-    }
-    if background != none { binding-options.insert("background", background) }
-    (
-      binding_options: binding-options,
-      infer_context_width: (
-        type(binding-options.layout) == dictionary
-          and layout-container-width(binding-options.layout) == none
-      ),
+    return (
+      binding_options: binding-value(raw-options),
+      infer_context_width: false,
+      preset_origin: none,
     )
   }
+
+  let value = key => direct.at(key, default: defaults.at(key, default: none))
+  let theme-modifier = key => direct.at(
+    key,
+    default: if "theme" not in direct { defaults.at(key, default: none) },
+  )
+  let theme = value("theme")
+  let appearance = theme-modifier("appearance")
+  let precedence = theme-modifier("theme-precedence")
+  if theme != none and type(theme) != dictionary and (type(theme) != str or theme.trim() == "") {
+    panic("merman theme must be a non-empty theme ID, Theme v2 document, or theme selection dictionary")
+  }
+  if appearance != none and appearance not in ("light", "dark") {
+    panic("merman appearance must be `light` or `dark`")
+  }
+  if precedence != none and precedence not in ("host", "source") {
+    panic("merman theme-precedence must be `host` or `source`")
+  }
+  let classic-theme = if type(theme) == str and theme-catalog().mermaid_themes.contains(theme) { theme }
+  let native = theme != none and theme != "none" and classic-theme == none
+  if not native {
+    if appearance != none { panic("merman appearance requires a Merman theme preset or document") }
+    if precedence != none { panic("merman theme-precedence requires a Merman theme preset or document") }
+  }
+
+  let site-config = dictionary-or-none(value("site-config"), "merman site-config")
+  let inferred = if context-text-style == none { (:) } else { checked-text-style(context-text-style) }
+  let explicit = checked-text-style(merge-dict(
+    merge-dict((:), typography-text-style(defaults.at("typography", default: none)), "merman typography"),
+    typography-text-style(direct.at("typography", default: none)),
+    "merman typography",
+  ))
+  let background = value("background")
+  if background == "none" { background = "transparent" }
+  if context-dark and not native {
+    let name = if classic-theme != none { classic-theme } else if site-config != none {
+      site-config.at("theme", default: none)
+    }
+    let dark-variants = (default: "dark", neo: "neo-dark", redux: "redux-dark", redux-color: "redux-dark-color")
+    if name == none {
+      classic-theme = "redux-dark-color"
+    } else if type(name) == str and name in dark-variants {
+      classic-theme = dark-variants.at(name)
+    } else if background == none and name in ("base", "forest", "neutral") {
+      background = white
+    }
+  }
+  let layout = build-layout-options(defaults, direct)
+  let resources = build-resource-options(defaults, direct)
+  let binding-options = (
+    version: 4,
+    fixed_today: value("fixed-today"),
+    fixed_local_offset_minutes: value("fixed-local-offset-minutes"),
+    site_config: apply-mermaid-style(site-config, classic-theme, if native { (:) } else { (: ..inferred, ..explicit) }),
+    layout: layout,
+    environment: build-group-options(
+      "environment",
+      (text-measurement: "text_measurement", math-renderer: "math_renderer"),
+      defaults,
+      direct,
+    ),
+    svg: (
+      diagram_id: resolve-diagram-id(
+        defaults.at("id", default: none),
+        defaults.at("diagram-id", default: none),
+        direct.at("id", default: none),
+        direct.at("diagram-id", default: none),
+      ),
+      pipeline: choose-value(none, value("pipeline"), default: "resvg-safe"),
+      drop_native_duplicate_fallbacks: value("drop-native-duplicate-fallbacks"),
+    ),
+  )
+  let preset-origin = none
+  if native {
+    let selection = native-theme-selection(theme, appearance, precedence, context-dark, inferred, explicit)
+    binding-options.insert("theme", selection.theme)
+    preset-origin = selection.at("preset_origin", default: none)
+  }
+  if background != none { binding-options.insert("background", background) }
+  if resources.len() > 0 { binding-options.insert("resources", resources) }
+  (
+    binding_options: binding-value(binding-options),
+    infer_context_width: layout.at("container_width", default: none) == none,
+    preset_origin: preset-origin,
+  )
 }
 
 #let config-with-context-width(config, width) = {
