@@ -300,11 +300,30 @@ impl RunContext {
     }
 }
 
+/// Abstracts locked stdin access so `InterruptibleStdin` keeps process `io::Stdin`
+/// locking semantics in production while remaining directly unit-testable with mock
+/// readers.
+trait StdinSource: Send + 'static {
+    type Reader<'a>: Read
+    where
+        Self: 'a;
+
+    fn lock_reader(&mut self) -> Self::Reader<'_>;
+}
+
+impl StdinSource for io::Stdin {
+    type Reader<'a> = io::StdinLock<'a>;
+
+    fn lock_reader(&mut self) -> Self::Reader<'_> {
+        self.lock()
+    }
+}
+
 /// Reads process stdin either directly (zero extra OS thread when no timeout or
 /// cooperative interrupt pump is required) or via a lazy background pump that
 /// recycles a 64 KiB read buffer so deadlines and cancellation remain responsive.
-struct InterruptibleStdin {
-    source: Option<io::Stdin>,
+struct InterruptibleStdin<R = io::Stdin> {
+    source: Option<R>,
     #[cfg(any(feature = "svg", feature = "ascii"))]
     interruptible: Arc<AtomicBool>,
     receiver: Option<Receiver<StdinEvent>>,
@@ -314,11 +333,23 @@ struct InterruptibleStdin {
     start_failed: bool,
 }
 
-impl InterruptibleStdin {
+impl InterruptibleStdin<io::Stdin> {
     #[cfg(any(feature = "svg", feature = "ascii"))]
     fn new(interruptible: Arc<AtomicBool>) -> Self {
+        Self::with_source(io::stdin(), interruptible)
+    }
+
+    #[cfg(not(any(feature = "svg", feature = "ascii")))]
+    fn new(interruptible: ()) -> Self {
+        Self::with_source(io::stdin(), interruptible)
+    }
+}
+
+impl<R: StdinSource> InterruptibleStdin<R> {
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    fn with_source(source: R, interruptible: Arc<AtomicBool>) -> Self {
         Self {
-            source: Some(io::stdin()),
+            source: Some(source),
             interruptible,
             receiver: None,
             recycle: None,
@@ -329,9 +360,9 @@ impl InterruptibleStdin {
     }
 
     #[cfg(not(any(feature = "svg", feature = "ascii")))]
-    fn new(_interruptible: ()) -> Self {
+    fn with_source(source: R, _interruptible: ()) -> Self {
         Self {
-            source: Some(io::stdin()),
+            source: Some(source),
             receiver: None,
             recycle: None,
             pending: Vec::new(),
@@ -352,29 +383,43 @@ impl InterruptibleStdin {
     }
 
     fn read_direct(&mut self, destination: &mut [u8]) -> io::Result<usize> {
+        self.pending.clear();
+        self.pending_offset = 0;
         let source = self
             .source
             .as_mut()
             .ok_or_else(|| io::Error::other("stdin acquisition source is unavailable"))?;
         if destination.len() >= STDIN_READ_BUFFER_BYTES {
-            return source.lock().read(destination);
+            return source.lock_reader().read(destination);
         }
-        if self.pending.capacity() < STDIN_READ_BUFFER_BYTES {
-            self.pending
-                .reserve(STDIN_READ_BUFFER_BYTES - self.pending.capacity());
+        // Take `pending` out before zero-filling scratch capacity so an error
+        // (such as EINTR) or unwind can never leave unvalidated NUL bytes visible
+        // as buffered stdin data.
+        let mut buffer = std::mem::take(&mut self.pending);
+        if buffer.capacity() < STDIN_READ_BUFFER_BYTES {
+            buffer.reserve_exact(STDIN_READ_BUFFER_BYTES);
         }
-        self.pending.resize(STDIN_READ_BUFFER_BYTES, 0);
-        let count = source.lock().read(&mut self.pending)?;
-        self.pending.truncate(count);
-        self.pending_offset = 0;
-        if count == 0 {
-            return Ok(0);
+        buffer.resize(STDIN_READ_BUFFER_BYTES, 0);
+        let result = source.lock_reader().read(&mut buffer);
+        match result {
+            Ok(count) => {
+                buffer.truncate(count);
+                self.pending = buffer;
+                if count == 0 {
+                    return Ok(0);
+                }
+                Ok(copy_pending(
+                    &self.pending,
+                    &mut self.pending_offset,
+                    destination,
+                ))
+            }
+            Err(error) => {
+                buffer.clear();
+                self.pending = buffer;
+                Err(error)
+            }
         }
-        Ok(copy_pending(
-            &self.pending,
-            &mut self.pending_offset,
-            destination,
-        ))
     }
 
     fn start(&mut self) -> io::Result<()> {
@@ -410,7 +455,7 @@ impl InterruptibleStdin {
     }
 }
 
-impl Read for InterruptibleStdin {
+impl<R: StdinSource> Read for InterruptibleStdin<R> {
     fn read(&mut self, destination: &mut [u8]) -> io::Result<usize> {
         if destination.is_empty() {
             return Ok(0);
@@ -422,6 +467,8 @@ impl Read for InterruptibleStdin {
                 destination,
             ));
         }
+        self.pending.clear();
+        self.pending_offset = 0;
 
         if self.receiver.is_none() && !self.wants_pump() {
             return self.read_direct(destination);
@@ -464,14 +511,29 @@ enum StdinEvent {
     Error(io::Error),
 }
 
-fn pump_stdin(source: io::Stdin, sender: &SyncSender<StdinEvent>, recycle: &Receiver<Vec<u8>>) {
-    let mut source = source.lock();
+fn pump_stdin<R: StdinSource>(
+    mut source: R,
+    sender: &SyncSender<StdinEvent>,
+    recycle: &Receiver<Vec<u8>>,
+) {
+    let mut source = source.lock_reader();
     loop {
         let mut buffer = recycle
             .try_recv()
             .unwrap_or_else(|_| Vec::with_capacity(STDIN_READ_BUFFER_BYTES));
+        buffer.clear();
+        if buffer.capacity() < STDIN_READ_BUFFER_BYTES {
+            buffer.reserve_exact(STDIN_READ_BUFFER_BYTES);
+        }
         buffer.resize(STDIN_READ_BUFFER_BYTES, 0);
-        match source.read(&mut buffer) {
+        let result = loop {
+            match source.read(&mut buffer) {
+                Ok(count) => break Ok(count),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => break Err(error),
+            }
+        };
+        match result {
             Ok(0) => {
                 let _ = sender.send(StdinEvent::End);
                 break;
@@ -482,7 +544,6 @@ fn pump_stdin(source: io::Stdin, sender: &SyncSender<StdinEvent>, recycle: &Rece
                     break;
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => {
                 let _ = sender.send(StdinEvent::Error(error));
                 break;
@@ -497,4 +558,182 @@ fn copy_pending(pending: &[u8], offset: &mut usize, destination: &mut [u8]) -> u
     destination[..count].copy_from_slice(&pending[*offset..end]);
     *offset = end;
     count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    enum ReadStep {
+        Bytes(&'static [u8]),
+        Error(io::ErrorKind),
+        Eof,
+    }
+
+    struct ScriptedStdin {
+        steps: VecDeque<ReadStep>,
+    }
+
+    impl ScriptedStdin {
+        fn new(steps: impl IntoIterator<Item = ReadStep>) -> Self {
+            Self {
+                steps: steps.into_iter().collect(),
+            }
+        }
+    }
+
+    impl Read for ScriptedStdin {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.steps.pop_front() {
+                Some(ReadStep::Bytes(bytes)) => {
+                    let count = buf.len().min(bytes.len());
+                    buf[..count].copy_from_slice(&bytes[..count]);
+                    Ok(count)
+                }
+                Some(ReadStep::Error(kind)) => Err(io::Error::from(kind)),
+                Some(ReadStep::Eof) | None => Ok(0),
+            }
+        }
+    }
+
+    impl StdinSource for ScriptedStdin {
+        type Reader<'a> = &'a mut Self;
+
+        fn lock_reader(&mut self) -> Self::Reader<'_> {
+            self
+        }
+    }
+
+    fn new_direct_stdin(
+        steps: impl IntoIterator<Item = ReadStep>,
+    ) -> InterruptibleStdin<ScriptedStdin> {
+        let source = ScriptedStdin::new(steps);
+        #[cfg(any(feature = "svg", feature = "ascii"))]
+        {
+            InterruptibleStdin::with_source(source, Arc::new(AtomicBool::new(false)))
+        }
+        #[cfg(not(any(feature = "svg", feature = "ascii")))]
+        {
+            InterruptibleStdin::with_source(source, ())
+        }
+    }
+
+    #[test]
+    fn read_direct_eintr_leaves_pending_empty_and_injects_no_nul_bytes() {
+        let mut stdin = new_direct_stdin([
+            ReadStep::Error(io::ErrorKind::Interrupted),
+            ReadStep::Error(io::ErrorKind::Interrupted),
+            ReadStep::Bytes(b"flowchart LR\nA-->B\n"),
+            ReadStep::Eof,
+        ]);
+
+        let mut chunk = [0u8; 8];
+        for _ in 0..2 {
+            let err = stdin.read_direct(&mut chunk).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+            assert!(
+                stdin.pending.is_empty(),
+                "failed read_direct must leave pending empty"
+            );
+            assert_eq!(stdin.pending_offset, 0);
+        }
+
+        let mut collected = Vec::new();
+        loop {
+            match stdin.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => collected.extend_from_slice(&chunk[..n]),
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => panic!("unexpected read error: {err}"),
+            }
+        }
+        assert_eq!(collected, b"flowchart LR\nA-->B\n");
+        assert!(!collected.contains(&0));
+    }
+
+    #[test]
+    fn interruptible_stdin_read_retries_after_eintr_before_and_after_buffered_chunks() {
+        let mut stdin = new_direct_stdin([
+            ReadStep::Error(io::ErrorKind::Interrupted),
+            ReadStep::Bytes(b"hello "),
+            ReadStep::Error(io::ErrorKind::Interrupted),
+            ReadStep::Error(io::ErrorKind::WouldBlock),
+            ReadStep::Bytes(b"world!"),
+            ReadStep::Error(io::ErrorKind::Interrupted),
+            ReadStep::Eof,
+        ]);
+
+        let mut collected = Vec::new();
+        let mut chunk = [0u8; 4];
+        loop {
+            match stdin.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => collected.extend_from_slice(&chunk[..n]),
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    assert!(stdin.pending.is_empty());
+                    assert_eq!(stdin.pending_offset, 0);
+                }
+                Err(err) => panic!("unexpected read error: {err}"),
+            }
+        }
+
+        assert_eq!(collected, b"hello world!");
+        assert!(!collected.contains(&0));
+    }
+
+    #[test]
+    fn read_direct_reserves_full_buffer_capacity_from_smaller_initial_capacity() {
+        let mut stdin = new_direct_stdin([
+            ReadStep::Error(io::ErrorKind::Interrupted),
+            ReadStep::Bytes(b"ok"),
+            ReadStep::Eof,
+        ]);
+        stdin.pending = Vec::with_capacity(1_000);
+
+        let mut chunk = [0u8; 8];
+        let err = stdin.read(&mut chunk).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert!(stdin.pending.is_empty());
+        assert!(
+            stdin.pending.capacity() >= STDIN_READ_BUFFER_BYTES,
+            "expected capacity >= {STDIN_READ_BUFFER_BYTES}, got {}",
+            stdin.pending.capacity()
+        );
+
+        let n = stdin.read(&mut chunk).expect("retry should succeed");
+        assert_eq!(&chunk[..n], b"ok");
+        assert_eq!(stdin.read(&mut chunk).expect("eof"), 0);
+    }
+
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    #[test]
+    fn interruptible_stdin_pumped_mode_survives_eintr_without_nul_bytes() {
+        let source = ScriptedStdin::new([
+            ReadStep::Error(io::ErrorKind::Interrupted),
+            ReadStep::Bytes(b"pumped "),
+            ReadStep::Error(io::ErrorKind::Interrupted),
+            ReadStep::Bytes(b"stdin"),
+            ReadStep::Eof,
+        ]);
+        let mut stdin = InterruptibleStdin::with_source(source, Arc::new(AtomicBool::new(true)));
+
+        let mut collected = Vec::new();
+        let mut chunk = [0u8; 4];
+        loop {
+            match stdin.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => collected.extend_from_slice(&chunk[..n]),
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => panic!("unexpected pumped read error: {err}"),
+            }
+        }
+        assert_eq!(collected, b"pumped stdin");
+        assert!(!collected.contains(&0));
+    }
 }
