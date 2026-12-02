@@ -1030,10 +1030,10 @@ fn merge_self_loop_segment_fallback(id: String, mut segments: Vec<EdgeSegment>) 
 
 fn compact_self_loop_edges(
     segments: Vec<EdgeSegment>,
-    nodes: &[LayoutNode],
-    clusters: &[LayoutCluster],
+    nodes: &HashMap<&str, &LayoutNode>,
     rankdir: RankDir,
-) -> Vec<LayoutEdge> {
+    mut charge: impl FnMut(usize) -> Result<()>,
+) -> Result<Vec<LayoutEdge>> {
     let mut groups: BTreeMap<String, Vec<EdgeSegment>> = BTreeMap::new();
     let mut passthrough = Vec::new();
     for segment in segments {
@@ -1046,6 +1046,7 @@ fn compact_self_loop_edges(
 
     let mut edges = Vec::with_capacity(groups.len());
     for (id, mut segments) in groups {
+        charge(1)?;
         segments.sort_by_key(|segment| segment.segment);
         let is_complete_group =
             segments.len() == 3 && segments.iter().map(|segment| segment.segment).eq([0, 1, 2]);
@@ -1066,15 +1067,8 @@ fn compact_self_loop_edges(
             continue;
         }
         let Some((node_x, node_y, node_width, node_height)) = nodes
-            .iter()
-            .find(|node| node.id == from)
+            .get(from.as_str())
             .map(|node| (node.x, node.y, node.width, node.height))
-            .or_else(|| {
-                clusters
-                    .iter()
-                    .find(|cluster| cluster.id == from)
-                    .map(|cluster| (cluster.x, cluster.y, cluster.width, cluster.height))
-            })
         else {
             edges.push(merge_self_loop_segment_fallback(id, segments));
             continue;
@@ -1084,16 +1078,14 @@ fn compact_self_loop_edges(
             format!("{from}---{from}---1"),
             format!("{from}---{from}---2"),
         ];
+        charge(helper_ids.len())?;
         let mut hints: Vec<LayoutPoint> = helper_ids
             .iter()
             .filter_map(|id| {
-                nodes
-                    .iter()
-                    .find(|node| node.id == *id)
-                    .map(|node| LayoutPoint {
-                        x: node.x,
-                        y: node.y,
-                    })
+                nodes.get(id.as_str()).map(|node| LayoutPoint {
+                    x: node.x,
+                    y: node.y,
+                })
             })
             .collect();
         if hints.is_empty() {
@@ -1151,7 +1143,7 @@ fn compact_self_loop_edges(
     }
 
     edges.extend(merge_edge_segments(passthrough));
-    edges
+    Ok(edges)
 }
 
 fn dagre_id_for_node(n: &StateNode) -> String {
@@ -1762,6 +1754,11 @@ pub fn layout(
 
     out_nodes.sort_by(|a, b| a.id.cmp(&b.id));
     clusters.sort_by(|a, b| a.id.cmp(&b.id));
+    work_control.charge_adapter(out_nodes.len())?;
+    let mut layout_nodes = HashMap::with_capacity(out_nodes.len());
+    for node in &out_nodes {
+        layout_nodes.entry(node.id.as_str()).or_insert(node);
+    }
 
     let (self_loop_segments, regular_segments): (Vec<_>, Vec<_>) = fragments
         .edge_segments
@@ -1774,18 +1771,17 @@ pub fn layout(
     let mut out_edges = merge_edge_segments(regular_segments);
     out_edges.extend(compact_self_loop_edges(
         self_loop_segments,
-        &out_nodes,
-        &clusters,
+        &layout_nodes,
         rankdir,
-    ));
+        |units| work_control.charge_adapter(units),
+    )?);
 
     // Mermaid 12's drawRect uses a rectangular intersection even when its visible
     // corners are rounded. Polygon intersection no longer adds the historical half pixel.
     {
-        let layout_nodes: HashMap<&str, &LayoutNode> = out_nodes
-            .iter()
-            .map(|node| (node.id.as_str(), node))
-            .collect();
+        if layout_nodes.len() != out_nodes.len() {
+            layout_nodes.extend(out_nodes.iter().map(|node| (node.id.as_str(), node)));
+        }
         let semantic_nodes: HashMap<&str, &StateNode> = model
             .nodes
             .iter()
@@ -2369,16 +2365,68 @@ Y --> X: loop
     }
 
     #[test]
+    fn compact_self_loops_keep_exact_paths_with_linear_index_probes() {
+        for count in [256, 512] {
+            let mut nodes = Vec::new();
+            let mut segments = Vec::new();
+            for index in 0..count {
+                let id = format!("state{index:03}");
+                let x = f64::from(index) * 128.0;
+                let mut node = layout_node(&id);
+                node.x = x;
+                nodes.push(node);
+                for (helper, y) in [(1, -10.0), (2, 10.0)] {
+                    let mut node = layout_node(&format!("{id}---{id}---{helper}"));
+                    node.x = x + 100.0;
+                    node.y = y;
+                    nodes.push(node);
+                }
+                for ordinal in [2, 0, 1] {
+                    let mut segment = self_loop_segment(&id, ordinal);
+                    segment.logical_self_loop_id = Some(format!("loop{index:03}"));
+                    segment.original_from.clone_from(&id);
+                    segment.original_to.clone_from(&id);
+                    segments.push(segment);
+                }
+            }
+            let nodes = nodes.iter().map(|node| (node.id.as_str(), node)).collect();
+            let mut probes = 0;
+            let edges = compact_self_loop_edges(segments, &nodes, RankDir::TB, |units| {
+                probes += units;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(edges.len(), count as usize);
+            assert_eq!(probes, 3 * count as usize);
+            for (index, edge) in edges.iter().enumerate() {
+                assert_eq!(edge.from, format!("state{index:03}"));
+                assert_eq!(edge.from, edge.to);
+                let x = index as f64 * 128.0;
+                let points: Vec<_> = edge
+                    .points
+                    .iter()
+                    .map(|point| (point.x - x, point.y))
+                    .collect();
+                assert_eq!(
+                    points,
+                    [(20.0, -18.0), (44.0, -18.0), (44.0, 18.0), (20.0, 18.0)]
+                );
+            }
+        }
+    }
+
+    #[test]
     fn compact_self_loop_keeps_incomplete_helpers_out_of_public_layout() {
         let edges = compact_self_loop_edges(
             vec![
                 self_loop_segment("A-cyclic-special-1", 0),
                 self_loop_segment("A-cyclic-special-mid", 1),
             ],
-            &[layout_node("A")],
-            &[],
+            &HashMap::from([("A", &layout_node("A"))]),
             RankDir::TB,
-        );
+            |_| Ok(()),
+        )
+        .unwrap();
 
         assert_eq!(edges.len(), 1);
         assert_eq!(edges[0].id, "edge1");
@@ -2395,10 +2443,11 @@ Y --> X: loop
                 self_loop_segment("A-cyclic-special-mid", 1),
                 self_loop_segment("A-cyclic-special-2", 2),
             ],
-            &[],
-            &[],
+            &HashMap::new(),
             RankDir::TB,
-        );
+            |_| Ok(()),
+        )
+        .unwrap();
 
         assert_eq!(edges.len(), 1);
         assert_eq!(edges[0].id, "edge1");

@@ -15,7 +15,7 @@ mod canonical;
 
 use super::super::labels::{
     SvgLine, svg_line_formatted_bbox_width_px, svg_line_plain_text, svg_lines_have_visible_text,
-    wrap_svg_words_to_lines,
+    wrap_svg_words_to_lines_controlled,
 };
 #[cfg(feature = "layout-shoal")]
 use super::ArchitectureCanonicalSvg;
@@ -513,12 +513,16 @@ fn architecture_edge_label_plan(
     settings: &ArchitectureRenderSettings,
     text_measurer: &dyn TextMeasurer,
     classic: bool,
-) -> Option<ArchitectureEdgeLabelPlan<'static>> {
-    let label = edge
+    work: &merman_render_core::resources::OperationWorkMeter,
+) -> merman_render_core::Result<Option<ArchitectureEdgeLabelPlan<'static>>> {
+    let Some(label) = edge
         .title
         .as_deref()
         .map(str::trim)
-        .filter(|t| !t.is_empty())?;
+        .filter(|t| !t.is_empty())
+    else {
+        return Ok(None);
+    };
     let axis = match (is_arch_dir_x(edge.lhs_dir), is_arch_dir_x(edge.rhs_dir)) {
         (true, true) => "X",
         (false, false) => "Y",
@@ -535,7 +539,13 @@ fn architecture_edge_label_plan(
     } else {
         ARCHITECTURE_CREATE_TEXT_DEFAULT_WRAP_WIDTH_PX
     };
-    let lines = wrap_svg_words_to_lines(label, wrap_width, text_measurer, &settings.text_style);
+    let lines = wrap_svg_words_to_lines_controlled(
+        label,
+        wrap_width,
+        text_measurer,
+        &settings.text_style,
+        work,
+    )?;
 
     let mut bbox_w = 0.0f64;
     let mut first_line_text = None;
@@ -654,14 +664,14 @@ fn architecture_edge_label_plan(
         ),
     };
 
-    Some(ArchitectureEdgeLabelPlan {
+    Ok(Some(ArchitectureEdgeLabelPlan {
         lines: Cow::Owned(lines),
         bounds,
         dominant_baseline,
         transform,
         #[cfg(feature = "layout-shoal")]
         backplate: None,
-    })
+    }))
 }
 
 enum ArchitectureShaft<'a> {
@@ -941,11 +951,14 @@ pub(super) fn push_architecture_edges<O: SvgOutput>(
             let legacy = || {
                 let mut points = edge_points(edge_idx, edge);
                 let mut route = ArchitectureEdgeRoute::resolve(edge, points, edge_style);
-                if !classic && let Some(title) = &edge.title {
-                    checkpoints.work_meter.charge_emit_work(title.len())?;
-                }
-                let label =
-                    architecture_edge_label_plan(edge, points, settings, text_measurer, classic);
+                let label = architecture_edge_label_plan(
+                    edge,
+                    points,
+                    settings,
+                    text_measurer,
+                    classic,
+                    checkpoints.work_meter,
+                )?;
                 let arrows = if let Some(marker) = native_marker {
                     EdgeArrows::Native(marker, native_arrows(marker, &mut points, &mut route, edge))
                 } else {

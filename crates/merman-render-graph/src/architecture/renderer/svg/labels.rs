@@ -79,7 +79,8 @@ pub(super) fn write_architecture_centered_text(
 mod tests {
     use super::*;
     use crate::architecture::renderer::labels::{
-        svg_line_computed_length_px, svg_line_formatted_bbox_width_px, wrap_svg_words_to_lines,
+        svg_line_computed_length_px, svg_line_formatted_bbox_width_px, svg_line_plain_text,
+        wrap_svg_words_to_lines, wrap_svg_words_to_lines_controlled,
     };
     use merman_render_core::text::{TextMeasurer, TextMetrics, TextStyle};
     use std::cell::RefCell;
@@ -134,6 +135,143 @@ mod tests {
             font_weight: None,
             font_style: None,
         }
+    }
+
+    #[test]
+    fn service_title_wrap_preserves_rows_and_opaque_probe_order() {
+        let measurer = ExactPrimitiveProbe::default();
+        let lines = wrap_svg_words_to_lines("界界界界界 hi ok", 30.0, &measurer, &text_style());
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| svg_line_plain_text(line))
+                .collect::<Vec<_>>(),
+            ["界界界", "界界", "hi", "ok"],
+        );
+        let calls = measurer.computed_calls.borrow();
+        let probes: Vec<_> = calls.iter().map(|(text, _, _)| text.as_str()).collect();
+        assert_eq!(
+            probes,
+            [
+                "界界界界界",
+                " hi",
+                " ok",
+                "界界界界界",
+                "界",
+                "界界",
+                "界界界",
+                "界界界界",
+                "界界",
+                "界界",
+                " hi",
+                "hi",
+                "hi",
+                " ok",
+                "ok",
+            ]
+        );
+    }
+
+    #[test]
+    fn service_title_long_unspaced_wrap_scales_and_can_be_cancelled_mid_word() {
+        use merman_model::{OperationControl, OperationPhase};
+        use merman_render_core::resources::{OperationWorkMeter, RenderResourcePolicy};
+        use merman_render_core::{Error, text::DeterministicTextMeasurer};
+
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+        let measurer = DeterministicTextMeasurer::default();
+        let style = text_style();
+        let example = "界界界界";
+        let width = measurer.measure_svg_text_computed_length_px(example, &style);
+        let run = |count: usize| {
+            let work = OperationWorkMeter::new(policy);
+            let lines = wrap_svg_words_to_lines_controlled(
+                &example.repeat(count),
+                width,
+                &measurer,
+                &style,
+                &work,
+            )
+            .unwrap();
+            assert_eq!(lines.len(), count);
+            assert!(
+                lines
+                    .iter()
+                    .all(|line| svg_line_plain_text(line) == example)
+            );
+            work.used()
+        };
+        let small = run(256);
+        assert!(run(512) <= 2 * small + 128);
+
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(64);
+        let work = OperationWorkMeter::new_with_control(policy, control);
+        let error = wrap_svg_words_to_lines_controlled(
+            &example.repeat(512),
+            width,
+            &measurer,
+            &style,
+            &work,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, Error::Cancelled(cancelled) if cancelled.phase == OperationPhase::Emit)
+        );
+        assert!(work.used() > example.len() * 512);
+        assert!(work.used() < small);
+    }
+
+    #[test]
+    fn architecture_builtin_multiword_wrap_near_line_end_is_linear() {
+        use crate::architecture::renderer::labels::wrap_svg_words_to_lines_with_charge;
+        use merman_render_core::text::DeterministicTextMeasurer;
+
+        let measurer = DeterministicTextMeasurer::default();
+        let style = text_style();
+        let first = measurer.measure_svg_text_computed_length_px("name", &style);
+        let next = measurer.measure_svg_text_computed_length_px(" name", &style);
+        let run = |count| {
+            let text = vec!["name"; count].join(" ");
+            let width = (1..count - 1).fold(first, |sum, _| sum + next);
+            let mut work = 0;
+            let lines =
+                wrap_svg_words_to_lines_with_charge(&text, width, &measurer, &style, |units| {
+                    work += units;
+                    Ok::<_, ()>(())
+                })
+                .unwrap();
+            assert_eq!(lines.len(), 2);
+            assert_eq!(svg_line_plain_text(&lines[0]), &text[..text.len() - 5]);
+            assert_eq!(svg_line_plain_text(&lines[1]), "name");
+            work
+        };
+        assert!(run(800) <= 2 * run(400) + 32);
+    }
+
+    #[test]
+    fn architecture_service_title_splits_one_hangul_grapheme_with_linear_work() {
+        use crate::architecture::renderer::labels::wrap_svg_words_to_lines_with_charge;
+        use merman_render_core::text::DeterministicTextMeasurer;
+
+        let measurer = DeterministicTextMeasurer::default();
+        let style = text_style();
+        let jamo = "\u{1100}";
+        let width = measurer.measure_svg_text_computed_length_px(jamo, &style) / 2.0;
+        let run = |count| {
+            let text = jamo.repeat(count);
+            let mut work = 0;
+            let lines =
+                wrap_svg_words_to_lines_with_charge(&text, width, &measurer, &style, |units| {
+                    work += units;
+                    (work <= 8 * text.len()).then_some(()).ok_or("wrap budget")
+                })
+                .unwrap();
+            assert_eq!(lines.len(), count);
+            assert!(lines.iter().all(|line| svg_line_plain_text(line) == jamo));
+            work
+        };
+        assert!(run(4096) <= 2 * run(2048) + 32);
     }
 
     #[test]

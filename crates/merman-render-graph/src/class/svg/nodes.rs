@@ -961,7 +961,7 @@ fn render_class_node_id<O: SvgOutput>(
                 native,
                 paint_heading,
             },
-        );
+        )?;
         detail.path_bounds += html_stats.path_bounds;
         detail.path_bounds_calls += html_stats.path_bounds_calls;
     } else {
@@ -1002,7 +1002,7 @@ fn render_class_node_id<O: SvgOutput>(
                 native,
                 paint_heading,
             },
-        );
+        )?;
         detail.path_bounds += svg_stats.path_bounds;
         detail.path_bounds_calls += svg_stats.path_bounds_calls;
     }

@@ -219,114 +219,33 @@ pub(super) fn wrap_class_svg_text_like_mermaid(
     probe_style: &TextStyle,
     wrap_probe_font_size: f64,
     bold: bool,
-) -> String {
-    let Some(wrap_width_px) =
-        mermaid_class_svg_create_text_width_px(measurer, text, probe_style, wrap_probe_font_size)
+    work: &merman_render_core::resources::OperationWorkMeter,
+) -> merman_render_core::Result<String> {
+    let Some(width) = crate::class::mermaid_class_svg_create_text_width_px(
+        measurer,
+        text,
+        probe_style,
+        wrap_probe_font_size,
+    )?
     else {
-        return text.to_string();
+        return Ok(text.to_owned());
     };
-
-    let mut lines: Vec<String> = Vec::new();
-    for line in merman_render_core::text::DeterministicTextMeasurer::normalized_text_lines(text) {
-        let mut tokens = std::collections::VecDeque::from(
-            merman_render_core::text::DeterministicTextMeasurer::split_line_to_words(&line),
-        );
-        let mut cur = String::new();
-
-        while let Some(tok) = tokens.pop_front() {
-            if cur.is_empty() && tok == " " {
-                continue;
-            }
-
-            let candidate = format!("{cur}{tok}");
-            let candidate_w =
-                class_svg_text_computed_length_px(measurer, candidate.trim_end(), style, bold);
-            if candidate_w <= wrap_width_px {
-                cur = candidate;
-                continue;
-            }
-
-            if !cur.trim().is_empty() {
-                lines.push(cur.trim_end().to_string());
-                cur.clear();
-                tokens.push_front(tok);
-                continue;
-            }
-
-            if tok == " " {
-                continue;
-            }
-
-            let chars = tok.chars().collect::<Vec<_>>();
-            let mut cut = 1usize;
-            while cut < chars.len() {
-                let head: String = chars[..cut].iter().collect();
-                let head_w =
-                    class_svg_text_computed_length_px(measurer, head.as_str(), style, bold);
-                if head_w > wrap_width_px {
-                    break;
-                }
-                cut += 1;
-            }
-            cut = cut.saturating_sub(1).max(1);
-            let head: String = chars[..cut].iter().collect();
-            let tail: String = chars[cut..].iter().collect();
-            lines.push(head);
-            if !tail.is_empty() {
-                tokens.push_front(tail);
-            }
-        }
-
-        if !cur.trim().is_empty() {
-            lines.push(cur.trim_end().to_string());
-        }
-    }
-
-    if lines.len() <= 1 {
-        text.to_string()
-    } else {
-        lines.join("\n")
-    }
-}
-
-fn mermaid_class_svg_create_text_width_px(
-    measurer: &dyn TextMeasurer,
-    text: &str,
-    style: &TextStyle,
-    wrap_probe_font_size: f64,
-) -> Option<f64> {
-    let wrap_probe_style = TextStyle {
-        font_family: style
-            .font_family
-            .clone()
-            .or_else(|| Some("Arial".to_string())),
-        font_size: wrap_probe_font_size.max(1.0),
-        font_weight: None,
+    let bold_style = bold.then(|| TextStyle {
+        font_family: style.font_family.clone(),
+        font_size: style.font_size,
+        font_weight: Some("bolder".to_string()),
         font_style: None,
-    };
-    // Reuse the same body-attached calculateTextDimensions operation as Class layout.
-    // Combining a generic bbox width and wrapped-text height bypasses host probe semantics.
-    let width = crate::class::class_html_create_text_width_px(text, measurer, &wrap_probe_style);
-    (width > 0).then_some(width as f64)
-}
-
-fn class_svg_text_computed_length_px(
-    measurer: &dyn TextMeasurer,
-    text: &str,
-    style: &TextStyle,
-    bold: bool,
-) -> f64 {
-    if bold {
-        let bold_style = TextStyle {
-            font_family: style.font_family.clone(),
-            font_size: style.font_size,
-            font_weight: Some("bolder".to_string()),
-            font_style: None,
-        };
-        measurer.measure_svg_text_computed_length_px(text, &bold_style)
-    } else {
-        measurer.measure_svg_text_computed_length_px(text, style)
-    }
+    });
+    merman_render_core::text::wrap_class_svg_plain_text(
+        text,
+        measurer,
+        bold_style.as_ref().unwrap_or(style),
+        width,
+        |units| {
+            work.charge_emit_work(units)?;
+            Ok(())
+        },
+    )
 }
 
 #[cfg(test)]
@@ -374,12 +293,13 @@ mod tests {
             font_weight: Some("bold".to_string()),
             font_style: Some("italic".to_string()),
         };
-        let width = super::mermaid_class_svg_create_text_width_px(
+        let width = crate::class::mermaid_class_svg_create_text_width_px(
             &HostProbe,
             "member",
             &render_style,
             10.0,
-        );
+        )
+        .unwrap();
         // Mermaid keeps the configured font when sans-serif is wider but not taller.
         // Its rounded width (80) then receives shapeUtil's 50px wrapping allowance.
         assert_eq!(width, Some(130.0));

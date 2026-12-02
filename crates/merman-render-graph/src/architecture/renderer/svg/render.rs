@@ -13,7 +13,7 @@ use merman_render_core::{
     },
 };
 
-use super::super::labels::{svg_service_title_bounds, wrap_svg_words_to_lines};
+use super::super::labels::{svg_service_title_bounds, wrap_svg_words_to_lines_controlled};
 #[cfg(feature = "layout-shoal")]
 use super::ArchitectureCanonicalSvg;
 #[cfg(feature = "layout-shoal")]
@@ -102,7 +102,8 @@ fn architecture_cytoscape_geometry<'a>(
     settings: &ArchitectureRenderSettings,
     text_measurer: &dyn merman_render_core::text::TextMeasurer,
     mut classic_bounds: Option<&mut Option<Bounds>>,
-) -> ArchitectureDrawingGeometry<'a> {
+    work_meter: &merman_render_core::resources::OperationWorkMeter,
+) -> Result<ArchitectureDrawingGeometry<'a>> {
     let icon_size_px = settings.icon_size_px;
     let padding_px = settings.padding_px;
     let arch_font_size_px = settings.arch_font_size_px;
@@ -153,6 +154,24 @@ fn architecture_cytoscape_geometry<'a>(
             continue;
         }
 
+        let svg_title_bounds = if classic
+            && let Some(title) = svc
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+        {
+            let lines = wrap_svg_words_to_lines_controlled(
+                title,
+                icon_size_px * 1.5,
+                text_measurer,
+                text_style,
+                work_meter,
+            )?;
+            svg_service_title_bounds(&lines, text_measurer, text_style)
+        } else {
+            None
+        };
         let estimate = architecture_estimate_service_bounds(
             x,
             y,
@@ -161,14 +180,7 @@ fn architecture_cytoscape_geometry<'a>(
             svc.title.as_deref(),
             text_measurer,
             compound_text_style,
-            |title| {
-                if !classic {
-                    return None;
-                }
-                let lines =
-                    wrap_svg_words_to_lines(title, icon_size_px * 1.5, text_measurer, text_style);
-                svg_service_title_bounds(&lines, text_measurer, text_style)
-            },
+            |_| svg_title_bounds.clone(),
         );
         let b_full = if svc.in_group.is_some() {
             estimate
@@ -289,10 +301,10 @@ fn architecture_cytoscape_geometry<'a>(
             }
         }
     }
-    ArchitectureDrawingGeometry {
+    Ok(ArchitectureDrawingGeometry {
         junction_bounds,
         group_rects,
-    }
+    })
 }
 
 pub fn render_architecture_diagram_svg_typed_with_config(
@@ -391,6 +403,7 @@ pub fn render_architecture_diagram_svg_typed_with_config(
             &settings,
             text_measurer,
             viewport.classic_bounds(),
+            options.work_meter,
         )
     };
     #[cfg(feature = "layout-shoal")]
@@ -400,10 +413,10 @@ pub fn render_architecture_diagram_svg_typed_with_config(
             .charge_emit_work(geometry.group_count())?;
         ArchitectureDrawingGeometry::from_shoal(model, geometry)
     } else {
-        cytoscape_geometry(&mut viewport)
+        cytoscape_geometry(&mut viewport)?
     };
     #[cfg(not(feature = "layout-shoal"))]
-    let drawing = cytoscape_geometry(&mut viewport);
+    let drawing = cytoscape_geometry(&mut viewport)?;
     let ArchitectureDrawingGeometry {
         junction_bounds,
         group_rects,

@@ -1,6 +1,6 @@
 use super::super::labels::{
     SvgLine, architecture_svg_text_terminal_bounds_with_rows, svg_lines_have_visible_text,
-    svg_service_title_bounds, wrap_svg_words_to_lines,
+    svg_service_title_bounds, wrap_svg_words_to_lines_with_charge,
 };
 use crate::Result;
 use crate::graph_layout::ir::{Point, Size};
@@ -65,8 +65,9 @@ impl ArchitectureShoalText {
         let Some(source) = source.map(str::trim).filter(|s| !s.is_empty()) else {
             return Ok(None);
         };
-        work.charge_adapter(source.len())?;
-        let lines = wrap_svg_words_to_lines(source, wrap, measurer, style);
+        let lines = wrap_svg_words_to_lines_with_charge(source, wrap, measurer, style, |units| {
+            work.charge_adapter(units)
+        })?;
         Ok(ink_bounds(&lines).map(|bounds| Self { lines, bounds }))
     }
 
@@ -108,5 +109,59 @@ impl ArchitectureShoalText {
             }
         }
         Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resources::{OperationWorkMeter, RenderResourcePolicy};
+    use crate::text::TextMetrics;
+    use merman_model::{OperationControl, OperationPhase};
+    use std::cell::Cell;
+    use std::sync::Arc;
+
+    #[test]
+    fn shoal_architecture_text_wrap_observes_layout_cancellation_after_probe() {
+        struct CancelOnProbe<'a> {
+            control: &'a OperationControl,
+            calls: Cell<usize>,
+        }
+
+        impl TextMeasurer for CancelOnProbe<'_> {
+            fn measure(&self, _: &str, _: &TextStyle) -> TextMetrics {
+                panic!("wrap cancellation must precede ink measurement");
+            }
+
+            fn measure_svg_text_computed_length_px(&self, _: &str, _: &TextStyle) -> f64 {
+                self.calls.set(self.calls.get() + 1);
+                self.control.cancel();
+                100.0
+            }
+        }
+
+        let control = OperationControl::new();
+        let meter = OperationWorkMeter::new_with_control(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+            control.clone(),
+        );
+        let measurer = CancelOnProbe {
+            control: &control,
+            calls: Cell::new(0),
+        };
+        let error = OperationLayoutWorkControl::scope(Arc::new(meter), |work| {
+            ArchitectureShoalText::centered(
+                Some("Long service label"),
+                20.0,
+                &measurer,
+                &TextStyle::default(),
+                work,
+            )
+        })
+        .unwrap_err();
+        assert!(
+            matches!(error, crate::Error::Cancelled(cancelled) if cancelled.phase == OperationPhase::Layout)
+        );
+        assert_eq!(measurer.calls.get(), 1);
     }
 }
