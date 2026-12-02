@@ -12,13 +12,14 @@ is the pinned runtime in `requirements.txt`; the tests use the standard library.
 Use an existing environment with that dependency, or install the requirements
 in your own environment. This directory does not build or download a module.
 
-The shown PNG options use binding schema 3 (`raster.matte`). Schema 2 artifacts
-use `raster.background`; inspect `options_schema_versions` in the loaded catalog.
-The client forwards options to core without a schema-migration layer.
+The current source uses Options JSON schema `4`, with top-level `export_matte` for an
+opaque PNG backing color. The published `0.11.0` reactor uses schema `3` and `raster.matte`.
+Schema `2` uses `raster.background`. Inspect `options_schema_versions` in the loaded
+catalog. The client forwards options without translating the schema.
 
-The reactor must include `native-fonts`, `bundled-fonts`, SVG, PNG and flowchart
-support for these examples and tests. Standard and math-enabled release modules
-can both be used; the runtime catalog describes the actual compiled capabilities.
+The reactor must include `native-fonts`, SVG, PNG, and Flowchart support for these examples.
+Standard and math-enabled release modules can both be used. A module built without
+`bundled-fonts` needs caller-supplied font bytes.
 A missing capability remains a structured guest error, not a fallback renderer.
 
 ## Python
@@ -26,8 +27,9 @@ A missing capability remains a structured guest error, not a fallback renderer.
 All paths below are read by Python on the **host**, never passed to the guest.
 The client accepts module bytes, optional constructor-options dict, and an
 optional list of raw font-file bytes. Font buffers are concatenated with explicit
-relative offset/length ranges. Caller fonts precede bundled fonts; bundled fonts
-are explicitly requested with `bundled_fonts: true`. No system font lookup occurs.
+relative offset/length ranges. Caller fonts precede bundled fonts. By default the reactor
+includes bundled fonts only if they were compiled into that module. Pass `bundled_fonts=True`
+to require them or `bundled_fonts=False` to use only caller fonts. No system font lookup occurs.
 
 ```python
 from pathlib import Path
@@ -50,16 +52,16 @@ with Client(module, fonts=[Path("Cousine-Regular.ttf").read_bytes()]) as client:
         print(viewport["width"], viewport["height"])
 
     png, png_meta = client.execute("png", source, {
-        "raster": {"scale": 2.0, "matte": "#ffffff"}
+        "raster": {"scale": 2.0}, "export_matte": "#ffffff",
     })
     Path("diagram.png").write_bytes(png)
     plan = png_meta["output_plan"]             # actual raster pixel dimensions
     print(plan["width_px"], plan["height_px"])
 ```
 
-Omit `fonts` to use bundled fonts only. The optional extra-font test admits a
-real font buffer; it does not claim to prove precedence or coverage for arbitrary
-fonts. SVG does **not** embed fonts: its eventual viewer needs matching fonts.
+Omit `fonts` when using a packaged reactor with bundled fonts. The real-module tests
+pass caller-supplied font bytes so they can also run on custom reactors without bundles.
+SVG does **not** embed fonts: its eventual viewer needs matching fonts.
 An SVG without a root viewBox can omit `svg_viewport`; do not invent dimensions.
 The client returns `(raw_data_bytes, metadata_dict_or_None)` without changing
 the core metadata. Named catalog `metadata_ids` can be passed to `execute` with
@@ -75,7 +77,7 @@ this example adds no parallel options schema or renderer.
 Create `diagram.mmd` locally and optionally `png-options.json` containing:
 
 ```json
-{"raster": {"scale": 2.0, "matte": "#ffffff"}}
+{"raster": {"scale": 2.0}, "export_matte": "#ffffff"}
 ```
 
 ```console
@@ -84,7 +86,9 @@ python render.py --module merman_wasi.wasm --source diagram.mmd --operation png 
 ```
 
 `--options` is a JSON-file path, not inline JSON; it overlays the execution
-request, not constructor options. `--font` is repeatable. `--catalog` writes the
+request, not constructor options. `--font` is repeatable. Use `--bundled-fonts`
+to require the bundled resource, or `--no-bundled-fonts` with caller fonts to disable it.
+`--catalog` writes the
 runtime catalog alongside the requested render. Output parent directories must
 already exist. `--fuel` selects the per-call instruction budget; large rasters
 and SVG filters can require more than the default even for modest source text.
@@ -132,14 +136,12 @@ it is an example for trusted local inputs, not a bounded host upload service.
 
 ```console
 python -m py_compile client.py render.py test_client.py
-MERMAN_WASI_MODULE=/absolute/path/merman_wasi.wasm python -m unittest -v test_client
 MERMAN_WASI_MODULE=/absolute/path/merman_wasi.wasm MERMAN_WASI_FONT=/absolute/path/Cousine-Regular.ttf python -m unittest -v test_client
 ```
 
-Without `MERMAN_WASI_MODULE`, the real-runtime tests explicitly skip, even if
-wasmtime is not installed. A supplied invalid module or missing runtime fails;
-it is not silently skipped. `MERMAN_WASI_FONT` enables the additional font-input
-test. Tests assert actual catalog discovery, SVG/viewBox metadata, PNG IHDR and
+Without `MERMAN_WASI_MODULE` and `MERMAN_WASI_FONT`, the real-runtime tests explicitly skip.
+A supplied invalid module, invalid font, or missing runtime fails. Tests assert
+actual catalog discovery, SVG/viewBox metadata, PNG IHDR and
 pixel dimensions at 1x/2x, matte color at the transparent SVG corner, and parse
 error followed by successful reuse. No fake runtime or mock-render evidence is
 used. A zero-fuel call on the actual reactor verifies trap handling, rejection of

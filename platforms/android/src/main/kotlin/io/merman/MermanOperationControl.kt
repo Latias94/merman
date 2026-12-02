@@ -20,12 +20,10 @@ class MermanOperationControl @JvmOverloads constructor(
     )
 
     /** Requests cooperative cancellation and is safe to call from another thread. */
-    fun cancel() {
-        nativeCancel(token.get())
-    }
+    fun cancel() = withToken(::nativeCancel)
 
     /** Reports whether explicit cancellation was requested on this shared control. */
-    fun isCancelled(): Boolean = nativeIsCancelled(token.get())
+    fun isCancelled(): Boolean = withToken(::nativeIsCancelled)
 
     /** Releases the native registry token. Repeated calls are no-ops. */
     fun release() {
@@ -37,7 +35,17 @@ class MermanOperationControl @JvmOverloads constructor(
 
     override fun close() = release()
 
-    internal fun tokenForExecution(): Long = token.get()
+    @Suppress("unused")
+    protected fun finalize() {
+        synchronized(this) { release() }
+    }
+
+    /** The finalizer's monitor keeps the control alive until JNI has returned. */
+    internal fun <T> withToken(call: (Long) -> T): T = try {
+        call(token.get())
+    } finally {
+        synchronized(this) {}
+    }
 
     private companion object {
         init {

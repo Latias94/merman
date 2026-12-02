@@ -27,7 +27,9 @@ cargo build -p merman-wasi --target wasm32-wasip1 --profile wasm-size --no-defau
 ```
 
 Add `math` for mathematical rendering and additionally `layout-elk` for the full
-recipe. Packaging, generated capability/legal projections, import auditing, and
+recipe. Custom builds can enable `layout-shoal` with the required diagram features.
+It implies `svg` and is absent from all three `sdk-wasi-*` archive recipes.
+Packaging, generated capability/legal projections, import auditing, and
 real wazero/wasmtime qualification belong to the integration owner. This crate
 does not assert that an untested artifact is qualified.
 
@@ -186,8 +188,9 @@ Query `theme-catalog` with empty source and no options overlay. Its schema-2 dat
 appearances, classic Mermaid names, and native capabilities by family. To export an editable
 document, execute `export-theme-preset` with the raw UTF-8 source `studio`. To validate a
 document, execute `resolve-theme` with a JSON source object containing `document` and optional
-`appearance` or `auto_fix_contrast`. Both operations return their JSON in the result's data
-segment.
+`appearance`, `auto_fix_contrast`, or `expand`. Success includes the contrast grade and rows, an
+expanded document on request, and a fixed document when contrast adjustment changes the input.
+Both operations return their JSON in the result's data segment.
 
 Pass a saved document as `options.theme`, or select one of its appearances with
 `theme: {document, appearance}`. Graphical results include `theme_outcome` in the metadata

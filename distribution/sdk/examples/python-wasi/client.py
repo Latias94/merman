@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import json
 import struct
+from typing import Optional
 
 import wasmtime as wt
 
@@ -39,7 +40,8 @@ def envelope(value):
 class Client:
     """One instance and engine. Use serially, never concurrently or reentrantly."""
 
-    def __init__(self, module: bytes, options: dict = None, fonts: list = None, *, fuel: int = FUEL):
+    def __init__(self, module: bytes, options: dict = None, fonts: list = None, *,
+                 bundled_fonts: Optional[bool] = None, fuel: int = FUEL):
         self._closed = self._unusable = False
         self._handle = 0
         self._runtime = self._module = self._store = None
@@ -48,6 +50,8 @@ class Client:
             raise TypeError("module must be bytes")
         if options is not None and not isinstance(options, dict):
             raise TypeError("options must be a dict or None")
+        if bundled_fonts is not None and type(bundled_fonts) is not bool:
+            raise TypeError("bundled_fonts must be a bool or None")
         if type(fuel) is not int or not 0 < fuel < 2**64:
             raise ValueError("fuel must be a positive u64 instruction budget")
         self._fuel = fuel
@@ -62,8 +66,10 @@ class Client:
             size += len(font)
         opts = dict(options or {})
         opts.setdefault("resources", {"profile": "interactive"})
-        config_bytes = envelope({"version": 1, "options": opts,
-                                 "fonts": ranges, "bundled_fonts": True})
+        config = {"version": 1, "options": opts, "fonts": ranges}
+        if bundled_fonts is not None:
+            config["bundled_fonts"] = bundled_fonts
+        config_bytes = envelope(config)
         try:
             with wt.Config() as config:
                 config.consume_fuel = True

@@ -6,11 +6,12 @@ ZIP as GitHub Actions artifacts. These candidates are not public releases.
 
 ## Candidate Qualification
 
-Select the checkout's projected version and an explicit Maven group:
+Set `version` to the selected checkout's workspace version from `Cargo.toml`, without the `v`
+prefix. Select an explicit Maven group:
 
 ```sh
 gh workflow run release-android.yml \
-  -f release_tag=v0.10.0-alpha.2 -f source_ref=<40-character-source-commit> \
+  -f release_tag="v$version" -f source_ref=<40-character-source-commit> \
   -f maven_group=<selected-group> -f publish=false -f prepare_central_bundle=false
 ```
 
@@ -27,10 +28,10 @@ platforms/android/gradlew -p platforms/android \
   -PmermanMavenGroup=<selected-group> \
   publishReleasePublicationToLocalStagingRepository --max-workers=2
 python3 scripts/verify-platform-bindings.py --verify-android-maven \
-  --android-maven-group <selected-group> --android-maven-version 0.10.0-alpha.2 \
+  --android-maven-group <selected-group> --android-maven-version "$version" \
   --android-ndk-home <pinned-ndk>
 python3 scripts/android_package.py package --repository platforms/android/build/repo \
-  --group-id <selected-group> --version 0.10.0-alpha.2 --output-dir target/android-delivery
+  --group-id <selected-group> --version "$version" --output-dir target/android-delivery
 ```
 
 `package` preserves all selected-version bytes and sidecars and checks them before emitting
@@ -53,7 +54,7 @@ With the SDK, pinned NDK and JDK already installed:
 ```sh
 python3 scripts/android_package.py qualify \
   --archive target/android-delivery/merman-android-0.10.0-alpha.2-maven.zip \
-  --group-id <selected-group> --version 0.10.0-alpha.2 \
+  --group-id <selected-group> --version "$version" \
   --work-dir <new-external-directory> --android-ndk-home <pinned-ndk> \
   --zipalign <sdk>/build-tools/35.0.0/zipalign --connected
 ```
@@ -103,10 +104,10 @@ putting a passphrase in command arguments:
 
 ```sh
 python3 scripts/android_package.py sign --repository platforms/android/build/repo \
-  --group-id <verified-group> --version 0.10.0-alpha.2 --signing-key-id <fingerprint> \
+  --group-id <verified-group> --version "$version" --signing-key-id <fingerprint> \
   --android-ndk-home <pinned-ndk>
 python3 scripts/android_package.py package --repository platforms/android/build/repo \
-  --group-id <verified-group> --version 0.10.0-alpha.2 --output-dir target/android-delivery \
+  --group-id <verified-group> --version "$version" --output-dir target/android-delivery \
   --android-ndk-home <pinned-ndk> --central-bundle
 ```
 
@@ -144,7 +145,7 @@ immutable artifact source:
 
 ```sh
 gh workflow run release-android.yml --ref <reviewed-workflow-ref> \
-  -f release_tag=v0.10.0-alpha.2 -f source_ref=v0.10.0-alpha.2 \
+  -f release_tag="v$version" -f source_ref="v$version" \
   -f maven_group=<selected-group> -f publish=true -f prepare_central_bundle=false
 ```
 

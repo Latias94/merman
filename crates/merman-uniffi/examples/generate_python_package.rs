@@ -132,6 +132,18 @@ fn generate(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     fs::rename(binding, module_dir.join("merman_uniffi.py"))?;
 
     ensure_init_file(&module_dir)?;
+    let managed_shim = is_managed_init_file(&fs::read_to_string(module_dir.join("__init__.py"))?);
+    let python = env::var_os("MERMAN_PYTHON")
+        .unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.into());
+    let status = Command::new(python)
+        .arg("-c")
+        .arg(include_str!("../python/generate_stubs.py"))
+        .arg(&module_dir)
+        .arg(if managed_shim { "managed" } else { "custom" })
+        .status()?;
+    if !status.success() {
+        return Err(format!("Python stub generation failed: {status}").into());
+    }
 
     let cdylib_name = cdylib
         .file_name()
@@ -192,6 +204,14 @@ fn python_source_with_api_checksum_guard(source: &str) -> Result<String, &'stati
 }
 
 fn ensure_init_file(module_dir: &Path) -> io::Result<()> {
+    let theme_dir = module_dir.join("theme");
+    fs::create_dir_all(&theme_dir)?;
+    fs::write(
+        theme_dir.join("__init__.py"),
+        include_str!("../python/theme.py"),
+    )?;
+    fs::write(module_dir.join("py.typed"), "")?;
+    fs::write(theme_dir.join("py.typed"), "")?;
     fs::write(
         module_dir.join("_binding_contract.py"),
         PYTHON_BINDING_CONTRACT_MODULE,

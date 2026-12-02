@@ -45,5 +45,5 @@ package-dir = { "" = "src" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-merman = ["merman_uniffi.py", "py.typed", "*.dll", "*.dylib", "*.so"]
-"merman.theme" = ["py.typed"]
+merman = ["merman_uniffi.py", "*.pyi", "py.typed", "*.dll", "*.dylib", "*.so"]
+"merman.theme" = ["*.pyi", "py.typed"]

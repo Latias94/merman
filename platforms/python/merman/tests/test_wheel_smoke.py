@@ -129,36 +129,6 @@ class EngineShimTests(unittest.TestCase):
         self.assertIs(caught.exception.__context__, body_error)
         engine.close.assert_called_once_with()
 
-    def test_render_svg_result_returns_the_single_execute_result(self):
-        engine = self.sdk.MermanEngine()
-        source = "flowchart LR\nA[Plan] --> B[Ship]"
-        options = '{"svg": {"diagram_id": "preview"}}'
-
-        result = engine.render_svg_result(source, options)
-        self.assertIs(result, engine.execute.return_value)
-        engine.execute.assert_called_once_with(
-            types.SimpleNamespace(
-                operation_id="svg", source=source, uri=None, options_json=options, control=None
-            )
-        )
-
-    def test_render_svg_result_propagates_execute_error_with_default_options(self):
-        engine = self.sdk.MermanEngine()
-        source = "flowchart LR\nA --> B"
-        error_type = self.sdk.MermanError.Binding
-        error = error_type("engine is closed")
-        engine.execute.side_effect = error
-
-        with self.assertRaises(error_type) as caught:
-            engine.render_svg_result(source)
-
-        self.assertIs(caught.exception, error)
-        engine.execute.assert_called_once_with(
-            types.SimpleNamespace(
-                operation_id="svg", source=source, uri=None, options_json=None, control=None
-            )
-        )
-
     def test_export_theme_preset_sends_raw_id_and_returns_editable_document(self):
         document = {
             "schema_version": 2, "id": "studio", "appearances": {"light": {}, "dark": {}}
@@ -252,12 +222,71 @@ class EngineShimTests(unittest.TestCase):
         self.assertEqual(self.theme.export_theme_preset(engine, "studio", control=control), preset_doc)
         self.assertIs(engine.execute.call_args.args[0].control, control)
 
+    def test_resolve_theme_preserves_appearance_polarity_notices(self):
+        engine = self.sdk.MermanEngine()
+        notices = [
+            {"kind": "appearance_polarity_mismatch", "appearance": "light"},
+            {"kind": "appearance_polarity_mismatch", "appearance": "dark", "family": "flowchart"},
+        ]
+        response = {"ok": True, "resolved": {"appearance": "light"}, "notices": notices}
+        engine.execute.return_value = types.SimpleNamespace(data=json.dumps(response).encode())
+
+        self.assertEqual(self.theme.resolve_theme(engine, {"schema_version": 2})["notices"], notices)
+
     def test_pyproject_packages_pep561_typing_markers(self):
         pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
         self.assertIn('"py.typed"', pyproject)
-        self.assertIn('"merman.theme" = ["py.typed"]', pyproject)
+        self.assertIn('"merman.theme" = ["*.pyi", "py.typed"]', pyproject)
         self.assertTrue((Path(__file__).resolve().parents[1] / "src/merman/py.typed").is_file())
         self.assertTrue((Path(__file__).resolve().parents[1] / "src/merman/theme/py.typed").is_file())
+
+
+class GeneratedBindingsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if importlib.util.find_spec("merman") is None:
+            raise unittest.SkipTest("generate the native Python bindings or install the wheel")
+        import merman
+        from merman import theme
+
+        cls.sdk = merman
+        cls.theme = theme
+
+    def test_svg_result_defaults_metadata_and_closed_error(self):
+        source = "flowchart LR\nA --> B"
+        with self.sdk.MermanEngine(None, None) as engine:
+            for client in (self.sdk.Merman(), engine):
+                result = client.render_svg_result(source)
+                self.assertIn(b"<svg", result.data)
+                self.assertEqual(result.metadata.operation_id, "svg")
+                self.assertEqual(result.metadata.byte_length, len(result.data))
+        with self.assertRaises(self.sdk.MermanError.Binding) as caught:
+            engine.render_svg_result(source)
+        self.assertEqual(caught.exception.code_name, "MERMAN_INVALID_ARGUMENT")
+
+    def test_theme_compile_reports_and_round_trips_authored_documents(self):
+        document = {
+            "schema_version": 2,
+            "extends": "studio",
+            "roles": {"text.primary": "#EEEEEE"},
+        }
+        with self.sdk.MermanEngine(None, None) as engine:
+            for client in (self.sdk.Merman(), engine):
+                expanded = self.theme.resolve_theme(client, document, appearance="light", expand=True)
+                self.assertIs(expanded["ok"], True)
+                self.assertEqual(expanded["contrast_grade"], "warning")
+                rows = expanded["contrast_rows"]
+                self.assertEqual(len(rows), 13)
+                self.assertTrue(all({"foreground", "background", "ratio"} <= set(row) for row in rows))
+                self.assertNotIn("extends", expanded["expanded_document"])
+                self.assertNotIn("fixed_document", expanded)
+                fixed = self.theme.resolve_theme(
+                    client, document, appearance="light", auto_fix_contrast=True,
+                )
+                self.assertIs(fixed["ok"], True)
+                self.assertNotEqual(fixed["contrast_grade"], "warning")
+                self.assertEqual(fixed["fixed_document"]["schema_version"], 2)
+                self.assertNotIn("expanded_document", fixed)
 
 
 if __name__ == "__main__":

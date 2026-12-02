@@ -14,6 +14,28 @@ fn engine() -> Arc<Merman> {
     Merman::new()
 }
 
+#[cfg(all(feature = "svg", feature = "diagram-flowchart"))]
+#[test]
+fn svg_result_includes_the_render_and_metadata_for_both_clients() {
+    let source = "flowchart TD\nA --> B";
+    let options = r#"{"svg":{"diagram_id":"svg-result"}}"#;
+    let reusable = MermanEngine::new(None, None).unwrap();
+    for result in [
+        engine().render_svg_result(source.to_owned(), Some(options.to_owned())),
+        reusable.render_svg_result(source.to_owned(), Some(options.to_owned())),
+    ] {
+        let result = result.unwrap();
+        assert_eq!(result.operation_id, "svg");
+        assert_eq!(result.media_type, "image/svg+xml");
+        assert_eq!(result.metadata.byte_length, result.data.len() as u64);
+        assert!(
+            String::from_utf8(result.data)
+                .unwrap()
+                .contains("svg-result")
+        );
+    }
+}
+
 #[test]
 fn operation_control_can_be_cancelled_from_another_thread() {
     let control = MermanOperationControl::new(None);
@@ -1982,6 +2004,7 @@ fn engine_exposes_metadata() {
         ("layout-cytoscape", cfg!(feature = "layout-cytoscape")),
         ("layout-dagre", cfg!(feature = "layout-dagre")),
         ("layout-elk", cfg!(feature = "layout-elk")),
+        ("layout-shoal", cfg!(feature = "layout-shoal")),
         ("math", cfg!(feature = "math")),
     ] {
         assert_eq!(

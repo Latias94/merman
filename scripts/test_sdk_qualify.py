@@ -51,6 +51,8 @@ class SdkQualificationTests(unittest.TestCase):
         self.enterContext(contextlib.redirect_stderr(io.StringIO()))
         self.process = self.enterContext(mock.patch.object(
             sdk_qualify.subprocess, "run", side_effect=self.run_process))
+        self.enterContext(mock.patch.object(
+            sdk_archive, "_cmake_version_file", return_value=b"mocked CMake version file\n"))
         # Static transformation has its own real staging boundary tests.
         self.enterContext(mock.patch.object(
             sdk_qualify, "stage_static_library",

@@ -291,6 +291,22 @@ def write_catalog_sidecar(*, repo_root: Path, profile: str, target: str,
     return output.resolve()
 
 
+def _cmake_version_file(repo_root: Path, version: str) -> bytes:
+    with tempfile.TemporaryDirectory(prefix="merman-sdk-cmake-") as temporary:
+        output = Path(temporary) / "MermanConfigVersion.cmake"
+        try:
+            subprocess.run(
+                ["cmake", f"-DMERMAN_SDK_PACKAGE_VERSION={version}",
+                 f"-DMERMAN_SDK_VERSION_FILE={output.as_posix()}", "-DCMAKE_SIZEOF_VOID_P=8",
+                 "-P", _input(repo_root, "distribution/sdk/CMakeLists.txt")],
+                check=True, capture_output=True, text=True,
+            )
+        except (OSError, subprocess.CalledProcessError) as error:
+            detail = error.stderr if isinstance(error, subprocess.CalledProcessError) else str(error)
+            raise ArchiveVerificationError(f"CMake SDK version file generation failed: {detail}") from error
+        return output.read_bytes()
+
+
 def _native_metadata(files, repo_root, target, version, names):
     dynamic_path = library_layout(target)["dynamic"]
     template = _input(repo_root, "distribution/sdk/cmake/MermanConfig.cmake.in").read_text()
@@ -301,6 +317,7 @@ def _native_metadata(files, repo_root, target, version, names):
                        "SYSTEM_LIBRARIES": ";".join(_system_libraries(target))}.items():
         template = template.replace(f"@{key}@", value)
     files["lib/cmake/Merman/MermanConfig.cmake"] = template.encode()
+    files["lib/cmake/Merman/MermanConfigVersion.cmake"] = _cmake_version_file(repo_root, version)
     private = " ".join(item if item.startswith("-") else f"-l{item}" for item in _system_libraries(target))
     link_name = "merman_ffi.dll" if "windows" in target else "merman_ffi"
     pc = ("prefix=${pcfiledir}/../..\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n\n"

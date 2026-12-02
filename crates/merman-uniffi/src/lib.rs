@@ -1092,6 +1092,34 @@ impl Merman {
     }
 }
 
+#[cfg(feature = "svg")]
+#[uniffi::export]
+impl Merman {
+    /// Renders SVG and returns its bytes and operation metadata.
+    #[uniffi::method(default(options_json = None))]
+    pub fn render_svg_result(
+        &self,
+        source: String,
+        options_json: Option<String>,
+    ) -> Result<MermanOperationResult, MermanError> {
+        self.execute(operation_request(OperationKey::Svg, source, options_json))
+    }
+}
+
+#[cfg(feature = "svg")]
+#[uniffi::export]
+impl MermanEngine {
+    /// Renders SVG and returns its bytes and operation metadata.
+    #[uniffi::method(default(options_json = None))]
+    pub fn render_svg_result(
+        &self,
+        source: String,
+        options_json: Option<String>,
+    ) -> Result<MermanOperationResult, MermanError> {
+        self.execute(operation_request(OperationKey::Svg, source, options_json))
+    }
+}
+
 #[uniffi::export]
 impl MermanEngine {
     #[uniffi::constructor]

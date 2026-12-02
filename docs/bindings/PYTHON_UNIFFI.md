@@ -1,12 +1,9 @@
 # Python UniFFI Bindings
 
-Status: experimental publishable Python package.
-
-Current-source API examples use direct UniFFI binding API `8` and ASCII output schema `4`.
-The `0.10.0-alpha.1` (`0.10.0a1` in Python packaging) release recipe uses a five-target ordinary SVG
-product with math. Published `0.9.2` keeps its original three-target coverage and omits math; use
-tagged documentation for released artifacts and their binding contracts. Candidate qualification
-does not establish PyPI availability or change existing artifacts.
+Current-source API examples use direct UniFFI API `8`, Options JSON schema `4`, Theme v2,
+and ASCII output schema `4`. Published `0.11.0` uses Options JSON schema `3`. See the
+[installation guide](../release/PREBUILT_PRODUCTS.md#published-versions) for artifact availability
+and the [UniFFI contract](UNIFFI.md) for the current recipe's capabilities.
 
 This guide owns Python generation, wheel assembly, and release procedures. The
 [package generator](../../crates/merman-uniffi/examples/generate_python_package.rs) reads UniFFI
@@ -18,8 +15,13 @@ metadata from the matching Rust library and packages the production `merman-unif
 platforms/python/merman/
   pyproject.toml
   src/merman/
-    __init__.py
+    __init__.py                checked-in facade
+    __init__.pyi               generated public facade stubs
     merman_uniffi.py            generated, not committed
+    merman_uniffi.pyi           generated UniFFI type stubs
+    py.typed
+    theme/__init__.py           checked-in projection of the Theme v2 helpers
+    theme/__init__.pyi          generated Theme v2 type stubs
     merman_uniffi.dll           generated/copy on Windows, not committed
     libmerman_uniffi.so         generated/copy on Linux, not committed
     libmerman_uniffi.dylib      generated/copy on macOS, not committed
@@ -75,7 +77,8 @@ assert catalog["schema_version"] == 1
 assert catalog["transport_api_version"] == api.binding_api_version_v8()
 assert "svg" in capabilities["capability_ids"]
 
-svg = api.render_svg("flowchart TD\nA[Hello] --> B[World]", None)
+svg_result = api.render_svg_result("flowchart TD\nA[Hello] --> B[World]")
+svg = svg_result.data.decode("utf-8")
 ascii_result = api.render_ascii_result(
     "flowchart TD\nA[Hello] --> B[World]",
     json.dumps({"ascii": {
@@ -189,8 +192,15 @@ actual output. Capability records expose `graph_presentations`; the plan records
 `requested_graph_presentation` alongside the native layout selection evidence. Follow
 [ASCII options](OPTIONS_JSON.md#ascii-options) for admitted policy combinations. Regenerate the
 package and matching native library together when replacing `binding_api_version_v7()` with
-`binding_api_version_v8()`; Options JSON schema `4` and outer operation metadata schema `1` are
-unchanged.
+`binding_api_version_v8()`. The outer operation metadata uses schema `1` independently of
+ASCII output plan versions.
+
+The generated stubs type the `MermanEngine` context manager and the attributes on
+`MermanError.Binding`, including `code_name`, `kind`, and `message`. Use `merman.theme` to
+export or check a Theme v2 document on a one-shot or reusable client. `resolve_theme` accepts
+a typed `ThemeAppearance` and can return contrast rows, a contrast grade, and editable
+`expanded_document` or `fixed_document` values. See the
+[Python authoring example](../../platforms/python/merman/README.md#diagram-themes).
 
 ## Text Measurement
 
@@ -255,7 +265,9 @@ the wheel's distribution version with the native library, validates the runtime 
 checks positive formula SVG geometry, constrained math rejection, and absent PNG/JPEG/PDF codecs.
 The separate [source smoke](../../platforms/python/merman/examples/smoke.py) retains callback,
 theme fixture, and reusable-engine coverage; owner-local Rust and generated-binding tests carry
-the exhaustive operation and protocol contracts. The build fails when generated support files differ from their checked-in projections or
+the exhaustive operation and protocol contracts. Run `python scripts/build-python-uniffi-wheel.py
+--check-generated` to verify checked-in support projections without building a wheel.
+The build fails when those projections drift or
 when setuptools emits a universal `py3-none-any` wheel, because the package carries a native
 library.
 

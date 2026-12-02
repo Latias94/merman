@@ -4,7 +4,7 @@
 
 Parse, analyze, lay out, and render Mermaid diagrams in Flutter or standalone Dart without a browser or JavaScript runtime. The package uses Merman's size-tagged native function table and Native Assets to bundle libraries for supported targets.
 
-The installation commands below pin `0.11.0`. The Theme v2 examples target the current source checkout. Check the [host installation guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md#published-versions) for verified versions and channel availability. Use the [stable upgrade guide](https://github.com/Latias94/merman/blob/main/docs/release/V093_TO_V0100_UPGRADE_GUIDE.md) when migrating from `0.9.3` or a `0.10.0` alpha.
+The installation commands below pin `0.11.0`. The Theme v2 examples target the [current Mermaid `12.4.1` source baseline](https://github.com/Latias94/merman/blob/main/docs/release/PACKAGE_SURFACES.md#release-versions). Check the [host installation guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md#published-versions) for verified versions and channel availability. Use the [stable upgrade guide](https://github.com/Latias94/merman/blob/main/docs/release/V093_TO_V0100_UPGRADE_GUIDE.md) when migrating from `0.9.3` or a `0.10.0` alpha.
 
 > The current source requires the complete native ABI 4 table and Options JSON schema `4`. Use a native library built from the same source to run the Theme v2 examples. `Merman.open()` requires the exact native package version recorded by the Dart package. `Merman.openPath(...)` accepts a different package version when it provides the complete matching ABI and runtime schemas.
 
@@ -54,7 +54,7 @@ and included in that facade; it pins the package version, source commit/tree, co
 and library SHA-256 digests. Downloads and existing cache files are verified before bundling.
 There is no runtime download or automatic Cargo build.
 
-The `0.10.0-alpha.2` native assets belong to the workspace Merman Release `v0.10.0-alpha.2`, under `https://github.com/Latias94/merman/releases/download/v0.10.0-alpha.2/`, with filenames such as `merman-flutter-native-0.10.0-alpha.2-macos-arm64.gz`. Keep the facade, manifest, and target assets from the same release together. Check the [host installation guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md#published-versions) for verified download availability.
+The published `0.11.0` native assets belong to workspace release `v0.11.0`, with filenames such as `merman-flutter-native-0.11.0-macos-arm64.gz`. Keep the facade, manifest, and target assets from the same release together. Check the [host installation guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md#published-versions) for verified download availability.
 
 The `0.10.0-alpha.1` package retains its original download base `https://github.com/Latias94/merman/releases/download/flutter-v0.10.0-alpha.1/`. The hook always follows the manifest packaged with the installed version; historical packages keep their original URLs.
 
@@ -139,6 +139,11 @@ Create a reusable `MermanOperationControl` from the same `Merman` or `MermanEngi
 attach it to `execute`. Resource and cancellation failures remain structured errors and never
 return a partial document.
 
+An omitted timeout has no deadline. `Duration.zero` is immediate, a positive timeout below one
+millisecond rounds up to one millisecond, and a negative timeout throws `ArgumentError`.
+Close engines and release controls explicitly. Garbage collection is a fallback, not a deadline
+for releasing native resources.
+
 ```dart
 final engine = MermanEngine();
 final control = engine.createOperationControl(
@@ -204,7 +209,11 @@ Set `theme` to a preset ID, a selector with `preset` or `document`, or an inline
 import 'dart:convert';
 
 final document = merman.exportThemePreset('studio');
-final checked = merman.resolveTheme(document, appearance: 'dark');
+final checked = merman.resolveTheme(
+  document,
+  appearance: MermanThemeAppearance.dark,
+  expand: true,
+);
 if (checked case MermanThemeResolutionDiagnostic(:final message)) {
   throw FormatException(message);
 }
@@ -223,7 +232,9 @@ Both `Merman` and `MermanEngine` provide `exportThemePreset` and `resolveTheme`.
 `MermanThemeDocument.jsonText` retains the exact export. Use
 `MermanThemeDocument.fromJsonText(editorText)` to resolve text from an editor, including malformed
 JSON or duplicate keys. For object edits, modify a fresh `document.jsonObject` and pass the edited
-map to `MermanThemeDocument.fromJson`. Pass `autoFixContrast: true` to preview contrast adjustments.
+map to `MermanThemeDocument.fromJson`. On success, read `contrastGrade` and `contrastRows`.
+`expand: true` returns an `expandedDocument`, and `autoFixContrast: true` returns a
+`fixedDocument` when colors were adjusted. Neither changes the document passed in.
 Resolution returns `MermanThemeResolutionSuccess` with `resolved` settings and `notices`, or a
 `MermanThemeResolutionDiagnostic` with `message` and optional `line`, `column`, and `path` fields.
 Operation failures still throw `MermanException`. SVG metadata exposes the render's `theme_outcome`
@@ -233,7 +244,10 @@ as `themeOutcome` in Dart.
 
 ## Options And Resource Limits
 
-One-shot `Merman` methods accept the complete schema-3 options document for that operation. `MermanEngine` accepts constructor options as a reusable baseline; method-level `optionsJson` values deeply override that baseline for one call while unspecified nested values remain inherited. Select `runtime_policy` only in the constructor options.
+One-shot `Merman` methods accept the complete schema-4 options document for that operation,
+including `runtime_policy`. `MermanEngine` accepts constructor options as a reusable baseline.
+Method-level `optionsJson` deeply overrides that baseline for one call without changing the
+constructor-owned runtime policy.
 
 ```dart
 final engine = MermanEngine(

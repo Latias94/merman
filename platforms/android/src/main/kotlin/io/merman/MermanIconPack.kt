@@ -1,7 +1,7 @@
 package io.merman
 
 /** One immutable UTF-8 IconifyJSON pack plus an optional registration-name override. */
-class MermanIconPack(
+class MermanIconPack @JvmOverloads constructor(
     val json: String,
     val registrationName: String? = null,
 ) {

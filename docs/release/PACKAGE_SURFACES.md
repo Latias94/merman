@@ -4,12 +4,10 @@ Choose a package or artifact for the environment where you use Merman. Match gen
 and native or WASM artifacts to the same Merman version.
 
 For ordinary prebuilt use, start with [host and output choices](PREBUILT_PRODUCTS.md).
-The `0.10.0` Web full/render and ordinary SVG binding recipes include math and both layout
-engines; the native C/WASI full SDKs are the recommendation for explicit fonts and binary outputs.
-Expert source features and reduced SDK recipes remain available. The expanded native binding
-recipes and delivery handoffs are available from the alpha source under
-[ADR-0101](../adr/0101-binding-product-delivery.md); consult the host guide for matching prebuilt
-versions. They do not change published v0.9.x capabilities.
+The ordinary `0.11.0` SVG binding recipes include math, Dagre, ELK, and Cytoscape. Choose
+the native C or WASI full SDK for explicit fonts and binary outputs. Expert source features
+and reduced SDK recipes remain available. Consult the host guide for the exact published
+artifacts and their matching documentation.
 
 ## Release versions
 
@@ -44,9 +42,18 @@ paired appearances. It uses Web transport API `10`, CLI contract `7`, and Option
 See the [tagged theme guide](https://github.com/Latias94/merman/blob/v0.10.0/docs/rendering/custom-diagram-themes.md)
 for that release's document format and appearance selection.
 
-The current source uses Theme v2 documents and catalog schema `2`, Web transport API `12`,
-Node transport API `3`, CLI contract `9`, Native C ABI `4`, and Options JSON schema `4`. Build
-wrappers and runtime artifacts from the same revision. [Theme v2 guide](../rendering/custom-diagram-themes.md)
+Published `0.11.0` SDKs use Options JSON schema `3`. The published C and Flutter libraries use
+native C ABI `3`. Consult the [published host guide](PREBUILT_PRODUCTS.md#published-versions)
+before choosing assets for that release.
+
+The current source pins Mermaid `12.4.1` in the [upstream lock](../../tools/upstreams/REPOS.lock.json).
+See the [Mermaid migration guide](../migrations/mermaid-12-4.md) for observable behavior changes.
+Options JSON uses schema `4`, Theme v2 documents and the theme catalog use schema `2`,
+parser/editor facts use schema `3`, and ASCII output plans use schema `4`. Transport versions
+are independent: native C and Flutter use ABI `4`, Swift and Python use UniFFI API `8`,
+Android uses JNI transport `2`, and WASI uses ABI `1`. Web transport API `12`, Node transport
+API `3`, and CLI contract `9` have their own version boundaries. Build wrappers and runtime
+artifacts from the same revision. [Theme v2 guide](../rendering/custom-diagram-themes.md)
 
 The alpha.2 release requires the independent `roughr-merman 0.12.6` and Tree-sitter Mermaid
 `0.3.3` releases. Both prerequisites were published and independently verified before their
@@ -156,7 +163,7 @@ See [SDK integration and packaging](../../distribution/sdk/README.md) and the
 [real WASI host examples](../../platforms/wasi/README.md). On `release/0.9.x`, this SDK
 surface is a maintainer-authorized additive maintenance exception: Mermaid 12.1, Options
 schema 2, old ABI prefixes and native codec discovery semantics remain unchanged. Main
-retains its separate development baseline and Options schema 3. Match artifacts to the
+uses the current contract listed above. Match artifacts to the
 same source line and version rather than mixing wrappers from the two lines.
 
 ## Rustdoc Documentation
@@ -398,6 +405,11 @@ Source builds of the C, UniFFI, Android JNI, WASI, and Web bindings can opt into
 Layered with `layout-grid` or `layout-layered` and a supported diagram feature. The runtime catalog
 reports each engine selected by the loaded artifact. Source and site `layout` settings use the
 same operation planning and admission as other backends. See [layout families](../FEATURES.md#svg-without-general-purpose-layout-engines).
+
+The C, UniFFI, Android JNI, and WASI crates also expose the experimental `layout-shoal` leaf,
+which implies `svg`. The native language packages and native C/WASI SDK archive recipes do not
+select it. Use the [artifact profile descriptor](../../capabilities/artifact-profiles-v2.json)
+for the exact prebuilt feature sets.
 | Browser packages | package-specific | `web-full` and `web-render` include math; dedicated packages own analysis, editor, and ASCII workflows. |
 | C ABI source reference | complete | Exercises every ABI/output path for custom embedders without defining a default binary download. |
 

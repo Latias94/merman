@@ -51,6 +51,17 @@ class MermanOperationControlInstrumentedTest {
     }
 
     @Test
+    fun closedEngineReportsStructuredInvalidArgument() {
+        val engine = MermanEngine()
+        engine.close()
+        engine.close()
+        val failure = runCatching { engine.parseJson(VALID_SOURCE) }.exceptionOrNull()
+        assertTrue(failure is MermanException)
+        assertEquals(1, (failure as MermanException).code)
+        assertEquals("MERMAN_INVALID_ARGUMENT", failure.codeName)
+    }
+
+    @Test
     fun zeroTimeoutValidRequestIsCancelledAtAdmission() {
         MermanOperationControl(timeoutMs = 0).use { control ->
             val cancelled = runCatching {
@@ -120,10 +131,21 @@ class MermanOperationControlInstrumentedTest {
                 operationId = "semantic-json",
                 source = INVALID_UTF16_SOURCE,
                 uri = null,
-                expectedCode = null,
-                expectedCodeName = null,
+                expectedCode = 2,
+                expectedCodeName = "MERMAN_UTF8_ERROR",
                 expectedKind = MermanErrorKind.GENERIC,
                 expectedMessage = "not valid Unicode",
+                expectCancellation = false,
+            ),
+            MixedErrorCase(
+                name = "invalid nullable URI",
+                operationId = "document-analysis-json",
+                source = VALID_SOURCE,
+                uri = INVALID_UTF16_SOURCE,
+                expectedCode = 2,
+                expectedCodeName = "MERMAN_UTF8_ERROR",
+                expectedKind = MermanErrorKind.GENERIC,
+                expectedMessage = "uri was not valid Unicode",
                 expectCancellation = false,
             ),
             MixedErrorCase(

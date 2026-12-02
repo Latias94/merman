@@ -1,19 +1,29 @@
-#![cfg(all(
+#[path = "../src/artifact_contract.rs"]
+mod artifact_contract;
+
+use artifact_contract::android_artifact_contract;
+
+#[test]
+fn shoal_is_projected_only_when_the_android_owner_enables_it() {
+    assert_eq!(
+        android_artifact_contract()
+            .runtime_capabilities()
+            .has_capability("layout-shoal"),
+        cfg!(feature = "layout-shoal")
+    );
+}
+
+#[cfg(all(
     feature = "svg",
     not(feature = "layout-cytoscape"),
     not(feature = "layout-dagre"),
     not(feature = "layout-elk"),
     not(feature = "math")
 ))]
-
-#[path = "../src/artifact_contract.rs"]
-mod artifact_contract;
-
-use artifact_contract::android_artifact_contract;
-use merman_bindings_core::BindingStatus;
-
 #[test]
 fn ambient_render_dependencies_do_not_widen_the_android_owner_contract() {
+    use merman_bindings_core::BindingStatus;
+
     let artifact_contract = android_artifact_contract();
     let capabilities = artifact_contract.runtime_capabilities();
     assert!(capabilities.has_capability("svg"));

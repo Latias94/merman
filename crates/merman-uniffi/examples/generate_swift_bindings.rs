@@ -241,6 +241,14 @@ after"#;
         assert!(generated.contains("compactAttempted"));
         assert!(generated.contains("detailsJson"));
         assert!(generated.contains("themeCatalogJson"));
+        assert_eq!(generated.matches("func renderSvgResult(").count(), 4);
+        assert_eq!(
+            generated
+                .matches("func renderSvgResult(source: String, optionsJson: String? = nil)")
+                .count(),
+            2
+        );
+        assert!(!generated.contains("Swift.Error, Equatable, Hashable, Foundation.LocalizedError"));
         assert!(
             generated
                 .contains("uniffi_merman_uniffi_checksum_method_merman_binding_api_version_v8()")

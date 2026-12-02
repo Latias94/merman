@@ -1,13 +1,12 @@
 # Flutter/Dart FFI Binding
 
-Status: experimental, publishable Flutter package.
-
 `platforms/flutter` provides the `merman` Dart/Flutter package over Merman native ABI 4. It follows Dart's `package_ffi` structure and uses Native Assets for platform bundling. The package discovers one size-tagged C function table, validates the runtime catalog, and routes every output through the same generic operation path.
 
 The Dart facade requires an ABI 4 native library. The native discovery function returns
 `MERMAN_NATIVE_STATUS_ABI_MISMATCH` to ABI 3 callers. On Android, Dart calls the C table directly.
 JNI and UniFFI have separate owners and lifecycles. The generated header defines the native wire
-contract. [merman.h](../../crates/merman-ffi/include/merman.h)
+contract. Use the [tagged documentation for `0.11.0`](https://github.com/Latias94/merman/blob/v0.11.0/platforms/flutter/README.md)
+when loading its published ABI 3 assets. [merman.h](../../crates/merman-ffi/include/merman.h)
 
 This guide owns Dart transport and packaging details. Start with the
 [package README](../../platforms/flutter/README.md) for application use, the
@@ -48,8 +47,10 @@ package versions before it becomes usable.
 `supportedThemes()`, and `themeCatalog()` call the generic `metadata_collect` slot and
 return immutable typed Dart values. The schema-2 `themeCatalog()` exposes native presets with
 their appearances and default swatches, classic Mermaid theme IDs, and native capability flags
-by diagram family. See [Options JSON](OPTIONS_JSON.md#diagram-theme) for render selection and
-theme authoring operations.
+by diagram family. `resolveTheme` takes a `MermanThemeAppearance` and returns contrast grade
+and rows on success. Use `expand: true` for an expanded document or `autoFixContrast: true`
+for a fixed document when changes were made. See [Options JSON](OPTIONS_JSON.md#diagram-theme)
+for render selection and the underlying authoring operations.
 
 The generated `MermanResourceLimitId` describes the complete catalog vocabulary. `MermanResourceOverrideId` is the narrower set accepted by `MermanResourceOptionsBuilder`, whose profile is optional so reusable requests can inherit their constructor ceiling. The generated values intentionally do not duplicate the loaded artifact's descriptive metadata or budget table.
 
@@ -185,13 +186,16 @@ not invoke the callback.
 
 A close or execution attempted from the engine's active callback is rejected locally with the same
 REENTRANT classification. This mirrors the native admission contract without blocking the Dart
-isolate. There is no `dispose()` compatibility alias.
+isolate. A Dart finalizer can close an abandoned engine, but applications should call `close()`
+explicitly to release resources predictably.
 
 ## Cooperative Operation Control
 
 `Merman.createOperationControl(...)` and `MermanEngine.createOperationControl(...)` create an
 opaque `MermanOperationControl`. An omitted timeout creates a control with no deadline; a
 non-negative `Duration` creates a relative monotonic deadline, and `Duration.zero` is immediate.
+Negative durations throw `ArgumentError`. Positive durations below one millisecond round up to
+one millisecond.
 Attach the control through the typed `execute(..., control: control)` path:
 
 ```dart
@@ -219,7 +223,8 @@ At the C boundary, an omitted Dart control calls `execute_collect`; a supplied c
 `execute_collect_controlled` entry point with the same request record as `execute_collect`. The
 nonzero token is borrowed, may be reused across operations, and must be released explicitly.
 `release()` is idempotent in Dart and retires the token only; an operation that already cloned the
-control remains safe until it returns.
+control remains safe until it returns. `dispose()` is an alias for `release()`. A finalizer
+releases an abandoned token, but explicit release remains the predictable path.
 
 Cancellation is cooperative. The synchronous operation stops at its next parser, layout, adapter,
 post-processing, or export checkpoint and publishes no partial output. Opaque synchronous native
@@ -250,7 +255,11 @@ final engine = MermanEngine(
 );
 ```
 
-Each `execute` call accepts the operation, source, optional URI, and generic `optionsJson`. Request options are deeply merged over immutable constructor options for that call, with request values taking precedence while unspecified nested values remain inherited. A request cannot set `runtime_policy`; select it when constructing the engine.
+Each `execute` call accepts the operation, source, optional URI, and generic `optionsJson`.
+`Merman.execute` accepts complete one-shot options and compiles the request theme once. It
+selects any requested runtime policy when creating the temporary engine and sends the request
+options through the native operation-scoped validator. `MermanEngine.execute` deeply merges
+request options over its immutable constructor baseline, but cannot change `runtime_policy`.
 
 Every current backend materializes its output, so the transport returns one owned result instead of exposing a chunk sink. The public facade copies bytes before native cleanup, making SVG, bitmap, PDF, and JSON lifetimes identical.
 
@@ -270,7 +279,12 @@ browser DOM insertion; use `SafeInlineSvg`, CSP, or a sandbox at that boundary.
 
 ## Text Measurement
 
-The callback runs synchronously through `NativeCallable.isolateLocal`. Create, use, and close a measured engine on the same isolate. Do not wait for WebView JavaScript, a platform channel, another isolate, or font loading inside the callback. Precompute or cache a measurement service and return `null` when it has no faithful answer so Merman can use its deterministic fallback.
+The callback runs synchronously through one `NativeCallable.isolateLocal` per isolate.
+The engine owns the host callback, and the dispatcher does not keep the engine or callback alive.
+Create, use, and close a measured engine on the same isolate. Do not wait for WebView JavaScript,
+a platform channel, another isolate, or font loading inside the callback. Precompute or cache
+a measurement service and return `null` when it has no faithful answer so Merman can use its
+deterministic fallback.
 
 The callback bridge catches every Dart exception and returns `MERMAN_NATIVE_STATUS_CALLBACK_ERROR`; no Dart exception may unwind across the C boundary. An operation control does not preempt the callback body, so the callback must still return normally before cancellation can be observed. Request and result operation codes come from the generated text-measurement header rather than handwritten Dart numbers.
 
@@ -286,7 +300,12 @@ See [host text measurement](HOST_TEXT_MEASUREMENT.md#flutter--dart-ffi) for cach
 | Linux | arm64 and x86_64 `libmerman_ffi.so` |
 | Windows | `merman_ffi.dll` |
 
-Flutter uses owner-specific C ABI recipes. Android selects `flutter-android-native`; iOS and desktop select their corresponding target-set recipes. These recipes package `merman-ffi` directly with the size-oriented `native-distribution` Cargo profile, including math for ordinary SVG rendering. PNG, JPEG, PDF and native runtime adapters remain absent. This recipe targets `0.10.0-alpha.1`; published `0.9.2` retains its original package and capability contract. The Kotlin AAR's JNI transport remains structurally isolated in `merman-android-jni`, and Python's UniFFI transport is not part of the Dart call path.
+Flutter uses owner-specific C ABI recipes. `flutter-android-native`, `flutter-ios-native`, and
+`flutter-desktop-native` package `merman-ffi` directly under the `native-distribution` Cargo
+profile. They include math, Dagre, ELK, and Cytoscape for ordinary SVG rendering. Shoal, PNG,
+JPEG, PDF, and native runtime adapters are absent. For a custom artifact, select `layout-shoal`
+in the C ABI crate to add Shoal without changing the ABI. The Kotlin AAR and Python wheels
+use independent JNI and UniFFI transports.
 
 `hook/build.dart` maps the requested OS, architecture, and iOS SDK to one target, acquires its
 prebuilt library, then emits a bundled dynamic `CodeAsset` with the same asset ID used by the
@@ -318,7 +337,7 @@ Consumers configure `hooks.user_defines.merman` in their root/workspace `pubspec
 | --- | --- |
 | `native_assets: vendor/merman-native` | Explicit native root resolved through `input.userDefines.path`; contains the selected subtree such as `ios/arm64-simulator/libmerman_ffi.dylib`. Tracked as a dependency and used without network or manifest digest checks. Runtime ABI/version admission still applies. |
 | `offline: true` | Require already verified hook cache bytes. First build online and preserve `.dart_tool` or supply `native_assets`; a cold cache explains the missing input. |
-| `mirror: https://artifacts.example.org/flutter-v0.10.0-alpha.1/` | Replace only the asset URL prefix; use the same immutable filenames and package-pinned hashes. |
+| `mirror: https://artifacts.example.org/merman/v0.11.0/` | Replace only the asset URL prefix; use the same immutable filenames and package-pinned hashes. |
 
 All downloads require HTTPS, with HTTP permitted only for loopback fixtures. Signed CDN
 redirect URLs are supported. A local runtime `Merman.openPath(...)` does not configure the build
