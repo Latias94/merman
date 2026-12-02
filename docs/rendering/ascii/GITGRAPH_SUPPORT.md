@@ -93,8 +93,8 @@ record cannot fit, the existing `FallbackUnavailable` error remains. Full record
 height compared with the previous history summary; the spatial overview is the readability
 gain, not a promise of smaller total output or universally readable dense histories.
 
-The [adapter](../../../crates/merman-ascii/src/git_graph.rs),
-[track planner](../../../crates/merman-ascii/src/git_graph/tracks.rs), and
+The [adapter](../../../crates/merman-ascii-structured/src/git_graph.rs),
+[track planner](../../../crates/merman-ascii-structured/src/git_graph/tracks.rs), and
 [records](../../../crates/merman-ascii/src/output/git_graph.rs) own this contract.
 [Parser-backed tests](../../../crates/merman-ascii/tests/git_graph_tracks.rs) trace rendered
 connections backwards along time, treating crossings independently, and compare the reachable

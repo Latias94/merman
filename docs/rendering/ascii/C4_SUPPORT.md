@@ -103,7 +103,7 @@ C4 sources establish the semantic boundary:
   and [`c4Diagram.jison`](https://github.com/mermaid-js/mermaid/blob/2086904e76c692331e34a45d7cc3bc30860d040e/packages/mermaid/src/diagrams/c4/parser/c4Diagram.jison):
   arrow ownership, relation kinds, and discarded `RelIndex` indices.
 
-Local implementation owners are [`src/c4`](../../../crates/merman-ascii/src/c4/mod.rs) and
+Local implementation owners are [`src/c4`](../../../crates/merman-ascii-graph/src/c4/mod.rs) and
 [`output/c4.rs`](../../../crates/merman-ascii/src/output/c4.rs).
 [`c4_model.rs`](../../../crates/merman-ascii/tests/c4_model.rs) owns parser-backed views, ordering,
 nesting, identity, markers, raw records, width/encoding behavior, resource limits, and cancellation;

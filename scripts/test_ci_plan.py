@@ -329,7 +329,11 @@ class PlannerTests(unittest.TestCase):
             "crates/merman/examples/render_terminal.rs": False,
             "crates/merman/src/ascii.rs": False,
             "crates/merman/tests/ascii_api.rs": False,
-            "crates/merman-ascii/src/safe_text/wrapped.rs": False,
+            "crates/merman-ascii/src/lib.rs": False,
+            "crates/merman-ascii-core/src/safe_text/wrap.rs": False,
+            "crates/merman-ascii-graph/src/lib.rs": False,
+            "crates/merman-ascii-sequence/src/lib.rs": False,
+            "crates/merman-ascii-structured/src/lib.rs": False,
             "crates/merman-cli/src/main.rs": False,
             "crates/xtask/src/cmd/native_abi.rs": False,
             "docs/development/CI.md": False,
@@ -352,6 +356,10 @@ class PlannerTests(unittest.TestCase):
     def test_crate_changes_use_explicit_owner_boundaries(self) -> None:
         fixtures = {
             "crates/merman-ascii/src/lib.rs": {"core", "fuzz", "hygiene"},
+            "crates/merman-ascii-core/src/lib.rs": {"core", "fuzz", "hygiene"},
+            "crates/merman-ascii-graph/src/lib.rs": {"core", "fuzz", "hygiene"},
+            "crates/merman-ascii-sequence/src/lib.rs": {"core", "fuzz", "hygiene"},
+            "crates/merman-ascii-structured/src/lib.rs": {"core", "fuzz", "hygiene"},
             "crates/merman-cli/src/main.rs": {"cli", "core", "hygiene"},
             "crates/merman-doc/src/markdown.rs": {"cli", "core", "hygiene"},
             "crates/merman-fs-tx/src/lib.rs": {"cli", "core", "hygiene"},

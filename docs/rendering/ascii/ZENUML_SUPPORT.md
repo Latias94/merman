@@ -104,8 +104,8 @@ presentation details remain explicit limits of the Partial contract.
 
 - [`ZenumlDiagramModel`](../../../crates/merman-model/src/families/zenuml.rs) owns participant,
   group, statement, section, and resolved endpoint semantics.
-- [`AsciiDiagram`](../../../crates/merman-ascii/src/model.rs) owns the borrowed variant and
-  canonical/full adapter boundary. The [family adapter](../../../crates/merman-ascii/src/zenuml/mod.rs)
+- [`AsciiDiagram`](../../../crates/merman-ascii-core/src/model.rs) owns the borrowed variant and
+  canonical/full adapter boundary. The [family adapter](../../../crates/merman-ascii-sequence/src/zenuml/mod.rs)
   owns the scene; the [output projection](../../../crates/merman-ascii/src/output/zenuml.rs)
   owns complete flat records.
 - [`zenuml_model.rs`](../../../crates/merman-ascii/tests/zenuml_model.rs) owns detailed family
