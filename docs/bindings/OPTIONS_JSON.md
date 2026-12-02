@@ -456,7 +456,7 @@ supported family currently admits `unicode` and `cjk` width profiles plus Plain,
 TrueColor, and HTML primary encodings with Strict graph presentation. Flowchart, Swimlane, and
 Sequence admit `compact` and `auto`; all other supported families are Canonical-only.
 
-Strict is the default for every supported family. Only Flowchart, Swimlane, and State admit
+Strict is the default for every supported family. Only Agentflow, Flowchart, Requirement, Swimlane, and State admit
 Adaptive, and Adaptive requires `color_mode: "plain"`, including with `overflow: "allow"` or
 `"error"`. Viewport `fallback` is also Plain-only. Both styled combinations are rejected before
 routing, even when the input would fit. Strict `allow` and `error` retain every admitted primary

@@ -38,7 +38,7 @@ classic theme IDs, and native capabilities by diagram family.
 ```js
 console.log(engine.themeCatalog().presets);
 const svg = await engine.renderSvg("flowchart LR\nA --> B", {
-  optionsJson: JSON.stringify({ theme: { preset: "studio", appearance: "dark" } }),
+  options: { theme: { preset: "studio", appearance: "dark" } },
 });
 ```
 
@@ -56,9 +56,9 @@ See the [native package example](packages/node/README.md#compiled-themes) and th
 ## SVG output pipelines
 
 Set `diagramId` on `renderSvg()` or `renderSvgSync()` to give one SVG a stable ID. Use
-`optionsJson` with `svg.diagram_id` when the request also sets other overrides.
-`svgPlanJson()` and `svgPlanJsonSync()` accept overrides through `optionsJson`. Passing a top-level
-`diagramId` throws a `TypeError` synchronously.
+`options.svg.diagram_id` when the request also sets other overrides. The render and SVG plan
+helpers accept one of `options` (a typed object) or `optionsJson` (raw JSON text). SVG plan calls
+accept a diagram ID through `svg.diagram_id` in either options form.
 
 ```js
 const svg = await engine.renderSvg(source, { diagramId: "deployment-preview" });

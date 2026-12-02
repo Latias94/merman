@@ -19,7 +19,7 @@ static-site builds, use [`@mermanjs/node`](../node/packages/node/README.md).
 | Editor intelligence in a Worker | [`@mermanjs/web-editor`](packages/editor/README.md) | Analysis and parser-backed editor sessions |
 | ASCII or Unicode output | [`@mermanjs/web-ascii`](packages/ascii/README.md) | Supported terminal-oriented diagram output |
 
-Current-source browser packages target Mermaid `12.3.0` and use Web transport API `12` with Options JSON schema `4`. Analysis-capable packages use facts schema `3`, SVG results report `metadata.theme_outcome`, and ASCII-capable packages use schema-4 ASCII output. Published `0.10.0` uses Web API `10` and ASCII schema `3`. Keep the package facade, generated glue, and WASM binary at the same exact version and source revision. [Options JSON](../../docs/bindings/OPTIONS_JSON.md) · [Current-source migration](../../docs/migrations/render-reuse-host-integration.md)
+Current-source browser packages target Mermaid `12.4.1` and use Web transport API `12` with Options JSON schema `4`. Analysis-capable packages use facts schema `3`, SVG results report `metadata.theme_outcome`, and ASCII-capable packages use schema-4 ASCII output. Published `0.10.0` uses Web API `10` and ASCII schema `3`. Keep the package facade, generated glue, and WASM binary at the same exact version and source revision. [Options JSON](../../docs/bindings/OPTIONS_JSON.md) · [Current-source migration](../../docs/migrations/render-reuse-host-integration.md)
 
 The [Mermaid 12.3 migration](../../docs/migrations/mermaid-12-3.md) describes Step animations,
 their closed browser admission, and the static SVG projection used for native export.
@@ -75,7 +75,18 @@ import wasmUrl from "@mermanjs/web/wasm?url";
 await initMerman({ wasm: wasmUrl });
 ```
 
-Use the equivalent focused package in both imports when selecting one. The asset export is
+In Vite dev, exclude the package from dependency optimization so the WASM glue resolves from the
+package layout. Add this to `vite.config.js` or `vite.config.ts`:
+
+```ts
+import { defineConfig } from "vite";
+
+export default defineConfig({
+  optimizeDeps: { exclude: ["@mermanjs/web"] },
+});
+```
+
+Use the equivalent focused package in both imports and in `exclude` when selecting one. The asset export is
 not a second runtime entry. For another bundler, emit that exported asset as a resource and
 pass its deployed URL. Alternatively, copy the exact package's WASM to a versioned public
 path and provide its same-origin URL. Keep package facade, generated glue and binary together.
@@ -107,10 +118,11 @@ try {
 }
 ```
 
-The snapshot freezes successful semantics, effective configuration, parse settings, the
-compiled theme binding, and parse-time dates or generated IDs. Prepare again to change those
-facts. Each output has fresh cancellation, deadline and resource admission; a failed output does
-not poison the snapshot. Layout options retain each diagram family's documented meaning.
+The snapshot freezes successful semantics, effective configuration, parse settings, and
+parse-time dates or generated IDs. Prepare again to change those facts. Output calls inherit the
+prepared theme and can override it through `PreparedSourceOutputOptions.theme`. Each output has
+fresh cancellation, deadline and resource admission. Layout options retain each diagram family's
+documented meaning.
 
 Use `renderSvgResult()` on the snapshot for execution metadata, or `edgeGeometryJson()` for
 edge geometry. All four output methods have `WithTextMeasurer` variants that accept the measurer
@@ -245,8 +257,8 @@ Pass a document directly as `options.theme` to use its default appearance. To in
 from a JSON editor, pass the original source text to `resolveTheme()`. The `{ ok: false }` result
 includes a message and the available `line`, `column`, and `path` from that document. Auto-fix
 returns adjusted role colors in `resolved` and records each adjustment in `notices`. Keep the
-editable v2 document as the saved source of truth. To change a prepared diagram's theme or
-appearance, call `prepareSource()` again.
+editable v2 document as the saved source of truth. Set `PreparedSourceOutputOptions.theme`
+on each output call to change the theme or appearance while reusing the same prepared source.
 
 ## Choose an SVG pipeline
 
@@ -270,7 +282,7 @@ color `auto`, so the host must resolve its color policy before the call.
 execution's canonical `{ text, metadata }`; `metadata.output_plan` is the schema-4 ASCII plan.
 It distinguishes unavailable primary geometry (`null`) from a real empty primary (`0`) and records
 requested graph policy, effective projection, separate primary/emitted overflow, and fallback reason.
-Do not infer those facts by parsing the drawing. For Flowchart, Swimlane, and State, explicit
+Do not infer those facts by parsing the drawing. For Agentflow, Flowchart, Requirement, Swimlane, and State, explicit
 `ascii.graph_presentation: "adaptive"` permits complete Plain graph documents after an admitted
 planning miss. Strict remains the default; resource, cancellation, and unsupported-semantic errors
 remain errors. Width policy is independent. For example:

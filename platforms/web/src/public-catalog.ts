@@ -132,7 +132,9 @@ export interface BindingResourceErrorDetails {
 }
 
 export interface BindingDiagnosticSpan {
+  /** Inclusive start, in UTF-8 bytes from the start of the diagnosed input. */
   start: number;
+  /** Exclusive end, in UTF-8 bytes from the start of the diagnosed input. */
   end: number;
   kind: "exact" | "insertion-point" | "fallback" | string;
 }
@@ -295,7 +297,7 @@ export interface AsciiCapability {
   semantic_coverage: AsciiSemanticCoverage;
   primary_projection: AsciiPrimaryProjection;
   structured_text_fallback: boolean;
-  /** Adaptive is admitted only for Flowchart, Swimlane, and State in Plain output. */
+  /** Adaptive is admitted only for Agentflow, Flowchart, Requirement, Swimlane, and State in Plain output. */
   graph_presentations: AsciiGraphPresentation[];
   layout_profiles: AsciiLayoutProfile[];
   width_profiles: AsciiWidthProfile[];

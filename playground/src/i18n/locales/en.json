@@ -105,6 +105,7 @@
     "failed": "Export failed"
   },
   "share": {
+    "urlTooLarge": "The workspace is too large to share as a link. Shorten the diagram or configuration and try again.",
     "title": "Share",
     "workspaceLink": "Copy workspace link",
     "workspaceLinkDesc": "Restores the render workspace on the recipient's device.",
@@ -245,6 +246,30 @@
       "grammar": "Grammar"
     }
   },
+  "asciiOptions": {
+    "charset": {
+      "label": "ASCII charset",
+      "unicode": "Unicode",
+      "ascii": "ASCII"
+    },
+    "colorMode": {
+      "label": "ASCII color mode",
+      "plain": "Plain",
+      "html": "Color"
+    },
+    "layoutProfile": {
+      "label": "ASCII layout profile",
+      "canonical": "Canonical",
+      "compact": "Compact",
+      "auto": "Auto"
+    },
+    "width": {
+      "label": "ASCII max width",
+      "auto": "Width: Auto",
+      "columns80": "80 columns",
+      "columns120": "120 columns"
+    }
+  },
   "asciiSupport": {
     "unsupported": "Unsupported",
     "summary": "Structured text",
@@ -304,6 +329,7 @@
     "reset": "Reset config"
   },
   "preview": {
+    "svgViewport": "SVG diagram viewport",
     "title": "Preview",
     "loading": "Loading render engine...",
     "error": "Render Error",
@@ -386,11 +412,13 @@
     "system": "System"
   },
   "svgPipelines": {
+    "static": "Static SVG",
     "parity": "Mermaid SVG (default)",
     "readable": "Text fallback SVG",
     "resvg-safe": "resvg-compatible SVG"
   },
   "svgPipelineDescriptions": {
+    "static": "For fixed illustrations. Preserves Mermaid label markup and emits only the palette styles used.",
     "parity": "For browsers and Webviews. Preserves Mermaid HTML labels and styles.",
     "readable": "Adds SVG text for consumers that ignore HTML labels. May show duplicate text in browsers.",
     "resvg-safe": "For resvg/usvg consumers. Converts HTML labels and cleans unsupported styles and content."
@@ -412,6 +440,17 @@
     "reload": "Reload"
   },
   "diagramTypes": {
+    "agentflow": "Agentflow",
+    "usecase": "Use Case",
+    "cynefin": "Cynefin",
+    "ishikawa": "Ishikawa",
+    "railroad": "Railroad",
+    "railroadAbnf": "Railroad (ABNF)",
+    "railroadEbnf": "Railroad (EBNF)",
+    "railroadPeg": "Railroad (PEG)",
+    "swimlane": "Swimlane",
+    "venn": "Venn",
+    "wardley": "Wardley Map",
     "flowchart": "Flowchart",
     "sequence": "Sequence",
     "class": "Class",

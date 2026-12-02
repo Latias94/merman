@@ -1,3 +1,4 @@
+import { callWasm } from "./binding-error.js";
 import {
   currentRuntimeState,
   diagramFamilyCapabilities,
@@ -15,7 +16,7 @@ import type {
   AnalysisFactsResult,
   AnalysisResult,
   DiagramDetectionFacts,
-  SvgBindingOptions,
+  AnalysisBindingOptions,
   SourceAppearanceDeclaration,
   SourceAppearanceSummary,
   ValidationResult,
@@ -32,11 +33,12 @@ const analysisRuntimeCaches = new WeakMap<
   AnalysisRuntimeCache
 >();
 
-export function analyze(source: string, options?: SvgBindingOptions | string): AnalysisResult {
+export function analyze(source: string, options?: AnalysisBindingOptions | string): AnalysisResult {
   const merman = getMerman();
   const encodedOptions = encodeOptions(options);
-  const analysis =
-    merman.analyze?.(source, encodedOptions) ?? merman.analyzeJson?.(source, encodedOptions);
+  const analysis = callWasm(() =>
+    merman.analyze?.(source, encodedOptions) ?? merman.analyzeJson?.(source, encodedOptions)
+  );
   if (!analysis) {
     throw new Error("Merman analyze() is not available in this artifact.");
   }
@@ -45,25 +47,25 @@ export function analyze(source: string, options?: SvgBindingOptions | string): A
 
 export function analyzeJson(
   source: string,
-  options?: SvgBindingOptions | string
+  options?: AnalysisBindingOptions | string
 ): AnalysisResult {
   return analyze(source, options);
 }
 
 export function analysisFacts(
   source: string,
-  options?: SvgBindingOptions | string
+  options?: AnalysisBindingOptions | string
 ): AnalysisFactsResult {
   const facts = getMerman().analysisFacts;
   if (!facts) {
     throw new Error("Merman analysisFacts() is not available in this artifact.");
   }
-  return facts(source, encodeOptions(options));
+  return callWasm(() => facts(source, encodeOptions(options)));
 }
 
 export function detectDiagramFacts(
   source: string,
-  options?: SvgBindingOptions | string
+  options?: AnalysisBindingOptions | string
 ): DiagramDetectionFacts {
   try {
     const facts: unknown = analysisFacts(source, options);
@@ -159,7 +161,7 @@ function sourceAppearance(value: unknown): SourceAppearanceSummary {
 export function analyzeDocument(
   source: string,
   uri: string,
-  options?: SvgBindingOptions | string
+  options?: AnalysisBindingOptions | string
 ): AnalysisResult {
   if (typeof uri !== "string" || uri.length === 0) {
     throw new TypeError("analyzeDocument() requires a non-empty document URI.");
@@ -168,13 +170,13 @@ export function analyzeDocument(
   if (!analyzeDocument) {
     throw new Error("Merman analyzeDocument() is not available in this artifact.");
   }
-  return analyzeDocument(source, uri, encodeOptions(options));
+  return callWasm(() => analyzeDocument(source, uri, encodeOptions(options)));
 }
 
 export function analyzeDocumentFacts(
   source: string,
   uri: string,
-  options?: SvgBindingOptions | string
+  options?: AnalysisBindingOptions | string
 ): AnalysisFactsResult {
   if (typeof uri !== "string" || uri.length === 0) {
     throw new TypeError("analyzeDocumentFacts() requires a non-empty document URI.");
@@ -183,17 +185,17 @@ export function analyzeDocumentFacts(
   if (!analyzeDocumentFacts) {
     throw new Error("Merman analyzeDocumentFacts() is not available in this artifact.");
   }
-  return analyzeDocumentFacts(source, uri, encodeOptions(options));
+  return callWasm(() => analyzeDocumentFacts(source, uri, encodeOptions(options)));
 }
 
-export function validate(source: string, options?: SvgBindingOptions | string): ValidationResult {
-  return getMerman().validate(source, encodeOptions(options));
+export function validate(source: string, options?: AnalysisBindingOptions | string): ValidationResult {
+  return callWasm(() => getMerman().validate(source, encodeOptions(options)));
 }
 
 export function lintRuleCatalog(): LintRuleCatalogEntry[] {
   const cache = currentAnalysisRuntimeCache();
   if (!cache.lintRuleCatalog) {
-    const response = getMerman().lintRuleCatalog?.();
+    const response = callWasm(() => getMerman().lintRuleCatalog?.());
     if (!response) {
       throw new Error("Merman lintRuleCatalog() is not available in this artifact.");
     }

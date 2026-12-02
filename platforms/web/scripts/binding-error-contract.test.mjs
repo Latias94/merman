@@ -1,10 +1,42 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { callWasm } from "../dist/binding-error.js";
+import { MermanBindingError } from "../dist/index.js";
 import {
   isBindingErrorPayload,
   isBindingStatusCodeName,
 } from "../dist/public-catalog.js";
+
+test("WASM binding failures are Errors with every payload field still enumerable", () => {
+  const payload = {
+    version: 1,
+    ok: false,
+    code: 5,
+    code_name: "MERMAN_PARSE_ERROR",
+    kind: "generic",
+    capability_id: null,
+    details: { diagnostic: { code: "parse", span: null, field: null, diagram_type: null } },
+    message: "invalid diagram",
+  };
+  assert.throws(() => callWasm(() => { throw payload; }), (error) => {
+    assert.ok(error instanceof Error);
+    assert.ok(error instanceof MermanBindingError);
+    assert.equal(String(error), "MermanBindingError: invalid diagram");
+    assert.match(error.stack, /MermanBindingError: invalid diagram/);
+    assert.deepEqual({ ...error }, payload);
+    assert.deepEqual(JSON.parse(JSON.stringify(error)), payload);
+    assert.equal(isBindingErrorPayload(error), true);
+    assert.throws(() => callWasm(() => { throw error; }), (rethrown) => rethrown === error);
+    return true;
+  });
+});
+
+test("WASM boundaries do not replace unrelated failures", () => {
+  for (const failure of [new TypeError("bad input"), { message: "other failure" }, "failure"]) {
+    assert.throws(() => callWasm(() => { throw failure; }), (error) => error === failure);
+  }
+});
 
 test("binding error contract accepts operation statuses and cancellation-only details", () => {
   assert.equal(isBindingStatusCodeName("MERMAN_BUSY"), true);

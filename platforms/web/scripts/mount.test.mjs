@@ -9,7 +9,7 @@ import * as core from "../dist/runtime-core.js";
 import { bindSurfaceRuntime } from "../dist/surface-runtime.js";
 import { mountDiagram } from "../dist/runtime-mount.js";
 
-function documentFixture() {
+function documentFixture(fontStatus = "loading") {
   let nextFrame = 0;
   const frames = new Map();
   const observers = [];
@@ -19,6 +19,7 @@ function documentFixture() {
   const document = {
     URL: "https://example.com/diagram", baseURI: "https://example.com/diagram",
     fonts: {
+      status: fontStatus,
       ready: readyPromise,
       addEventListener(name, callback) { (listeners.get(name) ?? listeners.set(name, new Set()).get(name)).add(callback); },
       removeEventListener(name, callback) { listeners.get(name)?.delete(callback); },
@@ -48,6 +49,21 @@ function documentFixture() {
     target(width = 640) { return { ownerDocument: document, width, isConnected: true, children: [], get clientWidth() { return this.width; }, getBoundingClientRect() { return { width: this.width }; }, replaceChildren(...children) { this.children = children; } }; },
   };
 }
+
+test("loaded fonts do not trigger a second mount render, but later font loads do", async () => {
+  const { api, instances } = await runtime();
+  const realm = documentFixture("loaded");
+  const mounted = api.mountDiagram(realm.target(), "source", { textMeasurement: () => undefined });
+  assert.equal(instances[0].renders, 1);
+  realm.ready();
+  await Promise.resolve();
+  realm.flush();
+  assert.equal(instances[0].renders, 1);
+  realm.fonts();
+  realm.flush();
+  assert.equal(instances[0].renders, 2);
+  mounted.destroy();
+});
 
 async function runtime(id = "test") {
   const instances = [];

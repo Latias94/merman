@@ -188,6 +188,12 @@ export function generateProjectHandoff(
     codeFilename = "main.js";
     files[codeFilename] = code;
     files["index.html"] = '<!doctype html>\n<html lang="en">\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>Merman project example</title>\n<body>\n<p id="status" role="status">Loading diagram…</p>\n<div id="diagram"></div>\n<script type="module" src="./main.js"></script>\n</body>\n</html>\n';
+    files["vite.config.js"] = `import { defineConfig } from "vite";
+
+export default defineConfig({
+  optimizeDeps: { exclude: ["@mermanjs/web"] },
+});
+`;
     files["package.json"] = json({
       name: "merman-project-use", private: true, type: "module",
       scripts: { dev: "vite --host 127.0.0.1", build: "vite build" },
@@ -272,7 +278,13 @@ function rustConsumer(operation: FrozenRenderOperation, files: Readonly<Record<s
   const site = files["site-config.json"]
     ? `MermaidEngine::new().with_site_config(SourcePresentationConfig::from_value(serde_json::from_str(include_str!("../site-config.json"))?))`
     : "MermaidEngine::new()";
-  const pipeline = { parity: "parity", readable: "readable", "resvg-safe": "resvg_safe" }[operation.svgPipeline];
+  const staticPipeline = operation.svgPipeline === "static";
+  const pipeline = {
+    parity: "parity()",
+    static: "from_preset(SvgPipelinePreset::Static)",
+    readable: "readable()",
+    "resvg-safe": "resvg_safe()",
+  }[operation.svgPipeline];
   const layout = operation.bindingOptions.layout;
   const { fixed_unix_millis: unixMillis, fixed_local_offset_minutes: localOffsetMinutes } = operation.bindingOptions;
   const runtime = [
@@ -280,7 +292,7 @@ function rustConsumer(operation: FrozenRenderOperation, files: Readonly<Record<s
     ...(unixMillis == null ? [] : [`.with_fixed_unix_millis(${unixMillis})`]),
     ...(localOffsetMinutes == null ? [] : [`.try_with_fixed_local_offset_minutes(${localOffsetMinutes})?`]),
   ].join("\n        ");
-  return `${imports}use merman::model::runtime::RuntimePolicy;\nuse merman::svg::SvgPipeline;\nuse merman::{MermaidEngine, OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest${files["site-config.json"] ? ", SourcePresentationConfig" : ""}};\n\nfn main() -> Result<(), Box<dyn std::error::Error>> {\n${theme}    let source = include_str!("../diagram.mmd");\n    let engine = ${site};\n    let runtime_policy = ${runtime};\n    let mut svg_request = SvgRequest::default();\n    svg_request.pipeline = Some(SvgPipeline::${pipeline}());\n${layout ? `    svg_request.layout.container_width = ${rustFloat(layout.container_width ?? 800)};\n    svg_request.layout.container_height = ${rustFloat(layout.container_height ?? 600)};\n` : ""}${layout?.screen_available_width === undefined ? "" : `    svg_request.layout.screen_available_width = Some(${rustFloat(layout.screen_available_width)});\n`}    // Native consumers use deterministic measurement; browser fonts are external host resources.\n    let request = RenderRequest::svg(source, OperationControl::new(), svg_request)${document || preset ? ".with_native_theme(theme)" : ""};\n    let output = Renderer::new()\n        .with_presentation_engine(engine)\n        .with_runtime_policy(runtime_policy)\n        .render(request)?;\n    let RenderOutput::Svg(Some(svg)) = output else {\n        return Err("No Mermaid diagram detected".into());\n    };\n    std::fs::write(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("diagram.svg"), svg.svg())?;\n    Ok(())\n}\n`;
+  return `${imports}use merman::model::runtime::RuntimePolicy;\n${staticPipeline ? "use merman::svg::{SvgPipeline, SvgPipelinePreset};" : "use merman::svg::SvgPipeline;"}\nuse merman::{MermaidEngine, OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest${files["site-config.json"] ? ", SourcePresentationConfig" : ""}};\n\nfn main() -> Result<(), Box<dyn std::error::Error>> {\n${theme}    let source = include_str!("../diagram.mmd");\n    let engine = ${site};\n    let runtime_policy = ${runtime};\n    let mut svg_request = SvgRequest::default();\n    svg_request.pipeline = Some(SvgPipeline::${pipeline});\n${layout ? `    svg_request.layout.container_width = ${rustFloat(layout.container_width ?? 800)};\n    svg_request.layout.container_height = ${rustFloat(layout.container_height ?? 600)};\n` : ""}${layout?.screen_available_width === undefined ? "" : `    svg_request.layout.screen_available_width = Some(${rustFloat(layout.screen_available_width)});\n`}    // Native consumers use deterministic measurement; browser fonts are external host resources.\n    let request = RenderRequest::svg(source, OperationControl::new(), svg_request)${document || preset ? ".with_native_theme(theme)" : ""};\n    let output = Renderer::new()\n        .with_presentation_engine(engine)\n        .with_runtime_policy(runtime_policy)\n        .render(request)?;\n    let RenderOutput::Svg(Some(svg)) = output else {\n        return Err("No Mermaid diagram detected".into());\n    };\n    std::fs::write(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("diagram.svg"), svg.svg())?;\n    Ok(())\n}\n`;
 }
 
 function cliArguments(operation: FrozenRenderOperation, files: Readonly<Record<string, string>>): string[] {
@@ -315,6 +327,7 @@ function webConsumer(browserMeasurement: boolean): string {
   }
 ` : "  const result = renderSvgResult(source, optionsJson);\n";
   return `import { initMerman, ${browserMeasurement ? "createBrowserTextMeasurementSession, renderSvgResultWithTextMeasurer" : "renderSvgResult"}, assertNavigableSvgForDom, prepareNavigableSvgForDomMount } from "@mermanjs/web";
+import wasmUrl from "@mermanjs/web/wasm?url";
 
 async function readText(url) {
   const response = await fetch(url);
@@ -323,7 +336,7 @@ async function readText(url) {
 }
 
 try {
-  await initMerman();
+  await initMerman({ wasm: wasmUrl });
   const [source, optionsJson] = await Promise.all([
     readText(new URL("./diagram.mmd", import.meta.url)),
     readText(new URL("./options.json", import.meta.url)),
@@ -341,9 +354,9 @@ ${render}  // Preserve the SDK's admission and mount-time navigation/resource ch
   shadow.replaceChildren(root);
   document.getElementById("status").textContent = "Rendered. Fonts and host measurement can change geometry.";
   console.log(result.metadata);
-} catch (error) {
-  document.getElementById("status").textContent = String(error);
-  console.error(error);
+} catch (err) {
+  document.getElementById("status").textContent = err instanceof Error ? err.message : (err?.message ?? String(err));
+  console.error(err);
 }
 `;
 }

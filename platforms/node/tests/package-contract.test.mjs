@@ -46,6 +46,12 @@ test("public alpha manifests preserve the intended napi package shape", async ()
   assert.equal(inspected.wasm.manifest.dependencies, undefined);
   assert.equal(inspected.wasm.manifest.optionalDependencies, undefined);
   assert.equal(inspected.wasm.manifest.version, descriptor.version);
+  for (const { manifest } of [inspected.root, inspected.wasm]) {
+    const entry = manifest.exports["."];
+    assert.deepEqual(Object.keys(entry), ["types", "import", "default"]);
+    assert.equal(entry.default, entry.import);
+    assert.equal(manifest.sideEffects, false);
+  }
 
   const expectedTargets = [
     "darwin-arm64",
@@ -61,6 +67,7 @@ test("public alpha manifests preserve the intended napi package shape", async ()
     expectedTargets,
   );
   for (const item of inspected.targets) {
+    assert.equal(item.manifest.sideEffects, false);
     assert.equal(item.manifest.private, undefined);
     assert.equal(item.manifest.publishConfig.access, "public");
     assert.equal(item.manifest.engines.node, descriptor.node_engine);

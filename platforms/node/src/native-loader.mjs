@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
 import {
@@ -87,13 +88,14 @@ export function resolveNodeTarget({
   platform = process.platform,
   arch = process.arch,
   report = platform === "linux" ? currentProcessReport() : null,
+  linuxFilesystem = { existsSync, readFileSync },
 } = {}) {
   if (platform === "darwin" && (arch === "arm64" || arch === "x64")) {
     return `darwin-${arch}`;
   }
   if (platform === "win32" && arch === "x64") return "win32-x64-msvc";
   if (platform === "linux" && (arch === "arm64" || arch === "x64")) {
-    const libc = linuxLibc(report, arch);
+    const libc = linuxLibc(report, arch, linuxFilesystem);
     return `linux-${arch}-${libc}`;
   }
   throw new MermanUnsupportedTargetError({ platform, arch });
@@ -200,7 +202,7 @@ export async function wrapNativeBinding(
   }
 }
 
-function linuxLibc(report, arch) {
+function linuxLibc(report, arch, filesystem) {
   if (report?.header?.glibcVersionRuntime) return "gnu";
   if (
     Array.isArray(report?.sharedObjects) &&
@@ -208,16 +210,47 @@ function linuxLibc(report, arch) {
   ) {
     return "musl";
   }
+  const detected = linuxLibcFromFilesystem(arch, filesystem);
+  if (detected !== undefined) return detected;
   throw new MermanUnsupportedTargetError({
     platform: "linux",
     arch,
     reason:
-      "Cannot determine Linux libc from process.report; refusing to guess a platform package.",
+      "Cannot determine Linux libc from process.report or the filesystem; refusing to guess a platform package.",
   });
 }
 
+function linuxLibcFromFilesystem(arch, filesystem) {
+  // A mapped libc identifies the running process even if both loaders are installed.
+  let maps = "";
+  try {
+    maps = filesystem.readFileSync("/proc/self/maps", "utf8");
+  } catch {
+    // Procfs may be unavailable in a container or restricted runtime.
+  }
+  const muslMapped = /\/(?:ld-musl-[^/\s]+\.so(?:\.\d+)?|libc\.musl-[^/\s]+\.so\.1)(?: \(deleted\))?$/m.test(maps);
+  const glibcMapped = /\/(?:ld-linux[^/\s]*\.so\.\d+|libc\.so\.6)(?: \(deleted\))?$/m.test(maps);
+  if (muslMapped && glibcMapped) return undefined;
+  if (muslMapped || glibcMapped) return muslMapped ? "musl" : "gnu";
+
+  const muslArch = arch === "x64" ? "x86_64" : "aarch64";
+  const muslLoader = `/lib/ld-musl-${muslArch}.so`;
+  const glibcLoader = arch === "x64"
+    ? "/lib64/ld-linux-x86-64.so.2"
+    : "/lib/ld-linux-aarch64.so.1";
+  const hasMusl = filesystem.existsSync(`${muslLoader}.1`) || filesystem.existsSync(muslLoader);
+  const hasGlibc = filesystem.existsSync(glibcLoader);
+  if (hasMusl && hasGlibc) return undefined;
+  if (hasMusl || filesystem.existsSync("/etc/alpine-release")) return "musl";
+  if (hasGlibc) return "gnu";
+}
+
 function currentProcessReport() {
-  return typeof process.report?.getReport === "function" ? process.report.getReport() : null;
+  try {
+    return process.report?.getReport?.() ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function isMissingModule(error) {

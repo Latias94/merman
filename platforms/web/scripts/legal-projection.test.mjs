@@ -66,6 +66,14 @@ test("browser scopes select distinct reports bound to their artifact recipes", (
   assert.equal(sources.size, webPackages.length);
 });
 
+test("full and render package notices use the canonical Mermaid release", () => {
+  for (const id of ["web-full", "web-render"]) {
+    const { notice } = legalProjectionForArtifactProfile(id);
+    assert.match(notice, /`mermaid@12\.4\.1`/);
+    assert.doesNotMatch(notice, /`mermaid@12\.4\.0`/);
+  }
+});
+
 test("browser legal scopes include math only in the complete SVG products", () => {
   const full = legalProjectionForArtifactProfile("web-full");
   const analysis = legalProjectionForArtifactProfile("web-analysis");

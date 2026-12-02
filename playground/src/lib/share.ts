@@ -110,9 +110,22 @@ const WORKSPACE_V5_KEYS = new Set([...WORKSPACE_V4_KEYS, "themeAppearance"]);
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
+export class ShareUrlSizeError extends RangeError {
+  constructor() {
+    super("Workspace exceeds the share URL contract.");
+    this.name = "ShareUrlSizeError";
+  }
+}
+
 export function encodeShareHash(data: WorkspaceSnapshot): string {
+  if (exceedsUtf8ByteBudget(data.code, SHARE_LIMITS.sourceBytes) ||
+    exceedsUtf8ByteBudget(data.mermaidConfig, SHARE_LIMITS.configBytes) ||
+    (data.themeDocumentJson !== null && exceedsUtf8ByteBudget(data.themeDocumentJson, SHARE_THEME_DOCUMENT_BYTES)) ||
+    (data.themePresetId !== null && exceedsUtf8ByteBudget(data.themePresetId, SHARE_LIMITS.idBytes))) {
+    throw new ShareUrlSizeError();
+  }
   if (!isValidShareSnapshot(data)) {
-    throw new RangeError("Workspace exceeds the share URL contract.");
+    throw new RangeError("Workspace does not match the share URL contract.");
   }
 
   const customTheme = data.themeDocumentJson !== null;
@@ -128,12 +141,12 @@ export function encodeShareHash(data: WorkspaceSnapshot): string {
   if (pairedTheme && data.themeAppearance && data.themeAppearance !== "default") payload.themeAppearance = data.themeAppearance;
   const json = JSON.stringify(payload);
   if (utf8ByteLength(json) > limits.jsonBytes) {
-    throw new RangeError("Workspace exceeds the share URL contract.");
+    throw new ShareUrlSizeError();
   }
 
   const encoded = encodeBase64Url(zlibSync(utf8Encoder.encode(json)));
   if (prefix.length + encoded.length > limits.encodedBytes) {
-    throw new RangeError("Workspace exceeds the share URL contract.");
+    throw new ShareUrlSizeError();
   }
   return `${prefix}${encoded}`;
 }
@@ -495,8 +508,8 @@ function optionalNullableString(
 
 function isValidShareSnapshot(value: WorkspaceSnapshot): boolean {
   return (
-    isBoundedString(value.code, SHARE_LIMITS.sourceBytes) &&
-    isBoundedString(value.mermaidConfig, SHARE_LIMITS.configBytes) &&
+    typeof value.code === "string" &&
+    typeof value.mermaidConfig === "string" &&
     isMermaidThemeSelection(value.diagramTheme) &&
     isOptionalId(value.themePresetId) &&
     isSharedThemeDocument(value.themeDocumentJson) &&

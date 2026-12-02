@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { getEventListeners } from "node:events";
 import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -1425,6 +1426,41 @@ test("asynchronous SVG methods reject invalid options instead of throwing synchr
   }
 });
 
+test("SVG convenience methods encode typed options and reject ambiguous options", async () => {
+  const calls = [];
+  const plan = { planned_operation_id: "svg", ready: true };
+  function execute(requestJson) {
+    const request = JSON.parse(requestJson);
+    calls.push(request);
+    return request.operation_id === "svg"
+      ? success("<svg />", false)
+      : jsonSuccess("svg-plan-json", plan, false);
+  }
+  const factory = transportFactory({ execute, executeSync: execute });
+  const engine = await createNodeEngine({}, { loadTransport: factory.loadTransport });
+  const source = "flowchart TD\nA --> B";
+  const options = { svg: { pipeline: "static", diagram_id: "preview" }, parse: { suppress_errors: false } };
+  try {
+    assert.equal(await engine.renderSvg(source, { options }), "<svg />");
+    assert.equal(engine.renderSvgSync(source, { options }), "<svg />");
+    assert.equal(await engine.svgPlanJson(source, { options }), JSON.stringify(plan));
+    assert.equal(engine.svgPlanJsonSync(source, { options }), JSON.stringify(plan));
+    assert.deepEqual(calls.map((request) => JSON.parse(request.options_json)), [
+      options, options, options, options,
+    ]);
+
+    const conflict = { options, optionsJson: "{}" };
+    const expected = { name: "TypeError", message: /options and optionsJson cannot be used together/ };
+    await assert.rejects(engine.renderSvg(source, conflict), expected);
+    await assert.rejects(engine.svgPlanJson(source, conflict), expected);
+    assert.throws(() => engine.renderSvgSync(source, conflict), expected);
+    assert.throws(() => engine.svgPlanJsonSync(source, conflict), expected);
+    assert.equal(calls.length, 4);
+  } finally {
+    await engine.dispose();
+  }
+});
+
 test("themeCatalog returns schema 2 from the shared metadata route", async () => {
   const catalog = {
     schema_version: 2,
@@ -2446,10 +2482,12 @@ test("public TypeScript declarations cover the generic operation API", () => {
   assert.match(declarations, /readonly fallback_reason\?:\s*string \| null/);
   assert.match(declarations, /\breadonly runtimeCatalog:/);
   assert.match(declarations, /\boptionsJson\?: string;/);
-  assert.match(declarations, /export type MermanAsciiGraphPresentation = "strict" \| "adaptive";/);
-  assert.match(declarations, /\bascii\?: MermanAsciiRenderOptions;/);
-  assert.match(declarations, /\bgraph_presentation\?: MermanAsciiGraphPresentation;/);
-  assert.match(declarations, /\bgraphPresentation\?: MermanAsciiGraphPresentation;/);
+  assert.match(declarations, /\boptions\?: MermanBindingOptions;/);
+  assert.match(declarations, /\bsvg\?:\s*\{/);
+  assert.match(declarations, /\bsite_config\?:\s*\{/);
+  assert.match(declarations, /\blayout\?:\s*\{/);
+  assert.match(declarations, /\bparse\?:\s*\{/);
+  assert.doesNotMatch(declarations, /\bMermanAsciiRenderOptions\b|\bMermanAsciiGraphPresentation\b|\bexport_matte\b/);
   assert.equal("renderAscii" in MermanEngine.prototype, false);
   assert.equal("renderAsciiResult" in MermanEngine.prototype, false);
   assert.match(declarations, /\biconPacks\?: readonly MermanIconPack\[\];/);
@@ -3133,30 +3171,55 @@ test("renderSvgSync is explicit and refuses lifecycle races", async () => {
   assert.throws(() => engine.renderSvgSync("flowchart TD\nB"), MermanDisposedError);
 });
 
-test("MermanAsciiRenderOptions declarations cover the complete ASCII option surface", () => {
+test("public binding options match the Node wire contract, not the ASCII surface", () => {
   const declarations = readFileSync(path.join(nodeRoot, "src", "index.d.ts"), "utf8");
-  for (const field of [
-    "width_profile",
-    "default_direction",
-    "trim_trailing_spaces",
-    "box_border_padding",
-    "node_padding_x",
-    "node_padding_y",
-    "graph_padding_x",
-    "graph_padding_y",
-    "flowchart_node_label_wrap_width",
-    "sequence_participant_spacing",
-    "sequence_message_spacing",
-    "sequence_self_message_width",
-    "sequence_mirror_actors",
-    "xychart_vertical_plot_height",
-    "xychart_category_band_width",
-    "xychart_horizontal_plot_width",
-    "relation_summary_diagnostics",
-  ]) {
-    assert.match(declarations, new RegExp(`\\b${field}\\?:`));
+  const options = declarations.match(/export interface MermanBindingOptions \{\r?\n([\s\S]*?)\r?\n\}/)[1];
+  const groups = Array.from(options.matchAll(/^  (\w+)\?:/gm), (match) => match[1]).sort();
+  assert.deepEqual(groups, NODE_WIRE_CONTRACT.artifact.option_group_ids);
+  assert.doesNotMatch(declarations, /MermanAscii|ascii-capabilities|export_matte/);
+});
+
+test("TypeScript accepts only admitted SVG options and declares both disposal hooks", () => {
+  const result = spawnSync(process.execPath, [
+    path.join(nodeRoot, "node_modules", "typescript", "bin", "tsc"),
+    "--noEmit", "--strict", "--target", "esnext", "--module", "nodenext",
+    "type-tests/binding-options.ts",
+  ], { cwd: nodeRoot, encoding: "utf8" });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
+test("sync methods name the blocked caller and Symbol.dispose drains the engine once", async () => {
+  const started = deferred();
+  const release = deferred();
+  let disposeCalls = 0;
+  const factory = transportFactory({
+    async execute() {
+      started.resolve();
+      await release.promise;
+      return success("<svg />", false);
+    },
+    async dispose() { disposeCalls += 1; },
+  });
+  const engine = await createNodeEngine({}, { loadTransport: factory.loadTransport });
+  const source = "flowchart TD\nA";
+  const running = engine.renderSvg(source);
+  await started.promise;
+  try {
+    assert.throws(() => engine.renderSvgSync(source), /renderSvgSync\(\) cannot run/);
+    assert.throws(() => engine.svgPlanJsonSync(source), /svgPlanJsonSync\(\) cannot run/);
+    assert.throws(
+      () => engine.executeOperationSync({ operationId: "svg", source }),
+      /executeOperationSync\(\) cannot run/,
+    );
+    assert.equal(engine[Symbol.dispose](), undefined);
+    await assert.rejects(engine.renderSvg(source), MermanDisposedError);
+    assert.equal(disposeCalls, 0);
+  } finally {
+    release.resolve();
+    await running;
+    await engine[Symbol.asyncDispose]();
   }
-  assert.match(declarations, /export interface MermanAsciiThemeOptions\b/);
-  assert.match(declarations, /export interface MermanAsciiCapability\b/);
-  assert.match(declarations, /Agentflow, Flowchart, Requirement, Swimlane, and State/);
+  engine[Symbol.dispose]();
+  assert.equal(disposeCalls, 1);
 });
