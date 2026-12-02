@@ -1231,3 +1231,26 @@ fn native_batch_stdin_requires_a_file_name_and_output_directory() {
         "invalid stdin invocation must not create output state"
     );
 }
+
+#[test]
+fn native_batch_rebases_stdin_links_from_the_working_directory() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let output = run_with_stdin(
+        temp.path(),
+        &[
+            "batch",
+            "-",
+            "--stdin-file-name",
+            "guide.md",
+            "--output-dir",
+            "out",
+            "--quiet",
+        ],
+        "[guide](./intro.md)\n",
+    );
+    assert_success(&output);
+    assert_eq!(
+        fs::read_to_string(temp.path().join("out/guide.md")).unwrap(),
+        "[guide](../intro.md)\n"
+    );
+}

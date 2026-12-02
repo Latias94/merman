@@ -295,13 +295,13 @@ pub(crate) fn check(args: ResolvedThemeCheck, context: &mut RunContext) -> Resul
             }
         })
         .collect::<Vec<_>>();
-    let ok = reports.iter().all(|report| report.ok);
+    let all_appearances_ok = reports.iter().all(|report| report.ok);
     if args.json {
         #[derive(Serialize)]
         struct CheckResult<'a> {
             ok: bool,
             #[serde(flatten)]
-            details: &'a AppearanceDetails<'a>,
+            primary_details: &'a AppearanceDetails<'a>,
             #[serde(skip_serializing_if = "Option::is_none")]
             appearances: Option<&'a [AppearanceReport<'a>]>,
         }
@@ -312,8 +312,8 @@ pub(crate) fn check(args: ResolvedThemeCheck, context: &mut RunContext) -> Resul
             .unwrap_or(&reports[0]);
         crate::diagnostics::write_json_stdout(
             &CheckResult {
-                ok,
-                details: &primary.details,
+                ok: all_appearances_ok,
+                primary_details: &primary.details,
                 appearances: (reports.len() > 1).then_some(reports.as_slice()),
             },
             true,
@@ -348,7 +348,7 @@ pub(crate) fn check(args: ResolvedThemeCheck, context: &mut RunContext) -> Resul
         }
         crate::io::write_stdout(output.as_bytes(), &context.stdout)?;
     }
-    Ok(i32::from(!ok))
+    Ok(i32::from(!all_appearances_ok))
 }
 
 fn format_notice(notice: &ThemeNotice) -> String {

@@ -10,7 +10,7 @@ Validate a v2 document and show its contrast results
 .SH OPTIONS
 .TP
 \fB\-\-appearance\fR \fI<APPEARANCE>\fR
-Check this appearance. Defaults to the document\*(Aqs default appearance
+Check only this appearance. When omitted, check all available appearances, including those inherited via `extends`
 .sp
 \fIPossible values:\fR
 .RS 14
@@ -21,10 +21,10 @@ dark
 .RE
 .TP
 \fB\-\-strict\-contrast\fR
-Fail when any checked contrast pair misses its target
+Exit with status 1 if any checked appearance misses a contrast target
 .TP
 \fB\-\-json\fR
-Print the resolved theme, contrast ratios, and diagnostics as JSON
+Print JSON with an aggregate `ok` and, when checking multiple appearances, per\-appearance results in `appearances`
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help (see a summary with \*(Aq\-h\*(Aq)
