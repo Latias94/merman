@@ -39,7 +39,6 @@ class MermanEngine @JvmOverloads constructor(
     }
 
     /** Executes an operation with caller-owned cooperative cancellation or a relative deadline. */
-    @JvmOverloads
     fun execute(
         operationId: String,
         source: String,
@@ -51,6 +50,16 @@ class MermanEngine @JvmOverloads constructor(
             nativeExecuteControlled(current, operationId, source, optionsJson, uri, token)
         }
     }
+
+    /** Java-friendly overloads for controlled execution without conflicting with [execute]. */
+    @JvmOverloads
+    fun executeControlled(
+        operationId: String,
+        source: String,
+        control: MermanOperationControl,
+        optionsJson: String? = null,
+        uri: String? = null,
+    ): MermanOperationResult = execute(operationId, source, control, optionsJson, uri)
 
     @JvmOverloads
     fun renderSvg(source: String, optionsJson: String? = null): String =

@@ -141,8 +141,9 @@ return a partial document.
 
 An omitted timeout has no deadline. `Duration.zero` is immediate, a positive timeout below one
 millisecond rounds up to one millisecond, and a negative timeout throws `ArgumentError`.
-Close engines and release controls explicitly. Garbage collection is a fallback, not a deadline
-for releasing native resources.
+Close engines and release controls explicitly (for example in a `try`/`finally` block). Dart
+finalization is only a best-effort fallback in live isolates and does not run when short-lived
+worker isolates (such as `Isolate.run`) exit.
 
 ```dart
 final engine = MermanEngine();

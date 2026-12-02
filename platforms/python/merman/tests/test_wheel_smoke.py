@@ -222,17 +222,6 @@ class EngineShimTests(unittest.TestCase):
         self.assertEqual(self.theme.export_theme_preset(engine, "studio", control=control), preset_doc)
         self.assertIs(engine.execute.call_args.args[0].control, control)
 
-    def test_resolve_theme_preserves_appearance_polarity_notices(self):
-        engine = self.sdk.MermanEngine()
-        notices = [
-            {"kind": "appearance_polarity_mismatch", "appearance": "light"},
-            {"kind": "appearance_polarity_mismatch", "appearance": "dark", "family": "flowchart"},
-        ]
-        response = {"ok": True, "resolved": {"appearance": "light"}, "notices": notices}
-        engine.execute.return_value = types.SimpleNamespace(data=json.dumps(response).encode())
-
-        self.assertEqual(self.theme.resolve_theme(engine, {"schema_version": 2})["notices"], notices)
-
     def test_pyproject_packages_pep561_typing_markers(self):
         pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
         self.assertIn('"py.typed"', pyproject)

@@ -186,8 +186,10 @@ not invoke the callback.
 
 A close or execution attempted from the engine's active callback is rejected locally with the same
 REENTRANT classification. This mirrors the native admission contract without blocking the Dart
-isolate. A Dart finalizer can close an abandoned engine, but applications should call `close()`
-explicitly to release resources predictably.
+isolate. A Dart `Finalizer` can close an abandoned engine or release an abandoned control while
+its owning isolate remains alive, but short-lived worker isolates (such as `Isolate.run`) skip
+Dart finalizers on exit; applications must call `close()` and `release()` explicitly (for example
+in `try`/`finally`) to avoid retaining native handles across isolate lifetimes.
 
 ## Cooperative Operation Control
 

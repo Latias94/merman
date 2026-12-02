@@ -1092,7 +1092,6 @@ impl Merman {
     }
 }
 
-#[cfg(feature = "svg")]
 #[uniffi::export]
 impl Merman {
     /// Renders SVG and returns its bytes and operation metadata.
@@ -1106,7 +1105,6 @@ impl Merman {
     }
 }
 
-#[cfg(feature = "svg")]
 #[uniffi::export]
 impl MermanEngine {
     /// Renders SVG and returns its bytes and operation metadata.

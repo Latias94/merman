@@ -63,7 +63,6 @@ object Merman {
 
     /** Executes an operation with caller-owned cooperative cancellation or a relative deadline. */
     @JvmStatic
-    @JvmOverloads
     fun execute(
         operationId: String,
         source: String,
@@ -73,6 +72,17 @@ object Merman {
     ): MermanOperationResult = control.withToken { token ->
         nativeExecuteControlled(operationId, source, optionsJson, uri, token)
     }
+
+    /** Java-friendly overloads for controlled execution without conflicting with [execute]. */
+    @JvmStatic
+    @JvmOverloads
+    fun executeControlled(
+        operationId: String,
+        source: String,
+        control: MermanOperationControl,
+        optionsJson: String? = null,
+        uri: String? = null,
+    ): MermanOperationResult = execute(operationId, source, control, optionsJson, uri)
 
     @JvmStatic
     @JvmOverloads

@@ -10,12 +10,61 @@ class MermanOperationControlApiTest {
     fun defaultsHaveJavaOverloads() {
         MermanEngine::class.java.getConstructor(String::class.java)
         MermanEngine::class.java.getMethod("execute", String::class.java, String::class.java)
+        MermanEngine::class.java.getMethod(
+            "executeControlled",
+            String::class.java,
+            String::class.java,
+            MermanOperationControl::class.java,
+        )
+        MermanEngine::class.java.getMethod(
+            "executeControlled",
+            String::class.java,
+            String::class.java,
+            MermanOperationControl::class.java,
+            String::class.java,
+        )
         Merman::class.java.getMethod("renderSvg", String::class.java)
         Merman::class.java.getMethod(
-            "execute", String::class.java, String::class.java, MermanOperationControl::class.java,
+            "executeControlled",
+            String::class.java,
+            String::class.java,
+            MermanOperationControl::class.java,
+        )
+        Merman::class.java.getMethod(
+            "executeControlled",
+            String::class.java,
+            String::class.java,
+            MermanOperationControl::class.java,
+            String::class.java,
         )
         MermanIconPack::class.java.getConstructor(String::class.java)
         MermanEngineServices::class.java.getConstructor(MermanIconPackSet::class.java)
+    }
+
+    @Test
+    fun executeJavaOverloadsStayUnambiguousForNullOptions() {
+        for (owner in listOf(Merman::class.java, MermanEngine::class.java)) {
+            val signatures = owner.declaredMethods
+                .filter { it.name == "execute" && Modifier.isPublic(it.modifiers) }
+                .map { it.parameterTypes.toList() }
+                .toSet()
+
+            assertTrue(
+                listOf(
+                    String::class.java,
+                    String::class.java,
+                    MermanOperationControl::class.java,
+                ) !in signatures,
+            )
+            assertTrue(
+                listOf(
+                    String::class.java,
+                    String::class.java,
+                    MermanOperationControl::class.java,
+                    String::class.java,
+                ) !in signatures,
+            )
+        }
     }
 
     @Test

@@ -54,6 +54,11 @@ class MermanOperationResult {
 /// [MermanEngine.createOperationControl] with a timeout for deadline-driven
 /// cancellation. Message-driven mid-call cancellation requires a host-owned
 /// native or worker bridge that can invoke the native control concurrently.
+///
+/// Always call [release] or [dispose] explicitly (for example in a `finally`
+/// block). A Dart [Finalizer] can release abandoned controls in a live isolate,
+/// but short-lived worker isolates (such as `Isolate.run`) skip Dart finalizers
+/// on exit.
 final class MermanOperationControl implements ffi.Finalizable {
   MermanOperationControl._(this._native, int token) : _token = token {
     _nativeHandleFinalizer.attach(this, (
@@ -2690,6 +2695,11 @@ int operationControlTimeoutMilliseconds(Duration? timeout) {
 }
 
 /// A reusable native engine with immutable constructor-owned services.
+///
+/// Always call [close] or [dispose] explicitly (for example in a `finally`
+/// block). A Dart [Finalizer] can close abandoned engines in a live isolate,
+/// but short-lived worker isolates (such as `Isolate.run`) skip Dart finalizers
+/// on exit.
 class MermanEngine implements ffi.Finalizable {
   MermanEngine._(
     this._native,
@@ -3602,11 +3612,10 @@ class _NativeAllocationScope {
 class _TextMeasurementRegistration {
   _TextMeasurementRegistration._(this._key, this._measurer);
 
+  static int _nextKey = 1;
   static final Map<int, WeakReference<_TextMeasurementRegistration>>
   _registrations = {};
-  static final _registrationFinalizer = Finalizer<ffi.Pointer<ffi.Uint8>>(
-    _releaseKey,
-  );
+  static final _registrationCleanup = Finalizer<int>(_registrations.remove);
   static final _callback =
       ffi.NativeCallable<
           native.MermanNativeTextMeasureCallbackFunction
@@ -3616,11 +3625,11 @@ class _TextMeasurementRegistration {
         )
         ..keepIsolateAlive = false;
 
-  final ffi.Pointer<ffi.Uint8> _key;
+  final int _key;
   final MermanTextMeasurer _measurer;
   bool _disposed = false;
 
-  ffi.Pointer<ffi.Void> get userData => _key.cast<ffi.Void>();
+  ffi.Pointer<ffi.Void> get userData => ffi.Pointer<ffi.Void>.fromAddress(_key);
 
   ffi.Pointer<
     ffi.NativeFunction<native.MermanNativeTextMeasureCallbackFunction>
@@ -3628,10 +3637,13 @@ class _TextMeasurementRegistration {
   get nativeFunction => _callback.nativeFunction;
 
   static _TextMeasurementRegistration create(MermanTextMeasurer measurer) {
-    final key = calloc<ffi.Uint8>();
+    final key = _nextKey++;
+    if (_nextKey <= 0) {
+      _nextKey = 1;
+    }
     final registration = _TextMeasurementRegistration._(key, measurer);
-    _registrations[key.address] = WeakReference(registration);
-    _registrationFinalizer.attach(registration, key, detach: registration);
+    _registrations[key] = WeakReference(registration);
+    _registrationCleanup.attach(registration, key, detach: registration);
     return registration;
   }
 
@@ -3686,13 +3698,8 @@ class _TextMeasurementRegistration {
       return;
     }
     _disposed = true;
-    _registrationFinalizer.detach(this);
-    _releaseKey(_key);
-  }
-
-  static void _releaseKey(ffi.Pointer<ffi.Uint8> key) {
-    _registrations.remove(key.address);
-    calloc.free(key);
+    _registrationCleanup.detach(this);
+    _registrations.remove(_key);
   }
 }
 

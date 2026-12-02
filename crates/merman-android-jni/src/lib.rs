@@ -14,11 +14,11 @@ mod operation_control;
 use artifact_contract::android_artifact_contract;
 use error::binding_error_text;
 #[cfg(feature = "svg")]
-use jni::objects::Weak;
+use jni::objects::Global;
 use jni::{
     Env, JavaVM, NativeMethod,
     errors::{Error as JniError, Result as JniResult},
-    objects::{Global, JClass, JObject, JObjectArray, JString, JValue},
+    objects::{JClass, JObject, JObjectArray, JString, JValue, Weak},
     strings::{JNIStr, JNIString},
     sys::{JNI_ERR, JNI_FALSE, JNI_TRUE, JNI_VERSION_1_6, jboolean, jint, jlong},
 };
@@ -44,11 +44,11 @@ use std::{
 const ANDROID_TRANSPORT_API_VERSION: u32 = 2;
 
 struct JniClasses {
-    exception: Global<JClass<'static>>,
-    strings: Global<JClass<'static>>,
-    operation_result: Global<JClass<'static>>,
+    exception: Weak<JClass<'static>>,
+    strings: Weak<JClass<'static>>,
+    operation_result: Weak<JClass<'static>>,
     #[cfg(feature = "svg")]
-    text_measure_request: Global<JClass<'static>>,
+    text_measure_request: Weak<JClass<'static>>,
     #[cfg(feature = "svg")]
     boxed_double: Global<JClass<'static>>,
 }
@@ -431,16 +431,16 @@ const ENGINE_METHODS: &[NativeMethod] = &[
 
 fn register_native_methods(env: &mut Env<'_>) -> JniResult<()> {
     let classes = JniClasses {
-        exception: cache_jni_class(env, jni::jni_str!("io/merman/MermanException"))?,
-        strings: cache_jni_class(env, jni::jni_str!("io/merman/MermanJniStrings"))?,
-        operation_result: cache_jni_class(env, jni::jni_str!("io/merman/MermanOperationResult"))?,
+        exception: cache_app_class(env, jni::jni_str!("io/merman/MermanException"))?,
+        strings: cache_app_class(env, jni::jni_str!("io/merman/MermanJniStrings"))?,
+        operation_result: cache_app_class(env, jni::jni_str!("io/merman/MermanOperationResult"))?,
         #[cfg(feature = "svg")]
-        text_measure_request: cache_jni_class(
+        text_measure_request: cache_app_class(
             env,
             jni::jni_str!("io/merman/MermanTextMeasureRequest"),
         )?,
         #[cfg(feature = "svg")]
-        boxed_double: cache_jni_class(env, jni::jni_str!("java/lang/Double"))?,
+        boxed_double: cache_bootstrap_class(env, jni::jni_str!("java/lang/Double"))?,
     };
     let merman_class = env.find_class(jni::jni_str!("io/merman/Merman"))?;
     // Safety: `jni::native_method!` generates an ABI-checked wrapper for every descriptor.
@@ -460,9 +460,26 @@ fn register_native_methods(env: &mut Env<'_>) -> JniResult<()> {
     Ok(())
 }
 
-fn cache_jni_class(env: &mut Env<'_>, name: &JNIStr) -> JniResult<Global<JClass<'static>>> {
+fn cache_app_class(env: &mut Env<'_>, name: &JNIStr) -> JniResult<Weak<JClass<'static>>> {
+    let class = env.find_class(name)?;
+    env.new_weak_ref(&class)
+}
+
+#[cfg(feature = "svg")]
+fn cache_bootstrap_class(env: &mut Env<'_>, name: &JNIStr) -> JniResult<Global<JClass<'static>>> {
     let class = env.find_class(name)?;
     env.new_global_ref(class)
+}
+
+fn resolve_app_class<'local>(
+    env: &mut Env<'local>,
+    cached: &Weak<JClass<'static>>,
+    fallback_name: &JNIStr,
+) -> JniResult<JClass<'local>> {
+    if let Some(class) = cached.upgrade_local(env)? {
+        return Ok(class);
+    }
+    env.find_class(fallback_name)
 }
 
 fn jni_classes_slot() -> MutexGuard<'static, Option<Arc<JniClasses>>> {
@@ -992,9 +1009,15 @@ fn measure_java_string_utf8(
     value: &JString<'_>,
 ) -> Result<usize, JavaStringMeasureError> {
     let classes = jni_classes().map_err(JavaStringMeasureError::Jni)?;
+    let strings_class = resolve_app_class(
+        env,
+        &classes.strings,
+        jni::jni_str!("io/merman/MermanJniStrings"),
+    )
+    .map_err(JavaStringMeasureError::Jni)?;
     let utf8_bytes = env
         .call_static_method(
-            &*classes.strings,
+            &strings_class,
             jni::jni_str!("utf8Length"),
             jni::jni_sig!((value: java.lang.String) -> jlong),
             &[JValue::Object(value)],
@@ -1252,6 +1275,12 @@ fn new_operation_result<'local>(
     result: BindingOperationResult,
 ) -> Result<JObject<'local>, String> {
     let classes = jni_classes().map_err(|error| error.to_string())?;
+    let operation_result_class = resolve_app_class(
+        env,
+        &classes.operation_result,
+        jni::jni_str!("io/merman/MermanOperationResult"),
+    )
+    .map_err(|error| error.to_string())?;
     let (operation, media_type, data, metadata) = result.into_parts();
     let operation_id = env
         .new_string(operation.operation_id())
@@ -1269,7 +1298,7 @@ fn new_operation_result<'local>(
         .map_err(|error| error.to_string())?;
 
     env.new_object(
-        &*classes.operation_result,
+        &operation_result_class,
         jni::jni_sig!("(Ljava/lang/String;Ljava/lang/String;[BLjava/lang/String;)V"),
         &[
             JValue::Object(&JObject::from(operation_id)),
@@ -1315,9 +1344,18 @@ fn throw_binding_error(env: &mut Env<'_>, error: BindingError) {
     if env.exception_check() {
         env.exception_clear();
     }
-    if let Ok(classes) = jni_classes() {
+    let exception_class = jni_classes()
+        .and_then(|classes| {
+            resolve_app_class(
+                env,
+                &classes.exception,
+                jni::jni_str!("io/merman/MermanException"),
+            )
+        })
+        .or_else(|_| env.find_class(jni::jni_str!("io/merman/MermanException")));
+    if let Ok(exception_class) = exception_class {
         let message = JNIString::new(binding_error_text(error));
-        let _ = env.throw_new(&*classes.exception, &message);
+        let _ = env.throw_new(&exception_class, &message);
     }
 }
 
@@ -1327,6 +1365,11 @@ fn new_text_measure_request<'local>(
     request: merman_bindings_core::HostTextMeasurementRequest<'_>,
 ) -> JniResult<JObject<'local>> {
     let classes = jni_classes()?;
+    let request_class = resolve_app_class(
+        env,
+        &classes.text_measure_request,
+        jni::jni_str!("io/merman/MermanTextMeasureRequest"),
+    )?;
     let transport = merman_bindings_core::host_text_measurement_transport_fields(request);
     let style = request.style;
     let text = env.new_string(request.text)?;
@@ -1357,7 +1400,7 @@ fn new_text_measure_request<'local>(
     };
 
     env.new_object(
-        &*classes.text_measure_request,
+        &request_class,
         jni::jni_sig!(
             "(Ljava/lang/String;Ljava/lang/String;DLjava/lang/String;Ljava/lang/String;Ljava/lang/Double;DDDIIIII)V"
         ),

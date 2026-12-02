@@ -73,7 +73,8 @@ a call or close from its callback returns `REENTRANT_CALL`. `close()` is nonbloc
 and retains the Kotlin handle when it fails so callers can retry after the active operation returns.
 Use `use { ... }` or close explicitly. Finalization is a fallback for abandoned engines and controls.
 A closed-engine call or JNI argument error reports `MermanException` with `code` and `codeName`.
-Public default arguments have Java overloads.
+Public default arguments have Java overloads; Java callers needing short controlled overloads use
+`executeControlled(...)` while existing 4- and 5-argument `execute(...)` signatures stay unambiguous.
 
 ## Runtime Catalog
 
@@ -173,8 +174,9 @@ with `MermanTextMeasureResult.metrics`, `.length`, `.horizontalExtents`, or
 cannot be answered accurately and Merman falls back per request. Callback exceptions are cleared at
 the JNI boundary and likewise fall back for that request, but hosts should log them because repeated
 fallback can change geometry. The Kotlin engine keeps the callback alive while it owns the handle.
-The native side holds a weak reference and uses classes cached in `JNI_OnLoad`, with cache cleanup
-in `JNI_OnUnload`.
+The native side holds weak global references to both the callback and the `io.merman.*` classes
+cached in `JNI_OnLoad` (so custom class loaders can still be unloaded), with cache cleanup in
+`JNI_OnUnload`.
 
 ## Immutable Icon Pack Snapshots
 

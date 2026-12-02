@@ -13,7 +13,7 @@ The format is based on Keep a Changelog, and this package follows the merman wor
 ### Added
 
 - Add `render_svg_result` for one-shot and reusable SVG results with operation metadata. Generated type stubs cover this method, engine context managers, structured binding errors, and the `merman.theme` helpers.
-- Expose the Theme v2 contrast grade and rows, expanded and contrast-fixed documents, and typed appearance-polarity notices.
+- Expose the Theme v2 contrast grade and rows plus expanded and contrast-fixed documents.
 
 ### Changed and fixed
 

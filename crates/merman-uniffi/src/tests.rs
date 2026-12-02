@@ -36,6 +36,34 @@ fn svg_result_includes_the_render_and_metadata_for_both_clients() {
     }
 }
 
+#[cfg(not(feature = "svg"))]
+#[test]
+fn svg_result_reports_missing_capability_without_svg_feature() {
+    let source = "flowchart TD\nA --> B";
+    let reusable = MermanEngine::new(None, None).unwrap();
+    for error in [
+        engine()
+            .render_svg_result(source.to_owned(), None)
+            .unwrap_err(),
+        reusable
+            .render_svg_result(source.to_owned(), None)
+            .unwrap_err(),
+    ] {
+        match error {
+            MermanError::Binding {
+                code,
+                code_name,
+                kind,
+                ..
+            } => {
+                assert_eq!(code, BindingStatus::UnsupportedOperation.code());
+                assert_eq!(code_name, BindingStatus::UnsupportedOperation.code_name());
+                assert_eq!(kind, MermanErrorKind::MissingCapability);
+            }
+        }
+    }
+}
+
 #[test]
 fn operation_control_can_be_cancelled_from_another_thread() {
     let control = MermanOperationControl::new(None);
