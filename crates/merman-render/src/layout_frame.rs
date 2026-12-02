@@ -1,5 +1,5 @@
-use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::BTreeMap;
+use serde::de::{MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use std::sync::Arc;
 #[cfg(feature = "layout-shoal")]
@@ -21,10 +21,88 @@ pub struct ShoalLayoutFrame {
     pub(crate) family: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) groups: Vec<String>,
-    pub(crate) nodes: BTreeMap<String, ShoalFrameNode>,
+    pub(crate) nodes: ShoalFrameNodes,
     #[cfg(feature = "layout-shoal")]
     #[serde(skip)]
     pub(crate) scratch: Option<Arc<Mutex<Option<merman_layout_shoal::LayoutScratch>>>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ShoalFrameNodes(Vec<(String, ShoalFrameNode)>);
+
+#[cfg_attr(
+    not(feature = "all-diagrams"),
+    allow(
+        dead_code,
+        reason = "Preview callers depend on the selected diagram families."
+    )
+)]
+impl ShoalFrameNodes {
+    pub(crate) fn from_entries(mut entries: Vec<(String, ShoalFrameNode)>) -> Option<Self> {
+        entries.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+        if entries.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return None;
+        }
+        Some(Self(entries))
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    #[cfg(any(feature = "layout-shoal", test))]
+    pub(crate) fn get(&self, id: &str) -> Option<&ShoalFrameNode> {
+        self.0
+            .binary_search_by(|(key, _)| key.as_str().cmp(id))
+            .ok()
+            .map(|index| &self.0[index].1)
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    pub(crate) fn values(&self) -> impl Iterator<Item = &ShoalFrameNode> {
+        self.0.iter().map(|(_, node)| node)
+    }
+}
+
+impl Serialize for ShoalFrameNodes {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.iter().map(|(id, node)| (id, node)))
+    }
+}
+
+impl<'de> Deserialize<'de> for ShoalFrameNodes {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct NodesVisitor;
+
+        impl<'de> Visitor<'de> for NodesVisitor {
+            type Value = ShoalFrameNodes;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a map of Shoal preview nodes")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut entries = Vec::new();
+                entries
+                    .try_reserve_exact(map.size_hint().unwrap_or_default())
+                    .map_err(serde::de::Error::custom)?;
+                while let Some(entry) = map.next_entry()? {
+                    entries.try_reserve(1).map_err(serde::de::Error::custom)?;
+                    entries.push(entry);
+                }
+                ShoalFrameNodes::from_entries(entries)
+                    .ok_or_else(|| serde::de::Error::custom("duplicate Shoal preview node ID"))
+            }
+        }
+
+        deserializer.deserialize_map(NodesVisitor)
+    }
 }
 
 impl fmt::Debug for ShoalLayoutFrame {
@@ -127,7 +205,7 @@ mod tests {
             r#"{"family":"flowchart","nodes":{"A":{"parent":null,"rank":0,"cross_key":20,"direction":"down"}}}"#,
         )
         .unwrap();
-        assert!(frame.nodes["A"].position.is_none());
+        assert!(frame.nodes.get("A").unwrap().position.is_none());
 
         let bits = 0xff00_ffff_f0ff_ffaf;
         let wire = serde_json::to_string(&FrameSignature::from_bits(bits)).unwrap();

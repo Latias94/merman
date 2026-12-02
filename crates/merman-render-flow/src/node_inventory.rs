@@ -415,7 +415,8 @@ impl FlowchartPreparedNodes {
             &prepared_theme.compatibility,
             render_config,
             prepared_theme.native.as_ref(),
-        );
+        )
+        .with_agentflow_palette_border(model.keyword == "agentflow-beta");
         let mut node_classes = FlowchartNodeClassStyles::new(class_defs.source());
         let mut terminals = FxHashMap::default();
         let mut admitted_nodes = FxHashSet::default();

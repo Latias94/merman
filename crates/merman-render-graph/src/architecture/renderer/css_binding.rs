@@ -14,6 +14,7 @@ pub struct ArchitectureCssBinding {
     pub(crate) group_border_width: String,
     pub icon_size_px: f64,
     pub padding_px: f64,
+    native_shoal_viewport_padding_px: f64,
     pub(crate) arch_font_size_px: f64,
     pub(crate) use_max_width: bool,
 }
@@ -21,18 +22,35 @@ pub struct ArchitectureCssBinding {
 impl ArchitectureCssBinding {
     #[doc(hidden)]
     pub fn arrow_marker(&self, style: MarkerStyle) -> Option<CanonicalMarkerSpec> {
-        CanonicalMarkerSpec::new(
-            style,
-            self.icon_size_px / 6.0,
-            2.0 * self.edge_stroke_outset(),
-        )
+        self.arrow_marker_for_icon(style, self.icon_size_px)
+    }
+
+    #[doc(hidden)]
+    pub fn arrow_marker_for_icon(
+        &self,
+        style: MarkerStyle,
+        icon_size_px: f64,
+    ) -> Option<CanonicalMarkerSpec> {
+        CanonicalMarkerSpec::new(style, icon_size_px / 6.0, 2.0 * self.edge_stroke_outset())
+    }
+
+    /// Diagram-local padding. The SVG root adds the theme's canvas padding separately.
+    #[doc(hidden)]
+    pub fn shoal_viewport_padding_px(&self) -> f64 {
+        self.native_shoal_viewport_padding_px
+    }
+
+    #[doc(hidden)]
+    pub fn native_shoal_group_icon_size_px(&self) -> f64 {
+        (self.arch_font_size_px * 1.25).clamp(16.0, 22.0)
     }
 
     pub fn edge_stroke_outset(&self) -> f64 {
         self.stroke_outset(&self.edge_width, 3.0)
     }
 
-    pub(super) fn group_stroke_outset(&self) -> f64 {
+    #[doc(hidden)]
+    pub fn group_stroke_outset(&self) -> f64 {
         self.stroke_outset(&self.group_border_width, 2.0)
     }
 
@@ -62,6 +80,9 @@ impl ArchitectureCssBinding {
 
         self.common = self.common.clone().with_text_color(&native.text_ink);
         self.arch_font_size_px = native.layout_text.font_size;
+        if !config.explicit_config_owns_path("architecture.padding") {
+            self.native_shoal_viewport_padding_px = 12.0;
+        }
         self.edge_color = authored(
             config,
             &["themeVariables.archEdgeColor", "themeVariables.lineColor"],
@@ -94,6 +115,9 @@ impl ArchitectureCssBinding {
             .get_str("themeVariables.archEdgeColor")
             .or_else(|| config.get_str("themeVariables.lineColor"))
             .unwrap_or("#333333");
+        let padding_px = config_f64(config, &["architecture", "padding"])
+            .unwrap_or(40.0)
+            .max(0.0);
         Self {
             common: PreparedCommonCss::with_resolved_typography(
                 config,
@@ -120,9 +144,8 @@ impl ArchitectureCssBinding {
             icon_size_px: config_f64(config, &["architecture", "iconSize"])
                 .unwrap_or(80.0)
                 .max(1.0),
-            padding_px: config_f64(config, &["architecture", "padding"])
-                .unwrap_or(40.0)
-                .max(0.0),
+            padding_px,
+            native_shoal_viewport_padding_px: padding_px,
             arch_font_size_px: config_f64(config, &["architecture", "fontSize"])
                 .unwrap_or(16.0)
                 .max(1.0),

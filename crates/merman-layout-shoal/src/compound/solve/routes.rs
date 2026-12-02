@@ -1,5 +1,7 @@
 //! Route compound border legs with direct 1-point projection for aligned boundary dummies.
 
+mod channels;
+
 use super::*;
 use crate::geom::{Bounds, BoundsIndex, Bvh, BvhEntry};
 use crate::work::push;
@@ -263,13 +265,13 @@ fn dist(a: Point, b: Point) -> f64 {
 
 fn stub(
     port: Contact,
-    marker: f64,
+    [runway, marker]: [f64; 2],
     gap: f64,
     walls: LegWalls<'_>,
     bounds: Size,
     work: &mut Work<'_>,
 ) -> LayoutResult<Point> {
-    let mut tip = towards(port.at, port.side, finite(marker + gap)?);
+    let mut tip = towards(port.at, port.side, finite(runway.max(marker + gap))?);
     tip.x = tip.x.clamp(0.0, bounds.width);
     tip.y = tip.y.clamp(0.0, bounds.height);
     walls.hits(
@@ -288,10 +290,10 @@ fn stub(
         work,
     )?;
     let room = dist(port.at, tip);
-    if room < marker
-        && marker - room > f64::EPSILON * (1.0 + port.at.x.abs() + port.at.y.abs()) * 4.0
+    if room < runway
+        && runway - room > f64::EPSILON * (1.0 + port.at.x.abs() + port.at.y.abs()) * 4.0
     {
-        return Err(LayoutError::InvalidInput(
+        return Err(LayoutError::Unroutable(
             "compound port has no room for its marker shaft",
         ));
     }
@@ -380,7 +382,7 @@ fn connect(
         Option<Rect>,
         Option<Rect>,
     ),
-    (inner, outer, markers): (Contact, Contact, [f64; 2]),
+    (inner, outer, leads): (Contact, Contact, [[f64; 2]; 2]),
     max_ortho_grid_nodes: usize,
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<Point>> {
@@ -391,15 +393,15 @@ fn connect(
         if inner.side == opposite(outer.side)
             && cross(inner.side, inner.at) == cross(inner.side, outer.at)
             && towards(inner.at, inner.side, len) == outer.at
-            && len >= markers[0] + markers[1]
+            && len >= leads[0][0] + leads[1][0]
             && walls.clear(&[inner.at, outer.at], work)?
         {
             pts.push(outer.at);
             return Ok(pts);
         }
         let rim = fit.corridor[opposite(outer.side) as usize];
-        let start = stub(inner, markers[0], gap, walls, fit.size, work)?;
-        let end = stub(outer, markers[1], gap.max(rim), walls, fit.size, work)?;
+        let start = stub(inner, leads[0], gap, walls, fit.size, work)?;
+        let end = stub(outer, leads[1], gap.max(rim), walls, fit.size, work)?;
         let try_z_levels = |avoid_title: Option<Rect>,
                             require_sep: bool,
                             work: &mut Work<'_>|
@@ -415,10 +417,13 @@ fn connect(
             let (near, far) = (along(inner.side, start), along(inner.side, end));
             let outer_lim = along(
                 inner.side,
-                towards(outer.at, outer.side, markers[1] + min_sep),
+                towards(outer.at, outer.side, leads[1][0].max(leads[1][1] + min_sep)),
             );
-            let outer_stub = along(inner.side, towards(outer.at, outer.side, markers[1] + gap));
-            let inner_lim = along(inner.side, towards(inner.at, inner.side, markers[0]));
+            let outer_stub = along(
+                inner.side,
+                towards(outer.at, outer.side, leads[1][0].max(leads[1][1] + gap)),
+            );
+            let inner_lim = along(inner.side, towards(inner.at, inner.side, leads[0][0]));
             if (outer_lim - inner_lim) * sign < 0.0 {
                 return Ok(None);
             }
@@ -569,7 +574,7 @@ fn connect(
     };
     match run(strict, work) {
         Ok(path) if strict.clear(&path, work)? => Ok(path),
-        Ok(_) | Err(LayoutError::InvalidInput(_)) => Ok(base),
+        Ok(_) | Err(LayoutError::Unroutable(_)) => Ok(base),
         Err(e) => Err(e),
     }
 }
@@ -607,22 +612,86 @@ struct TitleSweep {
     join_axis: Axis,
 }
 
+fn inward_sign(side: Side) -> f64 {
+    match side {
+        Side::Right | Side::Bottom => 1.0,
+        Side::Top | Side::Left => -1.0,
+    }
+}
+
+fn guarded_jog(port: Point, join: Point, side: Side, [start, end]: [f64; 2]) -> [Point; 6] {
+    let middle = start.midpoint(end);
+    [
+        port,
+        with_along(side, port, start),
+        with_along(side, port, middle),
+        with_along(side, join, middle),
+        with_along(side, join, end),
+        join,
+    ]
+}
+
+fn jog_clear(walls: LegWalls<'_>, path: &[Point; 6], work: &mut Work<'_>) -> LayoutResult<bool> {
+    // Guard knots bound both rounded corners to these two rectangles.
+    Ok(walls.clear(path, work)?
+        && walls.clear(&[path[1], path[3]], work)?
+        && walls.clear(&[path[2], path[4]], work)?)
+}
+
+fn jog_knots(mut path: [Point; 6], axis: Axis, reverse: bool) -> impl Iterator<Item = RoutePoint> {
+    if reverse {
+        path.reverse();
+    }
+    let across = match axis {
+        Axis::Vertical => Axis::Horizontal,
+        Axis::Horizontal => Axis::Vertical,
+    };
+    (0..6).filter_map(move |i| {
+        let p = path[i];
+        match i {
+            1 if p == path[0] => None,
+            4 if p == path[5] => None,
+            1 | 4 => Some(RoutePoint::gap_boundary(p.x, p.y, axis)),
+            3 => Some(RoutePoint::new(p.x, p.y, across)),
+            _ => Some(RoutePoint::new(p.x, p.y, axis)),
+        }
+    })
+}
+
+fn title_jog_depth(options: &Options) -> f64 {
+    options.spacing.edge.max(2.0 * crate::MIN_CROSSBAR_ARM)
+}
+
+fn title_runways(wire: &Wire, border: usize, options: &Options) -> [f64; 2] {
+    let runways = wire.spec.marker_runways();
+    let member = 1 - border;
+    let marker = [wire.spec.start_marker, wire.spec.end_marker][member];
+    [
+        runways[border],
+        runways[member].max(marker.length + options.spacing.edge),
+    ]
+}
+
 fn title_sweep(
     edge: &EdgeGeometry,
     border: usize,
     outer: Contact,
     title: Rect,
-    shaft: f64,
+    [lead, shaft]: [f64; 2],
     clearance: f64,
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<TitleSweep>> {
+    if title.width == 0.0 || title.height == 0.0 {
+        return Ok(None);
+    }
+    let title = pad_rect(title, clearance)?;
     let low = Point {
-        x: title.x - clearance,
-        y: title.y - clearance,
+        x: title.x,
+        y: title.y,
     };
     let high = Point {
-        x: title.x + title.width + clearance,
-        y: title.y + title.height + clearance,
+        x: title.x + title.width,
+        y: title.y + title.height,
     };
     let lane = cross(outer.side, outer.at);
     if cross(outer.side, low) < lane && lane < cross(outer.side, high) {
@@ -638,14 +707,17 @@ fn title_sweep(
     {
         return Ok(None);
     }
-    let (inward, far) = match outer.side {
-        Side::Bottom | Side::Right => (1.0, high),
-        Side::Top | Side::Left => (-1.0, low),
-    };
-    let exit = with_along(outer.side, outer.at, along(outer.side, far));
-    if (along(outer.side, exit) - along(outer.side, outer.at)) * inward <= 0.0 {
+    let inward = inward_sign(outer.side);
+    let far = if inward > 0.0 { high } else { low };
+    let depth = (along(outer.side, far) - along(outer.side, outer.at)) * inward;
+    if depth <= 0.0 {
         return Ok(None);
     }
+    let exit = if depth >= lead {
+        with_along(outer.side, outer.at, along(outer.side, far))
+    } else {
+        towards(outer.at, outer.side, lead)
+    };
     let (mut run, mut last) = (0, dummy);
     while run + 1 < len {
         work.visit(1)?;
@@ -707,18 +779,16 @@ pub(super) fn title_room(
             },
             side: opposite(side),
         };
-        let marker = [w.spec.end_marker, w.spec.start_marker][end];
         if let Some(sw) = title_sweep(
             edge,
             end,
             outer,
             title,
-            marker.length + options.spacing.edge,
+            title_runways(w, end, options),
             fit.title_margin(),
             work,
         )? {
-            let span = (cross(side, sw.points[1]) - cross(side, sw.points[2])).abs();
-            extra = extra.max((span * 0.75).max(options.spacing.edge.max(16.0)) - sw.depth);
+            extra = extra.max(title_jog_depth(options) - sw.depth);
         }
     }
     finite(extra)
@@ -767,7 +837,7 @@ fn boundary_leg(
     prev_legs: &[EdgeGeometry],
     (fit, options): (&fit_title::Fit, &Options),
     work: &mut Work<'_>,
-) -> LayoutResult<EdgeGeometry> {
+) -> LayoutResult<(EdgeGeometry, bool)> {
     let (border, _, side) = wire.border().expect("leg has border");
     let member = 1 - border;
     let (outer, inner) = (travel(wire, border), travel(wire, member));
@@ -777,7 +847,9 @@ fn boundary_leg(
             || (outer.at.x - t.center().x).abs()
                 >= t.width / 2.0 + wire.title_clearance(border, fit.title_margin())
     });
-    let markers = [wire.spec.start_marker.length, wire.spec.end_marker.length];
+    let runways = wire.spec.marker_runways();
+    let marker_lengths = [wire.spec.start_marker.length, wire.spec.end_marker.length];
+    let leads = [0, 1].map(|end| [runways[end], marker_lengths[end]]);
     let ports = (
         wire.contacts[0].unwrap().side,
         wire.contacts[1].unwrap().side,
@@ -804,7 +876,7 @@ fn boundary_leg(
             // Direct 1-point projection straight onto the group face (zero border-zone Z-bend).
             if cross(side, at) == cross(side, outer.at)
                 && towards(at, side, len) == outer.at
-                && len >= markers[border]
+                && len >= runways[border]
                 && title_clear
                 && (LegWalls {
                     index: walls.index(work)?,
@@ -843,7 +915,7 @@ fn boundary_leg(
                     )?;
                 }
                 edge.ports = ports;
-                return Ok(edge);
+                return Ok((edge, false));
             }
             let raw_title = walls.title;
             let (blockers, protected_title) =
@@ -855,71 +927,53 @@ fn boundary_leg(
                     border,
                     outer,
                     t,
-                    markers[member] + options.spacing.edge,
+                    title_runways(wire, border, options),
                     fit.title_margin(),
                     work,
                 )?
                 && sw.depth > 0.0
             {
                 let [port, exit, join] = sw.points;
-                let runways = wire.spec.sweep_runways();
-                let m_run = dist(inner.at, join);
-                let straight = inner.side == opposite(outer.side)
-                    && edge.points.len() - sw.remaining == 1
-                    && dist(port, exit) >= runways[border]
-                    && m_run > 0.0
-                    && m_run >= runways[member]
-                    && m_run <= dist(inner.at, at)
-                    && towards(inner.at, inner.side, m_run) == join;
-                let span = cross(side, join) - cross(side, exit);
-                let clear = if !straight || sw.depth <= crate::steep_sweep_run_limit(span) {
-                    blockers.clear(&sw.points, work)?
-                } else {
-                    let mid = Point {
-                        x: exit.x.midpoint(join.x),
-                        y: exit.y.midpoint(join.y),
-                    };
-                    blockers.clear(&[port, exit], work)?
-                        && blockers.clear(&[exit, mid, join], work)?
+                let (near, far) = (along(side, exit), along(side, join));
+                let travel = inward_sign(outer.side) * sw.depth.min(title_jog_depth(options));
+                let blockers = LegWalls {
+                    titles: [blockers.titles[0], protected_title],
+                    ..blockers
                 };
-                if clear
-                    && protected_title
-                        .is_none_or(|pt| sw.points.windows(2).all(|s| !blocks(pt, s[0], s[1])))
-                {
+                for band in [[near, near + travel], [far - travel, far]] {
+                    let path = guarded_jog(port, join, side, band);
+                    if !jog_clear(blockers, &path, work)? {
+                        continue;
+                    }
                     let (len, rem) = (edge.points.len(), sw.remaining);
-                    let cap = (len - rem) + 3;
+                    let cap = (len - rem) + path.len();
                     work.charge(cap)?;
                     let mut pts = reserved(cap)?;
-                    let [port, exit, join] = sw.points;
-                    let knots = [
-                        RoutePoint::new(port.x, port.y, side.axis()),
-                        RoutePoint::new(exit.x, exit.y, side.axis()),
-                        RoutePoint::new(join.x, join.y, sw.join_axis),
-                    ];
                     if border == 0 {
-                        pts.extend(knots);
+                        pts.extend(jog_knots(path, side.axis(), false));
                         pts.extend_from_slice(&edge.points[rem..]);
                     } else {
                         pts.extend_from_slice(&edge.points[..len - rem]);
-                        pts.extend(knots.into_iter().rev());
+                        pts.extend(jog_knots(path, side.axis(), true));
+                        pts[len - rem].axis = sw.join_axis;
                     }
                     edge.points = pts;
                     edge.ports = ports;
-                    return Ok(edge);
+                    return Ok((edge, true));
                 }
             }
             let seam_depth = (along(side, at) - along(side, outer.at)).abs();
             let gap = options
                 .spacing
                 .edge
-                .min((seam_depth - markers[border]).max(0.0) * 0.5);
+                .min((seam_depth - runways[border]).max(0.0) * 0.5);
             let min_sep = options.spacing.edge.min(options.spacing.port_pitch);
             let path = connect(
                 fit,
                 blockers,
                 prev_legs,
                 (gap, min_sep, protected_title, raw_title, None),
-                (dummy, outer, [0.0, markers[border]]),
+                (dummy, outer, [[0.0; 2], leads[border]]),
                 options.caps.max_ortho_grid_nodes,
                 work,
             )?;
@@ -952,7 +1006,7 @@ fn boundary_leg(
             )?;
         }
         edge.ports = ports;
-        return Ok(edge);
+        return Ok((edge, false));
     }
     let End::Item { slot, .. } = wire.ends[member] else {
         unreachable!()
@@ -972,7 +1026,7 @@ fn boundary_leg(
             raw_title,
             Some(nodes[slot]),
         ),
-        (inner, outer, [markers[member], markers[border]]),
+        (inner, outer, [leads[member], leads[border]]),
         options.caps.max_ortho_grid_nodes,
         work,
     )?;
@@ -981,16 +1035,19 @@ fn boundary_leg(
     } else {
         inner.side.axis()
     };
-    Ok(EdgeGeometry {
-        points: to_knots(path, border == 0, dir, work)?,
-        ports,
-        label_center: None,
-        start_label_center: None,
-        end_label_center: None,
-        shared_bus: false,
-        corridor_clearance: 0.0,
-        reversed_for_ranking: wire.route.as_ref().is_some_and(|e| e.reversed_for_ranking),
-    })
+    Ok((
+        EdgeGeometry {
+            points: to_knots(path, border == 0, dir, work)?,
+            ports,
+            label_center: None,
+            start_label_center: None,
+            end_label_center: None,
+            shared_bus: false,
+            corridor_clearance: 0.0,
+            reversed_for_ranking: wire.route.as_ref().is_some_and(|e| e.reversed_for_ranking),
+        },
+        false,
+    ))
 }
 
 pub(super) fn title_struck(
@@ -1210,8 +1267,8 @@ pub(super) fn straighten_group_contacts(
                 continue;
             }
             let rect = rects[slot];
-            let marker = [wires[wi].spec.start_marker, wires[wi].spec.end_marker][end];
-            let inset = options.spacing.corner_clearance.max(marker.width * 0.5);
+            let width = wires[wi].spec.port_widths()[end];
+            let inset = options.spacing.corner_clearance.max(width * 0.5);
             let lo = cross(
                 side,
                 Point {
@@ -1243,7 +1300,8 @@ pub(super) fn straighten_group_contacts(
                     (oj != wi || oe != end)
                         && matches!(o.ends[oe], End::Item { slot: os, .. } if os == slot)
                         && o.contacts[oe].is_some_and(|oc| {
-                            oc.side == side && (cross(side, oc.at) - new_c).abs() < pitch
+                            let gap = pitch.max(width * 0.5 + o.spec.port_widths()[oe] * 0.5);
+                            oc.side == side && (cross(side, oc.at) - new_c).abs() < gap
                         })
                 })
             });
@@ -1436,10 +1494,16 @@ pub(super) fn finish(
             }
         }
     }
+    let mut title_jogs = Vec::new();
     for (i, (w, seats)) in wires.iter_mut().zip(placed).enumerate() {
         work.visit(1)?;
         let mut edge = if w.border().is_some() {
-            boundary_leg(i, w, nodes, &mut walls, &legs, (fit, options), work)?
+            let (edge, title_jog) =
+                boundary_leg(i, w, nodes, &mut walls, &legs, (fit, options), work)?;
+            if title_jog {
+                push(&mut title_jogs, i)?;
+            }
+            edge
         } else {
             w.route.take().expect("flat item route")
         };
@@ -1448,6 +1512,15 @@ pub(super) fn finish(
         edge.end_label_center = seats[2].or(edge.end_label_center);
         legs.push(edge);
     }
+    channels::coordinate(
+        wires,
+        &mut legs,
+        &mut walls,
+        fit.title_margin(),
+        options,
+        &title_jogs,
+        work,
+    )?;
     // Rehome detached border captions onto or beside their own route's longest clear segment.
     let gap = options.spacing.edge.max(4.0);
     let mut rehome_scene = None;
@@ -1598,6 +1671,130 @@ mod tests {
     }
 
     #[test]
+    fn a_caption_and_a_flat_boundary_leg_bend_in_port_order_on_every_face() {
+        let options = Options::default();
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        for side in SIDES {
+            let origin = face(rect(0.0, 0.0, 240.0, 240.0), side, 0.0);
+            let at = |lane, d| with_cross(side, towards(origin, opposite(side), d), lane);
+            let box_at = |a: Point, b: Point| {
+                rect(
+                    a.x.min(b.x),
+                    a.y.min(b.y),
+                    (b.x - a.x).abs(),
+                    (b.y - a.y).abs(),
+                )
+            };
+            let nodes = [box_at(at(100.0, 132.0), at(220.0, 185.0))];
+            let title = box_at(at(125.0, 14.0), at(145.0, 35.0));
+            let fit = fit_title::Fit::new(
+                None,
+                Size {
+                    width: 240.0,
+                    height: 240.0,
+                },
+                &nodes,
+                &[],
+                0.0,
+                &options,
+                &mut work,
+            )
+            .unwrap();
+            let axis = side.axis();
+            let knot = |p: Point| RoutePoint::new(p.x, p.y, axis);
+            let make_wire = |slot, to, caption, reverse: bool| {
+                let inner = at(to, 132.0);
+                let item = End::Item {
+                    slot: 0,
+                    hint: PortSideHint::Side(side),
+                    child: Some(Contact {
+                        at: Point {
+                            x: inner.x - nodes[0].x,
+                            y: inner.y - nodes[0].y,
+                        },
+                        side,
+                    }),
+                };
+                let boundary = End::Border {
+                    slot,
+                    side,
+                    flat: Some(NodeId((slot + 1) as u32)),
+                    hint: PortSideHint::Auto,
+                };
+                let mut spec = EdgeSpec::new(GroupId(0).into(), NodeId(slot as u32).into());
+                let route = if caption {
+                    spec.label = Some(Size {
+                        width: 24.0,
+                        height: 12.0,
+                    });
+                    None
+                } else {
+                    Some(EdgeGeometry {
+                        points: vec![knot(at(to, 60.0)), knot(inner)],
+                        ports: (side, side),
+                        label_center: None,
+                        start_label_center: None,
+                        end_label_center: None,
+                        shared_bus: false,
+                        corridor_clearance: 0.0,
+                        reversed_for_ranking: false,
+                    })
+                };
+                if reverse {
+                    std::mem::swap(&mut spec.source, &mut spec.target);
+                }
+                Wire {
+                    ends: if reverse {
+                        [item, boundary]
+                    } else {
+                        [boundary, item]
+                    },
+                    spec,
+                    route,
+                    contacts: [None; 2],
+                }
+            };
+            // The legacy independent crossbars were at depths 46 and 118. The caption
+            // leg must bend first even though it is routed second in declaration order.
+            let reverse = matches!(side, Side::Bottom | Side::Right);
+            let mut wires = [
+                make_wire(0, 155.0, false, false),
+                make_wire(1, 138.0, true, reverse),
+            ];
+            let legs = finish(
+                &fit,
+                Some(title),
+                &nodes,
+                &mut wires,
+                &[at(170.0, 0.0), at(160.0, 0.0)],
+                &options,
+                &mut work,
+            )
+            .unwrap();
+            let bend = |edge: &EdgeGeometry| {
+                let turn = edge
+                    .points
+                    .windows(2)
+                    .find(|p| cross(side, point(p[0])) != cross(side, point(p[1])))
+                    .expect("each offset leg needs a crossbar");
+                (along(side, point(turn[0])) - along(side, origin)).abs()
+            };
+            assert!(bend(&legs[1]) < bend(&legs[0]), "{side:?}: {legs:?}");
+            assert!(bend(&legs[1]) >= 35.0 + fit.title_margin());
+            let caption = &legs[1].points;
+            let (first, last) = (point(caption[0]), point(*caption.last().unwrap()));
+            let (outer, inner) = if reverse {
+                (last, first)
+            } else {
+                (first, last)
+            };
+            assert_eq!((outer, inner), (at(160.0, 0.0), at(138.0, 132.0)));
+            assert!(!title_struck(title, &legs, options.routing, &mut work).unwrap());
+        }
+    }
+
+    #[test]
     fn boundary_leg_honors_options_max_ortho_grid_nodes_cap() {
         // Place `nodes[0]` inside an upward-opening pocket and the Right border port inside a
         // downward-opening pocket, framed by outer baffles well inside the shell.
@@ -1673,6 +1870,7 @@ mod tests {
                 &mut work,
             )
             .unwrap()
+            .0
         };
 
         let ortho_leg = run_with_cap(Options::default().caps.max_ortho_grid_nodes);

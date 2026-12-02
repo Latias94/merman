@@ -2,6 +2,7 @@ use super::*;
 use crate::flat::Link;
 use crate::{
     EdgeGeometry, EdgeSpec, Endpoint, NodeId, NodeSpec, NoopWorkControl, Rect, ShapeContourHint,
+    WorkControl, WorkError,
 };
 
 fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
@@ -28,6 +29,252 @@ fn route(x: f64, y: f64, end_x: f64, end_y: f64, label: Option<Point>) -> EdgeGe
         corridor_clearance: 0.0,
         shared_bus: false,
         reversed_for_ranking: false,
+    }
+}
+
+fn add_decision(drawing: &mut Drawing, source: Point, targets: [Point; 2]) {
+    drawing
+        .nodes
+        .push(rect(source.x - 20.0, source.y - 15.0, 40.0, 30.0));
+    for (offset, target) in [-5.0, 5.0].into_iter().zip(targets) {
+        drawing.nodes.push(rect(target.x - 2.0, target.y, 4.0, 4.0));
+        drawing.edges.push((
+            drawing.edges.len() as u32,
+            route(source.x + offset, source.y + 15.0, target.x, target.y, None),
+        ));
+    }
+}
+
+fn decision_topology(drawing: &Drawing) -> (Component, Expanded, Graph) {
+    let mut graph = Graph {
+        nodes: drawing
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, node)| {
+                NodeSpec::new(
+                    Size {
+                        width: node.width,
+                        height: node.height,
+                    },
+                    i as u32,
+                )
+            })
+            .collect(),
+        ..Graph::default()
+    };
+    let mut expanded = Expanded {
+        rank: vec![0; graph.nodes.len()],
+        direct: vec![false; drawing.edges.len()],
+        ..Default::default()
+    };
+    let mut links = Vec::new();
+    for i in 0..drawing.edges.len() / 2 {
+        let from = (3 * i) as u32;
+        graph.nodes[from as usize].contour = ShapeContourHint::Diamond;
+        for to in [from + 1, from + 2] {
+            expanded.rank[to as usize] = 1;
+            links.push(Link {
+                from,
+                to,
+                edge: graph.edges.len() as u32,
+                span: 1,
+                weight: 1.0,
+            });
+            graph
+                .edges
+                .push(EdgeSpec::new(NodeId(from).into(), NodeId(to).into()));
+        }
+    }
+    let component = Component {
+        nodes: graph.nodes.clone(),
+        links,
+        ..Default::default()
+    };
+    (component, expanded, graph)
+}
+
+#[test]
+fn many_accepted_diamonds_reuse_the_component_obstacle_index() {
+    struct Budget(usize);
+    impl WorkControl for Budget {
+        fn check(&mut self) -> Result<(), WorkError> {
+            Ok(())
+        }
+        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+            self.0 = self.0.checked_sub(units).ok_or(WorkError::Interrupted)?;
+            Ok(())
+        }
+    }
+
+    let mut drawing = Drawing::default();
+    for i in 0..24 {
+        let x = f64::from(i) * 240.0 + 100.0;
+        add_decision(
+            &mut drawing,
+            Point { x, y: 55.0 },
+            [
+                Point {
+                    x: x - 70.0,
+                    y: 155.0,
+                },
+                Point {
+                    x: x + 70.0,
+                    y: 155.0,
+                },
+            ],
+        );
+    }
+    drawing
+        .nodes
+        .extend((0..768).map(|i| rect(f64::from(i) * 12.0, 500.0, 4.0, 4.0)));
+    let (component, expanded, graph) = decision_topology(&drawing);
+    let options = Options {
+        routing: RoutingStyle::Orthogonal,
+        ..Default::default()
+    };
+    // One spatial build and owner updates fit. Rebuilding even just the static tree per pair does not.
+    let mut budget = Budget(50_000);
+    let mut work = Work::new(&mut budget);
+    dock(
+        &mut drawing,
+        &component,
+        &expanded,
+        &graph,
+        &options,
+        &mut work,
+    )
+    .unwrap();
+    work.finish().unwrap();
+    for pair in drawing.edges.as_chunks::<2>().0 {
+        assert_eq!(
+            [pair[0].1.ports.0, pair[1].1.ports.0],
+            [Side::Left, Side::Right]
+        );
+    }
+}
+
+#[test]
+fn the_next_diamond_sees_replacement_shafts_markers_and_labels() {
+    let options = Options {
+        routing: RoutingStyle::Orthogonal,
+        ..Default::default()
+    };
+    for obstruction in ["shaft", "marker", "label"] {
+        let mut initial = Drawing::default();
+        add_decision(
+            &mut initial,
+            Point { x: 100.0, y: 55.0 },
+            [
+                Point { x: 30.0, y: 155.0 },
+                Point {
+                    x: 170.0,
+                    y: if obstruction == "shaft" { 80.0 } else { 155.0 },
+                },
+            ],
+        );
+        let (source, targets) = match obstruction {
+            "shaft" => (
+                Point { x: 85.0, y: 20.0 },
+                [Point { x: 25.0, y: 45.0 }, Point { x: 136.0, y: 66.0 }],
+            ),
+            "marker" => (
+                Point { x: 85.0, y: 33.0 },
+                [Point { x: 25.0, y: 53.0 }, Point { x: 183.0, y: 330.0 }],
+            ),
+            _ => (
+                Point { x: 230.0, y: 110.0 },
+                [Point { x: 175.0, y: 220.0 }, Point { x: 310.0, y: 220.0 }],
+            ),
+        };
+        add_decision(&mut initial, source, targets);
+        let (component, mut expanded, mut graph) = decision_topology(&initial);
+        if obstruction == "label" {
+            graph.edges[1].label = Some(Size {
+                width: 30.0,
+                height: 10.0,
+            });
+            initial.edges[1].1.label_center = Some(Point { x: 140.0, y: 145.0 });
+        } else if obstruction == "marker" {
+            graph.edges[1].start_marker = MarkerMetrics {
+                length: 42.0,
+                width: 50.0,
+            };
+            graph.edges[1].set_marker_runways([42.0 + LEAD, 0.0]);
+            graph.edges[3].start_marker = MarkerMetrics {
+                length: 69.0,
+                width: 1.0,
+            };
+            graph.edges[3].set_marker_runways([69.0 + LEAD, 0.0]);
+        } else {
+            graph.edges[3].start_marker = MarkerMetrics {
+                length: 13.0,
+                width: 1.0,
+            };
+        }
+
+        for first_allowed in [false, true] {
+            let mut drawing = Drawing {
+                nodes: initial.nodes.clone(),
+                edges: initial.edges.clone(),
+            };
+            expanded.direct[0] = !first_allowed;
+            dock(
+                &mut drawing,
+                &component,
+                &expanded,
+                &graph,
+                &options,
+                &mut Work::new(&mut NoopWorkControl),
+            )
+            .unwrap();
+            if first_allowed {
+                assert_eq!(drawing.edges[1].1.ports.0, Side::Right, "{obstruction}");
+                assert_eq!(drawing.edges[2..], initial.edges[2..], "{obstruction}");
+            } else {
+                assert_eq!(
+                    [drawing.edges[2].1.ports.0, drawing.edges[3].1.ports.0],
+                    [Side::Left, Side::Right],
+                    "{obstruction}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn decision_docking_rejects_a_turn_inside_a_measured_marker_runway() {
+    let mut initial = Drawing::default();
+    add_decision(
+        &mut initial,
+        Point { x: 100.0, y: 55.0 },
+        [Point { x: 30.0, y: 155.0 }, Point { x: 170.0, y: 155.0 }],
+    );
+    let (component, expanded, mut graph) = decision_topology(&initial);
+    graph.edges[1].start_marker = MarkerMetrics {
+        length: 10.0,
+        width: 8.0,
+    };
+    let options = Options {
+        routing: RoutingStyle::Orthogonal,
+        ..Default::default()
+    };
+    for (runway, face) in [(20.0, Side::Right), (52.0, Side::Bottom)] {
+        graph.edges[1].set_marker_runways([runway, 0.0]);
+        let mut drawing = Drawing {
+            nodes: initial.nodes.clone(),
+            edges: initial.edges.clone(),
+        };
+        dock(
+            &mut drawing,
+            &component,
+            &expanded,
+            &graph,
+            &options,
+            &mut Work::new(&mut NoopWorkControl),
+        )
+        .unwrap();
+        assert_eq!(drawing.edges[1].1.ports.0, face, "runway {runway}");
     }
 }
 
@@ -315,7 +562,7 @@ fn offset_diamond_blocks_labels_at_a_protruding_vertex_and_clears_its_empty_corn
         drawing.edges.clear();
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);
-        let index = walls(&drawing, &component, &graph, &mut work).unwrap();
+        let index = DecisionScene::new(&drawing, &component, &graph, &mut work).unwrap();
         let protruding = Bounds::from_half_extents(
             Point {
                 x: 118.0 + dx,
@@ -333,7 +580,7 @@ fn offset_diamond_blocks_labels_at_a_protruding_vertex_and_clears_its_empty_corn
             1.0,
         );
         let is_clear = [protruding, empty_corner]
-            .map(|label| clear(&index, label, [0, 1], None, &mut work).unwrap());
+            .map(|label| index.clear(label, [0, 1], None, &mut work).unwrap());
         assert_eq!(is_clear, [false, true], "{direction:?}");
     }
 }

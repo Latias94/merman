@@ -1105,6 +1105,7 @@ pub struct ErEntityMeasure {
     pub(super) source_style: ErEntitySourceStyle,
     pub width: f64,
     pub height: f64,
+    pub(super) intrinsic_height: f64,
     pub(super) text_padding: f64,
     pub(super) label: ErBoxLabel,
     pub label_html_width: f64,
@@ -1204,6 +1205,7 @@ fn measure_entity_box_with_source(
     let mut padding = settings.diagram_padding;
     let mut text_padding = settings.entity_padding;
     let min_w = settings.min_entity_width;
+    let min_h = settings.min_entity_height.unwrap_or(1.0);
     let wrapping_width_px = settings.wrapping_width_px;
 
     // Attribute-free entities use drawRect/labelHelper, which does not call addText's
@@ -1267,11 +1269,12 @@ fn measure_entity_box_with_source(
         } else {
             label_html_width + label_pad_x * 2.0
         };
-        let height = label_metrics.height + label_pad_y * 2.0;
+        let intrinsic_height = (label_metrics.height + label_pad_y * 2.0).max(1.0);
         return Ok(ErEntityMeasure {
             source_style,
             width: width.max(1.0),
-            height: height.max(1.0),
+            height: intrinsic_height.max(min_h),
+            intrinsic_height,
             text_padding,
             label,
             label_html_width,
@@ -1440,11 +1443,12 @@ fn measure_entity_box_with_source(
 
     let width = (shape_bbox_w + padding * 2.0).max(max_width);
     let name_h = label_metrics.height + text_padding;
-    let height = total_rows_h + name_h;
+    let intrinsic_height = (total_rows_h + name_h).max(1.0);
     Ok(ErEntityMeasure {
         source_style,
         width: width.max(1.0),
-        height: height.max(1.0),
+        height: intrinsic_height.max(min_h),
+        intrinsic_height,
         text_padding,
         label,
         label_html_width,

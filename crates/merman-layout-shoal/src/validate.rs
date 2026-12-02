@@ -1,9 +1,9 @@
 //! Validate the measured graph and layout options shared by each placement kernel.
 
-use crate::work::LayoutResult;
+use crate::work::{LayoutResult, Work};
 use crate::{
-    EdgeSpec, GroupSpec, LayoutError, NodeSpec, Options, PackingPolicy, PortSideHint, Side, Size,
-    WidthPolicy,
+    EdgeSpec, Graph, GroupSpec, LayoutError, NodeSpec, Options, PackingPolicy, PortSideHint, Side,
+    Size, WidthPolicy,
 };
 
 fn length(x: f64) -> bool {
@@ -41,6 +41,9 @@ pub(crate) fn options(options: &Options) -> LayoutResult<()> {
     ]
     .into_iter()
     .all(length)
+        || options
+            .turned_vertical_rank_spacing
+            .is_some_and(|gap| !length(gap))
     {
         return Err(LayoutError::InvalidInput(
             "spacing must be finite and nonnegative",
@@ -68,11 +71,16 @@ pub(crate) fn options(options: &Options) -> LayoutResult<()> {
     {
         return Err(LayoutError::InvalidInput("invalid width policy"));
     }
-    if let Some(q) = options.grid_quantum {
-        if !positive(q) {
-            return Err(LayoutError::InvalidInput("invalid grid quantum"));
+    Ok(())
+}
+
+pub(crate) fn width_outsets(graph: &Graph, work: &mut Work<'_>) -> LayoutResult<()> {
+    let outsets = &graph.fit_width_node_outsets;
+    if !outsets.is_empty() {
+        work.charge(outsets.len())?;
+        if outsets.len() != graph.nodes.len() || !outsets.iter().flatten().copied().all(length) {
+            return Err(LayoutError::InvalidInput("invalid FitWidth node outsets"));
         }
-        return Err(LayoutError::Unsupported("grid layout"));
     }
     Ok(())
 }
@@ -128,9 +136,10 @@ pub(crate) fn edge(edge: &EdgeSpec) -> LayoutResult<()> {
             .into_iter()
             .all(|m| length(m.length) && length(m.width))
         || !edge.raw_marker_runways().into_iter().all(length)
+        || !length(edge.shaft_width)
     {
         return Err(LayoutError::InvalidInput(
-            "invalid edge label, marker or weight",
+            "invalid edge label, marker, shaft width or weight",
         ));
     }
     Ok(())

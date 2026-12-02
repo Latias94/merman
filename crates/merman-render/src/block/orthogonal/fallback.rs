@@ -1,18 +1,21 @@
 use super::{
-    BlockDiagramLayout, BlockDiagramRenderModel, BlockShapeGeometry, EdgePlacement, EdgeStyle,
-    LayoutLabel, LayoutPoint, OperationLayoutWorkControl, Point, Rect, Result, RoutePoint, Side,
-    SolvedRequest, Vec2, Wall, block_render_marked_edge_points, contact_work, intersects,
-    knot_point, marker_bounds, rect_bounds, to_point,
+    BlockDiagramLayout, BlockDiagramRenderModel, BlockOrthogonalRoute, Clearance, EdgePlacement,
+    EdgeStyle, FaceConstraints, LayoutLabel, LayoutPoint, NodeClearance,
+    OperationLayoutWorkControl, Point, PortSearch, Rect, RequestSelector, Reservations, Result,
+    RouteClearance, RoutePoint, RouteStyle, Side, SolvedRequest, Vec2, Wall, WallSearch,
+    block_render_marked_edge_points_for_shapes, captions, contact_work, intersects, knot_point,
+    marker_bounds, rect_bounds, route_paint, to_point,
 };
 use kurbo::{ParamCurve, PathSeg, Shape};
 use merman_layout_shoal::geom::{Bounds, Bvh, BvhEntry};
 use merman_render_core::route_paint::ObstacleOwner;
 use merman_render_core::svg_edge_parity::curve::curve_basis_bez_path;
-use std::{collections::HashMap, ops::ControlFlow};
+use std::ops::ControlFlow;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct GridEdge {
     pub(super) blocked: bool,
+    pub(super) requires_detour: bool,
     pub(super) markers: [Option<Wall>; 2],
     pub(super) caption: Option<Wall>,
 }
@@ -35,8 +38,7 @@ impl GridEdge {
         }
     }
 
-    /// Returns marker walls actually painted by the fallback renderer, even when the direct
-    /// shaft crosses an obstacle.
+    /// Returns marker walls for a fallback that can still reach the painter.
     pub(super) fn rendered_markers(&self) -> [Option<Wall>; 2] {
         self.markers
     }
@@ -52,9 +54,9 @@ pub(super) struct LazyGridEdges<'a> {
     layout: &'a BlockDiagramLayout,
     fixed: &'a Bvh<Wall>,
     style: Option<EdgeStyle>,
+    clearance: RouteClearance,
     placements: Vec<Option<EdgePlacement>>,
     initial_captions: Vec<bool>,
-    geometries: Option<HashMap<&'a str, &'a BlockShapeGeometry>>,
     cache: Vec<Option<GridEdge>>,
 }
 
@@ -70,7 +72,7 @@ impl<'a> LazyGridEdges<'a> {
         placed_loops: &[bool],
         fixed: &'a Bvh<Wall>,
         captions: &[Option<LayoutLabel>],
-        style: Option<EdgeStyle>,
+        (style, clearance): (Option<EdgeStyle>, RouteClearance),
         work: &mut OperationLayoutWorkControl,
     ) -> Result<Self> {
         work.charge_adapter(work.checked_add(model.edges.len(), placements.len())?)?;
@@ -88,9 +90,9 @@ impl<'a> LazyGridEdges<'a> {
             layout,
             fixed,
             style,
+            clearance,
             placements: by_occurrence,
             initial_captions,
-            geometries: None,
             cache,
         })
     }
@@ -141,27 +143,14 @@ impl<'a> LazyGridEdges<'a> {
         }
         let edge_layout = &self.layout.edges[index];
         work.charge_adapter(edge_layout.points.len())?;
-        for body in bodies {
-            work.charge_adapter(contact_work(&self.layout.shape_geometries[body as usize]))?;
+        let shapes = bodies.map(|body| &self.layout.shape_geometries[body as usize]);
+        for shape in shapes {
+            work.charge_adapter(contact_work(shape))?;
         }
-        let geometries = match &self.geometries {
-            Some(geometries) => geometries,
-            None => {
-                work.charge_adapter(self.layout.shape_geometries.len())?;
-                let mut map = work.try_hash_map(self.layout.shape_geometries.len())?;
-                map.extend(
-                    self.layout
-                        .shape_geometries
-                        .iter()
-                        .map(|shape| (shape.id.as_str(), shape)),
-                );
-                self.geometries.insert(map)
-            }
-        };
-        let fallback_points = block_render_marked_edge_points(
+        let fallback_points = block_render_marked_edge_points_for_shapes(
             edge,
             edge_layout,
-            geometries,
+            Some(shapes),
             self.style,
             placement.marker_theme,
         );
@@ -170,8 +159,12 @@ impl<'a> LazyGridEdges<'a> {
             if is_collinear_monotone(&points) {
                 if let (Some(first), Some(last)) = (points.first(), points.last())
                     && points.len() >= 2
-                    && Footprint::Shaft(to_point(first), to_point(last))
-                        .blocked_by(self.fixed, bodies, work)?
+                    && Footprint::Shaft(to_point(first), to_point(last)).blocked_by(
+                        self.fixed,
+                        placement,
+                        self.clearance,
+                        work,
+                    )?
                 {
                     grid.blocked = true;
                 }
@@ -179,7 +172,12 @@ impl<'a> LazyGridEdges<'a> {
                 work.charge_adapter(points.len())?;
                 let path = curve_basis_bez_path(&points);
                 for segment in path.segments() {
-                    if Footprint::Curve(segment).blocked_by(self.fixed, bodies, work)? {
+                    if Footprint::Curve(segment).blocked_by(
+                        self.fixed,
+                        placement,
+                        self.clearance,
+                        work,
+                    )? {
                         grid.blocked = true;
                         break;
                     }
@@ -187,13 +185,21 @@ impl<'a> LazyGridEdges<'a> {
             }
         } else {
             for leg in points.windows(2) {
-                if Footprint::Shaft(to_point(&leg[0]), to_point(&leg[1]))
-                    .blocked_by(self.fixed, bodies, work)?
-                {
+                if Footprint::Shaft(to_point(&leg[0]), to_point(&leg[1])).blocked_by(
+                    self.fixed,
+                    placement,
+                    self.clearance,
+                    work,
+                )? {
                     grid.blocked = true;
                     break;
                 }
             }
+        }
+        if grid.blocked && !placement.is_loop() {
+            // Reserve the markers only after routing this shaft around the wall.
+            grid.requires_detour = true;
+            return Ok(grid);
         }
         for (slot, (marker, body)) in markers.into_iter().zip(bodies).enumerate() {
             let Some(marker) = marker.filter(|_| !fallback_points.suppressed_markers[slot]) else {
@@ -209,7 +215,12 @@ impl<'a> LazyGridEdges<'a> {
                 let rect = marker_bounds(marker, first, outward);
                 if rect.is_finite() {
                     if !grid.blocked
-                        && Footprint::Marker(rect).blocked_by(self.fixed, bodies, work)?
+                        && Footprint::Marker(rect).blocked_by(
+                            self.fixed,
+                            placement,
+                            self.clearance,
+                            work,
+                        )?
                     {
                         grid.blocked = true;
                     }
@@ -231,6 +242,106 @@ impl<'a> LazyGridEdges<'a> {
                 .map(|label| Wall::label(label, occurrence));
         }
         Ok(grid)
+    }
+
+    /// Re-seat both ends after a blocked grid shaft has exhausted the normal routing passes.
+    pub(super) fn detour(
+        &self,
+        selector: &RequestSelector<'_>,
+        placement: EdgePlacement,
+        walls: &[Wall],
+        solved: &mut [Option<SolvedRequest>],
+        (style, scratch, recorded): (
+            RouteStyle,
+            &mut route_paint::RoutePaintScratch,
+            Option<&mut Vec<PathSeg>>,
+        ),
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<Option<BlockOrthogonalRoute>> {
+        let clearance = selector.clearance;
+        let occurrence = placement.occurrence;
+        let mut reserved = Reservations::default();
+        work.charge_adapter(solved.len())?;
+        for route in solved.iter().flatten() {
+            reserved.reserve(&route.request, clearance.margin, work)?;
+        }
+        let index = WallSearch::build(walls, work)?;
+        let search = WallSearch::with_index(walls, &index);
+        let mut obstacles = work.try_vec_with_capacity(walls.len())?;
+        obstacles.extend(walls.iter().map(|wall| (wall.rect, wall.owner)));
+        let obstacles = Clearance::new_with_control(obstacles, work)
+            .map_err(|error| work.map_shoal_error(error))?;
+        let guard = clearance.paint_guard(&obstacles, placement);
+
+        let [a, b] = placement
+            .bodies
+            .map(|body| selector.bounds[body as usize].center());
+        let delta = b - a;
+        // A same-side pair can use an exterior corridor even when a facing
+        // runway fits in the gap but has no room left for a turn.
+        let sides = if delta.x.abs() >= delta.y.abs() {
+            [Side::Top, Side::Bottom, Side::Left, Side::Right]
+        } else {
+            [Side::Left, Side::Right, Side::Top, Side::Bottom]
+        };
+        let same_side = sides.into_iter().map(|side| [side; 2]);
+        let mixed = sides.into_iter().flat_map(|start| {
+            sides
+                .into_iter()
+                .filter(move |&end| start != end)
+                .map(move |end| [start, end])
+        });
+        let mut segments = Vec::new();
+        for pair in same_side.chain(mixed) {
+            let constraints = FaceConstraints {
+                forbidden: pair.map(|side| !(1 << side as u8)),
+                ..FaceConstraints::default()
+            };
+            let Some(request) = selector.choose(
+                placement,
+                None,
+                search,
+                PortSearch::Repair(&reserved),
+                constraints,
+                work,
+            )?
+            else {
+                continue;
+            };
+            let preference = NodeClearance::bypass(selector.policy.prefers_row_ports());
+            if !captions::try_reroute(selector, request, walls, (style, preference), solved, work)?
+            {
+                continue;
+            }
+            let route = solved[occurrence]
+                .as_ref()
+                .expect("detour accepted by routing");
+            let linear = matches!(style, RouteStyle::Rounded(_)).then_some(RouteStyle::Linear);
+            for style in std::iter::once(style).chain(linear) {
+                segments.clear();
+                if let Some(paint) =
+                    route.paint(style, Some(guard), scratch, Some(&mut segments), work)?
+                {
+                    let mut clear = true;
+                    for &segment in &segments {
+                        if Footprint::Curve(segment)
+                            .blocked_by(self.fixed, placement, clearance, work)?
+                        {
+                            clear = false;
+                            break;
+                        }
+                    }
+                    if clear {
+                        if let Some(recorded) = recorded {
+                            *recorded = segments;
+                        }
+                        return Ok(Some(paint));
+                    }
+                }
+            }
+            solved[occurrence] = None;
+        }
+        Ok(None)
     }
 }
 
@@ -319,10 +430,17 @@ impl Footprint {
     fn blocked_by(
         &self,
         walls: &Bvh<Wall>,
-        endpoints: [u32; 2],
+        placement: EdgePlacement,
+        clearance: RouteClearance,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<bool> {
         let bounds = self.bounds();
+        let stroke = match self {
+            Self::Marker(_) => 0.0,
+            _ => placement.stroke_width / 2.0,
+        };
+        let outset = clearance.node_outset(stroke);
+        let search_bounds = bounds.inflate(outset, outset);
         work.charge_adapter(1)?;
         let result = walls.visit(|entry| -> Result<ControlFlow<(), bool>> {
             work.charge_adapter(1)?;
@@ -331,17 +449,18 @@ impl Footprint {
                     x: [x0, x1],
                     y: [y0, y1],
                 }) => Ok(ControlFlow::Continue(intersects(
-                    bounds,
+                    search_bounds,
                     Rect::new(x0, y0, x1, y1),
                 ))),
                 BvhEntry::Item(wall) => {
-                    let fixed_non_endpoint = match wall.owner {
-                        ObstacleOwner::Node(node) | ObstacleOwner::GroupTitle(node) => {
-                            !endpoints.contains(&node)
+                    let pad = match wall.owner {
+                        ObstacleOwner::Node(node) if !placement.bodies.contains(&node) => outset,
+                        ObstacleOwner::GroupTitle(node) if !placement.bodies.contains(&node) => {
+                            clearance.margin
                         }
-                        _ => false,
+                        _ => return Ok(ControlFlow::Continue(true)),
                     };
-                    if fixed_non_endpoint && self.enters(wall.rect) {
+                    if self.enters(wall.rect.inflate(pad, pad)) {
                         Ok(ControlFlow::Break(()))
                     } else {
                         Ok(ControlFlow::Continue(true))
@@ -486,9 +605,14 @@ pub(super) fn restore(
                         halo,
                     ))),
                     BvhEntry::Item((edge, footprint)) => {
-                        if solved[*edge].is_some() && footprint.enters(halo) {
-                            solved[*edge] = None;
+                        if solved[*edge].is_some()
+                            && footprint.enters(halo)
+                            && fallback.has_placement(*edge)
+                            && !fallback.get(*edge, work)?.blocked
+                        {
+                            work.try_reserve_vec(&mut pending, 1)?;
                             pending.push(*edge);
+                            solved[*edge] = None;
                         }
                         Ok(ControlFlow::Continue(true))
                     }

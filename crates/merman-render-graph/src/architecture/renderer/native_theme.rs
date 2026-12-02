@@ -35,6 +35,15 @@ impl ArchitectureNativeStyle {
         self.edge_style
     }
 
+    #[cfg(feature = "layout-shoal")]
+    #[doc(hidden)]
+    pub fn service_horizontal_ink(&self, icon: f64) -> [f64; 2] {
+        let card = kurbo::Rect::new(0.0, 0.0, icon, icon);
+        let depth = merman_render_core::theme_svg::elevation::bounds(&self.elevation, card);
+        let stroke = self.stroke_width / 2.0;
+        [depth.x0.min(-stroke), depth.x1.max(icon + stroke)]
+    }
+
     pub(super) fn resolve(theme: &FamilyTheme, config: &PresentationConfig) -> Self {
         let typography = &theme.typography;
         let roles = &theme.roles;

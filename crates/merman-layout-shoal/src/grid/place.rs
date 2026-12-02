@@ -3,6 +3,9 @@ use crate::{GroupGeometry, Rect, WidthPolicy};
 use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
 
+mod align;
+use align::Declared;
+
 const SMALL_BLOCK: i64 = 64;
 const MAX_COORD: i64 = i32::MAX as i64;
 
@@ -56,7 +59,7 @@ impl Block {
     }
 
     fn checked(self) -> LayoutResult<Self> {
-        if (0..2).all(|a| self.at[a] >= -MAX_COORD && self.end(a) <= MAX_COORD) {
+        if (0..2).all(|a| self.at[a] >= -MAX_COORD && self.at[a] <= MAX_COORD - self.size[a]) {
             Ok(self)
         } else {
             Err(WorkError::ArithmeticOverflow.into())
@@ -105,12 +108,12 @@ impl Occupied {
         block: Block,
         blocks: &[Block],
         work: &mut Work<'_>,
-    ) -> LayoutResult<Option<Block>> {
+    ) -> LayoutResult<Option<usize>> {
         let scan = if block.small() {
             for cell in block.cells() {
                 work.visit(1)?;
                 if let Some(&item) = self.cells.get(&cell) {
-                    return Ok(Some(blocks[item]));
+                    return Ok(Some(item));
                 }
             }
             &self.large
@@ -120,7 +123,7 @@ impl Occupied {
         for &item in scan {
             work.visit(1)?;
             if block.overlaps(blocks[item]) {
-                return Ok(Some(blocks[item]));
+                return Ok(Some(item));
             }
         }
         Ok(None)
@@ -148,6 +151,7 @@ impl Occupied {
                 self.strides.insert(key, dist);
                 return Ok(dist);
             };
+            let hit = blocks[hit];
             dist = if sign > 0 {
                 hit.end(axis) - start.at[axis]
             } else {
@@ -263,7 +267,6 @@ impl Placement<'_> {
             work.visit(1)?;
             let Some(edge) = link.edge else { continue };
             let edge = &env.graph.edges[edge];
-            let Some(label) = edge.label else { continue };
             let Some(axis) = link.facing_axis() else {
                 continue;
             };
@@ -278,19 +281,24 @@ impl Placement<'_> {
             if self.blocks[neighbors[0]].end(axis) > self.blocks[neighbors[1]].at[axis] {
                 continue;
             }
-            let compact_fan = compact && axis == 0;
-            let tracks = if compact_fan {
-                if link.ends != link.items
-                    || a >= self.hierarchy.node_count
-                    || b >= self.hierarchy.node_count
-                    || !link
-                        .items
-                        .into_iter()
-                        .zip(link.sides)
-                        .any(|(i, s)| self.incidence[i].fan_faces & (1 << s as usize) != 0)
-                {
-                    continue;
-                }
+            let fan_degree = if compact
+                && axis == 0
+                && edge.label.is_some()
+                && link.ends == link.items
+                && a < self.hierarchy.node_count
+                && b < self.hierarchy.node_count
+            {
+                link.items
+                    .into_iter()
+                    .zip(link.sides)
+                    .filter(|&(i, s)| self.incidence[i].fan_faces & (1 << s as usize) != 0)
+                    .map(|(i, _)| self.incidence[i].links.len())
+                    .max()
+                    .unwrap_or_default()
+            } else {
+                0
+            };
+            let tracks = if fan_degree > 0 {
                 [self.blocks[a].at[cross], self.blocks[b].at[cross]]
             } else {
                 [
@@ -300,23 +308,58 @@ impl Placement<'_> {
                         + anchor(link.ends[1], b, cross, &self.blocks, self.hierarchy, work)?,
                 ]
             };
-            if tracks[0] != tracks[1] {
-                continue;
-            }
-            let minimum = if compact_fan {
-                env.metrics.fan_caption_run(label.width)
-                    + 2.0 * env.options.spacing.min_port_pitch.max(8.0)
-                    + env.metrics.marker
-                    + env.metrics.separation
+            let [start, end] = edge.marker_runways();
+            // A projected child spends its terminal lead inside its own group.
+            let reach = if a == link.ends[0] { start } else { 0.0 }
+                + if b == link.ends[1] { end } else { 0.0 };
+            let sep = env.metrics.separation;
+            let comb = env.options.bus_routing
+                && edge.label.is_none()
+                && reach > 0.0
+                && link.ends == link.items
+                && link.items.into_iter().zip(link.sides).any(|(i, side)| {
+                    self.incidence[i].links.len() >= crate::ortho::comb::MIN_DEGREE
+                        && self.incidence[i].fan_faces & (1 << side as usize) != 0
+                });
+            let runway = if comb {
+                (edge.start_marker.length + sep).max(start)
+                    + (edge.end_marker.length + sep).max(end)
+                    + sep
             } else {
-                let pitch = env.metrics.separation.max(env.metrics.label_clearance());
-                let [start, end] = edge.marker_runways();
-                size_on(label, axis) + start + end + 2.0 * pitch
+                reach + 2.0 * sep
+            };
+            let minimum = match edge.label.filter(|_| tracks[0] == tracks[1]) {
+                Some(label) if fan_degree > 0 => {
+                    // The aligned branch seats the caption. The remaining branches on each
+                    // side of it reuse the same lanes, with one pitch per extra branch.
+                    let extra = (fan_degree.saturating_sub(2) / 2).min(2);
+                    env.metrics.fan_caption_run(label.width)
+                        + extra as f64 * env.options.spacing.min_port_pitch.max(8.0)
+                        + edge.start_marker.length
+                        + edge.end_marker.length
+                        + sep
+                }
+                Some(label) if !compact || axis == 1 => {
+                    size_on(label, axis) + reach + 2.0 * sep.max(env.metrics.label_clearance())
+                }
+                Some(label)
+                    if link.ends == link.items
+                        && a < self.hierarchy.node_count
+                        && b < self.hierarchy.node_count =>
+                {
+                    // A caption beside the shaft can use the same depth as its marker leads.
+                    let clearance = (env.metrics.label_clearance() * 0.25).min(1.5);
+                    runway.max(label.width + 2.0 * clearance)
+                }
+                _ => runway,
             };
             if !minimum.is_finite() {
                 return Err(PRECISION);
             }
-            if minimum > env.gap_on(axis, compact_fan) {
+            if minimum > env.gap_on(axis)
+                || (a >= self.hierarchy.node_count || b >= self.hierarchy.node_count)
+                    && minimum > 3.0 * sep
+            {
                 push(&mut gaps[axis], CaptionGap { neighbors, minimum })?;
             }
         }
@@ -404,20 +447,21 @@ impl Placement<'_> {
     ) -> LayoutResult<[Vec<Option<i64>>; 2]> {
         let n = scope.items.len();
         let mut out = [Vec::new(), Vec::new()];
-        if scope.links.len() < 2 {
+        if scope.links.len() < 2 || scope.links.last().is_some_and(|link| link.edge.is_none()) {
             return Ok(out);
         }
+        work.charge(n.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?)?;
         let mut uf = [reserved(n)?, reserved(n)?];
         for slot in &mut uf {
-            work.charge(n)?;
             slot.extend(0..n);
         }
-        let find = |parents: &mut [usize], mut x: usize| {
+        let find = |parents: &mut [usize], mut x: usize, work: &mut Work<'_>| {
             while parents[x] != x {
+                work.visit(1)?;
                 parents[x] = parents[parents[x]];
                 x = parents[x];
             }
-            x
+            Ok::<_, LayoutError>(x)
         };
         for link in &scope.links {
             work.visit(1)?;
@@ -427,8 +471,8 @@ impl Placement<'_> {
                 && sa == normal(link.sides[1]).0
             {
                 let (ra, rb) = (
-                    find(&mut uf[sa], self.local_id[link.items[0]]),
-                    find(&mut uf[sa], self.local_id[link.items[1]]),
+                    find(&mut uf[sa], self.local_id[link.items[0]], work)?,
+                    find(&mut uf[sa], self.local_id[link.items[1]], work)?,
                 );
                 if ra != rb {
                     uf[sa][rb] = ra;
@@ -451,7 +495,9 @@ impl Placement<'_> {
                     continue;
                 }
                 let [u, v] = [self.local_id[link.items[0]], self.local_id[link.items[1]]];
-                if link.edge.is_some() && find(&mut uf[1 - ax], u) == find(&mut uf[1 - ax], v) {
+                if link.edge.is_some()
+                    && find(&mut uf[1 - ax], u, work)? == find(&mut uf[1 - ax], v, work)?
+                {
                     continue;
                 }
                 let (from, to) = if sign > 0 { (u, v) } else { (v, u) };
@@ -465,6 +511,7 @@ impl Placement<'_> {
             if !has_edge {
                 continue;
             }
+            work.charge(n.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?)?;
             let mut dist = filled(n, None::<i64>)?;
             let mut queue = reserved(n)?;
             for (i, &deg) in indeg.iter().enumerate() {
@@ -489,6 +536,7 @@ impl Placement<'_> {
                     }
                 }
             }
+            work.visit(n)?;
             for (i, &deg) in indeg.iter().enumerate() {
                 if deg > 0 {
                     dist[i] = None;
@@ -501,14 +549,15 @@ impl Placement<'_> {
 
     fn follow(
         &mut self,
-        from: usize,
-        origin: usize,
-        links: &[Link],
+        (from, origin): (usize, usize),
+        scope: &Scope,
         fold: Fold,
         dag_dist: &[Vec<Option<i64>>; 2],
+        declared: &Declared,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
         work.visit(1)?;
+        let links = &scope.links;
         let link = links[origin];
         let a = usize::from(link.items[0] != from);
         let b = 1 - a;
@@ -569,23 +618,51 @@ impl Placement<'_> {
                 there.at[cross] -= target_sign;
             }
         }
+        let blocked =
+            |this: &mut Self, there: Block, axis: usize, sign: i64, work: &mut Work<'_>| {
+                let local = this.local_id[to];
+                if let Some(members) = declared.members(local) {
+                    let mut distance = 0;
+                    loop {
+                        work.visit(1)?;
+                        let mut at = there.at;
+                        at[axis] += distance * sign;
+                        let mut hit = None;
+                        for &member in members {
+                            work.visit(1)?;
+                            let block = declared.block_at(member, local, at).checked()?;
+                            if let Some(peer) = this.occupied.hit(block, &this.blocks, work)? {
+                                hit = Some((block, this.blocks[peer]));
+                                break;
+                            }
+                        }
+                        let Some((block, peer)) = hit else {
+                            return Ok(distance);
+                        };
+                        distance += if sign > 0 {
+                            peer.end(axis) - block.at[axis]
+                        } else {
+                            block.end(axis) - peer.at[axis]
+                        };
+                    }
+                } else {
+                    this.occupied.stride(there, axis, sign, &this.blocks, work)
+                }
+            };
         if !stacked && facing && link.edge.is_some() {
             there.at[cross] =
                 self.facing_alignment(to, (origin, there.at[cross]), cross, links, work)?;
-            let pos = self.occupied.stride(there, cross, 1, &self.blocks, work)?;
+            let pos = blocked(self, there, cross, 1, work)?;
             there.at[cross] += if pos == 0 {
                 0
             } else {
-                let neg = self.occupied.stride(there, cross, -1, &self.blocks, work)?;
+                let neg = blocked(self, there, cross, -1, work)?;
                 if pos <= neg { pos } else { -neg }
             };
         } else {
-            there.at[axis] += sign
-                * self
-                    .occupied
-                    .stride(there, axis, sign, &self.blocks, work)?;
+            there.at[axis] += sign * blocked(self, there, axis, sign, work)?;
         }
-        self.put(to, there, work)
+        self.put_declared(scope, declared, to, there, work)
     }
 
     fn facing_alignment(
@@ -654,6 +731,32 @@ impl Placement<'_> {
         self.occupied.put(item, block, work)
     }
 
+    fn put_declared(
+        &mut self,
+        scope: &Scope,
+        declared: &Declared,
+        item: usize,
+        block: Block,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        let local = self.local_id[item];
+        let Some(members) = declared.members(local) else {
+            return self.put(item, block, work);
+        };
+        self.put(item, block, work)?;
+        for &member in members {
+            work.visit(1)?;
+            if member != local {
+                self.put(
+                    scope.items[member],
+                    declared.block_at(member, local, block.at),
+                    work,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     fn priority(&self, link: Link, fold: Fold) -> Priority {
         if link.edge.is_none() {
             return Priority::Declared;
@@ -679,10 +782,11 @@ impl Placement<'_> {
         seed: usize,
         fold: Fold,
         dag_dist: &[Vec<Option<i64>>; 2],
+        declared: &Declared,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
         self.occupied = Occupied::default();
-        self.put(seed, self.blocks[seed], work)?;
+        self.put_declared(scope, declared, seed, self.blocks[seed], work)?;
         let mut queued = 0;
         let mut pending: [VecDeque<_>; 3] = Default::default();
         loop {
@@ -703,20 +807,11 @@ impl Placement<'_> {
             let Some((item, link)) = pending.iter_mut().find_map(VecDeque::pop_front) else {
                 return Ok(());
             };
-            self.follow(item, link, &scope.links, fold, dag_dist, work)?;
+            self.follow((item, link), scope, fold, dag_dist, declared, work)?;
         }
     }
 
-    fn scope(
-        &mut self,
-        id: usize,
-        limit: Option<i64>,
-        fold: Fold,
-        work: &mut Work<'_>,
-    ) -> LayoutResult<()> {
-        let scope = &self.hierarchy.scopes[id];
-        let mut parts = Vec::new();
-        let mut order = reserved(scope.items.len())?;
+    fn index_scope(&mut self, scope: &Scope, work: &mut Work<'_>) -> LayoutResult<()> {
         for (local, &item) in scope.items.iter().enumerate() {
             work.visit(1)?;
             self.local_id[item] = local;
@@ -731,6 +826,20 @@ impl Placement<'_> {
             work.visit(1)?;
             self.incidence[item].find_fans(item, &scope.links, work)?;
         }
+        Ok(())
+    }
+
+    fn scope(
+        &mut self,
+        id: usize,
+        limit: Option<i64>,
+        fold: Fold,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        let scope = &self.hierarchy.scopes[id];
+        let mut parts = Vec::new();
+        let mut order = reserved(scope.items.len())?;
+        let declared = Declared::new(scope, self, work)?;
         let dag_dist = self.dag_distances(scope, fold, work)?;
         for &seed in &scope.items {
             work.visit(1)?;
@@ -743,7 +852,7 @@ impl Placement<'_> {
                 push(&mut parts, (first, self.blocks[seed]))?;
                 continue;
             }
-            self.grow(scope, seed, fold, &dag_dist, work)?;
+            self.grow(scope, seed, fold, &dag_dist, &declared, work)?;
             self.center_fans(id, work)?;
             let (mut low, mut high) = ([0; 2], [0; 2]);
             for &item in &self.occupied.items {
@@ -808,10 +917,21 @@ impl Placement<'_> {
 
 #[derive(Clone, Copy, Default)]
 struct Track {
-    size: f64,
+    leading: f64,
+    trailing: f64,
     before: f64,
     after: f64,
     start: f64,
+}
+
+impl Track {
+    fn size(self) -> f64 {
+        self.leading + self.trailing
+    }
+
+    fn end(self) -> f64 {
+        self.start + self.size()
+    }
 }
 
 #[derive(Default)]
@@ -826,13 +946,25 @@ struct CaptionGap {
     minimum: f64,
 }
 
+#[derive(Clone, Copy)]
+struct TrackGap {
+    from: usize,
+    minimum: f64,
+    insets: [f64; 2],
+}
+
 fn size_on(size: Size, axis: usize) -> f64 {
     [size.width, size.height][axis]
 }
 
-fn column_neighbors(
+fn column_limit(width: f64, column_width: f64, gap: f64) -> i64 {
+    (((width + gap) / (column_width + gap)).floor() as i64).clamp(1, MAX_COORD)
+}
+
+fn track_neighbors(
     scope: &Scope,
     blocks: &[Block],
+    axis: usize,
     mut constrain: impl FnMut(usize, usize) -> LayoutResult<()>,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
@@ -845,13 +977,14 @@ fn column_neighbors(
     let mut items = reserved(count)?;
     items.extend_from_slice(&scope.items);
     work.sort(&mut items, |&a, &b| {
-        blocks[a].at[0].cmp(&blocks[b].at[0]).then(a.cmp(&b))
+        blocks[a].at[axis].cmp(&blocks[b].at[axis]).then(a.cmp(&b))
     })?;
     let mut events = reserved(count.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?)?;
     for (index, &item) in items.iter().enumerate() {
         work.visit(1)?;
         let b = blocks[item];
-        events.extend([(b.at[1], true, index), (b.end(1), false, index)]);
+        let cross = 1 - axis;
+        events.extend([(b.at[cross], true, index), (b.end(cross), false, index)]);
     }
     work.charge_sort(events.len())?;
     events.sort_unstable();
@@ -891,15 +1024,45 @@ struct GridEnv<'a> {
 }
 
 impl GridEnv<'_> {
-    fn gap_on(&self, axis: usize, compact: bool) -> f64 {
-        let requested = if compact {
-            0.0
-        } else if axis == 0 {
+    fn gap_on(&self, axis: usize) -> f64 {
+        let requested = if axis == 0 {
             self.options.spacing.rank
         } else {
             self.options.spacing.node
         };
-        requested.max(self.metrics.margin() + self.metrics.separation)
+        requested.max(3.0 * self.metrics.separation)
+    }
+
+    fn group_width_minimum(&self, group: &GroupSpec, scope: &Scope) -> f64 {
+        let header = group.title.map_or(0.0, |title| {
+            let inset = self.metrics.title_inset();
+            let lane = if scope.has_border_route {
+                self.options
+                    .spacing
+                    .corner_clearance
+                    .max(self.metrics.separation)
+                    + self.metrics.separation
+            } else {
+                0.0
+            };
+            let side = inset.max(lane);
+            title.width
+                + side
+                + if matches!(
+                    group.title_position,
+                    TitlePosition::TopCenter | TitlePosition::BottomCenter
+                ) {
+                    side
+                } else {
+                    inset
+                }
+        });
+        group
+            .min_size
+            .width
+            .max(scope.port_minimum.width)
+            .max(header)
+            .max(scope.caption.width + 2.0 * self.metrics.separation)
     }
 
     fn tracks(
@@ -916,66 +1079,136 @@ impl GridEnv<'_> {
         let mut coords = reserved(endpoints)?;
         for &b in blocks {
             work.visit(1)?;
-            coords.extend([b.at[axis], b.end(axis) - 1]);
+            let first = b.at[axis];
+            let last = b.end(axis) - 1;
+            if coords.last() != Some(&first) {
+                coords.push(first);
+            }
+            if last != first {
+                coords.push(last);
+            }
         }
-        work.charge_sort(coords.len())?;
-        coords.sort_unstable();
-        work.charge(coords.len())?;
-        coords.dedup();
+        work.visit(coords.len())?;
+        if !coords.is_sorted() {
+            work.charge_sort(coords.len())?;
+            coords.sort_unstable();
+            work.visit(coords.len())?;
+            coords.dedup();
+        }
         let mut tracks = filled(coords.len(), Track::default())?;
         let mut covered = reserved(count)?;
         for &b in blocks {
-            work.visit(2 * (coords.len().ilog2() as usize + 1))?;
-            covered.push([
-                coords
-                    .binary_search(&b.at[axis])
-                    .expect("projected first grid track"),
-                coords
-                    .binary_search(&(b.end(axis) - 1))
-                    .expect("projected last grid track"),
-            ]);
+            let mut index = |at| {
+                work.visit(coords.len().ilog2() as usize + 1)?;
+                Ok::<_, LayoutError>(coords.binary_search(&at).expect("projected grid track"))
+            };
+            let first = index(b.at[axis])?;
+            let last = if b.size[axis] == 1 {
+                first
+            } else {
+                index(b.end(axis) - 1)?
+            };
+            covered.push([first, last]);
         }
+        let node_extents = |node: &crate::NodeSpec| {
+            let size = size_on(node.size, axis);
+            let leading = if axis == 1 {
+                node.anchor_y.unwrap_or(size / 2.0)
+            } else {
+                size / 2.0
+            };
+            [leading, size - leading]
+        };
         for ([index, _], node) in covered.iter().copied().zip(&self.graph.nodes) {
             work.visit(1)?;
-            tracks[index].size = tracks[index].size.max(size_on(node.size, axis));
+            let [leading, trailing] = node_extents(node);
+            tracks[index].leading = tracks[index].leading.max(leading);
+            tracks[index].trailing = tracks[index].trailing.max(trailing);
         }
-        let gap = self.gap_on(axis, compact);
+        let gap = self.gap_on(axis);
         let mut base = reserved(tracks.len() + 1)?;
         base.push(0.0);
         for t in &tracks {
             work.visit(1)?;
-            base.push(base.last().copied().unwrap_or_default() + t.size + gap);
+            base.push(base.last().copied().unwrap_or_default() + t.size() + gap);
         }
         let mut insets = filled(self.graph.groups.len(), [0.0_f64; 2])?;
-        let margin = self.metrics.margin();
+        let margin =
+            self.metrics.margin() + self.hierarchy.scopes[self.hierarchy.root()].loop_reserve;
         let h = self.hierarchy;
         for &id in h.order[1..].iter().rev() {
             work.visit(1)?;
             let (group, scope) = (&self.graph.groups[id], &h.scopes[id]);
             let item = h.node_count + id;
             let [first, last] = covered[item];
-            let p = group_padding(Some(group), margin);
+            let p = architecture_group_padding(group, scope, self.metrics);
             let pad = if axis == 0 {
                 [p.left, p.right]
             } else {
-                [p.top, p.bottom + scope.caption.height]
+                [p.top, p.bottom]
             };
             let mut cur = [pad[0] + insets[id][0], pad[1] + insets[id][1]];
-            let header = if axis == 0
-                && let Some(title) = group.title
-            {
-                title.width + margin * if compact { 2.0 } else { 4.0 }
+            if axis == 1 && !scope.caption_edges.is_empty() {
+                let content = [base[first], base[last + 1] - gap];
+                let frame_height = content[1] - content[0] + cur[0] + cur[1];
+                let clearance = self.metrics.label_clearance();
+                let mut title_band = [0.0; 2];
+                let mut loop_stack = 0.0;
+                let mut single_loop_overflow = false;
+                if let Some(title) = group.title {
+                    title_band[usize::from(!is_top_title(group.title_position))] =
+                        self.metrics.title_inset() + title.height;
+                }
+                for caption in &scope.caption_edges {
+                    work.visit(1)?;
+                    if caption.ends[0] == caption.ends[1] {
+                        let half = caption.height / 2.0 + clearance;
+                        if 2.0 * half > frame_height {
+                            single_loop_overflow = true;
+                        }
+                        loop_stack += caption.height + clearance;
+                    }
+                }
+                let stack_loops = single_loop_overflow || loop_stack > frame_height;
+                for caption in &scope.caption_edges {
+                    work.visit(1)?;
+                    let half = caption.height / 2.0 + clearance;
+                    if caption.ends[0] == caption.ends[1] && stack_loops {
+                        // The detached seats for oversized or stacked loop captions share the bottom band.
+                        continue;
+                    }
+                    // A horizontal run can seat its caption inline at the row baseline.
+                    // Reserve the part outside the scope's content, clear of its heading.
+                    for (end, (side, hint)) in caption.ends.into_iter().zip(caption.ports) {
+                        if side.axis() != Axis::Horizontal {
+                            continue;
+                        }
+                        let [row, last] = covered[end];
+                        let y = if let Some(node) = self.graph.nodes.get(end) {
+                            let baseline = base[row] + tracks[row].leading;
+                            if let PortSideHint::FixedOffset { offset, .. } = hint {
+                                let [leading, trailing] = node_extents(node);
+                                baseline + (trailing - leading) / 2.0 + offset
+                            } else {
+                                baseline
+                            }
+                        } else {
+                            let [above, below] = insets[end - h.node_count];
+                            (base[row] - above).midpoint(base[last + 1] - gap + below)
+                        };
+                        cur[0] = cur[0].max(content[0] - y + half + title_band[0]);
+                        cur[1] = cur[1].max(y - content[1] + half + title_band[1]);
+                    }
+                }
+                if stack_loops && loop_stack > 0.0 {
+                    cur[1] += loop_stack + margin;
+                }
+            }
+            let min = if axis == 0 {
+                self.group_width_minimum(group, scope)
             } else {
-                0.0
+                group.min_size.height.max(scope.port_minimum.height)
             };
-            let min = size_on(group.min_size, axis)
-                .max(size_on(scope.port_minimum, axis))
-                .max(header)
-                .max(if axis == 0 {
-                    scope.caption.width + margin * 2.0
-                } else {
-                    0.0
-                });
             cur[1] += (min - (base[last + 1] - base[first] - gap) - cur[0] - cur[1]).max(0.0);
             if !cur.into_iter().all(f64::is_finite) {
                 return Err(PRECISION);
@@ -1002,7 +1235,7 @@ impl GridEnv<'_> {
         }
         let mut incoming = if compact || !captions.is_empty() {
             work.charge(tracks.len())?;
-            filled(tracks.len(), Vec::<(usize, f64)>::new())?
+            filled(tracks.len(), Vec::<TrackGap>::new())?
         } else {
             Vec::new()
         };
@@ -1015,12 +1248,18 @@ impl GridEnv<'_> {
             let [near, far] = req.neighbors;
             let (end, start) = (covered[near][1], covered[far][0]);
             if end < start {
+                let insets = [inset(near, 1), inset(far, 0)];
                 push(
                     &mut incoming[start],
-                    (end, req.minimum + inset(near, 1) + inset(far, 0)),
+                    TrackGap {
+                        from: end,
+                        minimum: req.minimum + insets[0] + insets[1],
+                        insets,
+                    },
                 )?;
             }
         }
+        let group_gap = 3.0 * self.metrics.separation;
         if compact {
             let nodes = h.node_count;
             for scope in &h.scopes {
@@ -1028,16 +1267,22 @@ impl GridEnv<'_> {
                 if scope.items.len() < 2 || scope.items.iter().all(|&i| i < nodes) {
                     continue;
                 }
-                column_neighbors(
+                track_neighbors(
                     scope,
                     blocks,
+                    axis,
                     |left, right| {
                         if left < nodes && right < nodes {
                             return Ok(());
                         }
+                        let insets = [inset(left, 1), inset(right, 0)];
                         push(
                             &mut incoming[covered[right][0]],
-                            (covered[left][1], gap + inset(left, 1) + inset(right, 0)),
+                            TrackGap {
+                                from: covered[left][1],
+                                minimum: gap.max(group_gap + insets[0] + insets[1]),
+                                insets,
+                            },
                         )
                     },
                     work,
@@ -1049,29 +1294,42 @@ impl GridEnv<'_> {
         gutters.push(margin / 2.0);
         for index in 0..tracks.len() {
             work.visit(1)?;
-            let mut start = if compact {
-                cursor.max(margin + tracks[index].before)
-            } else {
-                cursor + tracks[index].before
-            };
+            let t = tracks[index];
+            let previous = index.checked_sub(1).map(|i| tracks[i]);
+            let mut start = previous.map_or(margin + t.before, |prev| {
+                if compact {
+                    cursor.max(margin + t.before)
+                } else {
+                    let pads = prev.after + t.before;
+                    let clear = if pads > 0.0 { group_gap } else { 0.0 };
+                    prev.end() + gap.max(pads + clear)
+                }
+            });
             if let Some(sources) = incoming.get(index) {
                 work.visit(sources.len())?;
-                for &(src, clear) in sources {
-                    start = start.max(tracks[src].start + tracks[src].size + clear);
+                for req in sources {
+                    start = start.max(tracks[req.from].end() + req.minimum);
+                }
+                // Caption requests exceed a spacing minimum, and compact group neighbors
+                // require group_gap > 0. Their insets can round that clearance away.
+                work.visit(sources.len())?;
+                for req in sources {
+                    if start - req.insets[1] <= tracks[req.from].end() + req.insets[0] {
+                        return Err(PRECISION);
+                    }
                 }
             }
-            if compact && index != 0 {
-                let left = tracks[index - 1];
-                gutters.push((left.start + left.size).midpoint(start));
+            if let Some(prev) = previous {
+                let (end, next) = if compact {
+                    (prev.end(), start)
+                } else {
+                    (prev.end() + prev.after, start - t.before)
+                };
+                checked_gap(end, next, gap)?;
+                gutters.push(end.midpoint(next));
             }
             tracks[index].start = start;
-            cursor = if compact {
-                start + tracks[index].size + gap
-            } else {
-                let end = start + tracks[index].size + tracks[index].after;
-                gutters.push(end + gap / 2.0);
-                end + gap
-            };
+            cursor = tracks[index].end() + gap;
             if !cursor.is_finite() {
                 return Err(PRECISION);
             }
@@ -1080,25 +1338,31 @@ impl GridEnv<'_> {
             let mut right = margin;
             for t in &tracks {
                 work.visit(1)?;
-                right = right.max(t.start + t.size + t.after);
+                right = right.max(t.end() + t.after);
             }
             gutters.push(right + margin / 2.0);
-        } else if let Some(last) = gutters.last_mut() {
-            *last = cursor - gap + margin / 2.0;
+        } else if let Some(last) = tracks.last() {
+            gutters.push(last.end() + last.after + margin / 2.0);
         }
         let mut ranges = reserved(count)?;
         let mut extent = [f64::INFINITY, 0.0_f64];
         for (item, [first, last]) in covered.into_iter().enumerate() {
             work.visit(1)?;
             let (head, tail) = (tracks[first], tracks[last]);
-            let range = if let Some(node) = self.graph.nodes.get(item) {
-                let center = head.start + head.size / 2.0;
-                let half = size_on(node.size, axis) / 2.0;
-                [center - half, center + half]
+            let (range, positive_span) = if let Some(node) = self.graph.nodes.get(item) {
+                let baseline = head.start + head.leading;
+                let [leading, trailing] = node_extents(node);
+                (
+                    [baseline - leading, baseline + trailing],
+                    size_on(node.size, axis) > 0.0,
+                )
             } else {
                 let [before, after] = insets[item - h.node_count];
-                [head.start - before, tail.start + tail.size + after]
+                ([head.start - before, tail.end() + after], true)
             };
+            if !range.into_iter().all(f64::is_finite) || (positive_span && range[1] <= range[0]) {
+                return Err(PRECISION);
+            }
             extent = [extent[0].min(range[0]), extent[1].max(range[1])];
             ranges.push(range);
         }
@@ -1113,6 +1377,7 @@ impl GridEnv<'_> {
         &self,
         junctions: &[bool],
         fits: &[Option<ScopeFit>],
+        root_width: Option<f64>,
         compact: bool,
         work: &mut Work<'_>,
     ) -> LayoutResult<PlacedGrid> {
@@ -1134,32 +1399,72 @@ impl GridEnv<'_> {
         } else {
             Vec::new()
         };
-        let fit_limit = if (!fits.is_empty() || compact)
-            && let WidthPolicy::FitWidth { max_width, .. } = self.options.width_policy
-        {
-            let mut max_node = 0.0_f64;
-            for node in &self.graph.nodes {
-                work.visit(1)?;
-                max_node = max_node.max(node.size.width);
-            }
-            Some((max_width, max_node, self.gap_on(0, compact)))
+        let mut group_column_widths = if root_width.is_some() {
+            work.charge(h.root())?;
+            filled(h.root(), 0.0_f64)?
         } else {
-            None
+            Vec::new()
         };
+        let gap = self.gap_on(0);
+        let mut reflowed = false;
         for &scope in h.order.iter().rev() {
             work.visit(1)?;
+            let local = &h.scopes[scope];
+            placement.index_scope(local, work)?;
+            if reflowed {
+                continue;
+            }
             let fit = fits.get(scope).copied().flatten();
-            let limit = fit_limit.and_then(|(root_w, max_node, gap)| {
-                let w = fit
-                    .map(|f| f.width)
-                    .or_else(|| (scope == h.root()).then_some(root_w))?;
-                Some(((w + gap) / (max_node + gap)).floor() as i64)
-            });
+            let mut local_column_width = 0.0_f64;
+            let limit = if let Some(root_width) = root_width {
+                for &item in &local.items {
+                    work.visit(1)?;
+                    let width = self.graph.nodes.get(item).map_or_else(
+                        || group_column_widths[item - h.node_count],
+                        |node| node.size.width,
+                    );
+                    local_column_width = local_column_width.max(width);
+                }
+                fit.map(|f| f.width)
+                    .or_else(|| (scope == h.root()).then_some(root_width))
+                    .map(|width| column_limit(width, local_column_width, gap))
+            } else {
+                None
+            };
             let fold = fit.map_or(Fold::None, |f| f.fold);
             if let Some(folded) = folded_rows.get_mut(scope) {
                 *folded = fold == Fold::Rows;
             }
-            placement.scope(scope, limit, fold, work)?;
+            match placement.scope(scope, limit, fold, work) {
+                Err(align::CONFLICT | align::NO_PACKING) if h.root() != 0 => {
+                    let columns = if let Some(width) = root_width {
+                        work.visit(self.graph.nodes.len())?;
+                        let widest = self
+                            .graph
+                            .nodes
+                            .iter()
+                            .map(|node| node.size.width)
+                            .fold(0.0, f64::max);
+                        Some(column_limit(width, widest, gap))
+                    } else {
+                        None
+                    };
+                    placement.blocks = align::reflow(h, columns, work)?;
+                    work.visit(folded_rows.len())?;
+                    folded_rows.fill(false);
+                    reflowed = true;
+                }
+                result => result?,
+            }
+            if let Some(column_width) = group_column_widths.get_mut(scope) {
+                let group = &self.graph.groups[scope];
+                let span = placement.blocks[h.node_count + scope].size[0] as f64;
+                let pad = architecture_group_padding(group, local, self.metrics);
+                let padded = local_column_width + pad.left / span + pad.right / span;
+                let minimum =
+                    self.group_width_minimum(group, local) / span - gap * (1.0 - 1.0 / span);
+                *column_width = padded.max(minimum);
+            }
         }
         let [col_captions, row_captions] = placement.caption_gaps(self, compact, work)?;
         let mut blocks = placement.blocks;
@@ -1186,6 +1491,17 @@ impl GridEnv<'_> {
                 blocks[item].checked()?;
             }
         }
+        for scope in &h.scopes {
+            work.visit(1)?;
+            for link in scope.links.iter().take_while(|link| link.edge.is_none()) {
+                work.visit(1)?;
+                let axis = normal(link.sides[0]).0;
+                let [a, b] = link.ends.map(|end| blocks[end].at);
+                if a[1 - axis] != b[1 - axis] || a[axis] >= b[axis] {
+                    return Err(align::CONFLICT);
+                }
+            }
+        }
         let xs = self.tracks(0, compact, &col_captions, &blocks, work)?;
         Ok(PlacedGrid {
             blocks,
@@ -1193,6 +1509,7 @@ impl GridEnv<'_> {
             xs,
             row_captions,
             folded_rows,
+            compact,
         })
     }
 
@@ -1209,7 +1526,6 @@ impl GridEnv<'_> {
         let h = self.hierarchy;
         let count = h.scopes.len();
         work.charge(count.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?)?;
-        let margin = self.metrics.margin();
         let mut available = filled(count, max_width)?;
         let mut fits = filled(count, None)?;
         let mut has_fit = false;
@@ -1224,8 +1540,12 @@ impl GridEnv<'_> {
                 right = right.max(end);
                 if item >= h.node_count {
                     let child = item - h.node_count;
-                    let pad = self.graph.groups[child].padding;
-                    available[child] = available[id] - pad.left.max(margin) - pad.right.max(margin);
+                    let pad = architecture_group_padding(
+                        &self.graph.groups[child],
+                        &h.scopes[child],
+                        self.metrics,
+                    );
+                    available[child] = available[id] - pad.left - pad.right;
                 }
             }
             if right - left > available[id] {
@@ -1254,6 +1574,7 @@ pub(super) struct PlacedGrid {
     xs: Tracks,
     row_captions: Vec<CaptionGap>,
     pub(super) folded_rows: Vec<bool>,
+    compact: bool,
 }
 
 impl PlacedGrid {
@@ -1269,15 +1590,21 @@ struct ScopeFit {
     fold: Fold,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn fit(
     graph: &Graph,
     hierarchy: &Hierarchy,
     junction_ids: &[NodeId],
     metrics: Metrics,
     options: &Options,
+    allow_folds: bool,
+    painted_width: Option<&dyn Fn(&LayoutGeometry) -> f64>,
     draw: impl Fn(&mut PlacedGrid, &mut Work<'_>) -> LayoutResult<GroupPortLayout>,
     work: &mut Work<'_>,
 ) -> LayoutResult<GroupPortLayout> {
+    if matches!(options.width_policy, WidthPolicy::FitWidth { .. }) {
+        validate::width_outsets(graph, work)?;
+    }
     let env = GridEnv {
         graph,
         hierarchy,
@@ -1301,11 +1628,19 @@ pub(super) fn fit(
                 xs: Tracks::default(),
                 row_captions: Vec::new(),
                 folded_rows: Vec::new(),
+                compact: false,
             },
             work,
         );
     }
-    let mut original = env.measure(&junctions, &[], false, work)?;
+    let mut original = match env.measure(&junctions, &[], None, false, work) {
+        Err(align::CONFLICT) => {
+            return Err(LayoutError::InvalidInput(
+                "conflicting Architecture grid alignments",
+            ));
+        }
+        result => result?,
+    };
     let WidthPolicy::FitWidth { max_width, .. } = options.width_policy else {
         return draw(&mut original, work);
     };
@@ -1314,21 +1649,58 @@ pub(super) fn fit(
      -> LayoutResult<Result<GroupPortLayout, LayoutError>> {
         match draw(placed, work) {
             Ok(drawing) => Ok(Ok(drawing)),
-            Err(error @ LayoutError::InvalidInput(_)) => {
+            Err(error @ LayoutError::Unroutable(_)) => {
                 work.finish()?;
                 Ok(Err(error))
             }
             Err(error) => Err(error),
         }
     };
+    let measure_width = |drawing: &GroupPortLayout, work: &mut Work<'_>| -> LayoutResult<f64> {
+        let geometry = &drawing.geometry;
+        let raw = geometry.bounds.width;
+        let outsets = &graph.fit_width_node_outsets;
+        let width = if outsets.is_empty() {
+            raw
+        } else {
+            work.charge(outsets.len())?;
+            crate::geom::width_with_node_outsets(raw, &geometry.nodes, outsets)
+        };
+        if !width.is_finite() {
+            return Err(PRECISION);
+        }
+        let Some(painted_width) = painted_width else {
+            return Ok(width);
+        };
+        let mut units = geometry
+            .nodes
+            .len()
+            .checked_add(geometry.groups.len())
+            .and_then(|n| n.checked_add(geometry.edges.len()))
+            .ok_or(WorkError::ArithmeticOverflow)?;
+        for edge in &geometry.edges {
+            work.visit(1)?;
+            units = units
+                .checked_add(edge.points.len())
+                .ok_or(WorkError::ArithmeticOverflow)?;
+        }
+        work.charge(units)?;
+        let painted = painted_width(geometry);
+        work.check()?;
+        if !painted.is_finite() || painted < raw {
+            return Err(PRECISION);
+        }
+        Ok(width.max(painted))
+    };
     let (mut content_limit, mut best_width) = (max_width, f64::INFINITY);
     let original_result = if original.xs.span <= max_width {
         let result = try_draw(&mut original, work)?;
         if let Ok(drawing) = &result {
-            if drawing.geometry.bounds.width <= max_width {
+            let width = measure_width(drawing, work)?;
+            if width <= max_width {
                 return Ok(result.expect("checked ok"));
             }
-            best_width = drawing.geometry.bounds.width;
+            best_width = width;
             content_limit -= (best_width - original.xs.span).max(0.0);
         }
         Some(result)
@@ -1336,16 +1708,41 @@ pub(super) fn fit(
         None
     };
     let mut best = None;
+    let compact_basis = match env.measure(&junctions, &[], None, true, work) {
+        Ok(mut compact) => {
+            if compact.xs.span < best_width
+                && let Ok(drawing) = try_draw(&mut compact, work)?
+            {
+                let width = measure_width(&drawing, work)?;
+                if width <= max_width {
+                    return Ok(drawing);
+                }
+                if width < best_width {
+                    best_width = width;
+                    content_limit = max_width - (width - compact.xs.span).max(0.0);
+                    best = Some(drawing);
+                }
+            }
+            Some(compact.xs)
+        }
+        Err(LayoutError::Unroutable(_)) => None,
+        Err(error) => return Err(error),
+    };
     let mut prev_rows_fits: Option<Vec<Option<ScopeFit>>> = None;
     let mut rows_basis: Option<Tracks> = None;
-    for (fold, compact) in [(Fold::Groups, false), (Fold::Rows, true)] {
-        let available = env.fit_scopes(&original.xs, content_limit, fold, work)?;
-        if available.is_none() && fold == Fold::Groups {
+    for (fold, compact) in [(Fold::Groups, false), (Fold::Rows, true)]
+        .into_iter()
+        .take(if allow_folds { 2 } else { 0 })
+    {
+        let basis = compact_basis.as_ref().unwrap_or(&original.xs);
+        let available = env.fit_scopes(basis, content_limit, fold, work)?;
+        if available.is_none() {
             continue;
         }
         let mut candidate = match env.measure(
             &junctions,
             available.as_deref().unwrap_or_default(),
+            Some(content_limit),
             compact,
             work,
         ) {
@@ -1357,19 +1754,21 @@ pub(super) fn fit(
                 }
                 continue;
             }
-            Err(LayoutError::InvalidInput(_)) => continue,
+            Err(LayoutError::Unroutable(_)) => continue,
             Err(error) => return Err(error),
         };
         if compact {
             prev_rows_fits = available;
         }
         if let Ok(drawing) = try_draw(&mut candidate, work)? {
-            if drawing.geometry.bounds.width <= max_width {
+            let width = measure_width(&drawing, work)?;
+            if width <= max_width {
                 return Ok(drawing);
             }
-            if drawing.geometry.bounds.width < best_width {
-                best_width = drawing.geometry.bounds.width;
-                content_limit = max_width - (best_width - candidate.xs.span).max(0.0);
+            let limit = max_width - (width - candidate.xs.span).max(0.0);
+            content_limit = content_limit.min(limit);
+            if width < best_width {
+                best_width = width;
                 best = Some(drawing);
             }
         }
@@ -1381,10 +1780,15 @@ pub(super) fn fit(
     // a scope past `available[id]` in `rows_basis` even when it fit in `original.xs`.
     // Merge monotonically so already-folded scopes stay folded while newly overflowing
     // caption-bearing scopes fold as well.
-    if let Some(basis) = rows_basis
-        && let Some(mut available) = env.fit_scopes(&basis, content_limit, Fold::Rows, work)?
-    {
-        let mut added = false;
+    const MAX_FOLD_RETRIES: usize = 3;
+    for _ in 0..MAX_FOLD_RETRIES {
+        let Some(basis) = rows_basis.take() else {
+            break;
+        };
+        let Some(mut available) = env.fit_scopes(&basis, content_limit, Fold::Rows, work)? else {
+            break;
+        };
+        let mut added = prev_rows_fits.is_none();
         if let Some(prev) = &prev_rows_fits {
             for (slot, &old) in available.iter_mut().zip(prev) {
                 work.visit(1)?;
@@ -1404,36 +1808,47 @@ pub(super) fn fit(
                     (None, None) => {}
                 }
             }
-        } else {
-            added = available.iter().any(Option::is_some);
         }
-        if added {
-            match env.measure(&junctions, &available, true, work) {
-                Ok(mut candidate) if candidate.xs.span < best_width => {
-                    if let Ok(drawing) = try_draw(&mut candidate, work)? {
-                        if drawing.geometry.bounds.width <= max_width {
-                            return Ok(drawing);
-                        }
-                        if drawing.geometry.bounds.width < best_width {
-                            best = Some(drawing);
-                        }
-                    }
-                }
-                Ok(_) | Err(LayoutError::InvalidInput(_)) => {}
+        if !added {
+            break;
+        }
+        let mut candidate =
+            match env.measure(&junctions, &available, Some(content_limit), true, work) {
+                Ok(candidate) => candidate,
+                Err(LayoutError::Unroutable(_)) => break,
                 Err(error) => return Err(error),
+            };
+        if candidate.xs.span < best_width
+            && let Ok(drawing) = try_draw(&mut candidate, work)?
+        {
+            let width = measure_width(&drawing, work)?;
+            if width <= max_width {
+                return Ok(drawing);
+            }
+            let limit = max_width - (width - candidate.xs.span).max(0.0);
+            content_limit = content_limit.min(limit);
+            if width < best_width {
+                best_width = width;
+                best = Some(drawing);
             }
         }
+        prev_rows_fits = Some(available);
+        rows_basis = Some(candidate.xs);
     }
     match (best, original_result) {
-        (Some(drawing), None) if original.xs.span < drawing.geometry.bounds.width => {
+        (Some(drawing), None) if original.xs.span < best_width => {
             match try_draw(&mut original, work)? {
-                Ok(orig) if orig.geometry.bounds.width <= drawing.geometry.bounds.width => Ok(orig),
+                Ok(orig) if measure_width(&orig, work)? <= best_width => Ok(orig),
                 _ => Ok(drawing),
             }
         }
         (Some(drawing), _) => Ok(drawing),
         (None, Some(result)) => result,
-        (None, None) => draw(&mut original, work),
+        (None, None) => {
+            let drawing = draw(&mut original, work)?;
+            measure_width(&drawing, work)?;
+            Ok(drawing)
+        }
     }
 }
 
@@ -1459,10 +1874,16 @@ pub(super) fn materialize(
     if placed.blocks.is_empty() {
         return Ok((drawing, Default::default()));
     }
-    let ys = env.tracks(1, false, &placed.row_captions, &placed.blocks, work)?;
+    let ys = env.tracks(
+        1,
+        placed.compact,
+        &placed.row_captions,
+        &placed.blocks,
+        work,
+    )?;
     drawing.nodes = reserved(graph.nodes.len())?;
     drawing.groups = reserved(graph.groups.len())?;
-    let margin = metrics.margin();
+    let margin = metrics.margin() + hierarchy.scopes[hierarchy.root()].loop_reserve;
     for (item, ([x, right], [y, bottom])) in
         placed.xs.ranges.iter().copied().zip(ys.ranges).enumerate()
     {
@@ -1482,14 +1903,14 @@ pub(super) fn materialize(
             drawing.groups.push(GroupGeometry {
                 parent: group.parent,
                 rect,
-                title_center: group_title_center(group, rect, margin, true),
+                title_center: group_title_center(group, rect, metrics.title_inset(), true),
                 title_struck: false,
                 effective_direction: group.direction.unwrap_or(graph.direction),
             });
         }
     }
     drawing.bounds.width += margin;
-    drawing.bounds.height += margin + hierarchy.scopes[hierarchy.root()].caption.height;
+    drawing.bounds.height += margin;
     if !validate::measured(drawing.bounds) {
         return Err(PRECISION);
     }

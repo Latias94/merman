@@ -1588,35 +1588,40 @@ mod tests {
         }
     }
 
+    fn browser_probes_enabled() -> bool {
+        std::env::var("MERMAN_RUN_BROWSER_PROBES").as_deref() == Ok("1")
+    }
+
+    const BROWSER_PROBE_REQUIRED: &str = "MERMAN_RUN_BROWSER_PROBES=1 requires a working Node/Puppeteer KaTeX probe. Check the Mermaid CLI dependencies and browser launch.";
+
     #[test]
+    #[ignore = "opt-in browser probe; set MERMAN_RUN_BROWSER_PROBES=1 and pass --ignored"]
     fn node_katex_math_renderer_smoke() {
+        if !browser_probes_enabled() {
+            return;
+        }
         let node_cwd = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
             .join("tools")
             .join("mermaid-cli");
-        if !node_cwd.join("package.json").is_file() || !node_cwd.join("node_modules").is_dir() {
-            return;
-        }
+        assert!(
+            node_cwd.join("package.json").is_file() && node_cwd.join("node_modules").is_dir(),
+            "{BROWSER_PROBE_REQUIRED}"
+        );
 
         let renderer = NodeKatexMathRenderer::new(node_cwd);
         let config = PresentationConfig::default();
         let style = TextStyle::default();
 
-        let Some(html) = renderer.render_html_label("$$x^2$$", &config) else {
-            return;
-        };
+        let html = renderer
+            .render_html_label("$$x^2$$", &config)
+            .expect(BROWSER_PROBE_REQUIRED);
         assert!(html.contains("katex"), "unexpected HTML: {html}");
 
-        let Some(metrics) = renderer.measure_html_label(
-            "$$x^2$$",
-            &config,
-            &style,
-            Some(200.0),
-            WrapMode::HtmlLike,
-        ) else {
-            return;
-        };
+        let metrics = renderer
+            .measure_html_label("$$x^2$$", &config, &style, Some(200.0), WrapMode::HtmlLike)
+            .expect(BROWSER_PROBE_REQUIRED);
         assert!(metrics.width.is_finite() && metrics.width > 0.0);
         assert!(metrics.height.is_finite() && metrics.height > 0.0);
     }
@@ -1672,30 +1677,35 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "opt-in browser probe; set MERMAN_RUN_BROWSER_PROBES=1 and pass --ignored"]
     fn node_katex_math_renderer_measures_sanitized_flowchart_browser_shell() {
+        if !browser_probes_enabled() {
+            return;
+        }
         let node_cwd = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
             .join("tools")
             .join("mermaid-cli");
-        if !node_cwd.join("package.json").is_file() || !node_cwd.join("node_modules").is_dir() {
-            return;
-        }
+        assert!(
+            node_cwd.join("package.json").is_file() && node_cwd.join("node_modules").is_dir(),
+            "{BROWSER_PROBE_REQUIRED}"
+        );
 
         let renderer = NodeKatexMathRenderer::new(node_cwd);
         let config = PresentationConfig::default();
         let style = TextStyle::default();
 
         let long_integral = "$$f(\\relax{x}) = \\int_{-\\infty}^\\infty \\hat{f}(\\xi)\\,e^{2 \\pi i \\xi x}\\,d\\xi$$";
-        let Some(node_metrics) = renderer.measure_html_label(
-            long_integral,
-            &config,
-            &style,
-            Some(200.0),
-            WrapMode::HtmlLike,
-        ) else {
-            return;
-        };
+        let node_metrics = renderer
+            .measure_html_label(
+                long_integral,
+                &config,
+                &style,
+                Some(200.0),
+                WrapMode::HtmlLike,
+            )
+            .expect(BROWSER_PROBE_REQUIRED);
         assert!(
             (150.0..=260.0).contains(&node_metrics.width),
             "node width = {}",
@@ -1709,15 +1719,15 @@ mod tests {
 
         let matrix_label =
             "$$x(t)=c_1\\begin{bmatrix}-\\cos{t}+\\sin{t}\\\\ 2\\cos{t} \\end{bmatrix}e^{2t}$$";
-        let Some(matrix_metrics) = renderer.measure_html_label(
-            matrix_label,
-            &config,
-            &style,
-            Some(200.0),
-            WrapMode::HtmlLike,
-        ) else {
-            return;
-        };
+        let matrix_metrics = renderer
+            .measure_html_label(
+                matrix_label,
+                &config,
+                &style,
+                Some(200.0),
+                WrapMode::HtmlLike,
+            )
+            .expect(BROWSER_PROBE_REQUIRED);
         // This is a Node/KaTeX shell smoke, not a browser-font parity gate.
         assert!(
             (250.0..=290.0).contains(&matrix_metrics.width),
@@ -1730,22 +1740,22 @@ mod tests {
             matrix_metrics.height
         );
 
-        let Some(html) = renderer.render_html_label(long_integral, &config) else {
-            panic!("expected rendered math HTML after successful probe");
-        };
+        let html = renderer
+            .render_html_label(long_integral, &config)
+            .expect(BROWSER_PROBE_REQUIRED);
         assert!(html.contains("<math"), "unexpected HTML: {html}");
         assert!(!html.contains("<semantics>"), "unsanitized HTML: {html}");
 
         let nested_delimiters = "$$\\Bigg(\\bigg(\\Big(\\big((\\frac{-b\\pm\\sqrt{b^2-4ac}}{2a})\\big)\\Big)\\bigg)\\Bigg)$$";
-        let Some(edge_metrics) = renderer.measure_html_label(
-            nested_delimiters,
-            &config,
-            &style,
-            Some(200.0),
-            WrapMode::HtmlLike,
-        ) else {
-            return;
-        };
+        let edge_metrics = renderer
+            .measure_html_label(
+                nested_delimiters,
+                &config,
+                &style,
+                Some(200.0),
+                WrapMode::HtmlLike,
+            )
+            .expect(BROWSER_PROBE_REQUIRED);
         assert!(
             (150.0..=320.0).contains(&edge_metrics.width),
             "edge width = {}",

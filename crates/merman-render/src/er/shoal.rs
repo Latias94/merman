@@ -2,8 +2,8 @@ use super::{ErLayoutSettings, ErPreparedLabels, ErRoutes, ErSubgraph, er_marker_
 use crate::graph_layout::canonical::{CanonicalRoutes, CaptionClearance, theme_routing_style};
 use crate::graph_layout::contour::{ShapePortProfile, shoal_contour};
 use crate::graph_layout::ir::{
-    Direction, Endpoint, Marker, MeasuredEdge, MeasuredGraph, MeasuredGroup, MeasuredNode, Rect,
-    RoutingStyle, Side, Size, SolvedGraph, TitlePosition, direction_from_rank,
+    Axis, Direction, Endpoint, Marker, MeasuredEdge, MeasuredGraph, MeasuredGroup, MeasuredNode,
+    Rect, RoutingStyle, Side, Size, SolvedGraph, TitlePosition, direction_from_rank,
 };
 use crate::graph_layout::placement::layered as placement;
 use crate::layout_work::OperationLayoutWorkControl;
@@ -11,8 +11,9 @@ use crate::model::{
     Bounds, ErDiagramLayout, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint,
 };
 use crate::text::TextMeasurer;
-use crate::{Error, Result};
+use crate::{Error, LayoutAdaptation, Result};
 use kurbo::Insets;
+use merman_layout_shoal::PortSideHint;
 use merman_model::families::er::ErDiagramModel;
 use merman_render_graph::er::ErEndpointAliases;
 use merman_theme_contract::v2::EdgeStyle;
@@ -23,6 +24,7 @@ mod routes;
 
 const GROUP_PADDING: f64 = 8.0;
 const ROUGH_MARKER_CLEARANCE: f64 = 4.0;
+const MARKER_GAP: f64 = 4.0;
 
 struct MeasuredEr<'a> {
     graph: MeasuredGraph,
@@ -42,13 +44,12 @@ pub(super) fn layout(
     work: &mut OperationLayoutWorkControl,
 ) -> Result<(ErDiagramLayout, ErRoutes)> {
     let native = execution.and_then(crate::LayoutExecution::native_family_theme);
+    let config = execution.and_then(|execution| execution.presentation_config);
     let edge_style = native.map(|theme| theme.form.edge_style);
     // Straight and Sketch share a polyline layout. Both reserve the marker room needed by
     // Sketch so changing only the shaft paint keeps the same terminals and label seats.
     let sketch_room = matches!(edge_style, Some(EdgeStyle::Straight | EdgeStyle::Sketch))
-        || execution
-            .and_then(|execution| execution.presentation_config)
-            .is_some_and(|config| crate::config::config_diagram_look(config).is_hand_drawn());
+        || config.is_some_and(|config| crate::config::config_diagram_look(config).is_hand_drawn());
     let marker = |card: &str, start| {
         let mut marker = crate::svg::er_canonical_marker(card, start, neo);
         if sketch_room && marker.width > 0.0 {
@@ -69,11 +70,26 @@ pub(super) fn layout(
     let group_order = parent_first_groups(&input, work)?;
     let radius = native.map_or(0.0, |theme| theme.form.radius);
     let levels = group_levels(&input.graph, &group_order, work)?;
-    routes::reserve_caption_space(&mut input.graph, &levels, work)?;
+    routes::reserve_caption_space(&mut input.graph, &levels, native.is_some(), work)?;
+    let loop_ports = if native.is_some()
+        && execution.is_some_and(|execution| execution.adaptation == LayoutAdaptation::None)
+    {
+        single_loop_ports(&input.graph, &levels, radius, work)?
+    } else {
+        Vec::new()
+    };
     work.charge_adapter(input.graph.nodes.len())?;
-    let mut face_demands =
-        work.try_filled(input.graph.nodes.len(), [MarkerDemand::default(); 4])?;
-    reserve_marker_faces(&mut input, &levels, None, &mut face_demands, radius, work)?;
+    let mut reservations =
+        work.try_filled(input.graph.nodes.len(), [FaceReservation::default(); 4])?;
+    reserve_marker_faces(
+        &mut input,
+        &levels,
+        &loop_ports,
+        None,
+        &mut reservations,
+        radius,
+        work,
+    )?;
     let (mut solved, placement) = loop {
         let (solved, placement) = placement::solve(
             &input.graph,
@@ -81,6 +97,7 @@ pub(super) fn layout(
             input.groups.iter().map(|group| group.id.as_str()),
             execution,
             placement::Constraints {
+                edge_ports: &loop_ports,
                 allow_turn: true,
                 ..Default::default()
             },
@@ -91,8 +108,9 @@ pub(super) fn layout(
         if !reserve_marker_faces(
             &mut input,
             &levels,
+            &loop_ports,
             Some(&solved),
-            &mut face_demands,
+            &mut reservations,
             radius,
             work,
         )? {
@@ -124,6 +142,19 @@ pub(super) fn layout(
         shaft_outset,
         work,
     )?;
+    // The solver can enlarge a rectangular face for loops. Paint terminals on the
+    // solved outline so the marker tips stay on the visible entity border.
+    for ((profile, node), rect) in input
+        .profiles
+        .iter_mut()
+        .zip(&input.graph.nodes)
+        .zip(&solved.nodes)
+    {
+        work.charge_adapter(1)?;
+        if rect.width != node.size.width || rect.height != node.size.height {
+            *profile = ShapePortProfile::rectangle(rect.width, rect.height);
+        }
+    }
     let mut canonical_routes = CanonicalRoutes::from_solved(
         &input.graph,
         &solved,
@@ -348,23 +379,34 @@ fn measure<'a>(
 struct MarkerDemand {
     count: usize,
     max_width: f64,
-    loop_ends: usize,
+    loop_pair_width: f64,
 }
 
 #[derive(Clone, Copy, Default)]
 struct FaceReservation {
-    span: f64,
+    port_span: f64,
     inset: f64,
     length: f64,
+    has_other_contacts: bool,
 }
 
 impl FaceReservation {
+    fn retain(&mut self, other: Self) {
+        self.port_span = self.port_span.max(other.port_span);
+        self.inset = self.inset.max(other.inset);
+        self.length = self.length.max(other.length);
+        self.has_other_contacts |= other.has_other_contacts;
+    }
+
     fn shared_span(self, other: Self, length: f64, fallback: f64) -> f64 {
-        let span = self.span.max(other.span);
-        if span > 0.0 {
+        let span = self.port_span.max(other.port_span);
+        if span == 0.0 {
+            fallback
+        } else if self.has_other_contacts || other.has_other_contacts {
             (length - 2.0 * self.inset.max(other.inset)).max(span)
         } else {
-            fallback
+            // A lone loop needs just enough span for its two markers, even on a tall table.
+            span
         }
     }
 }
@@ -372,21 +414,32 @@ impl FaceReservation {
 impl MarkerDemand {
     fn reservation(self, radius: f64, spacing: &merman_layout_shoal::Spacing) -> FaceReservation {
         if self.count < 2 || self.max_width <= 0.0 {
-            return FaceReservation::default();
+            return FaceReservation {
+                has_other_contacts: self.count != 0,
+                ..FaceReservation::default()
+            };
         }
-        let pitch = spacing.port_pitch.max(self.max_width + 4.0);
-        let span = (self.count - 1) as f64 * pitch;
-        let inset = radius.max(spacing.corner_clearance) + self.max_width / 2.0;
-        // Shoal's single self-loop places the two contacts at +/- one-quarter of the face.
-        let loop_length = if self.loop_ends == 2 {
-            2.0 * pitch
+        let single_loop = self.count == 2 && self.loop_pair_width > 0.0;
+        let marker_width = if single_loop {
+            self.loop_pair_width
         } else {
-            0.0
+            self.max_width
+        };
+        let pitch = spacing.port_pitch.max(marker_width + MARKER_GAP);
+        let usable_span = (self.count - 1) as f64 * pitch;
+        let inset = radius.max(spacing.corner_clearance) + self.max_width / 2.0;
+        // Shoal seats a single loop at +/- one quarter of the port span, capped by the
+        // marker and corner inset. Only the separation between contacts needs that inset.
+        let port_span = if single_loop {
+            2.0 * usable_span
+        } else {
+            usable_span
         };
         FaceReservation {
-            span,
+            port_span,
             inset,
-            length: (span + 2.0 * inset).max(loop_length),
+            length: (usable_span + 2.0 * inset).max(port_span),
+            has_other_contacts: !single_loop,
         }
     }
 }
@@ -429,11 +482,80 @@ fn flow_faces(direction: Direction) -> (Side, Side) {
     }
 }
 
+fn node_direction(graph: &MeasuredGraph, node: &MeasuredNode, levels: &[GroupLevel]) -> Direction {
+    node.parent
+        .map_or(graph.direction, |parent| levels[parent as usize].direction)
+}
+
+fn single_loop_ports(
+    graph: &MeasuredGraph,
+    levels: &[GroupLevel],
+    radius: f64,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<Vec<(PortSideHint, PortSideHint)>> {
+    work.charge_adapter(graph.edges.len())?;
+    if !graph
+        .edges
+        .iter()
+        .any(|edge| edge.source == edge.target && matches!(edge.source, Endpoint::Node(_)))
+    {
+        return Ok(Vec::new());
+    }
+    let mut incident = work.try_filled(graph.nodes.len(), 0u8)?;
+    work.charge_adapter(work.checked_add(graph.nodes.len(), graph.edges.len())?)?;
+    for edge in &graph.edges {
+        work.charge_adapter(0)?;
+        for endpoint in
+            std::iter::once(edge.source).chain((edge.source != edge.target).then_some(edge.target))
+        {
+            if let Endpoint::Node(index) = endpoint {
+                incident[index as usize] = incident[index as usize].saturating_add(1);
+            }
+        }
+    }
+
+    let mut ports = Vec::new();
+    let spacing = merman_layout_shoal::Spacing::default();
+    for (index, edge) in graph.edges.iter().enumerate() {
+        work.charge_adapter(1)?;
+        let Endpoint::Node(node) = edge.source else {
+            continue;
+        };
+        let node = node as usize;
+        if edge.source != edge.target || incident[node] != 1 {
+            continue;
+        }
+        let demand = MarkerDemand {
+            count: 2,
+            max_width: edge.start_marker.width.max(edge.end_marker.width),
+            loop_pair_width: edge.start_marker.width.midpoint(edge.end_marker.width),
+        };
+        let minimum = demand.reservation(radius, &spacing).length;
+        let body = &graph.nodes[node];
+        let side = flow_faces(node_direction(graph, body, levels)).0;
+        let (default_length, alternate_length) = match side.axis() {
+            Axis::Vertical => (body.size.height, body.size.width),
+            Axis::Horizontal => (body.size.width, body.size.height),
+        };
+        // An isolated loop can use a free rank face if that avoids growing the entity.
+        if default_length >= minimum || alternate_length < minimum {
+            continue;
+        }
+        if ports.is_empty() {
+            work.charge_adapter(graph.edges.len())?;
+            ports = work.try_filled(graph.edges.len(), (PortSideHint::Auto, PortSideHint::Auto))?;
+        }
+        ports[index] = (PortSideHint::Side(side), PortSideHint::Side(side));
+    }
+    Ok(ports)
+}
+
 fn reserve_marker_faces(
     input: &mut MeasuredEr<'_>,
     levels: &[GroupLevel],
+    loop_ports: &[(PortSideHint, PortSideHint)],
     solved: Option<&SolvedGraph>,
-    reservations: &mut [[MarkerDemand; 4]],
+    reservations: &mut [[FaceReservation; 4]],
     radius: f64,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<bool> {
@@ -444,7 +566,11 @@ fn reserve_marker_faces(
     for (index, edge) in graph.edges.iter().enumerate() {
         work.charge_adapter(0)?;
         let self_loop = edge.source == edge.target;
-        if self_loop && solved.is_none() {
+        let hinted_side = match loop_ports.get(index) {
+            Some((PortSideHint::Side(side), _)) => Some(*side),
+            _ => None,
+        };
+        if self_loop && solved.is_none() && hinted_side.is_none() {
             // Faces for loop contacts are chosen by the solver.
             continue;
         }
@@ -465,10 +591,10 @@ fn reserve_marker_faces(
                 let index = index as usize;
                 let sides = assigned.map_or_else(
                     || {
-                        let direction = graph.nodes[index]
-                            .parent
-                            .map_or(graph.direction, |parent| levels[parent as usize].direction);
-                        flow_faces(direction)
+                        hinted_side.map_or_else(
+                            || flow_faces(node_direction(graph, &graph.nodes[index], levels)),
+                            |side| (side, side),
+                        )
                     },
                     |edge| edge.ports,
                 );
@@ -482,8 +608,9 @@ fn reserve_marker_faces(
                 let demand = &mut demands[index][face];
                 demand.count = work.checked_add(demand.count, 1)?;
                 demand.max_width = demand.max_width.max(marker.width);
-                if self_loop {
-                    demand.loop_ends = work.checked_add(demand.loop_ends, 1)?;
+                if self_loop && start && sides.0 == sides.1 {
+                    let pair_width = edge.start_marker.width.midpoint(edge.end_marker.width);
+                    demand.loop_pair_width = demand.loop_pair_width.max(pair_width);
                 }
             }
         }
@@ -493,12 +620,9 @@ fn reserve_marker_faces(
         work.charge_adapter(0)?;
         let retained = &mut reservations[index];
         for (face, demand) in retained.iter_mut().zip(demands[index]) {
-            face.count = face.count.max(demand.count);
-            face.loop_ends = face.loop_ends.max(demand.loop_ends);
-            face.max_width = face.max_width.max(demand.max_width);
+            face.retain(demand.reservation(radius, &spacing));
         }
-        let [top, bottom, left, right] =
-            retained.map(|demand| demand.reservation(radius, &spacing));
+        let [top, bottom, left, right] = *retained;
         let size = node.size;
         node.size.width = size.width.max(top.length.max(bottom.length));
         node.size.height = size.height.max(left.length.max(right.length));
@@ -665,4 +789,163 @@ fn project(
         bounds,
         prepared_labels,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::environment::RenderEnvironment;
+    use crate::svg::SvgRenderOptions;
+    use crate::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+    use crate::{LayoutOptions, family};
+    use merman_core::{MermaidEngine, ParseOptions};
+
+    fn studio() -> NativeTheme {
+        NativeTheme::new(
+            ThemeCompiler::new()
+                .compile_preset(BuiltinPreset::Studio, None)
+                .unwrap(),
+        )
+    }
+
+    fn render(source: &str, theme: Option<NativeTheme>) -> (ErDiagramLayout, String) {
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let environment = RenderEnvironment::deterministic();
+        let session = match theme {
+            Some(theme) => environment.begin_session_with_native_theme(theme),
+            None => environment.begin_session(),
+        }
+        .unwrap();
+        let artifact = family::prepare(&parsed, &LayoutOptions::default(), session).unwrap();
+        let json = artifact.layout_geometry_json().unwrap();
+        let layout = serde_json::from_value(json["layout"]["ErDiagram"].clone()).unwrap();
+        let svg = artifact
+            .render_svg(&SvgRenderOptions::default(), &Default::default())
+            .unwrap();
+        (layout, svg.svg().to_owned())
+    }
+
+    #[test]
+    fn er_native_min_entity_height_floors_the_prepared_box_and_painted_table() {
+        let theme = studio();
+        let source = |floor: &str| {
+            format!(
+                "---\nconfig:\n  layout: shoal\n  look: classic\n  htmlLabels: false\n  er: {{diagramPadding: 6, entityPadding: 6{floor}}}\n---\n\
+                 erDiagram\nA\nB {{\n  int id\n}}\n"
+            )
+        };
+        let (default, _) = render(&source(""), Some(theme.clone()));
+        for floor in [20, 75, 300] {
+            let (layout, svg) = render(
+                &source(&format!(", minEntityHeight: {floor}")),
+                Some(theme.clone()),
+            );
+            let dom = crate::xml_dom::Document::parse(&svg).unwrap();
+            for (id, outline_class) in [
+                ("entity-A-0", "basic label-container"),
+                ("entity-B-1", "er-native-outline"),
+            ] {
+                let node = layout.nodes.iter().find(|node| node.id == id).unwrap();
+                let intrinsic = default.nodes.iter().find(|node| node.id == id).unwrap();
+                assert!((20.0..75.0).contains(&intrinsic.height));
+                assert_eq!(node.height, intrinsic.height.max(f64::from(floor)));
+
+                let card = dom
+                    .descendants()
+                    .find(|element| {
+                        element.has_tag_name("g")
+                            && element.attribute("data-et") == Some("node")
+                            && element.attribute("data-id") == Some(id)
+                    })
+                    .unwrap_or_else(|| panic!("missing painted ER entity {id}"));
+                let dimensions = |class| {
+                    let rect = card
+                        .descendants()
+                        .find(|element| {
+                            element.has_tag_name("rect")
+                                && element.attribute("class") == Some(class)
+                        })
+                        .unwrap_or_else(|| panic!("missing {class} rectangle for {id}"));
+                    ["width", "height"]
+                        .map(|attribute| rect.attribute(attribute).unwrap().parse::<f64>().unwrap())
+                };
+                let [width, height] = dimensions(outline_class);
+                assert!((width - node.width).abs() < 1e-3, "{id} at {floor}");
+                assert!((height - node.height).abs() < 1e-3, "{id} at {floor}");
+                if outline_class == "er-native-outline" {
+                    let [_, header_height] = dimensions("er-native-header");
+                    let [_, row_height] = dimensions("row-rect-odd");
+                    assert!((header_height + row_height - height).abs() < 1e-3);
+                }
+            }
+        }
+
+        let (_, classic) = render(&source(""), None);
+        let (_, classic_with_floor) = render(&source(", minEntityHeight: 300"), None);
+        assert_eq!(classic, classic_with_floor);
+    }
+
+    #[test]
+    fn er_self_loop_separates_unequal_markers_on_the_usable_face() {
+        let theme = studio();
+        for direction in ["TB", "RL"] {
+            let source = format!(
+                "---\nconfig: {{layout: shoal, look: neo, htmlLabels: false}}\n---\n\
+                 erDiagram\ndirection {direction}\nA ||--o{{ A : refers\n"
+            );
+            let (layout, _) = render(&source, Some(theme.clone()));
+            let (unmarked, _) = render(
+                &source.replace("A ||--o{ A : refers", "A"),
+                Some(theme.clone()),
+            );
+            let [edge] = layout.edges.as_slice() else {
+                panic!("expected one ER self-loop");
+            };
+            let [start, .., end] = edge.points.as_slice() else {
+                panic!("expected two loop contacts");
+            };
+            let separation = (start.x - end.x).hypot(start.y - end.y);
+            // The 18px bar and 36px fork have 27px of combined half-width.
+            assert!(separation >= 31.0 - 1e-6, "{direction}: {separation}");
+            let node = &layout.nodes[0];
+            assert_eq!(node.height, unmarked.nodes[0].height, "{direction}");
+            assert_eq!(node.width, unmarked.nodes[0].width, "{direction}");
+            assert!((start.y - node.y - node.height / 2.0).abs() < 1e-6);
+            assert!((start.y - end.y).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn er_native_rank_gap_leaves_caption_clear_of_both_markers() {
+        let source = "---\nconfig: {layout: shoal, htmlLabels: false, look: neo}\n---\n\
+                      erDiagram\nA ||--o{ B : relates\n";
+        let (studio, _) = render(source, Some(studio()));
+        let (classic, _) = render(source, None);
+        let clearances = |layout: &ErDiagramLayout| {
+            let edge = &layout.edges[0];
+            let label = edge.label.as_ref().unwrap();
+            let start = edge.points.first().unwrap();
+            let end = edge.points.last().unwrap();
+            assert!((start.x - label.x).abs() < 1e-6);
+            assert!((end.x - label.x).abs() < 1e-6);
+            let start_marker = crate::svg::er_canonical_marker("ONLY_ONE", true, true);
+            let end_marker = crate::svg::er_canonical_marker("ZERO_OR_MORE", false, true);
+            (
+                end.y - start.y,
+                label.y - label.height / 2.0 - start.y - start_marker.trim - start_marker.depth,
+                end.y - label.y - label.height / 2.0 - end_marker.trim - end_marker.depth,
+            )
+        };
+        let (native_gap, before, after) = clearances(&studio);
+        let (classic_gap, _, _) = clearances(&classic);
+        assert!(
+            before >= 4.0 - 1e-6 && after >= 4.0 - 1e-6,
+            "{before}, {after}"
+        );
+        assert!(native_gap < classic_gap, "{native_gap}, {classic_gap}");
+    }
 }

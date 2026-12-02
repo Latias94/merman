@@ -224,6 +224,20 @@ fn normalize_parents(groups: &[GroupSpec], work: &mut Work<'_>) -> LayoutResult<
     Ok(parents)
 }
 
+pub(crate) fn validate_lane_order(graph: &Graph, work: &mut Work<'_>) -> LayoutResult<()> {
+    let parents = normalize_parents(&graph.groups, work)?;
+    LaneMembership::new(graph, &parents, work)?;
+    for node in &graph.nodes {
+        work.visit(1)?;
+        if node.parent.is_none() {
+            return Err(LayoutError::InvalidInput(
+                "every node must belong to a swimlane",
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) struct AuthoredLevels {
     parents: Vec<usize>,
     directions: Vec<Option<Direction>>,
@@ -1264,7 +1278,7 @@ mod tests {
         bad.spacing.port_pitch = -1.0;
         invalid(&graph, &bad);
         bad = options;
-        bad.grid_quantum = Some(0.0);
+        bad.spacing.loop_gap = f64::INFINITY;
         invalid(&graph, &bad);
         let mut valid = graph;
         valid.edges[2].source_port = PortSideHint::FixedOffset {

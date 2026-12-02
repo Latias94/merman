@@ -2,12 +2,13 @@
 
 use super::{Component, Drawing, canonical_size, contour_inset, diamond_offset};
 use crate::geom::{Bounds, BoundsIndex, Bvh, BvhEntry};
-use crate::work::{LayoutResult, Work, push};
+use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
     Axis, Direction, EdgeGeometry, EdgeSpec, Graph, LayoutError, MarkerMetrics, Options, Point,
     Rect, RoutePoint, RoutingStyle, ShapeContourHint, Side, Size, WorkError,
 };
 use std::ops::ControlFlow::{self, Break, Continue};
+use std::ops::Range;
 
 pub(super) const MAX_SCENE_WALLS: usize = 16 * 1024;
 const MAX_SCENE_KNOTS: usize = 2 * MAX_SCENE_WALLS;
@@ -557,14 +558,55 @@ impl Scene {
         Ok(Some(scene.into_clearance(work)?))
     }
 
-    /// Build the obstacle BVH used by orthogonal decision side-docking.
-    pub(super) fn for_decision(
+    fn into_clearance(self, work: &mut Work<'_>) -> LayoutResult<Clearance> {
+        Ok(Clearance {
+            walls: Bvh::build_with_work(self.walls, |wall| wall.bounds, work)?,
+            placed: BoundsIndex::default(),
+            remaining: MAX_CLEARANCE_CHECKS,
+        })
+    }
+}
+
+// Two shafts, one corner, two markers and one center label.
+pub(super) const MAX_DOCK_WALLS: usize = 6;
+
+/// A decision pass keeps its fixed obstacles and refits the route tree by edge occurrence.
+pub(super) struct DecisionScene {
+    fixed: Bvh<Wall>,
+    routes: Vec<DecisionNode>,
+    walls: Vec<Bounds>,
+    leaves: Vec<usize>,
+    owner_ends: Vec<usize>,
+}
+
+struct DecisionNode {
+    bounds: Option<Bounds>,
+    parent: Option<usize>,
+    end: usize,
+    leaf: Option<DecisionLeaf>,
+}
+
+#[derive(Clone)]
+struct DecisionLeaf {
+    owner: usize,
+    walls: Range<usize>,
+}
+
+struct DecisionSeed {
+    bounds: Bounds,
+    slot: usize,
+    leaf: DecisionLeaf,
+}
+
+impl DecisionScene {
+    pub(super) fn new(
         drawing: &Drawing,
         component: &Component,
         graph: &Graph,
         work: &mut Work<'_>,
-    ) -> LayoutResult<Bvh<Wall>> {
-        let mut scene = Self::default();
+    ) -> LayoutResult<Self> {
+        let mut scene = Scene::default();
+        // In a compound level, each child group and its title occupy a single proxy box.
         for (index, &rect) in drawing.nodes.iter().enumerate() {
             let owner = WallOwner::Node(index as u32);
             let (envelope, diamond) =
@@ -580,61 +622,298 @@ impl Scene {
                 scene.add(envelope, owner, WallShape::Area, work)?;
             }
         }
-        for (index, (id, route)) in drawing.edges.iter().enumerate() {
+        let fixed = Bvh::build_with_work(scene.walls, |wall| wall.bounds, work)?;
+        let mut walls = Vec::new();
+        let mut entries = Vec::new();
+        work.charge(drawing.edges.len())?;
+        let mut owner_ends = reserved(drawing.edges.len())?;
+        for (owner, (id, route)) in drawing.edges.iter().enumerate() {
+            work.visit(1)?;
             let spec = &graph.edges[*id as usize];
-            let owner = WallOwner::Edge(index as u32);
-            let [source, target] = edge_nodes(component, index);
-            let [first, middle @ .., last] = route.points.as_slice() else {
-                continue;
-            };
-            let start = contour_contact(
-                drawing,
-                component,
-                graph.direction,
-                source,
-                route.ports.0,
-                *first,
-            )
-            .0;
-            let end = contour_contact(
-                drawing,
-                component,
-                graph.direction,
-                target,
-                route.ports.1,
-                *last,
-            )
-            .0;
-            simplify_knots(
-                std::iter::once(start)
-                    .chain(middle.iter().copied().map(point))
-                    .chain(std::iter::once(end)),
-                &mut scene.knots,
-                work,
-            )?;
-            for i in 1..scene.knots.len() {
-                let (a, b) = (scene.knots[i - 1], scene.knots[i]);
-                scene.add(Bounds::between(a, b), owner, WallShape::Area, work)?;
+            let [source, target] = edge_nodes(component, owner);
+            let first_wall = walls.len();
+            if let [first, middle @ .., last] = route.points.as_slice() {
+                let start = contour_contact(
+                    drawing,
+                    component,
+                    graph.direction,
+                    source,
+                    route.ports.0,
+                    *first,
+                )
+                .0;
+                let end = contour_contact(
+                    drawing,
+                    component,
+                    graph.direction,
+                    target,
+                    route.ports.1,
+                    *last,
+                )
+                .0;
+                simplify_knots(
+                    std::iter::once(start)
+                        .chain(middle.iter().copied().map(point))
+                        .chain(std::iter::once(end)),
+                    &mut scene.knots,
+                    work,
+                )?;
+                let mut add = |bounds: Bounds| -> LayoutResult<()> {
+                    work.visit(1)?;
+                    if bounds.finite() {
+                        push(&mut walls, bounds)?;
+                    }
+                    Ok(())
+                };
+                for (i, pair) in scene.knots.windows(2).enumerate() {
+                    let (a, b) = (pair[0], pair[1]);
+                    add(Bounds::between(a, b))?;
+                    if let Some(&c) = scene.knots.get(i + 2)
+                        && let Some(bounds) = orthogonal_turn(a, b, c, f64::INFINITY)
+                    {
+                        add(bounds)?;
+                    }
+                }
+                for bounds in [
+                    Bounds::marker_footprint(start, route.ports.0, spec.start_marker),
+                    Bounds::marker_footprint(end, route.ports.1, spec.end_marker),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    add(bounds)?;
+                }
+                visit_edge_labels(route, spec, graph.direction, add)?;
             }
-            for i in 2..scene.knots.len() {
-                let (a, b, c) = (scene.knots[i - 2], scene.knots[i - 1], scene.knots[i]);
-                if let Some(bounds) = orthogonal_turn(a, b, c, f64::INFINITY) {
-                    scene.add(bounds, owner, WallShape::Area, work)?;
+            let used = walls.len() - first_wall;
+            // Small leaves keep long routes from turning every local query into a shaft scan.
+            for (i, chunk) in walls[first_wall..].chunks(MAX_DOCK_WALLS).enumerate() {
+                work.visit(chunk.len())?;
+                let start = first_wall + i * MAX_DOCK_WALLS;
+                let slot = entries.len();
+                push(
+                    &mut entries,
+                    DecisionSeed {
+                        bounds: chunk.iter().copied().reduce(Bounds::union).unwrap(),
+                        slot,
+                        leaf: DecisionLeaf {
+                            owner,
+                            walls: start..start + chunk.len(),
+                        },
+                    },
+                )?;
+            }
+            let source_node = component.nodes[source];
+            if owner < component.links.len()
+                && source_node.allows_local_routing()
+                && diamond_offset(source_node.contour, graph.direction).is_some()
+                && used < MAX_DOCK_WALLS
+            {
+                let seed = Bounds::of(drawing.nodes[source]);
+                let additional = MAX_DOCK_WALLS - used;
+                work.charge(additional)?;
+                walls
+                    .try_reserve(additional)
+                    .map_err(|_| LayoutError::AllocationLimit)?;
+                walls.resize(first_wall + MAX_DOCK_WALLS, seed);
+                if used == 0 {
+                    let slot = entries.len();
+                    push(
+                        &mut entries,
+                        DecisionSeed {
+                            bounds: seed,
+                            slot,
+                            leaf: DecisionLeaf {
+                                owner,
+                                walls: first_wall..first_wall,
+                            },
+                        },
+                    )?;
                 }
             }
-            scene.marker(start, route.ports.0, spec.start_marker, owner, work)?;
-            scene.marker(end, route.ports.1, spec.end_marker, owner, work)?;
-            let _ = scene.add_labels(route, spec, graph.direction, owner, work)?;
+            owner_ends.push(entries.len());
         }
-        Bvh::build_with_work(scene.walls, |wall| wall.bounds, work)
+        let count = entries.len();
+        let capacity = count
+            .checked_add(count.saturating_sub(1))
+            .ok_or(WorkError::ArithmeticOverflow)?;
+        work.charge(capacity)?;
+        let mut index = Self {
+            fixed,
+            routes: reserved(capacity)?,
+            walls,
+            leaves: filled(count, 0)?,
+            owner_ends,
+        };
+        if !entries.is_empty() {
+            index.build_routes(&mut entries, None, work)?;
+        }
+        Ok(index)
     }
 
-    fn into_clearance(self, work: &mut Work<'_>) -> LayoutResult<Clearance> {
-        Ok(Clearance {
-            walls: Bvh::build_with_work(self.walls, |wall| wall.bounds, work)?,
-            placed: BoundsIndex::default(),
-            remaining: MAX_CLEARANCE_CHECKS,
-        })
+    fn build_routes(
+        &mut self,
+        entries: &mut [DecisionSeed],
+        parent: Option<usize>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        work.visit(1)?;
+        let at = self.routes.len();
+        self.routes.push(DecisionNode {
+            bounds: None,
+            parent,
+            end: at + 1,
+            leaf: None,
+        });
+        if let [entry] = entries {
+            self.leaves[entry.slot] = at;
+            self.routes[at].bounds = (!entry.leaf.walls.is_empty()).then_some(entry.bounds);
+            self.routes[at].leaf = Some(entry.leaf.clone());
+            return Ok(());
+        }
+        work.visit(entries.len())?;
+        let bounds = entries
+            .iter()
+            .map(|entry| entry.bounds)
+            .reduce(Bounds::union)
+            .unwrap();
+        let horizontal = bounds.x[1] - bounds.x[0] >= bounds.y[1] - bounds.y[0];
+        let center = |bounds: Bounds| {
+            let [lo, hi] = if horizontal { bounds.x } else { bounds.y };
+            lo.midpoint(hi)
+        };
+        let half = entries.len() / 2;
+        work.charge(entries.len())?;
+        entries.select_nth_unstable_by(half, |a, b| {
+            center(a.bounds)
+                .total_cmp(&center(b.bounds))
+                .then(a.slot.cmp(&b.slot))
+        });
+        // A balanced split keeps the tree depth bounded by the bit width of the leaf count.
+        work.check()?;
+        let (left, right) = entries.split_at_mut(half);
+        self.build_routes(left, Some(at), work)?;
+        self.build_routes(right, Some(at), work)?;
+        self.routes[at].end = self.routes.len();
+        self.routes[at].bounds = self.branch_bounds(at);
+        Ok(())
+    }
+
+    fn branch_bounds(&self, at: usize) -> Option<Bounds> {
+        let left = &self.routes[at + 1];
+        let right = &self.routes[left.end];
+        match (left.bounds, right.bounds) {
+            (Some(a), Some(b)) => Some(a.union(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    pub(super) fn clear(
+        &self,
+        bounds: Bounds,
+        pair: [usize; 2],
+        endpoints: Option<(usize, usize)>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        let overlaps = |other: Bounds| {
+            if endpoints.is_some() {
+                bounds.overlaps(other)
+            } else {
+                bounds.overlaps_strictly(other)
+            }
+        };
+        if !bvh_clear(&self.fixed, None, work, overlaps, |wall| {
+            if let WallOwner::Node(node) = wall.owner
+                && endpoints.is_some_and(|(source, target)| {
+                    node as usize == source || node as usize == target
+                })
+            {
+                return false;
+            }
+            overlaps(wall.bounds)
+                && (endpoints.is_some()
+                    || match wall.shape {
+                        WallShape::ShaftOnly => false,
+                        WallShape::Diamond { strict } => hits_diamond(bounds, wall.bounds, strict),
+                        _ => true,
+                    })
+        })? {
+            return Ok(false);
+        }
+        let mut at = 0;
+        while let Some(node) = self.routes.get(at) {
+            work.visit(1)?;
+            if !node.bounds.is_some_and(overlaps) {
+                at = node.end;
+                continue;
+            }
+            if let Some(leaf) = &node.leaf
+                && !pair.contains(&leaf.owner)
+            {
+                work.visit(leaf.walls.len())?;
+                if self.walls[leaf.walls.clone()].iter().copied().any(overlaps) {
+                    return Ok(false);
+                }
+            }
+            at += 1;
+        }
+        Ok(true)
+    }
+
+    pub(super) fn replace_pair(
+        &mut self,
+        pair: [(usize, [Option<Bounds>; MAX_DOCK_WALLS]); 2],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        let slots = pair.each_ref().map(|(owner, _)| {
+            let start = owner.checked_sub(1).map_or(0, |i| self.owner_ends[i]);
+            start..self.owner_ends[*owner]
+        });
+        // Admit both updates before mutating either route. Each leaf changes at most one
+        // root path and the replacement always fits into the first leaf's reserved walls.
+        let height = self.routes.len().ilog2() as usize + 1;
+        let visits = slots[0]
+            .len()
+            .checked_add(slots[1].len())
+            .and_then(|count| count.checked_mul(height))
+            .and_then(|visits| visits.checked_add(2 * MAX_DOCK_WALLS))
+            .ok_or(WorkError::ArithmeticOverflow)?;
+        work.charge(visits)?;
+        for ((_, bounds), slots) in pair.into_iter().zip(slots) {
+            let at = self.leaves[slots.start];
+            let leaf = self.routes[at]
+                .leaf
+                .as_mut()
+                .expect("route owner has a leaf");
+            let mut end = leaf.walls.start;
+            let mut envelope: Option<Bounds> = None;
+            for bounds in bounds
+                .into_iter()
+                .flatten()
+                .filter(|bounds| bounds.finite())
+            {
+                self.walls[end] = bounds;
+                end += 1;
+                envelope = Some(envelope.map_or(bounds, |old| old.union(bounds)));
+            }
+            leaf.walls.end = end;
+            self.refit(at, envelope);
+            for slot in slots.skip(1) {
+                self.refit(self.leaves[slot], None);
+            }
+        }
+        Ok(())
+    }
+
+    fn refit(&mut self, mut at: usize, mut bounds: Option<Bounds>) {
+        while self.routes[at].bounds != bounds {
+            self.routes[at].bounds = bounds;
+            let Some(parent) = self.routes[at].parent else {
+                break;
+            };
+            at = parent;
+            bounds = self.branch_bounds(at);
+        }
     }
 }
 

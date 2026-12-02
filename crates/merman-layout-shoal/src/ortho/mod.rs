@@ -23,6 +23,8 @@ pub struct OrthogonalSpan {
     pub end: (RoutePoint, Side),
 }
 
+type SpanWalls<'a> = (&'a [Rect], &'a [Rect]);
+
 /// Routes fixed spans in drawing coordinates with one obstacle index.
 ///
 /// Obstacles receive half the edge separation on each side. `bounds`, when
@@ -46,7 +48,7 @@ pub fn route_orthogonal_spans(
         edge_sep,
         (0.0, &[]),
         spans,
-        (RoutingStyle::Orthogonal, false),
+        (RoutingStyle::Orthogonal, false, None),
         control,
     )
 }
@@ -68,7 +70,7 @@ pub fn route_fixed_spans(
         edge_sep,
         (0.0, &[]),
         spans,
-        (routing, false),
+        (routing, false, None),
         control,
     )
 }
@@ -92,7 +94,7 @@ pub fn route_separated_spans(
         edge_sep,
         tracks,
         spans,
-        (routing, false),
+        (routing, false, None),
         control,
     )
 }
@@ -116,7 +118,7 @@ pub fn route_separated_spans_with_blockers(
         edge_sep,
         tracks,
         spans,
-        (routing, false),
+        (routing, false, None),
         control,
     )
 }
@@ -139,18 +141,41 @@ pub fn route_grid_spans_with_blockers(
         edge_sep,
         tracks,
         spans,
-        (routing, true),
+        (routing, true, None),
+        control,
+    )
+}
+
+/// Prefer the padded obstacle set when it offers a similarly direct route. Compare it
+/// against the hard-clearance set if it sends the shaft outside its local corridor.
+#[doc(hidden)]
+pub fn route_grid_spans_with_soft_clearance(
+    (padded, hard): (SpanWalls<'_>, SpanWalls<'_>),
+    bounds: Option<Rect>,
+    edge_sep: f64,
+    tracks: (f64, &[&[RoutePoint]]),
+    spans: &[OrthogonalSpan],
+    routing: RoutingStyle,
+    control: &mut impl WorkControl,
+) -> Result<Vec<Option<Vec<RoutePoint>>>, LayoutError> {
+    route_span_batch(
+        padded,
+        bounds,
+        edge_sep,
+        tracks,
+        spans,
+        (routing, true, Some(hard)),
         control,
     )
 }
 
 fn route_span_batch(
-    (guides, blockers): (&[Rect], &[Rect]),
+    (guides, blockers): SpanWalls<'_>,
     bounds: Option<Rect>,
     edge_sep: f64,
     (parallel_spacing, tracks): (f64, &[&[RoutePoint]]),
     spans: &[OrthogonalSpan],
-    (routing, prefer_channels): (RoutingStyle, bool),
+    (routing, prefer_channels, hard): (RoutingStyle, bool, Option<SpanWalls<'_>>),
     control: &mut impl WorkControl,
 ) -> Result<Vec<Option<Vec<RoutePoint>>>, LayoutError> {
     let mut work = Work::new(control);
@@ -175,20 +200,17 @@ fn route_span_batch(
         work.visit(1)?;
         router.record_route(track, &mut work)?;
     }
+    let mut soft = hard.map(|walls| SoftClearance {
+        walls,
+        tight: None,
+        edge_sep,
+        routing,
+    });
     for &span in spans {
-        let path = if routing == RoutingStyle::Polyline
-            && let Some(path) = router.direct_polyline(span, bounds, &mut work)?
-        {
-            Some(path)
+        let path = if let Some(soft) = &mut soft {
+            soft.route(&mut router, span, bounds, &mut work)?
         } else {
-            let req = OrthoRequest {
-                start: span.start.0,
-                end: span.end.0,
-                start_side: Some(span.start.1),
-                end_side: Some(span.end.1),
-                bounds,
-            };
-            router.route_with_preference(req, prefer_channels, &mut work)?
+            router.route_span(span, bounds, routing, prefer_channels, &mut work)?
         };
         if let Some(points) = &path {
             router.record_route(points, &mut work)?;
@@ -197,6 +219,106 @@ fn route_span_batch(
     }
     work.finish()?;
     Ok(routes)
+}
+
+struct SoftClearance<'a> {
+    walls: SpanWalls<'a>,
+    tight: Option<OrthoRouter>,
+    edge_sep: f64,
+    routing: RoutingStyle,
+}
+
+impl SoftClearance<'_> {
+    fn route(
+        &mut self,
+        padded: &mut OrthoRouter,
+        span: OrthogonalSpan,
+        frame: Option<Rect>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<Vec<RoutePoint>>> {
+        let endpoints = Bounds::between(at(span.start.0), at(span.end.0));
+        if frame
+            .map(Bounds::new)
+            .transpose()?
+            .is_some_and(|frame| !frame.encloses(endpoints))
+        {
+            return Ok(None);
+        }
+        // Allow room for a short elbow past the terminals. Try the same local corridor
+        // with both clearances before searching the perimeter of the whole scene.
+        let interior = endpoints.pad(padded.trails.spacing.max(padded.exterior_pad));
+        let local = Some(clipped_window(interior, frame));
+        let path = padded.route_span(span, local, self.routing, true, work)?;
+        if path.is_some() {
+            return Ok(path);
+        }
+        let path = self.route_tight(padded, span, local, work)?;
+        if path.is_some() {
+            return Ok(path);
+        }
+        let Some(path) = padded.route_span(span, frame, self.routing, true, work)? else {
+            return self.route_tight(padded, span, frame, work);
+        };
+        // Some edges must go around a wide block. Compare inside the padded route's
+        // envelope, leaving enough room for a tighter route on either side of the terminals.
+        work.visit(path.len())?;
+        let extent = path.iter().fold(interior, |extent, &knot| {
+            let p = at(knot);
+            extent.union(Bounds::between(p, p))
+        });
+        let candidate =
+            self.route_tight(padded, span, Some(clipped_window(extent, frame)), work)?;
+        if let Some(candidate) = candidate
+            && search::path_cost(&candidate, span, &padded.trails, work)?
+                < search::path_cost(&path, span, &padded.trails, work)?
+        {
+            return Ok(Some(candidate));
+        }
+        Ok(Some(path))
+    }
+
+    fn route_tight(
+        &mut self,
+        padded: &mut OrthoRouter,
+        span: OrthogonalSpan,
+        window: Option<Rect>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<Vec<RoutePoint>>> {
+        let tight = match &mut self.tight {
+            Some(tight) => tight,
+            slot @ None => slot.insert(OrthoRouter::with_blockers(
+                self.walls.0,
+                self.walls.1,
+                self.edge_sep,
+                DEFAULT_MAX_ORTHO_GRID_NODES,
+                work,
+            )?),
+        };
+        // Only the chosen path may enter the trail index. Both searches see the same
+        // accepted paths, with no rebuild or replay.
+        std::mem::swap(&mut padded.trails, &mut tight.trails);
+        let result = tight.route_span(span, window, self.routing, true, work);
+        std::mem::swap(&mut padded.trails, &mut tight.trails);
+        result
+    }
+}
+
+fn clipped_window(window: Bounds, frame: Option<Rect>) -> Rect {
+    let [mut x0, mut x1] = window.x;
+    let [mut y0, mut y1] = window.y;
+    if let Some(frame) = frame {
+        let frame = Bounds::of(frame);
+        x0 = x0.max(frame.x[0]);
+        x1 = x1.min(frame.x[1]);
+        y0 = y0.max(frame.y[0]);
+        y1 = y1.min(frame.y[1]);
+    }
+    Rect {
+        x: x0,
+        y: y0,
+        width: x1 - x0,
+        height: y1 - y0,
+    }
 }
 
 /// A single span between two fixed knots. A supplied side points from its knot
@@ -323,9 +445,36 @@ struct StageQuery<'a> {
     lower_bound: f64,
     prefer_channels: bool,
     may_use_frame: bool,
+    require_separation: bool,
 }
 
 impl OrthoRouter {
+    fn route_span(
+        &mut self,
+        span: OrthogonalSpan,
+        bounds: Option<Rect>,
+        routing: RoutingStyle,
+        prefer_channels: bool,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<Vec<RoutePoint>>> {
+        if routing == RoutingStyle::Polyline
+            && let Some(path) = self.direct_polyline(span, bounds, work)?
+        {
+            return Ok(Some(path));
+        }
+        self.route_with_preference(
+            OrthoRequest {
+                start: span.start.0,
+                end: span.end.0,
+                start_side: Some(span.start.1),
+                end_side: Some(span.end.1),
+                bounds,
+            },
+            prefer_channels,
+            work,
+        )
+    }
+
     /// Obstacles are inflated by `edge_sep / 2`. A route may touch the inflated
     /// boundary and must stay outside the open interior.
     pub(crate) fn new(
@@ -335,6 +484,16 @@ impl OrthoRouter {
         work: &mut Work<'_>,
     ) -> LayoutResult<Self> {
         Self::with_blockers(obstacles, &[], edge_sep, max_ortho_grid_nodes, work)
+    }
+
+    /// Sets the hard obstacle halo independently of the accepted-route spacing.
+    pub(crate) fn with_node_clearance(
+        obstacles: &[Rect],
+        node_clearance: f64,
+        max_ortho_grid_nodes: usize,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Self> {
+        Self::with_obstacles(obstacles, &[], node_clearance, max_ortho_grid_nodes, work)
     }
 
     fn with_blockers(
@@ -350,7 +509,16 @@ impl OrthoRouter {
                 "invalid orthogonal edge separation",
             ));
         }
-        let margin = edge_sep * 0.5;
+        Self::with_obstacles(guides, blockers, edge_sep / 2.0, max_ortho_grid_nodes, work)
+    }
+
+    fn with_obstacles(
+        guides: &[Rect],
+        blockers: &[Rect],
+        margin: f64,
+        max_ortho_grid_nodes: usize,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Self> {
         let obstacles = Obstacles::new(guides, blockers, margin, work)?;
         work.finish()?;
         Ok(Self {
@@ -405,6 +573,22 @@ impl OrthoRouter {
         self.route_with_preference(request, false, work)
     }
 
+    /// Finds an alternate span without using any occupied parallel interval.
+    pub(crate) fn route_clear_of_trails(
+        &mut self,
+        request: OrthoRequest,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<Vec<RoutePoint>>> {
+        work.check()?;
+        let result = self.route_inner(request, false, true, work)?;
+        work.finish()?;
+        Ok(result)
+    }
+
+    pub(crate) fn set_trail_spacing(&mut self, spacing: f64) {
+        self.trails.spacing = spacing;
+    }
+
     fn route_with_preference(
         &mut self,
         request: OrthoRequest,
@@ -412,7 +596,7 @@ impl OrthoRouter {
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Vec<RoutePoint>>> {
         work.check()?;
-        let result = self.route_inner(request, prefer_channels, work)?;
+        let result = self.route_inner(request, prefer_channels, false, work)?;
         work.finish()?;
         Ok(result)
     }
@@ -421,6 +605,7 @@ impl OrthoRouter {
         &mut self,
         request: OrthoRequest,
         prefer_channels: bool,
+        require_separation: bool,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Vec<RoutePoint>>> {
         let (start, end) = (at(request.start), at(request.end));
@@ -456,7 +641,13 @@ impl OrthoRouter {
         {
             return Ok(None);
         }
-        let quick = search::quick(request, [start_rays, end_rays], &self.trails, work)?;
+        let quick = search::quick(
+            request,
+            [start_rays, end_rays],
+            &self.trails,
+            require_separation,
+            work,
+        )?;
         let lower_bound = goal.lower_bound(start, request.start_side.map(Side::axis));
         let mut cutoff = quick.as_ref().map_or(f64::INFINITY, |p| p.cost);
         if let Some(path) = quick.as_ref().filter(|_| cutoff <= lower_bound) {
@@ -477,6 +668,7 @@ impl OrthoRouter {
             lower_bound,
             prefer_channels,
             may_use_frame: quick.is_none() || quick_contested,
+            require_separation,
         };
         let mut best = None;
         let mut compare_blockers = quick_contested;
@@ -670,7 +862,11 @@ impl OrthoRouter {
             q.request,
             q.goal,
             &self.trails,
-            (cutoff, expansion_limit, refining_grid),
+            (
+                cutoff,
+                expansion_limit,
+                refining_grid || q.require_separation,
+            ),
             work,
         )?
         else {

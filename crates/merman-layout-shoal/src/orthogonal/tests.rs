@@ -1,5 +1,8 @@
 use super::*;
-use crate::{Direction, NodeSpec, NoopWorkControl, WorkControl, WorkError, layout_with_control};
+use crate::{
+    Direction, MarkerMetrics, NodeSpec, NoopWorkControl, WorkControl, WorkError,
+    layout_with_control,
+};
 
 fn knots(points: &[(f64, f64)]) -> Vec<RoutePoint> {
     points
@@ -88,7 +91,13 @@ fn crossings_count_edge_pairs_and_overlaps_count_every_coincident_leg_pair() {
     let vertical = knots(&[(0., -tiny), (0., tiny)]);
     assert_eq!(
         route_intersections(&horizontal, &vertical, &mut work).unwrap(),
-        (0, 0)
+        (1, 0)
+    );
+    let horizontal = knots(&[(-tiny, 0.), (0., 0.), (0., -0.), (tiny, 0.)]);
+    let vertical = knots(&[(0., -tiny), (0., 0.), (0., tiny)]);
+    assert_eq!(
+        route_intersections(&horizontal, &vertical, &mut work).unwrap(),
+        (1, 0)
     );
 }
 
@@ -301,6 +310,106 @@ fn parallel_legs_separate_in_approach_order_without_moving_their_contacts() {
 }
 
 #[test]
+fn route_rewrite_respects_measured_runways_and_ink_bounds() {
+    let mut spec = spec(0, 1);
+    spec.set_marker_runways([26., 27.]);
+    spec.shaft_width = 14.;
+    let geom = edge(
+        &[
+            (0., 10.),
+            (18., 10.),
+            (18., 60.),
+            (82., 60.),
+            (82., 90.),
+            (100., 90.),
+        ],
+        (Side::Right, Side::Left),
+    );
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let mut router = OrthoRouter::new(&[], 4., 256, &mut work).unwrap();
+    assert!(
+        propose(&mut router, &spec, &geom, None, 4., &mut work)
+            .unwrap()
+            .is_none()
+    );
+
+    let graph = Graph {
+        edges: vec![spec],
+        ..Graph::default()
+    };
+    let drawing = LayoutOutput {
+        edges: vec![geom],
+        ..LayoutOutput::default()
+    };
+    let walls = obstacles(&graph, &drawing, &mut work).unwrap();
+    assert_eq!(
+        walls[0],
+        Rect {
+            x: 0.,
+            y: 3.,
+            width: 26.,
+            height: 14.
+        }
+    );
+    assert_eq!(
+        walls[1],
+        Rect {
+            x: 73.,
+            y: 83.,
+            width: 27.,
+            height: 14.
+        }
+    );
+}
+
+#[test]
+fn channel_shift_keeps_measured_terminal_runways() {
+    let mut graph = Graph {
+        edges: vec![spec(0, 1), spec(2, 3)],
+        ..Graph::default()
+    };
+    let drawing = LayoutOutput {
+        bounds: Size {
+            width: 100.,
+            height: 100.,
+        },
+        edges: vec![
+            edge(
+                &[(30., 20.), (30., 50.), (70., 50.), (70., 20.)],
+                (Side::Bottom, Side::Bottom),
+            ),
+            edge(
+                &[(20., 80.), (20., 50.), (80., 50.), (80., 80.)],
+                (Side::Top, Side::Top),
+            ),
+        ],
+        ..LayoutOutput::default()
+    };
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let router = OrthoRouter::new(&[], 4., 256, &mut work).unwrap();
+    let changes = |graph: &Graph, work: &mut Work<'_>| {
+        let mut routes = Routes::new(&drawing.edges, work).unwrap();
+        channels::Scene {
+            router: &router,
+            graph,
+            drawing: &drawing,
+            bounds: root_bounds(&drawing),
+            spacing: 4.,
+        }
+        .nudge(&[0, 1], &mut routes, work)
+        .unwrap();
+        routes.changes
+    };
+    assert!(changes(&graph, &mut work).iter().all(Option::is_some));
+    for spec in &mut graph.edges {
+        spec.set_marker_runways([30., 30.]);
+    }
+    assert!(changes(&graph, &mut work).iter().all(Option::is_none));
+}
+
+#[test]
 fn channel_shift_rejects_a_new_crossing_outside_the_old_route_bounds() {
     let mut graph = Graph {
         edges: vec![spec(0, 1), spec(2, 3)],
@@ -355,7 +464,7 @@ fn channel_shift_rejects_a_new_crossing_outside_the_old_route_bounds() {
 
 #[test]
 fn a_clearer_route_keeps_the_box_faces_and_rejects_an_obstacle_through_its_shortcut() {
-    let graph = Graph {
+    let mut graph = Graph {
         nodes: (0..3)
             .map(|i| {
                 NodeSpec::new(
@@ -370,6 +479,7 @@ fn a_clearer_route_keeps_the_box_faces_and_rejects_an_obstacle_through_its_short
         edges: vec![spec(0, 1)],
         ..Graph::default()
     };
+    graph.edges[0].set_marker_runways([11., 11.]);
     let nodes = [
         Rect {
             x: 40.,
@@ -394,8 +504,8 @@ fn a_clearer_route_keeps_the_box_faces_and_rejects_an_obstacle_through_its_short
         (50., 20.),
         (50., 34.),
         (25., 34.),
-        (25., 72.),
-        (50., 72.),
+        (25., 67.),
+        (50., 67.),
         (50., 80.),
     ];
     let mut options = Options {
@@ -408,7 +518,7 @@ fn a_clearer_route_keeps_the_box_faces_and_rejects_an_obstacle_through_its_short
     let mut work = Work::new(&mut control);
     work.charge(10_000).unwrap();
     for blocked in [false, true] {
-        let mut drawing = LayoutOutput {
+        let drawing = LayoutOutput {
             nodes: nodes[..2 + usize::from(blocked)].to_vec(),
             bounds: Size {
                 width: 100.,
@@ -417,9 +527,6 @@ fn a_clearer_route_keeps_the_box_faces_and_rejects_an_obstacle_through_its_short
             edges: vec![edge(&points, (Side::Bottom, Side::Top))],
             ..Default::default()
         };
-        // Both ends leave at least 12 px of clear lead before the first turn.
-        drawing.edges[0].points[3].y = 67.;
-        drawing.edges[0].points[4].y = 67.;
         let mut solved = Solved::flat(drawing);
         refine(&graph, &mut solved, &options, &mut work).unwrap();
         let points = &solved.output.edges[0].points;
@@ -439,12 +546,13 @@ fn a_clearer_route_keeps_the_box_faces_and_rejects_an_obstacle_through_its_short
 
 #[test]
 fn compound_refinement_compares_with_the_current_route_crossings() {
-    let graph = Graph {
+    let mut graph = Graph {
         nodes: (0..4).map(|i| NodeSpec::new(Size::default(), i)).collect(),
         groups: vec![crate::GroupSpec::new(0)],
         edges: vec![spec(0, 1), spec(2, 3)],
         ..Graph::default()
     };
+    graph.edges[0].set_marker_runways([11., 11.]);
     let mut crossing = edge(&[(10., 50.), (90., 50.)], (Side::Right, Side::Left));
     crossing.shared_bus = true;
     let mut solved = Solved {
@@ -515,6 +623,9 @@ fn optional_work_rejection_keeps_the_complete_layered_drawing() {
         fn charge(&mut self, units: usize) -> Result<(), WorkError> {
             self.0 += units;
             Ok(())
+        }
+        fn try_charge_optional(&mut self, _: usize, _: usize) -> Result<bool, WorkError> {
+            Ok(false)
         }
     }
     let graph = Graph {

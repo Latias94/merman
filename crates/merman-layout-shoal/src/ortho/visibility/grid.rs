@@ -142,7 +142,7 @@ pub(in crate::ortho) struct Grid {
     pub lines: Vec<OrthoSegment>,
     origins: Vec<Option<usize>>,
     ray_horizontals: Vec<usize>,
-    blocked: Vec<[f64; 2]>,
+    blocked: [Vec<[f64; 2]>; 2],
     ray_events: Vec<Event>,
     tails: Vec<Option<usize>>,
     active: ActiveRuns,
@@ -582,20 +582,16 @@ impl Grid {
     ) -> LayoutResult<()> {
         for axis in [Axis::Horizontal, Axis::Vertical] {
             let ([min, max], across) = bounds.project(axis);
-            for fixed in across {
-                self.blocked.clear();
-                if guarded {
-                    for &r in &obstacles.rects {
-                        work.visit(1)?;
-                        let ([a, b], [lo, hi]) = r.project(axis);
-                        if lo < fixed && fixed < hi && a < max && min < b {
-                            push(&mut self.blocked, [a, b])?;
-                        }
-                    }
-                    sort(&mut self.blocked, |a, b| a[0].total_cmp(&b[0]), work)?;
-                }
+            for blocked in &mut self.blocked {
+                blocked.clear();
+            }
+            if guarded {
+                obstacles.frame_blockers(bounds, axis, &mut self.blocked, work)?;
+            }
+            for (fixed, blocked) in across.into_iter().zip(&mut self.blocked) {
+                sort(blocked, |a, b| a[0].total_cmp(&b[0]), work)?;
                 let mut start = min;
-                for [a, b] in self.blocked.iter().copied().chain([[max, max]]) {
+                for [a, b] in blocked.iter().copied().chain([[max, max]]) {
                     work.visit(1)?;
                     if start < a {
                         push(

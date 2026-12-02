@@ -44,3 +44,98 @@ test('math probes use Mermaid dependencies and preserve standalone hosts', (t) =
   put('node_modules/mermaid/package.json', '{"main":"missing-entry.mjs"}');
   assert.throws(render, /missing-entry\.mjs/);
 });
+
+test('math probes do not fall back to system desktop browsers unless explicitly opted in', async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'merman-katex-browser-policy-'));
+  t.after(() => {
+    fs.rmSync(workspace, { recursive: true, force: true });
+  });
+  fs.writeFileSync(path.join(workspace, 'package.json'), '{}');
+  fs.mkdirSync(path.join(workspace, 'node_modules/katex'), { recursive: true });
+  fs.writeFileSync(path.join(workspace, 'node_modules/katex/package.json'), '{"main":"index.cjs"}');
+  fs.writeFileSync(path.join(workspace, 'node_modules/katex/index.cjs'), 'exports.renderToString = () => "";');
+
+  const prevCwd = process.cwd();
+  const probePath = path.join(__dirname, '../assets/katex_flowchart_probe.cjs');
+  delete require.cache[require.resolve(probePath)];
+  process.chdir(workspace);
+  let probe;
+  try {
+    probe = require(probePath);
+  } finally {
+    process.chdir(prevCwd);
+  }
+
+  // Default: never enumerate system Chrome/Edge even if present on disk.
+  assert.deepEqual(
+    probe.browserExecutableCandidates({
+      env: {},
+      platform: 'darwin',
+      existsSync: () => true,
+    }),
+    []
+  );
+
+  // Explicit opt-in via MERMAN_ALLOW_SYSTEM_BROWSER=1 enables system browser fallback.
+  assert.deepEqual(
+    probe.browserExecutableCandidates({
+      env: { MERMAN_ALLOW_SYSTEM_BROWSER: '1' },
+      platform: 'darwin',
+      existsSync: () => true,
+    }),
+    [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    ]
+  );
+
+  // Explicit PUPPETEER_EXECUTABLE_PATH uses only the configured path.
+  assert.deepEqual(
+    probe.browserExecutableCandidates({
+      env: {
+        PUPPETEER_EXECUTABLE_PATH: '/custom/chrome-headless-shell',
+        MERMAN_ALLOW_SYSTEM_BROWSER: '1',
+      },
+      platform: 'darwin',
+      existsSync: () => true,
+    }),
+    ['/custom/chrome-headless-shell']
+  );
+
+  // launchBrowser without opt-in only tries Puppeteer's bundled browser and never desktop Chrome/Edge.
+  const defaultAttempts = [];
+  await assert.rejects(
+    () =>
+      probe.launchBrowser(
+        {
+          async launch(options) {
+            defaultAttempts.push(options.executablePath || null);
+            throw new Error('bundled browser missing');
+          },
+        },
+        { headless: 'shell' },
+        { env: {}, platform: 'darwin', existsSync: () => true }
+      ),
+    /bundled browser missing/
+  );
+  assert.deepEqual(defaultAttempts, [null]);
+
+  // launchBrowser with explicit PUPPETEER_EXECUTABLE_PATH launches only that executable.
+  const configuredAttempts = [];
+  const launched = await probe.launchBrowser(
+    {
+      async launch(options) {
+        configuredAttempts.push(options.executablePath || null);
+        return { ok: true };
+      },
+    },
+    { headless: 'shell' },
+    {
+      env: { PUPPETEER_EXECUTABLE_PATH: '/custom/chrome-headless-shell' },
+      platform: 'darwin',
+      existsSync: (p) => p === '/custom/chrome-headless-shell',
+    }
+  );
+  assert.deepEqual(launched, { ok: true });
+  assert.deepEqual(configuredAttempts, ['/custom/chrome-headless-shell']);
+});

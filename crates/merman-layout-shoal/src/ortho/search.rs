@@ -6,7 +6,7 @@ use trails::TrailLookup;
 pub(super) use trails::Trails;
 
 use super::visibility::Grid;
-use super::{OrthoRequest, OrthoSegment, at, axis_id, other_axis, project};
+use super::{OrthoRequest, OrthoSegment, OrthogonalSpan, at, axis_id, other_axis, project};
 use crate::model::{Axis, Point, RoutePoint, Side};
 use crate::work::{LayoutError, LayoutResult, Work, WorkError, push, reserved};
 
@@ -23,6 +23,30 @@ fn turn(from: Option<Axis>, to: Option<Axis>) -> f64 {
     } else {
         0.0
     }
+}
+
+pub(super) fn path_cost(
+    path: &[RoutePoint],
+    span: OrthogonalSpan,
+    trails: &Trails,
+    work: &mut Work<'_>,
+) -> LayoutResult<f64> {
+    // Paths with a diagonal are direct polyline shortcuts.
+    if let [a, b] = path
+        && a.x != b.x
+        && a.y != b.y
+    {
+        return Ok(distance(at(*a), at(*b)));
+    }
+    let mut cost = 0.0;
+    let mut incoming = Some(span.start.1.axis());
+    OrthoSegment::visit_merged(path, work, |leg, work| {
+        cost +=
+            leg.max - leg.min + turn(incoming, Some(leg.axis)) + trails.cost(leg, None, work)?;
+        incoming = Some(leg.axis);
+        Ok(())
+    })?;
+    Ok(cost + turn(incoming, Some(span.end.1.axis())))
 }
 
 fn lower_bound(from: Point, to: Point, incoming: Option<Axis>, outgoing: Option<Axis>) -> f64 {
@@ -129,6 +153,7 @@ pub(super) fn quick(
     request: OrthoRequest,
     rays: [[OrthoSegment; 2]; 2],
     trails: &Trails,
+    require_separation: bool,
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<Quick>> {
     let (a, b) = (at(request.start), at(request.end));
@@ -163,6 +188,9 @@ pub(super) fn quick(
             .take(1 + usize::from(via.is_some()))
         {
             let leg = OrthoSegment::from_points(p, q).expect("nonzero orthogonal shortcut");
+            if require_separation && trails.blocks(leg, work)? {
+                return Ok(());
+            }
             let tc = trails.cost(leg, None, work)?;
             contested |= tc > 0.0;
             cost += tc;
@@ -268,8 +296,9 @@ impl Search {
             let incoming = AXES[state % 2];
             let current = grid.expand(node, work)?;
             let from = current.at;
+            let parent = best.parent.map(|parent| parent / 2);
             for (direction, next) in current.neighbors() {
-                if next == source {
+                if next == source || parent == Some(next) {
                     continue;
                 }
                 let axis = AXES[direction / 2];
@@ -377,8 +406,7 @@ impl Search {
             let (prev, p, next) = (triple[2], triple[1], triple[0]);
             let inc = OrthoSegment::from_points(prev, p).expect("path uses adjacent vertices");
             let out = OrthoSegment::from_points(p, next).expect("path uses adjacent vertices");
-            let reversal = inc.min.max(out.min) < inc.max.min(out.max);
-            if inc.axis != out.axis || reversal {
+            if inc.axis != out.axis {
                 push(&mut points, RoutePoint::new(p.x, p.y, inc.axis))?;
             }
         }

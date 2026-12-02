@@ -742,7 +742,14 @@ fn coincident_boundary_loop_routes_a_simple_ring_around_a_wall() {
     spec.label = Some(size(8.0, 4.0));
     let at = p(20.0, 10.0);
     let result = routes
-        .draw(0, &spec, [(at, Side::Right); 2], &options, &mut work)
+        .draw(
+            0,
+            &spec,
+            [(at, Side::Right); 2],
+            std::iter::empty(),
+            &options,
+            &mut work,
+        )
         .unwrap();
     check_path(&result.points, &[owner, obstacle]);
     check_simple_coincident_loop(&result, at, 10.0);

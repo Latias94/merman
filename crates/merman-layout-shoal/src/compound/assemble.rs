@@ -1,16 +1,14 @@
 use super::Pass;
 use super::hierarchy::Terminal;
-use super::solve::Frame;
+use super::solve::FrameView;
 use crate::work::{LayoutResult, Work, filled, reserved};
 use crate::{
     BorderStitch, EdgeGeometry, EdgeId, Endpoint, GroupGeometry, GroupId, LayoutError,
     LayoutOutput, LayoutStats, Point, Rect, RoutePoint, Side, TruncatedRoute, WorkError,
 };
-use std::rc::Rc;
-
 const PRECISION: LayoutError =
-    LayoutError::InvalidInput("compound coordinates exceed finite precision");
-const SEAM: LayoutError = LayoutError::InvalidInput("discontinuous compound border route");
+    LayoutError::Precision("compound coordinates exceed finite precision");
+const SEAM: LayoutError = LayoutError::Precision("discontinuous compound border route");
 
 fn translate(point: Point, origin: Point) -> LayoutResult<Point> {
     let moved = Point {
@@ -89,11 +87,7 @@ struct Coordinates {
 }
 
 impl Coordinates {
-    fn new(
-        ctx: &Pass<'_>,
-        frames: &[Option<Rc<Frame>>],
-        work: &mut Work<'_>,
-    ) -> LayoutResult<Self> {
+    fn new(ctx: &Pass<'_>, frames: FrameView<'_>, work: &mut Work<'_>) -> LayoutResult<Self> {
         let hierarchy = ctx.hierarchy;
         let mut groups = reserved(ctx.graph.groups.len())?;
         groups.extend(
@@ -116,11 +110,11 @@ impl Coordinates {
                 Vec::new()
             },
             groups,
-            origins: filled(frames.len(), Point::default())?,
+            origins: filled(hierarchy.levels.len(), Point::default())?,
             borders: filled(hierarchy.borders.len(), Point::default())?,
         };
         let root = ctx.graph.groups.len();
-        let root_frame = frames[root].as_ref().expect("solved root");
+        let root_frame = frames.get(root).expect("solved root");
         work.visit(ctx.graph.lane_order.len())?;
         for (&id, &(rect, title)) in ctx.graph.lane_order.iter().zip(&root_frame.lane_shells) {
             let group = &mut result.groups[id.0 as usize];
@@ -129,7 +123,7 @@ impl Coordinates {
         }
         for &id in &hierarchy.order {
             let level = &hierarchy.levels[id];
-            let frame = frames[id].as_ref().expect("solved level");
+            let frame = frames.get(id).expect("solved level");
             let origin = result.origins[id];
             work.visit(level.items.len() + level.ports.len() + 1)?;
             if level.items.len() != frame.items.len()
@@ -213,14 +207,14 @@ fn stitch(
     ctx: &Pass<'_>,
     path: &[(usize, usize)],
     coordinates: &Coordinates,
-    frames: &[Option<Rc<Frame>>],
+    frames: FrameView<'_>,
     stitches: &mut Vec<BorderStitch>,
     work: &mut Work<'_>,
 ) -> LayoutResult<EdgeGeometry> {
     let &(first_level, first_leg) = path
         .first()
         .ok_or(LayoutError::InvalidInput("missing compound route"))?;
-    let first = &frames[first_level].as_ref().expect("solved level").legs[first_leg];
+    let first = &frames.get(first_level).expect("solved level").legs[first_leg];
     let mut output = EdgeGeometry {
         points: Vec::new(),
         ports: first.ports,
@@ -233,7 +227,7 @@ fn stitch(
     };
     for &(level, slot) in path {
         let leg = &ctx.hierarchy.levels[level].legs[slot];
-        let part = &frames[level].as_ref().expect("solved level").legs[slot];
+        let part = &frames.get(level).expect("solved level").legs[slot];
         let origin = coordinates.origins[level];
         if part.points.len() < 2 {
             return Err(LayoutError::InvalidInput("incomplete compound route"));
@@ -303,12 +297,10 @@ fn stitch(
 
 pub(super) fn drawing(
     ctx: &Pass<'_>,
-    frames: &[Option<Rc<Frame>>],
+    frames: FrameView<'_>,
     work: &mut Work<'_>,
 ) -> LayoutResult<LayoutOutput> {
-    let root = frames[ctx.graph.groups.len()]
-        .as_ref()
-        .expect("solved root");
+    let root = frames.get(ctx.graph.groups.len()).expect("solved root");
     let coordinates = Coordinates::new(ctx, frames, work)?;
     let mut edges = reserved(ctx.graph.edges.len())?;
     let mut truncated_routes = Vec::new();
@@ -318,7 +310,7 @@ pub(super) fn drawing(
         truncated_border_ports: ctx.hierarchy.truncated,
         ..Default::default()
     };
-    for frame in frames.iter().flatten() {
+    for frame in frames.iter() {
         work.visit(1)?;
         stats.scc_cyclic_count = stats
             .scc_cyclic_count

@@ -17,12 +17,24 @@ pub struct NodeHint {
     pub position: Option<(shoal::PositionHint, u64)>,
 }
 
+#[derive(Clone, Copy)]
+pub struct GroupPackingHint {
+    pub ordinal: u32,
+    pub packing: shoal::PackingPolicy,
+}
+
 #[derive(Default)]
 pub struct Constraints<'a> {
     pub flow_relative_nodes: &'a [(usize, Axis)],
     pub edge_ports: &'a [(shoal::PortSideHint, shoal::PortSideHint)],
+    /// Shaft footprints in measured edge order, when the family reserves them at ports.
+    pub edge_shaft_widths: &'a [f64],
+    pub fit_width_node_outsets: &'a [[f64; 2]],
     /// Rank-only relations in the measured graph's node and group index space.
     pub rank_constraints: &'a [shoal::RankConstraint],
+    pub group_packing: &'a [GroupPackingHint],
+    /// Groups whose measured padding belongs to the author.
+    pub fixed_group_padding: &'a [u32],
     pub lane_order: &'a [u32],
     pub lane_boundaries: &'a [u32],
     pub capture_ranks: bool,
@@ -107,6 +119,10 @@ pub fn project_input(
         }
         Ok(spec)
     })?;
+    let outsets = placement.constraints.fit_width_node_outsets;
+    if !outsets.is_empty() {
+        graph.fit_width_node_outsets = project_rows(outsets.iter().copied(), work, Ok)?;
+    }
     work.charge_adapter(placement.constraints.flow_relative_nodes.len())?;
     for &(index, axis) in placement.constraints.flow_relative_nodes {
         let node = graph
@@ -133,6 +149,29 @@ pub fn project_input(
         spec.title_position = group.title_position;
         Ok(spec)
     })?;
+    work.charge_adapter(placement.constraints.fixed_group_padding.len())?;
+    for &ordinal in placement.constraints.fixed_group_padding {
+        work.charge_adapter(0)?;
+        let group = graph
+            .groups
+            .get_mut(ordinal as usize)
+            .ok_or_else(|| Error::InvalidModel {
+                message: "Shoal padding hint does not match a measured group occurrence".into(),
+            })?;
+        group.preserve_padding_in_fit_width = true;
+    }
+    work.charge_adapter(placement.constraints.group_packing.len())?;
+    for hint in placement.constraints.group_packing {
+        work.charge_adapter(0)?;
+        let group =
+            graph
+                .groups
+                .get_mut(hint.ordinal as usize)
+                .ok_or_else(|| Error::InvalidModel {
+                    message: "Shoal packing hint does not match a measured group occurrence".into(),
+                })?;
+        group.packing = Some(hint.packing);
+    }
     if !placement.constraints.rank_constraints.is_empty() {
         graph.rank_constraints = project_rows(
             placement.constraints.rank_constraints.iter().copied(),
@@ -161,6 +200,12 @@ pub fn project_input(
             message: "Shoal port hints do not match measured edge occurrences".into(),
         });
     }
+    let shaft_widths = placement.constraints.edge_shaft_widths;
+    if !shaft_widths.is_empty() && shaft_widths.len() != measured.edges.len() {
+        return Err(Error::InvalidModel {
+            message: "Shoal shaft widths do not match measured edge occurrences".into(),
+        });
+    }
     graph.edges = project_rows(measured.edges.iter().enumerate(), work, |(index, edge)| {
         let mut spec =
             shoal::EdgeSpec::new(project_endpoint(edge.source), project_endpoint(edge.target));
@@ -171,6 +216,7 @@ pub fn project_input(
         spec.end_label = edge.end_label;
         spec.start_marker = marker_metrics(edge.start_marker);
         spec.end_marker = marker_metrics(edge.end_marker);
+        spec.shaft_width = shaft_widths.get(index).copied().unwrap_or_default();
         spec.set_marker_runways([edge.start_marker, edge.end_marker].map(Marker::smooth_runway));
         if let Some(&(source, target)) = ports.get(index) {
             spec.source_port = source;

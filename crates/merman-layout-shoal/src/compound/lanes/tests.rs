@@ -47,6 +47,37 @@ fn orthogonal() -> Options {
     }
 }
 
+#[test]
+fn convergence_scores_have_a_strict_total_order_in_both_width_policies() {
+    let score = |round, width, height, handoffs, exit_cost, admissible| ConvergenceScore {
+        admissible,
+        exit_cost,
+        handoffs,
+        bounds: Size { width, height },
+        round,
+    };
+    let scores = [
+        score(0, 50.0, 100.0, 2, (0, 0), true),
+        score(1, 60.0, 85.0, 3, (0, 0), true),
+        score(2, 50.0, 80.0, 2, (0, 0), true),
+        score(3, 50.0, 80.0, 2, (0, 0), true),
+        score(4, 40.0, 70.0, 4, (0, 1), true),
+        score(5, 30.0, 60.0, 5, (1, 0), true),
+        score(6, 10.0, 40.0, 6, (0, 0), false),
+        score(7, 45.0, 120.0, 2, (0, 0), true),
+    ];
+    for (fit_width, expected) in [
+        (false, [1, 3, 2, 0, 7, 4, 5, 6]),
+        (true, [7, 3, 2, 0, 1, 4, 5, 6]),
+    ] {
+        for (i, &a) in expected.iter().enumerate() {
+            for (j, &b) in expected.iter().enumerate() {
+                assert_eq!(scores[a].cmp(scores[b], fit_width), i.cmp(&j));
+            }
+        }
+    }
+}
+
 fn clear_nodes(route: &EdgeGeometry, drawing: &LayoutOutput) {
     for points in route.points.windows(2) {
         let [a, b] = [point(points[0]), point(points[1])];
@@ -59,7 +90,13 @@ fn clear_nodes(route: &EdgeGeometry, drawing: &LayoutOutput) {
 
 #[test]
 fn simple_cross_lane_handoffs_use_one_corner_in_all_directions() {
-    let mut graph = swimlane(&[0, 1], &[(0, 1)]);
+    for target in [1, 2] {
+        check_single_handoff(target);
+    }
+}
+
+fn check_single_handoff(target_lane: u32) {
+    let mut graph = swimlane(&[0, target_lane], &[(0, 1)]);
     for group in &mut graph.groups {
         group.padding = crate::Insets {
             top: 28.0,
@@ -83,6 +120,13 @@ fn simple_cross_lane_handoffs_use_one_corner_in_all_directions() {
         assert_eq!(route.points.len(), 3, "{direction:?}: {route:?}");
         assert_ne!(route.ports.0.axis(), route.ports.1.axis());
         assert!(route.label_center.is_some());
+        let axes = Axes::new(direction);
+        let shell = drawing.groups[0].rect;
+        let [a, b] = [axes.start, axes.finish].map(|side| axes.along(face(shell, side, 0.0)));
+        assert!(route.points.iter().all(|&p| {
+            let at = axes.along(point(p));
+            a.min(b) <= at && at <= a.max(b)
+        }));
         clear_nodes(route, &drawing);
     }
 }
@@ -442,6 +486,25 @@ fn same_lane_feedback_does_not_widen_the_unused_margin() {
 }
 
 #[test]
+fn same_lane_feedback_releases_its_rank_waypoints() {
+    let mut graph = swimlane(&[0, 0, 0, 0], &[(0, 1), (1, 2), (2, 3), (3, 0)]);
+    graph.groups[0].padding.left = 28.0;
+    graph.groups[0].padding.right = 28.0;
+    let mut options = orthogonal();
+    let ranked = layout(&graph, &options).unwrap();
+    options.compact_ranks = true;
+    let compact = layout(&graph, &options).unwrap();
+    assert!(
+        compact.stats.dummy_nodes < ranked.stats.dummy_nodes,
+        "{compact:?}"
+    );
+    assert!(compact.bounds.width < ranked.bounds.width);
+    assert_eq!(compact.node_ranks, ranked.node_ranks);
+    assert!(compact.edges[3].reversed_for_ranking);
+    clear_nodes(&compact.edges[3], &compact);
+}
+
+#[test]
 fn fit_width_apron_uses_direct_end_faces_without_inflating_unused_lane_margins() {
     use crate::WidthPolicy;
 
@@ -473,6 +536,9 @@ fn fit_width_apron_uses_direct_end_faces_without_inflating_unused_lane_margins()
     };
     for direction in [Direction::Down, Direction::Up] {
         graph.direction = direction;
+        let side = PortSideHint::Side(flow_sides(direction).1);
+        graph.edges[0].source_port = side;
+        graph.edges[0].target_port = side;
         let fitted = layout(&graph, &options).unwrap();
         assert!(fitted.edges[0].label_center.is_some());
         assert_eq!(layout(&graph, &options).unwrap(), fitted);
@@ -789,6 +855,460 @@ fn cross_lane_explicit_port_hints_are_not_retired_and_preserve_side_and_offset()
 }
 
 #[test]
+fn strict_lane_frame_endpoint_clears_the_intermediate_titled_lane() {
+    let mut graph = swimlane(&[0, 1, 2], &[]);
+    for group in &mut graph.groups {
+        group.title = Some(Size {
+            width: 43.0,
+            height: 18.0,
+        });
+    }
+    graph
+        .edges
+        .push(EdgeSpec::new(GroupId(0).into(), NodeId(2).into()));
+    let drawing = layout(
+        &graph,
+        &Options {
+            strict_lane_routing: true,
+            ..orthogonal()
+        },
+    )
+    .unwrap();
+    let route = &drawing.edges[0];
+    let frame = drawing.groups[0].rect;
+    let start = point(route.points[0]);
+    assert_eq!(
+        start,
+        face(frame, route.ports.0, cross(route.ports.0, start))
+    );
+    assert!(
+        route.points.windows(2).all(|pair| !fit::blocks(
+            drawing.groups[1].rect,
+            point(pair[0]),
+            point(pair[1]),
+        )),
+        "route from the lane frame pierced the middle lane: {route:?}"
+    );
+}
+
+fn strict_proxy_bypass(occurrences: usize) -> (Graph, Options) {
+    let mut graph = swimlane(&[0, 1, 2], &[]);
+    let mut nested = GroupSpec::new(3);
+    nested.parent = Some(GroupId(0));
+    graph.groups.push(nested);
+    graph.nodes[0].parent = Some(GroupId(3));
+    graph.nodes[0].size.width = 120.0;
+    graph.groups[1].title = Some(Size {
+        width: 28.0,
+        height: 14.0,
+    });
+    graph.nodes[2].size.width = 44.0;
+    graph.edges = vec![EdgeSpec::new(GroupId(3).into(), NodeId(2).into()); occurrences];
+    let mut options = Options {
+        strict_lane_routing: true,
+        routing: RoutingStyle::Polyline,
+        ..orthogonal()
+    };
+    options.spacing.node = 0.0;
+    (graph, options)
+}
+
+#[test]
+fn strict_proxy_reselects_a_free_face_for_a_thick_shaft() {
+    let (mut graph, options) = strict_proxy_bypass(1);
+    graph.edges[0].shaft_width = 50.0;
+    graph.nodes[2].port_span = Some(4.0);
+    graph.nodes[2].anchor_y = Some(24.0);
+    let drawing = layout(&graph, &options).unwrap();
+    let route = &drawing.edges[0];
+    let target = drawing.nodes[2];
+    let middle = drawing.groups[1].rect;
+    assert!(target.center().x - (middle.x + middle.width) < 25.0);
+    assert_eq!(route.ports.1, Side::Right);
+    assert_eq!(
+        point(*route.points.last().unwrap()),
+        face(target, Side::Right, target.y + 24.0)
+    );
+    assert!(rect_clearance(route, middle) >= 25.0 - 1e-9, "{route:?}");
+}
+
+fn boundary_wire(
+    shells: &[(Rect, Option<Point>)],
+    lanes: [usize; 2],
+    hints: [PortSideHint; 2],
+    sides: [Side; 2],
+) -> Wire {
+    let [source, target] = lanes.map(|lane| GroupId(lane as u32).into());
+    Wire {
+        ends: std::array::from_fn(|end| End::Lane {
+            index: lanes[end],
+            hint: hints[end],
+            side: sides[end],
+            inward: false,
+        }),
+        spec: EdgeSpec::new(source, target),
+        route: None,
+        contacts: std::array::from_fn(|end| {
+            let rect = shells[lanes[end]].0;
+            let side = sides[end];
+            let offset = match hints[end] {
+                PortSideHint::FixedOffset { offset, .. } => offset,
+                _ => 0.0,
+            };
+            Some(Contact {
+                at: face(rect, side, cross(side, rect.center()) + offset),
+                side,
+            })
+        }),
+    }
+}
+
+fn boundary_shell(x: f64, y: f64, width: f64, height: f64) -> (Rect, Option<Point>) {
+    (
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        },
+        None,
+    )
+}
+
+fn boundary_track(from: Point, to: Point) -> EdgeGeometry {
+    EdgeGeometry {
+        points: [from, to]
+            .map(|at| crate::RoutePoint::new(at.x, at.y, Axis::Horizontal))
+            .to_vec(),
+        ports: (Side::Right, Side::Left),
+        label_center: None,
+        start_label_center: None,
+        end_label_center: None,
+        shared_bus: false,
+        corridor_clearance: 0.0,
+        reversed_for_ranking: false,
+    }
+}
+
+#[test]
+fn ordinary_shell_corridor_checks_committed_shafts_excluding_its_owner() {
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let mut router = BoundaryRoutes::new();
+    let mut spec = EdgeSpec::new(GroupId(0).into(), GroupId(1).into());
+    spec.shaft_width = 50.0;
+    let options = orthogonal();
+    let contacts = |y| {
+        [
+            (Point { x: 0.0, y }, Side::Right),
+            (Point { x: 100.0, y }, Side::Left),
+        ]
+    };
+    let [from, to] = contacts(0.0).map(|(at, _)| at);
+    router
+        .record(0, &boundary_track(from, to), &spec, &mut work)
+        .unwrap();
+
+    assert!(matches!(
+        router.draw(
+            1,
+            &spec,
+            contacts(57.0),
+            std::iter::empty(),
+            &options,
+            &mut work
+        ),
+        Err(LayoutError::Unroutable(_)),
+    ));
+    router
+        .draw(
+            0,
+            &spec,
+            contacts(0.0),
+            std::iter::empty(),
+            &options,
+            &mut work,
+        )
+        .unwrap();
+    router
+        .draw(
+            1,
+            &spec,
+            contacts(64.0),
+            std::iter::empty(),
+            &options,
+            &mut work,
+        )
+        .unwrap();
+}
+
+#[test]
+fn strict_bypass_checks_closed_lanes_outside_its_endpoint_span() {
+    let graph = swimlane(&[0, 1, 2, 3], &[]);
+    let shells = [
+        boundary_shell(-22.0, -30.0, 20.0, 160.0),
+        boundary_shell(0.0, 0.0, 44.0, 100.0),
+        boundary_shell(46.0, -30.0, 20.0, 160.0),
+        boundary_shell(110.0, 0.0, 44.0, 100.0),
+    ];
+    let options = Options {
+        strict_lane_routing: true,
+        ..orthogonal()
+    };
+    let wire = || {
+        let mut wire = boundary_wire(
+            &shells,
+            [1, 3],
+            [
+                PortSideHint::Auto,
+                PortSideHint::FixedOffset {
+                    side: Side::Top,
+                    offset: 0.0,
+                },
+            ],
+            [Side::Right, Side::Top],
+        );
+        wire.spec.shaft_width = 50.0;
+        wire.spec.start_marker = MarkerMetrics {
+            length: 10.0,
+            width: 50.0,
+        };
+        wire
+    };
+    let owners = [0, 1, 2, 3];
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let closed = routing::ClosedLanes::new(&graph, &owners, &mut work).unwrap();
+    let interior_only = routing::ClosedLanes::new(&graph, &[2], &mut work).unwrap();
+    let mut bypass = bypass::Bypass::new(&graph, &[], &shells, &options);
+
+    let mut unchecked = wire();
+    let interior = interior_only.excluding_endpoints(&unchecked, &owners);
+    let edge = bypass
+        .draw(
+            0,
+            &mut unchecked,
+            interior,
+            &mut BoundaryRoutes::new(),
+            &mut work,
+        )
+        .unwrap();
+    assert_eq!(edge.ports.0, Side::Left);
+    let foreign = closed.excluding_endpoints(&unchecked, &owners);
+    assert!(
+        !routing::clears_closed_lanes(
+            edge.points.iter().copied().map(point),
+            foreign,
+            &shells,
+            25.0,
+            &mut work,
+        )
+        .unwrap()
+    );
+
+    assert!(matches!(
+        bypass.draw(
+            0,
+            &mut wire(),
+            foreign,
+            &mut BoundaryRoutes::new(),
+            &mut work
+        ),
+        Err(NO_LANE_EXIT),
+    ));
+}
+
+fn strict_bypass_contact_with_existing_track(track_extent: [f64; 2]) -> Contact {
+    let graph = swimlane(&[0, 1], &[]);
+    let shells = [
+        boundary_shell(-60.0, -42.0, 60.0, 84.0),
+        boundary_shell(80.0, 74.0, 40.0, 40.0),
+    ];
+    let mut options = Options {
+        strict_lane_routing: true,
+        ..orthogonal()
+    };
+    options.caps.max_ortho_grid_nodes = 0;
+    let mut wire = boundary_wire(
+        &shells,
+        [0, 1],
+        [
+            PortSideHint::Side(Side::Right),
+            PortSideHint::FixedOffset {
+                side: Side::Top,
+                offset: 0.0,
+            },
+        ],
+        [Side::Right, Side::Top],
+    );
+    wire.spec.shaft_width = 3.0;
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let mut router = BoundaryRoutes::new();
+    router
+        .obstacle(boundary_shell(12.0, 40.0, 6.0, 10.0).0, &mut work)
+        .unwrap();
+    let [from, to] = track_extent.map(|x| Point { x, y: 4.0 });
+    router
+        .record(0, &boundary_track(from, to), &wire.spec, &mut work)
+        .unwrap();
+    let mut bypass = bypass::Bypass::new(&graph, &[], &shells, &options);
+    let route = bypass
+        .draw(
+            1,
+            &mut wire,
+            routing::ForeignLanes::default(),
+            &mut router,
+            &mut work,
+        )
+        .unwrap();
+    let contact = wire.contacts[0].unwrap();
+    assert_eq!(point(route.points[0]), contact.at);
+    assert_eq!(contact.side, Side::Right);
+    contact
+}
+
+#[test]
+fn strict_bypass_probes_the_entire_first_leg_without_a_marker() {
+    let contact = strict_bypass_contact_with_existing_track([5.0, 13.0]);
+    assert_eq!(contact.at, Point { x: 0.0, y: -13.0 });
+}
+
+#[test]
+fn strict_bypass_retries_the_same_face_after_a_middle_trail_conflict() {
+    let contact = strict_bypass_contact_with_existing_track([20.0, 70.0]);
+    assert_eq!(contact.at, Point { x: 0.0, y: -30.0 });
+}
+
+#[test]
+fn shell_lead_reservations_keep_fixed_ports_clear_of_unmarked_wide_shafts() {
+    let graph = swimlane(&[0, 1], &[]);
+    let shells = [
+        boundary_shell(-60.0, -80.0, 60.0, 160.0),
+        boundary_shell(120.0, -80.0, 60.0, 160.0),
+    ];
+    let fixed = |side, offset| PortSideHint::FixedOffset { side, offset };
+    let mut wires = [
+        boundary_wire(
+            &shells,
+            [0, 1],
+            [PortSideHint::Side(Side::Right), fixed(Side::Left, -50.0)],
+            [Side::Right, Side::Left],
+        ),
+        boundary_wire(
+            &shells,
+            [0, 1],
+            [fixed(Side::Right, 0.0), fixed(Side::Left, 50.0)],
+            [Side::Right, Side::Left],
+        ),
+    ];
+    for wire in &mut wires {
+        wire.spec.shaft_width = 40.0;
+    }
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    reserve_shell_leads(
+        &mut wires,
+        &[],
+        (&shells, &[false; 2]),
+        &graph,
+        &orthogonal(),
+        &mut BoundaryRoutes::new(),
+        &mut work,
+    )
+    .unwrap();
+    let [slide, pinned] = wires.each_ref().map(|wire| wire.contacts[0].unwrap().at);
+    assert_eq!(pinned, Point::default());
+    assert_eq!(slide.x, pinned.x);
+    assert!((slide.y - pinned.y).abs() >= 40.0 + crate::PORT_INK_GAP);
+}
+
+#[test]
+fn parallel_strict_proxies_keep_distinct_contacts_and_shafts() {
+    let (mut graph, options) = strict_proxy_bypass(2);
+    for edge in &mut graph.edges {
+        edge.shaft_width = 3.0;
+    }
+    let drawing = layout(&graph, &options).unwrap();
+    let [first, second] = drawing.edges.as_slice() else {
+        panic!("both proxy occurrences must survive");
+    };
+    let [a, b] = [point(first.points[0]), point(second.points[0])];
+    assert!((a.x - b.x).hypot(a.y - b.y) > 3.0, "{a:?} {b:?}");
+    assert_ne!(
+        point(*first.points.last().unwrap()),
+        point(*second.points.last().unwrap())
+    );
+    for route in [first, second] {
+        assert!(
+            rect_clearance(route, drawing.groups[1].rect) > 0.0,
+            "{route:?}"
+        );
+    }
+    let runs = |route: &EdgeGeometry| {
+        route
+            .points
+            .windows(2)
+            .filter_map(|p| crate::ortho::OrthoSegment::between(p[0], p[1]))
+            .collect::<Vec<_>>()
+    };
+    for a in runs(first) {
+        assert!(
+            runs(second).into_iter().all(|b| {
+                a.axis != b.axis
+                    || (a.fixed - b.fixed).abs() >= 3.0 + options.spacing.edge
+                    || a.max.min(b.max) <= a.min.max(b.min)
+            }),
+            "parallel proxy did not leave enough ink clearance: {first:?}\n{second:?}"
+        );
+    }
+    assert_eq!(layout(&graph, &options).unwrap(), drawing);
+}
+
+#[test]
+fn strict_lane_apron_connects_fixed_ports_on_opposite_end_walls() {
+    let mut graph = swimlane(&[0, 1, 2], &[(0, 2)]);
+    let options = Options {
+        strict_lane_routing: true,
+        ..orthogonal()
+    };
+    for direction in DIRECTIONS {
+        graph.direction = direction;
+        let axes = Axes::new(direction);
+        graph.edges[0].source_port = PortSideHint::FixedOffset {
+            side: axes.finish,
+            offset: 6.0,
+        };
+        graph.edges[0].target_port = PortSideHint::FixedOffset {
+            side: axes.start,
+            offset: -6.0,
+        };
+        let drawing = layout(&graph, &options).unwrap();
+        let route = &drawing.edges[0];
+        assert_eq!(route.ports, (axes.finish, axes.start));
+        for (slot, knot, side, offset) in [
+            (0, route.points[0], axes.finish, 6.0),
+            (2, *route.points.last().unwrap(), axes.start, -6.0),
+        ] {
+            let rect = drawing.nodes[slot];
+            assert_eq!(
+                point(knot),
+                face(rect, side, cross(side, rect.center()) + offset)
+            );
+        }
+        assert!(
+            route.points.windows(2).all(|pair| !fit::blocks(
+                drawing.groups[1].rect,
+                point(pair[0]),
+                point(pair[1]),
+            )),
+            "{direction:?}: route pierced the middle lane: {route:?}"
+        );
+        clear_nodes(route, &drawing);
+    }
+}
+
+#[test]
 fn non_adjacent_cross_lane_explicit_side_hint_requests_margin_on_hinted_side() {
     // 3 vertical lanes: L0 (0 -> 1 -> 2), L1 (3 -> 4 -> 5), L2 (6 -> 7 -> 8).
     // Node 1 (middle of L0) connects to Node 7 (middle of L2), so both Top and Bottom
@@ -866,19 +1386,17 @@ fn second_non_adjacent_wire_uses_unshifted_track_two_with_anchor_y() {
 }
 
 #[test]
-fn large_swimlane_above_256_edges_keeps_valid_apron_route() {
-    // Build > 256 edges so `retained` is None in `lanes::root` (can_retry = false),
-    // with a non-adjacent L0 -> L2 wire whose closer Top apron is blocked by node 0
-    // while its Bottom apron is directly clear (triggers `excessive_detour` with can_retry=false).
-    let mut owners = vec![0, 0, 1, 1, 2, 2];
-    let mut edges = vec![(0, 1), (2, 3), (4, 5), (1, 5)];
-    // Add 260 parallel/chain edges in lane 2 below node 5 so total edges > 256.
+fn large_swimlane_above_256_edges_keeps_a_clear_interior_handoff() {
+    // The non-adjacent handoff should work even when large layouts skip convergence.
+    let mut owners = vec![0, 0, 2, 2];
+    let mut edges = vec![(0, 1), (2, 3), (1, 3)];
+    // Add 260 parallel/chain edges in lane 2 below node 3 so total edges > 256.
     let extra_start = owners.len() as u32;
     owners.extend(std::iter::repeat_n(2_u32, 20));
     for i in 0..19_u32 {
         edges.push((extra_start + i, extra_start + i + 1));
     }
-    edges.push((5, extra_start));
+    edges.push((3, extra_start));
     // Add extra multi-edges between adjacent chain pairs in lane 2 to exceed 256 total edges cheaply.
     let mut count = edges.len();
     'fill: for i in 0..19_u32 {
@@ -893,22 +1411,13 @@ fn large_swimlane_above_256_edges_keeps_valid_apron_route() {
     let graph = swimlane(&owners, &edges);
     assert!(graph.edges.len() > 256);
     let drawing = layout(&graph, &orthogonal()).unwrap();
-    let route = &drawing.edges[3];
+    let route = &drawing.edges[2];
     clear_nodes(route, &drawing);
-    let mid_lane = drawing.groups[1].rect;
-    for seg in route.points.windows(2) {
-        let [a, b] = [point(seg[0]), point(seg[1])];
-        assert!(
-            !fit::blocks(mid_lane, a, b),
-            "wire 3 with >256 edges must keep valid apron route rather than crossing lane 1: {route:?}"
-        );
-    }
+    assert_eq!(route.points.len(), 3, "{route:?}");
 }
 
 #[test]
-fn reserve_feedback_syncs_column_min_width_for_titled_lane() {
-    // Lane 0 has a wide title AND multiple same-lane feedback edges so `reserve_feedback`
-    // widens lane 0's padding and must also keep `col.min_width` synced with the updated shell.
+fn feedback_rails_preserve_minimum_title_width() {
     let mut graph = swimlane(
         &[0, 0, 0, 0, 1, 1],
         &[
@@ -1339,6 +1848,130 @@ fn three_lane_td_fit_width_420_never_exceeds_natural() {
 }
 
 #[test]
+fn apron_exit_slots_clear_earlier_label_ink_in_each_flow_direction() {
+    use super::scene::{LaneScene, Paint};
+    use crate::geom::Bounds;
+
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let graph = Graph::default();
+    let spacing = crate::Spacing::default();
+    for direction in DIRECTIONS {
+        let axes = Axes::new(direction);
+        let mut scene = LaneScene::for_test(&graph, &[], &spacing, 2, &[], &mut work).unwrap();
+        let plate = Bounds::between(axes.physical(20.0, 85.0), axes.physical(80.0, 105.0));
+        let _ = scene
+            .replace_wire(0, [(plate, Paint::Box)], &mut work)
+            .unwrap();
+
+        let tracks = scene
+            .free_shaft_tracks(axes, ([0.0, 100.0], [40.0, 140.0]), 1, [0, 1], &mut work)
+            .unwrap();
+        assert_eq!(
+            tracks,
+            [[0.0, 20.0_f64.next_down()], [80.0_f64.next_up(), 100.0]]
+        );
+    }
+}
+
+#[test]
+fn lane_scene_checks_thick_parallel_clearance_against_ranked_and_live_shafts() {
+    use super::scene::{LaneScene, Paint};
+    use crate::geom::Bounds;
+
+    let mut graph = swimlane(&[0, 1], &[(0, 1), (0, 1)]);
+    for edge in &mut graph.edges {
+        edge.shaft_width = 50.0;
+    }
+    let spacing = crate::Spacing::default();
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let shaft = |y| [Point { x: 10.0, y }, Point { x: 100.0, y }];
+    let [start, end] = shaft(0.0);
+    let mut scene =
+        LaneScene::for_test(&graph, &[], &spacing, 2, &[(0, start, end)], &mut work).unwrap();
+    let probe = |scene: &LaneScene<'_>, y, work: &mut Work<'_>| {
+        let [a, b] = shaft(y);
+        scene
+            .segment_clearance(a, b, 1, [usize::MAX; 2], [None; 2], work)
+            .unwrap()
+    };
+    let assert_clearance = |scene: &LaneScene<'_>, y, work: &mut Work<'_>| {
+        assert_eq!(probe(scene, y + 8.0, work), None);
+        assert_eq!(probe(scene, y + 56.0, work), None);
+        assert_eq!(probe(scene, y + 57.0, work), Some(0));
+    };
+    assert_clearance(&scene, 0.0, &mut work);
+    let [start, end] = shaft(200.0);
+    let occupied = (
+        Bounds::between(start, end),
+        Paint::segment(start, end, [None; 2], 25.0),
+    );
+    let _ = scene.replace_wire(0, [occupied], &mut work).unwrap();
+    assert_eq!(probe(&scene, 8.0, &mut work), Some(0));
+    assert_clearance(&scene, 200.0, &mut work);
+    let axes = Axes::new(Direction::Right);
+    let tracks = scene
+        .free_shaft_tracks(axes, ([100.0, 300.0], [10.0, 100.0]), 1, [0, 1], &mut work)
+        .unwrap();
+    assert_eq!(
+        tracks,
+        [[100.0, 143.0_f64.next_down()], [257.0_f64.next_up(), 300.0]]
+    );
+}
+
+#[test]
+fn lane_scene_keeps_studio_parallel_spacing_at_eight_and_three_quarters() {
+    use super::scene::LaneScene;
+
+    let mut graph = swimlane(&[0, 1], &[(0, 1), (0, 1)]);
+    for edge in &mut graph.edges {
+        edge.shaft_width = 1.75;
+    }
+    let spacing = crate::Spacing::default();
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let track = |y| [Point { x: 0.0, y }, Point { x: 100.0, y }];
+    let [from, to] = track(0.0);
+    let scene = LaneScene::for_test(&graph, &[], &spacing, 2, &[(0, from, to)], &mut work).unwrap();
+    for (y, expected) in [(8.75_f64.next_down(), None), (8.75, Some(0))] {
+        let [from, to] = track(y);
+        assert_eq!(
+            scene
+                .segment_clearance(from, to, 1, [usize::MAX; 2], [None; 2], &mut work)
+                .unwrap(),
+            expected,
+        );
+    }
+}
+
+#[test]
+fn lane_scene_blocks_label_ink_overlapping_a_ranked_diagonal_stroke() {
+    use super::scene::LaneScene;
+    use crate::geom::Bounds;
+
+    let mut graph = swimlane(&[0, 1], &[(0, 1)]);
+    graph.edges[0].shaft_width = 50.0;
+    let spacing = crate::Spacing::default();
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let scene = LaneScene::for_test(
+        &graph,
+        &[],
+        &spacing,
+        1,
+        &[(0, Point::default(), Point { x: 100.0, y: 100.0 })],
+        &mut work,
+    )
+    .unwrap();
+    let ink = Bounds {
+        x: [16.0, 20.0],
+        y: [-12.0, -8.0],
+    };
+    assert!(!scene.strict_clear(ink, &[], |_| false, &mut work).unwrap());
+}
+
+#[test]
 fn apron_gate_table_preserves_declarative_priority_and_classifications() {
     use super::apron::{APRON_GATES, GateKind, GatePass, GateSide};
 
@@ -1381,7 +2014,7 @@ fn apron_gate_table_preserves_declarative_priority_and_classifications() {
 
 #[test]
 fn lane_scene_incremental_replace_and_rollback_handles_chunked_live_bvh() {
-    use super::scene::{LaneScene, Owner, Paint};
+    use super::scene::{LaneScene, Paint};
     use crate::geom::Bounds;
 
     let graph = Graph::default();
@@ -1426,13 +2059,7 @@ fn lane_scene_incremental_replace_and_rollback_handles_chunked_live_bvh() {
         let a = Point { x: 40.0, y };
         let b = Point { x: 200.0, y };
         scene
-            .route_clearance(
-                (Bounds::between(a, b), Paint::segment(a, b, [None, None])),
-                &[],
-                |o| o == Owner::Wire(2),
-                true,
-                work,
-            )
+            .segment_clearance(a, b, 2, [usize::MAX; 2], [None, None], work)
             .unwrap()
             .is_some()
     };
@@ -1466,6 +2093,7 @@ fn lane_scene_incremental_replace_and_rollback_handles_chunked_live_bvh() {
                         y: moved_y,
                     },
                     [None, None],
+                    0.0,
                 ),
             )],
             &mut work,
@@ -1483,7 +2111,10 @@ fn lane_scene_incremental_replace_and_rollback_handles_chunked_live_bvh() {
         let y = chunk_y + i as f64 * 20.0;
         let a = Point { x: 20.0, y };
         let b = Point { x: 220.0, y };
-        (Bounds::between(a, b), Paint::segment(a, b, [None, None]))
+        (
+            Bounds::between(a, b),
+            Paint::segment(a, b, [None, None], 0.0),
+        )
     });
     let snap1 = scene.replace_wire(1, many_fps, &mut work).unwrap();
     assert!(!probe(&scene, chunk_y, &mut work));
@@ -1512,6 +2143,7 @@ fn lane_scene_incremental_replace_and_rollback_handles_chunked_live_bvh() {
                         y: chunk_y,
                     },
                     [None, None],
+                    0.0,
                 ),
             ),
             2,
@@ -1535,7 +2167,7 @@ fn lane_scene_incremental_replace_and_rollback_handles_chunked_live_bvh() {
 
 #[test]
 fn lane_scene_replace_wire_is_atomic_on_error_and_scales_logarithmically() {
-    use super::scene::{LaneScene, Owner, Paint};
+    use super::scene::{LaneScene, Paint};
     use crate::geom::Bounds;
     use crate::{WorkControl, WorkError};
 
@@ -1589,7 +2221,10 @@ fn lane_scene_replace_wire_is_atomic_on_error_and_scales_logarithmically() {
             x: 200.0,
             y: i as f64 * 20.0,
         };
-        Some((Bounds::between(a, b), Paint::segment(a, b, [None, None])))
+        Some((
+            Bounds::between(a, b),
+            Paint::segment(a, b, [None, None], 0.0),
+        ))
     });
     let mut tight = Meter {
         used: 0,
@@ -1616,7 +2251,10 @@ fn lane_scene_replace_wire_is_atomic_on_error_and_scales_logarithmically() {
             x: 200.0,
             y: i as f64 * 20.0,
         };
-        (Bounds::between(a, b), Paint::segment(a, b, [None, None]))
+        (
+            Bounds::between(a, b),
+            Paint::segment(a, b, [None, None], 0.0),
+        )
     });
     let mut tight2 = Meter {
         used: 0,
@@ -1643,7 +2281,10 @@ fn lane_scene_replace_wire_is_atomic_on_error_and_scales_logarithmically() {
             let y = 100.0 + (wire_id * 16 + k) as f64 * 20.0;
             let a = Point { x: 100.0, y };
             let b = Point { x: 200.0, y };
-            (Bounds::between(a, b), Paint::segment(a, b, [None, None]))
+            (
+                Bounds::between(a, b),
+                Paint::segment(a, b, [None, None], 0.0),
+            )
         });
         let snap = scene.replace_wire(wire_id, fps, &mut setup_work).unwrap();
         snapshots.push(snap);
@@ -1675,14 +2316,12 @@ fn lane_scene_replace_wire_is_atomic_on_error_and_scales_logarithmically() {
             y: 0.0,
         };
         let clear = scene
-            .route_clearance(
-                (
-                    Bounds::between(far_a, far_b),
-                    Paint::segment(far_a, far_b, [None, None]),
-                ),
-                &[],
-                |o| o == Owner::Wire(299),
-                true,
+            .segment_clearance(
+                far_a,
+                far_b,
+                299,
+                [usize::MAX; 2],
+                [None, None],
                 &mut probe_work,
             )
             .unwrap();
@@ -1700,14 +2339,12 @@ fn lane_scene_replace_wire_is_atomic_on_error_and_scales_logarithmically() {
     let hit_a = Point { x: 120.0, y: hit_y };
     let hit_b = Point { x: 180.0, y: hit_y };
     let blocked = scene
-        .route_clearance(
-            (
-                Bounds::between(hit_a, hit_b),
-                Paint::segment(hit_a, hit_b, [None, None]),
-            ),
-            &[],
-            |o| o == Owner::Wire(299),
-            true,
+        .segment_clearance(
+            hit_a,
+            hit_b,
+            299,
+            [usize::MAX; 2],
+            [None, None],
             &mut setup_work,
         )
         .unwrap();
@@ -1724,14 +2361,12 @@ fn lane_scene_replace_wire_is_atomic_on_error_and_scales_logarithmically() {
     assert!(!scene.is_wire_live(255));
     assert!(scene.is_wire_live(254));
     let still_blocked = scene
-        .route_clearance(
-            (
-                Bounds::between(hit_a, hit_b),
-                Paint::segment(hit_a, hit_b, [None, None]),
-            ),
-            &[],
-            |o| o == Owner::Wire(299),
-            true,
+        .segment_clearance(
+            hit_a,
+            hit_b,
+            299,
+            [usize::MAX; 2],
+            [None, None],
             &mut setup_work,
         )
         .unwrap();

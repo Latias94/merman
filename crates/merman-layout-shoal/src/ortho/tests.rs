@@ -177,6 +177,28 @@ fn out_of_bounds_obstacles_do_not_add_vertices_to_a_guarded_span() {
 }
 
 #[test]
+fn implicit_search_window_saturates_without_losing_a_local_straight() {
+    let half = f64::MAX / 2.0;
+    let walls = [
+        rect(-f64::MAX, 10.0, half, 5.0),
+        rect(half, 10.0, half, 5.0),
+    ];
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let mut router =
+        OrthoRouter::new(&walls, 0.0, DEFAULT_MAX_ORTHO_GRID_NODES, &mut work).unwrap();
+    let req = request((0.0, 0.0), (1.0, 0.0));
+    for pad in [1.0, half] {
+        let window = router
+            .obstacles
+            .window(at(req.start), at(req.end), pad)
+            .unwrap();
+        assert_eq!(window.x, [-f64::MAX, f64::MAX]);
+    }
+    assert_eq!(draw(&mut router, req), Some(vec![req.start, req.end]));
+}
+
+#[test]
 fn scoped_events_keep_touching_rays_and_disjoint_runs_in_sweep_order() {
     let mut control = NoopWorkControl;
     let mut work = Work::new(&mut control);
@@ -376,6 +398,61 @@ fn a_crossing_at_a_grid_vertex_is_charged_in_both_directions() {
         assert_eq!(path.len(), 4, "{path:?}");
         assert!(path[1].y <= -1.0 || path[1].y >= 1.5, "{path:?}");
     }
+}
+
+#[test]
+fn search_cannot_avoid_crossing_cost_with_an_immediate_backtrack() {
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let obstacles = Obstacles::new(&[], &[], 0.0, &mut work).unwrap();
+    let bounds = Bounds::new(rect(-1.0, -100.0, 102.0, 200.0)).unwrap();
+    let req = request((0.0, 0.0), (100.0, 0.0));
+    let anchors = [at(req.start), at(req.end)];
+    let [start_rays, end_rays] =
+        anchors.map(|anchor| obstacles.rays(anchor, bounds, &mut work).unwrap().unwrap());
+    let mut rays = [start_rays[0], start_rays[1], end_rays[0], end_rays[1]];
+    let spur = [
+        OrthoSegment::between(point(50.0, 1.0), point(51.0, 1.0)).unwrap(),
+        OrthoSegment::between(point(50.0, 0.0), point(50.0, 1.0)).unwrap(),
+    ];
+    let mut grid = Grid::default();
+    let GridBuild::Ready(terminals) = grid
+        .build(
+            &spur,
+            &obstacles,
+            GridQuery {
+                bounds,
+                guarded: true,
+                anchors,
+                rays: &mut rays,
+                cap: DEFAULT_MAX_ORTHO_GRID_NODES,
+            },
+            &mut work,
+        )
+        .unwrap()
+    else {
+        panic!("expected both terminals on the visibility grid");
+    };
+    let mut trails = Trails::default();
+    for _ in 0..2 {
+        trails
+            .record(&[point(50.0, -1.0), point(50.0, 2.0)], &mut work)
+            .unwrap();
+    }
+    let goal = search::Goal::new(anchors[1], end_rays, req.end_side);
+    let (path, cost) = Search::default()
+        .route(
+            (&grid, terminals),
+            req,
+            &goal,
+            &trails,
+            (f64::INFINITY, usize::MAX, false),
+            &mut work,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(path, [req.start, req.end]);
+    assert_eq!(cost, 260.0);
 }
 
 #[test]
@@ -631,6 +708,92 @@ fn fixed_polyline_spans_take_a_clear_diagonal_and_keep_blocked_detours() {
         2.0,
     );
 }
+
+#[test]
+fn finite_obstacles_with_collapsed_extents_or_overflowing_halos_report_precision() {
+    let x = 2.0_f64.powi(54);
+    let spans = [OrthogonalSpan {
+        start: (point(x - 4.0, 0.0), Side::Right),
+        end: (point(x + 4.0, 8.0), Side::Left),
+    }];
+    let route = |wall, gap| {
+        route_fixed_spans(
+            &[wall],
+            None,
+            gap,
+            &spans,
+            RoutingStyle::Polyline,
+            &mut NoopWorkControl,
+        )
+    };
+    for wall in [rect(x, 0.0, 1.0, 8.0), rect(0.0, x, 8.0, 1.0)] {
+        assert_eq!(
+            route(wall, 0.0),
+            Err(LayoutError::Precision("unrepresentable rectangle extent"))
+        );
+    }
+    assert_eq!(
+        route(rect(f64::MAX * 0.75, 0.0, f64::MAX * 0.25, 8.0), 2.0e300),
+        Err(LayoutError::Precision("orthogonal obstacle halo overflow"))
+    );
+    assert!(matches!(
+        route(rect(x, 0.0, -1.0, 8.0), 0.0),
+        Err(LayoutError::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn polyline_shortcuts_distinguish_collapsed_crossings_from_exact_tangency() {
+    for reach in [20.0, 2.0_f64.powi(54), 1.0e200] {
+        let start = (point(-reach, -reach), Side::Right);
+        let end = (point(reach, reach), Side::Left);
+        for span in [
+            OrthogonalSpan { start, end },
+            OrthogonalSpan {
+                start: end,
+                end: start,
+            },
+        ] {
+            let route = |wall| {
+                route_fixed_spans(
+                    &[wall],
+                    None,
+                    0.0,
+                    &[span],
+                    RoutingStyle::Polyline,
+                    &mut NoopWorkControl,
+                )
+                .unwrap()
+                .pop()
+                .flatten()
+                .unwrap()
+            };
+            let blocker = rect(0.0, 0.0, 1.0, 1.0);
+            let detour = route(blocker);
+            assert!(detour.len() >= 3, "{detour:?}");
+            assert_clear(
+                &detour,
+                OrthoRequest {
+                    start: span.start.0,
+                    end: span.end.0,
+                    start_side: Some(span.start.1),
+                    end_side: Some(span.end.1),
+                    bounds: None,
+                },
+                &[blocker],
+                0.0,
+            );
+            let tangent = rect(1.0, 2.0, 1.0, 1.0);
+            assert_eq!(route(tangent), [span.start.0, span.end.0]);
+            assert!(Bounds::of(tangent).intersects_segment(
+                at(span.start.0),
+                at(span.end.0),
+                false
+            ));
+        }
+    }
+}
+
 #[test]
 fn clearance_only_obstacle_clips_rays_without_seeding_its_faces() {
     let guides = [rect(-1.0, 0.0, 2.0, 10.0)];

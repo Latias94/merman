@@ -25,9 +25,9 @@ mod css;
 use css::write_class_css;
 
 mod defs;
-#[cfg(feature = "layout-shoal")]
-pub use defs::class_canonical_marker;
 use defs::class_markers;
+#[cfg(feature = "layout-shoal")]
+pub use defs::{class_canonical_marker, class_native_canonical_marker};
 
 mod edge;
 

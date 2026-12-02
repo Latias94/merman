@@ -8,6 +8,7 @@ use merman_model::{MermaidConfig, OperationControl, OperationControlResult};
 pub(super) struct StateNodePresentation {
     pub dom_id: String,
     pub padding: Option<f64>,
+    pub padding_is_parser_default: bool,
     pub rx: Option<f64>,
     pub ry: Option<f64>,
     pub color_index: Option<usize>,
@@ -97,6 +98,7 @@ fn render_node_from_semantic(
         dir: node.dir,
         explicit_dir: node.explicit_dir,
         padding: presentation.padding,
+        padding_is_parser_default: presentation.padding_is_parser_default,
         rx: presentation.rx,
         ry: presentation.ry,
         shape: node.shape,

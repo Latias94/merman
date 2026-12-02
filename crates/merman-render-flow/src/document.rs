@@ -97,6 +97,37 @@ fn include_paint(bounds: DiagramBounds, paint: Option<Bounds>) -> DiagramBounds 
     )
 }
 
+/// Horizontal viewport allowances for native Shoal geometry outside its layout bounds.
+///
+/// The connector allowance is shared. Authored node strokes are accounted for at their
+/// positions in each candidate.
+#[cfg(feature = "layout-shoal")]
+#[doc(hidden)]
+pub fn shoal_viewport_x_insets(
+    theme: &crate::theme::FlowchartPreparedTheme,
+    diagram_padding: f64,
+    stroke_outset: f64,
+) -> [f64; 2] {
+    let Some(native) = theme.native.as_ref() else {
+        return [0.0; 2];
+    };
+    let depth =
+        merman_render_core::theme_svg::elevation::bounds(&native.elevation, kurbo::Rect::ZERO);
+    let stroke = stroke_outset.max(native.form.stroke_width / 2.0);
+    let look = &theme.compatibility.look;
+    let deferred_paint = look.is_neo() || look.is_hand_drawn();
+    let side = |depth: f64| {
+        if deferred_paint {
+            // The deferred document unions collected node ink with the padded body.
+            diagram_padding.max(depth).max(stroke)
+        } else {
+            // The rendered body includes native depth before the diagram padding.
+            (diagram_padding + depth).max(stroke)
+        }
+    };
+    [side(-depth.x0), side(depth.x1)]
+}
+
 fn flowchart_root_bounds(
     min_x: f64,
     min_y: f64,

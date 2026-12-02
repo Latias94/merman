@@ -1023,21 +1023,26 @@ pub(super) fn place(
                 if seat.is_none() && card_grid {
                     continue;
                 }
+                let half = [
+                    size.width / 2.0 + scene.clearance,
+                    size.height / 2.0 + scene.clearance,
+                ];
                 let y = bounds.y[1] - context.metrics.margin() - size.height / 2.0;
-                let [lo, hi] = bounds.x;
-                let inset = size.width / 2.0 + scene.clearance;
+                let [lo, hi] = [bounds.x[0] + half[0], bounds.x[1] - half[0]];
                 let preferred_x = route
                     .points
                     .first()
                     .zip(route.points.last())
-                    .map_or(lo.midpoint(hi), |(a, b)| a.x.midpoint(b.x));
-                if seat.is_none() && lo + inset <= hi - inset {
+                    .map_or(bounds.x[0].midpoint(bounds.x[1]), |(a, b)| {
+                        a.x.midpoint(b.x)
+                    });
+                if seat.is_none() && lo <= hi {
                     let line = SeatLine {
                         axis: 0,
-                        span: [lo + inset, hi - inset],
+                        span: [lo, hi],
                         cross: y,
                         anchor_cross: y,
-                        half: [inset, size.height / 2.0 + scene.clearance],
+                        half,
                     };
                     seat = scene
                         .closest_seat(
@@ -1049,9 +1054,30 @@ pub(super) fn place(
                             work,
                         )?
                         .map(|x| Point { x, y });
+                    if seat.is_none() && scope != root && spec.source == spec.target {
+                        // Another loop caption can occupy the bottom row of the shared band.
+                        let x = preferred_x.clamp(lo, hi);
+                        let line = SeatLine {
+                            axis: 1,
+                            span: [bounds.y[0] + half[1], y],
+                            cross: x,
+                            anchor_cross: x,
+                            half,
+                        };
+                        seat = scene
+                            .closest_seat(
+                                line,
+                                y,
+                                SeatMode::Detached,
+                                edge,
+                                &mut scratch.blocked,
+                                work,
+                            )?
+                            .map(|y| Point { x, y });
+                    }
                 }
                 let at = seat.unwrap_or(Point {
-                    x: preferred_x.max(inset),
+                    x: preferred_x.max(half[0]),
                     y: bottom + scene.clearance + size.height / 2.0,
                 });
                 let ink = Bounds::centered(at, size);

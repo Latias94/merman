@@ -28,6 +28,22 @@ pub(crate) struct ScopeHints<'a> {
     pub(crate) split_incoming_ports: &'a [usize],
     pub(crate) width_turn_groups: &'a [GroupDirectionHint],
     pub(crate) adaptive_centered_titles: bool,
+    pub(crate) preserve_node_spacing_in_fit_width: bool,
+    pub(crate) preserve_rank_spacing_in_fit_width: bool,
+    pub(crate) preserve_group_padding_in_fit_width: bool,
+    pub(crate) turned_vertical_rank_spacing: Option<f64>,
+    pub(crate) strict_lane_routing: bool,
+}
+
+impl ScopeHints<'_> {
+    pub(crate) fn configure(self, options: &mut shoal::Options) {
+        options.group_policy.adaptive_centered_titles = self.adaptive_centered_titles;
+        options.preserve_node_spacing_in_fit_width = self.preserve_node_spacing_in_fit_width;
+        options.preserve_rank_spacing_in_fit_width = self.preserve_rank_spacing_in_fit_width;
+        options.preserve_group_padding_in_fit_width = self.preserve_group_padding_in_fit_width;
+        options.turned_vertical_rank_spacing = self.turned_vertical_rank_spacing;
+        options.strict_lane_routing = self.strict_lane_routing;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -49,7 +65,7 @@ pub(crate) fn solve(
     work: &mut OperationLayoutWorkControl,
 ) -> Result<super::ir::SolvedGraph> {
     let mut options = placement.options_for(measured);
-    options.group_policy.adaptive_centered_titles = hints.adaptive_centered_titles;
+    hints.configure(&mut options);
     #[cfg(all(
         test,
         feature = "diagram-flowchart",

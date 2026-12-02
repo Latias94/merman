@@ -251,11 +251,23 @@ pub fn block_render_marked_edge_points(
     style: Option<EdgeStyle>,
     marker_theme: BlockEdgeMarkerTheme,
 ) -> BlockEdgePoints {
-    let data_points = match (
-        shape_geometries_by_id.get(edge.start.as_str()),
-        shape_geometries_by_id.get(edge.end.as_str()),
-    ) {
-        (Some(from), Some(to)) => {
+    let shapes = shape_geometries_by_id
+        .get(edge.start.as_str())
+        .zip(shape_geometries_by_id.get(edge.end.as_str()))
+        .map(|(&from, &to)| [from, to]);
+    block_render_marked_edge_points_for_shapes(edge, layout_edge, shapes, style, marker_theme)
+}
+
+#[doc(hidden)]
+pub fn block_render_marked_edge_points_for_shapes(
+    edge: &BlockEdge,
+    layout_edge: &LayoutEdge,
+    shapes: Option<[&BlockShapeGeometry; 2]>,
+    style: Option<EdgeStyle>,
+    marker_theme: BlockEdgeMarkerTheme,
+) -> BlockEdgePoints {
+    let data_points = match shapes {
+        Some([from, to]) => {
             let mid = layout_edge.points.get(1).cloned().unwrap_or(LayoutPoint {
                 x: from.allocated.x + (to.allocated.x - from.allocated.x) / 2.0,
                 y: from.allocated.y + (to.allocated.y - from.allocated.y) / 2.0,

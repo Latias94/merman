@@ -58,7 +58,9 @@ use crate::{
 #[cfg(feature = "layout-shoal")]
 use crate::{
     node_geometry::PreparedFlowchartNodeGeometry,
-    style::node::{RectangleRadiusSources, prepare_shoal_rectangle_radii},
+    style::node::{
+        RectangleRadiusSources, prepare_shoal_rectangle_radii, stroke::NodeStrokeClassStyles,
+    },
 };
 use crate::{
     node_inventory::flowchart_node_theme_ordinals,
@@ -86,12 +88,17 @@ pub struct MeasuredNode {
 }
 
 #[cfg(feature = "layout-shoal")]
-impl MeasuredNode {
-    fn widen_decision(&mut self, padding: f64) {
-        let (w, h) = (self.label.width + padding, self.label.height + padding);
-        self.width = w + 1.6 * h;
-        self.height = w / 1.6 + h;
-    }
+pub struct ShoalMeasuredNode {
+    pub node: MeasuredNode,
+    pub rectangle_radii: Option<(f64, f64)>,
+    /// The effective authored stroke on the measured body used by native FitWidth.
+    pub authored_stroke: Option<kurbo::Stroke>,
+}
+
+#[cfg(feature = "layout-shoal")]
+pub(crate) fn decision_dimensions(width: f64, height: f64, padding: f64) -> (f64, f64) {
+    let (w, h) = (width + padding, height + padding);
+    (w + 1.6 * h, w / 1.6 + h)
 }
 
 pub struct FlowchartMeasurement<'a> {
@@ -104,6 +111,10 @@ pub struct FlowchartMeasurement<'a> {
     math_renderer: Option<&'a (dyn MathRenderer + Send + Sync)>,
     svg_label_sidecar: Option<&'a FlowchartSvgLabelSidecarBuilder>,
     edge_style_plan: &'a FlowchartEdgeStylePlan,
+    #[cfg(feature = "layout-shoal")]
+    shoal_stroke_classes: std::cell::RefCell<NodeStrokeClassStyles<'a>>,
+    #[cfg(feature = "layout-shoal")]
+    shoal_local_styles: std::cell::RefCell<FlowchartNodeClassStyles<'a>>,
     shoal_svg_node_wrapping: bool,
     math_theme_ordinals: std::cell::OnceCell<rustc_hash::FxHashMap<&'a str, usize>>,
     pub settings: FlowchartLayoutSettings,
@@ -135,6 +146,14 @@ impl<'a> FlowchartMeasurement<'a> {
             math_renderer,
             svg_label_sidecar,
             edge_style_plan,
+            #[cfg(feature = "layout-shoal")]
+            shoal_stroke_classes: std::cell::RefCell::new(NodeStrokeClassStyles::new(
+                class_defs.source(),
+            )),
+            #[cfg(feature = "layout-shoal")]
+            shoal_local_styles: std::cell::RefCell::new(FlowchartNodeClassStyles::new(
+                class_defs.source(),
+            )),
             shoal_svg_node_wrapping: false,
             math_theme_ordinals: Default::default(),
             settings,
@@ -405,56 +424,97 @@ impl<'a> FlowchartMeasurement<'a> {
     }
 
     #[cfg(feature = "layout-shoal")]
-    pub fn node_with_rectangle_radii(
+    pub fn shoal_node(
         &self,
         node: &FlowNode,
         owner: FlowchartSvgLabelOwner,
         direction: &str,
         shape: FlowchartShape,
-        theme: &FlowchartPreparedTheme,
+        (theme, fit_width): (&FlowchartPreparedTheme, bool),
         mut charge: impl FnMut(usize) -> Result<()>,
-    ) -> Result<(MeasuredNode, Option<(f64, f64)>)> {
-        if !matches!(
+    ) -> Result<ShoalMeasuredNode> {
+        let rectangle = matches!(
             shape,
             FlowchartShape::Process | FlowchartShape::RoundedRectangle
-        ) {
-            let decision = theme.native.is_some() && shape == FlowchartShape::Diamond;
-            let mut node = self.node_with_style_observer(
-                node,
-                owner,
-                direction,
-                (
-                    LabelMinimum::Canonical {
-                        natural_decision: decision,
-                    },
-                    Some(theme),
-                ),
-                charge,
-                |_| {},
-            )?;
-            if decision {
-                node.widen_decision(self.settings.node_padding);
-            }
-            return Ok((node, None));
-        }
-        let mut sources = RectangleRadiusSources::default();
-        let measured = self.node_with_style_observer(
+        );
+        let native = theme.native.is_some();
+        let agentflow = self.model.keyword == "agentflow-beta";
+        let minimum = LabelMinimum::shoal_flowchart(self.effective_config, native, agentflow);
+        let mut radii = RectangleRadiusSources::default();
+        let mut measured = self.node_with_style_observer(
             node,
             owner,
             direction,
-            (LabelMinimum::Mermaid, Some(theme)),
+            (minimum, Some(theme)),
             &mut charge,
-            |declaration| sources.observe(declaration),
+            |declaration| {
+                if rectangle {
+                    radii.observe(declaration);
+                }
+            },
         )?;
-        let radii = prepare_shoal_rectangle_radii(
-            shape,
-            sources,
-            theme,
-            &self.root,
-            self.class_defs,
-            charge,
-        )?;
-        Ok((measured, radii))
+        let authored_stroke = if native && fit_width {
+            self.shoal_node_stroke(node, shape, &theme.compatibility, &mut charge)?
+        } else {
+            None
+        };
+        let rectangle_radii = if rectangle {
+            prepare_shoal_rectangle_radii(shape, radii, theme, &self.root, self.class_defs, charge)?
+        } else {
+            None
+        };
+        if native && shape == FlowchartShape::Diamond {
+            (measured.width, measured.height) = decision_dimensions(
+                measured.label.width,
+                measured.label.height,
+                self.settings.node_padding,
+            );
+        } else if native
+            && agentflow
+            && shape == FlowchartShape::LeanRight
+            && node.classes.iter().any(|class| class == "af-kind-input")
+            && !self
+                .effective_config
+                .explicit_config_owns_path("flowchart.padding")
+        {
+            // The lean shape reserves one padding unit across both ends of the label.
+            // Give each end a full unit and preserve the horizontal room inside the slant.
+            let extra = self.settings.node_padding.max(0.0);
+            measured.width += extra;
+            measured.height += extra;
+        }
+        Ok(ShoalMeasuredNode {
+            node: measured,
+            rectangle_radii,
+            authored_stroke,
+        })
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    fn shoal_node_stroke(
+        &self,
+        node: &FlowNode,
+        shape: FlowchartShape,
+        compatibility: &crate::theme::FlowchartCompatibilityBinding,
+        mut charge: impl FnMut(usize) -> Result<()>,
+    ) -> Result<Option<kurbo::Stroke>> {
+        let defs = self.class_defs.source();
+        if defs.is_empty() && node.styles.is_empty() {
+            return Ok(None);
+        }
+        let assigned = flowchart_effective_node_class_names(defs, &node.classes)
+            .filter_map(|class| defs.get(class))
+            .flatten();
+        for style in assigned.chain(&node.styles) {
+            charge(style.len().div_ceil(16).max(1))?;
+        }
+        let local = self
+            .shoal_local_styles
+            .borrow_mut()
+            .compile(&node.classes, &node.styles, true);
+        self.shoal_stroke_classes
+            .borrow_mut()
+            .shoal_pen(node, shape, &local, compatibility, charge)
     }
 
     fn node_with_style_observer(
@@ -562,7 +622,18 @@ impl<'a> FlowchartMeasurement<'a> {
             label_min_width_with_value(
                 raw_label,
                 node.layout_shape.as_deref(),
-                self.min_node_width,
+                LabelMinimum::dimension_floor(
+                    self.effective_config,
+                    self.min_node_width,
+                    theme.is_some_and(|theme| theme.native.is_some())
+                        // Along a flat row these widths add to the flow depth. Vertical
+                        // ranks and compound scopes use box width for branch and boundary
+                        // clearance, including clearance from narrower sibling boxes.
+                        && matches!(direction, "LR" | "RL")
+                        && self.model.subgraphs.is_empty()
+                        && self.settings.node_wrap_mode != WrapMode::HtmlLike
+                        && crate::shapes::is_flowchart_process_shape(shape),
+                ),
                 minimum,
             ),
             None,

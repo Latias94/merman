@@ -1,6 +1,7 @@
 use std::ops::ControlFlow::{Break, Continue};
 
 use kurbo::{BezPath, Line, ParamCurve, ParamCurveNearest, PathSeg, Point, Rect, Vec2};
+use merman_layout_shoal::card_grid::CardGridGeometryProfile;
 use merman_layout_shoal::geom::{Bounds, BoundsIndex, Bvh, BvhEntry};
 use merman_render_core::text::line_break::split_mermaid_common_br_lines;
 use merman_render_graph::c4::{
@@ -57,10 +58,10 @@ impl RelationLabel {
         )
     }
 
-    pub(super) fn size(&self, shaft_outset: f64) -> Size {
+    pub(super) fn size(&self) -> Size {
         Size {
-            width: self.ink.width() + 2.0 * shaft_outset,
-            height: self.ink.height() + 2.0 * shaft_outset,
+            width: self.ink.width(),
+            height: self.ink.height(),
         }
     }
 
@@ -259,8 +260,8 @@ impl<'a> ShaftIndex<'a> {
                     return Ok(Break(()));
                 }
                 if Some(edge) != owner && rects_touch(region, shaft.bounds) {
-                    work.charge_adapter(shaft.segments.len())?;
                     for segment in &shaft.segments {
+                        work.charge_adapter(1)?;
                         if rects_touch(region, segment.bounds) && blocks(segment, work)? {
                             return Ok(Break(()));
                         }
@@ -284,6 +285,21 @@ impl<'a> ShaftIndex<'a> {
             .map(|segment| segment.path.nearest(center, 1e-3).distance_sq)
             .fold(f64::INFINITY, f64::min)
             .sqrt())
+    }
+
+    fn nearest_run(
+        &self,
+        edge: usize,
+        at: Point,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<Option<(&ShaftSegment, Point)>> {
+        let segments = &self.shafts[edge].segments;
+        work.charge_adapter(segments.len())?;
+        Ok(segments
+            .iter()
+            .map(|segment| (segment, segment.path.nearest(at, 1e-3)))
+            .min_by(|(_, a), (_, b)| a.distance_sq.total_cmp(&b.distance_sq))
+            .map(|(segment, near)| (segment, segment.path.eval(near.t))))
     }
 
     fn blocks_caption(
@@ -344,70 +360,91 @@ pub(super) fn reseat(
     routes: &mut [super::PaintedRelation],
     shafts: &ShaftIndex<'_>,
     obstacles: Vec<Rect>,
-    horizontal: Option<[f64; 2]>,
+    (horizontal, scene_height): (Option<[f64; 2]>, f64),
+    profile: CardGridGeometryProfile,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<bool> {
     let hard = build_index(obstacles, |rect| *rect, work)?;
     work.charge_adapter(routes.len())?;
-    let mut needs_seat = false;
+    let compact = profile != CardGridGeometryProfile::Classic;
     let mut placed = BoundsIndex::default();
-    for (edge, route) in routes.iter_mut().enumerate() {
-        let Some(label) = &mut route.label else {
-            continue;
-        };
-        let scene = SeatScene {
-            hard: &hard,
-            placed: &placed,
-            shafts,
-            horizontal,
-        };
-        let offset = label.preferred_offset;
-        let mut shifted = false;
-        if offset != Vec2::ZERO {
-            // Reserve only the measured text in the grid. A caption may already sit beside
-            // its shaft, so allow one caption footprint of reach for the authored seat.
-            work.charge_adapter(1)?;
-            let clearance = shafts.stroke_outset + SHAFT_CLEARANCE;
-            let reach = label.ink.width().hypot(label.ink.height()) + clearance;
-            let candidate = label.ink + offset;
-            if candidate.is_finite() && scene.can_seat(edge, candidate, Some(reach), work)? {
-                label.translate(offset);
-                shifted = true;
+    let mut seat = |edge: usize,
+                    route: &mut super::PaintedRelation,
+                    recover: bool,
+                    work: &mut OperationLayoutWorkControl|
+     -> Result<bool> {
+        if let Some(label) = route.label.as_mut() {
+            if compact && label.ink.height() > scene_height {
+                route.seated = false;
+                return Ok(false);
+            }
+            let scene = SeatScene {
+                hard: &hard,
+                placed: &placed,
+                shafts,
+                horizontal,
+            };
+            if !recover || compact {
+                route.seated = scene.preferred_seat(edge, label, route.seated, compact, work)?;
+            }
+            if recover
+                && !route.seated
+                && let Some(shift) = scene.find_seat(
+                    edge,
+                    label.ink,
+                    compact.then_some(label.preferred_offset),
+                    work,
+                )?
+            {
+                label.translate(shift);
+                route.seated = true;
+            }
+            if route.seated {
+                placed
+                    .insert(bounds(label.ink), work)
+                    .map_err(|error| work.map_shoal_error(error))?;
             }
         }
-        route.seated = shifted || route.seated && scene.can_seat(edge, label.ink, None, work)?;
-        if route.seated {
-            placed
-                .insert(bounds(label.ink), work)
-                .map_err(|error| work.map_shoal_error(error))?;
+        Ok(route.label.is_none() || route.seated)
+    };
+    if !compact {
+        // Keep the grid seats in relation order before filling the remaining seats.
+        let mut needs_seat = false;
+        for (edge, route) in routes.iter_mut().enumerate() {
+            needs_seat |= !seat(edge, route, false, work)?;
         }
-        needs_seat |= !route.seated;
-    }
-    if !needs_seat {
-        return Ok(false);
+        if !needs_seat {
+            return Ok(false);
+        }
+        let mut exterior = false;
+        for (edge, route) in routes.iter_mut().enumerate() {
+            work.charge_adapter(1)?;
+            if !route.seated {
+                exterior |= !seat(edge, route, true, work)?;
+            }
+        }
+        return Ok(exterior);
     }
 
+    let mut order = work.try_vec_with_capacity(routes.len())?;
+    for (edge, route) in routes.iter().enumerate() {
+        if let Some(label) = &route.label {
+            let span = shafts.shafts[edge].bounds;
+            let room = (span.width() / label.ink.width().max(1.0))
+                .max(span.height() / label.ink.height().max(1.0));
+            order.push((room, edge));
+        }
+    }
+    // Short relationships have fewer alternatives if another caption occupies the only
+    // usable pocket along their shaft. Seat them ahead of routes with room to slide.
+    let passes = order.len().checked_ilog2().map_or(0, |n| n as usize + 1);
+    work.charge_adapter(work.checked_mul(order.len(), passes)?)?;
+    order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+
     let mut exterior = false;
-    for (edge, route) in routes.iter_mut().enumerate() {
+    for (_, edge) in order {
         work.charge_adapter(1)?;
-        let Some(label) = route.label.as_mut().filter(|_| !route.seated) else {
-            continue;
-        };
-        let scene = SeatScene {
-            hard: &hard,
-            placed: &placed,
-            shafts,
-            horizontal,
-        };
-        let Some(shift) = scene.find_seat(edge, label.ink, work)? else {
-            exterior = true;
-            continue;
-        };
-        label.translate(shift);
-        route.seated = true;
-        placed
-            .insert(bounds(label.ink), work)
-            .map_err(|error| work.map_shoal_error(error))?;
+        exterior |= !seat(edge, &mut routes[edge], true, work)?;
     }
     Ok(exterior)
 }
@@ -520,6 +557,37 @@ struct SeatScene<'a> {
 }
 
 impl SeatScene<'_> {
+    fn preferred_seat(
+        &self,
+        edge: usize,
+        label: &mut PlacedRelationLabel,
+        seated: bool,
+        compact: bool,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<bool> {
+        let offset = label.preferred_offset;
+        if offset != Vec2::ZERO {
+            // An authored shift can move a caption that already sits beside its shaft.
+            work.charge_adapter(1)?;
+            let clearance = self.shafts.stroke_outset + SHAFT_CLEARANCE;
+            let reach = label.ink.width().hypot(label.ink.height()) + clearance;
+            let candidate = label.ink + offset;
+            if candidate.is_finite() && self.can_seat(edge, candidate, Some(reach), work)? {
+                label.translate(offset);
+                return Ok(true);
+            }
+        }
+        if compact
+            && seated
+            && self.horizontal.is_some()
+            && let Some(shift) = self.fitted_inline_shift(edge, label.ink, work)?
+        {
+            label.translate(shift);
+            return Ok(true);
+        }
+        Ok(seated && self.can_seat(edge, label.ink, None, work)?)
+    }
+
     fn can_seat(
         &self,
         edge: usize,
@@ -540,14 +608,39 @@ impl SeatScene<'_> {
                 .blocks_caption(edge, ink, None, max_distance, work)?)
     }
 
-    fn find_seat(
+    fn fitted_inline_shift(
         &self,
         edge: usize,
         ink: Rect,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<Option<Vec2>> {
+        // On a folded vertical run, use the shaft's column when it has a clear cutout.
+        // Keeping the existing row avoids moving the text away from the kernel's seat.
+        let center = ink.center();
+        if let Some((segment, anchor)) = self.shafts.nearest_run(edge, center, work)?
+            && segment.bounds.height() > segment.bounds.width()
+        {
+            let shift = Vec2::new(anchor.x - center.x, 0.0);
+            if shift.x.abs() >= ink.width() / 2.0 && self.can_seat(edge, ink + shift, None, work)? {
+                return Ok(Some(shift));
+            }
+        }
+        Ok(None)
+    }
+
+    fn find_seat(
+        &self,
+        edge: usize,
+        ink: Rect,
+        preferred_offset: Option<Vec2>,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<Option<Vec2>> {
         let segments = &self.shafts.shafts[edge].segments;
-        let preferred = ink.center();
+        let center = ink.center();
+        let preferred = center
+            + preferred_offset
+                .filter(|offset| offset.hypot() <= ink.width().hypot(ink.height()))
+                .unwrap_or(Vec2::ZERO);
         let clearance = self.shafts.stroke_outset + SHAFT_CLEARANCE;
         let dx = ink.width() / 2.0 + clearance;
         let dy = ink.height() / 2.0 + clearance;
@@ -560,10 +653,10 @@ impl SeatScene<'_> {
         let mut blocker: Option<Rect> = None;
         let mut probe = |anchor: Point, offset: Vec2, work: &mut OperationLayoutWorkControl| {
             work.charge_adapter(1)?;
-            let mut shift = anchor + offset - preferred;
+            let mut shift = anchor + offset - center;
             let host_distance = if let Some([lo, hi]) = x_range {
                 shift.x = shift.x.clamp(lo, hi);
-                (preferred + shift - anchor).hypot()
+                (center + shift - anchor).hypot()
             } else {
                 offset.hypot()
             };
@@ -592,13 +685,7 @@ impl SeatScene<'_> {
 
         // Most marginal seats can stay on their original run. Probe it before sweeping
         // the whole relationship, and stop as soon as a caption is clear of its peers.
-        work.charge_adapter(segments.len())?;
-        let nearest = segments
-            .iter()
-            .map(|segment| (segment, segment.path.nearest(preferred, 1e-3)))
-            .min_by(|(_, a), (_, b)| a.distance_sq.total_cmp(&b.distance_sq));
-        if let Some((segment, nearest)) = nearest {
-            let anchor = segment.path.eval(nearest.t);
+        if let Some((segment, anchor)) = self.shafts.nearest_run(edge, preferred, work)? {
             let shoulder = side_offset(segment.bounds, preferred, anchor, dx, dy) / 2.0;
             for offset in [shoulder, Vec2::ZERO, -shoulder] {
                 if let Some(shift) = probe(anchor, offset, work)? {
@@ -669,6 +756,70 @@ impl SeatScene<'_> {
                     if let Some(shift) = probe(anchor, offset, work)? {
                         return Ok(Some(shift));
                     }
+                }
+            }
+        }
+        if preferred_offset.is_none() {
+            return Ok(None);
+        }
+        // The room beside a short run can be divided by a through shaft. Try the open
+        // side of the terminal card, where the caption can still be nearest this run.
+        let mut terminals = [(segments.first(), true), (segments.last(), false)];
+        let distance = |(segment, start): (Option<&ShaftSegment>, bool)| {
+            segment.map_or(f64::INFINITY, |segment| {
+                let anchor = if start {
+                    segment.path.start()
+                } else {
+                    segment.path.end()
+                };
+                (preferred - anchor).hypot2()
+            })
+        };
+        if distance(terminals[1]) < distance(terminals[0]) {
+            terminals.swap(0, 1);
+        }
+        for (segment, start) in terminals {
+            let Some(segment) = segment else { continue };
+            let [anchor, peer] = if start {
+                [segment.path.start(), segment.path.end()]
+            } else {
+                [segment.path.end(), segment.path.start()]
+            };
+            let (along, across) = if segment.bounds.width() >= segment.bounds.height() {
+                (
+                    Vec2::new(dx / 4.0 * (anchor.x - peer.x).signum(), 0.0),
+                    Vec2::new(0.0, dy),
+                )
+            } else {
+                (
+                    Vec2::new(0.0, dy / 4.0 * (anchor.y - peer.y).signum()),
+                    Vec2::new(dx, 0.0),
+                )
+            };
+            for direction in [-1.0, 1.0] {
+                work.charge_adapter(1)?;
+                let mut offset = along + direction * across;
+                let at = ink + (anchor + offset - center);
+                if let Some(obstacle) = hard_overlap(self.hard, at, work)? {
+                    let distance = if across.x == 0.0 {
+                        if direction < 0.0 {
+                            at.y1 - obstacle.y0
+                        } else {
+                            obstacle.y1 - at.y0
+                        }
+                    } else if direction < 0.0 {
+                        at.x1 - obstacle.x0
+                    } else {
+                        obstacle.x1 - at.x0
+                    };
+                    let reach = across.x + across.y;
+                    if distance > 2.0 * reach {
+                        continue;
+                    }
+                    offset += direction * (distance + SHAFT_CLEARANCE) / reach * across;
+                }
+                if let Some(shift) = probe(anchor, offset, work)? {
+                    return Ok(Some(shift));
                 }
             }
         }
@@ -830,7 +981,17 @@ mod tests {
         let shafts = ShaftIndex::new(&paths, 0.5, &mut work).unwrap();
         let ink = Rect::new(2.0, 4.0, 6.0, 6.0);
         let mut routes = [initial_caption(ink)];
-        assert!(!reseat(&mut routes, &shafts, Vec::new(), None, &mut work).unwrap());
+        assert!(
+            !reseat(
+                &mut routes,
+                &shafts,
+                Vec::new(),
+                (None, f64::INFINITY),
+                CardGridGeometryProfile::Native,
+                &mut work
+            )
+            .unwrap()
+        );
         let caption = routes[0].label.as_ref().unwrap().ink;
         assert_ne!(caption, ink);
         assert!(
@@ -859,7 +1020,17 @@ mod tests {
         );
         let mut routes = [initial_caption(first), initial_caption(second)];
 
-        assert!(!reseat(&mut routes, &shafts, Vec::new(), None, &mut work).unwrap());
+        assert!(
+            !reseat(
+                &mut routes,
+                &shafts,
+                Vec::new(),
+                (None, f64::INFINITY),
+                CardGridGeometryProfile::Native,
+                &mut work
+            )
+            .unwrap()
+        );
         let [first, second] = routes.map(|route| route.label.unwrap().ink);
         assert_eq!(first.intersect(second).area(), 0.0);
         assert!(
@@ -877,13 +1048,33 @@ mod tests {
         let ink = Rect::new(3.0, -1.0, 7.0, 1.0);
         let obstacle = Rect::new(2.0, -4.0, 9.0, 4.0);
         let mut routes = [initial_caption(ink)];
-        assert!(!reseat(&mut routes, &shafts, vec![obstacle], None, &mut work).unwrap());
+        assert!(
+            !reseat(
+                &mut routes,
+                &shafts,
+                vec![obstacle],
+                (None, f64::INFINITY),
+                CardGridGeometryProfile::Native,
+                &mut work
+            )
+            .unwrap()
+        );
         let caption = routes[0].label.as_ref().unwrap().ink;
         assert_eq!(caption.intersect(obstacle).area(), 0.0);
 
         let wall = Rect::new(-30.0, -10.0, 40.0, 10.0);
         let mut routes = [initial_caption(ink)];
-        assert!(reseat(&mut routes, &shafts, vec![wall], None, &mut work).unwrap());
+        assert!(
+            reseat(
+                &mut routes,
+                &shafts,
+                vec![wall],
+                (None, f64::INFINITY),
+                CardGridGeometryProfile::Native,
+                &mut work
+            )
+            .unwrap()
+        );
         assert!(!routes[0].seated);
     }
 
@@ -896,7 +1087,17 @@ mod tests {
         let mut work = constrained_work();
         let shafts = ShaftIndex::new(&paths, 0.5, &mut work).unwrap();
         let mut routes = [initial_caption(Rect::new(3.0, -1.0, 7.0, 1.0))];
-        assert!(!reseat(&mut routes, &shafts, Vec::new(), None, &mut work).unwrap());
+        assert!(
+            !reseat(
+                &mut routes,
+                &shafts,
+                Vec::new(),
+                (None, f64::INFINITY),
+                CardGridGeometryProfile::Native,
+                &mut work
+            )
+            .unwrap()
+        );
         let caption = routes[0].label.as_ref().unwrap();
         assert_eq!(caption.ink.intersect(marker).area(), 0.0);
     }
@@ -918,12 +1119,66 @@ mod tests {
             horizontal: None,
         };
         let ink = Rect::new(3.0, -1.0, 7.0, 1.0);
-        assert!(scene.find_seat(0, ink, &mut work).unwrap().is_none());
+        assert!(
+            scene
+                .find_seat(0, ink, Some(Vec2::ZERO), &mut work)
+                .unwrap()
+                .is_none()
+        );
 
         let bounded = SeatScene {
             horizontal: Some([0.0, 10.0]),
             ..scene
         };
-        assert!(bounded.find_seat(0, ink, &mut work).unwrap().is_none());
+        assert!(
+            bounded
+                .find_seat(0, ink, Some(Vec2::ZERO), &mut work)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn c4_caption_can_use_the_clear_pocket_beyond_a_terminal_card() {
+        let shaft = |a, b| {
+            let segment = ShaftSegment::new(PathSeg::Line(Line::new(a, b)));
+            PaintedShaft {
+                bounds: segment.bounds,
+                segments: vec![segment],
+                markers: [None; 2],
+            }
+        };
+        let paths = [
+            shaft((0.0, 0.0), (160.0, 0.0)),
+            shaft((74.0, -150.0), (74.0, 150.0)),
+            shaft((-107.0, -150.0), (-107.0, 150.0)),
+            shaft((245.0, -150.0), (245.0, 150.0)),
+        ];
+        let mut work = constrained_work();
+        let shafts = ShaftIndex::new(&paths, 0.5, &mut work).unwrap();
+        let cards = vec![
+            Rect::new(-216.0, -43.0, 0.0, 43.0),
+            Rect::new(160.0, -43.0, 376.0, 43.0),
+        ];
+        let mut routes = [initial_caption(Rect::new(20.0, -27.5, 140.0, 27.5))];
+
+        assert!(
+            !reseat(
+                &mut routes,
+                &shafts,
+                cards,
+                (None, f64::INFINITY),
+                CardGridGeometryProfile::Native,
+                &mut work
+            )
+            .unwrap()
+        );
+        let ink = routes[0].label.as_ref().unwrap().ink;
+        assert!(ink.y0 >= 43.0 || ink.y1 <= -43.0);
+        assert!(
+            !shafts
+                .blocks_caption(0, ink, None, None, &mut work)
+                .unwrap()
+        );
     }
 }

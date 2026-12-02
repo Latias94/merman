@@ -104,6 +104,9 @@ pub struct StateDiagramRenderNode {
     pub explicit_dir: Option<bool>,
     #[serde(default)]
     pub padding: Option<f64>,
+    /// True when `padding` comes from the parser's default. Direct models leave this false.
+    #[serde(skip)]
+    pub padding_is_parser_default: bool,
     #[serde(default)]
     pub rx: Option<f64>,
     #[serde(default)]

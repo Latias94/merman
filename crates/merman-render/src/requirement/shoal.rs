@@ -255,6 +255,15 @@ fn solve<'id>(
     (capture_ranks, viewport_x_outset): (bool, f64),
     work: &mut OperationLayoutWorkControl,
 ) -> Result<(SolvedGraph, crate::layout_frame::GraphPlacement)> {
+    // Every Requirement relation has a caption. Vertical ranks need room for its height and
+    // the marker while leaving a visible run of the dashed shaft.
+    let default_vertical_rank_spacing = (execution
+        .is_some_and(|run| run.native_family_theme().is_some())
+        && !graph.edges.is_empty())
+    .then_some(72.0);
+    let authored_spacing = execution
+        .and_then(|run| run.presentation_config)
+        .map(|config| RequirementConfigView::new(config).shoal_authored_spacing());
     placement::solve(
         graph,
         node_ids,
@@ -264,6 +273,8 @@ fn solve<'id>(
             allow_turn: true,
             capture_ranks,
             viewport_x_outset,
+            default_vertical_rank_spacing,
+            authored_spacing,
             ..Default::default()
         },
         work,

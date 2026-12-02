@@ -34,7 +34,7 @@ pub(crate) struct FlowchartRootPaint<'a, 'data> {
     pub step_badges: &'a StepBadges<'a>,
     pub depth_filters: merman_render_core::theme_svg::elevation::DepthFilters,
     #[cfg(feature = "canonical-edge-paint")]
-    pub(in crate::svg) node_paint: Option<NodePaintBounds>,
+    pub(in crate::svg) node_paint: Option<NodePaintBounds<'data>>,
     #[cfg(feature = "canonical-edge-paint")]
     pub(in crate::svg) cluster_paint: ViewportSolver<'data>,
 }

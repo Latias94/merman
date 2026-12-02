@@ -24,12 +24,17 @@ pub(super) fn automatic_caption(
         return None;
     }
     let native = ctx.native?;
-    TransparentCanvasCaption::resolve(
-        native.form.edge_label_bg,
-        ctx.canvas?,
-        surface,
-        native.caption_theme_surface,
-    )
+    // Swimlane budgets an Auto backing before the caption has an anchor. For gradient
+    // canvases, use the same representative color that seeds container sampling.
+    let (mode, canvas) = if ctx.swimlane_layout.is_some() {
+        (
+            super::swimlane::label_backing(ctx).mode(),
+            ctx.canvas.unwrap_or(native.canvas),
+        )
+    } else {
+        (native.form.edge_label_bg, ctx.canvas?)
+    };
+    TransparentCanvasCaption::resolve(mode, canvas, surface, native.caption_theme_surface)
 }
 
 fn stroke_outset(ctx: &FlowchartRenderCtx<'_>, key: FlowchartEdgeKey) -> Result<Option<f64>> {
@@ -47,10 +52,13 @@ pub(super) fn applies(ctx: &FlowchartRenderCtx<'_>, services: &FlowchartSvgServi
         return false;
     }
     if let Some(native) = ctx.native {
-        return native.form.edge_label_bg == EdgeLabelBackground::Transparent
-            || automatic_caption(ctx, Color::TRANSPARENT).is_some()
-            || (native.form.edge_label_bg == EdgeLabelBackground::Canvas
-                && ctx.canvas.is_some_and(|canvas| canvas.channels()[3] == 0));
+        let mode = if ctx.swimlane_layout.is_some() {
+            super::swimlane::label_backing(ctx).mode()
+        } else {
+            native.form.edge_label_bg
+        };
+        return transparent_backing_needs_cutout(mode, ctx.canvas)
+            || automatic_caption(ctx, Color::TRANSPARENT).is_some();
     }
     if ctx.diagram_type == "agentflow" {
         return false;
@@ -65,6 +73,12 @@ pub(super) fn applies(ctx: &FlowchartRenderCtx<'_>, services: &FlowchartSvgServi
             Paint::LinearGradient(_) => None,
         })
         .is_some_and(|canvas| canvas.channels()[3] == 0)
+}
+
+fn transparent_backing_needs_cutout(mode: EdgeLabelBackground, canvas: Option<Color>) -> bool {
+    mode == EdgeLabelBackground::Transparent
+        || (mode == EdgeLabelBackground::Canvas
+            && canvas.is_some_and(|canvas| canvas.channels()[3] == 0))
 }
 
 pub(super) fn protects_group_titles(ctx: &FlowchartRenderCtx<'_>) -> bool {
@@ -205,4 +219,38 @@ pub(crate) fn write_attribute(
     id: super::document_ids::FlowchartDocumentId<'_>,
 ) {
     cutout::write_reference(out, format_args!("{id}-label-cutout"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{edge_labels::SwimlaneLabelBacking, theme::FlowchartPreparedTheme};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
+
+    #[test]
+    fn a_fully_transparent_swimlane_pill_cuts_the_shaft() {
+        let theme = ThemeCompiler::new()
+            .compile_preset(BuiltinPreset::Studio, None)
+            .unwrap();
+        let mut native = FlowchartPreparedTheme::resolve(
+            &serde_json::Value::Null,
+            Some(theme.family("swimlane")),
+            None,
+        )
+        .native
+        .unwrap();
+        native.form.edge_label_bg = EdgeLabelBackground::Pill;
+        let cuts = |native: &_| {
+            let backing = SwimlaneLabelBacking::resolve(Some(native), "", false);
+            transparent_backing_needs_cutout(backing.mode(), None)
+        };
+        let border = native.border;
+        native.node = Color::TRANSPARENT;
+        assert!(!cuts(&native));
+        native.border = Color::TRANSPARENT;
+        assert!(cuts(&native));
+        native.border = border;
+        native.form.edge_label_bg = EdgeLabelBackground::Transparent;
+        assert!(cuts(&native));
+    }
 }

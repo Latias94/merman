@@ -5,7 +5,9 @@ use std::borrow::Cow;
 use super::super::*;
 use crate::node_body::RoughBacking;
 use crate::shapes::FlowchartShape;
-use crate::style::node::label_over_node_fill;
+use crate::style::node::{
+    label_over_node_fill, node_wrapper_assigned_classes, node_wrapper_class_for_look,
+};
 use merman_render_core::config::DiagramLook;
 use merman_render_core::svg_output::timing::RenderTiming;
 use merman_render_core::theme_svg::edge_label_background::{adaptive_text_ink, literal_fill};
@@ -146,7 +148,7 @@ pub(in crate::svg) fn render_node_with_paint(
     details: &mut FlowchartRenderDetails,
     div_style_scratch: &mut String,
     #[cfg(feature = "canonical-edge-paint")] paint: Option<(
-        &mut paint_bounds::NodePaintBounds,
+        &mut paint_bounds::NodePaintBounds<'_>,
         kurbo::Vec2,
     )>,
 ) -> merman_render_core::Result<()> {
@@ -185,15 +187,8 @@ pub(in crate::svg) fn render_node_with_paint(
             message: format!("missing prepared Flowchart DOM id for node `{node_id}`"),
         }
     })?;
-    let class_attr_base = if look.is_hand_drawn() {
-        match resolved.class_attr_base {
-            "node default" => "rough-node default",
-            "node" => "rough-node",
-            other => other,
-        }
-    } else {
-        resolved.class_attr_base
-    };
+    let class_attr_base =
+        node_wrapper_class_for_look(resolved.class_attr_base, look.is_hand_drawn());
     let wrapped_in_a = resolved.wrapped_in_a;
     let href = resolved.href.as_ref();
     let target = resolved.target;
@@ -205,19 +200,18 @@ pub(in crate::svg) fn render_node_with_paint(
     let node_classes = resolved.node_classes;
     let bpmn_classes = crate::bpmn::BpmnShape::resolve(shape).map(|shape| shape.classes());
     let color_slot = super::super::agentflow::container_color_slot(ctx, node_id);
-
-    let empty_classes: &[String] = &[];
-    let node_classes_for_wrapper = match shape {
-        // Mermaid flowchart-v2 start/stop nodes do not carry classDef classes on the wrapper.
-        // Styling is applied via inline styles on the shape paths (stop) or ignored (start).
-        "sm-circ" | "small-circle" | "start" | "fr-circ" | "framed-circle" | "stop" => {
-            empty_classes
+    let prepared = ctx.prepared_nodes.node(node_id).ok_or_else(|| {
+        merman_render_core::Error::InvalidModel {
+            message: format!("Flowchart node `{node_id}` has no prepared terminal style"),
         }
-        _ => node_classes,
-    };
-    let wrapper_classes =
-        helpers::NodeWrapperClasses::new(class_attr_base, node_classes_for_wrapper)
-            .with_extra(bpmn_classes);
+    })?;
+    let selection = &prepared.selection;
+
+    let wrapper_classes = helpers::NodeWrapperClasses::new(
+        class_attr_base,
+        node_wrapper_assigned_classes(shape, node_classes),
+    )
+    .with_extra(bpmn_classes);
     helpers::open_node_wrapper(
         out,
         helpers::NodeWrapperAttrs {
@@ -233,19 +227,14 @@ pub(in crate::svg) fn render_node_with_paint(
             tooltip,
             look: look.as_str(),
             color_slot,
+            native_agentflow_border: selection.agentflow_border(),
             canonical_stadium: canonical_shape == Some(FlowchartShape::Stadium),
         },
     );
     ctx.checkpoint_emit()?;
 
     let style_start = timing.start();
-    let prepared = ctx.prepared_nodes.node(node_id).ok_or_else(|| {
-        merman_render_core::Error::InvalidModel {
-            message: format!("Flowchart node `{node_id}` has no prepared terminal style"),
-        }
-    })?;
     let compiled_styles = &prepared.source;
-    let selection = &prepared.selection;
     let native_fill_style = selection.inline_style();
     let style = native_fill_style.unwrap_or(&compiled_styles.node_style);
     if let Some(s) = style_start {
@@ -425,7 +414,14 @@ pub(in crate::svg) fn render_node_with_paint(
             use merman_render_core::number_format::canonicalize_number;
 
             let at = kurbo::Vec2::new(canonicalize_number(x), canonicalize_number(y));
-            paint.include_rectangle(ctx, rect, root + at, style, suppress_look_filter)?;
+            paint.include_rectangle(
+                ctx,
+                rect,
+                root + at,
+                style,
+                suppress_look_filter,
+                wrapper_classes,
+            )?;
         } else {
             paint.include_node(ctx, &out.as_str()[start..], root)?;
         }

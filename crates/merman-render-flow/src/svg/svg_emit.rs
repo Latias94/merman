@@ -202,7 +202,14 @@ pub fn render_parity(
                 || diagram_type == "swimlane"
                     && (ctx.layout.route_contract.is_layered()
                         || ctx.layout.route_contract.layout_fallback().is_some());
-            let collect_node_paint = collects_node_paint(ctx);
+            // Native Classic includes depth in the padded base bounds. Authored node strokes
+            // can still extend past that viewport and need the same post-emission union.
+            let collect_node_paint = collects_node_paint(ctx)
+                || (ctx.native.is_some()
+                    && ctx.layout.route_contract.is_canonical_axis()
+                    && (!model.class_defs.is_empty()
+                        || model.nodes.iter().any(|node| !node.styles.is_empty())
+                        || model.subgraphs.iter().any(|group| !group.styles.is_empty())));
             let collect_rough_clusters = cfg!(feature = "canonical-edge-paint")
                 && ctx.layout.route_contract.is_canonical_axis()
                 && ctx.compatibility.look.is_hand_drawn();
@@ -254,7 +261,9 @@ pub fn render_parity(
                         step_badges: &step_badges,
                         depth_filters: Default::default(),
                         #[cfg(feature = "canonical-edge-paint")]
-                        node_paint: collect_node_paint.then(|| NodePaintBounds::new(ctx)),
+                        node_paint: collect_node_paint
+                            .then(|| NodePaintBounds::new(ctx))
+                            .transpose()?,
                         #[cfg(feature = "canonical-edge-paint")]
                         cluster_paint: ViewportSolver::new(ctx.work_meter),
                     };

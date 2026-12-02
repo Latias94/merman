@@ -251,6 +251,7 @@ fn reverse_topological_pull_tightens_loose_blocks_and_uses_physical_margins() {
     let blocks = Blocks {
         root: vec![0, 1, 2, 3, 2],
         shift: vec![0.0, 0.0, 0.0, 0.0, 3.0],
+        ..Blocks::default()
     };
     let ext = [(5.0, 12.0), (9.0, 3.0), (8.0, 5.0), (3.0, 5.0), (6.0, 4.0)];
     for right in [false, true] {
@@ -279,6 +280,77 @@ fn reverse_topological_pull_tightens_loose_blocks_and_uses_physical_margins() {
     assert_eq!(extents(&g, &c, &opts, 0), (node, node + 22.0));
     assert_eq!(extents(&g, &c, &opts, 1), (node + 12.0, node));
     assert_eq!(extents(&g, &c, &opts, 2), (label, label));
+}
+
+#[test]
+fn a_parallel_fixed_port_bundle_uses_its_weighted_offset_in_every_sweep() {
+    let g = expanded(
+        &[&[0], &[1]],
+        &[Kind::Node; 2],
+        &[(0, 1), (0, 1), (0, 1), (0, 1), (0, 1)],
+    );
+    let source = [10., 16., 25., 34., 38.];
+    let target = [7., 17., 13., 35., 40.];
+    let source_roles = [End::Held; 5];
+    let target_roles = [End::Held, End::Held, End::Held, End::Held, End::Arrives];
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    for top_down in [true, false] {
+        let (list, peer, own, other, own_roles, peer_roles) = if top_down {
+            (
+                &g.pred,
+                &g.from,
+                &target,
+                &source,
+                &target_roles,
+                &source_roles,
+            )
+        } else {
+            (
+                &g.succ,
+                &g.to,
+                &source,
+                &target,
+                &source_roles,
+                &target_roles,
+            )
+        };
+        for right in [true, false] {
+            let sweep = Sweep {
+                pos: &[0, 0],
+                blocked: &[false, false, false, true, false],
+                lists: list,
+                peer,
+                own_offset: own,
+                peer_offset: other,
+                fixed: Some(FixedPorts {
+                    own: own_roles,
+                    peer: peer_roles,
+                    weights: &[4., 1., 1., 10., 10.],
+                }),
+                lanes: None,
+            };
+            let mut blocks = Blocks::default();
+            sweep
+                .align(&g.layers, top_down, right, &mut blocks, &mut work)
+                .unwrap();
+            assert_eq!(blocks.shift[1] - blocks.shift[0], 3.0);
+
+            // Offsets 3 and 12 delimit the weighted median interval. Keep the chosen
+            // occurrence (12) rather than moving both attachments out of alignment.
+            let tied = Sweep {
+                fixed: Some(FixedPorts {
+                    own: own_roles,
+                    peer: peer_roles,
+                    weights: &[1., 1., 2., 10., 10.],
+                }),
+                ..sweep
+            };
+            tied.align(&g.layers, top_down, right, &mut blocks, &mut work)
+                .unwrap();
+            assert_eq!(blocks.shift[1] - blocks.shift[0], 12.0);
+        }
+    }
 }
 
 #[test]

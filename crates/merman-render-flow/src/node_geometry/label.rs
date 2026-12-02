@@ -12,6 +12,36 @@ pub(crate) enum LabelMinimum {
     Canonical { natural_decision: bool },
 }
 
+impl LabelMinimum {
+    pub(crate) fn canonical(natural_decision: bool) -> Self {
+        Self::Canonical { natural_decision }
+    }
+
+    pub(crate) fn shoal_flowchart(
+        config: &PresentationConfig,
+        native: bool,
+        agentflow: bool,
+    ) -> Self {
+        // Agentflow keeps its semantic decision sizing. Flowchart's natural decision is
+        // a theme default that yields to an authored label minimum, including zero.
+        Self::canonical(
+            native && (agentflow || !config.explicit_config_owns_path("flowchart.minNodeWidth")),
+        )
+    }
+
+    pub(crate) fn dimension_floor(
+        config: &PresentationConfig,
+        configured: f64,
+        native_svg_process: bool,
+    ) -> f64 {
+        if native_svg_process && !config.explicit_config_owns_path("flowchart.minNodeWidth") {
+            24.0
+        } else {
+            configured
+        }
+    }
+}
+
 pub(crate) fn configured_min_node_width(config: &(impl ConfigLookup + ?Sized)) -> f64 {
     config_f64(config, &["flowchart", "minNodeWidth"])
         .unwrap_or(0.0)
@@ -106,5 +136,58 @@ pub fn flowchart_node_svg_width_mode(
         FlowchartSvgWidthMode::ComputedLength
     } else {
         FlowchartSvgWidthMode::Bbox
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merman_model::resources::InputResourcePolicy;
+    use merman_model::{MermaidConfig, OperationControl};
+
+    #[test]
+    fn native_canonical_floor_preserves_explicit_min_node_width() {
+        let config = PresentationConfig::empty_object();
+        assert_eq!(LabelMinimum::dimension_floor(&config, 120.0, true), 24.0);
+        assert_eq!(LabelMinimum::dimension_floor(&config, 120.0, false), 120.0);
+        assert_eq!(
+            label_min_width_with_value(
+                "Ready?",
+                Some("diamond"),
+                120.0,
+                LabelMinimum::shoal_flowchart(&config, true, false),
+            ),
+            0.0
+        );
+
+        for width in [0.0, 120.0, 144.0] {
+            let config = PresentationConfig::from_config_controlled(
+                MermaidConfig::from_value(
+                    serde_json::json!({"flowchart": {"minNodeWidth": width}}),
+                ),
+                &InputResourcePolicy::default(),
+                &OperationControl::new(),
+            )
+            .unwrap()
+            .unwrap();
+            let floor =
+                LabelMinimum::dimension_floor(&config, configured_min_node_width(&config), true);
+            assert_eq!(floor, width);
+            for (shape, agentflow, expected) in [
+                ("diamond", false, width),
+                ("diamond", true, 0.0),
+                ("squareRect", false, width),
+            ] {
+                assert_eq!(
+                    label_min_width_with_value(
+                        "Q",
+                        Some(shape),
+                        floor,
+                        LabelMinimum::shoal_flowchart(&config, true, agentflow),
+                    ),
+                    expected,
+                );
+            }
+        }
     }
 }

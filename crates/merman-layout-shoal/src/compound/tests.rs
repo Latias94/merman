@@ -26,6 +26,14 @@ impl WorkControl for CappedMeter {
         self.0 = self.0.checked_sub(units).ok_or(WorkError::Interrupted)?;
         Ok(())
     }
+
+    fn try_charge_optional(&mut self, units: usize, headroom: usize) -> Result<bool, WorkError> {
+        if units > self.0.saturating_sub(headroom) || headroom > self.0 {
+            return Ok(false);
+        }
+        self.charge(units)?;
+        Ok(true)
+    }
 }
 
 #[test]
@@ -87,11 +95,10 @@ fn dense_stitched_tiers_keep_their_captions_inside_the_constrained_work_budget()
     let mut options = Options::default();
     options.spacing.node = 50.;
     options.spacing.rank = 50.;
-    let mut meter = Meter::default();
+    let mut meter = CappedMeter(125_000);
     let layout =
         crate::layout_geometry_with_control(&graph, &options, &mut Default::default(), &mut meter)
             .unwrap();
-    assert!(meter.0 <= 125_000, "{} work units", meter.0);
     assert_eq!(layout.edges.len(), 76);
     assert!(layout.edges.iter().all(|edge| edge.label_center.is_some()));
     let [first, inner @ .., last] = layout.groups.as_slice() else {
@@ -355,11 +362,16 @@ fn a_leaf_width_witness_replays_the_full_frame_and_root() {
             }
         };
         assert_eq!(actual.state.completed(), expected.state.completed());
-        let cold = expected
+        let mut cold = expected
             .finish(&graph, &options, &topology, &mut scratch, &mut work)
             .unwrap();
-        let resumed = actual
+        let mut resumed = actual
             .finish(&graph, &options, &topology, &mut scratch, &mut work)
+            .unwrap();
+        cold.measure_crossings(&graph, options.routing, &mut work)
+            .unwrap();
+        resumed
+            .measure_crossings(&graph, options.routing, &mut work)
             .unwrap();
         assert_eq!(resumed.output, cold.output);
     }
@@ -567,10 +579,11 @@ fn a_nested_crossing_exposed_by_the_first_port_retry_is_rechecked() {
             }
             assert_eq!(
                 drawing.stats.routed_crossings,
-                crossings(
+                count_crossings(
                     &graph,
                     &drawing,
                     options.routing,
+                    u64::MAX,
                     &mut Work::new(&mut control)
                 )
                 .unwrap()
@@ -741,17 +754,18 @@ fn level_memo_hit_and_lane_root_do_not_leak_editor_choice() {
         leaf_orders: None,
         memo: Some(&memo),
     };
-    let frames = vec![None; hierarchy.levels.len()];
+    let levels = vec![None; hierarchy.levels.len()];
     let mut expanded = Expanded::default();
-    let first = solve::level(0, &pass, &frames, &mut expanded, &mut work).unwrap();
-    assert!(first.editor_choice);
+    let mut memo = memo.borrow_mut();
+    let first = solve::level(0, &pass, &levels, &mut memo, &mut expanded, &mut work).unwrap();
+    assert!(memo.arena.get(first).editor_choice);
     assert!(
         !work.editor_choice,
         "cache miss must not leak editor_choice"
     );
-    let hit = solve::level(0, &pass, &frames, &mut expanded, &mut work).unwrap();
-    assert!(Rc::ptr_eq(&first, &hit));
-    assert!(hit.editor_choice);
+    let hit = solve::level(0, &pass, &levels, &mut memo, &mut expanded, &mut work).unwrap();
+    assert_eq!(first, hit);
+    assert!(memo.arena.get(hit).editor_choice);
     assert!(!work.editor_choice, "cache hit must not leak editor_choice");
 
     // 2. Swimlane root must capture `editor_choice` onto `frame.editor_choice` without leaking.
@@ -776,10 +790,15 @@ fn level_memo_hit_and_lane_root_do_not_leak_editor_choice() {
         leaf_orders: None,
         memo: None,
     };
+    let lane_arena = FrameArena::default();
     let lane_frames = vec![None; lane_h.levels.len()];
-    let lanes::LaneRoot::Completed(root) =
-        solve::lane_root(&lane_pass, &lane_frames, &mut expanded, &mut work).unwrap()
-    else {
+    let lanes::LaneRoot::Completed(root) = solve::lane_root(
+        &lane_pass,
+        lane_arena.view(&lane_frames),
+        &mut expanded,
+        &mut work,
+    )
+    .unwrap() else {
         panic!("natural swimlane root must complete immediately");
     };
     assert!(root.editor_choice);
@@ -813,7 +832,7 @@ fn level_memo_distinguishes_port_sep_bus_routing_reuse_and_caps() {
     let mut work = Work::new(&mut control);
     let hierarchy = hierarchy::build(&graph, &base, &mut work).unwrap();
     let keys = vec![None; graph.nodes.len() + graph.groups.len()];
-    let frames = vec![None; hierarchy.levels.len()];
+    let levels = vec![None; hierarchy.levels.len()];
     let mut expanded = Expanded::default();
 
     let mut variants = Vec::new();
@@ -844,14 +863,17 @@ fn level_memo_distinguishes_port_sep_bus_routing_reuse_and_caps() {
             leaf_orders: None,
             memo: Some(&memo),
         };
-        let first = solve::level(0, &base_pass, &frames, &mut expanded, &mut work).unwrap();
+        let mut memo = memo.borrow_mut();
+        let first =
+            solve::level(0, &base_pass, &levels, &mut memo, &mut expanded, &mut work).unwrap();
         let var_pass = Pass {
             options: &variant,
             ..base_pass
         };
-        let second = solve::level(0, &var_pass, &frames, &mut expanded, &mut work).unwrap();
+        let second =
+            solve::level(0, &var_pass, &levels, &mut memo, &mut expanded, &mut work).unwrap();
         assert!(
-            !Rc::ptr_eq(&first, &second),
+            first != second,
             "LevelMemo falsely returned cached frame when options changed: {variant:?}"
         );
     }
@@ -1261,25 +1283,30 @@ fn weighted_single_node_group_dotted_cycle_keeps_consistent_sides_and_zero_overl
 fn compound_refinement_uniformly_preserves_previously_clear_titles() {
     use crate::{Direction, GroupGeometry, LayoutStats, Rect};
 
-    let make = |crossings: u64, struck: [bool; 2], width: f64| LayoutOutput {
-        groups: struck
-            .map(|title_struck| GroupGeometry {
-                effective_direction: Direction::Down,
-                parent: None,
-                rect: Rect::default(),
-                title_center: None,
-                title_struck,
-            })
-            .into(),
-        bounds: Size {
-            width,
-            height: 200.0,
+    let make = |crossings: u64, struck: [bool; 2], width: f64| Drawing {
+        output: LayoutOutput {
+            groups: struck
+                .map(|title_struck| GroupGeometry {
+                    effective_direction: Direction::Down,
+                    parent: None,
+                    rect: Rect::default(),
+                    title_center: None,
+                    title_struck,
+                })
+                .into(),
+            bounds: Size {
+                width: 300.0,
+                height: 200.0,
+            },
+            stats: LayoutStats {
+                routed_crossings: crossings,
+                ..LayoutStats::default()
+            },
+            ..LayoutOutput::default()
         },
-        stats: LayoutStats {
-            routed_crossings: crossings,
-            ..LayoutStats::default()
-        },
-        ..LayoutOutput::default()
+        width,
+        editor_choice: false,
+        exact_crossings: true,
     };
     let mut control = crate::NoopWorkControl;
     let mut work = Work::new(&mut control);

@@ -3,17 +3,21 @@
 
 use super::corridor::{
     NO_CORRIDOR, Obstacles, Owner, RouteWalls, advance, centered_bounds, corridor_path, finite,
-    norm_bits, on_normal_line, projection, redraw, route_point, write_route,
+    norm_bits, on_normal_line, projection, route_point, write_route,
 };
-use super::ports::{Port, face_anchor_offset, measured_face_span, on_face, resolve};
+use super::ports::{Port, PortRunway, face_anchor_offset, measured_face_span, on_face, resolve};
 use super::route_scene::{along_side, point};
 use super::{Component, Drawing, Loop, canonical_size, to_canonical_port};
 use crate::geom::Bounds;
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
-    Axis, Direction, EdgeGeometry, EdgeSpec, Graph, LayoutError, MarkerMetrics, NodeSpec, Options,
-    Point, PortSideHint, Rect, Side, Size, Spacing, WorkError,
+    Axis, Direction, EdgeGeometry, EdgeSpec, Graph, LayoutError, NodeSpec, Options, Point,
+    PortSideHint, Rect, Side, Size, Spacing, WorkError,
 };
+
+const MIN_ARM_SPAN: f64 = 10.0;
+const PRECISION: LayoutError =
+    LayoutError::Precision("self-loop clearance exceeds finite coordinates");
 
 #[derive(Clone, Copy, Default)]
 struct LoopFace {
@@ -26,6 +30,7 @@ struct LoopFace {
 struct NodeLoops {
     count: usize,
     faces: [LoopFace; 4],
+    incident: [usize; 2],
     has_auto: bool,
     prefer_vertical: bool,
 }
@@ -36,6 +41,7 @@ struct FaceLoopSpan {
     anchor_offset: f64,
     span: f64,
     safe: f64,
+    arm_room: f64,
 }
 
 impl FaceLoopSpan {
@@ -49,11 +55,17 @@ impl FaceLoopSpan {
     ) -> Self {
         let anchor_offset = face_anchor_offset(node, side, direction).unwrap_or(0.0);
         let extent = (face_len * 0.5 - anchor_offset.abs()).max(0.0);
-        let span = measured_face_span(node, side.axis())
-            .unwrap_or(face_len)
-            .min(2.0 * extent);
+        let measured = measured_face_span(node, side.axis());
+        let span = measured.unwrap_or(face_len).min(2.0 * extent);
         let inset = corner_clearance.min(face_len * 0.25);
         let safe = (extent - marker_half_width - inset).max(0.0);
+        // A measured span already excludes the contour corners. The minimum arm
+        // spread may use that span while keeping the ink inside the box extent.
+        let arm_room = if measured.is_some() {
+            (extent - marker_half_width.max(inset)).max(0.0)
+        } else {
+            safe
+        };
         Self {
             anchor_offset: if anchor_offset == 0.0 {
                 0.0
@@ -62,6 +74,7 @@ impl FaceLoopSpan {
             },
             span,
             safe,
+            arm_room: arm_room.min(span * 0.5),
         }
     }
 
@@ -69,9 +82,16 @@ impl FaceLoopSpan {
         2.0 * self.safe.min(self.span * 0.5)
     }
 
+    fn needs_shared_stem(self, count: usize, marker_width: f64, spacing: &Spacing) -> bool {
+        count > 1
+            && marker_width > 0.0
+            && self.usable() < (2 * count - 1) as f64 * marker_width.max(spacing.min_port_pitch)
+    }
+
     fn contact_offset(self, nth: usize, side_total: usize) -> f64 {
         if side_total <= 1 {
-            (self.span * 0.25).min(self.safe)
+            let nominal = (self.span * 0.25).min(self.safe);
+            nominal.max(self.arm_room.min(MIN_ARM_SPAN * 0.5))
         } else {
             (self.span * 0.5).min(self.safe) * (2 * nth + 1) as f64 / (2 * side_total - 1) as f64
         }
@@ -99,6 +119,7 @@ impl CoincidentMetrics {
             .loop_gap
             .max(spacing.edge)
             .max(spacing.port_pitch / 2.0)
+            .max(MIN_ARM_SPAN * 0.5)
             .max(if stacked { 8.0 } else { depth / 4.0 });
         Self {
             step,
@@ -115,8 +136,8 @@ impl CoincidentMetrics {
         }
     }
 
-    fn lead_gap(self, marker_length: f64, radius: f64, spacing: &Spacing) -> f64 {
-        if marker_length == 0.0 && spacing.edge == 0.0 {
+    fn lead_gap(self, runway: f64, radius: f64, spacing: &Spacing) -> f64 {
+        if runway == 0.0 && spacing.edge == 0.0 {
             radius
         } else {
             spacing.edge
@@ -186,6 +207,20 @@ fn coincident_fixed_offset(canonical: [PortSideHint; 2], side: Side) -> Option<f
         ] if sa == side && sb == side && oa == ob => Some(if oa == 0.0 { 0.0 } else { oa }),
         _ => None,
     }
+}
+
+fn auto_shared_stem(
+    node: &NodeSpec,
+    side: Side,
+    span: FaceLoopSpan,
+    (count, marker_width): (usize, f64),
+    hints: [PortSideHint; 2],
+    spacing: &Spacing,
+) -> bool {
+    side.axis() == Axis::Horizontal
+        && measured_face_span(node, side.axis()).is_some()
+        && hints == [PortSideHint::Auto; 2]
+        && span.needs_shared_stem(count, marker_width, spacing)
 }
 
 /// Slide directions for loop labels perpendicular to `side`: index 0 moves toward negative
@@ -278,13 +313,12 @@ pub(super) fn reserve_margins(
         bank.count += 1;
         let face = &mut bank.faces[default_side as usize];
         face.count += 1;
-        face.width = face
-            .width
-            .max(spec.start_marker.width)
-            .max(spec.end_marker.width);
+        let [start, end] = spec.port_widths();
+        face.width = face.width.max(start).max(end);
     }
 
     work.charge(pending_loops.len())?;
+    let mut check_occupied_faces = false;
     for (id, bank) in &mut loop_banks {
         work.visit(1)?;
         let node = &graph.nodes[*id];
@@ -292,6 +326,7 @@ pub(super) fn reserve_margins(
         let mut prefer_vertical = false;
         if node_size.width > node_size.height {
             if node_size.height == 0.0 {
+                // A zero-depth node has no lateral face on which to seat a loop.
                 prefer_vertical = true;
             } else if bank.has_auto {
                 let side_total = bank.faces[Side::Right as usize]
@@ -326,12 +361,55 @@ pub(super) fn reserve_margins(
                     )
                     .usable();
                     prefer_vertical = usable_h < required_span && usable_w > usable_h;
+                    check_occupied_faces |= prefer_vertical;
                 }
             }
         }
         bank.count = 0;
         bank.faces = [LoopFace::default(); 4];
         bank.prefer_vertical = prefer_vertical;
+    }
+
+    // Only an automatic bank that would move off a usable lateral face needs the scan.
+    // Automatic ranked edges use flow faces. Explicit sides are in physical coordinates.
+    if check_occupied_faces {
+        for component in components.iter() {
+            work.visit(component.ids.len())?;
+            if !component.ids.iter().any(|&id| {
+                loop_banks
+                    .get(bank_indices[id as usize])
+                    .is_some_and(|(id, bank)| {
+                        bank.prefer_vertical
+                            && canonical_size(graph.direction, graph.nodes[*id].size).height > 0.0
+                    })
+            }) {
+                continue;
+            }
+            for link in &component.links {
+                work.visit(1)?;
+                let edge = &graph.edges[link.edge as usize];
+                for (node, port) in [(link.from, edge.source_port), (link.to, edge.target_port)] {
+                    let id = component.ids[node as usize] as usize;
+                    if let Some((_, bank)) = loop_banks.get_mut(bank_indices[id])
+                        && bank.prefer_vertical
+                    {
+                        let axis = explicit_port_side(to_canonical_port(graph.direction, port))
+                            .map_or(Axis::Vertical, Side::axis);
+                        bank.incident[usize::from(axis == Axis::Vertical)] += 1;
+                    }
+                }
+            }
+        }
+        for (id, bank) in &mut loop_banks {
+            work.visit(1)?;
+            let [cross_ends, flow_ends] = bank.incident;
+            if flow_ends != 0
+                && flow_ends >= cross_ends
+                && canonical_size(graph.direction, graph.nodes[*id].size).height > 0.0
+            {
+                bank.prefer_vertical = false;
+            }
+        }
     }
 
     for &(edge_id, a) in pending_loops {
@@ -355,29 +433,28 @@ pub(super) fn reserve_margins(
         bank.count += 1;
         let face = &mut bank.faces[side as usize];
         face.count += 1;
-        face.width = face
-            .width
-            .max(spec.start_marker.width)
-            .max(spec.end_marker.width);
+        let [start, end] = spec.port_widths();
+        face.width = face.width.max(start).max(end);
         let label = canonical_size(graph.direction, spec.label.unwrap_or_default());
         let label_span = match side.axis() {
             Axis::Horizontal => label.width,
             Axis::Vertical => label.height,
         };
-        let runway = spec.start_marker.length.max(spec.end_marker.length);
-        let turn_room = s.port_pitch.max(8.0);
-        let depth = s.port_pitch.max(s.edge).max(runway + turn_room);
+        let [start, end] = spec.marker_runways();
+        let marker_depth = spec.start_marker.length.max(spec.end_marker.length);
+        let depth = (marker_depth + s.port_pitch.max(8.0))
+            .max(s.edge)
+            .max(start.max(end) + MIN_ARM_SPAN * 0.5);
         face.reach += depth + label_span + s.loop_gap;
         let reach = face.reach;
         match side {
             Side::Right => c.margin_right[from as usize] = reach,
             Side::Left => c.margin_left[from as usize] = reach,
-            Side::Top | Side::Bottom => {}
+            Side::Top => c.margin_top[from as usize] = reach,
+            Side::Bottom => c.margin_bottom[from as usize] = reach,
         }
         if !reach.is_finite() {
-            return Err(LayoutError::InvalidInput(
-                "self-loop clearance exceeds finite coordinates",
-            ));
+            return Err(PRECISION);
         }
         push(
             &mut c.loops,
@@ -405,6 +482,8 @@ pub(super) fn reserve_margins(
         {
             continue;
         }
+        // Raw rectangles without measured faces may grow to provide distinct explicit slots.
+        // Renderers supply measured spans, so their painted outlines stay at the input size.
         let mut size = canonical_size(graph.direction, node.size);
         for side in [Side::Top, Side::Right, Side::Bottom, Side::Left] {
             let face = bank.faces[side as usize];
@@ -426,15 +505,11 @@ pub(super) fn reserve_margins(
             } else {
                 2.0 * (half_slots + 5.0)
             };
-            let span = corner_span.max(slot_span);
-            if !span.is_finite() {
-                return Err(WorkError::ArithmeticOverflow.into());
-            }
             let length = match side.axis() {
                 Axis::Horizontal => &mut size.height,
                 Axis::Vertical => &mut size.width,
             };
-            *length = length.max(span);
+            *length = length.max(finite(corner_span.max(slot_span))?);
         }
         node.size = canonical_size(graph.direction, size);
     }
@@ -458,13 +533,13 @@ pub(super) fn reserve_margins(
                 Axis::Horizontal => node_size.height,
                 Axis::Vertical => node_size.width,
             };
-            let max_marker_w = loop_banks[bank_indices[global_id]].1.faces[l.side as usize].width;
+            let bank = loop_banks[bank_indices[global_id]].1.faces[l.side as usize];
             let face_span = FaceLoopSpan::compute(
                 node,
                 graph.direction,
                 l.side,
                 face_len,
-                max_marker_w * 0.5,
+                bank.width * 0.5,
                 s.corner_clearance,
             );
             let spec = &graph.edges[l.edge as usize];
@@ -472,9 +547,16 @@ pub(super) fn reserve_margins(
                 .map(|port| to_canonical_port(graph.direction, port));
             let anchor_offset = if let Some(offset) = coincident_fixed_offset(canonical, l.side) {
                 Some(offset)
-            } else if face_span.usable() == 0.0
+            } else if auto_shared_stem(
+                node,
+                l.side,
+                face_span,
+                (bank.count, bank.width),
+                canonical,
+                &s,
+            ) || (face_span.contact_offset(0, bank.count) == 0.0
                 && !matches!(canonical[0], PortSideHint::FixedOffset { .. })
-                && !matches!(canonical[1], PortSideHint::FixedOffset { .. })
+                && !matches!(canonical[1], PortSideHint::FixedOffset { .. }))
             {
                 Some(face_span.anchor_offset)
             } else {
@@ -511,7 +593,8 @@ pub(super) fn reserve_margins(
                 work.visit(1)?;
                 let l = &c.loops[k];
                 let spec = &graph.edges[l.edge as usize];
-                let runway = spec.start_marker.length.max(spec.end_marker.length);
+                let [start, end] = spec.marker_runways();
+                let runway = start.max(end);
                 let mut label_along = 0.0;
                 if let Some(label) = spec.label {
                     let label = canonical_size(graph.direction, label);
@@ -525,15 +608,11 @@ pub(super) fn reserve_margins(
                 }
                 let depth = (l.reach - label_along - s.loop_gap).max(0.0);
                 let metrics = CoincidentMetrics::new(count, depth, &s);
-                let radius = metrics.radius(nth).map_err(|_| {
-                    LayoutError::InvalidInput("self-loop clearance exceeds finite coordinates")
-                })?;
+                let radius = metrics.radius(nth).map_err(|_| PRECISION)?;
                 max_radius = max_radius.max(radius);
                 let front = metrics
                     .slot_outer_front(nth, count, runway, depth, &s)
-                    .map_err(|_| {
-                        LayoutError::InvalidInput("self-loop clearance exceeds finite coordinates")
-                    })?;
+                    .map_err(|_| PRECISION)?;
                 outer_front = outer_front.max(front);
             }
             let total_reach = outer_front
@@ -559,9 +638,7 @@ pub(super) fn reserve_margins(
             let neg_pad = pad(neg_bulge);
             let pos_pad = pad(pos_bulge);
             if !total_reach.is_finite() || !neg_pad.is_finite() || !pos_pad.is_finite() {
-                return Err(LayoutError::InvalidInput(
-                    "self-loop clearance exceeds finite coordinates",
-                ));
+                return Err(PRECISION);
             }
             match side {
                 Side::Right => c.margin_right[v] = c.margin_right[v].max(total_reach),
@@ -619,9 +696,8 @@ pub(super) fn seed_loops(
         let (count, width) = &mut totals[l.node as usize][l.side as usize];
         let edge = &graph.edges[l.edge as usize];
         *count += 1;
-        *width = width
-            .max(edge.start_marker.width)
-            .max(edge.end_marker.width);
+        let [start, end] = edge.port_widths();
+        *width = width.max(start).max(end);
     }
     let mut counts = filled(c.nodes.len(), [0usize; 4])?;
     let mut has_end_labels = false;
@@ -682,7 +758,19 @@ pub(super) fn loop_geometry(
         marker_half_width,
         options.spacing.corner_clearance,
     );
-    let offset = face_span.contact_offset(nth, side_total);
+    let hints = [spec.source_port, spec.target_port].map(|hint| to_canonical_port(dir, hint));
+    let offset = if auto_shared_stem(
+        node,
+        side,
+        face_span,
+        (side_total, 2.0 * marker_half_width),
+        hints,
+        &options.spacing,
+    ) {
+        0.0
+    } else {
+        face_span.contact_offset(nth, side_total)
+    };
     let shift = |d| -> LayoutResult<Point> {
         Ok(if tangent == Axis::Vertical {
             Point {
@@ -852,14 +940,11 @@ pub(super) fn draw_slotted_loop(
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
     let [a, b] = ports;
+    let [start_runway, end_runway] = PortRunway::for_edge(spec);
     if a == b {
-        let marker = MarkerMetrics {
-            length: spec.start_marker.length.max(spec.end_marker.length),
-            width: 0.0,
-        };
         let path = coincident_loop_path(
             a,
-            marker,
+            start_runway.shared(end_runway),
             depth,
             slot,
             spacing,
@@ -869,6 +954,13 @@ pub(super) fn draw_slotted_loop(
         )?;
         return write_route(edge, ports, &path, work);
     }
+    let gap = spacing.edge;
+    let lead_gap = |runway: PortRunway| (depth - runway.preferred).clamp(0.0, gap);
+    let start = start_runway.stub(a, lead_gap(start_runway), walls, work)?;
+    let end = end_runway.stub(b, lead_gap(end_runway), walls, work)?;
+    let depth = depth
+        .max(projection(start, a.side) - projection(a.at, a.side))
+        .max(projection(end, b.side) - projection(b.at, b.side));
     let mut via = [advance(a.at, a.side, depth)?, advance(b.at, b.side, depth)?];
     for p in &mut via {
         let (mut blocked, mut far) = (false, projection(*p, a.side));
@@ -878,25 +970,17 @@ pub(super) fn draw_slotted_loop(
             far = far.max(along_side(wall, a.side).1);
         }
         if blocked {
-            *p = on_normal_line(*p, a.side, finite(far + spacing.edge)?);
+            *p = on_normal_line(*p, a.side, finite(far + gap)?);
         }
     }
-    redraw(
-        edge,
-        ports,
-        spec,
-        &via,
-        spacing.edge,
-        walls,
-        max_ortho_grid_nodes,
-        work,
-    )
+    let path = corridor_path(start, end, &via, walls, gap, max_ortho_grid_nodes, work)?;
+    write_route(edge, ports, &path, work)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn coincident_loop_path(
     port: Port,
-    marker: MarkerMetrics,
+    runway: PortRunway,
     depth: f64,
     (nth, side_total): (usize, usize),
     spacing: &Spacing,
@@ -911,8 +995,8 @@ fn coincident_loop_path(
     };
     let metrics = CoincidentMetrics::new(side_total, depth, spacing);
     let radius = metrics.radius(nth)?;
-    let gap = metrics.lead_gap(marker.length, radius, spacing);
-    let lead = port.stub(marker, gap, walls, work)?;
+    let gap = metrics.lead_gap(runway.preferred, radius, spacing);
+    let lead = runway.stub(port, gap, walls, work)?;
     let (fork, outer) = if metrics.stacked {
         let fork_inset = metrics.fork_inset(nth, side_total)?;
         let fork = if fork_inset > 0.0 {
@@ -1126,7 +1210,7 @@ pub(super) fn place_coincident_loop_label_at_front(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{NodeId, NoopWorkControl, ShapeContourHint};
+    use crate::{MarkerMetrics, NodeId, NoopWorkControl, ShapeContourHint};
 
     fn size(width: f64, height: f64) -> Size {
         Size { width, height }
@@ -1150,6 +1234,110 @@ mod tests {
             || b.x + b.width <= a.x
             || a.y + a.height <= b.y
             || b.y + b.height <= a.y
+    }
+
+    #[test]
+    fn busy_flow_faces_keep_auto_loops_on_measured_side_spans() {
+        let mut node = NodeSpec::new(size(150.0, 24.0), 1);
+        node.port_span = Some(126.0);
+        node.perpendicular_port_span = Some(18.0);
+        let mut graph = Graph {
+            nodes: vec![
+                NodeSpec::new(size(40.0, 30.0), 0),
+                node,
+                NodeSpec::new(size(40.0, 30.0), 2),
+            ],
+            edges: vec![edge(0, 1), edge(1, 2)],
+            ..Graph::default()
+        };
+        for _ in 0..3 {
+            let mut relation = edge(1, 1);
+            relation.end_marker = MarkerMetrics {
+                length: 18.0,
+                width: 18.0,
+            };
+            graph.edges.push(relation);
+        }
+        let options = Options::default();
+        let components = crate::flat::validate::components(
+            &graph,
+            &options,
+            &mut Work::new(&mut NoopWorkControl),
+        )
+        .unwrap();
+        let measured = components[0].nodes[1];
+        assert_eq!(measured.size, node.size);
+        assert_eq!(measured.port_span, node.port_span);
+        assert_eq!(
+            measured.perpendicular_port_span,
+            node.perpendicular_port_span
+        );
+        let output = crate::layout(&graph, &options).unwrap();
+        let body = output.nodes[1];
+        assert_eq!(body.height, node.size.height);
+        for route in &output.edges[2..] {
+            assert_eq!(route.ports.0, route.ports.1);
+            assert_eq!(route.ports.0.axis(), Axis::Horizontal);
+        }
+        let [inner, _, outer] = &output.edges[2..] else {
+            unreachable!()
+        };
+        let reach = |route: &EdgeGeometry| {
+            route
+                .points
+                .iter()
+                .map(|p| p.x)
+                .fold(f64::NEG_INFINITY, f64::max)
+        };
+        assert_eq!(inner.points[0], outer.points[0]);
+        assert!(reach(outer) > reach(inner));
+    }
+
+    #[test]
+    fn isolated_auto_and_explicit_top_bottom_loops_reserve_rank_margins() {
+        let options = Options::default();
+        let node = NodeSpec::new(size(160.0, 24.0), 0);
+        let mut graph = Graph {
+            nodes: vec![node],
+            ..Graph::default()
+        };
+        for _ in 0..3 {
+            let mut relation = edge(0, 0);
+            relation.end_marker = MarkerMetrics {
+                length: 10.0,
+                width: 18.0,
+            };
+            graph.edges.push(relation);
+        }
+        let check = |graph: &Graph| {
+            let components = crate::flat::validate::components(
+                graph,
+                &options,
+                &mut Work::new(&mut NoopWorkControl),
+            )
+            .unwrap();
+            let component = &components[0];
+            assert!(component.margin_top[0] > 0.0 && component.margin_bottom[0] > 0.0);
+            assert!(
+                component
+                    .loops
+                    .iter()
+                    .all(|l| l.side.axis() == Axis::Vertical)
+            );
+        };
+        check(&graph);
+
+        for (relation, side) in graph
+            .edges
+            .iter_mut()
+            .zip([Side::Bottom, Side::Top, Side::Bottom])
+        {
+            relation.source_port = PortSideHint::Side(side);
+            relation.target_port = PortSideHint::Side(side);
+        }
+        graph.nodes.push(NodeSpec::new(size(40.0, 30.0), 1));
+        graph.edges.push(edge(0, 1));
+        check(&graph);
     }
 
     #[test]

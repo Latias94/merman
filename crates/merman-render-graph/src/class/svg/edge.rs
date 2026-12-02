@@ -7,7 +7,7 @@ use super::bounds::{
 use super::context::{ClassEmitCheckpoint, ClassRenderDetails};
 use super::defs::CLASS_RELATION_CASING_OUTSET;
 use super::defs::{
-    class_canonical_marker, class_marker_name, class_marker_paint_spec, mark_class_marker,
+    class_marker_name, class_marker_paint_spec, class_native_canonical_marker, mark_class_marker,
 };
 use super::label::{
     ClassHtmlLabelSpec, class_html_div_style, class_math_html_label, render_class_html_label,
@@ -334,10 +334,16 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             relation.and_then(|relation| class_marker_name(relation.relation.type2, false)),
         ]
         .map(|marker| marker.map(ClassMarkerReference::Shared));
-        let start_marker_paint = relation
-            .and_then(|rel| class_marker_paint_spec(rel.relation.type1, true, ctx.look == "neo"));
-        let end_marker_paint = relation
-            .and_then(|rel| class_marker_paint_spec(rel.relation.type2, false, ctx.look == "neo"));
+        let marker_paint = |ty, start| {
+            let spec = class_marker_paint_spec(ty, start, ctx.look == "neo")?;
+            Some(if uses_canonical_routes && ctx.native_style.is_some() {
+                spec.with_native_footprint()
+            } else {
+                spec
+            })
+        };
+        let start_marker_paint = relation.and_then(|rel| marker_paint(rel.relation.type1, true));
+        let end_marker_paint = relation.and_then(|rel| marker_paint(rel.relation.type2, false));
         #[cfg(feature = "layout-shoal")]
         let canonical = ctx
             .canonical_routes
@@ -514,8 +520,8 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
                 let markers = relation.map_or_else(Default::default, |relation| {
                     let neo = ctx.look == "neo";
                     (
-                        class_canonical_marker(relation.relation.type1, true, neo),
-                        class_canonical_marker(relation.relation.type2, false, neo),
+                        class_native_canonical_marker(relation.relation.type1, true, neo),
+                        class_native_canonical_marker(relation.relation.type2, false, neo),
                     )
                 });
                 break 'rough Some(merman_render_core::rough_svg::constrained_rough_edge_path(

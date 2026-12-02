@@ -23,9 +23,12 @@ use merman_layout_shoal::RankConstraint;
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::graph_layout::shoal::project_endpoint;
 use merman_render_core::route_types::Marker;
+use merman_render_flow::edge_labels::SwimlaneLabelBacking;
+use merman_render_flow::layout_config::FlowchartConfigView;
 use merman_render_flow::node_geometry::contour as flow_contour;
 use merman_render_flow::projection::{FlowchartEdgeKey, ProjectedFlowchartEdge};
 use merman_render_flow::swimlane::CanonicalFlowSwimlaneInput;
+use merman_render_flow::theme::FlowchartPreparedTheme;
 use merman_theme_contract::v2::MarkerStyle;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::HashMap;
@@ -43,6 +46,7 @@ struct Bindings {
     group_slots: Vec<usize>,
     profiles: Vec<ShapePortProfile>,
     markers: Vec<(Marker, Marker)>,
+    shaft_widths: Vec<f64>,
     flow_relative_nodes: Vec<(usize, Axis)>,
     rank_constraints: Vec<RankConstraint>,
 }
@@ -50,7 +54,15 @@ struct Bindings {
 type PaintInputs<'a> = (
     Option<&'a FlowchartSvgLabelSidecarBuilder>,
     &'a crate::svg::FlowchartEdgeStylePlan,
+    &'a FlowchartPreparedTheme,
 );
+
+#[derive(Clone, Copy)]
+struct PaintMetrics {
+    markers: MarkerStyle,
+    label_backing: SwimlaneLabelBacking,
+    reserve_shaft_widths: bool,
+}
 
 fn direction(value: SwimlaneDirection) -> Direction {
     match value {
@@ -97,14 +109,27 @@ fn solve_with_work(
     effective_config: &PresentationConfig,
     routing: RoutingStyle,
     execution: &LayoutExecution<'_>,
-    paint: PaintInputs<'_>,
+    (labels, edge_styles, theme): PaintInputs<'_>,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<SwimlaneShoal> {
-    let marker_style = execution
-        .native_family_theme()
-        .map_or(MarkerStyle::Classic, |theme| theme.form.marker_style);
-    let (graph, columns, bindings) =
-        measure(&input, effective_config, routing, paint, marker_style, work)?;
+    let native = theme.native.as_ref();
+    let metrics = PaintMetrics {
+        markers: native.map_or(MarkerStyle::Classic, |theme| theme.form.marker_style),
+        label_backing: SwimlaneLabelBacking::resolve(
+            native,
+            &theme.compatibility.edge_label_background,
+            FlowchartConfigView::new(effective_config).effective_html_labels(),
+        ),
+        reserve_shaft_widths: native.is_some(),
+    };
+    let (graph, columns, bindings) = measure(
+        &input,
+        effective_config,
+        routing,
+        (labels, edge_styles),
+        metrics,
+        work,
+    )?;
     let CanonicalFlowSwimlaneInput {
         working,
         render_model: view,
@@ -144,6 +169,7 @@ fn solve_with_work(
             lane_order: &columns.order,
             lane_boundaries: &columns.boundaries,
             edge_ports: &edge_ports,
+            edge_shaft_widths: &bindings.shaft_widths,
             rank_constraints: &bindings.rank_constraints,
             capture_ranks: true,
             // Pool header minima were apportioned to the child columns on the authored axis.
@@ -164,7 +190,14 @@ fn solve_with_work(
             width,
         ));
     }
-    let routes = bindings.project(working, solved, view.edges.len(), visible_edges, work)?;
+    let routes = bindings.project(
+        working,
+        solved,
+        view.edges.len(),
+        visible_edges,
+        metrics.label_backing,
+        work,
+    )?;
     Ok(SwimlaneShoal { routes, placement })
 }
 
@@ -176,8 +209,11 @@ fn measure(
     input: &CanonicalFlowSwimlaneInput<'_, '_>,
     effective_config: &PresentationConfig,
     routing: RoutingStyle,
-    (labels, edge_styles): PaintInputs<'_>,
-    marker_style: MarkerStyle,
+    (labels, edge_styles): (
+        Option<&FlowchartSvgLabelSidecarBuilder>,
+        &crate::svg::FlowchartEdgeStylePlan,
+    ),
+    metrics: PaintMetrics,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<(MeasuredGraph, columns::Columns, Bindings)> {
     let working = &*input.working;
@@ -400,24 +436,41 @@ fn measure(
         ));
     }
     let mut markers = work.try_vec_with_capacity(visible_edges.len())?;
+    let mut shaft_widths = if metrics.reserve_shaft_widths {
+        work.try_vec_with_capacity(visible_edges.len())?
+    } else {
+        Vec::new()
+    };
     let mut widest_shaft = 0.0_f64;
     for ((key, edge), binding) in visible_edges.iter().zip(&working.original_edges) {
         work.charge_adapter(1)?;
         let label = binding.label_node_id.as_ref().map(|id| &working.nodes[id]);
         let paint =
-            edge_styles.themed_marker_metrics_for(*key, edge.semantic, neo, marker_style)?;
+            edge_styles.themed_marker_metrics_for(*key, edge.semantic, neo, metrics.markers)?;
         markers.push(paint);
         let (start_marker, end_marker) =
             edge_styles.reserve_marker_stroke(*key, edge.semantic, neo, paint)?;
-        widest_shaft = widest_shaft.max(edge_styles.stroke_outset_for(*key)?.unwrap_or_default());
+        let shaft_outset = edge_styles.stroke_outset_for(*key)?.unwrap_or_default();
+        widest_shaft = widest_shaft.max(shaft_outset);
+        if metrics.reserve_shaft_widths {
+            shaft_widths.push(2.0 * shaft_outset);
+        }
         graph.edges.push(MeasuredEdge {
             source: endpoint(edge.from)?,
             target: endpoint(edge.to)?,
             min_rank_span: index(edge.semantic.length.max(1), work)?,
             weight: 1.0,
-            label: label.map(|label| Size {
-                width: label.label_width,
-                height: label.label_height,
+            label: label.map(|label| {
+                let bounds = metrics
+                    .label_backing
+                    .footprint(kurbo::Rect::from_origin_size(
+                        (0.0, 0.0),
+                        (label.label_width, label.label_height),
+                    ));
+                Size {
+                    width: bounds.width(),
+                    height: bounds.height(),
+                }
             }),
             start_label: None,
             end_label: None,
@@ -448,6 +501,7 @@ fn measure(
             group_slots,
             profiles,
             markers,
+            shaft_widths,
             flow_relative_nodes,
             rank_constraints,
         },
@@ -496,6 +550,7 @@ impl Bindings {
         mut solved: SolvedGraph,
         semantic_edge_count: usize,
         visible_edges: &[(FlowchartEdgeKey, ProjectedFlowchartEdge<'_>)],
+        label_backing: SwimlaneLabelBacking,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<RouteContract> {
         let Self {
@@ -636,10 +691,10 @@ impl Bindings {
                 node.x = label.x;
                 node.y = label.y;
                 obstacles.push((
-                    kurbo::Rect::from_center_size(
+                    label_backing.footprint(kurbo::Rect::from_center_size(
                         (label.x, label.y),
                         (node.label_width, node.label_height),
-                    ),
+                    )),
                     ObstacleOwner::EdgeLabel(edge),
                 ));
             }

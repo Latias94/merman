@@ -1,6 +1,7 @@
 //! FitWidth-native swimlane layout with in-root `(plain, margins)` convergence.
 
 mod apron;
+mod bypass;
 mod compact;
 mod route;
 mod scene;
@@ -11,8 +12,8 @@ use super::Pass;
 use super::hierarchy::LaneMembership;
 use super::sides::flow_sides;
 use super::solve::{
-    Contact, End, Frame, SIDES, TITLE_CLEAR, Wire, across, adj_sides, centered, cross, depth, face,
-    finite, fit_title, named, point, routes, towards, translated,
+    Contact, End, Frame, FrameView, SIDES, TITLE_CLEAR, Wire, across, adj_sides, centered, cross,
+    depth, face, finite, fit_title, named, point, routes, towards, translated,
 };
 use crate::flat::{
     self, BoundaryRoutes, Expanded,
@@ -20,10 +21,10 @@ use crate::flat::{
 };
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
-    Axis, Direction, Graph, GroupSpec, LayoutError, LayoutOutput, MarkerMetrics, Options, Point,
-    PortSideHint, Rect, Side, Size, WidthPolicy,
+    Axis, Direction, Graph, GroupSpec, LayoutError, LayoutOutput, Options, Point, PortSideHint,
+    Rect, Side, Size, WidthPolicy,
 };
-use std::rc::Rc;
+use std::cmp::{Ordering, Reverse};
 
 pub(super) struct PendingLanes {
     pub(super) width_floor: f64,
@@ -40,8 +41,10 @@ pub(super) struct PendingLanes {
     drawing: LayoutOutput,
     rects: Vec<(Rect, Option<Point>)>,
     shells_copy: Vec<Shell>,
-    feedback: route::LaneReservations,
+    feedback: Vec<Option<usize>>,
     trial_wires: Vec<Wire>,
+    deferred: Vec<bool>,
+    required_exits: bool,
     openings: Vec<compact::Gap>,
     pub(super) editor_choice: bool,
 }
@@ -51,7 +54,8 @@ pub(super) struct PendingLanes {
 pub(super) struct PendingBox(Vec<PendingLanes>);
 
 impl PendingBox {
-    fn try_new(value: PendingLanes) -> LayoutResult<Self> {
+    fn try_new(value: PendingLanes, work: &mut Work<'_>) -> LayoutResult<Self> {
+        work.charge(1)?;
         let mut slot = reserved(1)?;
         slot.push(value);
         Ok(Self(slot))
@@ -97,6 +101,8 @@ impl std::fmt::Debug for PendingLanes {
 
 const ROTATED_TITLE_MARGIN: f64 = 12.0;
 const MAX_CONVERGE_ROUNDS: usize = 4;
+pub(crate) const NO_LANE_EXIT: LayoutError =
+    LayoutError::Unroutable("no clear exit for a swimlane edge separated by a closed lane");
 
 #[derive(Clone, Copy)]
 struct Axes {
@@ -205,7 +211,7 @@ impl Shell {
 fn choose_sides(
     wires: &mut [Wire],
     shells: &mut [Shell],
-    owners: &[usize],
+    (owners, closed): (&[usize], &route::ClosedLanes),
     order: &ColumnOrder,
     axes: Axes,
     options: &Options,
@@ -214,8 +220,11 @@ fn choose_sides(
     let gap = options.spacing.edge.max(1.0);
     for wire in wires {
         work.visit(1)?;
-        let markers = [wire.spec.start_marker, wire.spec.end_marker];
+        let runways = wire.spec.marker_runways();
         let ends = wire.ends;
+        let needs_apron = options.strict_lane_routing
+            && ends.iter().any(|end| matches!(end, End::Lane { .. }))
+            && !closed.for_wire(wire, owners).is_empty();
         for end in 0..2 {
             let End::Lane { index, hint, .. } = ends[end] else {
                 continue;
@@ -228,14 +237,13 @@ fn choose_sides(
                 End::Lane { .. } => (axes.finish, false),
                 End::Border { .. } => unreachable!("root has no compound boundary ports"),
             };
-            let side = named(hint).unwrap_or(side);
+            // A lateral face may directly abut the intervening lane. Free shell
+            // contacts can leave the bank directly from its untitled end wall.
+            let side = named(hint).unwrap_or(if needs_apron { axes.finish } else { side });
             if let PortSideHint::FixedOffset { offset, .. } = hint {
                 shells[index].keep_offset(side, offset)?;
             }
-            let (room, peer) = (
-                finite(markers[end].length + gap)?,
-                finite(markers[1 - end].length + gap)?,
-            );
+            let (room, peer) = (finite(runways[end] + gap)?, finite(runways[1 - end] + gap)?);
             if inward {
                 if side == axes.start
                     && let Some(title) = shells[index].title
@@ -320,6 +328,7 @@ fn shell_contacts(
     options: &Options,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
+    work.charge(shells.len())?;
     let mut faces = filled::<[Vec<fit_title::Slot>; 4]>(shells.len(), Default::default())?;
     for (index, wire) in wires.iter().enumerate() {
         work.visit(1)?;
@@ -387,7 +396,7 @@ fn shell_contacts(
                 .iter()
                 .fold(options.spacing.corner_clearance, |acc, s| {
                     let sp = &wires[s.wire].spec;
-                    acc.max([sp.start_marker, sp.end_marker][s.end].width * 0.5)
+                    acc.max(sp.port_widths()[s.end] * 0.5)
                 });
             let center = cross(side, rect.center());
             let span = (across(
@@ -436,7 +445,7 @@ fn travel(wire: &Wire, end: usize) -> Contact {
 fn movable_span(
     end: End,
     side: Side,
-    marker: MarkerMetrics,
+    port_width: f64,
     nodes: &[Rect],
     shells: &[(Rect, Option<Point>)],
     graph: &Graph,
@@ -455,7 +464,7 @@ fn movable_span(
                     height: r.height,
                 },
             );
-            let inset = options.spacing.corner_clearance.max(marker.width * 0.5);
+            let inset = options.spacing.corner_clearance.max(port_width * 0.5);
             Some((r, (len - 2.0 * inset).max(0.0)))
         }
         End::Item {
@@ -471,7 +480,7 @@ fn movable_span(
 fn reserve_shell_leads(
     wires: &mut [Wire],
     nodes: &[Rect],
-    shells: &[(Rect, Option<Point>)],
+    (shells, deferred): (&[(Rect, Option<Point>)], &[bool]),
     graph: &Graph,
     options: &Options,
     router: &mut BoundaryRoutes,
@@ -481,9 +490,13 @@ fn reserve_shell_leads(
     for fixed in [true, false] {
         for (id, wire) in wires.iter_mut().enumerate() {
             work.visit(1)?;
-            if wire.flat() {
+            if (wire.flat() && (!deferred[id] || route::items(wire, graph).is_some()))
+                || (deferred[id] && !fixed)
+            {
                 continue;
             }
+            let widths = wire.spec.port_widths();
+            let separate_ports = options.strict_lane_routing || wire.spec.shaft_width > 0.0;
             for (end, marker) in [wire.spec.start_marker, wire.spec.end_marker]
                 .into_iter()
                 .enumerate()
@@ -493,7 +506,7 @@ fn reserve_shell_leads(
                 if movable_span(
                     wire.ends[end],
                     public.side,
-                    marker,
+                    widths[end],
                     nodes,
                     shells,
                     graph,
@@ -506,23 +519,22 @@ fn reserve_shell_leads(
                 }
                 if !fixed {
                     let term = wire.ends[end];
-                    let lat = adj_sides(public.side);
-                    let len = if matches!(
-                        term,
+                    let preferred = Some(public.side);
+                    let opposite = Some(routes::opposite(public.side));
+                    let sides = match term {
                         End::Item {
                             child: None,
                             hint: PortSideHint::Auto,
                             ..
+                        } => {
+                            let [before, after] = adj_sides(public.side);
+                            [preferred, Some(before), Some(after), opposite]
                         }
-                    ) {
-                        4
-                    } else {
-                        1
+                        _ => [preferred, None, None, None],
                     };
-                    let sides = [public.side, lat[0], lat[1], routes::opposite(public.side)];
-                    for &side in &sides[..len] {
+                    for side in sides.into_iter().flatten() {
                         let Some((rect, span)) =
-                            movable_span(term, side, marker, nodes, shells, graph, options)
+                            movable_span(term, side, widths[end], nodes, shells, graph, options)
                         else {
                             continue;
                         };
@@ -536,7 +548,8 @@ fn reserve_shell_leads(
                         router.blocked_contacts(
                             id as u32,
                             (at, stem),
-                            marker,
+                            (&wire.spec, end),
+                            separate_ports,
                             &mut blocked,
                             work,
                         )?;
@@ -572,7 +585,12 @@ fn reserve_shell_leads(
                         break;
                     }
                 }
-                router.reserve_lead(id as u32, (contact.at, contact.side), marker, work)?;
+                router.reserve_lead(
+                    id as u32,
+                    (contact.at, contact.side),
+                    (&wire.spec, end),
+                    work,
+                )?;
             }
         }
     }
@@ -644,7 +662,55 @@ struct Attempt {
     frame: Frame,
     accepted: Vec<bool>,
     used_margins: Vec<[f64; 2]>,
+    next_margins: Vec<[f64; 2]>,
+    exit_cost: (usize, usize),
     all_deferred_kept: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ConvergenceScore {
+    admissible: bool,
+    exit_cost: (usize, usize),
+    handoffs: usize,
+    bounds: Size,
+    round: usize,
+}
+
+impl ConvergenceScore {
+    fn cmp(self, other: Self, fit_width: bool) -> Ordering {
+        let width = || self.bounds.width.total_cmp(&other.bounds.width);
+        let handoffs = || other.handoffs.cmp(&self.handoffs);
+        let height = || self.bounds.height.total_cmp(&other.bounds.height);
+        (Reverse(self.admissible), self.exit_cost)
+            .cmp(&(Reverse(other.admissible), other.exit_cost))
+            .then_with(|| {
+                if fit_width {
+                    width().then_with(handoffs).then_with(height)
+                } else {
+                    handoffs().then_with(height).then_with(width)
+                }
+            })
+            // Keep the later round when it has the same measured score, as Classic did.
+            .then_with(|| other.round.cmp(&self.round))
+    }
+}
+
+impl Attempt {
+    fn score(
+        &self,
+        round: usize,
+        uses_margins: bool,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<ConvergenceScore> {
+        work.visit(self.accepted.len())?;
+        Ok(ConvergenceScore {
+            admissible: self.all_deferred_kept && uses_margins,
+            exit_cost: self.exit_cost,
+            handoffs: self.accepted.iter().filter(|&&ok| ok).count(),
+            bounds: self.frame.bounds,
+            round,
+        })
+    }
 }
 
 enum Openings<'a> {
@@ -656,7 +722,9 @@ struct AttemptInputs<'a> {
     wires: Vec<Wire>,
     openings: Openings<'a>,
     deferred: &'a [bool],
+    required_exits: bool,
     current_margins: &'a [[f64; 2]],
+    closed: &'a route::ClosedLanes,
     can_retry: bool,
 }
 
@@ -664,7 +732,7 @@ fn finish_attempt(
     ctx: &Pass<'_>,
     graph: &Graph,
     mut drawing: LayoutOutput,
-    (mut lane_geometry, lane_shells, frames): (route::Lanes<'_>, &[Shell], &[Option<Rc<Frame>>]),
+    (mut lane_geometry, lane_shells, frames): (route::Lanes<'_>, &[Shell], FrameView<'_>),
     inputs: AttemptInputs<'_>,
     work: &mut Work<'_>,
 ) -> LayoutResult<Attempt> {
@@ -672,13 +740,16 @@ fn finish_attempt(
         mut wires,
         openings,
         deferred,
+        required_exits,
         current_margins,
+        closed,
         can_retry,
     } = inputs;
     let options = ctx.options;
     let shells = &lane_geometry.rects;
     let mut local = std::mem::take(&mut drawing.edges).into_iter();
     let custom = wires.iter().any(|w| !w.flat());
+    let mut boundary_routing = custom;
     for (id, w) in wires.iter_mut().enumerate() {
         work.visit(1)?;
         if !w.flat() {
@@ -688,7 +759,10 @@ fn finish_attempt(
             .next()
             .expect("flat lane wires match flat::lanes drawing edges");
         if deferred.get(id).copied().unwrap_or(false) {
-            let [a, b] = route::items(w, graph).expect("deferred lane wires connect two items");
+            let [Some(a), Some(b)] = w.ends.map(End::node) else {
+                unreachable!("flat lane wires connect two items");
+            };
+            boundary_routing |= route::items(w, graph).is_none();
             let rev = edge.reversed_for_ranking;
             let (default_s, default_t) = if rev {
                 (lane_geometry.axes.start, lane_geometry.axes.finish)
@@ -722,8 +796,8 @@ fn finish_attempt(
                     side,
                 })
             };
-            let s = placeholder_contact(a, w.ends[0].port(), default_s)?;
-            let t = placeholder_contact(b, w.ends[1].port(), default_t)?;
+            let s = placeholder_contact(a.0 as usize, w.ends[0].port(), default_s)?;
+            let t = placeholder_contact(b.0 as usize, w.ends[1].port(), default_t)?;
             work.charge(2)?;
             let mut points = reserved(2)?;
             points.push(crate::RoutePoint::new(s.at.x, s.at.y, s.side.axis()));
@@ -744,7 +818,7 @@ fn finish_attempt(
     }
     fit_title::items(&mut wires, graph, &drawing.nodes, options, work)?;
     let mut router = BoundaryRoutes::new();
-    if custom {
+    if boundary_routing {
         for (&id, &(_, title)) in ctx.graph.lane_order.iter().zip(shells) {
             work.visit(1)?;
             if let (Some(c), Some(sz)) = (title, ctx.graph.groups[id.0 as usize].title) {
@@ -762,27 +836,36 @@ fn finish_attempt(
             for (end, c) in w.contacts.into_iter().enumerate() {
                 routes::snap(edge, end, c.expect("flat item contact"));
             }
-            if custom && !deferred.get(id).copied().unwrap_or(false) {
+            if boundary_routing && !deferred.get(id).copied().unwrap_or(false) {
                 router.record(id as u32, edge, &w.spec, work)?;
             }
         }
     }
-    if custom {
+    if boundary_routing {
         reserve_shell_leads(
             &mut wires,
             &drawing.nodes,
-            shells,
+            (shells, deferred),
             graph,
             options,
             &mut router,
             work,
         )?;
     }
+    let mut bypass = bypass::Bypass::new(graph, &drawing.nodes, shells, options);
     for (id, w) in wires.iter_mut().enumerate() {
         work.visit(1)?;
-        if w.route.is_none() {
-            let contacts = [travel(w, 0), travel(w, 1)].map(|p| (p.at, p.side));
-            let mut edge = router.draw(id as u32, &w.spec, contacts, options, work)?;
+        let boundary_exit = required_exits && deferred[id] && route::items(w, graph).is_none();
+        if w.route.is_none() || boundary_exit {
+            let id = u32::try_from(id).map_err(|_| crate::WorkError::ArithmeticOverflow)?;
+            let mut edge = if boundary_exit {
+                let foreign = closed.excluding_endpoints(w, lane_geometry.owners);
+                bypass.draw(id, w, foreign, &mut router, work)?
+            } else {
+                let contacts = [travel(w, 0), travel(w, 1)].map(|p| (p.at, p.side));
+                router.draw(id, &w.spec, contacts, std::iter::empty(), options, work)?
+            };
+            edge.reversed_for_ranking = w.route.as_ref().is_some_and(|r| r.reversed_for_ranking);
             let [s, t] = w.contacts.map(|c| c.expect("resolved root contact").side);
             edge.ports = (s, t);
             w.route = Some(edge);
@@ -795,19 +878,22 @@ fn finish_attempt(
         &drawing.nodes,
         &mut lane_geometry,
         frames,
-        (
-            &mut wires,
+        route::RouteAttempt {
+            wires: &mut wires,
             deferred,
+            required_exits,
             current_margins,
+            closed,
             allow_outer,
             can_retry,
-        ),
+        },
         work,
     )?;
-    let all_deferred_kept = deferred
-        .iter()
-        .enumerate()
-        .all(|(id, &req)| !req || handoffs.accepted.get(id).copied().unwrap_or(false));
+    work.visit(deferred.len())?;
+    let all_deferred_kept = deferred.iter().enumerate().all(|(id, &req)| {
+        !req || handoffs.accepted.get(id).copied().unwrap_or(false)
+            || (required_exits && route::items(&wires[id], graph).is_none())
+    });
     if !all_deferred_kept {
         return Ok(Attempt {
             frame: Frame {
@@ -823,6 +909,8 @@ fn finish_attempt(
             },
             accepted: handoffs.accepted,
             used_margins: handoffs.used_margins,
+            next_margins: handoffs.next_margins,
+            exit_cost: (handoffs.blocked_exits, handoffs.long_exits),
             all_deferred_kept: false,
         });
     }
@@ -868,12 +956,24 @@ fn finish_attempt(
         }
     }
     let mut legs = reserved(wires.len())?;
-    for mut w in wires {
+    for (id, mut w) in wires.into_iter().enumerate() {
         work.visit(1)?;
         for r in w.label_rects().into_iter().flatten() {
             extent.include(r)?;
         }
         let edge = w.route.take().expect("resolved lane route");
+        if required_exits
+            && deferred[id]
+            && !route::clears_closed_lanes(
+                edge.points.iter().copied().map(point),
+                closed.excluding_endpoints(&w, lane_geometry.owners),
+                &lane_geometry.rects,
+                w.spec.shaft_width * 0.5,
+                work,
+            )?
+        {
+            return Err(NO_LANE_EXIT);
+        }
         for &k in &edge.points {
             work.visit(1)?;
             extent.low.x = extent.low.x.min(finite(k.x)?);
@@ -907,6 +1007,8 @@ fn finish_attempt(
         frame,
         accepted: handoffs.accepted,
         used_margins: handoffs.used_margins,
+        next_margins: handoffs.next_margins,
+        exit_cost: (handoffs.blocked_exits, handoffs.long_exits),
         all_deferred_kept,
     })
 }
@@ -921,13 +1023,15 @@ struct LaneRun<'a> {
     columns: &'a [Column],
     rank_order: &'a ColumnOrder,
     rank_options: &'a Options,
+    closed: &'a route::ClosedLanes,
+    required_exits: bool,
 }
 
 struct FlatStep {
     drawing: LayoutOutput,
     rects: Vec<(Rect, Option<Point>)>,
     shells_copy: Vec<Shell>,
-    feedback: route::LaneReservations,
+    feedback: Vec<Option<usize>>,
     trial_wires: Vec<Wire>,
 }
 
@@ -945,9 +1049,12 @@ impl LaneRun<'_> {
             (self.graph, self.wires, self.shells, self.columns, self.axes);
         work.charge(wires.len() + shells.len() + columns.len() + graph.edges.len())?;
         let (mut trial_wires, mut flat) = (reserved(wires.len())?, reserved(graph.edges.len())?);
+        let mut has_deferred = false;
         for (id, w) in wires.iter().enumerate() {
             if w.flat() {
-                flat.push(deferred.get(id).copied().unwrap_or(false));
+                let defer = deferred[id];
+                has_deferred |= defer;
+                flat.push(defer);
             }
             trial_wires.push(Wire {
                 ends: w.ends,
@@ -967,18 +1074,23 @@ impl LaneRun<'_> {
             }
         }
         let mut cols_copy = reserved(columns.len())?;
-        cols_copy.extend(shells_copy.iter().map(|s| s.column(axes)));
-        let has_deferred = flat.contains(&true);
+        for (lane, &column) in columns.iter().enumerate() {
+            work.visit(1)?;
+            let padding = std::array::from_fn(|i| {
+                column.padding[i].max(margins.get(lane).map_or(0.0, |m| m[i]))
+            });
+            cols_copy.push(Column { padding, ..column });
+        }
         let mut cache = self
             .ctx
             .lane_order_cache
             .filter(|_| {
                 matches!(self.ctx.options.width_policy, WidthPolicy::FitWidth { .. })
-                    && !has_deferred
+                    && (!has_deferred || self.ctx.options.strict_lane_routing)
             })
             .and_then(|c| c.try_borrow_mut().ok());
         let source = if has_deferred {
-            match (retained, converge_cache) {
+            match (retained, converge_cache.or(cache.as_deref_mut())) {
                 (Some(r), Some(c)) => OrderSource::RetainedOrCached(r, c),
                 (Some(r), None) => OrderSource::Retained(r),
                 (None, Some(c)) => OrderSource::Cached(c),
@@ -997,27 +1109,21 @@ impl LaneRun<'_> {
             expanded,
             self.owners,
             (&mut cols_copy, self.rank_order, &flat, source),
-            |placement, cols, work| {
-                let (fb, widened) = route::reserve_feedback(
+            |placement, _, work| {
+                let preferred = route::feedback_preferences(
                     placement,
                     graph,
-                    (&trial_wires, deferred, self.owners),
-                    &mut shells_copy,
-                    self.ctx.options,
+                    &trial_wires,
+                    self.owners,
+                    deferred,
                     work,
                 )?;
-                if widened {
-                    for (col, sh) in cols.iter_mut().zip(&shells_copy) {
-                        work.visit(1)?;
-                        *col = sh.column(axes);
-                    }
-                }
-                Ok((fb, widened))
+                Ok((preferred, false))
             },
             work,
         ) {
             Ok(res) => res,
-            Err(flat::NO_CORRIDOR) if retained.is_some() => return Ok(None),
+            Err(LayoutError::Unroutable(_)) if retained.is_some() => return Ok(None),
             Err(err) => return Err(err),
         };
         let rects = shell_rects(&shells_copy, &placed, drawing.bounds, axes, work)?;
@@ -1032,7 +1138,7 @@ impl LaneRun<'_> {
 
     fn run_once(
         &self,
-        frames: &[Option<Rc<Frame>>],
+        frames: FrameView<'_>,
         expanded: &mut Expanded,
         (deferred, margins, can_retry): (&[bool], &[[f64; 2]], bool),
         retained: Option<&RetainedOrder>,
@@ -1059,13 +1165,15 @@ impl LaneRun<'_> {
                 wires: step.trial_wires,
                 openings: Openings::Expanded(expanded),
                 deferred,
+                required_exits: self.required_exits,
                 current_margins: margins,
+                closed: self.closed,
                 can_retry,
             },
             work,
         ) {
             Ok(attempt) => Ok(Some(attempt)),
-            Err(flat::NO_CORRIDOR) if retained.is_some() => Ok(None),
+            Err(LayoutError::Unroutable(_)) if retained.is_some() => Ok(None),
             Err(err) => Err(err),
         }
     }
@@ -1073,132 +1181,158 @@ impl LaneRun<'_> {
     fn converge(
         &self,
         mut best: Attempt,
+        initial_deferred: &[bool],
         retained: Option<&RetainedOrder>,
-        frames: &[Option<Rc<Frame>>],
+        frames: FrameView<'_>,
         expanded: &mut Expanded,
         work: &mut Work<'_>,
     ) -> LayoutResult<Frame> {
-        let (mut plain, mut margins) = (
-            filled(self.wires.len(), false)?,
-            filled(self.shells.len(), [0.0_f64; 2])?,
-        );
+        if self.required_exits {
+            // The ranked solve uses the exact oriented rank constraints of required
+            // exits, but leaves their geometry to the apron. Rebuild the scene only
+            // when room must actually be added to a lane column.
+            let mut margins = self.initial_margins(work)?;
+            for round in 1..MAX_CONVERGE_ROUNDS {
+                if best.all_deferred_kept {
+                    return Ok(best.frame);
+                }
+                work.visit(margins.len())?;
+                if margins == best.next_margins {
+                    break;
+                }
+                margins = best.next_margins;
+                let Some(retried) = self.run_once(
+                    frames,
+                    expanded,
+                    (initial_deferred, &margins, round + 1 < MAX_CONVERGE_ROUNDS),
+                    retained,
+                    None,
+                    work,
+                )?
+                else {
+                    return Err(NO_LANE_EXIT);
+                };
+                best = retried;
+            }
+            return if best.all_deferred_kept {
+                Ok(best.frame)
+            } else {
+                Err(NO_LANE_EXIT)
+            };
+        }
+        let Some(retained) = retained else {
+            return Ok(best.frame);
+        };
+        work.charge(self.wires.len() + self.shells.len())?;
+        let mut plain = filled(self.wires.len(), false)?;
+        let mut margins = filled(self.shells.len(), [0.0_f64; 2])?;
         let mut converge_cache = OrderCache::default();
         let fit_width = matches!(self.ctx.options.width_policy, WidthPolicy::FitWidth { .. });
-        let retire_set = |attempt: &Attempt, work: &mut Work<'_>| -> LayoutResult<Vec<bool>> {
+        let retire_set = |attempt: &Attempt,
+                          try_blocked: bool,
+                          work: &mut Work<'_>|
+         -> LayoutResult<Vec<bool>> {
+            work.charge(self.wires.len())?;
             let mut next = filled(self.wires.len(), false)?;
             if (self.ctx.options.compact_ranks || fit_width) && !attempt.accepted.is_empty() {
                 for (id, w) in self.wires.iter().enumerate() {
                     work.visit(1)?;
-                    if w.flat()
-                        && w.ends.iter().all(|end| named(end.port()).is_none())
-                        && route::items(w, self.graph).is_some_and(|[a, b]| {
-                            self.owners[a] != self.owners[b]
-                                && ((fit_width && w.spec.label.is_some())
-                                    || (self.ctx.options.compact_ranks
-                                        && (w.spec.label.is_some()
-                                            || (attempt.frame.stats.dummy_nodes > 0
-                                                && attempt.frame.item_ranks[a]
-                                                    .abs_diff(attempt.frame.item_ranks[b])
-                                                    > 1))))
-                        })
-                    {
-                        next[id] = attempt.accepted.get(id).copied().unwrap_or(false);
-                    }
+                    let Some([a, b]) = route::items(w, self.graph).filter(|_| {
+                        w.flat() && w.ends.iter().all(|end| named(end.port()).is_none())
+                    }) else {
+                        continue;
+                    };
+                    let long =
+                        attempt.frame.item_ranks[a].abs_diff(attempt.frame.item_ranks[b]) > 1;
+                    let same_lane = self.owners[a] == self.owners[b];
+                    let disposable = if same_lane {
+                        long
+                    } else {
+                        w.spec.label.is_some() || (self.ctx.options.compact_ranks && long)
+                    };
+                    let accepted = attempt.accepted.get(id).copied().unwrap_or(false);
+                    let trial = try_blocked
+                        && if same_lane {
+                            attempt
+                                .frame
+                                .legs
+                                .get(id)
+                                .is_some_and(|edge| edge.reversed_for_ranking)
+                        } else {
+                            self.closed.between(self.owners[a], self.owners[b])
+                        };
+                    next[id] = disposable && (accepted || trial);
                 }
             }
             Ok(next)
         };
-        let mut req_margins = reserved(best.used_margins.len())?;
-        req_margins.extend_from_slice(&best.used_margins);
+        let grows = |required: &[[f64; 2]], available: &[[f64; 2]]| {
+            required
+                .iter()
+                .zip(available)
+                .any(|(r, a)| r[0] > a[0] || r[1] > a[1])
+        };
+        // Trials may batch blocked long returns. A failed route keeps its ranked
+        // geometry unless every omitted chain can be replaced in the same pass.
+        let mut best_score = best.score(0, true, work)?;
+        let mut next_plain = retire_set(&best, fit_width, work)?;
+        let mut next_margins = std::mem::take(&mut best.next_margins);
         let max_extra = MAX_CONVERGE_ROUNDS.saturating_sub(1);
         for round in 0..max_extra {
-            if retained.is_none() {
-                break;
-            }
             let can_retry = round + 1 < max_extra;
-            let next_plain = retire_set(&best, work)?;
-            let mut next_margins = reserved(req_margins.len())?;
-            next_margins.extend_from_slice(&req_margins);
+            work.visit(plain.len() + margins.len())?;
             if next_plain == plain && next_margins == margins {
                 break;
             }
-            let Some(cand) = self.run_once(
+            (plain, margins) = (next_plain, next_margins);
+            let Some(mut cand) = self.run_once(
                 frames,
                 expanded,
-                (&next_plain, &next_margins, can_retry),
-                retained,
+                (&plain, &margins, can_retry),
+                Some(retained),
                 Some(&mut converge_cache),
                 work,
             )?
             else {
                 break;
             };
-            let count = |a: &Attempt| a.accepted.iter().filter(|&&ok| ok).count();
-            let better = |c: &Attempt, b: &Attempt| {
-                count(c) > count(b)
-                    || (count(c) == count(b)
-                        && c.frame.bounds.width <= b.frame.bounds.width
-                        && c.frame.bounds.height <= b.frame.bounds.height)
+            work.visit(margins.len())?;
+            let score = cand.score(round + 1, !grows(&margins, &cand.used_margins), work)?;
+            next_margins = std::mem::take(&mut cand.next_margins);
+            work.visit(margins.len())?;
+            next_plain = if !cand.all_deferred_kept && grows(&next_margins, &margins) {
+                work.charge(plain.len())?;
+                let mut keep = reserved(plain.len())?;
+                keep.extend_from_slice(&plain);
+                keep
+            } else {
+                retire_set(&cand, false, work)?
             };
-            let grew = |used: &[[f64; 2]], cur: &[[f64; 2]]| {
-                used.iter()
-                    .zip(cur)
-                    .any(|(u, c)| u[0] > c[0] || u[1] > c[1])
-            };
-            if cand.all_deferred_kept {
-                if better(&cand, &best) {
-                    req_margins.clear();
-                    req_margins.extend_from_slice(&cand.used_margins);
-                    (best, plain, margins) = (cand, next_plain, next_margins);
-                    continue;
-                }
-                if grew(&cand.used_margins, &next_margins) {
-                    for (r, (u, c)) in req_margins
-                        .iter_mut()
-                        .zip(cand.used_margins.iter().zip(&next_margins))
-                    {
-                        r[0] = u[0].max(c[0]);
-                        r[1] = u[1].max(c[1]);
-                    }
-                    margins = next_margins;
-                    continue;
-                }
-                break;
+            if score.admissible && score.cmp(best_score, fit_width).is_lt() {
+                best = cand;
+                best_score = score;
             }
-            if grew(&cand.used_margins, &next_margins) {
-                for (r, (u, c)) in req_margins
-                    .iter_mut()
-                    .zip(cand.used_margins.iter().zip(&next_margins))
-                {
-                    r[0] = u[0].max(c[0]);
-                    r[1] = u[1].max(c[1]);
-                }
-                margins = next_margins;
-                continue;
-            }
-            let retry_plain = retire_set(&cand, work)?;
-            if retry_plain != next_plain
-                && (retry_plain != plain || next_margins != margins)
-                && let Some(retry) = self.run_once(
-                    frames,
-                    expanded,
-                    (&retry_plain, &next_margins, can_retry),
-                    retained,
-                    Some(&mut converge_cache),
-                    work,
-                )?
-                && retry.all_deferred_kept
-                && better(&retry, &best)
-            {
-                req_margins.clear();
-                req_margins.extend_from_slice(&retry.used_margins);
-                (best, plain, margins) = (retry, retry_plain, next_margins);
-                continue;
-            }
-            break;
         }
         Ok(best.frame)
     }
+
+    fn initial_margins(&self, work: &mut Work<'_>) -> LayoutResult<Vec<[f64; 2]>> {
+        initial_margins(self.columns, self.ctx.options.strict_lane_routing, work)
+    }
+}
+
+fn initial_margins(
+    columns: &[Column],
+    strict: bool,
+    work: &mut Work<'_>,
+) -> LayoutResult<Vec<[f64; 2]>> {
+    if !strict {
+        return filled(columns.len(), [0.0; 2]);
+    }
+    work.charge(columns.len())?;
+    let mut margins = reserved(columns.len())?;
+    margins.extend(columns.iter().map(|c| c.padding));
+    Ok(margins)
 }
 
 /// Proven lower bound on the horizontal width of a pure leaf swimlane under tightened spacing
@@ -1350,18 +1484,19 @@ fn min_width_floor(
     let has_ranks = step.drawing.node_ranks.len() == graph.nodes.len();
     let can_retire = retained && {
         let mut any = false;
-        for w in wires {
+        for (id, w) in wires.iter().enumerate() {
             work.visit(1)?;
             if w.flat()
                 && w.ends.iter().all(|end| named(end.port()).is_none())
                 && route::items(w, graph).is_some_and(|[a, b]| {
-                    owners[a] != owners[b]
-                        && (w.spec.label.is_some()
-                            || (ctx.options.compact_ranks
-                                && step.drawing.stats.dummy_nodes > 0
-                                && has_ranks
-                                && step.drawing.node_ranks[a].abs_diff(step.drawing.node_ranks[b])
-                                    > 1))
+                    let long = step.drawing.stats.dummy_nodes > 0
+                        && has_ranks
+                        && step.drawing.node_ranks[a].abs_diff(step.drawing.node_ranks[b]) > 1;
+                    if owners[a] == owners[b] {
+                        step.feedback[id].is_some() && long
+                    } else {
+                        w.spec.label.is_some() || (ctx.options.compact_ranks && long)
+                    }
                 })
             {
                 any = true;
@@ -1445,9 +1580,8 @@ fn min_width_floor(
                 }
                 lane_range[lane] = (start, idx);
             }
-            // Same-lane edges are never retired by `retire_set`, and retiring cross-lane edges
-            // can only reduce dummy count, so when round 0 had zero direct fallbacks every
-            // same-lane edge keeps its real-rank dummies and real-rank label placement.
+            // Only forward same-lane edges necessarily keep their real-rank waypoints.
+            // Accepted reverse edges can retire their chains, and their side rails are optional.
             let mut multi_labels: Vec<(usize, usize, usize, f64)> = Vec::new();
             if step.drawing.stats.direct_fallback_edges == 0 {
                 let mut dummy_delta = filled(cells.len() + 1, 0_i64)?;
@@ -1455,7 +1589,7 @@ fn min_width_floor(
                 let direct_chains = expanded.direct_chains();
                 for (&edge_id, &direct) in chain_edges.iter().zip(direct_chains) {
                     work.visit(1)?;
-                    if direct {
+                    if direct || step.drawing.edges[edge_id as usize].reversed_for_ranking {
                         continue;
                     }
                     let Some(spec) = graph.edges.get(edge_id as usize) else {
@@ -1535,80 +1669,15 @@ fn min_width_floor(
                 max_item[lane] = max_item[lane].max(finite(rect.width + ctx.options.spacing.node)?);
             }
         }
-        // Same-lane feedback rails are never retired by `converge()`, and every rail reserves
-        // `pitch` plus at least `min_stem` on whichever wall receives it.
-        let pitch = ctx
-            .options
-            .spacing
-            .port_pitch
-            .max(ctx.options.spacing.edge)
-            .max(1.0);
-        let mut fb_count = filled(lanes_len, 0usize)?;
-        let mut fb_min_stem = filled(lanes_len, f64::INFINITY)?;
-        let mut flat_edges = step.drawing.edges.iter();
-        for w in wires {
-            work.visit(1)?;
-            if !w.flat() {
-                continue;
-            }
-            let Some(edge) = flat_edges.next() else {
-                break;
-            };
-            if !edge.reversed_for_ranking {
-                continue;
-            }
-            let Some([a, b]) = route::items(w, graph) else {
-                continue;
-            };
-            if owners[a] != owners[b] {
-                continue;
-            }
-            let has_wall = [0usize, 1].into_iter().any(|i| {
-                w.ends
-                    .iter()
-                    .all(|end| named(end.port()).is_none_or(|h| h == axes.cross[i]))
-            });
-            if !has_wall {
-                continue;
-            }
-            let lane = owners[a];
-            let [s, e] = w.spec.marker_runways();
-            let stem = route::runway(s.max(e), &ctx.options.spacing)?;
-            fb_count[lane] += 1;
-            fb_min_stem[lane] = fb_min_stem[lane].min(stem);
-        }
         let mut floor = 0.0_f64;
-        for (lane, (col, shell)) in columns.iter().zip(shells).enumerate() {
+        for (lane, col) in columns.iter().enumerate() {
             work.visit(1)?;
-            let (b0, b1) = (col.padding[0], col.padding[1]);
-            let base_pad = finite(b0 + b1)?;
-            let (min_pad, col_min) = if fb_count[lane] > 0 {
-                let k = fb_count[lane] as f64;
-                let stem = fb_min_stem[lane];
-                let single = finite(k * pitch + stem)?;
-                let one_side = finite(b0.max(single) + b1)?.min(finite(b0 + b1.max(single))?);
-                let pad = if fb_count[lane] >= 2 {
-                    one_side.min(finite(k * pitch + 2.0 * stem)?)
-                } else {
-                    one_side
-                }
-                .max(base_pad);
-                let mut col_min = col.min_width;
-                if let Some(title) = shell.title {
-                    let half_k = fb_count[lane].div_ceil(2) as f64;
-                    let min_max_pad = b0.max(b1).max(finite(half_k * pitch + stem)?);
-                    col_min = col_min.max(finite(across(axes.start, title) + 2.0 * min_max_pad)?);
-                }
-                (pad, col_min)
-            } else {
-                (base_pad, col.min_width)
-            };
             let item_w = if occupied[lane] {
-                finite(max_item[lane] + min_pad)?
+                finite(max_item[lane] + col.padding[0] + col.padding[1])?
             } else {
                 0.0
             };
-            floor = finite(floor + col_min.max(item_w))?;
+            floor = finite(floor + col.min_width.max(item_w))?;
         }
         return Ok(floor.min(raw_width));
     }
@@ -1701,7 +1770,7 @@ fn min_width_floor(
 pub(super) fn finish_pending(
     pending: PendingLanes,
     ctx: &Pass<'_>,
-    frames: &[Option<Rc<Frame>>],
+    frames: FrameView<'_>,
     expanded: &mut Expanded,
     work: &mut Work<'_>,
 ) -> LayoutResult<Frame> {
@@ -1722,6 +1791,8 @@ pub(super) fn finish_pending(
         shells_copy,
         feedback,
         trial_wires,
+        deferred,
+        required_exits,
         openings,
         editor_choice: _,
     } = pending;
@@ -1729,8 +1800,8 @@ pub(super) fn finish_pending(
         options: &options,
         ..*ctx
     };
-    let plain = filled(wires.len(), false)?;
-    let margins = filled(shells.len(), [0.0_f64; 2])?;
+    let margins = initial_margins(&columns, required_exits, work)?;
+    let closed = route::ClosedLanes::new(root_ctx.graph, &owners, work)?;
     let lane_geom = route::Lanes {
         axes,
         owners: &owners,
@@ -1745,9 +1816,11 @@ pub(super) fn finish_pending(
         AttemptInputs {
             wires: trial_wires,
             openings: Openings::Saved(openings),
-            deferred: &plain,
+            deferred: &deferred,
+            required_exits,
             current_margins: &margins,
-            can_retry: retained.is_some(),
+            closed: &closed,
+            can_retry: options.strict_lane_routing || retained.is_some(),
         },
         work,
     )?;
@@ -1761,15 +1834,17 @@ pub(super) fn finish_pending(
         columns: &columns,
         rank_order: &rank_order,
         rank_options: &rank_options,
+        closed: &closed,
+        required_exits,
     };
-    run.converge(best, retained.as_ref(), frames, expanded, work)
+    run.converge(best, &deferred, retained.as_ref(), frames, expanded, work)
 }
 
 pub(super) fn root(
     ctx: &Pass<'_>,
     membership: &LaneMembership,
     graph: Graph,
-    frames: &[Option<Rc<Frame>>],
+    frames: FrameView<'_>,
     mut wires: Vec<Wire>,
     expanded: &mut Expanded,
     work: &mut Work<'_>,
@@ -1793,10 +1868,11 @@ pub(super) fn root(
     let mut columns = reserved(shells.len())?;
     columns.extend(shells.iter().map(|s| s.column(axes)));
     let order = ColumnOrder::new(&columns, &owners, work)?;
+    let closed = route::ClosedLanes::new(ctx.graph, &owners, work)?;
     choose_sides(
         &mut wires,
         &mut shells,
-        &owners,
+        (&owners, &closed),
         &order,
         axes,
         ctx.options,
@@ -1830,12 +1906,23 @@ pub(super) fn root(
         order
     };
     let mut rank_options = *ctx.options;
-    rank_options.capture_node_ranks |= rank_options.compact_ranks;
+    rank_options.capture_node_ranks |= rank_options.compact_ranks
+        || matches!(rank_options.width_policy, WidthPolicy::FitWidth { .. });
 
-    let (plain, margins) = (
-        filled(wires.len(), false)?,
-        filled(shells.len(), [0.0_f64; 2])?,
-    );
+    let mut required_exits = false;
+    let deferred = if ctx.options.strict_lane_routing {
+        let mut deferred = reserved(wires.len())?;
+        for wire in &wires {
+            work.visit(1)?;
+            let requires_exit = !closed.for_wire(wire, &owners).is_empty();
+            required_exits |= requires_exit;
+            deferred.push(requires_exit);
+        }
+        deferred
+    } else {
+        filled(wires.len(), false)?
+    };
+    let margins = initial_margins(&columns, required_exits, work)?;
     let step = {
         let run = LaneRun {
             ctx,
@@ -1847,9 +1934,11 @@ pub(super) fn root(
             columns: &columns,
             rank_order: &rank_order,
             rank_options: &rank_options,
+            closed: &closed,
+            required_exits,
         };
-        run.run_flat(expanded, &plain, &margins, None, None, work)?
-            .ok_or(LayoutError::InvalidInput("swimlane root did not resolve"))?
+        run.run_flat(expanded, &deferred, &margins, None, None, work)?
+            .expect("initial lane solve has no retained order")
     };
     let retained = if graph.edges.len() <= 256 {
         Some(RetainedOrder::capture(expanded, graph.nodes.len(), work)?)
@@ -1899,26 +1988,31 @@ pub(super) fn root(
                 work,
             )?;
             if width_floor > max_width {
-                return Ok(LaneRoot::Pending(PendingBox::try_new(PendingLanes {
-                    width_floor,
-                    options: *ctx.options,
-                    graph,
-                    wires,
-                    owners,
-                    axes,
-                    shells,
-                    columns,
-                    rank_order,
-                    rank_options,
-                    retained,
-                    drawing: step.drawing,
-                    rects: step.rects,
-                    shells_copy: step.shells_copy,
-                    feedback: step.feedback,
-                    trial_wires: step.trial_wires,
-                    openings,
-                    editor_choice: false,
-                })?));
+                return Ok(LaneRoot::Pending(PendingBox::try_new(
+                    PendingLanes {
+                        width_floor,
+                        options: *ctx.options,
+                        graph,
+                        wires,
+                        owners,
+                        axes,
+                        shells,
+                        columns,
+                        rank_order,
+                        rank_options,
+                        retained,
+                        drawing: step.drawing,
+                        rects: step.rects,
+                        shells_copy: step.shells_copy,
+                        feedback: step.feedback,
+                        trial_wires: step.trial_wires,
+                        deferred,
+                        required_exits,
+                        openings,
+                        editor_choice: false,
+                    },
+                    work,
+                )?));
             }
             saved_openings = Some(openings);
         }
@@ -1940,9 +2034,11 @@ pub(super) fn root(
                 Some(gaps) => Openings::Saved(gaps),
                 None => Openings::Expanded(expanded),
             },
-            deferred: &plain,
+            deferred: &deferred,
+            required_exits,
             current_margins: &margins,
-            can_retry: retained.is_some(),
+            closed: &closed,
+            can_retry: ctx.options.strict_lane_routing || retained.is_some(),
         },
         work,
     )?;
@@ -1956,7 +2052,9 @@ pub(super) fn root(
         columns: &columns,
         rank_order: &rank_order,
         rank_options: &rank_options,
+        closed: &closed,
+        required_exits,
     };
-    run.converge(best, retained.as_ref(), frames, expanded, work)
+    run.converge(best, &deferred, retained.as_ref(), frames, expanded, work)
         .map(LaneRoot::Completed)
 }

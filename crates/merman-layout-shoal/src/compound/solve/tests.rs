@@ -2,7 +2,7 @@ use super::{fit_title as fit, fit_title as ports, fit_title::Fit, *};
 use crate::compound::{hierarchy, sides};
 use crate::{
     Direction, EdgeId, GroupId, GroupSpec, Insets, MarkerMetrics, NoopWorkControl, Options,
-    OrderHint, PackingPolicy, TitlePosition, WidthPolicy, layout,
+    OrderHint, PackingPolicy, RoutingStyle, TitlePosition, WidthPolicy, layout,
 };
 
 fn size(width: f64, height: f64) -> Size {
@@ -122,7 +122,7 @@ fn measured_parallel_ports_enter_flat_as_boundary_ranks_and_perpendicular_ports_
         leaf_orders: None,
         memo: None,
     };
-    let (local, wires) = measure(0, &pass, &[], &mut work).unwrap();
+    let (local, wires) = measure(0, &pass, FrameArena::default().view(&[]), &mut work).unwrap();
     assert_eq!(local.direction, Direction::Right);
     assert_eq!(
         (local.nodes.len(), local.edges.len(), wires.len()),
@@ -190,7 +190,7 @@ fn a_proxy_cross_key_does_not_change_the_feedback_edge_in_a_local_cycle() {
         leaf_orders: None,
         memo: None,
     };
-    let (local, _) = measure(0, &pass, &[], &mut work).unwrap();
+    let (local, _) = measure(0, &pass, FrameArena::default().view(&[]), &mut work).unwrap();
     let layout = layout(&local, &options).unwrap();
     let [a, b, c]: [_; 3] = layout.nodes.try_into().unwrap();
     assert!(a.y < b.y && b.y < c.y);
@@ -235,20 +235,23 @@ fn parent_and_child_legs_use_the_same_resolved_contacts_in_all_directions() {
             leaf_orders: None,
             memo: None,
         };
-        let mut frames: Vec<Option<Rc<Frame>>> = (0..3).map(|_| None).collect();
+        let mut levels = [None; 3];
+        let mut arena = LevelMemo::default();
         let mut expanded = Expanded::default();
         for &id in hierarchy.order.iter().rev() {
-            frames[id] = Some(level(id, &pass, &frames, &mut expanded, &mut work).unwrap());
+            let frame = level(id, &pass, &levels, &mut arena, &mut expanded, &mut work).unwrap();
+            levels[id] = Some(frame);
         }
+        let frames = arena.arena.view(&levels);
         for (id, local) in hierarchy.levels.iter().enumerate() {
-            let frame = frames[id].as_ref().unwrap();
+            let frame = frames.get(id).unwrap();
             for (leg, route) in local.legs.iter().zip(&frame.legs) {
                 for (end, terminal) in [leg.source, leg.target].into_iter().enumerate() {
                     let expected = match terminal {
                         Terminal::Boundary(border) => frame.ports[hierarchy.borders[border].slot],
                         Terminal::Item(item, Some(border)) => {
                             let record = hierarchy.borders[border];
-                            let port = frames[record.level].as_ref().unwrap().ports[record.slot];
+                            let port = frames.get(record.level).unwrap().ports[record.slot];
                             let rect = frame.items[hierarchy.item_slot(item)];
                             translated(
                                 port,
@@ -270,7 +273,7 @@ fn parent_and_child_legs_use_the_same_resolved_contacts_in_all_directions() {
         }
         let path = &hierarchy.paths[0];
         for (step, &(id, leg)) in path.iter().enumerate() {
-            let edge = &frames[id].as_ref().unwrap().legs[leg];
+            let edge = &frames.get(id).unwrap().legs[leg];
             assert_eq!(edge.start_label_center.is_some(), step == 0);
             assert_eq!(edge.end_label_center.is_some(), step + 1 == path.len());
             assert_eq!(
@@ -430,7 +433,7 @@ fn a_caption_on_an_ancestor_boundary_does_not_replace_the_nested_member_route() 
         leaf_orders: None,
         memo: None,
     };
-    let (inner, wires) = measure(1, &pass, &[], &mut work).unwrap();
+    let (inner, wires) = measure(1, &pass, FrameArena::default().view(&[]), &mut work).unwrap();
     assert_eq!(inner.edges.len(), 2);
     assert!(wires.iter().all(Wire::flat));
     assert!(inner.edges.iter().all(|edge| edge.label.is_none()));
@@ -1209,7 +1212,7 @@ fn perpendicular_group_entry_clears_a_self_loop_label_with_the_full_marker() {
 }
 
 #[test]
-fn nested_title_fan_stitches_beside_the_measured_title_and_never_doubles_back() {
+fn nested_title_fan_turns_in_compact_clearance_without_doubling_back() {
     let mut graph = Graph::default();
     let parent = |index| {
         if index < 4 {
@@ -1277,6 +1280,7 @@ fn nested_title_fan_stitches_beside_the_measured_title_and_never_doubles_back() 
         };
         let output = layout(&graph, &Options::default()).unwrap();
         let group = &output.groups[1];
+        assert!(!group.title_struck);
         let title = centered(group.title_center.unwrap(), graph.groups[1].title.unwrap());
         let border = if top {
             group.rect.y
@@ -1304,9 +1308,15 @@ fn nested_title_fan_stitches_beside_the_measured_title_and_never_doubles_back() 
                 title.y - run[1].y
             };
             assert!(past_title >= TITLE_CLEAR - 1e-8);
-            let shift = (run[2].x - run[1].x).abs();
-            let room = (run[2].y - run[1].y).abs();
-            assert!(room + 1e-8 >= (shift * 0.75).max(16.0), "{run:?}");
+            let jog = run
+                .windows(2)
+                .find(|p| p[0].x != p[1].x)
+                .expect("side port must jog back to the member lane");
+            assert_eq!(jog[0].y, jog[1].y, "{run:?}");
+            assert!(
+                (jog[0].y - run[1].y).abs() <= crate::MIN_CROSSBAR_ARM + 1e-8,
+                "{run:?}"
+            );
             let across: f64 = run
                 .windows(2)
                 .map(|pair| (pair[0].x - pair[1].x).abs())
@@ -1520,7 +1530,7 @@ fn compound_auto_ports_try_other_faces_when_a_sibling_blocks_the_shaft() {
         } else {
             assert_eq!(
                 routes,
-                Err(LayoutError::InvalidInput(
+                Err(LayoutError::Unroutable(
                     "compound port has no room for its marker shaft"
                 ))
             );
@@ -1549,6 +1559,53 @@ fn oversized_boundary_marker() -> (Graph, Options) {
         fold_wide_ranks: false,
     };
     (graph, options)
+}
+
+#[test]
+fn compound_boundary_leads_keep_the_measured_runways_and_fixed_slot_width() {
+    let mut group = group(0, None, Direction::Down);
+    group.padding.left = 90.0;
+    group.padding.right = 90.0;
+    let mut pinned = edge(GroupId(0), NodeId(0));
+    pinned.source_port = PortSideHint::FixedOffset {
+        side: Side::Top,
+        offset: 0.0,
+    };
+    pinned.target_port = PortSideHint::Side(Side::Left);
+    pinned.start_marker = MarkerMetrics {
+        width: 12.0,
+        length: 10.0,
+    };
+    pinned.shaft_width = 40.0;
+    pinned.set_marker_runways([80.0, 0.0]);
+    let mut free = pinned;
+    free.source_port = PortSideHint::Side(Side::Top);
+    free.target_port = PortSideHint::Side(Side::Right);
+    let graph = Graph {
+        nodes: vec![node(0, 60.0, 40.0, Some(0))],
+        groups: vec![group],
+        edges: vec![free, pinned],
+        ..Graph::default()
+    };
+    let options = Options {
+        routing: RoutingStyle::Orthogonal,
+        ..Options::default()
+    };
+    let drawing = layout(&graph, &options).unwrap();
+    let group = drawing.groups[0].rect;
+    assert_eq!(tip(&drawing.edges[1], 0).x, group.center().x);
+    assert!((tip(&drawing.edges[0], 0).x - group.center().x).abs() >= 40.0);
+    for route in &drawing.edges {
+        let contact = tip(route, 0);
+        let runway = route
+            .points
+            .iter()
+            .take_while(|knot| knot.x == contact.x)
+            .last()
+            .unwrap();
+        assert_eq!(contact.y, group.y);
+        assert!(runway.y - contact.y >= 80.0, "{route:?}");
+    }
 }
 
 #[test]

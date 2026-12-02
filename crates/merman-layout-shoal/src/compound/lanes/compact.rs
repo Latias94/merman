@@ -1,8 +1,8 @@
 //! Shorten unused flow depth by moving whole rank bands together.
 
 use super::*;
-use crate::Spacing;
 use crate::geom::Bounds;
+use crate::{MarkerMetrics, Spacing};
 
 const CLOSE: f64 = 3.0;
 
@@ -109,6 +109,12 @@ fn occupied(
 ) -> LayoutResult<Vec<i64>> {
     work.charge(gaps.len() + 1)?;
     let mut delta = filled(gaps.len() + 1, 0_i64)?;
+    work.visit(wires.len())?;
+    let half_gap = if wires.iter().any(|wire| wire.spec.shaft_width > 0.0) {
+        spacing.edge * 0.5
+    } else {
+        0.0
+    };
     for w in wires {
         let r = w.route.as_ref().expect("resolved lane route");
         work.visit(r.points.len() + 1)?;
@@ -124,7 +130,9 @@ fn occupied(
         for pair in r.points.windows(2) {
             let [a, b] = [point(pair[0]), point(pair[1])];
             if cross(axes.start, a) != cross(axes.start, b) {
-                mark(span(axes, Bounds::between(a, b)), true)?;
+                let [lo, hi] = span(axes, Bounds::between(a, b));
+                let guard = w.spec.shaft_width * 0.5 + half_gap;
+                mark([lo - guard, hi + guard], true)?;
             }
         }
         for rect in w.label_rects().into_iter().flatten() {
@@ -331,5 +339,59 @@ mod tests {
         let mut delta = [0_i64; 1];
         hold(&[], &mut delta, [0.0, 10.0], |g| g.opening, &mut work).unwrap();
         assert_eq!(delta, [0]);
+    }
+
+    #[test]
+    fn compaction_keeps_the_clearance_band_between_thick_transverse_shafts() {
+        let axes = Axes::new(Direction::Down);
+        let gaps = [Gap {
+            opening: [35.0, 75.0],
+            middle: [40.0, 70.0],
+        }];
+        let dock = |x, y, side| Contact {
+            at: Point { x, y },
+            side,
+        };
+        let mut wires = [20.0, 90.0].map(|y| {
+            let [source, target] = [dock(0.0, y, Side::Right), dock(100.0, y, Side::Left)];
+            let mut spec = crate::EdgeSpec::new(crate::NodeId(0).into(), crate::NodeId(1).into());
+            spec.shaft_width = 50.0;
+            Wire {
+                spec,
+                ends: [0, 1].map(|slot| End::Item {
+                    slot,
+                    hint: PortSideHint::Auto,
+                    child: None,
+                }),
+                route: Some(crate::EdgeGeometry {
+                    points: vec![
+                        crate::RoutePoint::new(0.0, y, Axis::Horizontal),
+                        crate::RoutePoint::new(100.0, y, Axis::Horizontal),
+                    ],
+                    ports: (source.side, target.side),
+                    label_center: None,
+                    start_label_center: None,
+                    end_label_center: None,
+                    corridor_clearance: 0.0,
+                    shared_bus: false,
+                    reversed_for_ranking: false,
+                }),
+                contacts: [Some(source), Some(target)],
+            }
+        });
+        let mut control = crate::NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let spacing = Spacing::default();
+        assert_eq!(
+            occupied(&wires, axes, &gaps, &spacing, &mut work).unwrap(),
+            [2, -2]
+        );
+        for wire in &mut wires {
+            wire.spec.shaft_width = 0.0;
+        }
+        assert_eq!(
+            occupied(&wires, axes, &gaps, &spacing, &mut work).unwrap(),
+            [0, 0]
+        );
     }
 }

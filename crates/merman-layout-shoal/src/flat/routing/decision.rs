@@ -1,15 +1,15 @@
 //! A two-way orthogonal decision may exit from its side vertices into clear lanes.
 
 use super::super::route_scene::{
-    Scene, Wall, WallOwner, WallShape, bvh_clear, contour_contact, hits_diamond, orthogonal_turn,
-    point,
+    DecisionScene, MAX_DOCK_WALLS, contour_contact, orthogonal_turn, point,
 };
 use super::super::{Component, Drawing, Expanded, canonical_size, diamond_offset};
 use super::LEAD;
-use crate::geom::{Bounds, Bvh};
+use crate::geom::Bounds;
 use crate::work::{LayoutResult, Work, filled};
 use crate::{
-    Axis, Graph, MarkerMetrics, Options, Point, PortSideHint, RoutePoint, RoutingStyle, Side, Size,
+    Axis, Graph, LayoutError, MarkerMetrics, Options, Point, PortSideHint, RoutePoint,
+    RoutingStyle, Side, Size,
 };
 
 struct Dock {
@@ -20,6 +20,7 @@ struct Dock {
     start: Point,
     end: Point,
     markers: [MarkerMetrics; 2],
+    runways: [f64; 2],
     label: Option<Size>,
 }
 
@@ -39,35 +40,40 @@ impl Dock {
     fn bend_radius(&self) -> f64 {
         let [horizontal, vertical] = self.legs();
         // The painter rounds within the straight arms left between the terminal leads.
-        let [start, end] = self.markers.map(|marker| marker.length.max(LEAD));
+        let [start, end] = self.runways.map(|runway| runway.max(LEAD));
         (horizontal - start).min(vertical - end)
     }
 
-    fn marker_boxes(&self) -> impl Iterator<Item = Bounds> {
+    fn marker_boxes(&self) -> [Option<Bounds>; 2] {
         [
             Bounds::marker_footprint(self.start, self.side, self.markers[0]),
             Bounds::marker_footprint(self.end, Side::Top, self.markers[1]),
         ]
-        .into_iter()
-        .flatten()
     }
 
-    fn ink(&self) -> impl Iterator<Item = Bounds> {
+    fn walls(&self, radius: f64, label: Option<Label>) -> [Option<Bounds>; MAX_DOCK_WALLS] {
         let bend = point(self.points[1]);
+        let [start_marker, end_marker] = self.marker_boxes();
         [
             Some(Bounds::between(self.start, bend)),
             Some(Bounds::between(bend, self.end)),
-            orthogonal_turn(self.start, bend, self.end, self.bend_radius()),
+            orthogonal_turn(self.start, bend, self.end, radius),
+            start_marker,
+            end_marker,
+            label
+                .zip(self.label)
+                .map(|(label, size)| Bounds::centered(label.at, size)),
         ]
-        .into_iter()
-        .flatten()
-        .chain(self.marker_boxes())
+    }
+
+    fn ink(&self) -> impl Iterator<Item = Bounds> {
+        self.walls(self.bend_radius(), None).into_iter().flatten()
     }
 
     fn labels(
         &self,
         sibling: &Self,
-        tree: &Bvh<Wall>,
+        scene: &DecisionScene,
         pair: [usize; 2],
         pad: f64,
         work: &mut Work<'_>,
@@ -113,9 +119,11 @@ impl Dock {
                         && padded.has_area()
                         && self
                             .marker_boxes()
+                            .into_iter()
+                            .flatten()
                             .chain(sibling.ink())
                             .all(|ink| !padded.overlaps_strictly(ink))
-                        && clear(tree, padded, pair, None, work)?
+                        && scene.clear(padded, pair, None, work)?
                     {
                         *slot = Some(Label {
                             at,
@@ -218,13 +226,14 @@ pub(in crate::flat) fn dock(
             if !start.x.is_finite() {
                 return None;
             }
-            let lead = spec.start_marker.length + LEAD;
+            let runways = spec.marker_runways();
+            let lead = (spec.start_marker.length + LEAD).max(runways[0]);
             // Leave room beyond the painted vertex and keep the box-face leg outward too.
             let min_reach = lead.max(outward * (x - start.x));
             let has_room = |lane| outward * (lane - start.x) > min_reach;
             let target_rect = drawing.nodes[target];
             if !has_room(end.x) {
-                let inset = spec.end_marker.width.max(options.spacing.edge) * 0.5;
+                let inset = spec.port_widths()[1].max(options.spacing.edge) * 0.5;
                 let lane = (min_reach + options.spacing.edge * 0.5).mul_add(outward, start.x);
                 if (lane - end.x).abs() > options.spacing.edge
                     || lane < target_rect.x + inset
@@ -247,7 +256,7 @@ pub(in crate::flat) fn dock(
             if !has_room(end.x)
                 || !painted_end.y.is_finite()
                 || arrival_y <= bottom + spec.end_marker.length
-                || arrival_y - y <= spec.end_marker.length + LEAD
+                || arrival_y - y <= (spec.end_marker.length + LEAD).max(runways[1])
             {
                 return None;
             }
@@ -259,6 +268,7 @@ pub(in crate::flat) fn dock(
                 start,
                 end: painted_end,
                 markers: [spec.start_marker, spec.end_marker],
+                runways,
                 label: edge
                     .label_center
                     .and(spec.label)
@@ -271,15 +281,13 @@ pub(in crate::flat) fn dock(
         ) else {
             continue;
         };
-        // Use the current route inventory each time a pair is committed. Two new pairs
-        // sharing a corridor must also prove clearance against one another.
         if index.is_none() {
-            index = Some(Scene::for_decision(drawing, component, graph, work)?);
+            index = Some(DecisionScene::new(drawing, component, graph, work)?);
         }
-        let tree = index.as_ref().expect("decision clearance index");
+        let scene = index.as_mut().expect("decision clearance index");
         for branch in [&left, &right] {
             for bounds in branch.ink() {
-                if !clear(tree, bounds, pair, Some((node, branch.target)), work)? {
+                if !scene.clear(bounds, pair, Some((node, branch.target)), work)? {
                     continue 'decision;
                 }
             }
@@ -288,9 +296,9 @@ pub(in crate::flat) fn dock(
             continue;
         }
         let pad = (options.spacing.edge * 0.35).max(2.0);
-        let right_labels = right.labels(&left, tree, pair, pad, work)?;
+        let right_labels = right.labels(&left, scene, pair, pad, work)?;
         let mut best = None;
-        for a in left.labels(&right, tree, pair, pad, work)? {
+        for a in left.labels(&right, scene, pair, pad, work)? {
             for b in right_labels.clone() {
                 work.visit(1)?;
                 if a.zip(b).is_some_and(|(a, b)| a.padded.overlaps(b.padded)) {
@@ -304,6 +312,21 @@ pub(in crate::flat) fn dock(
             }
         }
         let Some((_, labels)) = best else { continue };
+        work.charge(2 * left.points.len())?;
+        for branch in [&left, &right] {
+            let points = &mut drawing.edges[branch.edge].1.points;
+            points
+                .try_reserve(branch.points.len().saturating_sub(points.len()))
+                .map_err(|_| LayoutError::AllocationLimit)?;
+        }
+        // Keep the same full corner envelope used for other already-painted routes.
+        scene.replace_pair(
+            [
+                (left.edge, left.walls(f64::INFINITY, labels[0])),
+                (right.edge, right.walls(f64::INFINITY, labels[1])),
+            ],
+            work,
+        )?;
         for (branch, label) in [left, right].into_iter().zip(labels) {
             let route = &mut drawing.edges[branch.edge].1;
             route.points.clear();
@@ -312,46 +335,8 @@ pub(in crate::flat) fn dock(
             route.label_center = label.map(|label| label.at);
             route.corridor_clearance = 0.0;
         }
-        index = None;
     }
     Ok(())
-}
-
-fn clear(
-    tree: &Bvh<Wall>,
-    bounds: Bounds,
-    pair: [usize; 2],
-    endpoints: Option<(usize, usize)>,
-    work: &mut Work<'_>,
-) -> LayoutResult<bool> {
-    bvh_clear(
-        tree,
-        None,
-        work,
-        |wall| wall.overlaps(bounds),
-        |wall| {
-            let check = match wall.owner {
-                WallOwner::Node(index) => endpoints.is_none_or(|(source, target)| {
-                    index as usize != source && index as usize != target
-                }),
-                WallOwner::Edge(i) => !pair.contains(&(i as usize)),
-                WallOwner::Static | WallOwner::Marker { .. } => true,
-            };
-            if !check {
-                return false;
-            }
-            if endpoints.is_some() {
-                wall.bounds.overlaps(bounds)
-            } else {
-                wall.bounds.overlaps_strictly(bounds)
-                    && match wall.shape {
-                        WallShape::ShaftOnly => false,
-                        WallShape::Diamond { strict } => hits_diamond(bounds, wall.bounds, strict),
-                        _ => true,
-                    }
-            }
-        },
-    )
 }
 
 #[cfg(test)]
@@ -367,16 +352,6 @@ fn contact(
     knot: RoutePoint,
 ) -> Point {
     contour_contact(drawing, component, direction, node, port, knot).0
-}
-
-#[cfg(test)]
-fn walls(
-    drawing: &Drawing,
-    component: &Component,
-    graph: &Graph,
-    work: &mut Work<'_>,
-) -> LayoutResult<Bvh<Wall>> {
-    Scene::for_decision(drawing, component, graph, work)
 }
 
 #[cfg(test)]

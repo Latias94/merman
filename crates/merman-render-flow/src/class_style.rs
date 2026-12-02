@@ -97,6 +97,7 @@ impl FlowchartPreparedClassShell {
             resets_properties: shape.contains_key("all"),
             paint: FlowchartShellPaint {
                 fill: shape.contains_key("fill"),
+                stroke: shape.contains_key("stroke"),
                 stroke_width: shape.contains_key("stroke-width"),
                 radius: shape.contains_key("rx") || shape.contains_key("ry"),
             },
@@ -119,6 +120,7 @@ impl FlowchartPreparedClassShell {
 #[derive(Debug)]
 pub struct FlowchartShellPaint {
     pub fill: bool,
+    pub stroke: bool,
     pub stroke_width: bool,
     pub radius: bool,
 }

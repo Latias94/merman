@@ -13,8 +13,9 @@ use merman_render_core::{
     resources::OperationWorkMeter,
     root_svg,
     rough_svg::{
-        closed_path_d_from_points, constrained_rough_edge_path, element_randomness,
-        operation_randomness, paths::roughjs_paths_for_svg_path,
+        closed_path_d_from_points, constrained_rough_edge_path,
+        constrained_rough_edge_path_in_corridor, element_randomness, operation_randomness,
+        paths::roughjs_paths_for_svg_path,
     },
     svg_bounds::svg_emitted_bounds_from_svg,
     svg_css::{SvgId as SvgDiagramId, available_local_svg_id, write_mermaid_base_css_root_rule},
@@ -40,7 +41,7 @@ use super::super::SHOAL_CAPTION_OUTSET;
 use super::super::{
     BlockCssThemeBinding, BlockDiagramLayout, BlockEdgeMarkerGeometry, BlockNodeBindings,
     BlockOrthogonalRoute, BlockPreparedLabels, BlockRectangleKind, BlockShapeBoundary,
-    BlockShapeGeometry, BlockSvgRoutes, BlockTypographyThemePlan,
+    BlockShapeGeometry, BlockSvgRoutes, BlockTypographyThemePlan, SHOAL_ROUGH_SHAFT_OUTSET,
     SVG_EDGE_LABEL_BACKGROUND_PADDING, block_label_is_effectively_empty,
     block_render_marked_edge_points, edge_geometry::native_stroke_width,
     resolve_block_node_sources,
@@ -662,8 +663,7 @@ pub fn render_block_diagram_svg_model_with_route_paint(
     let mut has_rough_path = false;
     let mut has_rendered_edge = false;
     let css_stroke_width = node_theme.edge_stroke_width_px.map(f64::abs).unwrap_or(1.0);
-    let default_node_stroke_width =
-        native.map_or(css_stroke_width, |style| style.form.stroke_width);
+    let default_node_stroke_width = typography_theme.default_node_stroke_width();
 
     if let Some(style) = native
         && !matches!(style.elevation, merman_theme_contract::v2::Elevation::Flat)
@@ -1242,12 +1242,17 @@ pub fn render_block_diagram_svg_model_with_route_paint(
                 )
             });
             let randomness = element.as_ref().unwrap_or(&hand_drawn_seed);
-            Some(constrained_rough_edge_path(
-                d,
-                markers,
-                options.work_meter,
-                randomness,
-            )?)
+            Some(if cfg!(feature = "layout-shoal") && options.shoal {
+                constrained_rough_edge_path_in_corridor(
+                    d,
+                    markers,
+                    options.work_meter,
+                    randomness,
+                    SHOAL_ROUGH_SHAFT_OUTSET,
+                )?
+            } else {
+                constrained_rough_edge_path(d, markers, options.work_meter, randomness)?
+            })
         } else {
             None
         };

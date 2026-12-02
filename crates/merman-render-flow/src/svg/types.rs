@@ -375,13 +375,16 @@ impl<'a> FlowchartRenderCtx<'a> {
                     text,
                     node.layout_shape.as_deref(),
                     self.min_node_width,
-                    if self.layout.route_contract.is_canonical_axis() {
-                        LabelMinimum::Canonical {
-                            natural_decision: self.native.is_some()
-                                && self.swimlane_direction.is_none(),
-                        }
-                    } else {
+                    if !self.layout.route_contract.is_canonical_axis() {
                         LabelMinimum::Mermaid
+                    } else if self.swimlane_direction.is_some() {
+                        LabelMinimum::canonical(false)
+                    } else {
+                        LabelMinimum::shoal_flowchart(
+                            self.config,
+                            self.native.is_some(),
+                            self.diagram_type == "agentflow",
+                        )
                     },
                 )
             })

@@ -2,12 +2,12 @@
 
 mod channels;
 
-use crate::geom::{Bounds, Bvh, BvhEntry};
+use crate::geom::{Bounds, Bvh, BvhEntry, CrossingLeg};
 use crate::ortho::{OrthoRequest, OrthoRouter, OrthoSegment};
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
     Axis, EdgeGeometry, EdgeSpec, Endpoint, Graph, LayoutError, LayoutOutput, MIN_MARKER_LEAD,
-    MarkerMetrics, Options, Point, Rect, RoutePoint, RoutingStyle, Side, Size, Solved,
+    Options, Point, Rect, RoutePoint, RoutingStyle, Side, Size, Solved,
 };
 use std::ops::ControlFlow::Continue;
 
@@ -44,7 +44,7 @@ pub(crate) fn refine_with(
     });
     let Some(Some((changes, crossings))) = (match trial {
         Ok(result) => result,
-        Err(LayoutError::InvalidInput(_) | LayoutError::AllocationLimit) => None,
+        Err(LayoutError::Unroutable(_) | LayoutError::AllocationLimit) => None,
         Err(error) => return Err(error),
     }) else {
         return Ok(());
@@ -87,7 +87,13 @@ fn measured_refinement(
     };
     work.charge(changes.len())?;
     swap(drawing, &mut changes);
-    let after = crate::compound::crossings(graph, drawing, options.routing, work);
+    let after = crate::compound::count_crossings(
+        graph,
+        drawing,
+        options.routing,
+        before.saturating_add(1),
+        work,
+    );
     swap(drawing, &mut changes);
     let after = after?;
     Ok((after <= before).then_some((changes, after)))
@@ -288,18 +294,21 @@ fn obstacles(
                 push(&mut walls, label(center, size))?;
             }
         }
-        for (end, (marker, side, contact)) in [
-            (spec.start_marker, geom.ports.0, geom.points.first()),
-            (spec.end_marker, geom.ports.1, geom.points.last()),
+        let runways = spec.marker_runways();
+        let widths = spec.port_widths();
+        for (end, (side, contact)) in [
+            (geom.ports.0, geom.points.first()),
+            (geom.ports.1, geom.points.last()),
         ]
         .into_iter()
         .enumerate()
         {
-            if marker.width > 0.0
-                && marker.length > 0.0
+            let width = widths[end];
+            if width > 0.0
                 && let Some(&contact) = contact
             {
-                let mut dist = marker.length * 0.5;
+                let runway = runways[end].max(MIN_MARKER_LEAD);
+                let mut dist = runway * 0.5;
                 if !graph.lane_order.is_empty() {
                     let next = if end == 0 {
                         geom.points.get(1)
@@ -317,9 +326,9 @@ fn obstacles(
                 }
                 let at = offset(contact, side, dist);
                 let (width, height) = if side.axis() == Axis::Horizontal {
-                    (marker.length, marker.width)
+                    (runway, width)
                 } else {
-                    (marker.width, marker.length)
+                    (width, runway)
                 };
                 push(&mut walls, label(point(at), Size { width, height }))?;
             }
@@ -367,14 +376,14 @@ fn distance(from: RoutePoint, to: RoutePoint, side: Side) -> Option<f64> {
 fn lead(
     mut knots: impl Iterator<Item = RoutePoint>,
     side: Side,
-    marker: MarkerMetrics,
+    runway: f64,
     margin: f64,
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<RoutePoint>> {
     let Some(contact) = knots.next() else {
         return Ok(None);
     };
-    let required = marker.length.max(MIN_MARKER_LEAD) + margin;
+    let required = runway.max(MIN_MARKER_LEAD) + margin;
     let mut last = 0.0;
     for knot in knots {
         work.visit(1)?;
@@ -405,17 +414,11 @@ fn propose(
     };
     let knots = geom.points.iter().copied();
     let (start_side, end_side) = geom.ports;
-    let Some(start) = lead(
-        knots.clone(),
-        start_side,
-        spec.start_marker,
-        spacing * 0.5,
-        work,
-    )?
-    else {
+    let [start_runway, end_runway] = spec.marker_runways();
+    let Some(start) = lead(knots.clone(), start_side, start_runway, spacing * 0.5, work)? else {
         return Ok(None);
     };
-    let Some(end) = lead(knots.rev(), end_side, spec.end_marker, spacing * 0.5, work)? else {
+    let Some(end) = lead(knots.rev(), end_side, end_runway, spacing * 0.5, work)? else {
         return Ok(None);
     };
     if point(start) == point(end) {
@@ -712,27 +715,33 @@ fn intersections(
         for (chunk, peers) in peer_legs.chunks(BATCH).enumerate() {
             work.visit(peers.len())?;
             for (j, &peer) in peers.iter().enumerate() {
-                let may_cross = match (main, peer) {
+                let may_cross_at_knot = match (main, peer) {
                     (ProjectedLeg::Orthogonal(a), ProjectedLeg::Orthogonal(b))
                         if a.axis == b.axis =>
                     {
                         overlaps +=
                             usize::from(a.fixed == b.fixed && a.min < b.max && b.min < a.max);
-                        false
+                        !crossed && a.fixed == b.fixed && a.min <= b.max && b.min <= a.max
                     }
                     (ProjectedLeg::Orthogonal(a), ProjectedLeg::Orthogonal(b)) => {
+                        if a.min < b.fixed && b.fixed < a.max && b.min < a.fixed && a.fixed < b.max
+                        {
+                            crossed = true;
+                        }
                         !crossed
-                            && a.min < b.fixed
-                            && b.fixed < a.max
-                            && b.min < a.fixed
-                            && a.fixed < b.max
+                            && a.min <= b.fixed
+                            && b.fixed <= a.max
+                            && b.min <= a.fixed
+                            && a.fixed <= b.max
                     }
                     (ProjectedLeg::Point, _) | (_, ProjectedLeg::Point) => false,
                     _ => !crossed,
                 };
-                if may_cross {
+                if may_cross_at_knot {
                     let j = chunk * BATCH + j;
-                    crossed = crosses(&a.points[i..i + 2], &b.points[j..j + 2]);
+                    crossed = crossing_leg(a.points, i, work)?
+                        .crossing(crossing_leg(b.points, j, work)?)
+                        .is_some();
                 }
             }
         }
@@ -740,14 +749,23 @@ fn intersections(
     Ok((u64::from(crossed), overlaps))
 }
 
-fn crosses(a: &[RoutePoint], b: &[RoutePoint]) -> bool {
-    fn straddles(leg: &[RoutePoint], pair: &[RoutePoint]) -> bool {
-        let (a, b) = (leg[0], leg[1]);
-        let cross = |p: RoutePoint| (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
-        let [l, r] = [cross(pair[0]), cross(pair[1])];
-        (l < 0.0 && r > 0.0) || (l > 0.0 && r < 0.0)
+fn crossing_leg(points: &[RoutePoint], i: usize, work: &mut Work<'_>) -> LayoutResult<CrossingLeg> {
+    let (start, end) = (point(points[i]), point(points[i + 1]));
+    for &p in &points[i + 2..] {
+        work.visit(1)?;
+        if point(p) != end {
+            return Ok(CrossingLeg {
+                start,
+                end,
+                next: Some(point(p)),
+            });
+        }
     }
-    straddles(a, b) && straddles(b, a)
+    Ok(CrossingLeg {
+        start,
+        end,
+        next: None,
+    })
 }
 
 #[cfg(test)]

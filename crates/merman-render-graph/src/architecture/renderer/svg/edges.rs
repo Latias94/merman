@@ -888,9 +888,10 @@ pub(super) fn push_architecture_edges<O: SvgOutput>(
     // Edges (including conservative label bounds).
     if !model.edges.is_empty() {
         let arrow_size = settings.icon_size_px / 6.0;
-        let native_marker = ctx
-            .native
-            .and_then(|native| ctx.binding.arrow_marker(native.marker_style));
+        let native_marker = ctx.native.and_then(|native| {
+            ctx.binding
+                .arrow_marker_for_icon(native.marker_style, settings.icon_size_px)
+        });
         let arrow_points = native_marker
             .is_none()
             .then(|| ArchitectureArrowPoints::new(arrow_size));

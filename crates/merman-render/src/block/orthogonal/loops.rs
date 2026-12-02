@@ -1,7 +1,7 @@
 //! Block self-loops with tight corner arcs and exterior lanes for small outlines.
 
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::hash_map::Entry,
     f64::consts::{PI, TAU},
     fmt::Write as _,
 };
@@ -16,9 +16,9 @@ use merman_render_core::{
 use super::{
     BlockDiagramLayout, BlockDiagramRenderModel, BlockEdgeMarkerGeometry, BlockLoopFootprint,
     BlockLoopPorts, BlockOrthogonalRoute, BlockShapeBoundary, BlockShapeGeometry, EdgePlacement,
-    LayoutLabel, LayoutPoint, OperationLayoutWorkControl, Request, Result, RouteStyle, Terminal,
-    Wall, across_coordinate, contact_work, face_span, intersects, knot_point, label_box,
-    layout_point, marker_bounds, normal, route_paint, to_point,
+    HashMap, LayoutLabel, LayoutPoint, OperationLayoutWorkControl, Request, Result, RouteClearance,
+    RouteStyle, Terminal, Wall, across_coordinate, contact_work, face_span, intersects, knot_point,
+    label_box, layout_point, marker_bounds, normal, route_paint, to_point,
 };
 
 #[cfg(test)]
@@ -120,7 +120,7 @@ pub(super) fn place(
     layout: &BlockDiagramLayout,
     bounds: &[Rect],
     walls: &[Wall],
-    (margin, style): (f64, RouteStyle),
+    (route_clearance, style): (RouteClearance, RouteStyle),
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Vec<(EdgePlacement, LoopPlan)>> {
     work.charge_adapter(placements.len())?;
@@ -143,6 +143,7 @@ pub(super) fn place(
     let mut plans = work.try_vec_with_capacity(loop_count)?;
     let mut nodes: HashMap<usize, Option<NodeLoops>> = work.try_hash_map(ports.len())?;
     let mut scratch = route_paint::RoutePaintScratch::default();
+    let margin = route_clearance.margin;
     for &placement in placements.iter().filter(|placement| placement.is_loop()) {
         let index = placement.bodies[0] as usize;
         let (shape, body) = (&layout.shape_geometries[index], bounds[index]);
@@ -165,8 +166,9 @@ pub(super) fn place(
             outline_work: node.outline_work,
             walls,
             earlier: &plans,
-            margin,
-            stroke: BlockLoopFootprint::stroke(edge.thickness, margin),
+            route_clearance,
+            stroke: BlockLoopFootprint::stroke(edge.thickness, margin)
+                .max(placement.stroke_width / 2.0),
             style,
         };
         let ordered = ports.count > 1
@@ -252,69 +254,75 @@ fn plan_corner_loop(
     }
 
     let inner = body.center();
-    let mut previous = f64::INFINITY;
-    for radius in [
+    let radii = [
         preferred,
         preferred.midpoint(base),
         base,
         base * 0.8,
         base * 0.6,
-    ] {
-        if radius * TAU < required_length {
-            break;
-        }
-        if radius >= previous {
-            continue;
-        }
-        previous = radius;
-        for tuck in TUCKS {
-            for (index, sides) in CORNERS.into_iter().enumerate() {
-                let normals = sides.map(normal);
-                let diagonal = (normals[0] + normals[1]).normalize();
-                let corner = match node.corners[index] {
-                    Some(corner) => corner,
-                    None => {
-                        let extreme = inner
-                            + Vec2::new(
-                                diagonal.x.signum() * body.width() / 2.0,
-                                diagonal.y.signum() * body.height() / 2.0,
-                            );
-                        work.charge_adapter(work.checked_mul(outline_work, CONTACT_STEPS)?)?;
-                        let corner = extreme.lerp(
-                            inner,
-                            contour_parameter(|t| contains(shape, extreme.lerp(inner, t))),
+    ];
+    let radii = radii.into_iter().enumerate().filter_map(|(index, radius)| {
+        (radius * TAU >= required_length && (index == 0 || radius < radii[index - 1]))
+            .then_some(radius)
+    });
+    let open = radii
+        .clone()
+        .flat_map(|radius| TUCKS.map(|tuck| (radius, tuck)));
+    // When both neighboring faces are obstructed, refine the two-axis tuck between
+    // half and three-quarters of the radius. The marker can fit in the space between
+    // two coarse seats even when neither of those seats clears the adjacent walls.
+    let tight = radii.flat_map(|radius| {
+        (3..=5).flat_map(move |level| {
+            let tuck = 0.75 - 2.0_f64.powi(-level);
+            [(radius, [0.5, tuck]), (radius, [tuck, 0.5])]
+        })
+    });
+    for (radius, tuck) in open.chain(tight) {
+        for (index, sides) in CORNERS.into_iter().enumerate() {
+            let normals = sides.map(normal);
+            let diagonal = (normals[0] + normals[1]).normalize();
+            let corner = match node.corners[index] {
+                Some(corner) => corner,
+                None => {
+                    let extreme = inner
+                        + Vec2::new(
+                            diagonal.x.signum() * body.width() / 2.0,
+                            diagonal.y.signum() * body.height() / 2.0,
                         );
-                        node.corners[index] = Some(corner);
-                        corner
-                    }
-                };
-                let center = corner - (normals[0] * tuck[0] + normals[1] * tuck[1]) * radius;
-                let half_circle = Arc::new(center, (radius, radius), diagonal.atan2(), PI, 0.0);
-                work.charge_adapter(work.checked_mul(outline_work, 2)?)?;
-                if contains(shape, half_circle.start()) || !contains(shape, half_circle.end()) {
-                    continue;
+                    work.charge_adapter(work.checked_mul(outline_work, CONTACT_STEPS)?)?;
+                    let corner = extreme.lerp(
+                        inner,
+                        contour_parameter(|t| contains(shape, extreme.lerp(inner, t))),
+                    );
+                    node.corners[index] = Some(corner);
+                    corner
                 }
-                work.charge_adapter(work.checked_mul(outline_work, 2 * CONTACT_STEPS)?)?;
-                let a = contour_parameter(|t| contains(shape, half_circle.eval(-t)));
-                let b = contour_parameter(|t| contains(shape, half_circle.eval(t)));
-                let arc = half_circle.subsegment(-a..b);
-                let across = normals[1] - normals[0];
-                if (arc.start() - corner).dot(across) >= 0.0
-                    || (arc.end() - corner).dot(across) <= 0.0
+            };
+            let center = corner - (normals[0] * tuck[0] + normals[1] * tuck[1]) * radius;
+            let half_circle = Arc::new(center, (radius, radius), diagonal.atan2(), PI, 0.0);
+            work.charge_adapter(work.checked_mul(outline_work, 2)?)?;
+            if contains(shape, half_circle.start()) || !contains(shape, half_circle.end()) {
+                continue;
+            }
+            work.charge_adapter(work.checked_mul(outline_work, 2 * CONTACT_STEPS)?)?;
+            let a = contour_parameter(|t| contains(shape, half_circle.eval(-t)));
+            let b = contour_parameter(|t| contains(shape, half_circle.eval(t)));
+            let arc = half_circle.subsegment(-a..b);
+            let across = normals[1] - normals[0];
+            if (arc.start() - corner).dot(across) >= 0.0 || (arc.end() - corner).dot(across) <= 0.0
+            {
+                continue;
+            }
+            // The reverse direction can put the larger marker in the open approach.
+            for (arc, sides) in [(arc, sides), (arc.reversed(), [sides[1], sides[0]])] {
+                if let Some(plan) =
+                    finish_loop(arc, sides, corner, label, markers, clearance, work)?
                 {
-                    continue;
+                    node.placed_corner_arcs += 1;
+                    return Ok(Some(plan));
                 }
-                // The reverse direction can put the larger marker in the open approach.
-                for (arc, sides) in [(arc, sides), (arc.reversed(), [sides[1], sides[0]])] {
-                    if let Some(plan) =
-                        finish_loop(arc, sides, corner, label, markers, clearance, work)?
-                    {
-                        node.placed_corner_arcs += 1;
-                        return Ok(Some(plan));
-                    }
-                    if markers.iter().all(Option::is_none) {
-                        break;
-                    }
+                if markers.iter().all(Option::is_none) {
+                    break;
                 }
             }
         }
@@ -337,11 +345,12 @@ fn plan_exterior_loop(
         shape,
         body,
         outline_work,
-        margin,
+        route_clearance,
         stroke,
         style,
         ..
     } = *clearance;
+    let margin = route_clearance.margin;
     let radius = match style {
         RouteStyle::Rounded(radius) => radius,
         _ => 0.0,
@@ -480,7 +489,7 @@ fn plan_exterior_loop(
         marker_walls.extend(request.marker_walls().into_iter().flatten());
         let solved = request.solve([&inner, &[]], work)?;
         work.charge_adapter(solved.points.len())?;
-        let Some(route) = solved.paint(style, None, scratch, None)? else {
+        let Some(route) = solved.paint(style, None, scratch, None, work)? else {
             continue;
         };
         let reach = caption
@@ -642,7 +651,7 @@ struct LoopClearance<'a> {
     outline_work: usize,
     walls: &'a [Wall],
     earlier: &'a [(EdgePlacement, LoopPlan)],
-    margin: f64,
+    route_clearance: RouteClearance,
     stroke: f64,
     style: RouteStyle,
 }
@@ -677,7 +686,14 @@ impl LoopClearance<'_> {
             if approach.is_some_and(|end| wall.text_behind(self.placement.bodies[0], end)) {
                 continue;
             }
-            let blocked = wall.rect.inflate(self.margin, self.margin);
+            // Sections already include shaft stroke or the complete marker footprint.
+            let pad = match wall.owner {
+                ObstacleOwner::Node(node) if !self.placement.bodies.contains(&node) => {
+                    self.route_clearance.node_outset(0.0)
+                }
+                _ => self.route_clearance.margin,
+            };
+            let blocked = wall.rect.inflate(pad, pad);
             if intersects(extent, blocked) {
                 work.charge_adapter(sections.len())?;
                 if sections.is_empty() || sections.iter().any(|&rect| intersects(rect, blocked)) {
@@ -720,7 +736,7 @@ fn finish_loop(
             .zip(sides)
             .any(|((end, marker), side)| {
                 let [lo, hi] = face_span(body, side);
-                let corner_inset = clearance.margin.min((hi - lo) / 4.0);
+                let corner_inset = clearance.route_clearance.margin.min((hi - lo) / 4.0);
                 (end.contact - corner).hypot() < corner_inset + marker.width / 2.0
             })
         || a.marker_box
@@ -873,7 +889,7 @@ fn seat_caption(
             let across = Vec2::new(abs.y, abs.x);
             let offset = (extent.center() - apex).dot(n)
                 + (half_extent + half_label).dot(abs)
-                + clearance.margin.max(4.0);
+                + clearance.route_clearance.margin.max(4.0);
             let point = apex + n * offset + tangent * (half_label.dot(across) * slide);
             let caption = LayoutLabel {
                 x: point.x,
@@ -961,6 +977,55 @@ mod tests {
     }
 
     #[test]
+    fn block_self_loop_keeps_four_pixels_between_ink_and_foreign_node() {
+        let shape = shape(
+            60.0,
+            48.0,
+            BlockShapeBoundary::Rectangle {
+                width: 60.0,
+                height: 48.0,
+                radius: 6.0,
+                kind: BlockRectangleKind::Basic,
+            },
+        );
+        let body = shape_box(&shape);
+        let own = Wall {
+            rect: body,
+            owner: ObstacleOwner::Node(0),
+        };
+        let mut work = work();
+        let mut plan = |walls: &[Wall]| {
+            let mut node = NodeLoops::new(&shape, body, &mut work).unwrap().unwrap();
+            let clearance = LoopClearance {
+                placement: placement(0),
+                shape: &shape,
+                body,
+                outline_work: node.outline_work,
+                walls,
+                earlier: &[],
+                route_clearance: RouteClearance::new(2.0, false),
+                stroke: 0.5,
+                style: RouteStyle::Rounded(BASE_RADIUS),
+            };
+            let plan = plan_corner_loop(&mut node, None, [None; 2], &clearance, &mut work)
+                .unwrap()
+                .expect("another corner is open");
+            BezPath::from_svg(&plan.route.path).unwrap()
+        };
+        let initial = plan(&[own]).bounding_box();
+        let near_x = initial.x1 + 3.5;
+        let walls = [
+            own,
+            Wall {
+                rect: Rect::new(near_x, -100.0, near_x + 20.0, 100.0),
+                owner: ObstacleOwner::Node(1),
+            },
+        ];
+        let retained_ink = plan(&walls).bounding_box().x1 + 0.5;
+        assert!(near_x - retained_ink >= 4.0);
+    }
+
+    #[test]
     fn crowded_loop_keeps_a_visible_arc_and_a_chord_aligned_marker() {
         let shape = shape(
             48.24,
@@ -1000,7 +1065,7 @@ mod tests {
             outline_work: node.outline_work,
             walls: &walls,
             earlier: &[],
-            margin: 2.0,
+            route_clearance: RouteClearance::new(2.0, false),
             stroke: BlockLoopFootprint::stroke(edge.thickness, 2.0),
             style: RouteStyle::Rounded(BASE_RADIUS),
         };
@@ -1082,7 +1147,7 @@ mod tests {
                     outline_work: node.outline_work,
                     walls: &walls,
                     earlier: &[],
-                    margin: 2.0,
+                    route_clearance: RouteClearance::new(2.0, false),
                     stroke: BlockLoopFootprint::stroke(edge.thickness, 2.0),
                     style: RouteStyle::Rounded(BASE_RADIUS),
                 };

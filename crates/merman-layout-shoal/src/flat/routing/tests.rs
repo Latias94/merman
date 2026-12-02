@@ -813,6 +813,57 @@ fn weighted_tracks_obey_crossing_precedence_and_share_mate_or_disjoint_tracks() 
 }
 
 #[test]
+fn zero_edge_spacing_still_reserves_distinct_orthogonal_gap_tracks() {
+    let mut scene = Scene::new(
+        &[40.; 4],
+        &[&[0, 1], &[2, 3]],
+        &[&[0, 3], &[1, 2]],
+        &[0., 200., 50., 250.],
+    );
+    scene.options.routing = RoutingStyle::Orthogonal;
+    scene.options.spacing.rank = 0.0;
+
+    for cap in [1, 2] {
+        scene.options.caps.max_weighed_gap_pieces = cap;
+        for spacing in [0.0, 14.0] {
+            scene.options.spacing.edge = spacing;
+            let drawing = scene.draw();
+            let mut shelves = [
+                level(&drawing.edges[0].1.points),
+                level(&drawing.edges[1].1.points),
+            ];
+            shelves.sort_by(f64::total_cmp);
+            let [first, second] = shelves;
+            assert!(drawing.nodes[0].y + drawing.nodes[0].height < first);
+            assert!(first < second && second < drawing.nodes[2].y);
+            if spacing > 0.0 {
+                assert_eq!(second - first, spacing);
+            }
+        }
+    }
+}
+
+#[test]
+fn zero_edge_spacing_reserves_representable_tracks_at_coarse_coordinates() {
+    let height = 2.0_f64.powi(56);
+    let mut scene = Scene::new(
+        &[height, height, 64., 64.],
+        &[&[0, 1], &[2, 3]],
+        &[&[0, 3], &[1, 2]],
+        &[0., 200., 50., 250.],
+    );
+    scene.options.routing = RoutingStyle::Orthogonal;
+    scene.options.spacing.rank = 0.0;
+    scene.options.spacing.edge = 0.0;
+
+    let drawing = scene.draw();
+    let a = level(&drawing.edges[0].1.points);
+    let b = level(&drawing.edges[1].1.points);
+    assert!(height < a.min(b) && a.max(b) < drawing.nodes[2].y);
+    assert!((a - b).abs() >= height.next_up() - height);
+}
+
+#[test]
 fn nearby_but_distinct_ports_keep_their_track_precedence() {
     let mut gap = gap(&[(0., 200.), (0.4, 100.)]);
     let a = gap.pieces[0].span;

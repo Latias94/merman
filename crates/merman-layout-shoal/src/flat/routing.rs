@@ -3,7 +3,7 @@
 mod compact;
 pub(super) mod decision;
 
-use super::ports::{SidePort, attach_side_ports, balance_parallel_ports};
+use super::ports::{ParallelFan, SidePort, attach_side_ports, balance_parallel_ports};
 #[cfg(test)]
 use super::route_scene::certify_final_clearance;
 pub(super) use compact::compact_ranks;
@@ -29,7 +29,7 @@ const MAX_SWEEP_GAPS: usize = 12;
 const MAX_SWEEP_PEERS: usize = 32;
 const MAX_SWEEP_TRIALS: usize = 3;
 const SWEEP_INVERSE_STEPS: usize = 12;
-const PRECISION: LayoutError = LayoutError::InvalidInput("route exceeds coordinate precision");
+const PRECISION: LayoutError = LayoutError::Precision("route exceeds coordinate precision");
 
 fn finite(value: f64) -> LayoutResult<f64> {
     if value.is_finite() {
@@ -48,6 +48,13 @@ fn advance(start: f64, distance: f64) -> LayoutResult<f64> {
         finite(end.next_up())
     } else {
         Ok(end)
+    }
+}
+
+fn advance_zero_spacing_track(start: f64, distance: f64) -> LayoutResult<f64> {
+    match advance(start, distance) {
+        Err(PRECISION) => finite(start.next_up()),
+        result => result,
     }
 }
 
@@ -72,6 +79,7 @@ struct Band {
 struct EndRoom {
     marker: f64,
     runway: f64,
+    fan_depth: f64,
     marker_half_width: f64,
     labels: f64,
     has_label: bool,
@@ -101,12 +109,12 @@ impl EndRoom {
     }
 
     fn reach(self) -> LayoutResult<f64> {
-        finite(self.runway)
+        finite(self.runway.max(self.fan_depth))
     }
 
     fn guard(self, curved: bool) -> LayoutResult<f64> {
         let runway = if curved { self.reach()? } else { self.marker };
-        finite(runway + self.labels)
+        finite(runway.max(self.fan_depth) + self.labels)
     }
 }
 
@@ -228,15 +236,21 @@ struct Gap {
     minimum: f64,
     height: f64,
     tracks: usize,
+    zero_edge_pitch: Option<f64>,
 }
 
-fn track_metrics(style: RoutingStyle, edge_sep: f64) -> (f64, f64, f64) {
-    match style {
-        RoutingStyle::Orthogonal => (18.0, edge_sep, edge_sep),
-        // Distinct curved shelves still need room to separate at zero edge spacing.
-        RoutingStyle::Curved if edge_sep == 0.0 => (SHELF_MARGIN, LEVEL_TOUCH, LEVEL_TOUCH),
-        _ => (SHELF_MARGIN, edge_sep, edge_sep),
-    }
+fn track_metrics(style: RoutingStyle, edge_sep: f64) -> (f64, f64) {
+    let margin = match style {
+        RoutingStyle::Orthogonal => 18.0,
+        _ => SHELF_MARGIN,
+    };
+    // Distinct shelves need a positive pitch even when the caller requests no edge clearance.
+    let pitch = if edge_sep == 0.0 && style != RoutingStyle::Polyline {
+        LEVEL_TOUCH
+    } else {
+        edge_sep
+    };
+    (margin, pitch)
 }
 
 #[derive(Debug, Default)]
@@ -305,6 +319,7 @@ struct RankedComponent<'a> {
     orientation: &'a Orientation,
     side_ports: &'a [[Option<SidePort>; 2]],
     direct_offsets: &'a [[f64; 2]],
+    parallel_fans: &'a [[Option<ParallelFan>; 2]],
     coalesced_segments: &'a [[bool; 2]],
 }
 
@@ -407,12 +422,16 @@ fn collect_pieces(
         if reversed {
             terminals.swap(0, 1);
         }
+        let fans = ranked.parallel_fans.get(edge).copied().unwrap_or_default();
         for ((marker, runway, label), (vertex, face, side)) in terminals
             .into_iter()
             .zip([(first, 0, side_start), (last, 1, side_end)])
         {
             if side.is_none() {
                 let room = &mut ends[vertex][face];
+                if let Some(fan) = fans[face] {
+                    room.fan_depth = room.fan_depth.max(fan.depth);
+                }
                 room.include(
                     marker,
                     runway,
@@ -1076,7 +1095,7 @@ fn curved_tracks(
     let mut roles = levels.iter();
     ids.retain(|_| roles.next().is_some_and(|&level| level != CurveLevel::Free));
     levels.retain(|&role| role != CurveLevel::Free);
-    let (margin, pitch, _) = track_metrics(RoutingStyle::Curved, edge_sep);
+    let (margin, pitch) = track_metrics(RoutingStyle::Curved, edge_sep);
     let mut max_tracks = 0;
     let mut max_height = 0.0_f64;
     let mut first = 0;
@@ -1426,13 +1445,46 @@ impl Gap {
             self.tracks = 0;
         }
         if self.tracks > 0 {
-            let (margin, pitch, _) = track_metrics(options.routing, options.spacing.edge);
+            let (margin, pitch) = track_metrics(options.routing, options.spacing.edge);
             self.minimum = self.minimum.max(finite(
                 guard + 2.0 * margin + (self.tracks - 1) as f64 * pitch,
             )?);
         }
         self.height = self.height.max(self.minimum);
         Ok(())
+    }
+
+    fn place_after(
+        &mut self,
+        bottom: f64,
+        options: &Options,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<f64> {
+        if options.routing != RoutingStyle::Orthogonal
+            || options.spacing.edge != 0.0
+            || self.tracks < 2
+        {
+            return advance(bottom, self.height);
+        }
+
+        let mut top = advance_zero_spacing_track(bottom, self.height)?;
+        let (margin, pitch) = track_metrics(options.routing, options.spacing.edge);
+        let start = advance_zero_spacing_track(bottom, self.upper_guard)?;
+        loop {
+            work.visit(1)?;
+            // Two representable steps cover rounding on both sides of a track interval.
+            let pitch = pitch.max(2.0 * (top - top.next_down()));
+            let margin = margin.max(pitch);
+            let room = finite(2.0 * margin + (self.tracks - 1) as f64 * pitch)?;
+            let after_tracks = advance_zero_spacing_track(start, room)?;
+            let required = advance_zero_spacing_track(after_tracks, self.lower_guard)?;
+            if required <= top {
+                self.zero_edge_pitch = Some(pitch);
+                return Ok(top);
+            }
+            // Check the new coordinate again if the larger gap crosses a power of two.
+            top = required;
+        }
     }
 }
 
@@ -1466,8 +1518,8 @@ fn place_bands(
         work.visit(1)?;
         band.top = top;
         band.bottom = advance(top, band.height)?;
-        if let Some(gap) = gaps.get(row) {
-            top = advance(band.bottom, gap.height)?;
+        if let Some(gap) = gaps.get_mut(row) {
+            top = gap.place_after(band.bottom, options, work)?;
         }
     }
     Ok(())
@@ -1709,17 +1761,24 @@ fn draw_piece(
             guides[1] = guides[1].min(piece.leads[1]);
         }
     }
-    let mut start = advance(upper.bottom, guides[0])?;
-    let mut end = -advance(-lower.top, guides[1])?;
+    let advance_guide = |start, distance| {
+        if gap.zero_edge_pitch.is_some() {
+            advance_zero_spacing_track(start, distance)
+        } else {
+            advance(start, distance)
+        }
+    };
+    let mut start = advance_guide(upper.bottom, guides[0])?;
+    let mut end = -advance_guide(-lower.top, guides[1])?;
     let midpoint = start.midpoint(end);
     let shelf = match piece.track {
         Some(Track::Row(track)) => {
-            let (margin, _, spread) = track_metrics(options.routing, options.spacing.edge);
+            let (margin, pitch) = track_metrics(options.routing, options.spacing.edge);
             let steps = (gap.tracks - 1) as f64;
-            let pitch = if steps > 0.0 {
-                spread.min((end - start - 2.0 * margin) / steps)
-            } else {
-                0.0
+            let pitch = match gap.zero_edge_pitch {
+                Some(pitch) => pitch,
+                None if steps > 0.0 => pitch.min((end - start - 2.0 * margin) / steps),
+                None => 0.0,
             };
             let level = |track: usize| midpoint + (track as f64 - steps * 0.5) * pitch;
             let shelf = finite(level(track))?;
@@ -1775,6 +1834,88 @@ fn reverse_route(points: &mut [RoutePoint]) {
         points[i].axis = points[i - 1].axis;
     }
     points[0].axis = points[1].axis;
+}
+
+fn expand_parallel_fan(
+    points: &mut Vec<RoutePoint>,
+    centers: [f64; 2],
+    fans: [Option<ParallelFan>; 2],
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
+    let mut cuts = [0, points.len()];
+    let mut terminals = [None, None];
+    for (end, fan) in fans.into_iter().enumerate() {
+        let Some(fan) = fan else { continue };
+        let at = |i| if end == 0 { i } else { points.len() - 1 - i };
+        let rail = points[at(0)];
+        let x = finite(centers[end] + fan.contact)?;
+        if x == rail.x {
+            continue;
+        }
+        let y = if end == 0 {
+            advance(rail.y, fan.depth)?
+        } else {
+            -advance(-rail.y, fan.depth)?
+        };
+        let mut keep = 1;
+        while keep < points.len() - 1 {
+            work.visit(1)?;
+            let point = points[at(keep)];
+            let in_fan = if end == 0 { point.y <= y } else { point.y >= y };
+            if !in_fan {
+                break;
+            }
+            if point.x != rail.x {
+                return Err(LayoutError::Unroutable(
+                    "parallel fan has no terminal clearance",
+                ));
+            }
+            keep += 1;
+        }
+        let post = points[at(keep)];
+        if (end == 0 && post.y < y) || (end == 1 && post.y > y) {
+            return Err(LayoutError::Unroutable(
+                "parallel fan has no terminal clearance",
+            ));
+        }
+        let terminal = RoutePoint::new(x, rail.y, Axis::Vertical);
+        let contact_knee = RoutePoint::gap_boundary(x, y, Axis::Vertical);
+        let rail_knee = RoutePoint::gap_boundary(rail.x, y, Axis::Horizontal);
+        if end == 0 {
+            cuts[0] = keep;
+            terminals[end] = Some([terminal, contact_knee, rail_knee]);
+        } else {
+            cuts[1] = points.len() - keep;
+            terminals[end] = Some([
+                RoutePoint::gap_boundary(rail.x, y, Axis::Vertical),
+                RoutePoint::gap_boundary(x, y, Axis::Horizontal),
+                terminal,
+            ]);
+        }
+    }
+    if terminals.iter().all(Option::is_none) {
+        return Ok(());
+    }
+    let [start, finish] = terminals;
+    let body = points
+        .get(cuts[0]..cuts[1])
+        .ok_or(LayoutError::Unroutable("parallel terminal fans overlap"))?;
+    if let (Some(start), Some(finish)) = (start, finish)
+        && start[2].y >= finish[0].y
+    {
+        return Err(LayoutError::Unroutable("parallel terminal fans overlap"));
+    }
+    let capacity = body
+        .len()
+        .checked_add(3 * (usize::from(start.is_some()) + usize::from(finish.is_some())))
+        .ok_or(WorkError::ArithmeticOverflow)?;
+    work.charge(capacity)?;
+    let mut path = reserved(capacity)?;
+    path.extend(start.into_iter().flatten());
+    path.extend_from_slice(body);
+    path.extend(finish.into_iter().flatten());
+    *points = path;
+    Ok(())
 }
 
 fn face_separation(
@@ -1958,6 +2099,7 @@ fn coalesce_overcapacity_crowded_faces(
     if !has_candidate {
         return Ok(Vec::new());
     }
+    work.charge(node_count)?;
     let mut has_loop = filled(node_count, false)?;
     for loop_edge in &c.loops {
         work.visit(1)?;
@@ -1965,6 +2107,7 @@ fn coalesce_overcapacity_crowded_faces(
             *flag = true;
         }
     }
+    work.charge(face_count + 1)?;
     let mut starts = filled(face_count + 1, 0usize)?;
     let mut total_entries = 0usize;
     for slot in 0..face_count {
@@ -1977,7 +2120,11 @@ fn coalesce_overcapacity_crowded_faces(
         }
     }
     starts[face_count] = total_entries;
-    work.charge(total_entries)?;
+    work.charge(
+        face_count
+            .checked_add(total_entries)
+            .ok_or(WorkError::ArithmeticOverflow)?,
+    )?;
     let mut cursor = reserved(face_count)?;
     cursor.extend_from_slice(&starts[..face_count]);
     let mut entries = filled(total_entries, FaceOcc::default())?;
@@ -2265,6 +2412,7 @@ pub(super) fn route(
         orientation,
         side_ports: &[],
         direct_offsets: &[],
+        parallel_fans: &[],
         coalesced_segments: &[],
     };
     route_ranked(
@@ -2318,7 +2466,7 @@ pub(super) fn route_with_label_gaps(
         },
         work,
     )?;
-    let direct_offsets = balance_parallel_ports(g, c, graph, options, x, &side_ports, work)?;
+    let parallel = balance_parallel_ports(g, c, graph, options, x, &side_ports, work)?;
     if can_move_ports {
         super::refine::follow_final_ports(
             g,
@@ -2350,7 +2498,8 @@ pub(super) fn route_with_label_gaps(
         expanded: g,
         orientation,
         side_ports: &side_ports,
-        direct_offsets: &direct_offsets,
+        direct_offsets: &parallel.direct,
+        parallel_fans: &parallel.fans,
         coalesced_segments: &coalesced_segments,
     };
     let result = route_ranked(ranked, graph, options, x, &mut scratch, work);
@@ -2614,6 +2763,16 @@ fn route_ranked(
             side_start.map_or(Side::Bottom, |port| port.side),
             side_end.map_or(Side::Top, |port| port.side),
         );
+        let fans = ranked.parallel_fans.get(edge).copied().unwrap_or_default();
+        let has_fan = fans.iter().any(Option::is_some);
+        if has_fan {
+            expand_parallel_fan(
+                &mut points,
+                [nodes[first].center().x, nodes[last].center().x],
+                fans,
+                work,
+            )?;
+        }
         if reversed {
             reverse_route(&mut points);
         }
@@ -2642,6 +2801,7 @@ fn route_ranked(
         // A dummy-only tier may be omitted from the physical bands. Require adjacency in
         // both views and check the label boxes separately once they have been placed.
         let corridor_clearance = if prove_gaps
+            && !has_fan
             && !direct
             && !has_edge_labels
             && !contour_departure

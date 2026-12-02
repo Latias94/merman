@@ -68,48 +68,81 @@ function renderKatexHtml(text, config) {
     );
 }
 
-function browserExecutableCandidates() {
-  const candidates = [];
-  if (process.env.PUPPETEER_EXECUTABLE_PATH) {
-    candidates.push(process.env.PUPPETEER_EXECUTABLE_PATH);
-  }
+function configuredBrowserExecutable(env = process.env) {
+  const configured = env && typeof env.PUPPETEER_EXECUTABLE_PATH === 'string'
+    ? env.PUPPETEER_EXECUTABLE_PATH.trim()
+    : '';
+  return configured || null;
+}
 
-  if (process.platform === 'win32') {
-    candidates.push(
+function systemBrowserCandidates(platform = process.platform) {
+  if (platform === 'win32') {
+    return [
       'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
       'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
       'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
-    );
-  } else if (process.platform === 'darwin') {
-    candidates.push(
-      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'
-    );
-  } else {
-    candidates.push(
-      '/usr/bin/google-chrome',
-      '/usr/bin/google-chrome-stable',
-      '/usr/bin/chromium',
-      '/usr/bin/chromium-browser',
-      '/snap/bin/chromium'
-    );
+      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    ];
   }
-
-  return [...new Set(candidates)].filter((candidate) => fs.existsSync(candidate));
+  if (platform === 'darwin') {
+    return [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    ];
+  }
+  return [
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/snap/bin/chromium',
+  ];
 }
 
-async function launchBrowser(puppeteer, launchOptions) {
-  const candidates = browserExecutableCandidates();
-  const shouldTryDefault = !process.env.PUPPETEER_EXECUTABLE_PATH;
+function browserExecutableCandidates({
+  env = process.env,
+  platform = process.platform,
+  existsSync = fs.existsSync,
+} = {}) {
+  const configured = configuredBrowserExecutable(env);
+  if (configured) {
+    return existsSync(configured) ? [configured] : [];
+  }
+
+  // Never fall back to desktop browsers (Chrome/Edge) unless explicitly opted in.
+  if (!env || env.MERMAN_ALLOW_SYSTEM_BROWSER !== '1') {
+    return [];
+  }
+
+  return [...new Set(systemBrowserCandidates(platform))].filter((candidate) =>
+    existsSync(candidate)
+  );
+}
+
+async function launchBrowser(
+  puppeteer,
+  launchOptions,
+  {
+    env = process.env,
+    platform = process.platform,
+    existsSync = fs.existsSync,
+  } = {}
+) {
+  const configured = configuredBrowserExecutable(env);
+  if (configured) {
+    if (!existsSync(configured)) {
+      throw new Error(`configured PUPPETEER_EXECUTABLE_PATH does not exist: ${configured}`);
+    }
+    return await puppeteer.launch({ ...launchOptions, executablePath: configured });
+  }
+
+  const candidates = browserExecutableCandidates({ env, platform, existsSync });
   let firstError;
 
-  if (shouldTryDefault) {
-    try {
-      return await puppeteer.launch(launchOptions);
-    } catch (error) {
-      firstError = error;
-    }
+  try {
+    return await puppeteer.launch(launchOptions);
+  } catch (error) {
+    firstError = error;
   }
 
   for (const executablePath of candidates) {
@@ -338,7 +371,15 @@ async function main() {
   throw new Error(`unknown mode: ${mode}`);
 }
 
-main().catch((error) => {
-  console.error(error && error.stack ? error.stack : String(error));
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(error && error.stack ? error.stack : String(error));
+    process.exit(1);
+  });
+}
+
+module.exports = {
+  browserExecutableCandidates,
+  launchBrowser,
+  renderKatexHtml,
+};

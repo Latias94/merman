@@ -114,7 +114,7 @@ fn finite(x: f64) -> LayoutResult<f64> {
     if x.is_finite() {
         Ok(x)
     } else {
-        Err(LayoutError::InvalidInput(
+        Err(LayoutError::Precision(
             "horizontal coordinates exceed finite precision",
         ))
     }
@@ -282,14 +282,15 @@ fn spread(
         }
         let last = first + (chain.len() - 2);
         let spec = &graph.edges[c.links[i].edge as usize];
-        let (tail, head, tail_role, head_role, tail_marker_w, head_marker_w) = if o.reversed[i] {
+        let [source_width, target_width] = spec.port_widths();
+        let (tail, head, tail_role, head_role, tail_width, head_width) = if o.reversed[i] {
             (
                 spec.target_port,
                 spec.source_port,
                 End::Arrives,
                 End::Leaves,
-                spec.end_marker.width,
-                spec.start_marker.width,
+                target_width,
+                source_width,
             )
         } else {
             (
@@ -297,12 +298,12 @@ fn spread(
                 spec.target_port,
                 End::Leaves,
                 End::Arrives,
-                spec.start_marker.width,
-                spec.end_marker.width,
+                source_width,
+                target_width,
             )
         };
-        start_markers[first] = tail_marker_w;
-        end_markers[last] = head_marker_w;
+        start_markers[first] = tail_width;
+        end_markers[last] = head_width;
         for (v, side, hint, role, slot, offset) in [
             (
                 g.from[first],
@@ -549,22 +550,95 @@ struct Sweep<'a> {
     peer: &'a [u32],
     own_offset: &'a [f64],
     peer_offset: &'a [f64],
+    fixed: Option<FixedPorts<'a>>,
     lanes: Option<&'a [usize]>,
+}
+
+struct FixedPorts<'a> {
+    own: &'a [End],
+    peer: &'a [End],
+    weights: &'a [f32],
 }
 
 #[derive(Debug, Default)]
 struct Blocks {
     root: Vec<u32>,
     shift: Vec<f64>,
+    offsets: Vec<(f64, f32)>,
 }
 
 impl Sweep<'_> {
+    fn offset(
+        &self,
+        edges: &[u32],
+        median: usize,
+        offsets: &mut Vec<(f64, f32)>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<f64> {
+        let e = edges[median] as usize;
+        let delta = |e: usize| self.peer_offset[e] - self.own_offset[e];
+        let Some(fixed) = &self.fixed else {
+            return Ok(delta(e));
+        };
+        let peer = self.peer[e];
+        let matches = |edge: u32| self.peer[edge as usize] == peer;
+        let mut first = median;
+        let mut end = median + 1;
+        while first > 0 && matches(edges[first - 1]) {
+            work.visit(1)?;
+            first -= 1;
+        }
+        while end < edges.len() && matches(edges[end]) {
+            work.visit(1)?;
+            end += 1;
+        }
+        if end - first == 1 {
+            return Ok(delta(e));
+        }
+        clear_reserve(offsets, end - first)?;
+        work.visit(end - first)?;
+        for &edge in &edges[first..end] {
+            let edge = edge as usize;
+            if !self.blocked[edge] && fixed.own[edge] == End::Held && fixed.peer[edge] == End::Held
+            {
+                offsets.push((finite(delta(edge))?, fixed.weights[edge]));
+            }
+        }
+        if offsets.len() < 2 {
+            return Ok(delta(e));
+        }
+        work.charge_sort(offsets.len())?;
+        offsets.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+        work.check()?;
+        work.visit(offsets.len())?;
+        let halfway = offsets.iter().map(|&(_, w)| f64::from(w)).sum::<f64>() * 0.5;
+        let mut sum = 0.0;
+        for (i, &(offset, weight)) in offsets.iter().enumerate() {
+            work.visit(1)?;
+            sum += f64::from(weight);
+            if sum >= halfway {
+                return Ok(if sum == halfway && i + 1 < offsets.len() {
+                    // Every value in this interval minimizes weighted deviation. Preserve
+                    // the sweep's selected alignment when possible to keep a shaft straight.
+                    finite(delta(e))?.clamp(offset, offsets[i + 1].0)
+                } else {
+                    offset
+                });
+            }
+        }
+        Ok(delta(e))
+    }
+
     fn align(
         &self,
         layers: &[Vec<u32>],
         top_down: bool,
         right: bool,
-        Blocks { root, shift }: &mut Blocks,
+        Blocks {
+            root,
+            shift,
+            offsets,
+        }: &mut Blocks,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
         let n = self.pos.len();
@@ -604,7 +678,7 @@ impl Sweep<'_> {
                     }
                     let v = v as usize;
                     root[v] = root[other];
-                    shift[v] = finite(shift[other] + (self.peer_offset[e] - self.own_offset[e]))?;
+                    shift[v] = finite(shift[other] + self.offset(list, median, offsets, work)?)?;
                     previous = Some(place);
                     break;
                 }
@@ -808,6 +882,7 @@ impl PositionScratch {
             + capacity_bytes(right)
             + capacity_bytes(&self.blocks.root)
             + capacity_bytes(&self.blocks.shift)
+            + capacity_bytes(&self.blocks.offsets)
             + capacity_bytes(&self.compaction.edges)
             + capacity_bytes(&self.compaction.degree)
             + capacity_bytes(&self.compaction.outgoing)
@@ -942,6 +1017,18 @@ fn assign_with_scratch(
             peer,
             own_offset: own,
             peer_offset: other,
+            fixed: (g.has_parallel_links && spread_ends.is_some()).then(|| {
+                let (own, peer) = if top_down {
+                    (&ports.ends, &ports.starts)
+                } else {
+                    (&ports.starts, &ports.ends)
+                };
+                FixedPorts {
+                    own,
+                    peer,
+                    weights: &g.weight,
+                }
+            }),
             lanes,
         };
         sweep.align(&g.layers, top_down, right, blocks, work)?;
@@ -987,7 +1074,7 @@ fn assign_with_scratch(
         let delta = &bounds[lanes.map_or(0, |owners| owners[v])];
         let candidates = std::array::from_fn(|k| layouts[k][v] + delta[k].0);
         if !candidates.iter().all(|x| x.is_finite()) {
-            return Err(LayoutError::InvalidInput(
+            return Err(LayoutError::Precision(
                 "horizontal balance exceeds finite precision",
             ));
         }

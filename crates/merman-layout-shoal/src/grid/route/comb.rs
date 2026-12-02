@@ -30,14 +30,16 @@ pub(super) fn plan(
     }
 }
 
-fn fan_lead(context: &Routing<'_>, site: Site, runway: f64) -> RoutePoint {
-    let (mut lead, _) = context.lead(site, false);
-    let (axis, sign) = normal(site.side);
-    let s = sign as f64;
-    let tip = [site.at.x, site.at.y][axis] * s;
-    let travel = if axis == 0 { &mut lead.x } else { &mut lead.y };
-    *travel = (*travel * s).max(tip + runway.max(MIN_MARKER_LEAD)) * s;
-    lead
+fn fan_lead(context: &Routing<'_>, site: Site, runway: f64) -> LayoutResult<RoutePoint> {
+    Ok(context
+        .lead(
+            Site {
+                runway: runway.max(MIN_MARKER_LEAD),
+                ..site
+            },
+            false,
+        )?
+        .0)
 }
 
 fn route_fan(
@@ -97,11 +99,11 @@ fn route_fan(
             ctx,
             leaf,
             ctx.graph.edges[part.edge].marker_runways()[1 - hub_end],
-        );
+        )?;
         leaves.push((leaf, lead));
         limit = limit.min(depth(lead));
     }
-    let lead = fan_lead(ctx, hub, 0.0);
+    let lead = fan_lead(ctx, hub, 0.0)?;
     let start = depth(lead);
     let shelf = start.midpoint(limit);
     let corner = ctx.metrics.separation * 0.5;
@@ -119,7 +121,7 @@ fn route_fan(
     for pair in order.windows(2) {
         let [a, b] = [pair[0], pair[1]];
         let dist = track(b) - track(a);
-        if dist <= 0.0 || dist < leaves[a].0.marker.width.midpoint(leaves[b].0.marker.width) {
+        if dist <= 0.0 || dist < leaves[a].0.port_width.midpoint(leaves[b].0.port_width) {
             return Ok(None);
         }
     }

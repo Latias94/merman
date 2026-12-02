@@ -4,13 +4,72 @@ mod place;
 #[cfg(test)]
 mod tests;
 
-use crate::grid::{Hierarchy, Metrics, Projection, rect, route};
+use crate::grid::{Hierarchy, Metrics, Projection, rect, reserve_batch, route};
 use crate::validate;
-use crate::work::{Work, reserved};
+use crate::work::{LayoutResult, Work, filled};
 use crate::{
-    Graph, LayoutError, LayoutGeometry, LayoutOutput, Options, PortSideHint, Rect, Side,
-    WorkControl,
+    Graph, LayoutError, LayoutGeometry, LayoutOutput, NodeId, Options, PackingPolicy, PortSideHint,
+    Rect, Side, Size, WidthPolicy, WorkControl,
 };
+
+pub(crate) const TITLE_INSET: f64 = 10.0;
+
+pub(crate) fn track_spacing(options: &Options) -> f64 {
+    options.spacing.min_port_pitch.max(8.0)
+}
+
+fn fit_width_target(options: &Options) -> f64 {
+    match options.width_policy {
+        WidthPolicy::FitWidth { max_width, .. } => max_width,
+        WidthPolicy::Natural => match options.packing {
+            PackingPolicy::FitWidth { max_width } => max_width,
+            _ => f64::INFINITY,
+        },
+    }
+}
+
+/// Geometry used for the card grid and its border connections.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CardGridGeometryProfile {
+    /// Keep the geometry of the Classic Mermaid adapter.
+    Classic,
+    #[default]
+    Native,
+    /// Reserve extra space for the painted sketch centerline.
+    NativeHandDrawn,
+}
+
+impl CardGridGeometryProfile {
+    pub(crate) fn is_native(self) -> bool {
+        self != Self::Classic
+    }
+
+    pub(crate) fn boundary_turn(self, separation: f64) -> f64 {
+        if self.is_native() {
+            separation.min(crate::MIN_MARKER_LEAD)
+        } else {
+            separation
+        }
+    }
+
+    /// Maximum displacement of the sketched centerline from its guarded route.
+    pub fn sketch_clearance(self) -> f64 {
+        if self == Self::NativeHandDrawn {
+            1.5
+        } else {
+            0.0
+        }
+    }
+
+    /// Required clearance from any nonterminal card before painting the shaft.
+    pub fn node_clearance(self, separation: f64) -> f64 {
+        if self.is_native() {
+            4.0 + self.sketch_clearance()
+        } else {
+            separation / 2.0
+        }
+    }
+}
 
 /// Optional column limits and packing preferences for cards and child boundaries.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -20,6 +79,7 @@ pub struct CardGridOptions {
     pub boundary_columns: Option<usize>,
     preferred: [bool; 2],
     compact_mixed_scopes: bool,
+    profile: CardGridGeometryProfile,
 }
 
 impl CardGridOptions {
@@ -43,9 +103,23 @@ impl CardGridOptions {
         self
     }
 
-    /// Allows automatic natural rows to pack multiple cards beside a single child boundary.
+    fn column_preferences(self) -> [bool; 2] {
+        let [cards, boundaries] = self.preferred;
+        [
+            cards && self.card_columns.is_some(),
+            boundaries && self.boundary_columns.is_some(),
+        ]
+    }
+
+    /// Allows automatic natural rows to flank a single leaf boundary when it saves space.
     pub fn compact_mixed_scopes(mut self, compact: bool) -> Self {
         self.compact_mixed_scopes = compact;
+        self
+    }
+
+    /// Opt into the geometry contract of the renderer's selected paint profile.
+    pub fn with_geometry_profile(mut self, profile: CardGridGeometryProfile) -> Self {
+        self.profile = profile;
         self
     }
 }
@@ -68,58 +142,275 @@ pub fn layout_with_hints(
     hints: CardGridOptions,
     control: &mut impl WorkControl,
 ) -> Result<LayoutGeometry, LayoutError> {
+    let CardGridLayout::Placed(geometry) = layout(graph, options, hints, false, control)? else {
+        unreachable!("port span checks are disabled")
+    };
+    Ok(geometry)
+}
+
+/// Result of laying out renderer-owned card contours.
+#[doc(hidden)]
+pub enum CardGridLayout {
+    Placed(LayoutGeometry),
+    /// The owner must remeasure these cards before routing. Width is the usable top/bottom
+    /// port span, and height is the usable left/right port span.
+    NeedsPortSpan(Vec<(NodeId, Size)>),
+}
+
+/// Lays out cards, returning any missing native port spans to the contour owner before routing.
+#[doc(hidden)]
+pub fn layout_with_port_capacity(
+    graph: &Graph,
+    options: &Options,
+    hints: CardGridOptions,
+    control: &mut impl WorkControl,
+) -> Result<CardGridLayout, LayoutError> {
+    layout(graph, options, hints, true, control)
+}
+
+fn layout(
+    graph: &Graph,
+    options: &Options,
+    mut hints: CardGridOptions,
+    check_port_capacity: bool,
+    control: &mut impl WorkControl,
+) -> Result<CardGridLayout, LayoutError> {
     let mut work = Work::new(control);
     work.check()?;
     validate::options(options)?;
+    validate::width_outsets(graph, &mut work)?;
     if !graph.lane_order.is_empty() {
         return Err(LayoutError::Unsupported("swimlanes on a card grid"));
     }
+    let profile = hints.profile;
     let mut hierarchy = Hierarchy::new(graph, &mut work)?;
     place::group_items(&mut hierarchy, &mut work)?;
     let mut metrics = Metrics::new(options);
-    let projections = hierarchy.edges(graph, &mut metrics, &mut work)?;
-    let demands = place::caption_demands(graph, &hierarchy, &projections, metrics, &mut work)?;
-    let (mut drawing, gutters) = place::place(
+    let projections = hierarchy.edges_for_cards(graph, &mut metrics, profile, &mut work)?;
+    let borders = route::BorderPlan::new(&hierarchy, &projections, options, &mut work)?;
+    let demands = place::caption_demands(
         graph,
         &hierarchy,
         &projections,
-        &demands,
         metrics,
         options,
-        hints,
+        profile,
         &mut work,
     )?;
+    let mut edges = reserve_batch(projections.len(), &mut work)?;
+    let mut retry = CongestionRetry::default();
+    let max_width = fit_width_target(options);
+    let mut best: Option<(f64, LayoutOutput)> = None;
+    let mut last_unroutable: Option<LayoutError> = None;
+    loop {
+        let place::Placement {
+            mut drawing,
+            gutters,
+            columns,
+        } = place::place(
+            graph,
+            &hierarchy,
+            &projections,
+            &demands,
+            metrics,
+            options,
+            hints,
+            &retry.expansion,
+            &mut work,
+        )?;
 
-    work.charge(projections.len())?;
-    let mut edges = reserved(projections.len())?;
-    for (edge, projection) in graph.edges.iter().zip(projections) {
-        work.visit(1)?;
-        let mut sides = facing(projection, &drawing);
-        for (side, hint) in sides.iter_mut().zip([edge.source_port, edge.target_port]) {
-            if let PortSideHint::Side(fixed) | PortSideHint::FixedOffset { side: fixed, .. } = hint
-            {
-                *side = fixed;
+        work.charge(projections.len())?;
+        edges.clear();
+        for (edge, &projection) in graph.edges.iter().zip(&projections) {
+            work.visit(1)?;
+            let mut sides = facing(projection, &hierarchy, &drawing, profile);
+            for (side, hint) in sides.iter_mut().zip([edge.source_port, edge.target_port]) {
+                if let PortSideHint::Side(fixed) | PortSideHint::FixedOffset { side: fixed, .. } =
+                    hint
+                {
+                    *side = fixed;
+                }
             }
+            edges.push((projection, sides));
         }
-        edges.push((projection, sides));
+        let needs = if profile.is_native() {
+            route::spread_card_ports(
+                graph,
+                &drawing,
+                &mut edges,
+                &retry.edge_order,
+                options,
+                check_port_capacity,
+                &mut work,
+            )?
+        } else {
+            Vec::new()
+        };
+        if needs.is_empty() {
+            let mut congested = None;
+            match route::draw(
+                graph,
+                &hierarchy,
+                &edges,
+                &borders,
+                metrics,
+                options,
+                &mut drawing,
+                route::Gutters::CardGrid {
+                    tracks: &gutters,
+                    profile,
+                    edge_order: &retry.edge_order,
+                    congested: &mut congested,
+                },
+                &mut work,
+            ) {
+                Ok(_) => {
+                    let width = if max_width.is_finite() {
+                        crate::adaptive::painted_width(graph, &drawing, &mut work)?
+                    } else {
+                        drawing.bounds.width
+                    };
+                    if width <= max_width {
+                        work.finish()?;
+                        return Ok(CardGridLayout::Placed(drawing.into()));
+                    }
+                    if best
+                        .as_ref()
+                        .is_none_or(|(narrowest, _)| width < *narrowest)
+                    {
+                        best = Some((width, drawing));
+                    }
+                }
+                Err(error) => {
+                    if let Some((scope, routes)) = congested
+                        && retry.advance(
+                            scope,
+                            routes,
+                            hierarchy.scopes.len(),
+                            &projections,
+                            track_spacing(options),
+                            &mut work,
+                        )?
+                    {
+                        continue;
+                    }
+                    if !matches!(error, LayoutError::Unroutable(_)) {
+                        return Err(error);
+                    }
+                    if best.is_none() {
+                        if !max_width.is_finite() || columns <= 1 {
+                            return Err(error);
+                        }
+                        last_unroutable = Some(error);
+                    }
+                }
+            }
+        } else if best.is_none() {
+            work.finish()?;
+            return Ok(CardGridLayout::NeedsPortSpan(needs));
+        }
+        if columns <= 1 {
+            let Some((_, drawing)) = best else {
+                return Err(last_unroutable.expect(
+                    "narrowing ended with neither a routed layout nor an unroutable error",
+                ));
+            };
+            work.finish()?;
+            return Ok(CardGridLayout::Placed(drawing.into()));
+        }
+        let limit = columns - 1;
+        hints.card_columns = Some(hints.card_columns.unwrap_or(limit).min(limit));
+        hints.boundary_columns = Some(hints.boundary_columns.unwrap_or(limit).min(limit));
+        retry.reset(&mut work)?;
     }
-    route::draw(
-        graph,
-        &hierarchy,
-        &edges,
-        metrics,
-        options,
-        &mut drawing,
-        route::Gutters::CardGrid(&gutters),
-        &mut work,
-    )?;
-    work.finish()?;
-    Ok(drawing.into())
 }
 
-fn facing(projection: Projection, drawing: &LayoutOutput) -> [Side; 2] {
+#[derive(Default)]
+struct CongestionRetry {
+    expansion: Vec<f64>,
+    edge_order: Vec<usize>,
+    order_attempt: u8,
+}
+
+impl CongestionRetry {
+    fn clear_expansion(&mut self, work: &mut Work<'_>) -> LayoutResult<()> {
+        work.charge(self.expansion.len())?;
+        self.expansion.fill(0.0);
+        Ok(())
+    }
+
+    fn reset(&mut self, work: &mut Work<'_>) -> LayoutResult<()> {
+        self.edge_order.clear();
+        self.order_attempt = 0;
+        self.clear_expansion(work)
+    }
+
+    fn advance(
+        &mut self,
+        scope: usize,
+        routes: usize,
+        scopes: usize,
+        projections: &[Projection],
+        lane: f64,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        if self.expansion.is_empty() {
+            work.charge(scopes)?;
+            self.expansion = filled(scopes, 0.0)?;
+        }
+        let capacity = 2.0 * lane * routes as f64;
+        if !capacity.is_finite() {
+            return Err(LayoutError::Precision(
+                "card-grid gutter capacity exceeds finite precision",
+            ));
+        }
+        let current = &mut self.expansion[scope];
+        if *current < capacity {
+            *current = crate::grid::checked_gap(
+                *current,
+                (*current + current.max(lane)).min(capacity),
+                lane,
+            )?;
+            return Ok(true);
+        }
+        while self.order_attempt < 3 && projections.len() > 1 {
+            let stage = self.order_attempt;
+            self.order_attempt += 1;
+            let mut candidate = reserve_batch(projections.len(), work)?;
+            candidate.extend(0..projections.len());
+            let key = |index: usize| {
+                let [from, to] = projections[index].ends;
+                (from.min(to), from.max(to), from, to)
+            };
+            match stage {
+                0 => work.sort(&mut candidate, |&first, &next| {
+                    key(first).cmp(&key(next)).then(first.cmp(&next))
+                })?,
+                1 => work.sort(&mut candidate, |&first, &next| {
+                    key(next).cmp(&key(first)).then(first.cmp(&next))
+                })?,
+                _ => candidate.reverse(),
+            }
+            if !candidate.iter().copied().eq(0..projections.len()) && candidate != self.edge_order {
+                self.edge_order = candidate;
+                self.clear_expansion(work)?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+fn facing(
+    projection: Projection,
+    hierarchy: &Hierarchy,
+    drawing: &LayoutOutput,
+    profile: CardGridGeometryProfile,
+) -> [Side; 2] {
     match projection.items {
         [Some(a), Some(b)] if a != b => {
+            let a_is_group = a >= hierarchy.node_count;
+            let b_is_group = b >= hierarchy.node_count;
             let (a, b) = (rect(drawing, a), rect(drawing, b));
             let (s, t) = (a.center(), b.center());
             let horiz = if s.x <= t.x {
@@ -138,6 +429,13 @@ fn facing(projection: Projection, drawing: &LayoutOutput) -> [Side; 2] {
             ) {
                 (true, false) => vert,
                 (false, true) => horiz,
+                (false, false) if profile.is_native() && a_is_group != b_is_group => {
+                    if a_is_group {
+                        [horiz[0], vert[1]]
+                    } else {
+                        [vert[0], horiz[1]]
+                    }
+                }
                 _ if s.y < t.y => [vert[0], horiz[1]],
                 _ => [horiz[0], vert[1]],
             }

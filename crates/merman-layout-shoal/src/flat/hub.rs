@@ -122,6 +122,19 @@ fn capacity(span: f64, pitch: f64, count: usize) -> usize {
 }
 
 impl Run {
+    fn balanced_mains(&self, left: usize, right: usize) -> [Option<usize>; 2] {
+        let spill = self.edges.len() - self.main_count;
+        let shoulder = left.min(right);
+        if shoulder == 0 || left.abs_diff(right) > 1 || spill.is_multiple_of(2) {
+            return [None; 2];
+        }
+        [
+            (self.main_count > 1 && spill.div_ceil(2) <= shoulder).then_some(self.main_count - 1),
+            (spill > 1 && self.main_count < self.main_capacity && spill / 2 <= shoulder)
+                .then_some(self.main_count + 1),
+        ]
+    }
+
     fn shelf(&self, slot: usize, span: f64, guard: f64, fixed: f64, pitch: f64) -> Option<f64> {
         let run = (fixed - guard).abs();
         if self.main_count == self.edges.len() || run >= steep_sweep_run_limit(span) {
@@ -990,67 +1003,76 @@ fn spread_faces(
         if run.main_count > run.main_capacity {
             continue;
         }
-        let spill = run.edges.len() - run.main_count;
-        let least = spill.saturating_sub(right);
-        let most = left.min(spill);
-        if least > most {
-            continue;
-        }
         if clearance.is_none() {
             clearance = Some(Clearance::new(drawing, graph, work)?);
         }
         let proof = clearance.as_mut().unwrap();
-        let preferred = (spill / 2).clamp(least, most);
-        // An obstructed side can give its overflow to the other side when there is room.
-        let splits =
-            std::iter::once(preferred).chain((least..=most).filter(|&left| left != preferred));
         clear_reserve(proposed, run.edges.len())?;
-        'split: for left in splits {
-            if !visit_clearance(&mut proof.remaining, run.edges.len(), work)? {
-                break;
-            }
-            let right = left + run.main_count;
-            let ordered = |tails: &[Tail]| {
-                tails
-                    .windows(2)
-                    .all(|pair| pair[0].fixed.x < pair[1].fixed.x)
-            };
-            if !ordered(&tails[..=left]) || !ordered(&tails[right - 1..]) {
+        let original = run.main_count;
+        let balanced = run.balanced_mains(left, right);
+        'seating: for main in balanced
+            .into_iter()
+            .flatten()
+            .chain(std::iter::once(original))
+        {
+            run.main_count = main;
+            let spill = run.edges.len() - main;
+            let least = spill.saturating_sub(right);
+            let most = left.min(spill);
+            if least > most {
                 continue;
             }
-            proposed.clear();
-            // A route can keep its contact while its lead needs to clear the new seats.
-            // Validate the full run so every lead uses the proposed geometry together.
-            for (slot, ((&i, tail), (side, at))) in run
-                .edges
-                .iter()
-                .zip(tails.iter())
-                .zip(seats(&run, tails, rect, left, options))
-                .enumerate()
-            {
-                let (id, edge) = &drawing.edges[i];
-                let Some(edit) = Edit::new(
-                    &run,
-                    tail,
-                    (side, at, slot.saturating_sub(left)),
-                    edge,
-                    &graph.edges[*id as usize],
-                    options,
-                    work,
-                )?
-                else {
-                    continue 'split;
+            let preferred = (spill / 2).clamp(least, most);
+            // When balanced seating is obstructed, try the original capacity and let
+            // the unobstructed shoulder take extra overflow if it has room.
+            let splits = std::iter::once(preferred)
+                .chain((least..=most).filter(|&left| main == original && left != preferred));
+            'split: for left in splits {
+                if !visit_clearance(&mut proof.remaining, run.edges.len(), work)? {
+                    break 'seating;
+                }
+                let right = left + main;
+                let ordered = |tails: &[Tail]| {
+                    tails
+                        .windows(2)
+                        .all(|pair| pair[0].fixed.x < pair[1].fixed.x)
                 };
-                proposed.push((i, edit));
+                if !ordered(&tails[..=left]) || !ordered(&tails[right - 1..]) {
+                    continue 'split;
+                }
+                proposed.clear();
+                // A route can keep its contact while its lead needs to clear the new seats.
+                // Validate the full run so every lead uses the proposed geometry together.
+                for (slot, ((&i, tail), (side, at))) in run
+                    .edges
+                    .iter()
+                    .zip(tails.iter())
+                    .zip(seats(&run, tails, rect, left, options))
+                    .enumerate()
+                {
+                    let (id, edge) = &drawing.edges[i];
+                    let Some(edit) = Edit::new(
+                        &run,
+                        tail,
+                        (side, at, slot.saturating_sub(left)),
+                        edge,
+                        &graph.edges[*id as usize],
+                        options,
+                        work,
+                    )?
+                    else {
+                        continue 'split;
+                    };
+                    proposed.push((i, edit));
+                }
+                work.charge_sort(proposed.len())?;
+                proposed.sort_unstable_by_key(|(i, _)| *i);
+                work.check()?;
+                if proof.allows(run.end, proposed, work)? {
+                    proof.accept(run.end, proposed, drawing, saved, work)?;
+                    break 'seating;
+                }
             }
-            work.charge_sort(proposed.len())?;
-            proposed.sort_unstable_by_key(|(i, _)| *i);
-            work.check()?;
-            if !proof.allows(run.end, proposed, work)? {
-                continue;
-            }
-            proof.accept(run.end, proposed, drawing, saved, work)?;
-            break;
         }
     }
     Ok(())

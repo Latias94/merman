@@ -1,8 +1,8 @@
 use super::{
     BlockDiagramRenderModel, BlockEdge, BlockShapeBoundary, BlockShapeGeometry, EdgePlacement,
     HashMap, LayoutLabel, OperationLayoutWorkControl, Point, Rect, Request, Reservations, Result,
-    SIDES, Terminal, Wall, WallSearch, across_coordinate, contact_work, intersects, knot_point,
-    label_box, label_clears_markers, normal,
+    RouteClearance, SIDES, Terminal, Wall, WallSearch, across_coordinate, contact_work, intersects,
+    knot_point, label_box, label_clears_markers, normal,
 };
 
 pub(super) struct Ancestry {
@@ -187,9 +187,10 @@ pub(super) fn straight(
     bounds: &[Rect],
     walls: &[Wall],
     reserved: &Reservations,
-    margin: f64,
+    clearance: RouteClearance,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Option<(Request, Option<LayoutLabel>)>> {
+    let margin = clearance.margin;
     let inner = 1 - outer;
     let shapes = placement.bodies.map(|body| &shapes[body as usize]);
     let bounds = placement.bodies.map(|body| bounds[body as usize]);
@@ -221,7 +222,7 @@ pub(super) fn straight(
             continue;
         }
         if let Some(request) =
-            Request::short_straight(placement, ends, bounds, walls, reserved, margin, work)?
+            Request::short_straight(placement, ends, bounds, walls, reserved, clearance, work)?
         {
             let caption = if let Some(label) = label {
                 let [a, b] = request.ends.each_ref().map(|end| knot_point(end.contact));

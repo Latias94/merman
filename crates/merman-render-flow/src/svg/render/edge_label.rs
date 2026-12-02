@@ -6,7 +6,7 @@ use crate::edge_labels::{
 };
 use kurbo::Size;
 use merman_render_core::theme_svg::edge_label_background::{
-    EdgeLabelBackplate, literal_fill, prepare_backplate, write_backplate,
+    EdgeLabelBackplate, literal_fill, prepare_backplate,
 };
 use merman_theme_contract::v2::EdgeLabelBackground;
 
@@ -152,6 +152,12 @@ pub(in crate::svg) fn prepare_native_label_paint(
         }
     };
     let bounds = kurbo::Rect::from_center_size((label.x, label.y), (label.width, label.height));
+    let backing_mode =
+        if ctx.swimlane_layout.is_some() && ctx.layout.route_contract.is_canonical_axis() {
+            super::super::swimlane::label_backing(ctx).mode()
+        } else {
+            mode
+        };
     let (backplate, backdrop) = match super::super::edge_label_cutout::automatic_caption(ctx, fill)
     {
         Some(plate) => (
@@ -159,7 +165,10 @@ pub(in crate::svg) fn prepare_native_label_paint(
             literal_fill(&ctx.compatibility.text_color)
                 .map_or(fill, |ink| plate.text_backdrop(ink)),
         ),
-        None => (prepare_backplate(bounds, mode, fill, native.border), fill),
+        None => (
+            prepare_backplate(bounds, backing_mode, fill, native.border),
+            fill,
+        ),
     };
     Ok(Some(NativeLabelPaint {
         backplate,
@@ -407,12 +416,11 @@ pub(in crate::svg) fn render_swimlane_edge_label_node(
             (width, height),
         )?
     } else {
-        if !ctx.edge_html_labels
-            && ctx.layout.route_contract.is_canonical_axis()
-            && let Some(fill) = literal_fill(&ctx.compatibility.edge_label_background)
+        let bounds = kurbo::Rect::from_center_size((position.x, position.y), (width, height));
+        if ctx.layout.route_contract.is_canonical_axis()
+            && let Some(plate) = super::super::swimlane::label_backing(ctx).classic_plate(bounds)
         {
-            let bounds = kurbo::Rect::from_center_size((position.x, position.y), (width, height));
-            let _ = write_backplate(out, bounds, EdgeLabelBackground::Canvas, fill, fill);
+            let _ = plate.write(out);
             out.checkpoint()?;
         }
         None

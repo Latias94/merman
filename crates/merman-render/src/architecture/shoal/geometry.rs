@@ -40,9 +40,8 @@ fn overlaps(a: InkRect, b: InkRect) -> bool {
     overlaps_x(a, b) && a.y0 < b.y1 && b.y0 < a.y1
 }
 
-/// A taller caption enlarges both halves of a grid card's routing box. When that
-/// makes a top departure step up briefly, the emitted icon can still clear the
-/// straight approach to the first border stitch.
+/// A title above an icon can add room to its routing box. If a top departure steps
+/// up briefly, the painted icon can still clear the straight approach to the first border stitch.
 fn top_jog(points: &[RoutePoint], reverse: bool, max_step: f64) -> Option<Range<usize>> {
     if points.len() < 6 {
         return None;
@@ -201,6 +200,7 @@ fn marker_envelopes(
             marker.trim = 0.0;
             marker.depth = marker.width;
             if let Some(bounds) = marker_bounds(tip, lead, marker) {
+                work.try_reserve_vec(&mut envelopes, 1)?;
                 envelopes.push((i, bounds));
             }
         }
@@ -286,11 +286,10 @@ pub(super) fn flatten_top_corridors(
 }
 
 pub(super) fn node_ink(
-    body: Rect,
+    center: LayoutPoint,
     title: Option<&ArchitectureShoalTitle>,
     painted_size: Size,
 ) -> PaintedNodeBounds {
-    let center = body.center();
     PaintedNodeBounds {
         shape: InkRect::from_center_size(
             (center.x, center.y),
@@ -479,30 +478,36 @@ pub(super) fn compact_empty_groups(
     route_outset: f64,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
+    work.charge_adapter(solved.groups.len())?;
     if !solved.groups.iter().any(|group| group.parent.is_some()) {
         return Ok(());
     }
-    let mut members: Vec<_> = (0..solved.groups.len())
-        .map(|_| ScopeMembers::default())
-        .collect();
+    let mut members = work.try_vec_with_capacity(solved.groups.len())?;
+    members.resize_with(solved.groups.len(), ScopeMembers::default);
     for (index, node) in graph.nodes.iter().enumerate() {
         work.charge_adapter(1)?;
         if let Some(parent) = node.parent {
-            members[parent as usize].nodes.push(index);
+            let nodes = &mut members[parent as usize].nodes;
+            work.try_reserve_vec(nodes, 1)?;
+            nodes.push(index);
         }
     }
     let mut empty = Vec::new();
     for (index, group) in solved.groups.iter().enumerate() {
         work.charge_adapter(1)?;
         if let Some(parent) = group.parent {
-            members[parent as usize].groups.push(index);
+            let groups = &mut members[parent as usize].groups;
+            work.try_reserve_vec(groups, 1)?;
+            groups.push(index);
         }
     }
+    work.charge_adapter(members.len())?;
     for (index, scope) in members.iter().enumerate() {
         if scope.nodes.is_empty()
             && scope.groups.is_empty()
             && let Some(parent) = solved.groups[index].parent
         {
+            work.try_reserve_vec(&mut empty, 1)?;
             empty.push((index, parent as usize));
         }
     }
@@ -522,6 +527,11 @@ pub(super) fn compact_empty_groups(
     let mut route_bottom = 0.0_f64;
     for edge in &solved.edges {
         work.charge_adapter(edge.points.len())?;
+        let entries = work.checked_add(
+            edge.points.len().saturating_sub(1),
+            usize::from(edge.label.is_some()),
+        )?;
+        work.try_reserve_vec(&mut routes, entries)?;
         for bounds in edge
             .points
             .windows(2)
@@ -534,6 +544,7 @@ pub(super) fn compact_empty_groups(
     }
     for wire in junction_wires.iter().flat_map(|wires| &wires.points) {
         work.charge_adapter(wire.len())?;
+        work.try_reserve_vec(&mut routes, wire.len().saturating_sub(1))?;
         for bounds in wire.windows(2).map(shaft_bounds) {
             route_bottom = route_bottom.max(bounds.y1);
             routes.push(bounds.inflate(route_outset, route_outset));
@@ -541,7 +552,7 @@ pub(super) fn compact_empty_groups(
     }
     // Empty leaves inherit global row heights even when the tall item is outside their scope.
     // Slide them into the available space above, keeping their header and child-scope gap.
-    let mut original_bottom = vec![None; members.len()];
+    let mut original_bottom = work.try_filled(members.len(), None)?;
     for (index, parent) in empty {
         work.charge_adapter(
             work.checked_add(members[parent].nodes.len(), members[parent].groups.len())?,

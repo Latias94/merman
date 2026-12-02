@@ -1,3 +1,4 @@
+use crate::class::box_measure::{EMPTY_SECTION_HEIGHT, empty_section_trim};
 use crate::class::model::{Bounds, ClassNodeLabelPlan, ClassPreparedHtmlLabel, LayoutNode};
 use crate::class::{ClassPreparedSvgTitle, ClassSvgLabel};
 use merman_model::families::class::ClassMember;
@@ -559,6 +560,15 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
     let methods_rows = node.methods.len();
     let empty = members_rows == 0 && methods_rows == 0;
     let render_extra_box = empty && !ctx.hide_empty_members_box;
+    let compact = ctx
+        .native
+        .is_some_and(|native| native.compact_empty_sections);
+    let compact_dividers = (compact && render_extra_box).then(|| empty_dividers(geometry.h));
+    let trim_members = if compact && members_rows == 0 {
+        empty_section_trim(padding)
+    } else {
+        0.0
+    };
     let content_bbox_height =
         (geometry.h - vertical_box_padding(padding, empty, render_extra_box)).max(0.0);
     let content_top = -content_bbox_height / 2.0;
@@ -669,8 +679,15 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
     } else {
         0.0
     };
-    let annotation_group_y = text_translate_y;
-    let title_y = annotation_height + text_translate_y;
+    let (annotation_group_y, title_y) = if compact_dividers.is_some() {
+        let top = -geometry.h / 2.0 + padding / 2.0;
+        (
+            top + annotation_height / 2.0,
+            top + annotation_height + 12.0,
+        )
+    } else {
+        (text_translate_y, annotation_height + text_translate_y)
+    };
 
     let html_rows_ctx = ClassHtmlNodeRowsContext {
         measurer: ctx.measurer,
@@ -690,7 +707,10 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
         &html_rows_ctx,
     );
     let members_group_raw_height = members_rows_rendered.raw_height;
-    let members_group_y = annotation_height + title_height + gap * 2.0 + text_translate_y;
+    let members_group_y = compact_dividers.map_or_else(
+        || annotation_height + title_height + gap * 2.0 + text_translate_y,
+        |[members, _]| members + EMPTY_SECTION_HEIGHT / 2.0,
+    );
 
     let methods_offset_base = if members_group_raw_height > 0.0 {
         members_group_raw_height + gap * 4.0
@@ -703,7 +723,10 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
         prepared_html.map(|prepared| prepared.methods.as_slice()),
         &html_rows_ctx,
     );
-    let methods_group_y = annotation_height + title_height + methods_offset_base + text_translate_y;
+    let methods_group_y = compact_dividers.map_or_else(
+        || annotation_height + title_height + methods_offset_base + text_translate_y - trim_members,
+        |[_, methods]| methods + EMPTY_SECTION_HEIGHT / 2.0,
+    );
 
     let members_group_width = members_rows_rendered
         .rows
@@ -730,16 +753,19 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
     let members_x = -content_bbox_width / 2.0;
 
     let divider_adjust = if render_extra_box { padding / 2.0 } else { 0.0 };
-    let divider1_y = (annotation_height - divider_adjust)
-        + (title_height - divider_adjust)
-        + content_top
-        + padding;
-    let divider2_y = (annotation_height - divider_adjust)
-        + (title_height - divider_adjust)
-        + (members_group_raw_height - divider_adjust)
-        + content_top
-        + padding
-        + gap * 2.0;
+    let [divider1_y, divider2_y] = compact_dividers.unwrap_or([
+        (annotation_height - divider_adjust)
+            + (title_height - divider_adjust)
+            + content_top
+            + padding,
+        (annotation_height - divider_adjust)
+            + (title_height - divider_adjust)
+            + (members_group_raw_height - divider_adjust)
+            + content_top
+            + padding
+            + gap * 2.0
+            - trim_members,
+    ]);
     let has_dividers = !ctx.hide_empty_members_box || members_rows != 0 || methods_rows != 0;
 
     if let Some(native) = ctx.native.filter(|_| ctx.paint_heading) {
@@ -896,6 +922,14 @@ fn vertical_box_padding(padding: f64, empty: bool, render_extra_box: bool) -> f6
     }
 }
 
+fn empty_dividers(height: f64) -> [f64; 2] {
+    let bottom = height / 2.0;
+    [
+        bottom - 2.0 * EMPTY_SECTION_HEIGHT,
+        bottom - EMPTY_SECTION_HEIGHT,
+    ]
+}
+
 pub(super) fn render_class_svg_node_body<O: SvgOutput>(
     state: ClassNodeRenderState<'_, O>,
     position: ClassNodeRenderPosition,
@@ -909,6 +943,19 @@ pub(super) fn render_class_svg_node_body<O: SvgOutput>(
     let padding = ctx.class_padding.max(0.0);
     let gap = padding;
     let text_padding = 3.0;
+    let members_rows = node.members.len();
+    let methods_rows = node.methods.len();
+    let empty = members_rows == 0 && methods_rows == 0;
+    let render_extra_box = empty && !ctx.hide_empty_members_box;
+    let compact = ctx
+        .native
+        .is_some_and(|native| native.compact_empty_sections);
+    let compact_dividers = (compact && render_extra_box).then(|| empty_dividers(geometry.h));
+    let trim_members = if compact && members_rows == 0 {
+        empty_section_trim(padding)
+    } else {
+        0.0
+    };
 
     let label_style;
     let node_label_style = match ctx.font_family {
@@ -994,7 +1041,8 @@ pub(super) fn render_class_svg_node_body<O: SvgOutput>(
     let members_ty = annotation_group_height + label_group_height + gap * 2.0;
     let methods_tx = 0.0;
     let methods_ty =
-        annotation_group_height + label_group_height + (members_group_height + gap * 4.0);
+        annotation_group_height + label_group_height + (members_group_height + gap * 4.0)
+            - trim_members;
 
     // Compute bbox returned by textHelper(...) after group transforms.
     let mut bbox_opt: Option<Rect> = None;
@@ -1037,16 +1085,15 @@ pub(super) fn render_class_svg_node_body<O: SvgOutput>(
     let bbox = bbox_opt.unwrap_or_else(|| Rect::from_min_max(0.0, 0.0, 0.0, 0.0));
     let bbox_w = bbox.width().max(0.0);
     let mut bbox_h = bbox.height().max(0.0);
-    let members_rows = node.members.len();
-    let methods_rows = node.methods.len();
-    let empty = members_rows == 0 && methods_rows == 0;
     if empty {
         bbox_h += gap;
     } else if members_rows > 0 && methods_rows == 0 {
         bbox_h += gap * 2.0;
+        if compact {
+            bbox_h -= empty_section_trim(padding);
+        }
     }
     let x = -bbox_w / 2.0;
-    let render_extra_box = empty && !ctx.hide_empty_members_box;
     if ctx.uses_canonical_routes {
         // A taller port face leaves room below the content. The heading keeps its measured
         // height and stays attached to the top of the class shell.
@@ -1081,24 +1128,37 @@ pub(super) fn render_class_svg_node_body<O: SvgOutput>(
     } else {
         adjusted_annotation_group_x
     };
-    let ann_new_y = adjust_y(ann_ty);
-    let label_new_y = adjust_y(label_ty);
+    let (ann_new_y, label_new_y) = if compact_dividers.is_some() {
+        let top = -geometry.h / 2.0 + padding / 2.0;
+        (
+            top - annotation_rect.map_or(0.0, |rect| rect.min_y()),
+            top + annotation_group_height - title_rect.map_or(0.0, |rect| rect.min_y()),
+        )
+    } else {
+        (adjust_y(ann_ty), adjust_y(label_ty))
+    };
     let has_dividers = !ctx.hide_empty_members_box || members_rows != 0 || methods_rows != 0;
     let divider_shrink = if render_extra_box {
         (padding / 2.0).max(0.0)
     } else {
         0.0
     };
-    let divider1_y = (annotation_group_height - divider_shrink)
-        + (label_group_height - divider_shrink)
-        + y
-        + padding;
+    let divider1_y = compact_dividers.map_or_else(
+        || {
+            (annotation_group_height - divider_shrink)
+                + (label_group_height - divider_shrink)
+                + y
+                + padding
+        },
+        |[members, _]| members,
+    );
     if let Some(native) = ctx.native.filter(|_| ctx.paint_heading) {
-        let heading_bottom = if ctx.uses_canonical_routes && has_dividers {
-            divider1_y
-        } else {
-            label_new_y + label_group_height / 2.0 + padding / 2.0
-        };
+        let heading_bottom =
+            if compact_dividers.is_some() || (ctx.uses_canonical_routes && has_dividers) {
+                divider1_y
+            } else {
+                label_new_y + label_group_height / 2.0 + padding / 2.0
+            };
         write_class_native_heading(
             out,
             &geometry,
@@ -1136,7 +1196,10 @@ pub(super) fn render_class_svg_node_body<O: SvgOutput>(
         out.push_str("</g>");
     }
 
-    let members_new_y = adjust_y(members_ty);
+    let members_new_y = compact_dividers.map_or_else(
+        || adjust_y(members_ty),
+        |[members, _]| members + EMPTY_SECTION_HEIGHT / 2.0,
+    );
     render_class_svg_node_runs_group(
         out,
         "members-group text",
@@ -1146,7 +1209,10 @@ pub(super) fn render_class_svg_node_body<O: SvgOutput>(
         node_label_style,
     );
 
-    let methods_new_y = adjust_y(methods_ty);
+    let methods_new_y = compact_dividers.map_or_else(
+        || adjust_y(methods_ty),
+        |[_, methods]| methods + EMPTY_SECTION_HEIGHT / 2.0,
+    );
     render_class_svg_node_runs_group(
         out,
         "methods-group text",
@@ -1161,12 +1227,18 @@ pub(super) fn render_class_svg_node_body<O: SvgOutput>(
         ClassNodeRenderStats::default()
     } else {
         let members_h = members_rect.as_ref().map(|r| r.height()).unwrap_or(0.0);
-        let divider2_y = (annotation_group_height - divider_shrink)
-            + (label_group_height - divider_shrink)
-            + (members_h - divider_shrink)
-            + y
-            + gap * 2.0
-            + padding;
+        let divider2_y = compact_dividers.map_or_else(
+            || {
+                (annotation_group_height - divider_shrink)
+                    + (label_group_height - divider_shrink)
+                    + (members_h - divider_shrink)
+                    + y
+                    + gap * 2.0
+                    + padding
+                    - trim_members
+            },
+            |[_, methods]| methods,
+        );
         render_class_node_dividers(
             ClassNodeRenderState {
                 out,

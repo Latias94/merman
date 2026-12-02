@@ -1,3 +1,6 @@
+mod bridge;
+#[cfg(test)]
+mod native_tests;
 mod regions;
 
 use super::config::{StateConfigView, state_node_is_effective_group};
@@ -16,7 +19,6 @@ use crate::graph_layout::ir::{
     Axis, Direction, Endpoint, MeasuredEdge, MeasuredGraph, MeasuredGroup, MeasuredNode, Rect,
     RoutePoint, Side, Size, SolvedGraph, TitlePosition, direction_from_rank,
 };
-use crate::graph_layout::placement::layered as placement;
 use crate::graph_layout::shoal_bridge::GroupDirectionHint;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{
@@ -25,11 +27,15 @@ use crate::model::{
 use crate::text::TextMeasurer;
 use crate::{Error, LayoutAdaptation, LayoutExecution, Result};
 use kurbo::Insets;
+use merman_layout_shoal::PackingPolicy;
 use merman_model::families::state::StateDiagramRenderEdge;
 use merman_model::presentation::PresentationConfig;
+use merman_render_core::graph_layout::shoal::GroupPackingHint;
 use merman_render_graph::state::{STATE_VIEWPORT_PADDING, note_group_container};
 use rustc_hash::FxHashMap;
 use std::collections::HashMap;
+
+const NATIVE_COMPOSITE_PADDING: f64 = 16.0;
 
 struct StateGroup<'a> {
     node: &'a StateNode,
@@ -47,6 +53,8 @@ struct MeasuredState<'a> {
     terminal_nodes: Vec<usize>,
     flow_relative_nodes: Vec<(usize, Axis)>,
     width_turn_groups: Vec<GroupDirectionHint>,
+    group_packing: Vec<GroupPackingHint>,
+    fixed_group_padding: Vec<u32>,
 }
 
 pub(super) fn layout_state_diagram_shoal(
@@ -73,19 +81,10 @@ pub(super) fn layout_state_diagram_shoal(
         fit_width,
         work,
     )?;
-    let (mut solved, placement) = placement::solve(
-        &input.graph,
-        input.leaves.iter().map(|(_, node)| node.id.as_str()),
-        input.groups.iter().map(|group| group.node.id.as_str()),
-        Some(execution),
-        placement::Constraints {
-            split_incoming_ports: &input.terminal_nodes,
-            flow_relative_nodes: &input.flow_relative_nodes,
-            width_turn_groups: &input.width_turn_groups,
-            allow_turn: true,
-            viewport_x_outset: STATE_VIEWPORT_PADDING + canvas_padding,
-            ..Default::default()
-        },
+    let (mut solved, placement) = bridge::solve(
+        &input,
+        execution,
+        STATE_VIEWPORT_PADDING + canvas_padding,
         work,
     )?;
     work.charge_adapter(input.flow_relative_nodes.len())?;
@@ -127,7 +126,13 @@ fn measure<'a>(
 ) -> Result<MeasuredState<'a>> {
     let hidden = state_hidden_prefixes(model);
     let compatibility = style_plan.compatibility();
+    let native = compatibility.native_edge_style().is_some();
     let settings = StateConfigView::new(config).layout_settings(&model.direction, compatibility);
+    let composite_padding = if config.explicit_config_owns_path("state.padding") {
+        settings.state_padding
+    } else {
+        NATIVE_COMPOSITE_PADDING
+    };
     let mut graph = MeasuredGraph {
         direction: settings.direction,
         routing: theme_routing_style(compatibility.native_edge_style()),
@@ -147,6 +152,7 @@ fn measure<'a>(
     let mut endpoints: FxHashMap<_, _> = work.try_hash_map(model.nodes.len())?;
     let mut leaves = Vec::new();
     let mut groups = Vec::new();
+    let mut fixed_group_padding = Vec::new();
     for (sequence, node) in model.nodes.iter().enumerate() {
         if sequence.is_multiple_of(128) {
             work.charge_adapter(0)?;
@@ -156,21 +162,35 @@ fn measure<'a>(
         }
         let seq = index(sequence, work)?;
         let endpoint = if state_node_is_effective_group(node) {
-            let endpoint = Endpoint::Group(index(groups.len(), work)?);
+            let ordinal = index(groups.len(), work)?;
+            let endpoint = Endpoint::Group(ordinal);
             let style = style_plan.node(&node.id);
-            let padding = style
-                .and_then(StateNodeStylePlan::padding_override)
-                .or(node.padding)
-                .unwrap_or(settings.state_padding)
-                .max(0.0);
+            let composite = !matches!(node.shape.as_str(), "divider" | "noteGroup");
+            let authored_padding = style.and_then(StateNodeStylePlan::padding_override);
+            if fit_width
+                && (authored_padding.is_some()
+                    || (node.padding.is_some() && !node.padding_is_parser_default))
+            {
+                work.charge_adapter(1)?;
+                fixed_group_padding.try_reserve(1).map_err(|_| {
+                    work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
+                })?;
+                fixed_group_padding.push(ordinal);
+            }
+            let node_padding = if native && composite {
+                node.padding
+                    .filter(|_| !node.padding_is_parser_default)
+                    .unwrap_or(composite_padding)
+            } else {
+                node.padding.unwrap_or(settings.state_padding)
+            };
+            let padding = authored_padding.unwrap_or(node_padding).max(0.0);
             let title = node
                 .label
                 .as_ref()
                 .map(state_value_to_label_text)
                 .unwrap_or_else(|| node.id.clone());
-            let title_size = if matches!(node.shape.as_str(), "divider" | "noteGroup")
-                || title.trim().is_empty()
-            {
+            let title_size = if !composite || title.trim().is_empty() {
                 None
             } else {
                 let (width, height) = title_label_metrics(
@@ -253,7 +273,8 @@ fn measure<'a>(
             graph.groups[group_index].parent = parent(node, node.parent_id.as_deref())?;
         }
     }
-    restore_concurrent_directions(&groups, &mut graph.groups, work)?;
+    let group_packing =
+        configure_concurrent_regions(&groups, &mut graph.groups, native && !fit_width, work)?;
     let group_directions = effective_group_directions(&graph, work)?;
     for ((group, measured), &direction) in groups
         .iter_mut()
@@ -293,9 +314,7 @@ fn measure<'a>(
             group_directions[parent as usize].unwrap_or(graph.direction)
         });
         wrapper.direction = Some(
-            if compatibility.native_edge_style().is_some()
-                && matches!(outer, Direction::Right | Direction::Left)
-            {
+            if native && matches!(outer, Direction::Right | Direction::Left) {
                 Direction::Down
             } else {
                 Direction::Right
@@ -461,6 +480,8 @@ fn measure<'a>(
         terminal_nodes,
         flow_relative_nodes,
         width_turn_groups,
+        group_packing,
+        fixed_group_padding,
     })
 }
 
@@ -468,12 +489,14 @@ fn is_concurrency_bar(node: &StateNode) -> bool {
     matches!(node.shape.as_str(), "fork" | "join")
 }
 
-fn restore_concurrent_directions(
+fn configure_concurrent_regions(
     groups: &[StateGroup<'_>],
     measured: &mut [MeasuredGroup],
+    strip: bool,
     work: &mut OperationLayoutWorkControl,
-) -> Result<()> {
+) -> Result<Vec<GroupPackingHint>> {
     let mut seen_region = work.try_filled(groups.len(), false)?;
+    let mut packing = Vec::new();
     for (region, group) in groups.iter().enumerate() {
         work.charge_adapter(0)?;
         if group.node.shape != "divider" {
@@ -482,15 +505,25 @@ fn restore_concurrent_directions(
         let Some(parent) = measured[region].parent else {
             continue;
         };
-        let parent = parent as usize;
-        if !std::mem::replace(&mut seen_region[parent], true)
-            && groups[parent].node.explicit_dir == Some(false)
-            && group.node.explicit_dir == Some(true)
-        {
-            measured[parent].direction = measured[region].direction.take();
+        let index = parent as usize;
+        if std::mem::replace(&mut seen_region[index], true) {
+            continue;
+        }
+        if groups[index].node.explicit_dir == Some(false) && group.node.explicit_dir == Some(true) {
+            measured[index].direction = measured[region].direction.take();
+        }
+        if strip {
+            work.charge_adapter(1)?;
+            packing.try_reserve(1).map_err(|_| {
+                work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
+            })?;
+            packing.push(GroupPackingHint {
+                ordinal: parent,
+                packing: PackingPolicy::Strip,
+            });
         }
     }
-    Ok(())
+    Ok(packing)
 }
 
 fn effective_group_directions(

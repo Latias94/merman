@@ -9,7 +9,7 @@ use crate::{
 };
 use std::collections::VecDeque;
 
-const PRECISION: LayoutError = LayoutError::InvalidInput("layout exceeds coordinate precision");
+const PRECISION: LayoutError = LayoutError::Precision("layout exceeds coordinate precision");
 const WIDTH_SCALES: [f64; 4] = [0.75, 1.0, 1.25, 1.5];
 const SPAN_VISITS_PER_TILE: usize = 32;
 const MAX_SPAN_VISITS: usize = 131_072;
@@ -170,6 +170,7 @@ pub(super) struct Tile {
     ranks: Vec<u32>,
     drawing: Drawing,
     bounds: Rect,
+    x_outsets: [f64; 2],
 }
 
 impl Tile {
@@ -187,12 +188,32 @@ impl Tile {
             matches!(width_policy, WidthPolicy::FitWidth { .. }),
             work,
         )?;
+        let mut x_outsets = [0.0_f64; 2];
+        if matches!(width_policy, WidthPolicy::FitWidth { .. })
+            && !graph.fit_width_node_outsets.is_empty()
+        {
+            for (&id, rect) in ids.iter().zip(&drawing.nodes) {
+                work.visit(1)?;
+                let [left, right] = graph.fit_width_node_outsets[id as usize];
+                x_outsets[0] = x_outsets[0].max(left - (rect.x - bounds.x));
+                x_outsets[1] =
+                    x_outsets[1].max((rect.x - bounds.x) + rect.width + right - bounds.width);
+            }
+        }
         Ok(Self {
             ids,
             ranks,
             drawing,
             bounds,
+            x_outsets,
         })
+    }
+
+    fn include_x_paint(&self, [lo, hi]: [f64; 2], x: f64) -> [f64; 2] {
+        [
+            lo.min(x - self.x_outsets[0]),
+            hi.max(x + self.bounds.width + self.x_outsets[1]),
+        ]
     }
 
     /// Include empty swimlanes in the single tile and return its cross-axis translation.
@@ -216,17 +237,27 @@ fn shelves(
     gap: f64,
     limit: f64,
     vertical: bool,
+    fit_paint: bool,
     work: &mut Work<'_>,
 ) -> LayoutResult<Placement> {
     work.charge(tiles.len())?;
     let mut positions = reserved(tiles.len())?;
     let (mut row, mut col, mut height, mut width) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+    let mut painted = [0.0; 2];
     for tile in tiles {
         let (w, h) = orient(vertical, tile.bounds.width, tile.bounds.height);
-        if col > 0.0 && col + w > limit {
+        // Ink participates in the width test while the layout gaps still separate the boxes.
+        let exceeds_paint = fit_paint && {
+            let [lo, hi] = tile.include_x_paint(painted, col);
+            hi - lo > limit.max(painted[1] - painted[0])
+        };
+        if col > 0.0 && (col + w > limit || exceeds_paint) {
             row = reserve_zero_extent(row, row + (height + gap), height);
             col = 0.0;
             height = 0.0;
+        }
+        if fit_paint {
+            painted = tile.include_x_paint(painted, col);
         }
         let (x, y) = orient(vertical, col, row);
         if (w > 0.0 && col + w <= col) || (h > 0.0 && row + h <= row) {
@@ -274,8 +305,8 @@ fn aspect_shelves(
     root_ratio: f64,
     work: &mut Work<'_>,
 ) -> LayoutResult<Placement> {
-    let wrap = shelves(tiles, gap, limit, vertical, work)?;
-    let strip = shelves(tiles, gap, f64::INFINITY, vertical, work)?;
+    let wrap = shelves(tiles, gap, limit, vertical, false, work)?;
+    let strip = shelves(tiles, gap, f64::INFINITY, vertical, false, work)?;
     let error = |s: Size| {
         let (w, h) = (s.width / root_ratio, s.height * root_ratio);
         if w > 0.0 && h > 0.0 {
@@ -408,7 +439,7 @@ fn balanced_skyline(
     work: &mut Work<'_>,
 ) -> LayoutResult<Placement> {
     if tiles.len() < 2 {
-        return shelves(tiles, gap, f64::INFINITY, vertical, work);
+        return shelves(tiles, gap, f64::INFINITY, vertical, false, work);
     }
     let (area, widest) = aspect_measure(tiles, gap, vertical, work)?;
     let root_ratio = target_ratio.sqrt();
@@ -459,13 +490,24 @@ pub(super) fn assemble(
     let gap = options.spacing.component;
     let horizontal = matches!(graph.direction, Direction::Left | Direction::Right);
     let (positions, bounds) = match options.packing {
-        PackingPolicy::Strip => shelves(&tiles, gap, f64::INFINITY, horizontal, work)?,
+        PackingPolicy::Strip => shelves(&tiles, gap, f64::INFINITY, horizontal, false, work)?,
         PackingPolicy::FitWidth { max_width } => {
-            let rows = shelves(&tiles, gap, max_width, false, work)?;
+            let fit_paint = !graph.fit_width_node_outsets.is_empty();
+            let rows = shelves(&tiles, gap, max_width, false, fit_paint, work)?;
             if tiles.len() >= 3
                 && let Some(packed) = skyline_place(&tiles, gap, max_width, false, work)?
                 && packed.1.height < rows.1.height
                 && packed.1.width <= rows.1.width.max(max_width)
+                && (!fit_paint || {
+                    work.charge(tiles.len())?;
+                    let [lo, hi] = tiles
+                        .iter()
+                        .zip(&packed.0)
+                        .fold([0.0; 2], |extent, (tile, pos)| {
+                            tile.include_x_paint(extent, pos.x)
+                        });
+                    hi - lo <= max_width
+                })
             {
                 packed
             } else {
@@ -572,7 +614,69 @@ fn snap_to_faces(edge: &mut EdgeGeometry, source: Rect, target: Rect) -> LayoutR
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{NodeSpec, NoopWorkControl, Spacing, layout};
+    use crate::{GroupId, GroupSpec, NodeSpec, NoopWorkControl, Spacing, layout};
+
+    #[test]
+    fn scope_packing_overrides_only_the_natural_group() {
+        let size = Size {
+            width: 40.0,
+            height: 30.0,
+        };
+        for (direction, inherited_width) in [(Direction::Down, 40.0), (Direction::Right, 136.0)] {
+            let groups = (0..2)
+                .map(|seq| GroupSpec {
+                    direction: Some(direction),
+                    ..GroupSpec::new(seq)
+                })
+                .collect();
+            let mut graph = Graph {
+                nodes: (0..6)
+                    .map(|seq| NodeSpec {
+                        parent: Some(GroupId(seq / 3)),
+                        ..NodeSpec::new(size, seq)
+                    })
+                    .collect(),
+                groups,
+                ..Default::default()
+            };
+            let options = Options {
+                spacing: Spacing {
+                    component: 8.0,
+                    ..Default::default()
+                },
+                packing: PackingPolicy::FitWidth {
+                    max_width: inherited_width,
+                },
+                ..Default::default()
+            };
+            let mut fit_width = options;
+            fit_width.width_policy = WidthPolicy::FitWidth {
+                max_width: 44.0,
+                allow_turn: false,
+                turn_breakpoint: 640.0,
+                fold_wide_ranks: false,
+            };
+            let fitted = layout(&graph, &fit_width).unwrap();
+            assert_eq!(graph.groups[0].packing, None);
+            graph.groups[0].packing = Some(PackingPolicy::Strip);
+
+            let out = layout(&graph, &options).unwrap();
+            let steps = |nodes: &[Rect]| {
+                nodes
+                    .windows(2)
+                    .map(|pair| (pair[1].x - pair[0].x, pair[1].y - pair[0].y))
+                    .collect::<Vec<_>>()
+            };
+            let (across, inherited) = match direction {
+                Direction::Down => ((48.0, 0.0), (0.0, 38.0)),
+                Direction::Right => ((0.0, 38.0), (48.0, 0.0)),
+                _ => unreachable!(),
+            };
+            assert_eq!(steps(&out.nodes[..3]), [across; 2]);
+            assert_eq!(steps(&out.nodes[3..]), [inherited; 2]);
+            assert_eq!(layout(&graph, &fit_width).unwrap(), fitted);
+        }
+    }
 
     #[test]
     fn width_limited_shelves_advance_past_zero_height_rows() {
@@ -642,6 +746,7 @@ mod tests {
                     edges: Vec::new(),
                 },
                 bounds,
+                x_outsets: [0.0; 2],
             });
         }
         let out = assemble(tiles, &graph, &options, LayoutStats::default(), &mut work).unwrap();
@@ -669,6 +774,7 @@ mod tests {
                         height,
                         ..Default::default()
                     },
+                    x_outsets: [0.0; 2],
                 });
                 let mut control = NoopWorkControl;
                 let mut work = Work::new(&mut control);

@@ -32,8 +32,9 @@ mod work;
 pub use model::*;
 pub use options::*;
 pub use ortho::{
-    OrthogonalSpan, route_fixed_spans, route_grid_spans_with_blockers, route_orthogonal_spans,
-    route_separated_spans, route_separated_spans_with_blockers,
+    OrthogonalSpan, route_fixed_spans, route_grid_spans_with_blockers,
+    route_grid_spans_with_soft_clearance, route_orthogonal_spans, route_separated_spans,
+    route_separated_spans_with_blockers,
 };
 pub use scratch::LayoutScratch;
 pub use work::{LayoutError, NoopWorkControl, WorkControl, WorkError};
@@ -43,7 +44,8 @@ pub use work::{LayoutError, NoopWorkControl, WorkControl, WorkError};
 /// For cross-axis turns this disables crossed-direction inheritance, rotates non-auto port hints,
 /// swaps upright port spans and flow-relative flat node contours, transposes top-level swimlane
 /// shells (titles, minimum sizes, and semantic entry/exit/cross padding), and retargets aligned
-/// child group directions. Work limits and cancellation apply throughout.
+/// child group directions. Work limits and cancellation apply throughout. The graph and options
+/// are committed together after validation and the final work check succeed.
 pub fn turn_graph_to_direction(
     graph: &mut Graph,
     options: &mut Options,
@@ -51,8 +53,10 @@ pub fn turn_graph_to_direction(
     work: &mut dyn WorkControl,
 ) -> Result<(), LayoutError> {
     let mut work = work::Work::new(work);
-    adaptive::turn_graph_to_direction(graph, options, target, &mut work)?;
+    let (turned_graph, turned_options) = adaptive::stage_turn(graph, *options, target, &mut work)?;
     work.finish()?;
+    *graph = turned_graph;
+    *options = turned_options;
     Ok(())
 }
 
@@ -107,6 +111,7 @@ struct Solved {
 }
 
 impl Solved {
+    #[cfg(test)]
     fn flat(output: LayoutOutput) -> Self {
         Self::flat_with_crossings(output, true)
     }
@@ -124,16 +129,26 @@ impl Solved {
         routing: RoutingStyle,
         work: &mut work::Work<'_>,
     ) -> work::LayoutResult<()> {
+        self.measure_crossings_up_to(graph, routing, u64::MAX, work)
+    }
+
+    fn measure_crossings_up_to(
+        &mut self,
+        graph: &Graph,
+        routing: RoutingStyle,
+        limit: u64,
+        work: &mut work::Work<'_>,
+    ) -> work::LayoutResult<()> {
         if !self.exact_crossings {
             let crossings = if graph.groups.is_empty() && graph.lane_order.is_empty() {
-                flat::routed_crossings(&self.output, work)?
+                flat::routed_crossings(&self.output, limit, work)?
             } else {
-                compound::crossings(graph, &self.output, routing, work)?
+                compound::count_crossings(graph, &self.output, routing, limit, work)?
             };
             // Admit any pending visits before retaining a score from an optional trial.
             work.charge(0)?;
             self.output.stats.routed_crossings = crossings;
-            self.exact_crossings = true;
+            self.exact_crossings = limit == u64::MAX || crossings < limit;
         }
         Ok(())
     }
@@ -192,31 +207,42 @@ fn layout_impl(
                     &reference,
                     options,
                     frame.expanded,
-                    LayoutDetail::Full,
+                    LayoutDetail::Geometry,
                     work,
                 )
                 .map(Some),
             }?;
             if let Some(drawing) = &mut drawing {
-                drawing.measure_crossings(&reference, options.routing, work)?;
+                drawing.measure_crossings_up_to(
+                    &reference,
+                    options.routing,
+                    solved.output.stats.routed_crossings.saturating_add(1),
+                    work,
+                )?;
             }
             Ok(drawing)
         });
         match comparison {
             Ok(Some(Some(reference)))
-                if improves_crossings(&reference.output.stats, &solved.output.stats)
-                    && match options.width_policy {
-                        WidthPolicy::Natural => true,
-                        WidthPolicy::FitWidth { max_width, .. } => {
-                            reference.output.bounds.width
-                                <= max_width.max(solved.output.bounds.width)
-                        }
-                    } =>
+                if improves_crossings(&reference.output.stats, &solved.output.stats) =>
             {
-                keep_components = false;
-                solved = reference;
+                let fits = match options.width_policy {
+                    WidthPolicy::Natural => true,
+                    WidthPolicy::FitWidth { max_width, .. } => {
+                        adaptive::painted_width(graph, &reference.output, &mut work)?
+                            <= max_width.max(adaptive::painted_width(
+                                graph,
+                                &solved.output,
+                                &mut work,
+                            )?)
+                    }
+                };
+                if fits {
+                    keep_components = false;
+                    solved = reference;
+                }
             }
-            Ok(_) | Err(LayoutError::InvalidInput(_)) => {}
+            Ok(_) | Err(LayoutError::Unroutable(_)) => {}
             Err(error) => return Err(error),
         }
     }

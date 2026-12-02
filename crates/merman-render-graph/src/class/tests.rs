@@ -734,6 +734,7 @@ fn class_html_row_relative_fonts_are_applied_once() {
         wrap_mode: WrapMode::HtmlLike,
         padding: 12.0,
         hide_empty_members_box: false,
+        compact_empty_sections: false,
         capture_row_metrics: true,
     };
     let (_, _, plan, _) = super::class_box_dimensions(&node, &node.id, &mut context).unwrap();
@@ -848,6 +849,7 @@ fn class_svg_math_title_keeps_math_renderer_width_in_box_geometry() {
         wrap_mode: WrapMode::SvgLike,
         padding: 8.0,
         hide_empty_members_box: true,
+        compact_empty_sections: false,
         capture_row_metrics: false,
     };
 

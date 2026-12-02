@@ -12,8 +12,8 @@ use crate::scratch::{capacity_bytes, clear_reserve};
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
     Axis, Direction, EdgeGeometry, EdgeSpec, Graph, LayoutError, MIN_MARKER_LEAD as LEAD,
-    MarkerMetrics, NodeSpec, Options, Point, PortSideHint, Rect, ShapeContourHint, Side, Spacing,
-    WorkError,
+    MarkerMetrics, NodeSpec, Options, PORT_INK_GAP, Point, PortSideHint, Rect, ShapeContourHint,
+    Side, Spacing, WorkError,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -146,7 +146,7 @@ pub(super) fn weighted_pava(
 #[inline]
 pub(super) fn marker_pair_clearance(a: f64, b: f64) -> f64 {
     if a > 0.0 || b > 0.0 {
-        0.5 * a + 0.5 * b + 4.0
+        0.5 * a + 0.5 * b + PORT_INK_GAP
     } else {
         0.0
     }
@@ -534,8 +534,8 @@ pub(super) fn prefer_spine(
         segments[first].short_forward = short;
         segments[last].short_forward = short;
         let spec = &graph.edges[component.links[edge].edge as usize];
-        let mut widths = [spec.end_marker.width, spec.start_marker.width];
-        if orientation.reversed[edge] {
+        let mut widths = spec.port_widths();
+        if !orientation.reversed[edge] {
             widths.swap(0, 1);
         }
         segments[first].marker_width[1] = widths[1];
@@ -935,17 +935,28 @@ struct ParallelMember {
     order: [(f64, f64); 2],
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ParallelFan {
+    pub(super) contact: f64,
+    pub(super) depth: f64,
+}
+
+#[derive(Default)]
+pub(super) struct ParallelPorts {
+    pub(super) direct: Vec<[f64; 2]>,
+    pub(super) fans: Vec<[Option<ParallelFan>; 2]>,
+}
+
 fn contiguous_contacts(
-    cache: &mut Vec<(u32, Vec<f64>)>,
+    cached: &mut Option<Vec<f64>>,
     (indices, offsets): (&[u32], &[f64]),
-    node: u32,
     [lo, hi]: [f64; 2],
     members: usize,
     work: &mut Work<'_>,
 ) -> LayoutResult<bool> {
-    let pos = match cache.binary_search_by_key(&node, |&(id, _)| id) {
-        Ok(pos) => pos,
-        Err(pos) => {
+    let contacts = match cached {
+        Some(contacts) => contacts,
+        slot => {
             work.charge(indices.len())?;
             let mut contacts = reserved(indices.len())?;
             for &index in indices {
@@ -955,15 +966,10 @@ fn contiguous_contacts(
             work.charge_sort(contacts.len())?;
             contacts.sort_unstable_by(f64::total_cmp);
             work.check()?;
-            cache
-                .try_reserve(1)
-                .map_err(|_| LayoutError::AllocationLimit)?;
-            cache.insert(pos, (node, contacts));
-            pos
+            slot.insert(contacts)
         }
     };
-    let contacts = &cache[pos].1;
-    work.visit(2 * (contacts.len().ilog2() as usize + 1))?;
+    work.visit(2 * (contacts.len().checked_ilog2().unwrap_or(0) as usize + 1))?;
     let first = contacts.partition_point(|&x| x < lo);
     let last = contacts.partition_point(|&x| x <= hi);
     Ok(last - first == members)
@@ -979,14 +985,14 @@ pub(super) fn balance_parallel_ports(
     x: &[f64],
     side_ports: &[[Option<SidePort>; 2]],
     work: &mut Work<'_>,
-) -> LayoutResult<Vec<[f64; 2]>> {
+) -> LayoutResult<ParallelPorts> {
     if !g.has_local_parallel_links {
-        return Ok(Vec::new());
+        return Ok(ParallelPorts::default());
     }
     work.visit(g.direct.len())?;
     let has_direct = g.direct.contains(&true);
     if g.rank.len() == c.nodes.len() && !has_direct {
-        return Ok(Vec::new());
+        return Ok(ParallelPorts::default());
     }
     let mut direct_counts = Vec::new();
     if has_direct {
@@ -1043,7 +1049,7 @@ pub(super) fn balance_parallel_ports(
         )?;
     }
     if members.len() < 2 {
-        return Ok(Vec::new());
+        return Ok(ParallelPorts::default());
     }
     let cmp = |(a, ax): (f64, f64), (b, bx): (f64, f64)| a.total_cmp(&b).then(ax.total_cmp(&bx));
     work.charge_sort(members.len())?;
@@ -1055,8 +1061,10 @@ pub(super) fn balance_parallel_ports(
     });
     work.check()?;
 
-    let mut direct = Vec::new();
-    let mut face_contacts: [Vec<(u32, Vec<f64>)>; 2] = [Vec::new(), Vec::new()];
+    let mut result = ParallelPorts::default();
+    let mut face_contacts: [Vec<Option<Vec<f64>>>; 2] = [Vec::new(), Vec::new()];
+    let mut ink_gaps = Vec::new();
+    work.visit(members.len())?;
     'pair: for pair in members.chunk_by(|a, b| a.nodes == b.nodes) {
         work.visit(1)?;
         let [a, b] = pair[0].nodes;
@@ -1070,7 +1078,23 @@ pub(super) fn balance_parallel_ports(
         let mut existing = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
         let mut previous = None::<[(f64, f64); 2]>;
         let mut widths = None::<[f64; 2]>;
-        let mut required: f64 = 0.0;
+        let mut max_width = [0.0_f64; 2];
+        let mut lead = [0.0_f64; 2];
+        let mut fan_safe = [true; 2];
+        let mut required = 0.0_f64;
+        let mut reserves_ink = false;
+        let mut ink_span = 0.0;
+        ink_gaps.clear();
+        let port_widths = |member: &ParallelMember| {
+            let link = c.links[member.edge];
+            let mut widths = graph.edges[link.edge as usize].port_widths();
+            if link.from != a {
+                widths.swap(0, 1);
+            }
+            widths
+        };
+        let half_width_sum =
+            |a: [f64; 2], b: [f64; 2]| (a[0] * 0.5 + b[0] * 0.5).max(a[1] * 0.5 + b[1] * 0.5);
         for member in pair {
             work.visit(1)?;
             let link = c.links[member.edge];
@@ -1096,33 +1120,74 @@ pub(super) fn balance_parallel_ports(
                     range[1] = range[1].max(offset);
                 }
             }
-            let mut marker_width = [spec.start_marker.width, spec.end_marker.width];
+            // Adapters can supply lateral stroke ink without an axial marker footprint.
+            reserves_ink |= spec.shaft_width > 0.0
+                || [spec.start_marker, spec.end_marker]
+                    .into_iter()
+                    .any(|marker| marker.length == 0.0 && marker.width > 0.0);
+            let port_width = port_widths(member);
+            max_width = std::array::from_fn(|end| max_width[end].max(port_width[end]));
+            let mut runways = spec.marker_runways();
+            let mut hard_ports = [
+                spec.start_marker.length > 0.0 || spec.start_label.is_some(),
+                spec.end_marker.length > 0.0 || spec.end_label.is_some(),
+            ];
             if link.from != a {
-                marker_width.swap(0, 1);
+                runways.swap(0, 1);
+                hard_ports.swap(0, 1);
+            }
+            for end in 0..2 {
+                lead[end] = lead[end].max(runways[end]);
+                fan_safe[end] &=
+                    member.segments.is_some() && !hard_ports[end] && runways[end] <= LEAD;
             }
             if let Some(prev_w) = widths {
-                for (before, after) in prev_w.into_iter().zip(marker_width) {
-                    required = required.max(before * 0.5 + after * 0.5);
-                }
+                let half_sum = half_width_sum(prev_w, port_width);
+                required = required.max(half_sum);
+                ink_span += half_sum + PORT_INK_GAP;
             }
-            widths = Some(marker_width);
+            widths = Some(port_width);
+        }
+        if reserves_ink {
+            required += PORT_INK_GAP;
+            finite(ink_span)?;
         }
         let steps = (pair.len() - 1) as f64;
-        let span = |node: u32| {
-            let i = node as usize;
-            let width = g.width[i];
-            let spec = &c.nodes[i];
-            let outline = diamond_offset(spec.contour, graph.direction)
-                .map_or(width, |shift| width - 2.0 * shift.x.abs());
-            spec.port_span
-                .unwrap_or(width - 2.0 * options.spacing.corner_clearance)
-                .min(outline)
-        };
-        let mut ranges = [a, b].map(|node| {
-            let half = span(node) * 0.5;
-            [-half, half]
-        });
+        let corner = options.spacing.corner_clearance;
         let degrees = degree(a, b);
+        let ink_fits = |ranges: &[[f64; 2]; 2]| ranges.iter().all(|[lo, hi]| hi - lo >= ink_span);
+        let diamond_span = |v: usize| {
+            diamond_offset(c.nodes[v].contour, graph.direction)
+                .map(|shift| g.width[v] - 2.0 * shift.x.abs())
+        };
+        let measured = nodes.map(|v| {
+            let width = g.width[v];
+            let span = c.nodes[v]
+                .port_span
+                .unwrap_or(width - 2.0 * corner)
+                .min(diamond_span(v).unwrap_or(width));
+            [-span * 0.5, span * 0.5]
+        });
+        let mut ranges = measured;
+        let mut fanned = [false; 2];
+        if reserves_ink && !ink_fits(&ranges) {
+            for (side, v) in nodes.into_iter().enumerate() {
+                let authored = c.nodes[v].port_span;
+                let outline = diamond_span(v)
+                    .or_else(|| (authored.is_some() && fan_safe[side]).then_some(g.width[v]));
+                if degrees[side] == pair.len()
+                    && authored.is_none_or(|span| span > 0.0 && fan_safe[side])
+                    && let Some(outline) = outline
+                    && ranges[side][1] - ranges[side][0] < ink_span
+                {
+                    let half = outline * 0.5 - corner.max(max_width[side] * 0.5);
+                    if half > ranges[side][1] {
+                        ranges[side] = [-half, half];
+                        fanned[side] = authored.is_some();
+                    }
+                }
+            }
+        }
         for (side, node, contacts) in [
             (0, a, (g.succ.at(a), g.source_offset.as_slice())),
             (1, b, (g.pred.at(b), g.target_offset.as_slice())),
@@ -1135,47 +1200,89 @@ pub(super) fn balance_parallel_ports(
                 || direct_counts
                     .get(node as usize)
                     .is_some_and(|ends| ends[side] > 0)
-                || !contiguous_contacts(
-                    &mut face_contacts[side],
-                    contacts,
-                    node,
-                    [lo, hi],
-                    pair.len(),
-                    work,
-                )?
             {
+                continue 'pair;
+            }
+            let cache = &mut face_contacts[side];
+            if cache.is_empty() {
+                work.charge(c.nodes.len())?;
+                *cache = filled(c.nodes.len(), None)?;
+            }
+            if !contiguous_contacts(
+                &mut cache[node as usize],
+                contacts,
+                [lo, hi],
+                pair.len(),
+                work,
+            )? {
                 continue 'pair;
             }
             ranges[side][0] = ranges[side][0].max(lo);
             ranges[side][1] = ranges[side][1].min(hi);
         }
-        let usable = ranges.map(|[lo, hi]| hi - lo);
+        let usable = (ranges[0][1] - ranges[0][0]).min(ranges[1][1] - ranges[1][0]);
         let center = ranges.map(|[lo, hi]| lo.midpoint(hi));
-        let pitch = options
-            .spacing
-            .port_pitch
-            .max(required)
-            .min(usable[0].min(usable[1]) / steps);
-        if pitch <= 0.0 || pitch < required {
-            continue;
-        }
+        let pitch = options.spacing.port_pitch.max(required).min(usable / steps);
+        let even = pitch > 0.0 && pitch >= required;
+        let mut used = -usable * 0.5;
+        let extra = if even {
+            0.0
+        } else {
+            if !reserves_ink || ink_span > usable {
+                continue;
+            }
+            // Fit the sum of the actual adjacent footprints. One thick pair must
+            // have its full gap even when thinner neighbors can use less room.
+            work.charge(pair.len() - 1)?;
+            clear_reserve(&mut ink_gaps, pair.len() - 1)?;
+            for [before, after] in pair.array_windows() {
+                work.visit(1)?;
+                ink_gaps
+                    .push(half_width_sum(port_widths(before), port_widths(after)) + PORT_INK_GAP);
+            }
+            (usable - ink_span) / steps
+        };
         for (slot, member) in pair.iter().enumerate() {
             work.visit(1)?;
-            let shift = (slot as f64 - steps * 0.5) * pitch;
-            let [source, target] = center.map(|offset| offset + shift);
+            let shift = if even {
+                (slot as f64 - steps * 0.5) * pitch
+            } else {
+                let shift = used;
+                if let Some(gap) = ink_gaps.get(slot) {
+                    used += gap + extra;
+                }
+                shift
+            };
+            let rails = center.map(|offset| offset + shift);
+            let [source, target] = rails;
+            for end in 0..2 {
+                let rail = rails[end];
+                if !fanned[end] || rail == 0.0 {
+                    continue;
+                }
+                if result.fans.is_empty() {
+                    work.charge(c.links.len())?;
+                    result.fans = filled(c.links.len(), [None; 2])?;
+                }
+                let position = (rail / ranges[end][1]).clamp(-1.0, 1.0);
+                result.fans[member.edge][end] = Some(ParallelFan {
+                    contact: position * measured[end][1],
+                    depth: lead[end] + 4.0 - 2.0 * position.abs(),
+                });
+            }
             if let Some([s, t]) = member.segments {
                 g.source_offset[s] = source;
                 g.target_offset[t] = target;
             } else {
-                if direct.is_empty() {
+                if result.direct.is_empty() {
                     work.charge(c.links.len())?;
-                    direct = filled(c.links.len(), [0.0; 2])?;
+                    result.direct = filled(c.links.len(), [0.0; 2])?;
                 }
-                direct[member.edge] = [source, target];
+                result.direct[member.edge] = [source, target];
             }
         }
     }
-    Ok(direct)
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------
@@ -1186,6 +1293,61 @@ pub(super) fn balance_parallel_ports(
 pub(super) struct Port {
     pub(super) at: Point,
     pub(super) side: Side,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PortRunway {
+    pub(super) preferred: f64,
+    minimum: f64,
+}
+
+impl PortRunway {
+    pub(super) fn for_edge(spec: &EdgeSpec) -> [Self; 2] {
+        let preferred = spec.marker_runways();
+        let measured = spec.raw_marker_runways();
+        let markers = [spec.start_marker, spec.end_marker];
+        std::array::from_fn(|end| Self {
+            preferred: preferred[end],
+            // A derived allowance can yield to a wall once the marker itself fits.
+            minimum: if measured[end] > 0.0 && measured[end] == preferred[end] {
+                preferred[end]
+            } else {
+                markers[end].length
+            },
+        })
+    }
+
+    pub(super) fn shared(self, other: Self) -> Self {
+        Self {
+            preferred: self.preferred.max(other.preferred),
+            minimum: self.minimum.max(other.minimum),
+        }
+    }
+
+    pub(super) fn stub(
+        self,
+        port: Port,
+        gap: f64,
+        walls: &RouteWalls,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Point> {
+        let tip = port.stub(
+            MarkerMetrics {
+                length: self.minimum,
+                width: 0.0,
+            },
+            self.preferred - self.minimum + gap,
+            walls,
+            work,
+        )?;
+        let room = (tip.x - port.at.x).abs() + (tip.y - port.at.y).abs();
+        let fallback = self.minimum + gap;
+        if fallback > 0.0 && fallback < room && room < self.preferred {
+            advance(port.at, port.side, fallback)
+        } else {
+            Ok(tip)
+        }
+    }
 }
 
 impl Port {
@@ -1231,7 +1393,7 @@ impl Port {
         let room = (tip.x - self.at.x).abs() + (tip.y - self.at.y).abs();
         let tol = f64::EPSILON * (1.0 + self.at.x.abs() + self.at.y.abs()) * 4.0;
         if (room < marker.length && marker.length - room > tol) || (desired > 0.0 && room == 0.0) {
-            return Err(LayoutError::InvalidInput(
+            return Err(LayoutError::Unroutable(
                 "requested port has no room for its marker shaft",
             ));
         }
@@ -1680,10 +1842,11 @@ pub(super) fn spread_side_ports(
         let pair = ports[i].0;
         let same_side = pair[0].side == pair[1].side;
         let direct = g.direct.get(i).copied().unwrap_or(false);
-        for (end, hint, marker_width) in [
-            (0usize, spec.source_port, spec.start_marker.width),
-            (1usize, spec.target_port, spec.end_marker.width),
-        ] {
+        for (end, (hint, marker_width)) in [spec.source_port, spec.target_port]
+            .into_iter()
+            .zip(spec.port_widths())
+            .enumerate()
+        {
             let node = ends[end];
             if let PortSideHint::Side(side) = to_canonical_port(graph.direction, hint)
                 && face_anchor_offset(&c.nodes[node], side, graph.direction).is_none()
@@ -1733,6 +1896,7 @@ pub(super) fn spread_side_ports(
         let rect = drawing.nodes[node];
         let pair = ports[i].0;
         let spec = &graph.edges[l.edge as usize];
+        let [start_width, end_width] = spec.port_widths();
         if pair[0] == pair[1] {
             push(
                 &mut fixed,
@@ -1740,14 +1904,11 @@ pub(super) fn spread_side_ports(
                     node,
                     side: pair[0].side,
                     offset: face_offset(rect, pair[0].side, pair[0].at),
-                    marker_width: spec.start_marker.width.max(spec.end_marker.width),
+                    marker_width: start_width.max(end_width),
                 },
             )?;
         } else {
-            for (port, mw) in [
-                (pair[0], spec.start_marker.width),
-                (pair[1], spec.end_marker.width),
-            ] {
+            for (port, mw) in pair.into_iter().zip([start_width, end_width]) {
                 push(
                     &mut fixed,
                     FixedPortItem {
@@ -1926,6 +2087,7 @@ pub(super) fn spread_side_ports(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flat::Link;
     use crate::{NodeId, NoopWorkControl, RoutePoint, Size, WorkControl};
 
     struct Budget {
@@ -1941,6 +2103,112 @@ mod tests {
             self.left = self.left.checked_sub(units).ok_or(WorkError::Interrupted)?;
             self.used += units;
             Ok(())
+        }
+    }
+
+    #[test]
+    fn parallel_port_cache_accepts_reverse_discovered_target_nodes() {
+        const TARGETS: u32 = 128;
+        let real = (3 * TARGETS) as usize;
+        let options = Options::default();
+        let graph_nodes: Vec<_> = (0..real as u32)
+            .map(|seq| {
+                NodeSpec::new(
+                    Size {
+                        width: 160.0,
+                        height: 24.0,
+                    },
+                    seq,
+                )
+            })
+            .collect();
+        let mut graph = Graph {
+            nodes: graph_nodes.clone(),
+            ..Graph::default()
+        };
+        let mut component = Component {
+            ids: (0..real as u32).collect(),
+            nodes: graph_nodes,
+            ..Component::default()
+        };
+        let mut expanded = Expanded {
+            has_local_parallel_links: true,
+            rank: vec![0; real],
+            width: vec![160.0; real],
+            ..Expanded::default()
+        };
+        expanded.rank[(2 * TARGETS) as usize..].fill(2);
+        // Pairs sort by source, then target. Visit the target faces in descending
+        // order, then visit them again for the second pair sharing each face.
+        let mut centers = Vec::new();
+        for source in 0..2 * TARGETS {
+            let target = 3 * TARGETS - 1 - source % TARGETS;
+            let bias = if target.is_multiple_of(2) {
+                -20.0
+            } else {
+                20.0
+            };
+            let center = bias + if source < TARGETS { -24.0 } else { 24.0 };
+            centers.push(center);
+            for offset in [-10.0, 10.0] {
+                let edge = graph.edges.len() as u32;
+                graph
+                    .edges
+                    .push(EdgeSpec::new(NodeId(source).into(), NodeId(target).into()));
+                component.links.push(Link {
+                    from: source,
+                    to: target,
+                    edge,
+                    span: 2,
+                    weight: 1.0,
+                });
+                let dummy = expanded.rank.len() as u32;
+                expanded.rank.push(1);
+                expanded.width.push(0.0);
+                expanded.chains.push(vec![source, dummy, target]);
+                expanded.direct.push(false);
+                expanded.from.extend([source, dummy]);
+                expanded.to.extend([dummy, target]);
+                expanded.source_offset.extend([offset, 0.0]);
+                expanded.target_offset.extend([0.0, center + offset]);
+            }
+        }
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let vertices = expanded.rank.len();
+        expanded.pred = Csr::new(vertices, expanded.to.iter().copied(), &mut work).unwrap();
+        expanded.succ = Csr::new(vertices, expanded.from.iter().copied(), &mut work).unwrap();
+
+        // Admit sorting and linear cache construction/reuse independently of CSR setup.
+        let edges = graph.edges.len();
+        let sort = edges * (edges.ilog2() as usize + 1);
+        let mut budget = Budget {
+            left: sort + 64 * TARGETS as usize,
+            used: 0,
+        };
+        let x = vec![0.0; vertices];
+        let mut work = Work::new(&mut budget);
+        assert!(
+            balance_parallel_ports(
+                &mut expanded,
+                &component,
+                &graph,
+                &options,
+                &x,
+                &[],
+                &mut work,
+            )
+            .unwrap()
+            .direct
+            .is_empty()
+        );
+        work.finish().unwrap();
+        for (i, center) in centers.into_iter().enumerate() {
+            let base = 4 * i;
+            assert_eq!(expanded.source_offset[base], -8.0);
+            assert_eq!(expanded.source_offset[base + 2], 8.0);
+            assert_eq!(expanded.target_offset[base + 1], center - 8.0);
+            assert_eq!(expanded.target_offset[base + 3], center + 8.0);
         }
     }
 

@@ -121,6 +121,18 @@ impl<'a> NodeWrapperClasses<'a> {
         self
     }
 
+    #[cfg(feature = "canonical-edge-paint")]
+    pub(super) fn names(self) -> impl Iterator<Item = &'a str> + Clone {
+        self.base
+            .split_ascii_whitespace()
+            .chain(
+                self.assigned
+                    .iter()
+                    .flat_map(|class| class.split_ascii_whitespace()),
+            )
+            .chain(self.extra.into_iter().flat_map(str::split_ascii_whitespace))
+    }
+
     fn write(self, out: &mut impl crate::svg::SvgOutput) {
         escape_attr_into(out, self.base);
         for c in self.assigned {
@@ -158,6 +170,7 @@ pub(super) struct NodeWrapperAttrs<'a> {
     pub(super) tooltip: &'a str,
     pub(super) look: &'a str,
     pub(super) color_slot: Option<usize>,
+    pub(super) native_agentflow_border: Option<&'a str>,
     pub(super) canonical_stadium: bool,
 }
 
@@ -175,6 +188,7 @@ pub(super) fn open_node_wrapper(out: &mut impl crate::svg::SvgOutput, attrs: Nod
         tooltip,
         look,
         color_slot,
+        native_agentflow_border,
         canonical_stadium,
     } = attrs;
     if wrapped_in_a {
@@ -230,6 +244,10 @@ pub(super) fn open_node_wrapper(out: &mut impl crate::svg::SvgOutput, attrs: Nod
     }
     if let Some(slot) = color_slot {
         let _ = write!(out, r#" data-color-id="color-{slot}""#);
+    }
+    if let Some(border) = native_agentflow_border {
+        let attr = crate::stylesheet::NATIVE_AGENTFLOW_BORDER_ATTR;
+        let _ = write!(out, r#" {attr}="{}""#, escape_attr_display(border));
     }
     if canonical_stadium {
         out.push_str(r#" data-merman-shape="stadium""#);
@@ -481,14 +499,7 @@ pub(in crate::svg) fn resolve_node_render_info<'a>(
     if let Some(node) = ctx.nodes_by_id.get(node_id) {
         let shape = node.layout_shape.as_deref().unwrap_or("squareRect");
 
-        // Mermaid flowchart-v2 uses a distinct wrapper class for icon/image nodes.
-        let class_attr_base = if shape == "imageSquare" {
-            "image-shape default"
-        } else if shape == "icon" || shape.starts_with("icon") {
-            "icon-shape default"
-        } else {
-            "node default"
-        };
+        let class_attr_base = crate::style::node::node_wrapper_class_base(shape);
 
         let link = node.link.as_deref().filter(|u| !u.is_empty());
         let link_present = link.is_some();

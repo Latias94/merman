@@ -262,19 +262,20 @@ impl<'a> Geometry<'a> {
             let last = start + chain.len() - 2;
             let reversed = orientation.reversed[i];
             let spec = &graph.edges[c.links[i].edge as usize];
-            let (src, dst, start_marker_w, end_marker_w) = if reversed {
+            let [source_width, target_width] = spec.port_widths();
+            let (src, dst, start_width, end_width) = if reversed {
                 (
                     spec.target_port,
                     spec.source_port,
-                    spec.end_marker.width,
-                    spec.start_marker.width,
+                    target_width,
+                    source_width,
                 )
             } else {
                 (
                     spec.source_port,
                     spec.target_port,
-                    spec.start_marker.width,
-                    spec.end_marker.width,
+                    source_width,
+                    target_width,
                 )
             };
             let [top_role, bottom_role] = if reversed {
@@ -285,8 +286,8 @@ impl<'a> Geometry<'a> {
             for e in start..=last {
                 s.data.role[TOP].push(top_role);
                 s.data.role[BOTTOM].push(bottom_role);
-                s.data.marker_width[TOP].push(if e == last { end_marker_w } else { 0.0 });
-                s.data.marker_width[BOTTOM].push(if e == start { start_marker_w } else { 0.0 });
+                s.data.marker_width[TOP].push(if e == last { end_width } else { 0.0 });
+                s.data.marker_width[BOTTOM].push(if e == start { start_width } else { 0.0 });
                 s.data.terminal[TOP].push(start);
                 s.data.terminal[BOTTOM].push(last);
                 let previous = if e > start && s.data.bare[g.rank[g.from[e] as usize] as usize] {
@@ -700,26 +701,30 @@ fn align_labels(s: &mut Geometry<'_>, work: &mut Work<'_>) -> LayoutResult<()> {
         (s.at(e, side), s.data.free[vertex(g, e, side)][side])
     };
     for (i, chain) in g.chains.iter().enumerate() {
+        work.visit(1)?;
         if g.direct[i] || chain.len() < 3 {
             continue;
         }
         let inner = &chain[1..chain.len() - 1];
         let placed = |v: u32| !s.data.bare[g.rank[v as usize] as usize];
-        let Some(&first) = inner.iter().find(|&&v| placed(v)) else {
+        let mut first = None;
+        let mut shared = Interval::ALL;
+        for &v in inner {
+            work.visit(1)?;
+            if placed(v) {
+                let id = v as usize;
+                first.get_or_insert(id);
+                shared = shared.intersect(s.movable(id));
+            }
+        }
+        let Some(first) = first else {
             continue;
         };
-        work.visit(chain.len())?;
         let a = endpoint(s, g.pred.at(inner[0])[0] as usize, BOTTOM);
         let b = endpoint(s, g.succ.at(*inner.last().unwrap())[0] as usize, TOP);
-        let shared = inner
-            .iter()
-            .copied()
-            .filter(|&v| placed(v))
-            .fold(Interval::ALL, |room, v| {
-                room.intersect(s.movable(v as usize))
-            });
-        let common = choose(s.data.x[first as usize], a, b, shared);
+        let common = choose(s.data.x[first], a, b, shared);
         for &v in inner {
+            work.visit(1)?;
             if !placed(v) {
                 continue;
             }
@@ -750,16 +755,33 @@ struct PortRun {
     bounds: Interval,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct PortSlot {
+    run: usize,
+    index: usize,
+}
+
+impl PortSlot {
+    const UNASSIGNED: Self = Self {
+        run: usize::MAX,
+        index: 0,
+    };
+}
+
 #[derive(Debug, Default)]
 struct PortRuns {
     runs: Vec<PortRun>,
     edges: Vec<usize>,
     gaps: Vec<f64>,
+    slots: Vec<[PortSlot; 2]>,
 }
 
 impl PortRuns {
     fn retained_bytes(&self) -> usize {
-        capacity_bytes(&self.runs) + capacity_bytes(&self.edges) + capacity_bytes(&self.gaps)
+        capacity_bytes(&self.runs)
+            + capacity_bytes(&self.edges)
+            + capacity_bytes(&self.gaps)
+            + capacity_bytes(&self.slots)
     }
 
     fn slot_bounds(&self, f: &PortRun, i: usize, dx: &[f64]) -> (f64, f64) {
@@ -787,6 +809,7 @@ fn port_runs(
         runs,
         edges: run_edges,
         gaps,
+        slots,
     }: &mut PortRuns,
     edges: &mut Vec<usize>,
     work: &mut Work<'_>,
@@ -794,8 +817,10 @@ fn port_runs(
     runs.clear();
     run_edges.clear();
     gaps.clear();
+    slots.clear();
     let spacing = options.spacing;
     for v in 0..real {
+        work.visit(1)?;
         for side in [TOP, BOTTOM] {
             let ids = incident(s.g, v, side);
             let free = s.data.free[v][side];
@@ -815,11 +840,23 @@ fn port_runs(
             let half = s.data.span[v] * 0.5;
             let mut start = 0;
             for end in 0..=edges.len() {
+                work.visit(1)?;
                 if end < edges.len() && s.data.role[side][edges[end]] != Role::Held {
                     continue;
                 }
                 if start < end {
                     let free = &edges[start..end];
+                    if slots.is_empty() {
+                        work.charge(s.g.from.len())?;
+                        fill(slots, s.g.from.len(), [PortSlot::UNASSIGNED; 2])?;
+                    }
+                    work.visit(free.len())?;
+                    for (index, &edge) in free.iter().enumerate() {
+                        slots[edge][side] = PortSlot {
+                            run: runs.len(),
+                            index,
+                        };
+                    }
                     let left = start.checked_sub(1).map(|i| s.data.dx[side][edges[i]]);
                     let right = edges.get(end).map(|&e| s.data.dx[side][e]);
                     let offset = run_edges.len();
@@ -1016,14 +1053,122 @@ fn settle_with_ports(
     Ok(())
 }
 
-fn snap(s: &mut Geometry<'_>, scratch: &mut PassScratch, work: &mut Work<'_>) -> LayoutResult<()> {
+#[derive(Clone, Copy, Debug)]
+struct LabelOffset {
+    ends: [usize; 2],
+    delta: f64,
+}
+
+fn snap_label_bundles(
+    s: &mut Geometry<'_>,
+    c: &Component,
+    blocks: &mut Blocks,
+    offsets: &mut Vec<LabelOffset>,
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
+    let g = s.g;
+    if !g.has_parallel_links {
+        return Ok(false);
+    }
+    offsets.clear();
+    for label in &g.label_vertex {
+        work.visit(1)?;
+        let Some(v) = *label else { continue };
+        let ([first], [last]) = (g.pred.at(v), g.succ.at(v)) else {
+            continue;
+        };
+        let (first, last) = (*first as usize, *last as usize);
+        let (a, b) = (vertex(g, first, BOTTOM), vertex(g, last, TOP));
+        if g.kind[a] != Kind::Node
+            || g.kind[b] != Kind::Node
+            || !s.data.labels_only[g.rank[v as usize] as usize]
+            || !s.same_lane(a, b)
+        {
+            continue;
+        }
+        let delta = s.data.dx[BOTTOM][first] - s.data.dx[TOP][last];
+        if delta.is_finite() {
+            crate::work::push(
+                offsets,
+                LabelOffset {
+                    ends: [a, b],
+                    delta,
+                },
+            )?;
+        }
+    }
+    work.charge_sort(offsets.len())?;
+    offsets.sort_unstable_by(|a, b| {
+        a.ends
+            .cmp(&b.ends)
+            .then_with(|| a.delta.total_cmp(&b.delta))
+    });
+    work.check()?;
+    let mut moved = false;
+    for bundle in offsets.chunk_by(|a, b| a.ends == b.ends) {
+        work.visit(bundle.len())?;
+        if bundle.len() < 2 {
+            continue;
+        }
+        let [a, b] = bundle[0].ends;
+        let middle = bundle.len() / 2;
+        let median = bundle[(bundle.len() - 1) / 2]
+            .delta
+            .midpoint(bundle[middle].delta);
+        let supporters = bundle
+            .iter()
+            .filter(|entry| (entry.delta - median).abs() <= NODE_SNAP);
+        if supporters.count() <= middle {
+            continue;
+        }
+        // Equal-height tiers share a baseline when the dominant attachments already agree
+        // within one port pitch. The minority can legitimately go to another row in the tier.
+        let flush = c.nodes[a].group_proxy
+            && c.nodes[b].group_proxy
+            && (g.width[a] - g.width[b]).abs() < COLLINEAR
+            && median.abs() <= NODE_SNAP;
+        let delta = (s.data.x[b] - s.data.x[a]) - if flush { 0.0 } else { median };
+        let (upper, lower) = (blocks.root[a], blocks.root[b]);
+        if upper == lower || !delta.is_finite() || (!flush && delta.abs() > NODE_SNAP) {
+            continue;
+        }
+        let mut choices = [(upper, delta), (lower, -delta)];
+        if blocks.size[upper] > blocks.size[lower] {
+            choices.swap(0, 1);
+        }
+        for (block, shift) in choices {
+            if !blocks.allowed(s, block, work)?.contains(shift) {
+                continue;
+            }
+            work.visit(blocks.size[block])?;
+            for v in blocks.members(block) {
+                s.data.x[v] += shift;
+            }
+            moved |= shift != 0.0;
+            blocks.join(a, b, work)?;
+            break;
+        }
+    }
+    Ok(moved)
+}
+
+fn snap(
+    s: &mut Geometry<'_>,
+    c: &Component,
+    scratch: &mut PassScratch,
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
     let g = s.g;
     let PassScratch {
         blocks,
+        label_offsets,
         indices: near,
         ..
     } = scratch;
     blocks.rebuild(g)?;
+    if snap_label_bundles(s, c, blocks, label_offsets, work)? {
+        align_labels(s, work)?;
+    }
     clear_reserve(near, g.from.len())?;
     let delta = |s: &Geometry<'_>, e: usize| s.at(s.data.follow[BOTTOM][e], TOP) - s.at(e, BOTTOM);
     for e in 0..g.from.len() {
@@ -1213,26 +1358,16 @@ fn port_accepts(
     x: f64,
 ) -> bool {
     let want = x - s.data.x[v];
-    let first = ports.runs.partition_point(|r| (r.v, r.side) < (v, side));
-    let matching = &ports.runs[first..];
-    let matching_len = matching
-        .iter()
-        .take_while(|r| r.v == v && r.side == side)
-        .count();
-    if matching_len == 0 {
+    let Some((run, index)) = ports.slots.get(edge).and_then(|ends| {
+        let slot = ends[side];
+        ports.runs.get(slot.run).map(|run| (run, slot.index))
+    }) else {
         return s.data.role[side][edge] != Role::Held
             && s.data.free[v][side] >= 2
             && want.abs() <= s.data.span[v] * 0.5;
-    }
-    let Some((f, i)) = matching[..matching_len].iter().find_map(|f| {
-        ports.edges[f.edges.clone()]
-            .iter()
-            .position(|&e| e == edge)
-            .map(|i| (f, i))
-    }) else {
-        return false;
     };
-    let (lo, hi) = ports.slot_bounds(f, i, &s.data.dx[side]);
+    debug_assert_eq!((run.v, run.side), (v, side));
+    let (lo, hi) = ports.slot_bounds(run, index, &s.data.dx[side]);
     lo <= want && want <= hi
 }
 
@@ -1246,6 +1381,7 @@ fn de_jitter(
     let g = s.g;
     let node_slack = ((options.spacing.node - options.spacing.edge) * 0.5).clamp(0., MICRO_DRIFT);
     for chain in &g.chains {
+        work.visit(1)?;
         let mut first = 1;
         while first + 1 < chain.len() {
             work.visit(1)?;
@@ -1598,6 +1734,7 @@ struct PassScratch {
     // Chain IDs, visit stamps and sorted indices live in separate passes.
     indices: Vec<usize>,
     blocks: Blocks,
+    label_offsets: Vec<LabelOffset>,
     nearest: Vec<[Option<usize>; 2]>,
     fans: Vec<[Option<Fan>; 2]>,
     ports: PortRuns,
@@ -1927,6 +2064,7 @@ impl RefineScratch {
         let PassScratch {
             indices,
             blocks,
+            label_offsets,
             nearest,
             fans,
             ports,
@@ -1938,6 +2076,7 @@ impl RefineScratch {
         self.geometry.retained_bytes()
             + capacity_bytes(indices)
             + blocks.retained_bytes()
+            + capacity_bytes(label_offsets)
             + capacity_bytes(nearest)
             + capacity_bytes(fans)
             + ports.retained_bytes()
@@ -2034,7 +2173,7 @@ fn refine_with_scratch(
     center_forks(&mut s, c.nodes.len(), passes, work)?;
     align_labels(&mut s, work)?;
     settle(&mut s, c.nodes.len(), options, passes, work)?;
-    snap(&mut s, passes, work)?;
+    snap(&mut s, c, passes, work)?;
     if s.has_position_hints {
         stabilize_mental_map(
             &mut s,

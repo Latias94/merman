@@ -27,6 +27,7 @@ pub use css_binding::BlockCssThemeBinding;
 pub use edge_geometry::{
     BlockEdgeMarkerGeometry, BlockEdgeMarkerTheme, BlockEdgePoints, BlockOrthogonalRoute,
     BlockSvgRoutes, block_render_edge_points, block_render_marked_edge_points,
+    block_render_marked_edge_points_for_shapes,
 };
 #[cfg(feature = "layout-shoal")]
 pub use elastic::{BlockLoopFootprint, BlockLoopPorts};
@@ -40,6 +41,8 @@ pub use source::{BlockNodeSource, resolve_block_node_sources};
 pub use svg::render_block_diagram_svg_model_with_route_paint;
 pub use svg::{BlockSvgContext, render_block_diagram_svg_model_with_theme};
 
+#[cfg(feature = "layout-shoal")]
+pub use theme::BlockLayoutPolicy;
 pub use theme::BlockTypographyThemePlan;
 
 mod geometry;
@@ -57,6 +60,20 @@ pub(crate) const SVG_EDGE_LABEL_BACKGROUND_PADDING: f64 = 2.0;
 #[cfg(feature = "layout-shoal")]
 #[doc(hidden)]
 pub const SHOAL_CAPTION_OUTSET: f64 = 2.0;
+
+/// Minimum gap from painted connector ink to an unrelated node.
+#[cfg(feature = "layout-shoal")]
+#[doc(hidden)]
+pub const SHOAL_MIN_NODE_CLEARANCE: f64 = 4.0;
+
+/// Minimum centerline separation for long overlapping native Shoal tracks.
+#[cfg(feature = "layout-shoal")]
+#[doc(hidden)]
+pub const SHOAL_LONG_TRACK_CLEARANCE: f64 = 6.0;
+
+/// Maximum centerline wobble reserved for Shoal Block edges.
+#[doc(hidden)]
+pub const SHOAL_ROUGH_SHAFT_OUTSET: f64 = 1.0;
 
 // Prepared XHTML uses a document root independently of the diagram's font size.
 const HTML_DOCUMENT_ROOT_FONT_SIZE_PX: f64 = 16.0;
@@ -1352,9 +1369,8 @@ fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
             elastic::Spacing::new(
                 padding,
                 edge_spacing,
-                typography.css_binding(),
                 shape_settings.native_radii,
-                typography.edge_marker_theme(),
+                typography,
             ),
             |block| resolve_geometry(&block.layout_node(), Some(block.width_in_columns)),
             work_meter,

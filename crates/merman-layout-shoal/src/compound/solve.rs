@@ -1,3 +1,4 @@
+mod arena;
 pub(super) mod fit_title;
 pub(super) mod routes;
 #[cfg(test)]
@@ -13,7 +14,7 @@ use crate::{
     NodeId, NodeSpec, PackingPolicy, Point, PortSideHint, RankPolicy, Rect, RoutePoint, Side, Size,
     TitlePosition, WidthPolicy, WorkError,
 };
-use std::rc::Rc;
+pub(super) use arena::{FrameArena, FrameId, FrameView};
 
 const MAX_MEMO_PER_LEVEL: usize = 4;
 const MAX_MEMO_NODES: usize = 256;
@@ -43,18 +44,23 @@ pub(super) struct PlacedTitle {
 struct MemoEntry {
     key: Vec<u64>,
     dummy_cap: usize,
-    frame: Rc<Frame>,
+    frame: FrameId,
 }
 
+#[derive(Default)]
 pub(super) struct LevelMemo {
     buckets: Vec<Vec<MemoEntry>>,
+    pub(super) arena: FrameArena,
 }
 
 impl LevelMemo {
     pub(super) fn new(levels: usize) -> LayoutResult<Self> {
         let mut buckets = reserved(levels)?;
         buckets.resize_with(levels, Vec::new);
-        Ok(Self { buckets })
+        Ok(Self {
+            buckets,
+            arena: FrameArena::default(),
+        })
     }
 
     fn get(
@@ -63,16 +69,16 @@ impl LevelMemo {
         key: &[u64],
         remaining_dummies: usize,
         work: &mut Work<'_>,
-    ) -> LayoutResult<Option<Rc<Frame>>> {
+    ) -> LayoutResult<Option<FrameId>> {
         for e in &self.buckets[level] {
             work.visit(1)?;
+            let stats = &self.arena.get(e.frame).stats;
             let cap_ok = e.dummy_cap == remaining_dummies
-                || (e.frame.stats.direct_fallback_edges == 0
-                    && e.frame.stats.dummy_nodes <= remaining_dummies);
+                || (stats.direct_fallback_edges == 0 && stats.dummy_nodes <= remaining_dummies);
             if cap_ok && e.key.len() == key.len() {
                 work.visit(key.len() / 16 + 1)?;
                 if e.key.as_slice() == key {
-                    return Ok(Some(Rc::clone(&e.frame)));
+                    return Ok(Some(e.frame));
                 }
             }
         }
@@ -84,20 +90,27 @@ impl LevelMemo {
         level: usize,
         key: Vec<u64>,
         dummy_cap: usize,
-        frame: Rc<Frame>,
-    ) -> LayoutResult<()> {
+        frame: Frame,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<FrameId> {
         let bucket = &mut self.buckets[level];
-        if bucket.len() >= MAX_MEMO_PER_LEVEL {
-            bucket.remove(0);
+        work.charge(bucket.len() + 1)?;
+        if bucket.len() < MAX_MEMO_PER_LEVEL {
+            bucket
+                .try_reserve(1)
+                .map_err(|_| LayoutError::AllocationLimit)?;
         }
-        push(
-            bucket,
-            MemoEntry {
-                key,
-                dummy_cap,
-                frame,
-            },
-        )
+        let frame = self.arena.insert(frame, work)?;
+        if bucket.len() == MAX_MEMO_PER_LEVEL {
+            self.arena.release(bucket.remove(0).frame);
+        }
+        bucket.push(MemoEntry {
+            key,
+            dummy_cap,
+            frame,
+        });
+        self.arena.mark_memoized(frame);
+        Ok(frame)
     }
 }
 
@@ -131,20 +144,39 @@ fn push_opt_f64(out: &mut Vec<u64>, v: Option<f64>) -> LayoutResult<()> {
 fn encode_level_key(
     id: usize,
     ctx: &Pass<'_>,
-    frames: &[Option<Rc<Frame>>],
+    frames: FrameView<'_>,
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<u64>> {
     let level = &ctx.hierarchy.levels[id];
-    let mut k = reserved(44 + level.items.len() * 2 + level.ports.len() * 2)?;
-    work.visit(level.items.len() + level.ports.len() + 1)?;
+    let entries = level
+        .items
+        .len()
+        .checked_add(level.ports.len())
+        .ok_or(WorkError::ArithmeticOverflow)?;
+    let capacity = entries
+        .checked_mul(2)
+        .and_then(|words| words.checked_add(44))
+        .ok_or(WorkError::ArithmeticOverflow)?;
+    work.charge(entries + 1)?;
+    let mut k = reserved(capacity)?;
     for &item in &level.items {
         push_opt_f64(&mut k, ctx.items[super::item_index(ctx.graph, item)])?;
         if let Endpoint::Group(g) = item {
-            let child = frames[g.0 as usize]
-                .as_ref()
+            let child = frames
+                .get(g.0 as usize)
                 .expect("child solved before its parent");
+            let coordinates = child
+                .ports
+                .len()
+                .checked_add(1)
+                .ok_or(WorkError::ArithmeticOverflow)?;
+            let words = coordinates
+                .checked_mul(2)
+                .ok_or(WorkError::ArithmeticOverflow)?;
+            work.charge(coordinates)?;
+            k.try_reserve(words)
+                .map_err(|_| LayoutError::AllocationLimit)?;
             push_f64s(&mut k, &[child.bounds.width, child.bounds.height])?;
-            work.visit(child.ports.len())?;
             for &p in &child.ports {
                 push_f64s(&mut k, &[p.x, p.y])?;
             }
@@ -200,7 +232,6 @@ fn encode_level_key(
             RankPolicy::BoundedNetworkSimplex { max_pivots } => 1 | (u64::from(max_pivots) << 32),
         },
     )?;
-    push_opt_f64(&mut k, opt.grid_quantum)?;
     match opt.packing {
         PackingPolicy::AspectTargeted { target_ratio } => push_f64s(&mut k, &[0.0, target_ratio])?,
         PackingPolicy::BalancedAspect { target_ratio } => push_f64s(&mut k, &[1.0, target_ratio])?,
@@ -421,7 +452,7 @@ impl Wire {
     }
 
     pub(super) fn title_clearance(&self, end: usize, margin: f64) -> f64 {
-        margin + [self.spec.start_marker, self.spec.end_marker][end].width / 2.0
+        margin + self.spec.port_widths()[end] / 2.0
     }
 
     pub(super) fn uses_caption_band(&self) -> bool {
@@ -450,7 +481,7 @@ fn end(
     original: Endpoint,
     hint: PortSideHint,
     ctx: &Pass<'_>,
-    frames: &[Option<Rc<Frame>>],
+    frames: FrameView<'_>,
     dummies: &[Option<NodeId>],
 ) -> LayoutResult<End> {
     let h = ctx.hierarchy;
@@ -477,8 +508,8 @@ fn end(
             let mut child = None;
             let hint = if let Some(border) = border {
                 let rec = &h.borders[border];
-                let frame = frames[rec.level]
-                    .as_ref()
+                let frame = frames
+                    .get(rec.level)
                     .expect("child solved before its parent");
                 let at = frame.ports[rec.slot];
                 let side = ctx.sides[border];
@@ -500,7 +531,7 @@ fn end(
 fn measure(
     id: usize,
     ctx: &Pass<'_>,
-    frames: &[Option<Rc<Frame>>],
+    frames: FrameView<'_>,
     work: &mut Work<'_>,
 ) -> LayoutResult<(Graph, Vec<Wire>)> {
     let level = &ctx.hierarchy.levels[id];
@@ -540,8 +571,8 @@ fn measure(
                 m
             }
             Endpoint::Group(group) => {
-                let child = frames[group.0 as usize]
-                    .as_ref()
+                let child = frames
+                    .get(group.0 as usize)
                     .expect("child solved before its parent");
                 let mut n = NodeSpec::new(child.bounds, slot as u32);
                 n.group_proxy = true;
@@ -591,11 +622,15 @@ fn measure(
             spec.start_marker = Default::default();
             spec.start_label = None;
             spec.source_port = PortSideHint::Auto;
+            let runways = spec.raw_marker_runways();
+            spec.set_marker_runways([0.0, runways[1]]);
         }
         if path.last() != Some(&(id, slot)) {
             spec.end_marker = Default::default();
             spec.end_label = None;
             spec.target_port = PortSideHint::Auto;
+            let runways = spec.raw_marker_runways();
+            spec.set_marker_runways([runways[0], 0.0]);
         }
         if !leg.main {
             spec.label = None;
@@ -643,6 +678,16 @@ fn measure(
             local.target = target.into();
             local.source_port = ends[0].port();
             local.target_port = ends[1].port();
+            if matches!(ends[0], End::Border { .. }) {
+                local.start_marker = Default::default();
+                let runways = local.raw_marker_runways();
+                local.set_marker_runways([0.0, runways[1]]);
+            }
+            if matches!(ends[1], End::Border { .. }) {
+                local.end_marker = Default::default();
+                let runways = local.raw_marker_runways();
+                local.set_marker_runways([runways[0], 0.0]);
+            }
             if wire.uses_caption_band() {
                 local.label = None;
             }
@@ -679,7 +724,7 @@ pub(super) fn body_width(
     let Some(orders) = ctx.leaf_orders else {
         return Ok(None);
     };
-    let (graph, _) = measure(id, ctx, &[], work)?;
+    let (graph, _) = measure(id, ctx, FrameArena::default().view(&[]), work)?;
     let mut retained = flat::LevelOrder::default();
     let body = retained.body_width(&graph, ctx.options, expanded, work)?;
     if body.is_some() {
@@ -691,7 +736,7 @@ pub(super) fn body_width(
 
 pub(super) fn lane_root(
     ctx: &Pass<'_>,
-    frames: &[Option<Rc<Frame>>],
+    frames: FrameView<'_>,
     expanded: &mut Expanded,
     work: &mut Work<'_>,
 ) -> LayoutResult<super::lanes::LaneRoot> {
@@ -711,21 +756,19 @@ pub(super) fn lane_root(
 pub(super) fn level(
     id: usize,
     ctx: &Pass<'_>,
-    frames: &[Option<Rc<Frame>>],
+    levels: &[Option<FrameId>],
+    memo: &mut LevelMemo,
     expanded: &mut Expanded,
     work: &mut Work<'_>,
-) -> LayoutResult<Rc<Frame>> {
+) -> LayoutResult<FrameId> {
     let is_root = id == ctx.graph.groups.len();
     debug_assert!(!(is_root && ctx.hierarchy.lanes.is_some()));
     let lv = &ctx.hierarchy.levels[id];
-    let memo_key = if let Some(memo) = ctx.memo
-        && lv.items.len() + lv.ports.len() <= MAX_MEMO_NODES
+    let frames = memo.arena.view(levels);
+    let memo_key = if !memo.buckets.is_empty() && lv.items.len() + lv.ports.len() <= MAX_MEMO_NODES
     {
         let key = encode_level_key(id, ctx, frames, work)?;
-        if let Some(hit) = memo
-            .borrow()
-            .get(id, &key, ctx.options.caps.max_dummies, work)?
-        {
+        if let Some(hit) = memo.get(id, &key, ctx.options.caps.max_dummies, work)? {
             return Ok(hit);
         }
         Some(key)
@@ -785,7 +828,7 @@ pub(super) fn level(
                     drawing = folded;
                     work.editor_choice |= choice;
                 }
-                Ok(_) | Err(LayoutError::InvalidInput(_)) => {}
+                Ok(_) | Err(LayoutError::Unroutable(_)) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -884,27 +927,24 @@ pub(super) fn level(
         })
     })?;
     frame.editor_choice = local_choice;
-    let frame = Rc::new(frame);
-    if let (Some(memo), Some(key)) = (ctx.memo, memo_key) {
-        memo.borrow_mut()
-            .insert(id, key, ctx.options.caps.max_dummies, Rc::clone(&frame))?;
+    if let Some(key) = memo_key {
+        memo.insert(id, key, ctx.options.caps.max_dummies, frame, work)
+    } else {
+        memo.arena.insert(frame, work)
     }
-    Ok(frame)
 }
 
 pub(super) fn finish_pending_lane_root(
     pending: super::lanes::PendingLanes,
     ctx: &Pass<'_>,
-    frames: &mut [Option<Rc<Frame>>],
+    frames: FrameView<'_>,
     expanded: &mut Expanded,
     work: &mut Work<'_>,
-) -> LayoutResult<()> {
-    let root = ctx.graph.groups.len();
+) -> LayoutResult<Frame> {
     let prior_choice = pending.editor_choice;
     let (mut frame, choice) = work.capture_editor_choice(|w| {
         super::lanes::finish_pending(pending, ctx, frames, expanded, w)
     })?;
     frame.editor_choice = prior_choice | choice;
-    frames[root] = Some(Rc::new(frame));
-    Ok(())
+    Ok(frame)
 }

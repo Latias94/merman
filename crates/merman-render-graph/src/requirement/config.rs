@@ -8,6 +8,8 @@ use serde_json::Value;
 
 const DEFAULT_NODE_SPACING: f64 = 50.0;
 const DEFAULT_RANK_SPACING: f64 = 50.0;
+const NODE_SPACING_PATHS: [&str; 3] = ["nodeSpacing", "state.nodeSpacing", "flowchart.nodeSpacing"];
+const RANK_SPACING_PATHS: [&str; 3] = ["rankSpacing", "state.rankSpacing", "flowchart.rankSpacing"];
 const DEFAULT_FONT_SIZE: f64 = 16.0;
 const DEFAULT_USE_MAX_WIDTH: bool = true;
 const DEFAULT_TITLE_TOP_MARGIN: f64 = 25.0;
@@ -38,8 +40,12 @@ impl<'a, C: ConfigLookup + ?Sized> RequirementConfigView<'a, C> {
                 .root
                 .html_labels_with(HtmlLabelsPolicy::RootDefaultTrue),
             edge_html_labels: self.root.html_labels_with(HtmlLabelsPolicy::Effective),
-            nodesep: self.layout_spacing("nodeSpacing", DEFAULT_NODE_SPACING),
-            ranksep: self.layout_spacing("rankSpacing", DEFAULT_RANK_SPACING),
+            nodesep: self
+                .layout_spacing(NODE_SPACING_PATHS, DEFAULT_NODE_SPACING)
+                .0,
+            ranksep: self
+                .layout_spacing(RANK_SPACING_PATHS, DEFAULT_RANK_SPACING)
+                .0,
             font_family: self.font_family(),
             font_size: self.font_size(),
             calculation_font_family: self.calculation_font_family(),
@@ -154,17 +160,24 @@ impl<'a, C: ConfigLookup + ?Sized> RequirementConfigView<'a, C> {
         config_f64(self.state_config, &[key])
     }
 
-    fn layout_spacing(&self, key: &str, default: f64) -> f64 {
-        let renderer_spacing = self.state_f64(key).unwrap_or(default);
+    fn layout_spacing(
+        &self,
+        paths: [&'static str; 3],
+        default: f64,
+    ) -> (f64, Option<&'static str>) {
+        let [key, state_path, flowchart_path] = paths;
+        let renderer_spacing = self.state_f64(key);
         [
-            self.root_f64(key),
-            Some(renderer_spacing),
-            self.config_f64(&["flowchart", key]),
+            (self.root_f64(key), Some(key)),
+            (
+                Some(renderer_spacing.unwrap_or(default)),
+                renderer_spacing.map(|_| state_path),
+            ),
+            (self.config_f64(&["flowchart", key]), Some(flowchart_path)),
         ]
         .into_iter()
-        .flatten()
-        .find(|value| *value != 0.0)
-        .unwrap_or(default)
+        .find_map(|(value, source)| Some((value.filter(|value| *value != 0.0)?, source)))
+        .unwrap_or((default, None))
     }
 
     fn font_family(&self) -> String {
@@ -187,6 +200,22 @@ impl<'a, C: ConfigLookup + ?Sized> RequirementConfigView<'a, C> {
         self.root
             .root_font_size_css_px()
             .unwrap_or(DEFAULT_FONT_SIZE)
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+impl RequirementConfigView<'_, merman_model::presentation::PresentationConfig> {
+    /// Returns the node and rank gaps that the compatibility resolver took from authored config.
+    pub fn shoal_authored_spacing(&self) -> [Option<f64>; 2] {
+        [
+            self.layout_spacing(NODE_SPACING_PATHS, DEFAULT_NODE_SPACING),
+            self.layout_spacing(RANK_SPACING_PATHS, DEFAULT_RANK_SPACING),
+        ]
+        .map(|(value, source)| {
+            source
+                .is_some_and(|path| self.effective_config.explicit_config_owns_path(path))
+                .then_some(value)
+        })
     }
 }
 

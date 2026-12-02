@@ -11,7 +11,7 @@ pub(crate) use merman_render_core::graph_layout::contour::ShapePortProfile;
 #[path = "../c4/contour.rs"]
 mod c4;
 #[cfg(all(feature = "diagram-c4", feature = "layout-shoal"))]
-pub(crate) use c4::c4_shape;
+pub(crate) use c4::{c4_shape, c4_shape_for_ports};
 #[cfg(all(feature = "diagram-usecase", feature = "layout-shoal"))]
 mod usecase;
 #[cfg(all(feature = "diagram-usecase", feature = "layout-shoal"))]

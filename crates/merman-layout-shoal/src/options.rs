@@ -90,6 +90,7 @@ pub enum PackingPolicy {
     BalancedAspect {
         target_ratio: f64,
     },
+    /// Place disconnected components in one strip across the flow axis.
     Strip,
     FitWidth {
         max_width: f64,
@@ -157,6 +158,8 @@ pub struct Options {
     pub inline_labels: bool,
     /// Allow adjacent ranks to use free space below or above their shorter members.
     pub compact_ranks: bool,
+    /// Route edges separated by closed swimlanes outside the lane bank.
+    pub strict_lane_routing: bool,
     /// Reuse proven unchanged flat components from the last accepted editor solve in the scratch.
     pub reuse_unchanged_components: bool,
     pub cycle_policy: CyclePolicy,
@@ -164,8 +167,16 @@ pub struct Options {
     pub group_policy: GroupPolicy,
     pub packing: PackingPolicy,
     pub width_policy: WidthPolicy,
+    /// Keep the caller's node spacing in all FitWidth trials.
+    pub preserve_node_spacing_in_fit_width: bool,
+    /// Keep rank spacing when FitWidth tries tighter node spacing.
+    pub preserve_rank_spacing_in_fit_width: bool,
+    /// Keep the measured group padding in all FitWidth trials.
+    pub preserve_group_padding_in_fit_width: bool,
+    /// Rank spacing for candidates that FitWidth turns from horizontal to vertical.
+    /// A turned candidate also uses this as a lower bound for its component spacing.
+    pub turned_vertical_rank_spacing: Option<f64>,
     pub caps: BudgetCaps,
-    pub grid_quantum: Option<f64>,
     /// Include each node's local layered rank in the result for editor sessions.
     pub capture_node_ranks: bool,
 }
@@ -179,14 +190,18 @@ impl Default for Options {
             global_orthogonal: false,
             inline_labels: true,
             compact_ranks: true,
+            strict_lane_routing: false,
             reuse_unchanged_components: false,
             cycle_policy: CyclePolicy::default(),
             rank_policy: RankPolicy::default(),
             group_policy: GroupPolicy::default(),
             packing: PackingPolicy::default(),
             width_policy: WidthPolicy::default(),
+            preserve_node_spacing_in_fit_width: false,
+            preserve_rank_spacing_in_fit_width: false,
+            preserve_group_padding_in_fit_width: false,
+            turned_vertical_rank_spacing: None,
             caps: BudgetCaps::default(),
-            grid_quantum: None,
             capture_node_ranks: false,
         }
     }

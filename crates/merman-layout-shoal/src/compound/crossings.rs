@@ -1,6 +1,6 @@
-//! Band-binned routed crossing counter.
+//! Trace painted compound routes before counting crossing edge pairs.
 
-use crate::geom::PairSet;
+use crate::geom::{CrossingSegment, count_crossing_pairs, push_crossing_segment};
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
     Axis, Endpoint, Graph, KnotKind, LayoutError, LayoutOutput, Point, RoutePoint, RoutingStyle,
@@ -14,15 +14,6 @@ const CORNER_PIECES: usize = 2;
 const TURN_HANDLE: f64 = 0.62;
 const MAX_CORNER_ARM: f64 = 24.0;
 const MAX_CORNER_ASPECT: f64 = 3.0;
-
-#[derive(Clone, Copy)]
-struct Seg {
-    p0: Point,
-    p1: Point,
-    x: [f64; 2],
-    y: [f64; 2],
-    owner: u32,
-}
 
 fn pt(k: RoutePoint) -> Point {
     Point { x: k.x, y: k.y }
@@ -52,35 +43,8 @@ fn is_turn(k: &[RoutePoint], i: usize) -> bool {
     }
 }
 
-fn push_seg(segs: &mut Vec<Seg>, owner: u32, p0: Point, p1: Point) -> LayoutResult<()> {
-    if p0 == p1 {
-        return Ok(());
-    }
-    if let Some(prev) = segs.last_mut()
-        && prev.owner == owner
-        && prev.p1 == p0
-        && ((p0.y == p1.y && prev.p0.y == p0.y && (p0.x - prev.p0.x) * (p1.x - p0.x) > 0.0)
-            || (p0.x == p1.x && prev.p0.x == p0.x && (p0.y - prev.p0.y) * (p1.y - p0.y) > 0.0))
-    {
-        prev.p1 = p1;
-        prev.x = [prev.p0.x.min(p1.x), prev.p0.x.max(p1.x)];
-        prev.y = [prev.p0.y.min(p1.y), prev.p0.y.max(p1.y)];
-        return Ok(());
-    }
-    push(
-        segs,
-        Seg {
-            p0,
-            p1,
-            x: [p0.x.min(p1.x), p0.x.max(p1.x)],
-            y: [p0.y.min(p1.y), p0.y.max(p1.y)],
-            owner,
-        },
-    )
-}
-
 fn sample_cubic(
-    segs: &mut Vec<Seg>,
+    segs: &mut Vec<CrossingSegment>,
     owner: u32,
     ctrl: [Point; 4],
     pieces: usize,
@@ -88,7 +52,7 @@ fn sample_cubic(
     let mut prev = ctrl[0];
     for step in 1..=pieces {
         let next = cubic(ctrl, step as f64 / pieces as f64);
-        push_seg(segs, owner, prev, next)?;
+        push_crossing_segment(segs, owner, prev, next)?;
         prev = next;
     }
     Ok(())
@@ -99,7 +63,7 @@ fn trace_section(
     route: &[RoutePoint],
     style: RoutingStyle,
     knots: &mut Vec<RoutePoint>,
-    segs: &mut Vec<Seg>,
+    segs: &mut Vec<CrossingSegment>,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
     knots.clear();
@@ -166,7 +130,7 @@ fn trace_section(
             } else {
                 to
             };
-            push_seg(segs, owner, at, start)?;
+            push_crossing_segment(segs, owner, at, start)?;
             sample_cubic(
                 segs,
                 owner,
@@ -180,7 +144,7 @@ fn trace_section(
             )?;
             at = end;
         } else if at.x == to.x || at.y == to.y || style == RoutingStyle::Polyline {
-            push_seg(segs, owner, at, to)?;
+            push_crossing_segment(segs, owner, at, to)?;
             at = to;
         } else if style == RoutingStyle::Orthogonal {
             let (m0, m1) = match knot.axis {
@@ -193,9 +157,9 @@ fn trace_section(
                     (Point { x, ..at }, Point { x, ..to })
                 }
             };
-            push_seg(segs, owner, at, m0)?;
-            push_seg(segs, owner, m0, m1)?;
-            push_seg(segs, owner, m1, to)?;
+            push_crossing_segment(segs, owner, at, m0)?;
+            push_crossing_segment(segs, owner, m0, m1)?;
+            push_crossing_segment(segs, owner, m1, to)?;
             at = to;
         } else {
             let (dx, dy) = (to.x - at.x, to.y - at.y);
@@ -238,34 +202,6 @@ fn trace_section(
     Ok(())
 }
 
-fn end_runs(out: &LayoutOutput, work: &mut Work<'_>) -> LayoutResult<Vec<[[Point; 2]; 2]>> {
-    let inline = |a: Point, b: Point, c: Point| {
-        ((a.x - b.x).abs() < IN_LINE && (a.x - c.x).abs() < IN_LINE)
-            || ((a.y - b.y).abs() < IN_LINE && (a.y - c.y).abs() < IN_LINE)
-    };
-    work.charge(out.edges.len())?;
-    let mut runs = filled(out.edges.len(), [[Point::default(); 2]; 2])?;
-    for (ei, edge) in out.edges.iter().enumerate() {
-        work.visit(1)?;
-        let pts = &edge.points;
-        if pts.len() < 2 {
-            continue;
-        }
-        let (first, last) = (pt(pts[0]), pt(pts[pts.len() - 1]));
-        let (mut k, mut j) = (1, pts.len() - 2);
-        while k + 1 < pts.len() && inline(first, pt(pts[k]), pt(pts[k + 1])) {
-            work.visit(1)?;
-            k += 1;
-        }
-        while j > 0 && inline(last, pt(pts[j]), pt(pts[j - 1])) {
-            work.visit(1)?;
-            j -= 1;
-        }
-        runs[ei] = [[first, pt(pts[k])], [pt(pts[j]), last]];
-    }
-    Ok(runs)
-}
-
 fn on_run([a, b]: [Point; 2], at: Point) -> bool {
     let (dx, dy) = (b.x - a.x, b.y - a.y);
     let len2 = dx * dx + dy * dy;
@@ -282,7 +218,7 @@ fn shared_fan(
     op: usize,
     oq: usize,
     ends: &[[Endpoint; 2]],
-    runs: &[[[Point; 2]; 2]],
+    runs: &[[Option<[Point; 2]>; 2]],
     out: &LayoutOutput,
 ) -> bool {
     for (pe, ep) in ends[op].into_iter().enumerate() {
@@ -298,9 +234,9 @@ fn shared_fan(
                 && at.x - (r.x + r.width) < FAN
                 && r.y - at.y < FAN
                 && at.y - (r.y + r.height) < FAN;
-            let (rp, rq) = (runs[op][pe], runs[oq][qe]);
             if near
-                || (on_run(rp, at) && on_run(rq, at) && (on_run(rp, rq[qe]) || on_run(rq, rp[pe])))
+                || matches!((runs[op][pe], runs[oq][qe]), (Some(rp), Some(rq))
+                    if on_run(rp, at) && on_run(rq, at) && (on_run(rp, rq[qe]) || on_run(rq, rp[pe])))
             {
                 return true;
             }
@@ -309,76 +245,8 @@ fn shared_fan(
     false
 }
 
-#[inline]
-fn orient(a: Point, b: Point, p: Point) -> f64 {
-    let v = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
-    let scale = ((b.x - a.x).abs() * (p.y - a.y).abs()).max((b.y - a.y).abs() * (p.x - a.x).abs());
-    if v.abs() <= 16.0 * f64::EPSILON * scale {
-        0.0
-    } else {
-        v
-    }
-}
-
-fn crossing_point(segs: &[Seg], pi: usize, qi: usize) -> Option<Point> {
-    let (p, q) = (segs[pi], segs[qi]);
-    if (p.p0.x == p.p1.x && q.p0.x == q.p1.x) || (p.p0.y == p.p1.y && q.p0.y == q.p1.y) {
-        return None;
-    }
-    let (d1, d2) = (orient(p.p0, p.p1, q.p0), orient(p.p0, p.p1, q.p1));
-    if (d1 > 0.0 && d2 > 0.0) || (d1 < 0.0 && d2 < 0.0) || (d1 == 0.0 && d2 == 0.0) {
-        return None;
-    }
-    let (d3, d4) = (orient(q.p0, q.p1, p.p0), orient(q.p0, q.p1, p.p1));
-    if (d3 > 0.0 && d4 > 0.0) || (d3 < 0.0 && d4 < 0.0) || (d3 == 0.0 && d4 == 0.0) {
-        return None;
-    }
-    if d1 != 0.0 && d2 != 0.0 && d3 != 0.0 && d4 != 0.0 {
-        return Some(lerp(p.p0, p.p1, d3 / (d3 - d4)));
-    }
-    let crosses_knot = |a: Seg, b: Seg, bi: usize, d_in: f64| -> Option<Point> {
-        let next = segs
-            .get(bi + 1)
-            .filter(|n| n.owner == b.owner && n.p0 == b.p1)?;
-        let dn = orient(a.p0, a.p1, next.p1);
-        ((d_in < 0.0 && dn > 0.0) || (d_in > 0.0 && dn < 0.0)).then_some(b.p1)
-    };
-    if d2 == 0.0 && d3 != 0.0 && d4 != 0.0 {
-        return crosses_knot(p, q, qi, d1);
-    }
-    if d4 == 0.0 && d1 != 0.0 && d2 != 0.0 {
-        return crosses_knot(q, p, pi, d3);
-    }
-    if p.p1 == q.p1
-        && let (Some(pn), Some(qn)) = (segs.get(pi + 1), segs.get(qi + 1))
-        && pn.owner == p.owner
-        && qn.owner == q.owner
-        && pn.p0 == p.p1
-        && qn.p0 == q.p1
-    {
-        let at = p.p1;
-        let ray = |to: Point| Point {
-            x: to.x - at.x,
-            y: to.y - at.y,
-        };
-        let (mut s0, mut s1, r0, r1) = (ray(p.p0), ray(pn.p1), ray(q.p0), ray(qn.p1));
-        let cmp = crate::geom::compare_rays;
-        if cmp(s0, s1).is_gt() {
-            std::mem::swap(&mut s0, &mut s1);
-        }
-        if [r0, r1]
-            .into_iter()
-            .any(|r| cmp(r, s0).is_eq() || cmp(r, s1).is_eq())
-        {
-            return None;
-        }
-        let inside = |r| cmp(s0, r).is_lt() && cmp(r, s1).is_lt();
-        return (inside(r0) != inside(r1)).then_some(at);
-    }
-    None
-}
-
-pub(crate) fn crossings(
+#[cfg(test)]
+fn crossings(
     graph: &Graph,
     out: &LayoutOutput,
     style: RoutingStyle,
@@ -387,7 +255,7 @@ pub(crate) fn crossings(
     count_crossings(graph, out, style, u64::MAX, work)
 }
 
-pub(super) fn count_crossings(
+pub(crate) fn count_crossings(
     graph: &Graph,
     out: &LayoutOutput,
     style: RoutingStyle,
@@ -401,13 +269,17 @@ pub(super) fn count_crossings(
     if limit == 0 || out.edges.len() < 2 {
         return Ok(0);
     }
+    u32::try_from(out.edges.len()).map_err(|_| WorkError::ArithmeticOverflow)?;
     let (mut knots, mut segs, mut stitches) = (
         Vec::new(),
         Vec::new(),
         out.border_stitches.iter().peekable(),
     );
+    work.charge(out.edges.len())?;
+    let mut runs = filled(out.edges.len(), [None; 2])?;
     for (ei, edge) in out.edges.iter().enumerate() {
         work.visit(1)?;
+        let first_segment = segs.len();
         let (owner, mut begin) = (ei as u32, 0);
         while let Some(&stitch) = stitches.next_if(|s| s.edge.0 as usize == ei) {
             let section = edge
@@ -425,6 +297,9 @@ pub(super) fn count_crossings(
             &mut segs,
             work,
         )?;
+        let trace = &segs[first_segment..];
+        runs[ei] =
+            [trace.first(), trace.last()].map(|segment| segment.map(CrossingSegment::endpoints));
     }
     if stitches.next().is_some() {
         return Err(LayoutError::InvalidInput(
@@ -441,110 +316,13 @@ pub(super) fn count_crossings(
         work.visit(1)?;
         ends[r.edge.0 as usize] = [r.source, r.target];
     }
-    let runs = end_runs(out, work)?;
-    let (mut top, mut bottom) = (f64::INFINITY, f64::NEG_INFINITY);
-    for s in &segs {
-        work.visit(1)?;
-        top = top.min(s.y[0]);
-        bottom = bottom.max(s.y[1]);
-    }
-    let height = bottom - top;
-    if !height.is_finite() {
-        return Err(WorkError::ArithmeticOverflow.into());
-    }
-    let count = segs.len();
-    let bands = if height > 0.0 {
-        let mut cov = 0.0;
-        for s in &segs {
-            work.visit(1)?;
-            cov += (s.y[1] - s.y[0]) / height;
-        }
-        let target = (count as f64).sqrt().round().max(1.0) as usize;
-        target
-            .min((count as f64 / cov.max(1.0)).max(1.0) as usize)
-            .max(1)
-    } else {
-        1
-    };
-    let scale = if height > 0.0 {
-        bands as f64 / height
-    } else {
-        0.0
-    };
-    let band_of = |y: f64| (((y - top) * scale) as usize).min(bands - 1);
-    work.charge(count + bands + 1)?;
-    let (mut first, mut last, mut band_start) = (
-        filled(count, 0usize)?,
-        filled(count, 0usize)?,
-        filled(bands + 1, 0usize)?,
-    );
-    for (p, s) in segs.iter().enumerate() {
-        (first[p], last[p]) = (band_of(s.y[0]), band_of(s.y[1]));
-        work.visit(last[p] - first[p] + 1)?;
-        for b in first[p]..=last[p] {
-            band_start[b + 1] += 1;
-        }
-    }
-    work.visit(bands)?;
-    for b in 0..bands {
-        band_start[b + 1] += band_start[b];
-    }
-    let total = band_start[bands];
-    work.charge(
-        total
-            .checked_add(bands)
-            .ok_or(WorkError::ArithmeticOverflow)?,
-    )?;
-    let mut fill = reserved(bands)?;
-    fill.extend_from_slice(&band_start[..bands]);
-    let mut in_band = filled(total, 0usize)?;
-    for p in 0..count {
-        work.visit(last[p] - first[p] + 1)?;
-        for b in first[p]..=last[p] {
-            in_band[fill[b]] = p;
-            fill[b] += 1;
-        }
-    }
-    let mut seen = PairSet::new();
-    for band in 0..bands {
-        let slice = &mut in_band[band_start[band]..band_start[band + 1]];
-        work.sort(slice, |&p, &q| {
-            segs[p].x[0].total_cmp(&segs[q].x[0]).then(p.cmp(&q))
-        })?;
-        for s in 0..slice.len() {
-            let (p, sp) = (slice[s], segs[slice[s]]);
-            let here = first[p] == band;
-            for &q in &slice[s + 1..] {
-                work.visit(1)?;
-                let sq = segs[q];
-                if sq.x[0] > sp.x[1] {
-                    break;
-                }
-                if sq.y[1] < sp.y[0]
-                    || sq.y[0] > sp.y[1]
-                    || sp.owner == sq.owner
-                    || (!here && first[q] != band)
-                {
-                    continue;
-                }
-                let Some(at) = crossing_point(&segs, p, q) else {
-                    continue;
-                };
-                if shared_fan(at, sp.owner as usize, sq.owner as usize, &ends, &runs, out) {
-                    continue;
-                }
-                let pair = if sp.owner < sq.owner {
-                    (sp.owner, sq.owner)
-                } else {
-                    (sq.owner, sp.owner)
-                };
-                if seen.insert(pair, work)? && seen.len() as u64 >= limit {
-                    return Ok(seen.len() as u64);
-                }
-            }
-        }
-    }
-    Ok(seen.len() as u64)
+    count_crossing_pairs(
+        &segs,
+        out.edges.len(),
+        limit,
+        |p, q, at| !shared_fan(at, p as usize, q as usize, &ends, &runs, out),
+        work,
+    )
 }
 
 #[cfg(test)]
@@ -597,6 +375,33 @@ mod tests {
 
     fn count(graph: &Graph, out: &LayoutOutput, style: RoutingStyle) -> u64 {
         crossings(graph, out, style, &mut Work::new(&mut NoopWorkControl)).unwrap()
+    }
+
+    #[test]
+    fn subdividing_a_shared_endpoint_run_preserves_compound_crossings() {
+        let (mut graph, mut out) = drawing(vec![
+            route(&[(0.0, 0.0), (100.0, 100.0)], Axis::Horizontal),
+            route(&[(0.0, 0.25), (200.0, 199.25)], Axis::Horizontal),
+        ]);
+        let source = graph.edges[0].source;
+        graph.edges[1].source = source;
+        assert_eq!(count(&graph, &out, RoutingStyle::Polyline), 0);
+        out.edges[0]
+            .points
+            .insert(1, RoutePoint::new(10.0, 10.0, Axis::Horizontal));
+        assert_eq!(count(&graph, &out, RoutingStyle::Polyline), 0);
+        graph.edges[1].source = NodeId(2).into();
+        assert_eq!(count(&graph, &out, RoutingStyle::Polyline), 1);
+    }
+
+    #[test]
+    fn counts_near_collinear_crossings_with_rounded_zero_determinants() {
+        let scale = 2.0_f64.powi(28);
+        let (graph, out) = drawing(vec![
+            route(&[(0.0, 0.0), (scale, scale - 1.0)], Axis::Horizontal),
+            route(&[(scale - 1.0, scale - 2.0), (1.0, 1.0)], Axis::Horizontal),
+        ]);
+        assert_eq!(count(&graph, &out, RoutingStyle::Polyline), 1);
     }
 
     #[test]
@@ -790,7 +595,7 @@ mod tests {
     }
 
     #[test]
-    fn band_binning_meters_inner_band_loop_work() {
+    fn crossing_index_meters_sparse_geometry_and_queries() {
         use crate::WorkControl;
 
         struct Meter {
@@ -811,8 +616,7 @@ mod tests {
             }
         }
 
-        // Many tiny horizontal segments establish many bands, while tall vertical segments
-        // span all bands; the first band-counting loop must charge proportional work.
+        // Many short horizontal segments share a scene with tall but disjoint vertical segments.
         let mut edges = Vec::new();
         for i in 0..64 {
             let y = i as f64 * 10.0;

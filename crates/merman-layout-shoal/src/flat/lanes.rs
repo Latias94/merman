@@ -12,7 +12,7 @@ use crate::{
 };
 use std::borrow::Cow;
 
-const PRECISION: LayoutError = LayoutError::InvalidInput("layout exceeds coordinate precision");
+const PRECISION: LayoutError = LayoutError::Precision("layout exceeds coordinate precision");
 
 #[derive(Clone, Copy)]
 pub(crate) struct Column {
@@ -417,7 +417,7 @@ fn place(columns: &[Column], spans: &[[f64; 2]], work: &mut Work<'_>) -> LayoutR
         let first = result.span;
         result.span += width;
         if !result.span.is_finite() || (width != 0.0 && result.span <= first) {
-            return Err(LayoutError::InvalidInput(
+            return Err(LayoutError::Precision(
                 "swimlane width exceeds coordinate precision",
             ));
         }
@@ -1151,7 +1151,7 @@ mod tests {
         assert_eq!(placement.content, placement.shells);
         assert!(matches!(
             place(&[column(2.0_f64.powi(54)), column(1.0)], &spans, &mut work),
-            Err(LayoutError::InvalidInput(_))
+            Err(LayoutError::Precision(_))
         ));
     }
 }

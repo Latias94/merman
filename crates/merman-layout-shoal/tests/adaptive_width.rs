@@ -147,6 +147,22 @@ fn narrow_horizontal_flow_turns_without_rotating_boxes_or_physical_ports() {
 }
 
 #[test]
+fn flat_width_floor_uses_the_same_measurements_as_natural_placement() {
+    let mut graph = graph(4, size(12.0, 160.0));
+    graph.direction = Direction::Right;
+    graph.edges = vec![edge(0, 1), edge(1, 2), edge(2, 3)];
+    for node in &mut graph.nodes {
+        node.flow_relative_axis = Some(Axis::Vertical);
+    }
+    let mut options = Options::default();
+    options.spacing.rank = 12.0;
+    let natural = layout(&graph, &options).unwrap();
+    assert!(natural.bounds.width < 160.0);
+    options.width_policy = fit(natural.bounds.width + 1.0, true, false);
+    assert_eq!(layout(&graph, &options).unwrap(), natural);
+}
+
+#[test]
 fn horizontal_turn_preserves_explicit_crossed_group_direction_and_stitches() {
     let mut graph = graph(7, size(120.0, 36.0));
     graph.direction = Direction::Left;
@@ -908,7 +924,7 @@ fn width_trials_share_budget_and_cancel_without_poisoning_scratch() {
 }
 
 #[test]
-fn invalid_width_parameters_keep_grid_validation_independent() {
+fn fit_width_only_admits_finite_width_parameters() {
     let graph = graph(1, size(100.0, 40.0));
     let mut options = Options::default();
     for (max_width, turn_breakpoint) in [
@@ -929,11 +945,7 @@ fn invalid_width_parameters_keep_grid_validation_independent() {
         );
     }
     options.width_policy = fit(100.0, false, false);
-    options.grid_quantum = Some(1.0);
-    assert_eq!(
-        layout(&graph, &options),
-        Err(LayoutError::Unsupported("grid layout")),
-    );
+    assert_eq!(layout(&graph, &options).unwrap().bounds.width, 100.0);
 }
 
 #[test]

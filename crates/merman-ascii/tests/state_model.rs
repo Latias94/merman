@@ -65,6 +65,7 @@ fn direct_state_node(
         dir: None,
         explicit_dir: None,
         padding: None,
+        padding_is_parser_default: false,
         rx: None,
         ry: None,
         shape: shape.to_string(),

@@ -64,6 +64,7 @@ pub struct C4PaintedShaft {
 pub struct C4ShoalSvgRoutes<'a> {
     pub(super) routes: &'a C4RoutedGeometry,
     pub(super) shafts: Option<&'a [C4PaintedShaft]>,
+    pub(super) viewport_padding: Option<[f64; 2]>,
 }
 
 impl<'a> C4ShoalSvgRoutes<'a> {
@@ -71,7 +72,13 @@ impl<'a> C4ShoalSvgRoutes<'a> {
         Self {
             routes,
             shafts: Some(shafts),
+            viewport_padding: None,
         }
+    }
+
+    pub const fn with_viewport_padding(mut self, padding: Option<[f64; 2]>) -> Self {
+        self.viewport_padding = padding;
+        self
     }
 }
 
@@ -80,6 +87,7 @@ impl<'a> From<&'a C4RoutedGeometry> for C4ShoalSvgRoutes<'a> {
         Self {
             routes,
             shafts: None,
+            viewport_padding: None,
         }
     }
 }

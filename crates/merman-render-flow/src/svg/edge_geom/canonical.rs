@@ -7,6 +7,7 @@ use merman_render_core::{
     graph_layout::contour,
     route_paint,
     route_types::{Endpoint, RoutePoint},
+    theme_svg::edge_label_background::backplate_footprint,
 };
 use rustc_hash::FxHashSet;
 use std::borrow::Cow;
@@ -19,6 +20,9 @@ fn obstacles(ctx: &FlowchartRenderCtx<'_>) -> Vec<(kurbo::Rect, route_paint::Obs
     let label_box = |label: &merman_render_core::LayoutLabel| {
         kurbo::Rect::from_center_size((label.x, label.y), (label.width, label.height))
     };
+    let swimlane_backing = ctx
+        .swimlane_direction
+        .map(|_| super::super::swimlane::label_backing(ctx));
     boxes.extend(layout.nodes.iter().enumerate().map(|(index, node)| {
         (
             kurbo::Rect::from_center_size((node.x, node.y), (node.width, node.height)),
@@ -35,8 +39,9 @@ fn obstacles(ctx: &FlowchartRenderCtx<'_>) -> Vec<(kurbo::Rect, route_paint::Obs
         super::super::types::FlowchartLayoutEdgeRef::in_layout_order(layout).filter_map(
             |(key, edge)| {
                 edge.label().map(|label| {
+                    let bounds = label_box(label);
                     (
-                        label_box(label),
+                        swimlane_backing.map_or(bounds, |backing| backing.footprint(bounds)),
                         ObstacleOwner::EdgeLabel(key.semantic_index()),
                     )
                 })
@@ -248,12 +253,13 @@ fn prepare<'a>(
                         (label.x + ctx.tx - origin_x, label.y + ctx.ty - origin_y),
                         (label.width, label.height),
                     );
-                    ctx.native.map_or(bounds, |native| {
-                        merman_render_core::theme_svg::edge_label_background::backplate_footprint(
-                            bounds,
-                            native.form.edge_label_bg,
-                        )
-                    })
+                    if ctx.swimlane_direction.is_some() {
+                        super::super::swimlane::label_backing(ctx).footprint(bounds)
+                    } else {
+                        ctx.native.map_or(bounds, |native| {
+                            backplate_footprint(bounds, native.form.edge_label_bg)
+                        })
+                    }
                 })),
         )
     };

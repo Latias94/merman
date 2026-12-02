@@ -21,6 +21,8 @@ use crate::{
 };
 use indexmap::IndexMap;
 use merman_model::families::flowchart::{FlowEdge, FlowchartModel};
+#[cfg(feature = "layout-shoal")]
+use merman_render_core::layout_work::OperationLayoutWorkControl;
 use merman_render_core::{Error, Result, config, mermaid_style, resources, text};
 use rustc_hash::FxHashMap;
 #[cfg(feature = "layout-grid")]
@@ -305,6 +307,8 @@ pub struct FlowchartEdgeStylePlan {
     edges: FxHashMap<String, PreparedEdgeStyles>,
     edge_occurrences: Vec<PreparedEdgeStyles>,
     structural_path_styles: Vec<FlowchartStructuralEdgePathStyle>,
+    #[cfg(feature = "layout-shoal")]
+    shoal_path_sources: OnceCell<FlowchartEdgePathSourceFacets>,
     #[cfg(test)]
     parsed_class_declaration_count: usize,
 }
@@ -470,6 +474,8 @@ impl FlowchartEdgeStylePlan {
             edges: prepared_edges,
             edge_occurrences: prepared_edge_occurrences,
             structural_path_styles: Vec::new(),
+            #[cfg(feature = "layout-shoal")]
+            shoal_path_sources: OnceCell::new(),
             #[cfg(test)]
             parsed_class_declaration_count,
         })
@@ -509,12 +515,53 @@ impl FlowchartEdgeStylePlan {
         work: &resources::OperationWorkMeter,
     ) -> Result<()> {
         let occurrence = self.occurrence(key)?;
+        #[cfg(feature = "layout-shoal")]
+        if self.shoal_path_sources.get().is_some() {
+            return Ok(());
+        }
         if occurrence.path_sources.get().is_some() {
             return Ok(());
         }
+        let sources = self.resolve_path_sources(html_labels, edges_group, nested_root, || {
+            work.charge(1).map_err(Into::into)
+        })?;
+        let _ = occurrence.path_sources.set(sources);
+        Ok(())
+    }
+
+    /// Bind native Shoal paths before layout so routing and paint share the same cascade.
+    #[cfg(feature = "layout-shoal")]
+    #[doc(hidden)]
+    pub fn bind_shoal_path_sources(
+        &self,
+        compatibility: &FlowchartCompatibilityBinding,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<()> {
+        if self.structural_path_styles.is_empty() || self.shoal_path_sources.get().is_some() {
+            return Ok(());
+        }
+        let html_labels = compatibility.html_labels;
+        // Shoal Flowchart and Agentflow emit edges in the top-level `.edgePaths` group. In
+        // SVG-label hand-drawn mode classDef shape selectors only target nodes and clusters.
+        let sources = if !html_labels && compatibility.look.is_hand_drawn() {
+            FlowchartEdgePathSourceFacets::default()
+        } else {
+            self.resolve_path_sources(html_labels, false, false, || work.charge_adapter(1))?
+        };
+        let _ = self.shoal_path_sources.set(sources);
+        Ok(())
+    }
+
+    fn resolve_path_sources(
+        &self,
+        html_labels: bool,
+        edges_group: bool,
+        nested_root: bool,
+        mut charge: impl FnMut() -> Result<()>,
+    ) -> Result<FlowchartEdgePathSourceFacets> {
         let mut sources = FlowchartEdgePathSourceFacets::default();
         for style in &self.structural_path_styles {
-            work.charge(1)?;
+            charge()?;
             if !style.matches_path(html_labels, edges_group, nested_root) {
                 continue;
             }
@@ -525,8 +572,7 @@ impl FlowchartEdgeStylePlan {
                 sources.stroke_width_value = style.facets.stroke_width_value;
             }
         }
-        let _ = occurrence.path_sources.set(sources);
-        Ok(())
+        Ok(sources)
     }
 
     #[cfg(test)]
@@ -569,11 +615,10 @@ impl FlowchartEdgeStylePlan {
                 key.semantic_index()
             ),
         })?;
-        if let Some(source) = occurrence
-            .path_sources
-            .get()
-            .filter(|source| !source.stroke_width.is_absent())
-        {
+        let path_sources = occurrence.path_sources.get();
+        #[cfg(feature = "layout-shoal")]
+        let path_sources = self.shoal_path_sources.get().or(path_sources);
+        if let Some(source) = path_sources.filter(|source| !source.stroke_width.is_absent()) {
             // Generated class rules are important, but important declarations emitted directly
             // on the path retain inline specificity. Unknown winners must stay unbounded.
             resolved = match occurrence.artifact.emission.edge_important_stroke_width() {

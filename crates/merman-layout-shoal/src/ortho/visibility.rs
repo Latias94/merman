@@ -8,22 +8,16 @@ pub(super) use grid::{Grid, GridBuild, GridQuery, Node};
 use super::{OrthoSegment, project, sort, zero};
 use crate::geom::{Bvh, BvhEntry};
 use crate::model::{Axis, Point, Rect};
-use crate::work::{LayoutError, LayoutResult, Work, WorkError, reserved};
+use crate::work::{LayoutError, LayoutResult, Work, WorkError, push, reserved};
 use std::ops::ControlFlow::{Break, Continue};
 
 impl Bounds {
     pub(super) fn new(rect: Rect) -> LayoutResult<Self> {
-        let b = Self::of(rect);
-        let b = Self {
+        let b = Self::checked_rect(rect)?;
+        Ok(Self {
             x: b.x.map(zero),
             y: b.y.map(zero),
-        };
-        if rect.width < 0.0 || rect.height < 0.0 || !b.finite() {
-            return Err(LayoutError::InvalidInput(
-                "invalid orthogonal routing rectangle",
-            ));
-        }
-        Ok(b)
+        })
     }
 
     pub(super) fn contains(self, point: Point) -> bool {
@@ -71,9 +65,7 @@ impl Obstacles {
                     work.visit(1)?;
                     let r = Bounds::new(r)?.pad(margin);
                     if !r.finite() {
-                        return Err(LayoutError::InvalidInput(
-                            "orthogonal obstacle halo overflow",
-                        ));
+                        return Err(LayoutError::Precision("orthogonal obstacle halo overflow"));
                     }
                     if r.has_area() {
                         rects.push(r);
@@ -152,15 +144,15 @@ impl Obstacles {
             b = b.union(root);
         }
         let outer = b.pad(margin);
+        let expand = |[lo, hi]: [f64; 2], [padded_lo, padded_hi]: [f64; 2]| {
+            [
+                padded_lo.min(lo.next_down()).max(-f64::MAX),
+                padded_hi.max(hi.next_up()).min(f64::MAX),
+            ]
+        };
         let bounds = Bounds {
-            x: [
-                outer.x[0].min(b.x[0].next_down()),
-                outer.x[1].max(b.x[1].next_up()),
-            ],
-            y: [
-                outer.y[0].min(b.y[0].next_down()),
-                outer.y[1].max(b.y[1].next_up()),
-            ],
+            x: expand(b.x, outer.x),
+            y: expand(b.y, outer.y),
         };
         bounds.finite().then_some(bounds)
     }
@@ -229,6 +221,34 @@ impl Obstacles {
             })
         })?;
         Ok(result.is_continue().then_some(span))
+    }
+
+    /// Collects the open interiors that cut either parallel side of a routing frame.
+    fn frame_blockers(
+        &self,
+        bounds: Bounds,
+        axis: Axis,
+        blocked: &mut [Vec<[f64; 2]>; 2],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        let ([min, max], sides) = bounds.project(axis);
+        let _ = self.rects.visit(|entry| -> LayoutResult<_> {
+            work.visit(1)?;
+            let rect = match entry {
+                BvhEntry::Node(rect) | BvhEntry::Item(&rect) => rect,
+            };
+            let ([a, b], [lo, hi]) = rect.project(axis);
+            let cuts = sides.map(|fixed| a < max && min < b && lo < fixed && fixed < hi);
+            if matches!(entry, BvhEntry::Item(_)) {
+                for (list, cut) in blocked.iter_mut().zip(cuts) {
+                    if cut {
+                        push(list, [a, b])?;
+                    }
+                }
+            }
+            Ok(Continue(cuts[0] || cuts[1]))
+        })?;
+        Ok(())
     }
 
     pub(super) fn has_blockers(&self) -> bool {

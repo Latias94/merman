@@ -1,17 +1,31 @@
 use super::*;
 use crate::environment::RenderEnvironment;
 use crate::svg::SvgRenderOptions;
-use crate::{LayoutAdaptation, LayoutOptions, family};
+use crate::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+use crate::{LayoutOptions, family};
 use merman_core::{MermaidEngine, ParseOptions};
 
 fn render(source: &str, options: &LayoutOptions) -> (ArchitectureDiagramLayout, String) {
     let source = format!("---\nconfig:\n  layout: shoal\n---\n{source}");
+    render_with_theme(&source, options, None)
+}
+
+fn render_with_theme(
+    source: &str,
+    options: &LayoutOptions,
+    theme: Option<NativeTheme>,
+) -> (ArchitectureDiagramLayout, String) {
     let parsed = MermaidEngine::new()
-        .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
         .unwrap()
         .unwrap()
         .into_presentation();
-    let session = RenderEnvironment::deterministic().begin_session().unwrap();
+    let environment = RenderEnvironment::deterministic();
+    let session = match theme {
+        Some(theme) => environment.begin_session_with_native_theme(theme),
+        None => environment.begin_session(),
+    }
+    .unwrap();
     let artifact = family::prepare(&parsed, options, session).unwrap();
     let json = artifact.layout_json().unwrap();
     let layout = serde_json::from_value(json["layout"]["ArchitectureDiagram"].clone()).unwrap();
@@ -19,6 +33,186 @@ fn render(source: &str, options: &LayoutOptions) -> (ArchitectureDiagramLayout, 
         .render_svg(&SvgRenderOptions::default(), &Default::default())
         .unwrap();
     (layout, svg.svg().to_owned())
+}
+
+fn view_box(svg: &str) -> svgtypes::ViewBox {
+    roxmltree::Document::parse(svg)
+        .unwrap()
+        .root_element()
+        .attribute("viewBox")
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn classic_zero_padding_leaves_a_turn_aisle_for_a_marked_same_side_edge() {
+    let (layout, _) = render_with_theme(
+        "---\nconfig:\n  layout: shoal\n  architecture: {padding: 0}\n---\n\
+         architecture-beta\n\
+         group g\n\
+         service a(server) in g\n\
+         service b(server) in g\n\
+         a:R --> R:b\n",
+        &LayoutOptions::default(),
+        None,
+    );
+    let [a, b, group] = layout.nodes.as_slice() else {
+        panic!("expected two services and their group");
+    };
+    let points = &layout.edges[0].points;
+    assert_eq!(points.first().unwrap().x, a.x + a.width);
+    assert_eq!(points.last().unwrap().x, b.x + b.width);
+    assert!(points.iter().any(|p| p.x > b.x + b.width));
+    assert!(points.iter().all(|p| {
+        p.x >= group.x
+            && p.x <= group.x + group.width
+            && p.y >= group.y
+            && p.y <= group.y + group.height
+    }));
+}
+
+#[test]
+fn explicit_zero_node_separation_uses_the_grid_minimum() {
+    let gap = |separation| {
+        let (layout, _) = render_with_theme(
+            &format!(
+                "---\nconfig:\n  layout: shoal\n  architecture: {{nodeSeparation: {separation}}}\n---\n\
+                 architecture-beta\nservice a(server)\nservice b(server)\na:B -- T:b\n"
+            ),
+            &LayoutOptions::default(),
+            None,
+        );
+        let [a, b] = layout.nodes.as_slice() else {
+            panic!("expected two services");
+        };
+        b.y - (a.y + a.height)
+    };
+    let (zero, one) = (gap(0), gap(1));
+    assert!(zero > 0.0 && zero <= one, "zero={zero}, one={one}");
+}
+
+#[test]
+fn tall_intra_group_caption_stays_inside_its_group_and_ancestors() {
+    let caption = "wrapped label words ".repeat(40);
+    let (layout, _) = render(
+        &format!(
+            "architecture-beta\n\
+             group outer(cloud)[Parent]\n\
+             group inner(cloud)[Owner] in outer\n\
+             service a(server) in inner\n\
+             service b(server) in inner\n\
+             a:R -[{caption}]-> L:b\n"
+        ),
+        &LayoutOptions::default(),
+    );
+    let label = layout.edges[0].label.as_ref().unwrap();
+    assert!(label.height > 300.0, "caption must wrap into tall text");
+    let (top, bottom) = (label.y - label.height / 2.0, label.y + label.height / 2.0);
+    for id in ["inner", "outer"] {
+        let scope = layout.nodes.iter().find(|node| node.id == id).unwrap();
+        assert!(
+            scope.y <= top && bottom <= scope.y + scope.height,
+            "{id}={scope:?}, label={label:?}"
+        );
+    }
+}
+
+#[test]
+fn stacked_tall_self_loop_backplates_stay_inside_zero_padding_owner_and_ancestors() {
+    let theme = NativeTheme::new(
+        ThemeCompiler::new()
+            .compile_preset(BuiltinPreset::Studio, None)
+            .unwrap(),
+    );
+    let caption = "wrapped label words ".repeat(40);
+    let rect = |node: roxmltree::Node<'_, '_>| {
+        let [x, y, width, height]: [f64; 4] =
+            ["x", "y", "width", "height"].map(|key| node.attribute(key).unwrap().parse().unwrap());
+        kurbo::Rect::from_origin_size((x, y), (width, height))
+    };
+    for count in [1, 2] {
+        let edges = format!("a:R -[{caption}]-> R:a\n").repeat(count);
+        let (_, svg) = render_with_theme(
+            &format!(
+                "---\nconfig:\n  layout: shoal\n  architecture: {{padding: 0}}\n---\n\
+                 architecture-beta\n\
+                 group outer(cloud)[Parent]\n\
+                 group inner(cloud)[Owner] in outer\n\
+                 service a(server) in inner\n\
+                 {edges}"
+            ),
+            &LayoutOptions::default(),
+            Some(theme.clone()),
+        );
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let backplates: Vec<_> = doc
+            .descendants()
+            .filter(|node| node.attribute("data-et") == Some("edge-label"))
+            .map(|label| {
+                let anchor: svgtypes::Transform =
+                    label.attribute("transform").unwrap().parse().unwrap();
+                let plate = label
+                    .descendants()
+                    .find(|node| {
+                        node.has_tag_name("rect") && node.attribute("class") == Some("background")
+                    })
+                    .unwrap();
+                rect(plate) + kurbo::Vec2::new(anchor.e, anchor.f)
+            })
+            .collect();
+        assert_eq!(backplates.len(), count);
+        for pair in backplates.windows(2) {
+            assert!(
+                pair[0].y1 < pair[1].y0 || pair[1].y1 < pair[0].y0,
+                "{pair:?}"
+            );
+        }
+        for id in ["inner", "outer"] {
+            let group = doc
+                .descendants()
+                .find(|node| {
+                    node.attribute("data-et") == Some("cluster")
+                        && node.attribute("data-id") == Some(id)
+                })
+                .unwrap();
+            let frame = rect(group);
+            for &ink in &backplates {
+                assert!(
+                    ink.height() > 300.0,
+                    "caption must wrap into a tall backplate"
+                );
+                assert_eq!(frame.union(ink), frame, "{id}={frame:?}, backplate={ink:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn asymmetric_titles_keep_service_centers_and_horizontal_ports_aligned() {
+    let (layout, _) = render(
+        "architecture-beta\n\
+         service left(server)[Title above]\n\
+         service right(server)[Title below]\n\
+         service lower(server)\n\
+         left:R --> L:right\n\
+         left:B -- T:lower\n",
+        &LayoutOptions::default(),
+    );
+    let left = &layout.nodes[0];
+    let right = &layout.nodes[1];
+    let center_y = left.y + left.height / 2.0;
+    assert!((right.y + right.height / 2.0 - center_y).abs() < 1e-7);
+    let route = &layout.edges[0].points;
+    let start = route.first().unwrap();
+    let end = route.last().unwrap();
+    assert!((start.x - left.x - left.width).abs() < 1e-7);
+    assert!((end.x - right.x).abs() < 1e-7);
+    assert!((start.y - center_y).abs() < 1e-7);
+    assert!((end.y - center_y).abs() < 1e-7);
+    let vertical = &layout.edges[1].points;
+    assert!((vertical.first().unwrap().y - left.y - left.height).abs() < 1e-7);
+    assert!((vertical.last().unwrap().y - layout.nodes[2].y).abs() < 1e-7);
 }
 
 #[test]
@@ -100,21 +294,160 @@ fn fit_width_reserves_both_sides_of_the_emitted_viewport() {
     );
     assert_eq!(layout.nodes[0].x, layout.nodes[1].x);
     assert_ne!(layout.nodes[0].y, layout.nodes[1].y);
-    let document = roxmltree::Document::parse(&svg).unwrap();
-    let view_box: svgtypes::ViewBox = document
-        .root_element()
-        .attribute("viewBox")
-        .unwrap()
-        .parse()
-        .unwrap();
+    let view_box = view_box(&svg);
     assert!(view_box.w <= options.container_width, "{view_box:?}");
 }
 
 #[test]
-fn fit_width_folds_nested_shelves_and_preserves_the_junction_spine() {
-    let theme = crate::theme::ThemeCompiler::new()
-        .compile_preset(crate::theme::BuiltinPreset::Blueprint, None)
-        .unwrap();
+fn classic_fit_width_wraps_for_the_painted_iconless_service_stroke() {
+    let source = "\
+---
+config:
+  layout: shoal
+  architecture: {iconSize: 80, idealEdgeLengthMultiplier: 1, padding: 0}
+  themeVariables: {archGroupBorderWidth: 2px}
+---
+architecture-beta
+service a
+service b
+";
+    for (width, wraps) in [(240.0, true), (242.0, false)] {
+        let options = LayoutOptions::headless_svg_defaults()
+            .with_adaptation(LayoutAdaptation::FitWidth)
+            .with_container_size(width, 600.0);
+        let (layout, svg) = render_with_theme(source, &options, None);
+        let [a, b] = layout.nodes.as_slice() else {
+            panic!("expected two services");
+        };
+        assert_eq!((a.width, b.width), (80.0, 80.0));
+        assert_eq!(a.x == b.x, wraps);
+        assert_eq!(a.y != b.y, wraps);
+        let view = view_box(&svg);
+        assert_eq!(view.w, if wraps { 82.0 } else { 242.0 }, "{view:?}");
+    }
+}
+
+#[test]
+fn classic_fit_width_reserves_the_painted_outer_edge_stroke() {
+    let source = "\
+---
+config:
+  layout: shoal
+  architecture: {iconSize: 80, idealEdgeLengthMultiplier: 1, padding: 0}
+  themeVariables: {archEdgeWidth: 12px}
+---
+architecture-beta
+service a(server)
+service b(server)
+b:R -- R:b
+";
+    for (width, wraps) in [(251.0, true), (252.0, true), (258.0, false)] {
+        let options = LayoutOptions::headless_svg_defaults()
+            .with_adaptation(LayoutAdaptation::FitWidth)
+            .with_container_size(width, 600.0);
+        let (layout, svg) = render_with_theme(source, &options, None);
+        let [a, b] = layout.nodes.as_slice() else {
+            panic!("expected two services");
+        };
+        assert_eq!(a.x == b.x, wraps);
+        assert_eq!(a.y != b.y, wraps);
+        let view = view_box(&svg);
+        assert_eq!(view.w, if wraps { 98.0 } else { 258.0 }, "{view:?}");
+        assert!(view.w <= width, "{view:?}");
+    }
+}
+
+#[test]
+fn paper_cut_fit_width_wraps_when_painted_services_exceed_the_viewport() {
+    let theme = NativeTheme::new(
+        ThemeCompiler::new()
+            .compile_preset(BuiltinPreset::PaperCut, None)
+            .unwrap(),
+    );
+    let options = LayoutOptions::headless_svg_defaults()
+        .with_adaptation(LayoutAdaptation::FitWidth)
+        .with_container_size(212.0, 600.0);
+    let (layout, svg) = render_with_theme(
+        "---\nconfig:\n  layout: shoal\n  architecture: {iconSize: 80}\n---\n\
+         architecture-beta\nservice a(server)\nservice b(server)\n",
+        &options,
+        Some(theme),
+    );
+    let [a, b] = layout.nodes.as_slice() else {
+        panic!("expected two services");
+    };
+    let view = view_box(&svg);
+    assert!(view.w <= options.container_width, "{view:?}");
+    assert_eq!((a.width, b.width), (80.0, 80.0));
+    assert_eq!(a.x, b.x);
+    assert_ne!(a.y, b.y);
+}
+
+#[test]
+fn native_fit_width_keeps_the_compact_row_and_preserves_authored_size_and_padding() {
+    let theme = NativeTheme::new(
+        ThemeCompiler::new()
+            .compile_json(
+                br#"{"schema_version":2,"extends":"blueprint","appearances":{"dark":{"canvas":{"padding_px":10}}}}"#,
+                None,
+            )
+            .unwrap(),
+    );
+    let options = LayoutOptions::headless_svg_defaults()
+        .with_adaptation(LayoutAdaptation::FitWidth)
+        .with_container_size(192.0, 600.0);
+    for (authored, diagram_padding) in [(false, 12.0), (true, 26.0)] {
+        let architecture = if authored {
+            "  architecture: {iconSize: 80, padding: 26}\n"
+        } else {
+            ""
+        };
+        let (layout, svg) = render_with_theme(
+            &format!(
+                "---\nconfig:\n  layout: shoal\n{architecture}---\n\
+                 architecture-beta\nservice a(server)\nservice b(server)\n"
+            ),
+            &options,
+            Some(theme.clone()),
+        );
+        let [a, b] = layout.nodes.as_slice() else {
+            panic!("expected two services");
+        };
+        if authored {
+            assert_eq!(a.width, 80.0);
+            assert_eq!(a.x, b.x);
+            assert_ne!(a.y, b.y);
+        } else {
+            assert!([56.0, 48.0].contains(&a.width));
+            assert_ne!(a.x, b.x);
+            assert_eq!(a.y, b.y);
+        }
+        assert_eq!(a.width, b.width);
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let card = document
+            .descendants()
+            .find(|node| node.attribute("class") == Some("architecture-native-service-card"))
+            .unwrap();
+        let width: f64 = card.attribute("width").unwrap().parse().unwrap();
+        let stroke: f64 = card.attribute("stroke-width").unwrap().parse().unwrap();
+        assert_eq!(width, a.width);
+        let min_x = a.x.min(b.x);
+        let max_x = a.x.max(b.x) + width;
+        let view_box = view_box(&svg);
+        let total_padding = diagram_padding + 10.0 + stroke / 2.0;
+        assert!((min_x - view_box.x - total_padding).abs() < 1e-7);
+        assert!((view_box.x + view_box.w - max_x - total_padding).abs() < 1e-7);
+        assert!(view_box.w <= options.container_width, "{view_box:?}");
+    }
+}
+
+#[test]
+fn fit_width_preserves_the_junction_spine_and_side_by_side_shelves() {
+    let theme = NativeTheme::new(
+        ThemeCompiler::new()
+            .compile_preset(BuiltinPreset::Blueprint, None)
+            .unwrap(),
+    );
     let options = LayoutOptions::headless_svg_defaults()
         .with_adaptation(LayoutAdaptation::FitWidth)
         .with_container_size(420.0, 600.0);
@@ -132,24 +465,9 @@ fn fit_width_folds_nested_shelves_and_preserves_the_junction_spine() {
             ),
         ),
     ] {
-        let parsed = MermaidEngine::new()
-            .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
-            .unwrap()
-            .unwrap();
-        let session = RenderEnvironment::deterministic()
-            .begin_session_with_native_theme(crate::theme::NativeTheme::new(theme.clone()))
-            .unwrap();
-        let rendered = family::prepare(parsed.presentation(), &options, session)
-            .unwrap()
-            .render_svg(&SvgRenderOptions::default(), &Default::default())
-            .unwrap();
-        let doc = roxmltree::Document::parse(rendered.svg()).unwrap();
-        let view_box: svgtypes::ViewBox = doc
-            .root_element()
-            .attribute("viewBox")
-            .unwrap()
-            .parse()
-            .unwrap();
+        let (layout, rendered) = render_with_theme(source, &options, Some(theme.clone()));
+        let doc = roxmltree::Document::parse(&rendered).unwrap();
+        let view_box = view_box(&rendered);
         assert!(view_box.w <= options.container_width, "{id}: {view_box:?}");
         if id == "S92" {
             let at = |id| {
@@ -165,6 +483,76 @@ fn fit_width_folds_nested_shelves_and_preserves_the_junction_spine() {
             assert!(spine.windows(2).all(|p| p[0].f < p[1].f));
             assert!(spine.iter().all(|p| (p.e - spine[2].e).abs() < 1e-6));
             assert!(at("j1").e > spine[2].e);
+            let cluster = |id| layout.nodes.iter().find(|node| node.id == id).unwrap();
+            let (app, data) = (cluster("app"), cluster("data"));
+            assert!(app.x + app.width < data.x, "{id}: {view_box:?}");
+            assert!(data.y < app.y + app.height, "{id}: {view_box:?}");
+            assert!(view_box.h < 820.0, "{id}: {view_box:?}");
         }
+    }
+}
+
+#[test]
+fn stacked_tall_self_loops_stay_inside_group_with_vertical_chain() {
+    let long_label = vec!["wrapped label words"; 40].join(" ");
+    let source = format!(
+        "---\nconfig:\n  layout: shoal\n  architecture:\n    padding: 0\n---\n\
+         architecture-beta\n\
+         group outer(cloud)[Outer]\n\
+         group inner(cloud)[Inner] in outer\n\
+         service a(server)[A] in inner\n\
+         service b0(server)[B0] in inner\n\
+         service b1(server)[B1] in inner\n\
+         service b2(server)[B2] in inner\n\
+         a:B --> T:b0\n\
+         b0:B --> T:b1\n\
+         b1:B --> T:b2\n\
+         a:R -[{long_label}]-> R:a\n\
+         a:R -[{long_label}]-> R:a\n"
+    );
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    let (layout, rendered) = render_with_theme(
+        &source,
+        &LayoutOptions::default(),
+        Some(NativeTheme::new(theme)),
+    );
+    let inner = layout
+        .nodes
+        .iter()
+        .find(|node| node.id == "inner")
+        .expect("inner group");
+    let outer = layout
+        .nodes
+        .iter()
+        .find(|node| node.id == "outer")
+        .expect("outer group");
+    let inner_bottom = inner.y + inner.height;
+    let outer_bottom = outer.y + outer.height;
+    let doc = roxmltree::Document::parse(&rendered).unwrap();
+    let label_bottoms: Vec<f64> = doc
+        .descendants()
+        .filter(|node| node.attribute("data-et") == Some("edge-label"))
+        .map(|label| {
+            let anchor: svgtypes::Transform =
+                label.attribute("transform").unwrap().parse().unwrap();
+            let plate = label
+                .descendants()
+                .find(|node| {
+                    node.has_tag_name("rect") && node.attribute("class") == Some("background")
+                })
+                .unwrap();
+            anchor.f
+                + plate.attribute("y").unwrap().parse::<f64>().unwrap()
+                + plate.attribute("height").unwrap().parse::<f64>().unwrap()
+        })
+        .collect();
+    assert_eq!(label_bottoms.len(), 2);
+    for bottom in label_bottoms {
+        assert!(
+            bottom <= inner_bottom + 1.0 && bottom <= outer_bottom + 1.0,
+            "stacked self-loop label bottom {bottom} exceeds inner ({inner_bottom}) / outer ({outer_bottom})"
+        );
     }
 }

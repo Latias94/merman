@@ -27,6 +27,8 @@ struct Edge {
     id: String,
     points: String,
     path: BezPath,
+    centerline: Option<BezPath>,
+    has_end_marker: bool,
 }
 
 fn render(diagram: &str, style: &str, config: &str) -> Vec<Edge> {
@@ -70,6 +72,10 @@ fn render(diagram: &str, style: &str, config: &str) -> Vec<Edge> {
             id: node.attribute("data-id").unwrap().to_owned(),
             points: node.attribute("data-points").unwrap().to_owned(),
             path: BezPath::from_svg(node.attribute("d").unwrap()).unwrap(),
+            centerline: node
+                .attribute("data-merman-centerline")
+                .map(|d| BezPath::from_svg(d).unwrap()),
+            has_end_marker: node.attribute("marker-end").is_some(),
         })
         .collect::<Vec<_>>();
     edges.sort_unstable_by(|a, b| a.id.cmp(&b.id));
@@ -99,7 +105,12 @@ fn assert_linear(edges: &[Edge], orthogonal: bool, context: &str) {
     }
 }
 
-fn assert_styles(diagram: &str, config: &str, count: usize) -> (Vec<Edge>, Vec<Edge>, Vec<Edge>) {
+fn assert_styles(
+    diagram: &str,
+    config: &str,
+    count: usize,
+    sketch_reuses_route_knots: bool,
+) -> (Vec<Edge>, Vec<Edge>, Vec<Edge>) {
     let curved = render(diagram, "curved", config);
     let orthogonal = render(diagram, "orthogonal", config);
     let straight = render(diagram, "straight", config);
@@ -131,13 +142,34 @@ fn assert_styles(diagram: &str, config: &str, count: usize) -> (Vec<Edge>, Vec<E
         orthogonal[0].path.to_svg(),
         straight[0].path.to_svg(),
     );
-    assert!(
-        straight
-            .iter()
-            .zip(&sketch)
-            .all(|(a, b)| a.points == b.points),
-        "{diagram}: sketch must use the same route knots as straight"
-    );
+    if sketch_reuses_route_knots {
+        assert!(
+            straight
+                .iter()
+                .zip(&sketch)
+                .all(|(a, b)| a.points == b.points),
+            "{diagram}: sketch must use the same route knots as straight"
+        );
+    } else {
+        for edge in &sketch {
+            let centerline = edge.centerline.as_ref().expect("C4 sketch centerline");
+            let first = centerline.segments().next().unwrap();
+            let last = centerline.segments().last().unwrap();
+            assert!(
+                centerline
+                    .segments()
+                    .all(|seg| matches!(seg, PathSeg::Line(_)))
+            );
+            // This C4 relation leaves the source's bottom face and enters the target's right face.
+            assert!(axis_aligned(first) && first.end().y > first.start().y);
+            assert!(axis_aligned(last) && last.end().x < last.start().x);
+            assert!(
+                edge.has_end_marker,
+                "C4 sketch arrow missing on {}",
+                edge.id
+            );
+        }
+    }
     for edge in &sketch {
         assert!(
             edge.path
@@ -186,7 +218,7 @@ fn directed_families_receive_theme_routing_and_paint() {
         include_str!("fixtures/elk/usecase_crossings.mmd"),
     ];
     for diagram in diagrams {
-        let (curved, orthogonal, straight) = assert_styles(diagram, "", 9);
+        let (curved, orthogonal, straight) = assert_styles(diagram, "", 9, true);
         for (style, routes) in [("orthogonal", orthogonal), ("straight", straight)] {
             assert!(
                 curved.iter().zip(routes).any(|(a, b)| a.points != b.points),
@@ -201,7 +233,7 @@ fn directed_families_receive_theme_routing_and_paint() {
 fn swimlane_uses_theme_and_authored_default_for_route_projection() {
     let diagram = "swimlane-beta TB\nsubgraph Lane1\nA\nB\nend\nsubgraph Lane2\nC\nD\nend\nC inbound@--> B\nA cross@--> D\nA local@--> B\nD return@--> A\n";
     let config = "  swimlane:\n    lineHops: false\n";
-    let (_, _, straight) = assert_styles(diagram, config, 4);
+    let (_, _, straight) = assert_styles(diagram, config, 4, true);
     let overridden = render(
         diagram,
         "orthogonal",
@@ -224,21 +256,22 @@ fn fixed_grid_themes_allow_clear_diagonals_between_port_leads() {
         #[cfg(feature = "diagram-architecture")]
         (
             "architecture-beta\nservice a(server)[A]\nservice b(server)[B]\na:R --> T:b\n",
-            1,
+            true,
         ),
         #[cfg(feature = "diagram-block")]
         (
             "block\ncolumns 2\nA[\"A\"] space\nspace B[\"B\"]\nA --> B\n",
-            1,
+            true,
         ),
         #[cfg(feature = "diagram-c4")]
         (
-            "C4Context\nSystem(a, \"A\")\nSystem(b, \"B\")\nSystem(c, \"C\")\nRel(b, c, \"\")\n",
-            1,
+            "C4Context\nUpdateLayoutConfig($c4ShapeInRow=\"2\")\n\
+             System(a, \"A\")\nSystem(b, \"B\")\nSystem(c, \"C\")\nRel(b, c, \"\")\n",
+            false,
         ),
     ];
-    for (diagram, count) in diagrams {
-        let (_, _, straight) = assert_styles(diagram, "", count);
+    for (diagram, sketch_reuses_route_knots) in diagrams {
+        let (_, _, straight) = assert_styles(diagram, "", 1, sketch_reuses_route_knots);
         assert!(
             straight
                 .iter()
