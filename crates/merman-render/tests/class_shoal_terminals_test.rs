@@ -455,8 +455,9 @@ fn shoal_class_widens_only_tight_port_gaps_inside_the_namespace() {
     let group = layout
         .clusters
         .iter()
-        .find(|group| group.id == "Core")
+        .find(|group| group.id == "Core-namespace")
         .unwrap();
+    assert_eq!(group.title, "Core");
     let exit = group.y + group.height / 2.0;
     let mut fan: Vec<_> = layout
         .edges
