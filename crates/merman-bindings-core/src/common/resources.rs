@@ -427,17 +427,32 @@ pub fn analysis_options_with_resource_ceiling(
     ceiling_profile_id: &str,
     ceiling_overrides: &[(&str, usize)],
 ) -> Result<merman_analysis::AnalysisOptions, BindingError> {
+    analysis_options_with_resource_ceiling_and_profile(
+        options_json,
+        ceiling_profile_id,
+        ceiling_overrides,
+    )
+    .map(|(options, _)| options)
+}
+
+/// Prepares typed analysis options and their effective resource profile ID under an explicit host
+/// resource ceiling.
+#[cfg(feature = "analysis")]
+pub fn analysis_options_with_resource_ceiling_and_profile(
+    options_json: &[u8],
+    ceiling_profile_id: &str,
+    ceiling_overrides: &[(&str, usize)],
+) -> Result<(merman_analysis::AnalysisOptions, &'static str), BindingError> {
     let value = options_value_with_resource_ceiling(
         options_json,
         ceiling_profile_id,
         ceiling_overrides,
         &[],
     )?;
-    artifact_analysis_options(&parse_options_with_theme(
-        options_json,
-        value.view(),
-        &DEFAULT_ARTIFACT_SNAPSHOT,
-    )?)
+    let parsed = parse_options_with_theme(options_json, value.view(), &DEFAULT_ARTIFACT_SNAPSHOT)?;
+    let profile = binding_resource_profile(parsed.analysis.resources.as_ref())?;
+    let options = artifact_analysis_options(&parsed)?;
+    Ok((options, profile.id()))
 }
 
 fn options_value_with_resource_ceiling(

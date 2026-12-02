@@ -52,8 +52,6 @@ pub use catalog_contract::{
     RUNTIME_CATALOG_FIELD_IDENTIFIER_PATTERN, RUNTIME_CATALOG_IDENTIFIER_PATTERN,
     RUNTIME_CATALOG_MAX_SAFE_INTEGER,
 };
-#[cfg(feature = "analysis")]
-pub use common::analysis_options_with_resource_ceiling;
 pub use common::{
     BINDING_OPTIONS_SCHEMA_VERSION, BINDING_RESULT_PAYLOAD_VERSION,
     BindingCancellationErrorDetails, BindingDiagnosticErrorDetails, BindingDiagnosticSpan,
@@ -68,6 +66,10 @@ pub use common::{
     BindingErrorBody, BindingJsSafeResourceErrorDetails, DecodedOperationOptions,
     binding_error_details_json, binding_error_js_details_json, binding_error_js_payload_json_bytes,
     enforce_options_json_byte_budget, enforce_options_json_byte_len,
+};
+#[cfg(feature = "analysis")]
+pub use common::{
+    analysis_options_with_resource_ceiling, analysis_options_with_resource_ceiling_and_profile,
 };
 pub use engine::BindingEngine;
 #[cfg(feature = "svg")]
