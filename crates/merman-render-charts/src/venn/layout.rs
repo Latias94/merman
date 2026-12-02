@@ -3,14 +3,16 @@ use std::collections::{HashMap, HashSet};
 use indexmap::IndexMap;
 use merman_model::OperationPhase;
 use merman_model::families::venn::VennDiagramModel;
-use merman_render_core::{Bounds as LayoutBounds, Error, Result, resources::OperationWorkMeter};
+use merman_render_core::{Bounds as LayoutBounds, Result, resources::OperationWorkMeter};
 
 use super::config::VennConfigView;
 use super::model::{
     VennAreaLayout, VennCircleLayout, VennDiagramLayout, VennTextAreaLayout,
     VennTextDebugCellLayout, VennTextNodeLayout,
 };
-use super::solver::{VennArea, VennLayoutArea, VennLayoutOptions, compute_venn_layout};
+use super::solver::{
+    VennArea, VennLayoutArea, VennLayoutOptions, compute_venn_layout_with_work_meter,
+};
 
 const REFERENCE_WIDTH: f64 = 1600.0;
 
@@ -94,10 +96,8 @@ pub fn layout_venn_diagram_typed_with_work_meter(
             padding: cfg.padding,
             ..Default::default()
         };
-        work_meter.charge(venn_layout_work_units(&areas, &layout_options))?;
-        compute_venn_layout(&areas, &layout_options).map_err(|err| Error::InvalidModel {
-            message: err.to_string(),
-        })?
+        work_meter.charge(venn_layout_work_units(&areas))?;
+        compute_venn_layout_with_work_meter(&areas, &layout_options, work_meter)?
     };
 
     let areas = layout_areas
@@ -393,14 +393,10 @@ fn ensure_pairwise_subsets_for_layout(
     Ok(areas)
 }
 
-/// Estimates the typed Venn optimizer and geometry work before entering the
-/// source-backed layout kernel.
+/// Estimates expansion, simplex storage, and geometry before entering the layout kernel.
 ///
-/// Constrained MDS runs when the expanded list has at least eight areas. Its gradient and the
-/// final Nelder-Mead objective repeatedly inspect set pairs or areas. The estimate accounts for
-/// both passes with saturating arithmetic. Trusted callers of the raw kernel supply their own
-/// work policy.
-fn venn_layout_work_units(areas: &[VennArea], options: &VennLayoutOptions) -> usize {
+/// Greedy candidate generation, MDS, and loss evaluations are charged as they run.
+fn venn_layout_work_units(areas: &[VennArea]) -> usize {
     let singleton_ids = areas
         .iter()
         .filter(|area| area.sets.len() == 1)
@@ -413,35 +409,16 @@ fn venn_layout_work_units(areas: &[VennArea], options: &VennLayoutOptions) -> us
     // avoids allocating a second expanded vector solely for the preflight estimate.
     let area_count = areas.len().saturating_add(pair_count);
 
-    // Constrained MDS evaluates every unordered set pair once per gradient iteration and restart.
-    let mds_work = pair_count
-        .saturating_mul(options.max_iterations)
-        .saturating_mul(options.restarts);
+    let dimensions = set_count.saturating_mul(2);
+    let simplex_storage = dimensions.saturating_mul(dimensions.saturating_add(1));
 
-    // Nelder-Mead evaluates the loss several times per iteration and once for the initial
-    // simplex. The factor four covers the reflected/expanded/contracted/reduced branches while
-    // the simplex term covers the 2N+1 initial points.
-    let simplex_evaluations = set_count.saturating_mul(2).saturating_add(1);
-    let objective_evaluations = options
-        .max_iterations
+    // The intersection kernel charges its own work. Retain the cluster and containment estimate.
+    let geometry_work = pair_count
         .saturating_mul(4)
-        .saturating_add(simplex_evaluations);
-    let optimizer_loss_work = area_count.saturating_mul(objective_evaluations);
-
-    // Geometry and intersection-area construction run once after optimization. A set area with
-    // many members can inspect all member pairs, so include the sum of squared area arities and
-    // the pairwise cluster pass.
-    let intersection_work = areas.iter().fold(0usize, |total, area| {
-        total.saturating_add(area.sets.len().saturating_mul(area.sets.len()))
-    });
-    let geometry_work = intersection_work
-        .saturating_add(pair_count.saturating_mul(4))
         .saturating_add(set_count.saturating_mul(set_count));
 
     area_count
-        .saturating_add(pair_count)
-        .saturating_add(mds_work)
-        .saturating_add(optimizer_loss_work)
+        .saturating_add(simplex_storage)
         .saturating_add(geometry_work)
 }
 
@@ -457,6 +434,7 @@ fn canonical_pair(left: &str, right: &str) -> (String, String) {
 mod tests {
     use super::*;
     use merman_model::families::venn::{VennSubsetModel, VennTextNodeModel};
+    use merman_render_core::Error;
     use merman_render_core::resources::{RenderResourcePolicy, ResourceLimitId};
 
     fn subset(sets: &[&str], size: f64) -> VennSubsetModel {
@@ -570,6 +548,74 @@ mod tests {
         };
 
         assert_eq!(error.limit, "max_layout_work_units");
+        assert!(error.actual > error.max);
+    }
+
+    #[test]
+    fn three_singletons_and_three_pairs_do_not_pay_for_mds() {
+        let model = VennDiagramModel {
+            subsets: vec![
+                subset(&["A"], 12.0),
+                subset(&["B"], 10.0),
+                subset(&["C"], 8.0),
+                subset(&["A", "B"], 4.0),
+                subset(&["A", "C"], 3.0),
+                subset(&["B", "C"], 2.0),
+            ],
+            ..Default::default()
+        };
+        let meter = OperationWorkMeter::new(
+            RenderResourcePolicy::interactive()
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 14_999)
+                .unwrap(),
+        );
+        let layout = layout_venn_diagram_typed_with_work_meter(
+            &model,
+            None,
+            &serde_json::json!({}),
+            None,
+            &meter,
+        )
+        .unwrap();
+        assert_eq!(layout.areas.len(), 6);
+    }
+
+    #[test]
+    fn typed_layout_rejects_disjoint_greedy_scoring_after_optimizer_precharge() {
+        let model = VennDiagramModel {
+            subsets: (0..80)
+                .map(|index| subset(&[&format!("S{index}")], 1.0))
+                .collect(),
+            ..Default::default()
+        };
+        let areas: Vec<_> = model
+            .subsets
+            .iter()
+            .map(|subset| VennArea::new(subset.sets.clone(), subset.size))
+            .collect();
+        let precharge = venn_layout_work_units(&areas);
+        let pair_id_bytes =
+            (areas.len() - 1) * areas.iter().map(|area| area.sets[0].len()).sum::<usize>();
+        let meter = OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(
+                    ResourceLimitId::MaxLayoutWorkUnits,
+                    precharge + pair_id_bytes + 20_000,
+                )
+                .unwrap(),
+        );
+        let Error::ResourceLimitExceeded(error) = layout_venn_diagram_typed_with_work_meter(
+            &model,
+            None,
+            &serde_json::json!({}),
+            None,
+            &meter,
+        )
+        .unwrap_err() else {
+            panic!("expected greedy scoring to exhaust the remaining work budget");
+        };
+        assert_eq!(error.limit, "max_layout_work_units");
+        assert!(meter.used() > precharge + pair_id_bytes + 10_000);
         assert!(error.actual > error.max);
     }
 

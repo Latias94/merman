@@ -10,7 +10,9 @@ use merman_render_core::{
     layout_work::OperationLayoutWorkControl,
     resources::{OperationWorkMeter, PreparedTextRetainedReservation},
     svg_css::PreparedCommonCss,
-    svg_security::{SerializedMermaidNavigationHref, prepare_mermaid_navigation_href},
+    svg_security::{
+        MermaidNavigationSecurity, SerializedMermaidNavigationHref, prepare_mermaid_navigation_href,
+    },
     svg_xml::prepared_fragment::{FragmentEvent, visit as visit_prepared_fragment},
     text::{
         TextMeasurer, TextMetrics, TextStyle, WrapMode,
@@ -113,6 +115,7 @@ impl KanbanPreparedArtifact {
                     item.assigned.retained_bytes(),
                     item.ticket_link
                         .as_ref()
+                        .filter(|link| link._retained_text.is_none())
                         .and_then(|link| link.href.as_ref())
                         .map_or(0, |href| href.as_serialized_str().len()),
                 ]
@@ -273,49 +276,148 @@ impl KanbanPreparedItem {
 #[derive(Debug)]
 pub(crate) struct KanbanPreparedTicketLink {
     pub(crate) href: Option<SerializedMermaidNavigationHref>,
+    _retained_text: Option<PreparedTextRetainedReservation>,
 }
 
-fn replace_first_like_javascript(source: &str, search: &str, replacement: &str) -> String {
-    let Some(match_start) = source.find(search) else {
-        return source.to_string();
-    };
-    let match_end = match_start + search.len();
-    let prefix = &source[..match_start];
-    let suffix = &source[match_end..];
-    let mut result = String::with_capacity(source.len() + replacement.len());
-    result.push_str(prefix);
+#[derive(Clone, Copy)]
+struct TicketUrlPart<'a> {
+    text: &'a str,
+    serialized_upper_bound: usize,
+}
 
-    let mut cursor = 0usize;
-    while let Some(relative_dollar) = replacement[cursor..].find('$') {
-        let dollar = cursor + relative_dollar;
-        result.push_str(&replacement[cursor..dollar]);
-        match replacement.as_bytes().get(dollar + 1).copied() {
-            Some(b'$') => result.push('$'),
-            Some(b'&') => result.push_str(search),
-            Some(b'`') => result.push_str(prefix),
-            Some(b'\'') => result.push_str(suffix),
-            _ => {
-                result.push('$');
-                cursor = dollar + 1;
-                continue;
+impl<'a> TicketUrlPart<'a> {
+    fn new(text: &'a str) -> Self {
+        let serialized_upper_bound = text.chars().fold(0usize, |bytes, ch| {
+            bytes.saturating_add(match ch {
+                '\n' | '\r' | '&' | '\'' => 5,
+                '\t' | '<' => 4,
+                '"' => 6,
+                '\u{fb02}' => 12,
+                _ => ch.len_utf8(),
+            })
+        });
+        Self {
+            text,
+            serialized_upper_bound,
+        }
+    }
+}
+
+struct FirstReplacement<'a> {
+    prefix: TicketUrlPart<'a>,
+    matched: Option<(TicketUrlPart<'a>, TicketUrlPart<'a>)>,
+}
+
+impl<'a> FirstReplacement<'a> {
+    fn new(source: &'a str, search: &'a str) -> Self {
+        if let Some((prefix, suffix)) = source.split_once(search) {
+            Self {
+                prefix: TicketUrlPart::new(prefix),
+                matched: Some((TicketUrlPart::new(search), TicketUrlPart::new(suffix))),
+            }
+        } else {
+            Self {
+                prefix: TicketUrlPart::new(source),
+                matched: None,
             }
         }
-        cursor = dollar + 2;
     }
-    result.push_str(&replacement[cursor..]);
-    result.push_str(suffix);
-    result
+
+    fn visit(&self, replacement: &str, mut emit: impl FnMut(TicketUrlPart<'_>)) {
+        emit(self.prefix);
+        let Some((matched, suffix)) = self.matched else {
+            return;
+        };
+        let mut rest = replacement;
+        while let Some((literal, after_dollar)) = rest.split_once('$') {
+            emit(TicketUrlPart::new(literal));
+            match after_dollar.as_bytes().first() {
+                Some(b'$') => emit(TicketUrlPart::new("$")),
+                Some(b'&') => emit(matched),
+                Some(b'`') => emit(self.prefix),
+                Some(b'\'') => emit(suffix),
+                _ => {
+                    emit(TicketUrlPart::new("$"));
+                    rest = after_dollar;
+                    continue;
+                }
+            }
+            rest = &after_dollar[1..];
+        }
+        emit(TicketUrlPart::new(rest));
+        emit(suffix);
+    }
+
+    fn lengths(&self, replacement: &str) -> (usize, usize) {
+        let (mut expanded, mut serialized) = (0usize, 0usize);
+        self.visit(replacement, |part| {
+            expanded = expanded.saturating_add(part.text.len());
+            serialized = serialized.saturating_add(part.serialized_upper_bound);
+        });
+        (expanded, serialized)
+    }
+
+    fn expand(&self, replacement: &str, expanded_bytes: usize) -> Result<String> {
+        let mut result = String::new();
+        result
+            .try_reserve_exact(expanded_bytes)
+            .map_err(|error| Error::InvalidModel {
+                message: format!("Kanban ticket URL allocation failed: {error}"),
+            })?;
+        self.visit(replacement, |part| result.push_str(part.text));
+        Ok(result)
+    }
+}
+
+struct KanbanTicketTemplate<'a> {
+    url: FirstReplacement<'a>,
+    security: MermaidNavigationSecurity,
+}
+
+impl<'a> KanbanTicketTemplate<'a> {
+    fn new(settings: KanbanTicketSettings<'a>) -> Self {
+        Self {
+            url: FirstReplacement::new(settings.base_url, "#TICKET#"),
+            security: settings.security,
+        }
+    }
+
+    fn prepare_link(
+        &self,
+        ticket: &str,
+        work_meter: Option<&Arc<OperationWorkMeter>>,
+    ) -> Result<KanbanPreparedTicketLink> {
+        let (expanded, serialized_upper_bound) = self.url.lengths(ticket);
+        let mut retained_text = if let Some(work_meter) = work_meter {
+            work_meter.charge(expanded)?;
+            Some(work_meter.reserve_prepared_text_retained_bytes(serialized_upper_bound)?)
+        } else {
+            None
+        };
+        let ticket_url = self.url.expand(ticket, expanded)?;
+        let href = prepare_mermaid_navigation_href(&ticket_url, self.security);
+        if let Some(reservation) = &mut retained_text {
+            reservation.reconcile_downward(
+                href.as_ref()
+                    .map_or(0, |href| href.as_serialized_str().len()),
+            );
+        }
+        Ok(KanbanPreparedTicketLink {
+            href,
+            _retained_text: retained_text,
+        })
+    }
 }
 
 fn prepare_kanban_ticket_link(
-    settings: Option<KanbanTicketSettings<'_>>,
+    template: Option<&KanbanTicketTemplate<'_>>,
     ticket: Option<&str>,
-) -> Option<KanbanPreparedTicketLink> {
-    let ticket = ticket.filter(|ticket| !ticket.is_empty())?;
-    let settings = settings?;
-    let ticket_url = replace_first_like_javascript(settings.base_url, "#TICKET#", ticket);
-    let href = prepare_mermaid_navigation_href(&ticket_url, settings.security);
-    Some(KanbanPreparedTicketLink { href })
+    work: Option<&Arc<OperationWorkMeter>>,
+) -> Result<Option<KanbanPreparedTicketLink>> {
+    template
+        .zip(ticket.filter(|ticket| !ticket.is_empty()))
+        .map(|(template, ticket)| template.prepare_link(ticket, work))
+        .transpose()
 }
 
 #[derive(Debug)]
@@ -681,23 +783,45 @@ pub fn prepare_kanban_diagram(
     work_meter: &Arc<OperationWorkMeter>,
     fit_width: Option<f64>,
 ) -> Result<KanbanPreparedArtifact> {
-    prepare_kanban_diagram_typed_with_work_meter(
+    prepare_kanban_diagram_inner(
         model,
         effective_config,
         native,
         measurer,
         work_meter,
+        Some(work_meter),
         fit_width,
     )?
     .with_retained_text_accounting(work_meter)
 }
 
+#[cfg(test)]
 fn prepare_kanban_diagram_typed_with_work_meter(
     model: &KanbanDiagramRenderModel,
     effective_config: &PresentationConfig,
     native: Option<&FamilyTheme>,
     measurer: &dyn TextMeasurer,
     work_meter: &OperationWorkMeter,
+    fit_width: Option<f64>,
+) -> Result<KanbanPreparedArtifact> {
+    prepare_kanban_diagram_inner(
+        model,
+        effective_config,
+        native,
+        measurer,
+        work_meter,
+        None,
+        fit_width,
+    )
+}
+
+fn prepare_kanban_diagram_inner(
+    model: &KanbanDiagramRenderModel,
+    effective_config: &PresentationConfig,
+    native: Option<&FamilyTheme>,
+    measurer: &dyn TextMeasurer,
+    work_meter: &OperationWorkMeter,
+    retained_text: Option<&Arc<OperationWorkMeter>>,
     fit_width: Option<f64>,
 ) -> Result<KanbanPreparedArtifact> {
     work_meter
@@ -714,6 +838,7 @@ fn prepare_kanban_diagram_typed_with_work_meter(
         config::common_label_style(common.as_ref().expect("Mermaid typography is prepared"))
     };
     let settings = KanbanPreparationSettings::resolve(effective_config, body);
+    let ticket_template = settings.ticket.map(KanbanTicketTemplate::new);
     let section_width = settings.section_width;
     let viewbox_padding = settings.viewbox_padding;
     let padding = KANBAN_SECTION_PADDING_PX;
@@ -830,6 +955,11 @@ fn prepare_kanban_diagram_typed_with_work_meter(
             .iter()
             .filter(|node| node.parent_id.is_some())
         {
+            let ticket_link = prepare_kanban_ticket_link(
+                ticket_template.as_ref(),
+                item.ticket.as_deref(),
+                retained_text,
+            )?;
             let width = item_width;
 
             // Mermaid's kanban items are rendered via `kanbanItem.ts`, which uses HTML labels for
@@ -899,7 +1029,7 @@ fn prepare_kanban_diagram_typed_with_work_meter(
                 title: prepared_title,
                 ticket: prepared_ticket,
                 assigned: prepared_assigned,
-                ticket_link: prepare_kanban_ticket_link(settings.ticket, item.ticket.as_deref()),
+                ticket_link,
                 native_svg: native.is_some(),
             });
 
@@ -1077,6 +1207,7 @@ pub(crate) fn prepare_kanban_artifact_from_layout_for_test(
     let common = PreparedCommonCss::new(effective_config, None);
     let settings =
         KanbanPreparationSettings::resolve(effective_config, config::common_label_style(&common));
+    let ticket_template = settings.ticket.map(KanbanTicketTemplate::new);
     let markdown = KanbanMarkdown::new(effective_config, settings.markdown_auto_wrap);
     let sections: Vec<KanbanPreparedLabel> = layout
         .sections
@@ -1121,7 +1252,11 @@ pub(crate) fn prepare_kanban_artifact_from_layout_for_test(
                     (item.width - KANBAN_SECTION_PADDING_PX).max(0.0),
                     false,
                 )?,
-                ticket_link: prepare_kanban_ticket_link(settings.ticket, item.ticket.as_deref()),
+                ticket_link: prepare_kanban_ticket_link(
+                    ticket_template.as_ref(),
+                    item.ticket.as_deref(),
+                    None,
+                )?,
                 native_svg: false,
             })
         })
@@ -1154,10 +1289,17 @@ fn presentation_config_for_test(value: serde_json::Value) -> PresentationConfig 
 #[cfg(test)]
 mod tests {
     use super::{
-        kanban_layout_work_units, layout_kanban_diagram_typed, prepare_kanban_diagram,
-        prepare_kanban_diagram_typed_with_work_meter, presentation_config_for_test,
-        replace_first_like_javascript,
+        FirstReplacement, kanban_layout_work_units, layout_kanban_diagram_typed,
+        prepare_kanban_diagram, prepare_kanban_diagram_typed_with_work_meter,
+        presentation_config_for_test,
     };
+
+    fn replace_first_like_javascript(source: &str, search: &str, replacement: &str) -> String {
+        let template = FirstReplacement::new(source, search);
+        template
+            .expand(replacement, template.lengths(replacement).0)
+            .unwrap()
+    }
     use merman_model::{
         families::kanban::{KanbanDiagramRenderModel, KanbanRenderNode},
         presentation::PresentationConfig,
@@ -1437,10 +1579,110 @@ mod tests {
                 panic!("long prepared hrefs must exceed the short URL budget");
             };
             assert_eq!(error.limit, "max_prepared_text_retained_bytes");
-            assert_eq!(error.actual, long_bytes);
+            assert_eq!(
+                error.actual,
+                long_url.len() - "#TICKET#".len() + "MC-1".len() + 4
+            );
             assert_eq!(rejected_meter.prepared_text_retained_bytes(), 0);
             assert_eq!(rejected_meter.prepared_text_retained_bytes_peak(), 0);
         }
+    }
+
+    #[test]
+    fn kanban_rejects_during_link_expansion_and_releases_previous_card_reservations() {
+        use std::sync::Arc;
+
+        let ticket = "$`$'$$$&#3";
+        let prefix = format!("https://example.invalid/{}/", "a".repeat(4096));
+        let suffix = "/#TICKET#?a&b";
+        let config = presentation_config_for_test(json!({
+            "securityLevel": "strict",
+            "kanban": { "ticketBaseUrl": format!("{prefix}#TICKET#{suffix}") }
+        }));
+        let href_bytes = format!("{prefix}{prefix}{suffix}$#TICKET##3{suffix}")
+            .replace('&', "&amp;")
+            .len();
+        let model = KanbanDiagramRenderModel {
+            nodes: std::iter::once(section("todo", "Todo"))
+                .chain((0..64).map(|index| {
+                    item_with_details(&format!("task-{index}"), "Task", "todo", Some(ticket), None)
+                }))
+                .collect(),
+        };
+        let meter = Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(
+                    ResourceLimitId::MaxPreparedTextRetainedBytes,
+                    2 * href_bytes - 1,
+                )
+                .unwrap(),
+        ));
+        let Error::ResourceLimitExceeded(error) = prepare_kanban_diagram(
+            &model,
+            &config,
+            None,
+            &DeterministicTextMeasurer::default(),
+            &meter,
+            None,
+        )
+        .unwrap_err() else {
+            panic!("expected rejection before allocating the second expanded link");
+        };
+        assert_eq!(error.limit, "max_prepared_text_retained_bytes");
+        assert_eq!(error.actual, 2 * href_bytes);
+        assert_eq!(meter.prepared_text_retained_bytes_peak(), href_bytes);
+        assert_eq!(meter.prepared_text_retained_bytes(), 0);
+    }
+
+    #[test]
+    fn kanban_rejected_ticket_urls_still_use_cumulative_layout_work() {
+        use std::sync::Arc;
+
+        let ticket = "TASK-1";
+        let prefix = format!("javascript:{}", "a".repeat(4096));
+        let base_url = format!("{prefix}#TICKET#");
+        let expanded_bytes = prefix.len() + ticket.len();
+        let config = presentation_config_for_test(json!({
+            "securityLevel": "strict",
+            "kanban": { "ticketBaseUrl": base_url }
+        }));
+        let model = KanbanDiagramRenderModel {
+            nodes: vec![
+                section("todo", "Todo"),
+                item_with_details("task-1", "Task", "todo", Some(ticket), None),
+                item_with_details("task-2", "Task", "todo", Some(ticket), None),
+            ],
+        };
+        let base_work = kanban_layout_work_units(&model);
+        let meter = Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::interactive()
+                .with_limit(
+                    ResourceLimitId::MaxLayoutWorkUnits,
+                    base_work + expanded_bytes,
+                )
+                .unwrap()
+                .with_limit(
+                    ResourceLimitId::MaxPreparedTextRetainedBytes,
+                    expanded_bytes,
+                )
+                .unwrap(),
+        ));
+        let Error::ResourceLimitExceeded(error) = prepare_kanban_diagram(
+            &model,
+            &config,
+            None,
+            &DeterministicTextMeasurer::default(),
+            &meter,
+            None,
+        )
+        .unwrap_err() else {
+            panic!("expected the second link expansion to exceed the cumulative work budget");
+        };
+        assert_eq!(error.limit, "max_layout_work_units");
+        assert_eq!(error.actual, base_work + 2 * expanded_bytes);
+        assert_eq!(meter.used(), base_work + expanded_bytes);
+        assert_eq!(meter.prepared_text_retained_bytes_peak(), expanded_bytes);
+        assert_eq!(meter.prepared_text_retained_bytes(), 0);
     }
 
     #[test]

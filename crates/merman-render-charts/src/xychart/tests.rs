@@ -150,6 +150,55 @@ fn title(layout: &XyChartDiagramLayout) -> Option<&XyChartTextData> {
     })
 }
 
+#[test]
+fn subnormal_linear_axis_lays_out_without_ticks() {
+    let model = XyChartDiagramRenderModel {
+        semantic: merman_model::families::xy_chart::XyChartDiagramModel {
+            orientation: "vertical".to_owned(),
+            title: None,
+            acc_title: None,
+            acc_descr: None,
+            x_axis: XyChartAxisModel::Band {
+                title: String::new(),
+                categories: vec!["a".to_owned(), "b".to_owned()],
+            },
+            y_axis: XyChartAxisModel::Linear {
+                title: String::new(),
+                min: Some(1e-308),
+                max: Some(2e-308),
+            },
+            plots: vec![XyChartPlotModel {
+                plot_type: XyChartPlotType::Line,
+                title: None,
+                values: vec![1e-308, 2e-308],
+                data: vec![
+                    ("a".to_owned(), Some(1e-308)),
+                    ("b".to_owned(), Some(2e-308)),
+                ],
+                point_labels: Vec::new(),
+            }],
+        },
+        display: Default::default(),
+    };
+    let (layout, _) = prepare_xychart_diagram(
+        &model,
+        None,
+        &presentation_config(json!({})),
+        None,
+        false,
+        &UserUnitMeasurer,
+    )
+    .expect("the subnormal range still has a valid linear scale");
+    assert!(layout.drawables.iter().any(|drawable| matches!(drawable,
+        XyChartDrawableElem::Text { group_texts, data }
+            if group_texts == &["left-axis", "label"] && data.is_empty()
+    )));
+    assert!(layout.drawables.iter().any(|drawable| matches!(drawable,
+        XyChartDrawableElem::Path { group_texts, data }
+            if group_texts == &["left-axis", "ticks"] && data.is_empty()
+    )));
+}
+
 fn plot_span(layout: &XyChartDiagramLayout) -> (f64, f64) {
     let axis = if layout.chart_orientation == "horizontal" {
         "top-axis"

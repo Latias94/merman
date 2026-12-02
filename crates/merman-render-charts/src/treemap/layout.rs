@@ -657,13 +657,17 @@ pub fn layout_treemap_diagram_typed_with_work_meter(
         if !nodes[idx].children.is_empty() {
             continue;
         }
-        work_meter.charge(hier_node_materialization_work(&nodes[idx], work_meter)?)?;
         let n = &nodes[idx];
+        let parent_name = n.parent.map(|parent| &nodes[parent].name);
+        let work = hier_node_materialization_work(n, work_meter)?
+            .checked_add(parent_name.map_or(0, |name| name.len()))
+            .ok_or_else(|| work_meter.arithmetic_overflow())?;
+        work_meter.charge(work)?;
         let css_compiled_styles = clone_node_styles_with_work(n, &model.classes, work_meter)?;
         leaves.push(TreemapLeafLayout {
             name: n.name.clone(),
             value: n.value,
-            parent_name: n.parent.map(|p| nodes[p].name.clone()),
+            parent_name: parent_name.cloned(),
             x0: n.x0,
             y0: n.y0,
             x1: n.x1,
@@ -805,6 +809,54 @@ mod tests {
         };
         assert_eq!(limit.limit, ResourceLimitId::MaxLayoutWorkUnits.as_str());
         assert!(limit.actual > limit.max);
+    }
+
+    #[test]
+    fn treemap_layout_charges_each_serialized_parent_name_before_cloning() {
+        let mut model = work_budget_fixture();
+        let leaf_count = 64;
+        let leaf = model.nodes[1].clone();
+        model.nodes.resize(leaf_count + 1, leaf);
+        model.nodes[0].children = Some((1..=leaf_count).collect());
+        let config = serde_json::json!({});
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+        let short = OperationWorkMeter::new(policy);
+        super::layout_treemap_diagram_typed_with_work_meter(&model, None, &config, &short).unwrap();
+        let short_len = model.nodes[0].name.len();
+        let parent_name = "é".repeat(8_192);
+        model.nodes[0].name.clone_from(&parent_name);
+
+        let admitted = OperationWorkMeter::new(policy);
+        let layout =
+            super::layout_treemap_diagram_typed_with_work_meter(&model, None, &config, &admitted)
+                .unwrap();
+        let repeated_bytes = leaf_count * (parent_name.len() - short_len);
+        assert!(admitted.used() >= short.used() + repeated_bytes);
+        assert_eq!(layout.leaves.len(), leaf_count);
+        assert!(
+            layout
+                .leaves
+                .iter()
+                .all(|leaf| leaf.parent_name.as_ref() == Some(&parent_name))
+        );
+
+        let limited = OperationWorkMeter::new(
+            policy
+                .with_limit(
+                    ResourceLimitId::MaxLayoutWorkUnits,
+                    admitted.used() - repeated_bytes / 2,
+                )
+                .unwrap(),
+        );
+        let Error::ResourceLimitExceeded(error) =
+            super::layout_treemap_diagram_typed_with_work_meter(&model, None, &config, &limited)
+                .unwrap_err()
+        else {
+            panic!("expected repeated parent bytes to exceed the work budget");
+        };
+        assert_eq!(error.limit, "max_layout_work_units");
+        assert!(error.actual > error.max);
+        assert!(error.actual - limited.used() >= parent_name.len());
     }
 
     #[test]
