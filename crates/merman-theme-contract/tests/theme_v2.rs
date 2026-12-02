@@ -211,6 +211,65 @@ fn apply_contrast_fix_omits_document_when_family_data_ink_cannot_be_represented(
 }
 
 #[test]
+fn apply_contrast_fix_writes_explicit_fill_ink_when_uniform_preview_differs_from_auto() {
+    let compiler = ThemeCompiler::new();
+    let document = compiler
+        .parse_json(
+            br##"{
+                "schema_version":2,
+                "extends":"studio",
+                "form":{"chart":{"pie_opacity":1}},
+                "appearances":{
+                    "light":{
+                        "data":{
+                            "fill":["#eeb9b1","#a4d53b","#91cee8","#d5bbf0"],
+                            "fill_ink":"#fff"
+                        }
+                    }
+                }
+            }"##,
+        )
+        .unwrap();
+    let before = compiler
+        .compile(&document, Some(Appearance::Light))
+        .unwrap();
+    let after = compiler
+        .clone()
+        .with_auto_fix_contrast(true)
+        .compile(&document, Some(Appearance::Light))
+        .unwrap();
+    let expected_ink = after.data().fill_ink(0);
+    assert!(after.data().fill_ink.iter().all(|&c| c == expected_ink));
+    assert_ne!(expected_ink, Color::parse("#FFFFFF").unwrap());
+    let fixed = document
+        .apply_contrast_fix(&before, &after)
+        .unwrap()
+        .expect("uniform fill_ink fix must be representable with explicit FillInk::Color");
+    let reopened = compiler
+        .clone()
+        .with_strict_contrast(true)
+        .compile(&fixed, Some(Appearance::Light))
+        .unwrap();
+    assert_eq!(reopened.data().fill_ink, after.data().fill_ink);
+    assert_eq!(
+        reopened.family("pie").data.fill_ink,
+        after.family("pie").data.fill_ink
+    );
+    assert_eq!(
+        compiler
+            .compile(&document, Some(Appearance::Dark))
+            .unwrap()
+            .data()
+            .fill_ink,
+        compiler
+            .compile(&fixed, Some(Appearance::Dark))
+            .unwrap()
+            .data()
+            .fill_ink
+    );
+}
+
+#[test]
 fn canvas_polarity_notices_use_the_resolved_canvas_and_appearance() {
     let compiler = ThemeCompiler::new();
     let document = compiler

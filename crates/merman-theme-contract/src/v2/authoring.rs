@@ -51,8 +51,9 @@ impl ThemeDocumentV2 {
     /// cloned authoring document scoped to the resolved appearance, preserving any other
     /// appearance layer.
     ///
-    /// Returns `Ok(None)` if writing the required family overrides would exceed
-    /// [`MAX_FAMILY_OVERRIDES`].
+    /// Returns `Ok(None)` if the proposed adjustments cannot be faithfully represented within
+    /// the Theme v2 document schema (for example, exceeding [`MAX_FAMILY_OVERRIDES`] or
+    /// requiring per-family data color overrides).
     pub fn apply_contrast_fix(
         &self,
         before: &ResolvedThemeV2,
@@ -64,12 +65,12 @@ impl ThemeDocumentV2 {
         let appearances = concrete_appearances(base.into_iter().chain([&self.fields]));
         let only_appearance = appearances.as_slice() == [appearance];
 
-        let mut next = self.clone();
+        let mut shared_base = self.clone();
         let changed_roles = changed_contrast_roles(before.roles(), after.roles());
 
         // Move any shared top-level role that is being changed in `appearance` down into
         // the sibling appearance layer(s) so they stay untouched.
-        if let Some(mut shared_roles) = next.fields.roles.take() {
+        if let Some(mut shared_roles) = shared_base.fields.roles.take() {
             for &role in ContrastRole::ALL {
                 if role.get_override(&changed_roles).is_none() {
                     continue;
@@ -79,7 +80,7 @@ impl ThemeDocumentV2 {
                         if other == appearance {
                             continue;
                         }
-                        let layer = ensure_layer_mut(&mut next.fields, other);
+                        let layer = ensure_layer_mut(&mut shared_base.fields, other);
                         let target = layer.roles.get_or_insert_with(RoleOverrides::default);
                         if role.get_override(target).is_none() {
                             *role.override_mut(target) = Some(existing);
@@ -88,7 +89,7 @@ impl ThemeDocumentV2 {
                 }
             }
             if shared_roles != RoleOverrides::default() {
-                next.fields.roles = Some(shared_roles);
+                shared_base.fields.roles = Some(shared_roles);
             }
         }
 
@@ -109,45 +110,64 @@ impl ThemeDocumentV2 {
         let fill_ink_changed =
             before.data().fill_ink != after.data().fill_ink || pie_fill_ink_changed;
         let has_role_changes = changed_roles != RoleOverrides::default();
-        if has_role_changes || ink_changed || fill_ink_changed {
-            let layer = ensure_layer_mut(&mut next.fields, appearance);
-            if has_role_changes {
-                merge_patch(&mut layer.roles, Some(&changed_roles), RoleOverrides::merge);
+
+        let mut fill_ink_candidates = Vec::new();
+        if fill_ink_changed {
+            fill_ink_candidates.push(Some(FillInk::Auto(Auto::Auto)));
+            if let Some(uniform) = uniform_color(after.data().fill_ink.as_ref()) {
+                fill_ink_candidates.push(Some(FillInk::Color(uniform)));
             }
-            if ink_changed || fill_ink_changed {
-                let data = layer.data.get_or_insert_with(DataPatch::default);
-                if ink_changed {
-                    data.ink = Some(after.data().ink.to_vec());
+        } else {
+            fill_ink_candidates.push(None);
+        }
+
+        for fill_ink_patch in fill_ink_candidates {
+            let mut next = shared_base.clone();
+            if has_role_changes || ink_changed || fill_ink_patch.is_some() {
+                let layer = ensure_layer_mut(&mut next.fields, appearance);
+                if has_role_changes {
+                    merge_patch(&mut layer.roles, Some(&changed_roles), RoleOverrides::merge);
                 }
-                if fill_ink_changed {
-                    data.fill_ink = Some(FillInk::Auto(Auto::Auto));
+                if ink_changed || fill_ink_patch.is_some() {
+                    let data = layer.data.get_or_insert_with(DataPatch::default);
+                    if ink_changed {
+                        data.ink = Some(after.data().ink.to_vec());
+                    }
+                    if let Some(fill_ink) = fill_ink_patch {
+                        data.fill_ink = Some(fill_ink);
+                    }
                 }
             }
+            let with_shared_fixes = ((has_role_changes || ink_changed || fill_ink_patch.is_some())
+                && !after.family_overrides.is_empty())
+            .then(|| ThemeCompiler::new().compile(&next, Some(appearance)))
+            .transpose()?;
+            let Some(overrides) = fix_family_overrides(
+                &next.fields.overrides,
+                base.map_or(&[], |inherited| inherited.overrides.as_slice()),
+                with_shared_fixes.as_deref().unwrap_or(before),
+                after,
+                only_appearance,
+            ) else {
+                continue;
+            };
+            next.fields.overrides = overrides;
+            if next == *self {
+                continue;
+            }
+            validate::document(&next.fields)?;
+            let recompiled = ThemeCompiler::new().compile(&next, Some(appearance))?;
+            if fixed_document_matches_preview(&recompiled, after) {
+                return Ok(Some(next));
+            }
         }
-        let with_shared_fixes = ((has_role_changes || ink_changed || fill_ink_changed)
-            && !after.family_overrides.is_empty())
-        .then(|| ThemeCompiler::new().compile(&next, Some(appearance)))
-        .transpose()?;
-        let Some(overrides) = fix_family_overrides(
-            &next.fields.overrides,
-            base.map_or(&[], |inherited| inherited.overrides.as_slice()),
-            with_shared_fixes.as_deref().unwrap_or(before),
-            after,
-            only_appearance,
-        ) else {
-            return Ok(None);
-        };
-        next.fields.overrides = overrides;
-        if next == *self {
-            return Ok(None);
-        }
-        validate::document(&next.fields)?;
-        let recompiled = ThemeCompiler::new().compile(&next, Some(appearance))?;
-        if !fixed_document_matches_preview(&recompiled, after) {
-            return Ok(None);
-        }
-        Ok(Some(next))
+        Ok(None)
     }
+}
+
+fn uniform_color(colors: &[Color]) -> Option<Color> {
+    let (&first, rest) = colors.split_first()?;
+    rest.iter().all(|&color| color == first).then_some(first)
 }
 
 fn fixed_document_matches_preview(recompiled: &ResolvedThemeV2, preview: &ResolvedThemeV2) -> bool {
@@ -161,8 +181,13 @@ fn fixed_document_matches_preview(recompiled: &ResolvedThemeV2, preview: &Resolv
             return false;
         }
     }
-    for (id, preview_family) in &preview.family_overrides {
+    for id in preview
+        .family_overrides
+        .keys()
+        .chain(recompiled.family_overrides.keys())
+    {
         let recompiled_family = recompiled.family(id);
+        let preview_family = preview.family(id);
         if recompiled_family.data.ink != preview_family.data.ink
             || recompiled_family.data.fill_ink != preview_family.data.fill_ink
         {
