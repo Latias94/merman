@@ -447,10 +447,7 @@ impl<I: Iterator<Item = ClassLexicalEvent>> Parser<'_, '_, I> {
         }
         let raw = self.text(RestOfLine)?;
         self.finish(false, EMPTY)?;
-        self.actions(ids.into_iter().map(|id| Action::DefineClass {
-            id,
-            raw: raw.clone(),
-        }))
+        self.actions([Action::DefineClasses { ids, raw }])
     }
 
     fn named_statement(&mut self, id: String, span: SourceSpan) -> ParseResult<NamespaceItem> {

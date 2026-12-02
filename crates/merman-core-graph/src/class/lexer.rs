@@ -126,6 +126,7 @@ pub(super) struct Lexer<'input> {
     pos: usize,
     pending: VecDeque<(usize, Tok, usize)>,
     mode: Mode,
+    missing_close_paren_from: Option<usize>,
 }
 
 /// A spanned token or recoverable lexical error.
@@ -187,6 +188,7 @@ impl<'input> Lexer<'input> {
             pos: 0,
             pending: VecDeque::new(),
             mode: Mode::Default,
+            missing_close_paren_from: None,
         }
     }
 
@@ -254,7 +256,7 @@ impl<'input> Lexer<'input> {
         }
         if matches!(
             self.mode,
-            Mode::AfterClass | Mode::ClassDefNeedId | Mode::ClickAfterId
+            Mode::AfterClass | Mode::ClassDefNeedId | Mode::ClickNeedId | Mode::ClickAfterId
         ) {
             self.mode = Mode::Default;
         }
@@ -479,7 +481,17 @@ impl<'input> Lexer<'input> {
             return None;
         }
         self.pos += 1;
-        let Some(end_rel) = self.input[self.pos..].find(')') else {
+        let end_rel = if self
+            .missing_close_paren_from
+            .is_some_and(|from| self.pos >= from)
+        {
+            None
+        } else {
+            self.input[self.pos..].find(')')
+        };
+        let Some(end_rel) = end_rel else {
+            self.missing_close_paren_from.get_or_insert(self.pos);
+            self.mode = Mode::Default;
             let error = LexError::new(
                 "Unterminated callback arguments; missing ')'",
                 SourceSpan::new(start, self.pos),
@@ -957,5 +969,64 @@ mod tests {
                 matches!(event, Ok((_, super::Tok::Name(name), _)) if name == "B")
             })
         );
+    }
+
+    #[test]
+    fn class_callback_reports_only_the_first_opening_paren_on_a_run() {
+        let prefix = "classDiagram\nclick a call f";
+        let input = format!("{prefix}{}\nclass After\n", "(".repeat(500_000));
+        let mut lexer = Lexer::new(&input);
+        let events: Vec<_> = lexer.by_ref().collect();
+        let errors: Vec<_> = events
+            .iter()
+            .filter_map(|event| event.as_ref().err())
+            .collect();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(
+            errors[0].message,
+            "Unterminated callback arguments; missing ')'"
+        );
+        assert_eq!(
+            errors[0].span,
+            super::SourceSpan::new(prefix.len(), prefix.len() + 1)
+        );
+        assert_eq!(lexer.missing_close_paren_from, Some(prefix.len() + 1));
+        assert!(
+            events.iter().any(
+                |event| matches!(event, Ok((_, super::Tok::Name(name), _)) if name == "After")
+            )
+        );
+    }
+
+    #[test]
+    fn class_callback_reuses_failed_suffix_search_after_multiline_arguments() {
+        let line = "click a call f(\n";
+        let prefix = "classDiagram\nclick a call f\n(value)\nclick a call f(\n other)\n";
+        let input = format!("{prefix}{}class After\n", line.repeat(8_192));
+        let mut lexer = Lexer::new(&input);
+        let events: Vec<_> = lexer.by_ref().collect();
+        let args: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Ok((_, super::Tok::CallbackArgs(args), _)) => Some(args.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(args, ["value", "other"]);
+        let errors: Vec<_> = events
+            .iter()
+            .filter_map(|event| event.as_ref().err())
+            .collect();
+        assert_eq!(errors.len(), 8_192);
+        let first = prefix.len() + line.len() - 2;
+        for (index, error) in errors.into_iter().enumerate() {
+            let start = first + index * line.len();
+            assert_eq!(error.span, super::SourceSpan::new(start, start + 1));
+            assert_eq!(
+                error.message,
+                "Unterminated callback arguments; missing ')'"
+            );
+        }
+        assert_eq!(lexer.missing_close_paren_from, Some(first + 1));
     }
 }
