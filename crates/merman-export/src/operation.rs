@@ -118,9 +118,89 @@ pub enum ExportResourceLimitCause {
     ArithmeticOverflow,
 }
 
+const MAX_BACKEND_CAUSE_BYTES: usize = 4 * 1024;
+const BACKEND_CAUSE_ELLIPSIS: &str = "...";
+
+fn is_unsafe_terminal_char(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{061C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
+struct BoundedSanitizingWriter {
+    out: String,
+    truncated: bool,
+}
+
+impl BoundedSanitizingWriter {
+    fn new() -> Self {
+        Self {
+            out: String::new(),
+            truncated: false,
+        }
+    }
+
+    fn push_bounded(&mut self, piece: &str) -> std::fmt::Result {
+        if self.truncated {
+            return Err(std::fmt::Error);
+        }
+        if self.out.len().saturating_add(piece.len()) > MAX_BACKEND_CAUSE_BYTES {
+            while self.out.len().saturating_add(BACKEND_CAUSE_ELLIPSIS.len())
+                > MAX_BACKEND_CAUSE_BYTES
+            {
+                if self.out.pop().is_none() {
+                    break;
+                }
+            }
+            self.out.push_str(BACKEND_CAUSE_ELLIPSIS);
+            self.truncated = true;
+            return Err(std::fmt::Error);
+        }
+        self.out.push_str(piece);
+        Ok(())
+    }
+}
+
+impl std::fmt::Write for BoundedSanitizingWriter {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let mut utf8_buf = [0_u8; 4];
+        let mut escaped_buf = [0_u8; 16];
+        for ch in s.chars() {
+            if is_unsafe_terminal_char(ch) {
+                let mut len = 0;
+                for escaped in ch.escape_default() {
+                    let encoded = escaped.encode_utf8(&mut utf8_buf);
+                    let end = len + encoded.len();
+                    if end <= escaped_buf.len() {
+                        escaped_buf[len..end].copy_from_slice(encoded.as_bytes());
+                        len = end;
+                    }
+                }
+                let piece = std::str::from_utf8(&escaped_buf[..len]).unwrap_or("?");
+                self.push_bounded(piece)?;
+            } else {
+                let piece = ch.encode_utf8(&mut utf8_buf);
+                self.push_bounded(piece)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn sanitized_backend_cause(error: impl std::fmt::Display) -> String {
-    merman_model::text::terminal::normalize_terminal_diagnostic(&error.to_string())
-        .replace('\n', "\\n")
+    use std::fmt::Write as _;
+
+    let mut writer = BoundedSanitizingWriter::new();
+    let _ = write!(&mut writer, "{error}");
+    writer.out
 }
 
 impl ExportError {
@@ -481,6 +561,23 @@ where
 {
     export_checkpoint(control)?;
     settle_export_result(control, job(control))
+}
+
+#[cfg(test)]
+mod cause_sanitization_tests {
+    use super::*;
+
+    #[test]
+    fn sanitized_backend_cause_escapes_controls_bidi_and_bounds_multibyte_output() {
+        let raw = "line1\n\x1b[31mred\u{202e}txt — 中文";
+        let sanitized = sanitized_backend_cause(raw);
+        assert_eq!(sanitized, r"line1\n\u{1b}[31mred\u{202e}txt — 中文");
+
+        let huge = "中".repeat(MAX_BACKEND_CAUSE_BYTES);
+        let bounded = sanitized_backend_cause(huge);
+        assert!(bounded.len() <= MAX_BACKEND_CAUSE_BYTES);
+        assert!(bounded.ends_with(BACKEND_CAUSE_ELLIPSIS));
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
