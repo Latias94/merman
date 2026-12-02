@@ -4,7 +4,9 @@ use merman_render_core::{
     graph_layout::Size,
     theme_svg::{edge_label_background::TransparentCanvasCaption, marker::CanonicalMarkerSpec},
 };
-use merman_render_core::{mermaid_style::font_family_css, route_types::Marker};
+use merman_render_core::{
+    mermaid_style::font_family_css, route_types::Marker, theme_svg::best_ink,
+};
 use merman_theme_contract::v2::{Color, EdgeLabelBackground, EdgeStyle, FamilyTheme, MarkerStyle};
 
 use super::{RequirementConfigView, RequirementCssBinding};
@@ -188,6 +190,24 @@ impl RequirementCssBinding {
         } else {
             binding.layout.font_family.clone()
         };
+        let host = best_ink(roles.text_primary, None, &[], 4.5);
+        let canvas_color = canvas
+            .unwrap_or_else(|| roles.canvas.first_color())
+            .composite(host, 1.0);
+        let node_background = roles.surface_node.composite(canvas_color, 1.0);
+        let risk_ink = |status| {
+            best_ink(
+                node_background,
+                Some(status),
+                &[
+                    roles.text_primary,
+                    Color::rgb(0, 0, 0),
+                    Color::rgb(255, 255, 255),
+                ],
+                4.5,
+            )
+            .to_string()
+        };
         binding.native = Some(RequirementNativeStyle {
             emphasis: roles.surface_emphasis.to_string(),
             emphasis_ink: roles.text_on_emphasis.to_string(),
@@ -208,8 +228,54 @@ impl RequirementCssBinding {
                 roles.status_danger,
                 roles.status_info,
             ]
-            .map(|color| color.to_string()),
+            .map(risk_ink),
         });
         binding
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merman_theme_contract::v2::{Appearance, BuiltinPreset, ThemeCompiler};
+
+    #[test]
+    fn risk_ink_has_aa_contrast_in_every_preset_appearance() {
+        let mut checked = 0;
+        for &preset in BuiltinPreset::ALL {
+            for &appearance in preset.supported_appearances() {
+                let theme = ThemeCompiler::new()
+                    .compile_preset(preset, Some(appearance))
+                    .unwrap();
+                let family = theme.family("requirement");
+                let binding = RequirementCssBinding::resolve_native(
+                    family,
+                    &PresentationConfig::default(),
+                    None,
+                );
+                let style = binding.native.unwrap();
+                let host = match appearance {
+                    Appearance::Light => Color::rgb(255, 255, 255),
+                    Appearance::Dark => Color::rgb(0, 0, 0),
+                };
+                let canvas = family.roles.canvas.first_color().composite(host, 1.0);
+                let background = family.roles.surface_node.composite(canvas, 1.0);
+                for (risk, status) in [
+                    ("low", family.roles.status_success),
+                    ("medium", family.roles.status_warn),
+                    ("high", family.roles.status_danger),
+                    ("unknown", family.roles.status_info),
+                ] {
+                    let ink = Color::parse(style.risk_ink(risk)).unwrap();
+                    let ratio = ink.composite(background, 1.0).contrast(background);
+                    assert!(ratio >= 4.5, "{preset}/{appearance}/{risk}: {ratio:.2}:1");
+                    if status.composite(background, 1.0).contrast(background) >= 4.5 {
+                        assert_eq!(ink, status, "{preset}/{appearance}/{risk}");
+                    }
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, 19 * 4);
     }
 }

@@ -616,7 +616,8 @@
     "standalone": "Standalone document",
     "customValue": "Custom setting",
     "base": "Base preset",
-    "font": "Font combination",
+    "font": "Font combination (body)",
+    "headingFont": "Heading font",
     "fontSize": "Font size",
     "radius": "Corner radius",
     "shadow": "Shadow",
@@ -664,7 +665,9 @@
       "grid": "Grid",
       "dots": "Dots",
       "ruled": "Ruled",
-      "fibers": "Fibers"
+      "fibers": "Fibers",
+      "scanlines": "Scanlines",
+      "radial_wash": "Radial wash"
     },
     "categories": {
       "reading": "Reading",
@@ -684,6 +687,8 @@
     "contrastFixInvalid": "{{message}} Adjust the affected colors in the JSON tab.",
     "lowContrast": "{{foreground}} on {{background}} has {{ratio}}:1 contrast and needs {{minimum}}:1.",
     "adjusted": "{{foreground}} was adjusted to {{color}}.",
+    "canvasPolarity": "The canvas looks like the opposite of the selected {{appearance}} appearance.",
+    "familyCanvasPolarity": "The {{family}} canvas looks like the opposite of the selected {{appearance}} appearance.",
     "notices_one": "{{count}} theme notice",
     "notices_other": "{{count}} theme notices"
   }

@@ -76,7 +76,7 @@ pub(super) fn render_sequence_backgrounds(
         out.push_str("<g>");
         let _ = write!(
             out,
-            r#"<rect x="{x}" y="{y}" fill="{fill}" stroke="rgb(0,0,0, 0.5)" width="{w}" height="{h}" class="rect"/>"#,
+            r#"<rect x="{x}" y="{y}" fill="{fill}" stroke="rgba(0, 0, 0, 0.5)" width="{w}" height="{h}" class="rect"/>"#,
             x = fmt(box_layout.x),
             y = fmt(box_layout.y),
             w = fmt(box_layout.width),

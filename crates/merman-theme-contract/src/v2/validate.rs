@@ -7,6 +7,81 @@ use super::{
     ThemeError,
 };
 
+/// Logical diagram IDs accepted by family overrides, independent of renderer features.
+pub const THEME_FAMILY_IDS: [&str; MAX_FAMILIES_PER_OVERRIDE] = [
+    "flowchart",
+    "swimlane",
+    "mindmap",
+    "architecture",
+    "zenuml",
+    "sequence",
+    "c4",
+    "kanban",
+    "class",
+    "er",
+    "gantt",
+    "info",
+    "pie",
+    "requirement",
+    "timeline",
+    "gitGraph",
+    "state",
+    "journey",
+    "quadrantChart",
+    "sankey",
+    "packet",
+    "xychart",
+    "block",
+    "eventmodeling",
+    "treeView",
+    "radar",
+    "ishikawa",
+    "treemap",
+    "railroad",
+    "venn",
+    "wardley",
+    "cynefin",
+    "usecase",
+    "agentflow",
+];
+
+pub(super) fn closest_id<'a>(
+    input: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let input: Vec<_> = input
+        .chars()
+        .take(33)
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect();
+    if input.is_empty() || input.len() > 32 {
+        return None;
+    }
+    let maximum = (input.len() / 3).clamp(1, 3);
+    candidates
+        .into_iter()
+        .map(|candidate| (edit_distance(&input, candidate), candidate))
+        .filter(|(distance, _)| *distance <= maximum)
+        .min_by_key(|&(distance, _)| distance)
+        .map(|(_, candidate)| candidate)
+}
+
+fn edit_distance(input: &[char], candidate: &str) -> usize {
+    let mut row: Vec<_> = (0..=input.len()).collect();
+    for (index, candidate_char) in candidate.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = index + 1;
+        for (index, &input_char) in input.iter().enumerate() {
+            let prior = row[index + 1];
+            row[index + 1] = (prior + 1)
+                .min(row[index] + 1)
+                .min(diagonal + usize::from(!candidate_char.eq_ignore_ascii_case(&input_char)));
+            diagonal = prior;
+        }
+    }
+    row[input.len()]
+}
+
 pub(super) fn document(doc: &ThemeDocumentFields) -> Result<(), ThemeError> {
     if doc.schema_version != SCHEMA_VERSION {
         return Err(ThemeError::invalid(
@@ -64,15 +139,17 @@ pub(super) fn document(doc: &ThemeDocumentFields) -> Result<(), ThemeError> {
         let Some(layer) = doc.layer(appearance) else {
             continue;
         };
-        if doc.extends.is_none()
-            && !layer.seed.as_ref().is_some_and(|seed| {
-                seed.canvas.is_some() && seed.ink.is_some() && seed.accent.is_some()
-            })
-        {
-            return Err(ThemeError::invalid(
-                format!("{path}.seed"),
-                "appearance requires seed canvas, ink, and accent",
-            ));
+        if doc.extends.is_none() {
+            let mut seed = doc.seed.clone().unwrap_or_default();
+            if let Some(patch) = &layer.seed {
+                seed.merge(patch);
+            }
+            if seed.required_colors().is_none() {
+                return Err(ThemeError::invalid(
+                    format!("{path}.seed"),
+                    "appearance requires seed canvas, ink, and accent",
+                ));
+            }
         }
         if let Some(patch) = &layer.roles {
             roles(&format!("{path}.roles"), patch)?;
@@ -125,11 +202,17 @@ pub(super) fn document(doc: &ThemeDocumentFields) -> Result<(), ThemeError> {
             1.0,
             MAX_FAMILIES_PER_OVERRIDE as f64,
         )?;
-        if patch.families.iter().any(|family| family.is_empty()) {
-            return Err(ThemeError::invalid(
-                format!("{path}.families"),
-                "family IDs must be nonempty",
-            ));
+        for (index, family) in patch.families.iter().enumerate() {
+            if !THEME_FAMILY_IDS.contains(&family.as_str()) {
+                let mut message = format!("unknown diagram family `{family}`");
+                if let Some(suggestion) = closest_id(family, THEME_FAMILY_IDS) {
+                    message.push_str(&format!(". Did you mean `{suggestion}`?"));
+                }
+                return Err(ThemeError::invalid(
+                    format!("{path}.families[{index}]"),
+                    message,
+                ));
+            }
         }
         if let Some(patch) = &patch.roles {
             roles(&format!("{path}.roles"), patch)?;

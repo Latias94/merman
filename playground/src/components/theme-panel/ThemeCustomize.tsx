@@ -2,15 +2,8 @@ import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import { withAppearance } from "@/src/themes/authoring";
-import type { ResolvedThemeV2, ThemeCatalog, ThemeDocumentV2, ThemeTexture } from "@mermanjs/web";
-
-const TEXTURES: Readonly<Record<string, readonly ThemeTexture[]>> = {
-  none: [],
-  grid: [{ kind: "grid", step_px: 20 }],
-  dots: [{ kind: "dots", step_px: 12 }],
-  ruled: [{ kind: "ruled", line_height_px: 24 }],
-  fibers: [{ kind: "fibers" }],
-};
+import type { ResolvedThemeV2, ThemeCatalog, ThemeDocumentV2 } from "@mermanjs/web";
+import { colorInputValue, effectiveSeed, withBasePreset, withBodyFamily, withThemeColor, workshopTextures } from "./authoring";
 
 export function ThemeCustomize({ catalog, document, base, resolved, onChange }: {
   readonly catalog: ThemeCatalog;
@@ -22,44 +15,40 @@ export function ThemeCustomize({ catalog, document, base, resolved, onChange }: 
   const { t } = useTranslation();
   const { appearance, roles, typography, form, canvas } = resolved;
   const layer = document.appearances?.[appearance];
-  const seed = { ...base?.appearances?.[appearance]?.seed, ...base?.seed, ...layer?.seed, ...document.seed };
-  const roleOverrides = { ...base?.appearances?.[appearance]?.roles, ...base?.roles, ...layer?.roles, ...document.roles };
+  const seed = effectiveSeed(document, base, appearance);
+  const accent = seed.accent ?? roles["status.info"];
   const elevation = layer?.elevation ?? document.form?.elevation ?? base?.appearances?.[appearance]?.elevation ?? base?.form?.elevation ?? "flat";
   const texture = canvas.textures.length === 1 ? canvas.textures[0].kind : canvas.textures.length ? "custom" : "none";
-
-  function changeColor(key: "accent" | "canvas" | "surface", value: string) {
-    const role = key === "canvas" ? "canvas" : key === "surface" ? "surface.node" : null;
-    if (role && Object.hasOwn(roleOverrides, role)) {
-      if (Object.hasOwn(document.roles ?? {}, role)) onChange({ ...document, roles: { ...document.roles, [role]: value } });
-      else onChange(withAppearance(document, appearance, { roles: { ...layer?.roles, [role]: value } }));
-    } else if (Object.hasOwn(document.seed ?? {}, key)) {
-      onChange({ ...document, seed: { ...document.seed, [key]: value } });
-    } else {
-      onChange(withAppearance(document, appearance, { seed: { ...layer?.seed, [key]: value } }));
-    }
-  }
+  const textures = workshopTextures(accent);
+  const textureChoices = (Object.keys(textures) as (keyof typeof textures)[])
+    .map((value) => [value, t(`themeWorkshop.textures.${value}`)] as const);
+  const fontChoices = (["sans", "serif", "mono"] as const)
+    .map((value) => [value, t(`themeWorkshop.fonts.${value}`)] as const);
 
   return <div className="grid gap-3" data-testid="theme-customize">
     <ControlGroup title={t("themeWorkshop.groups.base")}>
       <Choice label={t("themeWorkshop.base")} value={document.extends ?? ""}
         choices={[["", t("themeWorkshop.standalone")], ...catalog.presets.map((preset) => [preset.id, preset.name] as const)]}
-        onChange={(value) => { if (value) onChange({ ...document, extends: value }); }} />
+        onChange={(value) => {
+          const preset = catalog.presets.find(({ id }) => id === value);
+          if (preset) onChange(withBasePreset(document, preset));
+        }} />
       <div className="grid grid-cols-3 gap-2">
-        {([["accent", seed.accent ?? roles["status.info"]], ["canvas", roles.canvas], ["surface", roles["surface.node"]]] as const).map(([key, paint]) => {
+        {([["accent", accent], ["canvas", roles.canvas], ["surface", roles["surface.node"]]] as const).map(([key, paint]) => {
           const color = typeof paint === "string" ? paint : paint.stops[0]?.color;
-          const value = color && /^#[0-9a-f]{6}/i.test(color) ? color.slice(0, 7) : seed[key]?.slice(0, 7) ?? "#000000";
           return <label key={key} className="grid gap-1.5 text-xs">
             {t(`themeWorkshop.colors.${key}`)}
             <input type="color" className="h-8 w-full cursor-pointer rounded border bg-background p-0.5"
-              value={value} onChange={(event) => changeColor(key, event.target.value)} />
+              value={colorInputValue(color)} onChange={(event) => onChange(withThemeColor(document, base, appearance, key, event.target.value))} />
           </label>;
         })}
       </div>
     </ControlGroup>
     <ControlGroup title={t("themeWorkshop.groups.typography")}>
-      <Choice label={t("themeWorkshop.font")} value={typography.body_family}
-        choices={(["sans", "serif", "mono"] as const).map((value) => [value, t(`themeWorkshop.fonts.${value}`)])}
-        onChange={(value) => onChange({ ...document, typography: { ...document.typography, body_family: value, title_family: value } })} />
+      <Choice label={t("themeWorkshop.font")} value={typography.body_family} choices={fontChoices}
+        onChange={(value) => onChange(withBodyFamily(document, value))} />
+      <Choice label={t("themeWorkshop.headingFont")} value={typography.title_family} choices={fontChoices}
+        onChange={(value) => onChange({ ...document, typography: { ...document.typography, title_family: value } })} />
       <Slider label={t("themeWorkshop.fontSize")} value={typography.base_size_px} min={10} max={24}
         onChange={(value) => onChange({ ...document, typography: { ...document.typography, base_size_px: value } })} />
     </ControlGroup>
@@ -79,8 +68,8 @@ export function ThemeCustomize({ catalog, document, base, resolved, onChange }: 
     </ControlGroup>
     <ControlGroup title={t("themeWorkshop.groups.texture")}>
       <Choice label={t("themeWorkshop.pattern")} value={texture}
-        choices={Object.keys(TEXTURES).map((value) => [value, t(`themeWorkshop.textures.${value}`)])}
-        onChange={(value) => onChange(withAppearance(document, appearance, { canvas: { ...layer?.canvas, textures: TEXTURES[value] } }))} />
+        choices={textureChoices}
+        onChange={(value) => onChange(withAppearance(document, appearance, { canvas: { ...layer?.canvas, textures: textures[value] } }))} />
     </ControlGroup>
   </div>;
 }

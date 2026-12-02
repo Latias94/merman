@@ -116,12 +116,24 @@ fn full_and_minimal_exports_check_to_the_same_palette() {
     assert_eq!(minimal["resolved"]["appearance"], "dark");
     assert_eq!(minimal["resolved"]["roles"], full["resolved"]["roles"]);
     assert_eq!(minimal["contrast"], full["contrast"]);
-    assert_eq!(minimal["contrast"].as_array().unwrap().len(), 13);
+    let rows = minimal["contrast"].as_array().unwrap();
+    for role in [
+        "text.primary",
+        "stroke.connector",
+        "stroke.border",
+        "status.info",
+    ] {
+        assert!(
+            rows.iter()
+                .any(|row| row["foreground"] == role && row["background"] == "canvas")
+        );
+    }
 
     let text = run(directory.path(), &["theme", "check", "theme.json"]);
     success(&text);
     let text = String::from_utf8(text.stdout).unwrap();
     assert!(text.contains("WCAG ratio") && text.contains("text.primary"));
+    assert!(text.contains("Theme appearance: light") && text.contains("Theme appearance: dark"));
 }
 
 #[test]
@@ -150,7 +162,7 @@ fn check_reports_syntax_location_and_strict_contrast() {
     let low_contrast = r##"{
         "schema_version": 2,
         "extends": "studio",
-        "roles": {"text.primary": "#FFFFFF"}
+        "appearances": {"dark": {"roles": {"text.primary": "#0F141C"}}}
     }"##;
     let advisory = run_with_stdin(&["theme", "check", "-", "--json"], low_contrast);
     success(&advisory);
@@ -162,16 +174,72 @@ fn check_reports_syntax_location_and_strict_contrast() {
     assert_eq!(exit_code(strict.status), 1);
     let result = json(&strict);
     assert_eq!(result["ok"], false);
-    assert_eq!(result["contrast"].as_array().unwrap().len(), 13);
-    assert!(result["notices"].as_array().unwrap().iter().any(|notice| {
+    let reports = result["appearances"].as_array().unwrap();
+    let [light, dark] = reports.as_slice() else {
+        panic!("expected one report per appearance: {reports:?}");
+    };
+    assert_eq!(light["resolved"]["appearance"], "light");
+    assert_eq!(light["ok"], true);
+    assert_eq!(dark["resolved"]["appearance"], "dark");
+    assert_eq!(dark["ok"], false);
+    assert!(dark["notices"].as_array().unwrap().iter().any(|notice| {
         notice["kind"] == "low_contrast" && notice["foreground"] == "text.primary"
+    }));
+    for (appearance, report, status) in [("light", light, 0), ("dark", dark, 1)] {
+        let selected = run_with_stdin(
+            &[
+                "theme",
+                "check",
+                "-",
+                "--strict-contrast",
+                "--json",
+                "--appearance",
+                appearance,
+            ],
+            low_contrast,
+        );
+        assert_eq!(exit_code(selected.status), status);
+        assert_eq!(&json(&selected), report);
+    }
+}
+
+#[test]
+fn check_accepts_all_standalone_appearances_without_a_default() {
+    let output = run_with_stdin(
+        &["theme", "check", "-", "--json"],
+        r##"{
+            "schema_version":2,
+            "seed":{"accent":"#666"},
+            "appearances":{
+                "light":{"seed":{"canvas":"transparent","ink":"#111"}},
+                "dark":{"seed":{"canvas":"#FFF","ink":"#111"}}
+            }
+        }"##,
+    );
+    success(&output);
+    let result = json(&output);
+    let [light, dark] = result["appearances"].as_array().unwrap().as_slice() else {
+        panic!("expected light and dark reports: {result}");
+    };
+    assert_eq!(light["resolved"]["appearance"], "light");
+    assert_eq!(dark["resolved"]["appearance"], "dark");
+    assert!(dark["notices"].as_array().unwrap().iter().any(|notice| {
+        notice["kind"] == "appearance_polarity_mismatch" && notice["appearance"] == "dark"
     }));
 }
 
 #[test]
 fn check_reports_shared_and_pie_fill_contrast_at_their_rendered_opacities() {
     let output = run_with_stdin(
-        &["theme", "check", "-", "--strict-contrast", "--json"],
+        &[
+            "theme",
+            "check",
+            "-",
+            "--appearance",
+            "light",
+            "--strict-contrast",
+            "--json",
+        ],
         r##"{
             "schema_version":2,"extends":"studio",
             "form":{"chart":{"pie_opacity":0.65}},
@@ -214,7 +282,15 @@ fn check_reports_the_same_gradient_contrast_in_rows_and_notices() {
         }}}
     }"##;
     let strict = run_with_stdin(
-        &["theme", "check", "-", "--strict-contrast", "--json"],
+        &[
+            "theme",
+            "check",
+            "-",
+            "--appearance",
+            "light",
+            "--strict-contrast",
+            "--json",
+        ],
         document,
     );
     assert_eq!(exit_code(strict.status), 1);

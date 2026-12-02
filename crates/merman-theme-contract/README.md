@@ -22,3 +22,16 @@ assert_eq!(theme.form().radius, 8.0);
 ```
 
 Use the [Theme v2 JSON Schema](https://merman.dev/schemas/theme-v2.schema.json) to author documents. See the [theme guide](https://github.com/Latias94/merman/blob/main/docs/rendering/custom-diagram-themes.md) for CLI and SDK entry points.
+
+For a standalone theme, each declared appearance must supply `canvas`, `ink`, and
+`accent` after its `seed` is merged with the top-level `seed`. Appearance values
+win. Colors accept `#RGB`, `#RGBA`, `#RRGGBB`, and `#RRGGBBAA`. A canvas seed also
+accepts `"transparent"`. Family overrides use logical IDs such as `flowchart`,
+`sequence`, and `requirement`, not source headers or parser aliases.
+
+`merman theme check` checks every declared or inherited appearance. Use
+`--appearance light` or `--appearance dark` to check one. With `--json`, a
+multi-appearance result groups individual reports under `appearances`. With
+`--strict-contrast`, any appearance below its contrast targets fails the check.
+The targets include 4.5:1 for text and 3.0:1 for connectors, key borders, status
+colors, and categorical ink. Opposite canvas polarity is advisory.

@@ -91,6 +91,11 @@ builtin_presets! {
 }
 
 impl BuiltinPreset {
+    /// Suggests a nearby built-in preset ID for an unrecognized spelling.
+    pub fn suggest_id(id: &str) -> Option<&'static str> {
+        super::validate::closest_id(id, Self::ALL.iter().map(|preset| preset.as_str()))
+    }
+
     /// Returns the decoded editable document supplied by the registry.
     pub fn document(self) -> Result<&'static ThemeDocumentV2, ThemeError> {
         static DOCUMENTS: [OnceLock<Result<ThemeDocumentV2, ThemeError>>;

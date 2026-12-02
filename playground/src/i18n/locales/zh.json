@@ -631,7 +631,8 @@
     "standalone": "独立文档",
     "customValue": "自定义设置",
     "base": "基础预设",
-    "font": "字体组合",
+    "font": "字体组合（正文）",
+    "headingFont": "标题字体",
     "fontSize": "字号",
     "radius": "圆角半径",
     "shadow": "阴影",
@@ -679,7 +680,9 @@
       "grid": "网格",
       "dots": "点阵",
       "ruled": "横线",
-      "fibers": "纤维"
+      "fibers": "纤维",
+      "scanlines": "扫描线",
+      "radial_wash": "径向晕染"
     },
     "categories": {
       "reading": "阅读",
@@ -699,6 +702,8 @@
     "contrastFixInvalid": "{{message}} 请在 JSON 标签页调整相关颜色。",
     "lowContrast": "{{foreground}} 与 {{background}} 的对比度为 {{ratio}}:1，需要达到 {{minimum}}:1。",
     "adjusted": "{{foreground}} 已调整为 {{color}}。",
+    "canvasPolarity": "画布明暗与所选的{{appearance}}外观相反。",
+    "familyCanvasPolarity": "{{family}} 图族的画布明暗与所选的{{appearance}}外观相反。",
     "notices_other": "{{count}} 条主题提示"
   }
 }

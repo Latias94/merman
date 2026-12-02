@@ -45,7 +45,7 @@
       "roles": {
         "surface.container": "#EEF1E7",
         "surface.emphasis": "#DCECE5",
-        "stroke.border": "#739A92",
+        "stroke.border": "#6B8F88",
         "stroke.connector": "#243E4A",
         "text.muted": "#465F63",
         "text.callout": "#243E4A"
