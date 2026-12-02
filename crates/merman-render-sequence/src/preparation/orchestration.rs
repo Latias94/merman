@@ -84,8 +84,7 @@ struct OpenSequenceBlockLayout {
     start_y: f64,
     /// Position of this control block in Mermaid's active `sequenceItems` stack.
     sequence_item_index: usize,
-    start_x: Option<f64>,
-    stop_x: Option<f64>,
+    resolved_x: [Option<f64>; 2],
     section_ys_by_id: rustc_hash::FxHashMap<String, f64>,
 }
 
@@ -93,14 +92,226 @@ struct OpenSequenceBlockLayout {
 struct SequenceItemBounds {
     stop_y: Option<f64>,
     horizontal: Option<(f64, f64)>,
+    frame_content: Option<(f64, f64)>,
+    frame_descendants: FrameEnvelope,
 }
 
 impl SequenceItemBounds {
     fn include_horizontal(&mut self, min_x: f64, max_x: f64) {
-        self.horizontal = Some(self.horizontal.map_or((min_x, max_x), |(left, right)| {
-            (left.min(min_x), right.max(max_x))
-        }));
+        extend_horizontal(&mut self.horizontal, min_x, max_x);
     }
+}
+
+fn extend_horizontal(bounds: &mut Option<(f64, f64)>, min_x: f64, max_x: f64) {
+    *bounds = Some(bounds.map_or((min_x, max_x), |(left, right)| {
+        (left.min(min_x), right.max(max_x))
+    }));
+}
+
+type FrameEnvelope = [Option<FrameEndpoint>; 2];
+
+#[derive(Clone, Copy)]
+enum FrameSide {
+    Left,
+    Right,
+}
+
+impl FrameSide {
+    const BOTH: [Self; 2] = [Self::Left, Self::Right];
+
+    fn apply_margin(self, x: f64, margin: f64) -> f64 {
+        match self {
+            Self::Left => x - margin,
+            Self::Right => x + margin,
+        }
+    }
+
+    fn outermost(self, first: f64, second: f64) -> f64 {
+        match self {
+            Self::Left => first.min(second),
+            Self::Right => first.max(second),
+        }
+    }
+
+    fn ordered_x(self, x: f64) -> f64 {
+        match self {
+            Self::Left => x,
+            Self::Right => -x,
+        }
+    }
+
+    fn include(self, resolved: &mut Option<f64>, x: f64) {
+        *resolved = Some(resolved.map_or(x, |current| self.outermost(current, x)));
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FrameEndpoint {
+    x: f64,
+    depth: usize,
+}
+
+impl FrameEndpoint {
+    fn at(self, side: FrameSide, block_index: usize, box_margin: f64) -> f64 {
+        side.apply_margin(
+            self.x,
+            self.depth.saturating_sub(block_index) as f64 * box_margin,
+        )
+    }
+
+    /// Compares unrounded endpoints after cancelling the margin common to both depths.
+    /// When the margin products are exact, FastTwoSum breaks ties in the translated sum.
+    /// Otherwise, an uncertain order must be resolved at each ancestor's own depth.
+    fn outermost(
+        self,
+        other: Self,
+        side: FrameSide,
+        box_margin: f64,
+        margin_error: f64,
+    ) -> Option<Self> {
+        let (shallow, deep) = if self.depth <= other.depth {
+            (self, other)
+        } else {
+            (other, self)
+        };
+        if shallow.depth == deep.depth || box_margin == 0.0 {
+            return Some(
+                if side.outermost(shallow.x, deep.x).to_bits() == shallow.x.to_bits() {
+                    shallow
+                } else {
+                    deep
+                },
+            );
+        }
+        if shallow.x == deep.x && shallow.x.is_finite() {
+            return Some(if box_margin > 0.0 { deep } else { shallow });
+        }
+
+        let shallow_x = side.ordered_x(shallow.x);
+        let deep_x = side.ordered_x(deep.x);
+        let offset = -((deep.depth - shallow.depth) as f64 * box_margin);
+        let shifted = deep_x + offset;
+        if margin_error == 0.0 {
+            let deep_wins = if shifted == shallow_x {
+                let residual = if deep_x.abs() >= offset.abs() {
+                    offset - (shifted - deep_x)
+                } else {
+                    deep_x - (shifted - offset)
+                };
+                residual < 0.0
+            } else {
+                shallow_x.is_nan() || shifted < shallow_x
+            };
+            return Some(if deep_wins { deep } else { shallow });
+        }
+
+        if shifted.next_up() < (shallow_x - margin_error).next_down() {
+            Some(deep)
+        } else if shifted.next_down() > (shallow_x + margin_error).next_up() {
+            Some(shallow)
+        } else {
+            None
+        }
+    }
+}
+
+/// Bounds the rounding error of the three depth-margin products in an endpoint comparison.
+fn frame_margin_error(box_margin: f64, depth_bound: usize) -> f64 {
+    const FRACTION_MASK: u64 = (1 << 52) - 1;
+    let bits = box_margin.to_bits();
+    let fraction = bits & FRACTION_MASK;
+    let significand = if box_margin.abs() < f64::MIN_POSITIVE {
+        fraction
+    } else {
+        fraction | (1 << 52)
+    };
+    let depth_margin = depth_bound as f64 * box_margin.abs();
+    let odd_significand = significand >> significand.trailing_zeros().min(63);
+    if depth_margin.is_finite() && u128::from(odd_significand) * depth_bound as u128 <= 1 << 53 {
+        0.0
+    } else {
+        depth_margin * (4.0 * f64::EPSILON)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FrameEnvelopeMode {
+    Deferred { margin_error: f64 },
+    Legacy,
+}
+
+fn frame_envelope_mode(
+    messages: &[SequenceMessage],
+    box_margin: f64,
+    checkpoints: SequenceLayoutCheckpoints<'_>,
+) -> Result<FrameEnvelopeMode> {
+    let mut stack = Vec::new();
+    let mut max_depth = 0;
+    for (index, message) in messages.iter().enumerate() {
+        checkpoints.checkpoint_loop(index)?;
+        if let Some(control) = message.control_semantics() {
+            let is_rect = control.kind == SequenceControlKind::Rect;
+            match control.role {
+                SequenceControlRole::Start => {
+                    stack.push(is_rect);
+                    max_depth = max_depth.max(stack.len());
+                }
+                SequenceControlRole::End if stack.pop() != Some(is_rect) => {
+                    return Ok(FrameEnvelopeMode::Legacy);
+                }
+                _ => {}
+            }
+        }
+    }
+    if !box_margin.is_finite() || !(max_depth as f64 * box_margin.abs()).is_finite() {
+        return Ok(FrameEnvelopeMode::Legacy);
+    }
+    Ok(FrameEnvelopeMode::Deferred {
+        margin_error: frame_margin_error(box_margin, max_depth),
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static FRAME_HORIZONTAL_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_frame_horizontal_visit() {
+    FRAME_HORIZONTAL_VISITS.set(FRAME_HORIZONTAL_VISITS.get() + 1);
+}
+
+fn merge_frame_envelopes(
+    current: &mut FrameEnvelope,
+    incoming: FrameEnvelope,
+    open_blocks: &mut [OpenSequenceBlockLayout],
+    box_margin: f64,
+    margin_error: f64,
+    checkpoints: SequenceLayoutCheckpoints<'_>,
+) -> Result<()> {
+    for (side_index, (slot, incoming)) in current.iter_mut().zip(incoming).enumerate() {
+        let Some(incoming) = incoming else { continue };
+        let Some(current) = *slot else {
+            *slot = Some(incoming);
+            continue;
+        };
+        let side = FrameSide::BOTH[side_index];
+        *slot = current.outermost(incoming, side, box_margin, margin_error);
+        if slot.is_none() {
+            checkpoints.work_meter.charge(open_blocks.len())?;
+            for (index, block) in open_blocks.iter_mut().enumerate() {
+                checkpoints.checkpoint_loop(index)?;
+                #[cfg(test)]
+                record_frame_horizontal_visit();
+                let endpoint = side.outermost(
+                    current.at(side, block.sequence_item_index, box_margin),
+                    incoming.at(side, block.sequence_item_index, box_margin),
+                );
+                side.include(&mut block.resolved_x[side_index], endpoint);
+            }
+        }
+    }
+    Ok(())
 }
 
 struct SequenceLayoutLoopState<'a> {
@@ -113,6 +324,7 @@ struct SequenceLayoutLoopState<'a> {
     activation_geometry: SequenceActivationGeometryBuilder,
     actor_lifecycle: SequenceActorLifecycle<'a>,
     actor_center_bounds: (f64, f64),
+    frame_envelope_mode: FrameEnvelopeMode,
     bounds_start_x: f64,
     bounds_stop_x: f64,
 }
@@ -167,6 +379,11 @@ impl<'a> SequenceLayoutLoopState<'a> {
             ),
             actor_lifecycle,
             actor_center_bounds,
+            frame_envelope_mode: frame_envelope_mode(
+                &ctx.model.messages,
+                ctx.box_margin,
+                ctx.checkpoints,
+            )?,
             bounds_start_x,
             bounds_stop_x,
         })
@@ -183,8 +400,7 @@ impl<'a> SequenceLayoutLoopState<'a> {
             id: id.to_string(),
             start_y,
             sequence_item_index,
-            start_x: None,
-            stop_x: None,
+            resolved_x: [None; 2],
             section_ys_by_id: rustc_hash::FxHashMap::default(),
         });
     }
@@ -199,7 +415,13 @@ impl<'a> SequenceLayoutLoopState<'a> {
         include_block_stopy(&mut self.sequence_items, inserted_bottom_y, box_margin);
     }
 
-    fn include_inserted_horizontal(&mut self, min_x: f64, max_x: f64, box_margin: f64) {
+    fn include_inserted_horizontal(
+        &mut self,
+        min_x: f64,
+        max_x: f64,
+        ctx: &SequenceLayoutGraphContext<'_>,
+    ) -> Result<()> {
+        let box_margin = ctx.box_margin;
         let sequence_item_depth = self.sequence_items.len();
         let nested_margin = sequence_item_depth as f64 * box_margin;
         self.bounds_start_x = self.bounds_start_x.min(min_x - nested_margin);
@@ -213,49 +435,131 @@ impl<'a> SequenceLayoutLoopState<'a> {
             item.include_horizontal(min_x - box_margin, max_x + box_margin);
         }
 
-        // Mermaid updates every active sequence item for each insertion. The outermost item gets
-        // the largest margin, while the innermost item gets one box margin. `sequence_items`
-        // mirrors that stack and also includes `rect` items, which do not have a control frame.
-        for block in &mut self.open_sequence_blocks {
-            let depth_margin =
-                sequence_item_depth.saturating_sub(block.sequence_item_index) as f64 * box_margin;
-            let frame_start_x = min_x - depth_margin;
-            let frame_stop_x = max_x + depth_margin;
-            block.start_x = Some(
-                block
-                    .start_x
-                    .map_or(frame_start_x, |current| current.min(frame_start_x)),
-            );
-            block.stop_x = Some(
-                block
-                    .stop_x
-                    .map_or(frame_stop_x, |current| current.max(frame_stop_x)),
-            );
+        if self.open_sequence_blocks.is_empty() {
+            return Ok(());
         }
+        match self.frame_envelope_mode {
+            FrameEnvelopeMode::Deferred { .. } => {
+                if let Some(item) = self.sequence_items.last_mut() {
+                    #[cfg(test)]
+                    record_frame_horizontal_visit();
+                    extend_horizontal(&mut item.frame_content, min_x, max_x);
+                }
+            }
+            FrameEnvelopeMode::Legacy => include_legacy_frame_horizontal(
+                &mut self.open_sequence_blocks,
+                sequence_item_depth,
+                [min_x, max_x],
+                box_margin,
+                ctx.checkpoints,
+            )?,
+        }
+        Ok(())
     }
 
-    fn close_content_block(&mut self, box_margin: f64) -> Option<(f64, f64)> {
-        let (stop_y, horizontal) =
+    fn close_content_block(
+        &mut self,
+        box_margin: f64,
+        checkpoints: SequenceLayoutCheckpoints<'_>,
+    ) -> Result<(Option<(f64, f64)>, FrameEnvelope)> {
+        let depth = self.sequence_items.len();
+        let (stop_y, horizontal, closed) =
             close_content_bounds(&mut self.sequence_items, self.cursor_y, box_margin);
         self.cursor_y = stop_y;
-        horizontal
+        let FrameEnvelopeMode::Deferred { margin_error } = self.frame_envelope_mode else {
+            return Ok((horizontal, [None; 2]));
+        };
+        let content = closed.frame_content.map_or([None; 2], |(left, right)| {
+            [left, right].map(|x| Some(FrameEndpoint { x, depth }))
+        });
+        let mut envelope = closed.frame_descendants;
+        merge_frame_envelopes(
+            &mut envelope,
+            content,
+            &mut self.open_sequence_blocks,
+            box_margin,
+            margin_error,
+            checkpoints,
+        )?;
+        Ok((horizontal, envelope))
     }
 
-    fn close_sequence_block(&mut self, box_margin: f64) {
-        self.close_content_block(box_margin);
-        if let Some(open) = self.open_sequence_blocks.pop() {
+    fn propagate_frame_envelope(
+        &mut self,
+        envelope: FrameEnvelope,
+        box_margin: f64,
+        checkpoints: SequenceLayoutCheckpoints<'_>,
+    ) -> Result<()> {
+        if let FrameEnvelopeMode::Deferred { margin_error } = self.frame_envelope_mode
+            && let Some(parent) = self.sequence_items.last_mut()
+        {
+            #[cfg(test)]
+            record_frame_horizontal_visit();
+            merge_frame_envelopes(
+                &mut parent.frame_descendants,
+                envelope,
+                &mut self.open_sequence_blocks,
+                box_margin,
+                margin_error,
+                checkpoints,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn close_sequence_block(&mut self, ctx: &SequenceLayoutGraphContext<'_>) -> Result<()> {
+        let (_, envelope) = self.close_content_block(ctx.box_margin, ctx.checkpoints)?;
+        if let Some(mut open) = self.open_sequence_blocks.pop() {
+            #[cfg(test)]
+            record_frame_horizontal_visit();
+            for (side, (resolved, endpoint)) in FrameSide::BOTH
+                .into_iter()
+                .zip(open.resolved_x.iter_mut().zip(envelope))
+            {
+                if let Some(endpoint) = endpoint {
+                    side.include(
+                        resolved,
+                        endpoint.at(side, open.sequence_item_index, ctx.box_margin),
+                    );
+                }
+            }
+            let [left, right] = open.resolved_x;
             self.block_layouts_by_id.insert(
                 open.id,
                 SequenceBlockLayout {
                     start_y: open.start_y,
                     stop_y: self.cursor_y,
-                    start_x: open.start_x,
-                    stop_x: open.stop_x,
+                    start_x: left,
+                    stop_x: right,
                     section_ys_by_id: open.section_ys_by_id,
                 },
             );
         }
+        self.propagate_frame_envelope(envelope, ctx.box_margin, ctx.checkpoints)
     }
+}
+
+fn include_legacy_frame_horizontal(
+    open_blocks: &mut [OpenSequenceBlockLayout],
+    depth: usize,
+    horizontal: [f64; 2],
+    box_margin: f64,
+    checkpoints: SequenceLayoutCheckpoints<'_>,
+) -> Result<()> {
+    checkpoints.work_meter.charge(open_blocks.len())?;
+    for (index, block) in open_blocks.iter_mut().enumerate() {
+        checkpoints.checkpoint_loop(index)?;
+        #[cfg(test)]
+        record_frame_horizontal_visit();
+        let margin = depth.saturating_sub(block.sequence_item_index) as f64 * box_margin;
+        for (side, (resolved, x)) in FrameSide::BOTH
+            .into_iter()
+            .zip(block.resolved_x.iter_mut().zip(horizontal))
+        {
+            side.include(resolved, side.apply_margin(x, margin));
+        }
+    }
+    Ok(())
 }
 
 fn include_block_stopy(
@@ -276,7 +580,7 @@ fn close_content_bounds(
     sequence_items: &mut Vec<SequenceItemBounds>,
     cursor_y: f64,
     box_margin: f64,
-) -> (f64, Option<(f64, f64)>) {
+) -> (f64, Option<(f64, f64)>, SequenceItemBounds) {
     let closed = sequence_items.pop().unwrap_or_default();
     let horizontal = closed
         .horizontal
@@ -294,7 +598,11 @@ fn close_content_bounds(
             parent.include_horizontal(left - box_margin, right + box_margin);
         }
     }
-    (closed.stop_y.unwrap_or(cursor_y + box_margin), horizontal)
+    (
+        closed.stop_y.unwrap_or(cursor_y + box_margin),
+        horizontal,
+        closed,
+    )
 }
 
 fn handle_sequence_directive<'a>(
@@ -339,7 +647,7 @@ fn handle_sequence_directive<'a>(
                         ctx.checkpoints.work_meter,
                     )?;
                     include_rect_stack_bounds(&mut state.rect_stack, start_x, stop_x, stop_y);
-                    state.include_inserted_horizontal(start_x, stop_x, ctx.box_margin);
+                    state.include_inserted_horizontal(start_x, stop_x, ctx)?;
                     state.include_inserted_bottom(stop_y, ctx.box_margin);
                 }
             }
@@ -358,7 +666,7 @@ fn handle_sequence_directive<'a>(
         return Ok(true);
     }
     if is_block_end(msg) {
-        state.close_sequence_block(ctx.box_margin);
+        state.close_sequence_block(ctx)?;
         return Ok(true);
     }
     if is_block_section(msg) {
@@ -376,10 +684,11 @@ fn handle_sequence_directive<'a>(
 fn handle_sequence_rect(
     msg: &SequenceMessage,
     state: &mut SequenceLayoutLoopState<'_>,
-    box_margin: f64,
+    ctx: &SequenceLayoutGraphContext<'_>,
     rect_step_start: f64,
     nodes: &mut Vec<LayoutNode>,
-) -> bool {
+) -> Result<bool> {
+    let box_margin = ctx.box_margin;
     match msg.control_semantics() {
         Some(semantics)
             if semantics.kind == SequenceControlKind::Rect
@@ -391,13 +700,14 @@ fn handle_sequence_rect(
             ));
             state.cursor_y += rect_step_start;
             state.open_content_block();
-            true
+            Ok(true)
         }
         Some(semantics)
             if semantics.kind == SequenceControlKind::Rect
                 && semantics.role == SequenceControlRole::End =>
         {
-            let horizontal = state.close_content_block(box_margin);
+            let (horizontal, envelope) = state.close_content_block(box_margin, ctx.checkpoints)?;
+            state.propagate_frame_envelope(envelope, box_margin, ctx.checkpoints)?;
             if let Some(open) = state.rect_stack.pop() {
                 let mut closed = open.close(state.actor_center_bounds);
                 if let Some((left, right)) = horizontal {
@@ -414,9 +724,9 @@ fn handle_sequence_rect(
                     );
                 }
             }
-            true
+            Ok(true)
         }
-        _ => false,
+        _ => Ok(false),
     }
 }
 
@@ -467,7 +777,7 @@ fn handle_sequence_note(
     );
     let left = note.node.x - note.node.width / 2.0;
     let right = note.node.x + note.node.width / 2.0;
-    state.include_inserted_horizontal(left, right, ctx.box_margin);
+    state.include_inserted_horizontal(left, right, ctx)?;
     state.include_inserted_bottom(note.rect_max_y, ctx.box_margin);
     state.activation_geometry.include_inserted_top(
         note.node.y - note.node.height / 2.0,
@@ -556,7 +866,7 @@ fn handle_sequence_message(
         from_x.max(to_x) + SEQUENCE_FRAME_SIDE_PAD_PX,
         message_end.rect_bottom_y,
     );
-    state.include_inserted_horizontal(inserted_min_x, inserted_max_x, ctx.box_margin);
+    state.include_inserted_horizontal(inserted_min_x, inserted_max_x, ctx)?;
     state.activation_geometry.include_inserted_top(
         inserted_top_y,
         ctx.box_margin,
@@ -638,7 +948,7 @@ pub(super) fn build_sequence_layout_graph(
             continue;
         }
 
-        if handle_sequence_rect(msg, &mut state, ctx.box_margin, rect_step_start, &mut nodes) {
+        if handle_sequence_rect(msg, &mut state, &ctx, rect_step_start, &mut nodes)? {
             continue;
         }
 
@@ -730,7 +1040,280 @@ fn include_rect_stack_bounds(
 
 #[cfg(test)]
 mod tests {
-    use super::{SequenceItemBounds, close_content_bounds, include_block_stopy};
+    use super::{
+        FrameEndpoint, FrameEnvelopeMode, FrameSide, OpenSequenceBlockLayout, SequenceItemBounds,
+        SequenceLayoutCheckpoints, close_content_bounds, frame_envelope_mode, frame_margin_error,
+        include_block_stopy, include_legacy_frame_horizontal, merge_frame_envelopes,
+    };
+    use crate::frame::SEQUENCE_CHECKPOINT_INTERVAL;
+    use merman_model::OperationControl;
+    use merman_model::families::sequence::{
+        LINETYPE_LOOP_END, LINETYPE_LOOP_START, LINETYPE_RECT_END, LINETYPE_RECT_START,
+        SequenceMessage, SequenceMessagePayload,
+    };
+    use merman_render_core::resources::{
+        OperationWorkMeter, RenderResourcePolicy, ResourceLimitId,
+    };
+
+    fn typed_message(message_type: i32) -> SequenceMessage {
+        SequenceMessage {
+            id: String::new(),
+            from: None,
+            to: None,
+            message_type,
+            message: SequenceMessagePayload::Text(String::new()),
+            wrap: false,
+            activate: false,
+            placement: None,
+            central_connection: 0,
+        }
+    }
+
+    #[test]
+    fn exact_frame_margin_keeps_the_unrounded_winner() {
+        let margin = 10.0;
+        let shallow = FrameEndpoint { x: -10.0, depth: 3 };
+        let deep = FrameEndpoint {
+            x: -f64::EPSILON,
+            depth: 4,
+        };
+        assert_eq!(frame_margin_error(margin, 200), 0.0);
+        let side = FrameSide::Left;
+        assert_eq!(deep.at(side, shallow.depth, margin), shallow.x);
+        let minimum = shallow.outermost(deep, side, margin, 0.0).unwrap();
+        assert_eq!(minimum.depth, deep.depth);
+        for index in 0..shallow.depth {
+            assert_eq!(
+                minimum.at(side, index, margin),
+                shallow
+                    .at(side, index, margin)
+                    .min(deep.at(side, index, margin))
+            );
+        }
+    }
+
+    #[test]
+    fn rounded_frame_margin_can_reverse_endpoint_order_between_ancestors() {
+        let margin = 7.3;
+        let side = FrameSide::Left;
+        let shallow = FrameEndpoint { x: 0.0, depth: 2 };
+        let deep = FrameEndpoint { x: 29.2, depth: 6 };
+        assert!(shallow.at(side, 0, margin) < deep.at(side, 0, margin));
+        assert!(shallow.at(side, 1, margin) > deep.at(side, 1, margin));
+
+        let mut blocks = [0, 1].map(|sequence_item_index| OpenSequenceBlockLayout {
+            id: String::new(),
+            start_y: 0.0,
+            sequence_item_index,
+            resolved_x: [None; 2],
+            section_ys_by_id: Default::default(),
+        });
+        for limit in [1, 2] {
+            let meter = OperationWorkMeter::new(
+                RenderResourcePolicy::unbounded_for_trusted_input()
+                    .with_limit(ResourceLimitId::MaxLayoutWorkUnits, limit)
+                    .unwrap(),
+            );
+            let mut envelope = [Some(shallow), None];
+            let result = merge_frame_envelopes(
+                &mut envelope,
+                [Some(deep), None],
+                &mut blocks,
+                margin,
+                frame_margin_error(margin, 6),
+                SequenceLayoutCheckpoints::new(&meter),
+            );
+            if limit == 1 {
+                assert!(result.is_err());
+                assert_eq!(meter.used(), 0);
+                assert!(blocks.iter().all(|block| block.resolved_x == [None; 2]));
+            } else {
+                result.unwrap();
+                assert_eq!(meter.used(), blocks.len());
+                assert!(envelope.iter().all(Option::is_none));
+                assert_eq!(
+                    blocks[0].resolved_x,
+                    [Some(shallow.at(side, 0, margin)), None]
+                );
+                assert_eq!(blocks[1].resolved_x, [Some(deep.at(side, 1, margin)), None]);
+            }
+        }
+    }
+
+    #[test]
+    fn right_frame_endpoint_translates_to_positive_zero() {
+        let endpoint = FrameEndpoint { x: -10.0, depth: 1 };
+        assert_eq!(
+            endpoint.at(FrameSide::Right, 0, 10.0).to_bits(),
+            0.0_f64.to_bits()
+        );
+    }
+
+    #[test]
+    fn frame_endpoints_match_direct_arithmetic_with_signed_zero_margins() {
+        for box_margin in [0.0_f64, -0.0] {
+            for x in [0.0_f64, -0.0] {
+                let endpoint = FrameEndpoint { x, depth: 3 };
+                let depth_margin = 2.0 * box_margin;
+                assert_eq!(
+                    endpoint.at(FrameSide::Left, 1, box_margin).to_bits(),
+                    (x - depth_margin).to_bits()
+                );
+                assert_eq!(
+                    endpoint.at(FrameSide::Right, 1, box_margin).to_bits(),
+                    (x + depth_margin).to_bits()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn equal_finite_frame_endpoints_follow_margin_direction() {
+        let shallow = FrameEndpoint { x: 42.0, depth: 4 };
+        let deep = FrameEndpoint { x: 42.0, depth: 19 };
+        for side in FrameSide::BOTH {
+            for (margin, expected_depth) in [(1e-20, deep.depth), (-1e-20, shallow.depth)] {
+                let winner = shallow
+                    .outermost(deep, side, margin, frame_margin_error(margin, 19))
+                    .unwrap();
+                assert_eq!(winner.depth, expected_depth);
+                for ancestor in 0..shallow.depth {
+                    assert_eq!(
+                        winner.at(side, ancestor, margin).to_bits(),
+                        side.outermost(
+                            shallow.at(side, ancestor, margin),
+                            deep.at(side, ancestor, margin)
+                        )
+                        .to_bits()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn frame_prescan_uses_legacy_when_rect_closes_before_inner_block() {
+        let messages =
+            [LINETYPE_RECT_START, LINETYPE_LOOP_START, LINETYPE_RECT_END].map(typed_message);
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        assert!(matches!(
+            frame_envelope_mode(&messages, 10.0, SequenceLayoutCheckpoints::new(&meter)).unwrap(),
+            FrameEnvelopeMode::Legacy
+        ));
+    }
+
+    #[test]
+    fn frame_prescan_uses_legacy_when_block_closes_before_inner_rect() {
+        let messages =
+            [LINETYPE_LOOP_START, LINETYPE_RECT_START, LINETYPE_LOOP_END].map(typed_message);
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        assert!(matches!(
+            frame_envelope_mode(&messages, 10.0, SequenceLayoutCheckpoints::new(&meter)).unwrap(),
+            FrameEnvelopeMode::Legacy
+        ));
+    }
+
+    #[test]
+    fn frame_fallback_scans_checkpoint_after_multiple_intervals() {
+        let visited = 2 * SEQUENCE_CHECKPOINT_INTERVAL;
+        let depth = visited + 1;
+        for legacy in [true, false] {
+            let mut blocks: Vec<_> = (0..depth)
+                .map(|sequence_item_index| OpenSequenceBlockLayout {
+                    id: String::new(),
+                    start_y: 0.0,
+                    sequence_item_index,
+                    resolved_x: [None; 2],
+                    section_ys_by_id: Default::default(),
+                })
+                .collect();
+            let control = OperationControl::new();
+            control.cancel_after_checkpoints(3);
+            let meter = OperationWorkMeter::new_with_control(
+                RenderResourcePolicy::unbounded_for_trusted_input(),
+                control,
+            );
+            let checkpoints = SequenceLayoutCheckpoints::new(&meter);
+            let result = if legacy {
+                include_legacy_frame_horizontal(&mut blocks, depth, [0.0, 0.0], 7.3, checkpoints)
+            } else {
+                let shallow = FrameEndpoint { x: 0.0, depth };
+                let deep = FrameEndpoint {
+                    x: 29.2,
+                    depth: depth + 4,
+                };
+                merge_frame_envelopes(
+                    &mut [Some(shallow), None],
+                    [Some(deep), None],
+                    &mut blocks,
+                    7.3,
+                    frame_margin_error(7.3, deep.depth),
+                    checkpoints,
+                )
+            };
+            assert!(matches!(
+                result,
+                Err(merman_render_core::Error::Cancelled(_))
+            ));
+            assert_eq!(meter.used(), depth);
+            assert!(
+                blocks[..visited]
+                    .iter()
+                    .all(|block| block.resolved_x[0].is_some())
+            );
+            assert_eq!(blocks[visited].resolved_x, [None; 2]);
+        }
+    }
+
+    #[test]
+    fn legacy_frames_translate_before_extrema_with_non_finite_margins() {
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let checkpoints = SequenceLayoutCheckpoints::new(&meter);
+        let messages = [
+            LINETYPE_LOOP_START,
+            LINETYPE_LOOP_START,
+            LINETYPE_LOOP_END,
+            LINETYPE_LOOP_END,
+        ]
+        .map(typed_message);
+        assert!(matches!(
+            frame_envelope_mode(&messages, f64::MAX / 2.0, checkpoints).unwrap(),
+            FrameEnvelopeMode::Deferred { .. }
+        ));
+        for margin in [f64::MAX, -f64::MAX, f64::INFINITY, f64::NAN] {
+            assert!(matches!(
+                frame_envelope_mode(&messages, margin, checkpoints).unwrap(),
+                FrameEnvelopeMode::Legacy
+            ));
+        }
+
+        let mut blocks = [0, 1].map(|sequence_item_index| OpenSequenceBlockLayout {
+            id: String::new(),
+            start_y: 0.0,
+            sequence_item_index,
+            resolved_x: [None; 2],
+            section_ys_by_id: Default::default(),
+        });
+        include_legacy_frame_horizontal(&mut blocks, 1, [0.0, 0.0], f64::MAX, checkpoints).unwrap();
+        include_legacy_frame_horizontal(
+            &mut blocks,
+            2,
+            [f64::INFINITY, f64::NEG_INFINITY],
+            f64::MAX,
+            checkpoints,
+        )
+        .unwrap();
+        assert_eq!(blocks[0].resolved_x, [Some(-f64::MAX), Some(f64::MAX)]);
+        assert_eq!(blocks[1].resolved_x, [Some(0.0), Some(0.0)]);
+        include_legacy_frame_horizontal(&mut blocks, 1, [0.0, 0.0], f64::INFINITY, checkpoints)
+            .unwrap();
+        assert_eq!(
+            blocks[0].resolved_x,
+            [Some(f64::NEG_INFINITY), Some(f64::INFINITY)]
+        );
+        assert_eq!(blocks[1].resolved_x, [Some(0.0), Some(0.0)]);
+        assert_eq!(meter.used(), 6);
+    }
 
     #[test]
     fn block_stopy_uses_configured_margin_and_self_message_bounds() {

@@ -64,6 +64,7 @@ serde_json.workspace = true
 
 [dev-dependencies]
 merman-core = { workspace = true, features = ["presentation"] }
+merman-model = { workspace = true, features = ["test-support"] }
 merman-render-core = { workspace = true, features = ["test-support"] }
 merman-theme-contract = { workspace = true, features = ["presets"] }
 roxmltree.workspace = true
