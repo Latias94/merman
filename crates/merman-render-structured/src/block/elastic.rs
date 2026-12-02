@@ -734,12 +734,17 @@ impl Grid {
         let mut bands = try_vec(usize::from(primary.is_some()))?;
         bands.extend(primary);
         let [first, last] = ordered.map(|index| self.cells[index]);
-        let exterior_row = primary.is_none()
-            && first.row == last.row
-            && first.columns[1] <= last.columns[0]
-            && last.body_index - first.body_index > 1;
         let [a, b] = [a, b].map(|index| self.cells[index]);
         let overlap = a.columns[0] < b.columns[1] && b.columns[0] < a.columns[1];
+        let diagonal_collapsed_turn = primary
+            .as_ref()
+            .is_some_and(|channel| channel.diagonal_turn && channel.room <= 0.0);
+        let exterior_row = (primary.is_none()
+            && ((first.row == last.row
+                && first.columns[1] <= last.columns[0]
+                && last.body_index - first.body_index > 1)
+                || (!overlap && first.row != last.row)))
+            || diagonal_collapsed_turn;
         let diagonal = (!overlap && a.row.abs_diff(b.row) >= 2).then_some(DiagonalChannel {
             siblings: ordered,
             unique_gutter: None,
@@ -799,7 +804,7 @@ impl Grid {
             }
         }
         Ok(EdgeChannels {
-            exterior_row: exterior_row && bands.is_empty(),
+            exterior_row: exterior_row && (bands.is_empty() || diagonal_collapsed_turn),
             bands,
             diagonal,
         })

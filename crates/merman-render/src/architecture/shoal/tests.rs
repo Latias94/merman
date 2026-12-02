@@ -491,3 +491,68 @@ fn fit_width_preserves_the_junction_spine_and_side_by_side_shelves() {
         }
     }
 }
+
+#[test]
+fn stacked_tall_self_loops_stay_inside_group_with_vertical_chain() {
+    let long_label = vec!["wrapped label words"; 40].join(" ");
+    let source = format!(
+        "---\nconfig:\n  layout: shoal\n  architecture:\n    padding: 0\n---\n\
+         architecture-beta\n\
+         group outer(cloud)[Outer]\n\
+         group inner(cloud)[Inner] in outer\n\
+         service a(server)[A] in inner\n\
+         service b0(server)[B0] in inner\n\
+         service b1(server)[B1] in inner\n\
+         service b2(server)[B2] in inner\n\
+         a:B --> T:b0\n\
+         b0:B --> T:b1\n\
+         b1:B --> T:b2\n\
+         a:R -[{long_label}]-> R:a\n\
+         a:R -[{long_label}]-> R:a\n"
+    );
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    let (layout, rendered) = render_with_theme(
+        &source,
+        &LayoutOptions::default(),
+        Some(NativeTheme::new(theme)),
+    );
+    let inner = layout
+        .nodes
+        .iter()
+        .find(|node| node.id == "inner")
+        .expect("inner group");
+    let outer = layout
+        .nodes
+        .iter()
+        .find(|node| node.id == "outer")
+        .expect("outer group");
+    let inner_bottom = inner.y + inner.height;
+    let outer_bottom = outer.y + outer.height;
+    let doc = roxmltree::Document::parse(&rendered).unwrap();
+    let label_bottoms: Vec<f64> = doc
+        .descendants()
+        .filter(|node| node.attribute("data-et") == Some("edge-label"))
+        .map(|label| {
+            let anchor: svgtypes::Transform =
+                label.attribute("transform").unwrap().parse().unwrap();
+            let plate = label
+                .descendants()
+                .find(|node| {
+                    node.has_tag_name("rect") && node.attribute("class") == Some("background")
+                })
+                .unwrap();
+            anchor.f
+                + plate.attribute("y").unwrap().parse::<f64>().unwrap()
+                + plate.attribute("height").unwrap().parse::<f64>().unwrap()
+        })
+        .collect();
+    assert_eq!(label_bottoms.len(), 2);
+    for bottom in label_bottoms {
+        assert!(
+            bottom <= inner_bottom + 1.0 && bottom <= outer_bottom + 1.0,
+            "stacked self-loop label bottom {bottom} exceeds inner ({inner_bottom}) / outer ({outer_bottom})"
+        );
+    }
+}

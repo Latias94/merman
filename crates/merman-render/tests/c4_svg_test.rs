@@ -3685,3 +3685,64 @@ UpdateElementStyle(explicit, $bgColor="#0f172a", $fontColor="#f59e0b")
         .expect("Authored Title boundary title");
     assert_eq!(explicit_title.attribute("fill"), Some("#f59e0b"));
 }
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn c4_shoal_cross_boundary_dense_birel_orders_both_route_cleanly() {
+    use merman_theme_contract::v2::BuiltinPreset;
+
+    let rels = [
+        ("a", "c"),
+        ("a", "b"),
+        ("c", "b"),
+        ("a", "d"),
+        ("b", "a"),
+        ("b", "d"),
+        ("d", "a"),
+        ("c", "a"),
+        ("b", "c"),
+    ];
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    for reversed in [false, true] {
+        let mut source = String::from(
+            "---\nconfig:\n  layout: shoal\n  c4:\n    c4ShapePadding: 0\n    systemFontSize: 8\n---\n\
+             C4Context\n\
+               System_Boundary(b1, \"B1\") {\n\
+                 System(a, \"a\")\n\
+                 System(b, \"b\")\n\
+               }\n\
+               System_Boundary(b2, \"B2\") {\n\
+                 System(c, \"c\")\n\
+                 System(d, \"d\")\n\
+               }\n",
+        );
+        let iter: Vec<_> = if reversed {
+            rels.into_iter().rev().collect()
+        } else {
+            rels.into_iter().collect()
+        };
+        for (u, v) in iter {
+            source.push_str(&format!("  BiRel({u}, {v}, \"\")\n"));
+        }
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap();
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+            .unwrap();
+        let svg = family::prepare(
+            parsed.presentation(),
+            &LayoutOptions::headless_svg_defaults(),
+            session,
+        )
+        .unwrap_or_else(|err| panic!("reversed={reversed} failed: {err}"))
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap()
+        .svg()
+        .to_owned();
+        assert!(svg.contains("<svg"), "reversed={reversed} missing svg");
+    }
+}

@@ -1167,6 +1167,31 @@ fn shoal_block_routes_past_the_middle_card_in_a_single_row() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn shoal_block_routes_diagonal_edge_in_zero_padding_grid() {
+    use merman_theme_contract::v2::BuiltinPreset;
+
+    let source = "---\nconfig: {layout: shoal, htmlLabels: false, block: {padding: 0}}\n---\n\
+                  block\ncolumns 3\nA B C\nD\nB --> D\n";
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let output = family::prepare(parsed.presentation(), &LayoutOptions::default(), session)
+        .unwrap()
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap();
+    let document = roxmltree::Document::parse(output.svg()).unwrap();
+    assert!(block_crossing_shaft(&document).has_attribute("marker-end"));
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn shoal_block_classic_hand_drawn_shaft_stays_in_its_corridor() {
     use kurbo::{BezPath, Rect, Shape as _};
 

@@ -1605,9 +1605,10 @@ mod tests {
             .join("..")
             .join("tools")
             .join("mermaid-cli");
-        if !node_cwd.join("package.json").is_file() || !node_cwd.join("node_modules").is_dir() {
-            return;
-        }
+        assert!(
+            node_cwd.join("package.json").is_file() && node_cwd.join("node_modules").is_dir(),
+            "{BROWSER_PROBE_REQUIRED}"
+        );
 
         let renderer = NodeKatexMathRenderer::new(node_cwd);
         let config = PresentationConfig::default();
@@ -1686,9 +1687,10 @@ mod tests {
             .join("..")
             .join("tools")
             .join("mermaid-cli");
-        if !node_cwd.join("package.json").is_file() || !node_cwd.join("node_modules").is_dir() {
-            return;
-        }
+        assert!(
+            node_cwd.join("package.json").is_file() && node_cwd.join("node_modules").is_dir(),
+            "{BROWSER_PROBE_REQUIRED}"
+        );
 
         let renderer = NodeKatexMathRenderer::new(node_cwd);
         let config = PresentationConfig::default();

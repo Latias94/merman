@@ -183,6 +183,7 @@ fn layout(
     let mut edges = reserved(projections.len())?;
     let mut expansion = Vec::new();
     let mut edge_order = Vec::new();
+    let mut order_attempt: u8 = 0;
     loop {
         let (mut drawing, gutters) = place::place(
             graph,
@@ -260,19 +261,58 @@ fn layout(
                 let capacity = lane * routes as f64;
                 let current = &mut expansion[scope];
                 if !capacity.is_finite() || *current >= capacity {
-                    if capacity.is_finite() && edge_order.is_empty() && projections.len() > 1 {
+                    if capacity.is_finite() && order_attempt < 3 && projections.len() > 1 {
                         // A gutter cannot free a face already blocked by a turn. Reassign
-                        // automatic ports and route with a stable endpoint order.
-                        work.charge(projections.len())?;
-                        edge_order = reserved(projections.len())?;
-                        edge_order.extend(0..projections.len());
-                        work.sort(&mut edge_order, |&a, &b| {
-                            projections[a]
-                                .ends
-                                .cmp(&projections[b].ends)
-                                .then(a.cmp(&b))
-                        })?;
-                        if edge_order.iter().copied().eq(0..projections.len()) {
+                        // automatic ports and route with deterministic canonical orders
+                        // (ascending unordered endpoints, descending unordered endpoints,
+                        // and reversed declaration order) so dense BiRel rows stay order-resilient.
+                        let mut found_next = false;
+                        while order_attempt < 3 {
+                            let stage = order_attempt;
+                            order_attempt += 1;
+                            work.charge(projections.len())?;
+                            let mut candidate: Vec<usize> = reserved(projections.len())?;
+                            candidate.extend(0..projections.len());
+                            match stage {
+                                0 => {
+                                    work.sort(&mut candidate, |&a, &b| {
+                                        let [au, av] = projections[a].ends;
+                                        let [bu, bv] = projections[b].ends;
+                                        (au.min(av), au.max(av), au, av, a).cmp(&(
+                                            bu.min(bv),
+                                            bu.max(bv),
+                                            bu,
+                                            bv,
+                                            b,
+                                        ))
+                                    })?;
+                                }
+                                1 => {
+                                    work.sort(&mut candidate, |&a, &b| {
+                                        let [au, av] = projections[a].ends;
+                                        let [bu, bv] = projections[b].ends;
+                                        (bu.min(bv), bu.max(bv), bu, bv, a).cmp(&(
+                                            au.min(av),
+                                            au.max(av),
+                                            au,
+                                            av,
+                                            b,
+                                        ))
+                                    })?;
+                                }
+                                _ => {
+                                    candidate.reverse();
+                                }
+                            }
+                            let is_initial = candidate.iter().copied().eq(0..projections.len());
+                            let is_same = candidate == edge_order;
+                            if !is_initial && !is_same {
+                                edge_order = candidate;
+                                found_next = true;
+                                break;
+                            }
+                        }
+                        if !found_next {
                             return Err(error);
                         }
                         work.charge(expansion.len())?;

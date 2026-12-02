@@ -1035,16 +1035,27 @@ impl GridEnv<'_> {
                 let clearance = self.metrics.label_clearance();
                 let mut title_band = [0.0; 2];
                 let mut loop_stack = 0.0;
+                let mut single_loop_overflow = false;
                 if let Some(title) = group.title {
                     title_band[usize::from(!is_top_title(group.title_position))] =
                         self.metrics.title_inset() + title.height;
                 }
                 for caption in &scope.caption_edges {
                     work.visit(1)?;
-                    let half = caption.height / 2.0 + clearance;
-                    if caption.ends[0] == caption.ends[1] && 2.0 * half > frame_height {
-                        // The detached seats for oversized loop captions share the bottom band.
+                    if caption.ends[0] == caption.ends[1] {
+                        let half = caption.height / 2.0 + clearance;
+                        if 2.0 * half > frame_height {
+                            single_loop_overflow = true;
+                        }
                         loop_stack += caption.height + clearance;
+                    }
+                }
+                let stack_loops = single_loop_overflow || loop_stack > frame_height;
+                for caption in &scope.caption_edges {
+                    work.visit(1)?;
+                    let half = caption.height / 2.0 + clearance;
+                    if caption.ends[0] == caption.ends[1] && stack_loops {
+                        // The detached seats for oversized or stacked loop captions share the bottom band.
                         continue;
                     }
                     // A horizontal run can seat its caption inline at the row baseline.
@@ -1070,7 +1081,7 @@ impl GridEnv<'_> {
                         cur[1] = cur[1].max(y - content[1] + half + title_band[1]);
                     }
                 }
-                if loop_stack > 0.0 {
+                if stack_loops && loop_stack > 0.0 {
                     cur[1] += loop_stack + margin;
                 }
             }
