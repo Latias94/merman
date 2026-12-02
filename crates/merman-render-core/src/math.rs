@@ -1588,8 +1588,16 @@ mod tests {
         }
     }
 
+    fn browser_probes_enabled() -> bool {
+        std::env::var("MERMAN_RUN_BROWSER_PROBES").as_deref() == Ok("1")
+    }
+
     #[test]
+    #[ignore = "opt-in browser probe; set MERMAN_RUN_BROWSER_PROBES=1 and pass --ignored"]
     fn node_katex_math_renderer_smoke() {
+        if !browser_probes_enabled() {
+            return;
+        }
         let node_cwd = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
@@ -1672,7 +1680,11 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "opt-in browser probe; set MERMAN_RUN_BROWSER_PROBES=1 and pass --ignored"]
     fn node_katex_math_renderer_measures_sanitized_flowchart_browser_shell() {
+        if !browser_probes_enabled() {
+            return;
+        }
         let node_cwd = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
