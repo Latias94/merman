@@ -143,15 +143,15 @@ impl<'a> C4ConfigView<'a> {
         native: bool,
         config: Option<&merman_model::presentation::PresentationConfig>,
     ) -> C4LayoutSettings {
-        const CANVAS_PADDING: f64 = 16.0;
+        const NATIVE_DIAGRAM_MARGIN: f64 = 16.0;
         let mut settings = self.layout_settings();
         if native {
             let authored = |path| config.is_some_and(|c| c.explicit_config_owns_path(path));
             if !authored("c4.diagramMarginX") {
-                settings.diagram_margin_x = CANVAS_PADDING;
+                settings.diagram_margin_x = NATIVE_DIAGRAM_MARGIN;
             }
             if !authored("c4.diagramMarginY") {
-                settings.diagram_margin_y = CANVAS_PADDING;
+                settings.diagram_margin_y = NATIVE_DIAGRAM_MARGIN;
             }
         }
         settings
@@ -285,8 +285,9 @@ impl C4LayoutSettings {
 
     #[cfg(feature = "layout-shoal")]
     #[doc(hidden)]
-    pub fn ink_width_for_viewport(&self, width: f64) -> f64 {
-        (width - 2.0 * (self.diagram_margin_x + self.look.hand_drawn_outset())).max(1.0)
+    pub fn ink_width_for_viewport(&self, width: f64, canvas_padding: f64) -> f64 {
+        (width - 2.0 * (self.diagram_margin_x + self.look.hand_drawn_outset() + canvas_padding))
+            .max(1.0)
     }
 }
 

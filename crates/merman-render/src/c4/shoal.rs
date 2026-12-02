@@ -8,7 +8,7 @@ use crate::graph_layout::Marker;
 use crate::graph_layout::canonical::{
     CanonicalPaintScratch, CanonicalPaintedEdge, CanonicalRoutes, CaptionClearance,
 };
-use crate::graph_layout::contour::{c4_shape, shoal_contour};
+use crate::graph_layout::contour::{c4_shape, c4_shape_for_ports, shoal_contour};
 use crate::graph_layout::ir::{
     Direction, Endpoint, MeasuredEdge, MeasuredGraph, MeasuredGroup, MeasuredNode, Rect, Side,
     Size, TitlePosition,
@@ -20,7 +20,7 @@ use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{Bounds, C4DiagramLayout, C4RelLayout};
 use crate::{Error, LayoutAdaptation, LayoutAdaptationObservation, LayoutExecution, Result};
 use kurbo::{Insets, Shape, Vec2};
-use merman_layout_shoal::card_grid::CardGridGeometryProfile;
+use merman_layout_shoal::card_grid::{CardGridGeometryProfile, CardGridLayout};
 use merman_layout_shoal::{WidthPolicy, card_grid};
 use merman_model::families::c4::{C4DiagramModel, C4LayoutConfig, C4RowPreferences};
 use merman_render_core::graph_layout::shoal::{Placement, project_input, project_output};
@@ -334,7 +334,7 @@ fn layout_c4_shoal_with_work(
             "render.c4.shafts",
         )
     });
-    let profile = match (native.is_some(), conf.look.is_hand_drawn()) {
+    let profile = match (native.is_some(), sketch.is_some()) {
         (false, _) => CardGridGeometryProfile::Classic,
         (true, false) => CardGridGeometryProfile::Native,
         (true, true) => CardGridGeometryProfile::NativeHandDrawn,
@@ -449,7 +449,15 @@ fn layout_c4_shoal_with_work(
     let mut labels = work.try_vec_with_capacity(relation_count)?;
     let mut ids = work.try_vec_with_capacity(relation_count)?;
     let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
-    let fit_ink_width = fit_width.then(|| conf.ink_width_for_viewport(execution.container_width));
+    let fit_ink_width = fit_width.then(|| {
+        // The SVG root applies canvas padding outside the C4 diagram margins.
+        let canvas_padding = execution
+            .family
+            .session()
+            .native_theme()
+            .map_or(0.0, |theme| theme.resolved().canvas().padding_px);
+        conf.ink_width_for_viewport(execution.container_width, canvas_padding)
+    });
     let paint_style = match route_style {
         // Bound the bend within the card grid's right-angle channels.
         RouteStyle::Curved => RouteStyle::Rounded(5.0),
@@ -569,7 +577,7 @@ fn layout_c4_shoal_with_work(
     } else {
         stroke_outset
     };
-    let measured = project_input(&graph, &input, work)?;
+    let mut measured = project_input(&graph, &input, work)?;
     let row_limit = |value: f64| (value.is_finite() && value >= 1.0).then_some(value as usize);
     let rows = if let Some(authored) = authored_rows {
         let card_columns = authored.cards.and_then(row_limit);
@@ -588,10 +596,64 @@ fn layout_c4_shoal_with_work(
         .prefer_columns(true, true)
     }
     .with_geometry_profile(profile);
-    let geometry = crate::layout_work::measure_layout_solve!(card_grid::layout_with_hints(
-        &measured, &options, rows, work,
-    ))
-    .map_err(|error| work.map_shoal_error(error))?;
+    let geometry = loop {
+        let attempt = crate::layout_work::measure_layout_solve!(
+            card_grid::layout_with_port_capacity(&measured, &options, rows, work)
+        )
+        .map_err(|error| work.map_shoal_error(error))?;
+        let spans = match attempt {
+            CardGridLayout::Placed(geometry) => break geometry,
+            CardGridLayout::NeedsPortSpan(spans) => spans,
+        };
+        work.charge_adapter(spans.len())?;
+        for (id, mut spans) in spans {
+            work.charge_adapter(0)?;
+            let item = id.0 as usize;
+            let shape = &mut shapes[item];
+            let profile = &mut profiles[item];
+            let old_spans = [profile.port_span(Side::Top), profile.port_span(Side::Left)];
+            spans.width = spans.width.max(old_spans[0]);
+            spans.height = spans.height.max(old_spans[1]);
+            let old_paint = Size {
+                width: shape.width,
+                height: shape.height,
+            };
+            let (paint, resized, size, dx) = c4_shape_for_ports(
+                super::c4_node_shape(&model.shapes[item]),
+                conf.look,
+                old_paint,
+                node_radius,
+                spans,
+            );
+            let new_spans = [resized.port_span(Side::Top), resized.port_span(Side::Left)];
+            if ![paint.width, paint.height, size.width, size.height]
+                .into_iter()
+                .all(f64::is_finite)
+                || new_spans == old_spans
+            {
+                return Err(work.record_arithmetic_overflow().into());
+            }
+            let offset = profile
+                .anchor_y()
+                .zip(resized.anchor_y())
+                .map_or((paint.height - shape.height) / 2.0, |(old, new)| new - old);
+            shape.label.y += offset;
+            shape.type_block.y += offset;
+            if let Some(description) = &mut shape.descr {
+                description.y += offset;
+            }
+            (shape.width, shape.height) = (paint.width, paint.height);
+            let node = &mut graph.nodes[item];
+            node.size = size;
+            node.contour = shoal_contour(&resized, size);
+            node.port_span = Some(new_spans[0]);
+            node.perpendicular_port_span = Some(new_spans[1]);
+            node.anchor_y = resized.anchor_y();
+            *profile = resized;
+            shape_offsets[item] = dx;
+        }
+        measured = project_input(&graph, &input, work)?;
+    };
     // Captions without a grid seat remain in `labels` for the painted-shaft search.
     work.charge_adapter(graph.edges.len())?;
     for ((edge, original), route) in graph
@@ -1160,6 +1222,62 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn native_sketch_in_classic_look_keeps_the_shaft_in_its_corridor() {
+        let source = r#"---
+config:
+  layout: shoal
+  look: classic
+  handDrawnSeed: 7
+  c4:
+    c4ShapeMargin: 5000
+---
+C4Context
+UpdateLayoutConfig($c4ShapeInRow="2")
+System(a, "A")
+System(b, "B")
+Rel(a, b, "")
+"#;
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+            .unwrap()
+            .unwrap();
+        let theme = crate::theme::ThemeCompiler::new()
+            .compile_json(
+                br#"{"schema_version":2,"extends":"studio","form":{"edge_style":"sketch"}}"#,
+                None,
+            )
+            .unwrap();
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(crate::theme::NativeTheme::new(theme))
+            .unwrap();
+        let options = crate::LayoutOptions::headless_svg_defaults();
+        let rendered = crate::family::prepare(parsed.presentation(), &options, session)
+            .unwrap()
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let doc = roxmltree::Document::parse(rendered.svg()).unwrap();
+        let shaft = doc
+            .descendants()
+            .find(|node| node.attribute("data-et") == Some("edge"))
+            .unwrap();
+        let center = BezPath::from_svg(shaft.attribute("data-merman-centerline").unwrap())
+            .unwrap()
+            .bounding_box();
+        assert!(center.width() > 4000.0 && center.height() < 1e-7);
+        let sketch = BezPath::from_svg(shaft.attribute("d").unwrap()).unwrap();
+        assert!(
+            sketch
+                .segments()
+                .any(|seg| matches!(seg, kurbo::PathSeg::Cubic(_)))
+        );
+        let ink = sketch.bounding_box();
+        assert!(
+            ink.y0 >= center.y0 - 1.5 && ink.y1 <= center.y1 + 1.5,
+            "{center:?} versus {ink:?}"
+        );
     }
 
     #[test]

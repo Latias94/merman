@@ -8,7 +8,7 @@ pub(super) use grid::{Grid, GridBuild, GridQuery, Node};
 use super::{OrthoSegment, project, sort, zero};
 use crate::geom::{Bvh, BvhEntry};
 use crate::model::{Axis, Point, Rect};
-use crate::work::{LayoutError, LayoutResult, Work, WorkError, reserved};
+use crate::work::{LayoutError, LayoutResult, Work, WorkError, push, reserved};
 use std::ops::ControlFlow::{Break, Continue};
 
 impl Bounds {
@@ -229,6 +229,34 @@ impl Obstacles {
             })
         })?;
         Ok(result.is_continue().then_some(span))
+    }
+
+    /// Collects the open interiors that cut either parallel side of a routing frame.
+    fn frame_blockers(
+        &self,
+        bounds: Bounds,
+        axis: Axis,
+        blocked: &mut [Vec<[f64; 2]>; 2],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        let ([min, max], sides) = bounds.project(axis);
+        let _ = self.rects.visit(|entry| -> LayoutResult<_> {
+            work.visit(1)?;
+            let rect = match entry {
+                BvhEntry::Node(rect) | BvhEntry::Item(&rect) => rect,
+            };
+            let ([a, b], [lo, hi]) = rect.project(axis);
+            let cuts = sides.map(|fixed| a < max && min < b && lo < fixed && fixed < hi);
+            if matches!(entry, BvhEntry::Item(_)) {
+                for (list, cut) in blocked.iter_mut().zip(cuts) {
+                    if cut {
+                        push(list, [a, b])?;
+                    }
+                }
+            }
+            Ok(Continue(cuts[0] || cuts[1]))
+        })?;
+        Ok(())
     }
 
     pub(super) fn has_blockers(&self) -> bool {

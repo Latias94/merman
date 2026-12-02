@@ -7,7 +7,8 @@ use std::sync::Arc;
 use super::{
     BlockEdgeMarkerGeometry, BlockEdgeMarkerTheme, BlockLayoutPolicy, BlockRectangleKind,
     BlockShapeBoundary, BlockShapeGeometry, BlockTypographyThemePlan, MeasuredBlockEdge,
-    SizedBlock, calculate_block_position, filled_columns,
+    SHOAL_LONG_TRACK_CLEARANCE, SHOAL_MIN_NODE_CLEARANCE, SHOAL_ROUGH_SHAFT_OUTSET, SizedBlock,
+    calculate_block_position, filled_columns,
 };
 use indexmap::IndexMap;
 use merman_model::families::block::{BlockEdge, BlockEdgeThickness};
@@ -550,12 +551,16 @@ impl Grid {
 
     fn diagonal_gutter(
         &self,
-        [first, last]: [Cell; 2],
+        diagonal: &mut DiagonalChannel,
         uses: &GapUses,
         records: &[SizedBlock],
         minimum: f64,
         work: &OperationWorkMeter,
     ) -> Result<Option<(Gap, f64)>> {
+        if let Some(gutter) = diagonal.unique_gutter {
+            return Ok(Some(gutter));
+        }
+        let [first, last] = diagonal.siblings.map(|index| self.cells[index]);
         let parent = first.parent;
         let scope = &self.scopes[parent];
         let [left, right] = if first.columns[0] < last.columns[0] {
@@ -600,7 +605,8 @@ impl Grid {
             }
         }
         if let [only] = candidates.as_slice() {
-            // A mandatory cut needs no load comparison. Its use is metered when reserved.
+            // A mandatory cut is stable across edge demand and occupancy.
+            diagonal.unique_gutter = Some(*only);
             return Ok(Some(*only));
         }
         let mut best = None;
@@ -728,7 +734,10 @@ impl Grid {
         bands.extend(primary);
         let [a, b] = [a, b].map(|index| self.cells[index]);
         let overlap = a.columns[0] < b.columns[1] && b.columns[0] < a.columns[1];
-        let diagonal = (!overlap && a.row.abs_diff(b.row) >= 2).then_some(ordered);
+        let diagonal = (!overlap && a.row.abs_diff(b.row) >= 2).then_some(DiagonalChannel {
+            siblings: ordered,
+            unique_gutter: None,
+        });
         for slot in 0..2 {
             let mut node = ends[slot];
             let peer = &records[ends[1 - slot]];
@@ -817,35 +826,39 @@ impl Grid {
 
     fn reserve_diagonal(
         &self,
-        siblings: [usize; 2],
+        diagonal: &mut Option<DiagonalChannel>,
         mut demand: EdgeDemand,
         records: &[SizedBlock],
         reservations: &mut GapReservations,
         work: &OperationWorkMeter,
     ) -> Result<Option<[Gap; 3]>> {
-        let [first, last] = siblings.map(|index| self.cells[index]);
+        let Some(channel) = diagonal else {
+            return Ok(None);
+        };
         let Some((gutter, room)) = self.diagonal_gutter(
-            [first, last],
+            channel,
             &reservations.uses,
             records,
             demand.gutter_minimum,
             work,
         )?
         else {
+            // An empty candidate set remains empty until the grid is reflowed.
+            *diagonal = None;
             return Ok(None);
         };
+        let siblings = channel.siblings;
+        let [first, last] = siblings.map(|index| self.cells[index]);
         let caption = demand.caption.take();
-        reservations.push(
+        let mut usage = demand.usage(
             gutter,
-            demand.usage(
-                gutter,
-                [first.row as u64 + 1, last.row as u64],
-                None,
-                (room, true),
-                (0.0, demand.gutter_minimum),
-            ),
-            work,
-        )?;
+            [first.row as u64 + 1, last.row as u64],
+            None,
+            (room, true),
+            (0.0, demand.gutter_minimum),
+        );
+        usage.shared_gutter_minimum = demand.shared_gutter_minimum;
+        reservations.push(gutter, usage, work)?;
         let scope = &self.scopes[first.parent];
         let cut_x = scope.column_origin + f64::from_bits(gutter.cut) * scope.column_step;
         let [a, b] = siblings.map(|index| records[index].x);
@@ -972,7 +985,12 @@ struct Channel {
 
 struct EdgeChannels {
     bands: Vec<Channel>,
-    diagonal: Option<[usize; 2]>,
+    diagonal: Option<DiagonalChannel>,
+}
+
+struct DiagonalChannel {
+    siblings: [usize; 2],
+    unique_gutter: Option<(Gap, f64)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -990,6 +1008,7 @@ struct EdgeDemand {
     runway: f64,
     turn_runway: f64,
     gutter_minimum: f64,
+    shared_gutter_minimum: f64,
 }
 
 impl EdgeDemand {
@@ -1013,6 +1032,7 @@ impl EdgeDemand {
             runway,
             minimum,
             pitch: self.pitch,
+            shared_gutter_minimum: 0.0,
         }
     }
 }
@@ -1098,6 +1118,12 @@ fn place_grid(
         .policy
         .uses_native_corridors()
         .then_some(2.0 * spacing.margin);
+    let sketch_outset = if spacing.policy.uses_rough_shaft() {
+        SHOAL_ROUGH_SHAFT_OUTSET
+    } else {
+        0.0
+    };
+    let loop_clearance = spacing.margin.max(SHOAL_MIN_NODE_CLEARANCE) + sketch_outset;
     let mut reservations = GapReservations::default();
     let mut channels = GridMap::<[usize; 2], EdgeChannels>::default();
     let mut loops = GridMap::<usize, LoopDemand>::default();
@@ -1152,7 +1178,7 @@ fn place_grid(
             let reach = footprint.reach(edge.caption);
             demand.next_outset = footprint.next_outset(reach[0].max(reach[1]));
             // Leave a clear band between the painted envelope and the inflated walls.
-            demand.exterior = reach.map(|reach| reach + 2.0 * spacing.margin);
+            demand.exterior = reach.map(|reach| reach + loop_clearance + spacing.margin);
             continue;
         }
         let pair = [a.min(b), a.max(b)];
@@ -1175,6 +1201,11 @@ fn place_grid(
             BlockEdgeThickness::Thick => 2.0 * spacing.stroke,
         };
         let pitch = spacing.pitch.max(marker_width + spacing.margin);
+        // A long track must be able to move a full separation from the middle of
+        // its gutter while clearing the wall on either side with its painted stroke.
+        let node_outset =
+            spacing.margin.max(SHOAL_MIN_NODE_CLEARANCE + stroke / 2.0) + sketch_outset;
+        let gutter_outset = node_outset + SHOAL_LONG_TRACK_CLEARANCE;
         let mut demand = EdgeDemand {
             caption: edge.caption,
             pitch,
@@ -1182,11 +1213,10 @@ fn place_grid(
             runway: start + end + clearance,
             turn_runway: start.max(end) + clearance,
             gutter_minimum: (pitch + clearance + stroke).ceil(),
+            shared_gutter_minimum: 2.0 * gutter_outset,
         };
-        let diagonal = if native_clearance.is_some()
-            && let Some(siblings) = diagonal
-        {
-            grid.reserve_diagonal(*siblings, demand, records, &mut reservations, work)?
+        let diagonal = if native_clearance.is_some() {
+            grid.reserve_diagonal(diagonal, demand, records, &mut reservations, work)?
         } else {
             None
         };

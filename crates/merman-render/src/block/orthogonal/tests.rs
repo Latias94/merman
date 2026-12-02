@@ -1137,8 +1137,11 @@ fn a_caption_prefers_an_adjacent_seat_that_leaves_a_foreign_shaft_clear() {
         &shaft,
         &label,
         0,
-        WallSearch::scan(&[]),
-        WallSearch::with_index(&foreign_shafts, &index),
+        (
+            WallSearch::scan(&[]),
+            WallSearch::with_index(&foreign_shafts, &index),
+            WallSearch::scan(&[]),
+        ),
         (2.0, None, 0.0),
         &mut work,
     )
@@ -1150,6 +1153,45 @@ fn a_caption_prefers_an_adjacent_seat_that_leaves_a_foreign_shaft_clear() {
     ));
     assert_eq!(seat.x, label.x);
     assert!(seat.y < label.y);
+}
+
+#[test]
+fn a_caption_prefers_a_straight_crossing_when_every_seat_covers_a_shaft() {
+    let (_, _, _, meter) = placed("block\nA\n");
+    let mut work = OperationLayoutWorkControl::new(meter);
+    let points = [(0.0, 0.0), (80.0, 0.0)].map(|(x, y)| RoutePoint::new(x, y, Axis::Horizontal));
+    let owner = ObstacleOwner::EdgeLabel(1);
+    let shafts = [Wall {
+        rect: Rect::new(0.0, 5.0, 80.0, 5.0),
+        owner,
+    }];
+    let bends = [Wall {
+        rect: Rect::new(40.0, 5.0, 40.0, 5.0),
+        owner,
+    }];
+    let label = LayoutLabel {
+        x: 40.0,
+        y: 0.0,
+        width: 24.0,
+        height: 16.0,
+    };
+    let seat = captions::seat_on_route(
+        &points,
+        &label,
+        0,
+        (
+            WallSearch::scan(&[]),
+            WallSearch::scan(&shafts),
+            WallSearch::scan(&bends),
+        ),
+        (2.0, Some(Rect::new(0.0, -10.0, 80.0, 10.0)), 0.0),
+        &mut work,
+    )
+    .unwrap()
+    .unwrap();
+    let area = label_box(&seat).inflate(2.0, 2.0);
+    assert!(intersects(area, shafts[0].rect));
+    assert!(!intersects(area, bends[0].rect));
 }
 
 #[test]
@@ -1197,6 +1239,46 @@ fn rounded_corner_avoids_a_caption_that_keeps_its_grid_seat() {
     };
     assert!(touches(route(&clearance(false))));
     assert!(!touches(route(&clearance(true))));
+}
+
+#[test]
+fn rounded_block_corner_keeps_four_pixels_between_ink_and_foreign_node() {
+    let (_, _, _, meter) = placed("block\nA\n");
+    let mut route = separation_route(
+        0,
+        &[(0.0, 0.0), (50.0, 0.0), (50.0, 50.0)],
+        [Side::Right, Side::Top],
+    )
+    .unwrap();
+    let [a, b] = &mut route.request.ends;
+    a.anchor.x += 8.0;
+    b.anchor.y -= 8.0;
+    let clearance = RouteClearance::new(2.0, false);
+    let mut work = OperationLayoutWorkControl::new(meter);
+    for pad in [4.5, 6.0] {
+        let node = Rect::new(15.0, pad, 50.0 - pad, 25.0);
+        let walls = Clearance::new(vec![(node, ObstacleOwner::Node(2))]).unwrap();
+        let painted = route
+            .paint(
+                RouteStyle::Rounded(10.0),
+                Some(clearance.paint_guard(&walls, route.request.placement)),
+                &mut route_paint::RoutePaintScratch::default(),
+                None,
+                &mut work,
+            )
+            .unwrap()
+            .unwrap();
+        let path = BezPath::from_svg(&painted.path).unwrap();
+        assert_eq!(painted.path.contains('A'), pad > 4.5, "{}", painted.path);
+        for point in path
+            .segments()
+            .flat_map(|segment| (0..=64).map(move |t| segment.eval(f64::from(t) / 64.0)))
+        {
+            let dx = (node.x0 - point.x).max(point.x - node.x1).max(0.0);
+            let dy = (node.y0 - point.y).max(point.y - node.y1).max(0.0);
+            assert!(dx.hypot(dy) - 0.5 >= 4.0, "{point:?} on {}", painted.path);
+        }
+    }
 }
 
 #[test]
@@ -1776,6 +1858,66 @@ fn caption_reroute_keeps_its_draft_when_it_would_crowd_an_l_shaped_route() {
 }
 
 #[test]
+fn caption_reroute_keeps_its_draft_when_a_new_marker_covers_a_foreign_shaft() {
+    let (model, layout, typography, meter) = placed("block\nA\n");
+    let mut work = OperationLayoutWorkControl::new(meter);
+    let selector = RequestSelector {
+        model: &model,
+        layout: &layout,
+        bounds: &[],
+        frames: &[],
+        group_title_wall: &[],
+        clearance: RouteClearance::new(2.0, false),
+        policy: typography.layout_policy(),
+    };
+    let mut solved = [
+        separation_route(0, &[(12.0, 0.0), (28.0, 0.0)], [Side::Right, Side::Left]),
+        separation_route(1, &[(20.0, 30.0), (60.0, 30.0)], [Side::Right, Side::Left]),
+    ];
+    for marked in [true, false] {
+        let mut request =
+            separation_route(1, &[(20.0, -4.0), (60.0, 24.0)], [Side::Bottom, Side::Left])
+                .unwrap()
+                .request;
+        let [a, b] = &mut request.ends;
+        a.anchor.y = 16.0;
+        b.anchor.x = 52.0;
+        if marked {
+            let marker =
+                BlockEdgeMarkerGeometry::from_kind(BaseEdgeMarkerKind::PointStart).unwrap();
+            a.reference.y += marker.routing.trim;
+            a.marker = Some(marker);
+            assert!(intersects(
+                a.marker_bounds().unwrap(),
+                solved[0].as_ref().unwrap().shafts().next().unwrap().rect,
+            ));
+        }
+        let label = LayoutLabel {
+            x: 40.0,
+            y: 24.0,
+            width: 8.0,
+            height: 4.0,
+        };
+        let ends = request.ends.each_ref().map(|end| knot_point(end.contact));
+        request.label = Some(LabelPass::candidates(&label, ends, selector.clearance.margin)[0]);
+        let accepted = captions::try_reroute(
+            &selector,
+            request,
+            &[],
+            (RouteStyle::Rounded(10.0), NodeClearance::Hard),
+            &mut solved,
+            &mut work,
+        )
+        .unwrap();
+        assert_eq!(accepted, !marked);
+        assert_eq!(
+            solved[1].as_ref().unwrap().points[0].y,
+            if marked { 30.0 } else { -4.0 }
+        );
+    }
+}
+
+#[test]
 fn parallel_conflicts_exempt_only_the_runway_shared_at_an_exact_contact() {
     let (_, _, _, meter) = placed("block\nA\n");
     let mut work = OperationLayoutWorkControl::new(meter);
@@ -2098,9 +2240,6 @@ fn restoring_failed_routes_evicts_conflicts_without_stale_markers() {
         )
         .unwrap()
     };
-    let middle = make_route(1, 50.0);
-    let next = make_route(2, 100.0);
-    let last = make_route(3, 150.0);
     let blocker = |route: &SolvedRequest, occurrence| {
         let point = knot_point(route.points[1]);
         Wall::marker(
@@ -2110,22 +2249,77 @@ fn restoring_failed_routes_evicts_conflicts_without_stale_markers() {
             route.points[1],
         )
     };
-    let grid = [
-        [Some(blocker(&middle, 0)), None],
-        [Some(blocker(&next, 1)), None],
-        [None; 2],
-        [Some(blocker(&last, 3)), None],
-    ]
-    .map(|markers| fallback::GridEdge {
-        markers,
-        ..Default::default()
-    });
-    let mut solved = vec![None, Some(middle), Some(next), Some(last)];
     let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
-    fallback::restore(&mut solved, &grid, 2.0, &mut work).unwrap();
-    assert!(solved[1].is_none());
-    assert!(solved[2].is_none());
-    assert!(solved[3].is_some());
+    for blocked in [false, true] {
+        let middle = make_route(1, 50.0);
+        let next = make_route(2, 100.0);
+        let last = make_route(3, 150.0);
+        let mut grid = [
+            [Some(blocker(&middle, 0)), None],
+            [Some(blocker(&next, 1)), None],
+            [None; 2],
+            [Some(blocker(&last, 3)), None],
+        ]
+        .map(|markers| fallback::GridEdge {
+            markers,
+            ..Default::default()
+        });
+        grid[1].blocked = blocked;
+        let mut solved = vec![None, Some(middle), Some(next), Some(last)];
+        fallback::restore(&mut solved, &grid, 2.0, &mut work).unwrap();
+        assert_eq!(solved[1].is_some(), blocked);
+        assert_eq!(solved[2].is_some(), blocked);
+        assert!(solved[3].is_some());
+    }
+}
+
+#[test]
+fn block_grid_fallback_rejects_a_six_pixel_node_gap() {
+    let (model, layout, typography, meter) =
+        placed("---\nconfig: {block: {padding: 48}}\n---\nblock\ncolumns 1\nA\nB\nA --> B\n");
+    let [a, .., b] = layout.edges[0].points.as_slice() else {
+        panic!("grid edge missing")
+    };
+    assert_eq!(a.x, b.x);
+    let (x, y) = (a.x, a.y.midpoint(b.y));
+    let placement = EdgePlacement {
+        occurrence: 0,
+        index: 0,
+        bodies: [0, 1],
+        enclosing_slot: None,
+        shared_enclosure: None,
+        exterior_composites: [None; 2],
+        marker_theme: typography.edge_marker_theme(),
+        stroke_width: 1.0,
+    };
+    let mut work = OperationLayoutWorkControl::new(meter);
+    for (half_gap, blocked) in [(3.0, true), (4.25, true), (8.0, false)] {
+        let walls = [
+            Rect::new(x - 40.0, y - 4.0, x - half_gap, y + 4.0),
+            Rect::new(x + half_gap, y - 4.0, x + 40.0, y + 4.0),
+        ]
+        .map(|rect| Wall {
+            rect,
+            owner: ObstacleOwner::Node(2),
+        });
+        let index = WallSearch::build(&walls, &mut work).unwrap();
+        let mut fallback = fallback::LazyGridEdges::new(
+            &model,
+            &layout,
+            &[placement],
+            &[false],
+            &index,
+            &[None],
+            (None, RouteClearance::new(2.0, false)),
+            &mut work,
+        )
+        .unwrap();
+        assert_eq!(
+            fallback.is_blocked(0, &mut work).unwrap(),
+            blocked,
+            "{half_gap}"
+        );
+    }
 }
 
 #[test]

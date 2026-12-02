@@ -30,12 +30,14 @@ use kurbo::Insets;
 use merman_layout_shoal::{LayoutError, NodeId, PortSideHint, WidthPolicy, grid};
 use merman_model::families::architecture::{
     ArchitectureDiagramModel, ArchitectureLayoutDirection, ArchitectureNodeKind,
+    ArchitectureNodeModel,
 };
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::graph_layout::contour::Outline;
 use merman_render_core::graph_layout::shoal::{
     Constraints, Placement, project_input, project_output,
 };
+use merman_render_core::svg_css::PreparedCommonCss;
 use rustc_hash::FxHashMap;
 
 pub(crate) use measure::ArchitectureShoalText;
@@ -43,6 +45,7 @@ use measure::TEXT_CLEARANCE;
 use routes::ArchitectureRoutes;
 
 pub(crate) const ROUTE_CORNER_RADIUS: f64 = 10.0;
+const ICONLESS_SERVICE_CORNER: f64 = 5.0;
 
 #[derive(Debug)]
 pub(crate) struct ArchitectureShoalGeometry {
@@ -299,6 +302,10 @@ fn node_center(rect: Rect, node: &MeasuredNode) -> Point {
     }
 }
 
+fn has_iconless_outline(node: &ArchitectureNodeModel) -> bool {
+    node.icon.is_none() && node.icon_text.as_deref().is_none_or(str::is_empty)
+}
+
 pub(crate) fn layout_architecture_shoal(
     model: &ArchitectureDiagramModel,
     config: &PresentationConfig,
@@ -380,13 +387,15 @@ pub(crate) fn layout_architecture_shoal(
 
         if let (Some(native), Some(width)) = (native, fit_width) {
             let fits = |sizing: GridSizing| {
-                let stroke = binding
+                let outer_stroke = binding
                     .edge_stroke_outset()
                     .max(binding.group_stroke_outset());
                 GridWidth {
                     painted: width,
-                    stroke,
+                    outer_stroke,
+                    group_outsets: [0.0; 2],
                     service_ink: native.service_horizontal_ink(sizing.icon),
+                    iconless_only: false,
                 }
             };
             if let Some(output) = attempt(base, Some(fits(base)), GridTrial::Natural)? {
@@ -420,10 +429,8 @@ pub(crate) fn layout_architecture_shoal(
         }
         attempt(
             base,
-            fit_width.map(|painted| GridWidth {
-                painted,
-                stroke: 0.0,
-                service_ink: [0.0, base.icon],
+            fit_width.map(|painted| {
+                GridWidth::legacy(painted, base.icon, binding.group_stroke_outset(), config)
             }),
             GridTrial::Fold,
         )
@@ -434,11 +441,42 @@ pub(crate) fn layout_architecture_shoal(
 #[derive(Clone, Copy)]
 struct GridWidth {
     painted: f64,
-    stroke: f64,
+    outer_stroke: f64,
+    group_outsets: [f64; 2],
     service_ink: [f64; 2],
+    iconless_only: bool,
 }
 
 impl GridWidth {
+    fn legacy(painted: f64, icon: f64, group_stroke: f64, config: &PresentationConfig) -> Self {
+        let neo = config.get_str("look") == Some("neo")
+            || (!config.explicit_config_owns_path("look")
+                && matches!(config.get_str("theme"), Some("neo" | "neo-dark")));
+        let (group_outsets, service_ink) = if neo {
+            let [left, _, right, _] = PreparedCommonCss::new(config, None).neo_shadow_outsets();
+            (
+                [group_stroke + left, group_stroke + right],
+                [-0.5 - left, icon + 0.5 + right],
+            )
+        } else {
+            // Classic uses the group stroke for its iconless service path as well.
+            (
+                [group_stroke; 2],
+                [
+                    (icon - ICONLESS_SERVICE_CORNER).min(0.0) - group_stroke,
+                    icon.max(ICONLESS_SERVICE_CORNER) + group_stroke,
+                ],
+            )
+        };
+        Self {
+            painted,
+            outer_stroke: 0.0,
+            group_outsets,
+            service_ink,
+            iconless_only: !neo,
+        }
+    }
+
     fn fits(
         self,
         model: &ArchitectureDiagramModel,
@@ -446,10 +484,10 @@ impl GridWidth {
         icon: f64,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<bool> {
-        if geometry.bounds.width + self.stroke + self.stroke > self.painted {
+        if geometry.bounds.width + self.outer_stroke + self.outer_stroke > self.painted {
             return Ok(false);
         }
-        work.charge_adapter(model.nodes.len())?;
+        work.charge_adapter(work.checked_add(model.nodes.len(), model.groups.len())?)?;
         Ok(self.painted_width(model, geometry, icon) <= self.painted)
     }
 
@@ -459,10 +497,19 @@ impl GridWidth {
         geometry: &merman_layout_shoal::LayoutGeometry,
         icon: f64,
     ) -> f64 {
-        let mut left = -self.stroke;
-        let mut right = geometry.bounds.width + self.stroke;
+        let mut left = -self.outer_stroke;
+        let mut right = geometry.bounds.width + self.outer_stroke;
+        if self.group_outsets != [0.0; 2] {
+            for group in &geometry.groups {
+                let rect = group.rect;
+                left = left.min(rect.x - self.group_outsets[0]);
+                right = right.max(rect.x + rect.width + self.group_outsets[1]);
+            }
+        }
         for (node, rect) in model.nodes.iter().zip(&geometry.nodes) {
-            if node.node_type == ArchitectureNodeKind::Service {
+            if node.node_type == ArchitectureNodeKind::Service
+                && (!self.iconless_only || has_iconless_outline(node))
+            {
                 let x = rect.x + (rect.width - icon) / 2.0;
                 left = left.min(x + self.service_ink[0]);
                 right = right.max(x + self.service_ink[1]);
@@ -722,8 +769,8 @@ fn layout_architecture_shoal_with_work(
         }
         let radius = native.map_or_else(
             || {
-                if node.icon.is_none() && node.icon_text.as_deref().is_none_or(str::is_empty) {
-                    5.0
+                if has_iconless_outline(node) {
+                    ICONLESS_SERVICE_CORNER
                 } else {
                     0.0
                 }
@@ -897,8 +944,7 @@ fn layout_architecture_shoal_with_work(
     };
     let anchors = group_ports.as_deref().unwrap_or_default();
     let allow_folds = matches!(trial, GridTrial::FitFold | GridTrial::Fold);
-    let output = crate::layout_work::measure_layout_solve!(if native.is_some()
-        && trial != GridTrial::Natural
+    let output = crate::layout_work::measure_layout_solve!(if trial != GridTrial::Natural
         && let Some(width) = width
     {
         grid::layout_with_painted_width(

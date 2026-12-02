@@ -49,11 +49,13 @@ pub struct C4PersonOutline {
 }
 
 impl C4PersonOutline {
+    const BODY_RADIUS_PER_WIDTH: f64 = 0.177;
+
     pub fn new(width: f64, height: f64) -> Self {
         let head_radius = c4_person_head_radius(width);
         let overlap = head_radius * 0.27;
         let body_height = (height - (2.0 * head_radius - overlap)).max(1.0);
-        let body_radius = (width * 0.177).min(body_height * 0.45);
+        let body_radius = (width * Self::BODY_RADIUS_PER_WIDTH).min(body_height * 0.45);
         let total_height = body_height + 2.0 * head_radius - overlap;
         let top = -total_height / 2.0;
         Self {
@@ -63,6 +65,21 @@ impl C4PersonOutline {
             body_radius,
             body_top: top + 2.0 * head_radius - overlap,
         }
+    }
+
+    /// Grows the painted body while keeping its straight silhouette runs usable for ports.
+    #[cfg(feature = "layout-shoal")]
+    #[doc(hidden)]
+    pub fn size_for_body_ports(width: f64, height: f64, across: f64, down: f64) -> [f64; 2] {
+        let body_height = Self::new(width, height).body_height;
+        let width = width.max((across / (1.0 - 2.0 * Self::BODY_RADIUS_PER_WIDTH)).next_up());
+        let resized = Self::new(width, height);
+        let head_height = resized.body_top - (resized.head_y - resized.head_radius);
+        let required_body = down + 2.0 * width * Self::BODY_RADIUS_PER_WIDTH;
+        [
+            width,
+            height.max((head_height + body_height.max(required_body)).next_up()),
+        ]
     }
 }
 

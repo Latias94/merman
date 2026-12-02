@@ -5,7 +5,8 @@ mod canonical_edge;
 pub use canonical_edge::constrained_rough_edge_path;
 #[doc(hidden)]
 pub use canonical_edge::{
-    constrained_rough_edge_in_corridor, constrained_rough_edge_with_geometry,
+    constrained_rough_edge_in_corridor, constrained_rough_edge_path_in_corridor,
+    constrained_rough_edge_with_geometry,
 };
 pub mod controlled;
 #[cfg(feature = "svg-edge-parity")]

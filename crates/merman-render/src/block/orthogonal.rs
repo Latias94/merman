@@ -347,7 +347,10 @@ fn prepare_with_shafts_in_scope(
     }
     let margin = edge_sep / 2.0;
     let policy = typography.layout_policy();
-    let clearance = RouteClearance::new(margin, policy.uses_rough_shaft());
+    // Keep the compatibility search's existing corridors. Native spans can
+    // reserve the shaft stroke on top of the shared node clearance.
+    let clearance = RouteClearance::new(margin, policy.uses_rough_shaft())
+        .with_stroked_search(policy.uses_native_corridors());
     let mut frames = Vec::new();
     if placements
         .iter()
@@ -387,7 +390,7 @@ fn prepare_with_shafts_in_scope(
         layout,
         &bounds,
         &walls,
-        (margin, route_style),
+        (clearance, route_style),
         work,
     )?;
     let mut placed_loops = work.try_filled(model.edges.len(), false)?;
@@ -410,7 +413,7 @@ fn prepare_with_shafts_in_scope(
         &placed_loops,
         &fixed_index,
         &captions,
-        edge_style,
+        (edge_style, clearance),
         work,
     )?;
     let selector = RequestSelector {
@@ -519,6 +522,7 @@ fn prepare_with_shafts_in_scope(
         }
         if let Some(request) = chosen {
             reserved.reserve(&request, margin, work)?;
+            work.try_reserve_vec(&mut admitted, 1)?;
             admitted.push(request);
         } else {
             let fallback_edge = grid.get(original.placement.occurrence, work)?;
@@ -648,16 +652,13 @@ fn prepare_with_shafts_in_scope(
         route_style,
         work,
     )?;
-    let clearance = if rounded {
+    let paint_clearance = if rounded {
         let active = active_walls.collect(&solved, &captions, &mut grid, true, work)?;
         let mut walls = work.try_vec_with_capacity(active.len())?;
         walls.extend(active.into_iter().map(|wall| (wall.rect, wall.owner)));
-        let levels = walls.len().checked_ilog2().map_or(0, |n| n as usize + 1);
-        work.charge_adapter(work.checked_mul(walls.len(), levels)?)?;
         Some(
-            Clearance::new(walls).map_err(|error| crate::Error::InvalidModel {
-                message: format!("Block route clearance: {error}"),
-            })?,
+            Clearance::new_with_control(walls, work)
+                .map_err(|error| work.map_shoal_error(error))?,
         )
     } else {
         None
@@ -686,19 +687,22 @@ fn prepare_with_shafts_in_scope(
         let Some(route) = slot else { continue };
         work.charge_adapter(route.points.len())?;
         let placement = route.request.placement;
-        let [from, to] = placement.bodies.map(Endpoint::Node);
-        let guard = clearance.as_ref().map(|clearance| {
-            clearance.for_edge(
-                placement.occurrence,
-                (from, to),
-                Vec2::ZERO,
-                placement.stroke_width / 2.0,
-            )
-        });
+        let guard = paint_clearance
+            .as_ref()
+            .map(|obstacles| clearance.paint_guard(obstacles, placement));
         let shaft = recorded
             .as_deref_mut()
             .map(|shafts| &mut shafts[placement.occurrence]);
-        let painted = route.paint(route_style, guard, &mut scratch, shaft)?;
+        let mut painted = route.paint(route_style, guard, &mut scratch, shaft, work)?;
+        if painted.is_none() && rounded && grid.is_blocked(placement.occurrence, work)? {
+            // The corner or terminal adjustment can decline a solved route. Preserve
+            // its nodes and terminals by trying the validated polyline before using the
+            // compatibility fallback.
+            let shaft = recorded
+                .as_deref_mut()
+                .map(|shafts| &mut shafts[placement.occurrence]);
+            painted = route.paint(RouteStyle::Linear, guard, &mut scratch, shaft, work)?;
+        }
         if let Some(shafts) = recorded.as_deref() {
             work.charge_adapter(shafts[placement.occurrence].len())?;
         }

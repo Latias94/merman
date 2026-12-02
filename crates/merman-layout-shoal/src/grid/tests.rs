@@ -176,6 +176,30 @@ fn positive_node_spans_must_survive_grid_coordinate_rounding() {
 }
 
 #[test]
+fn positive_track_gap_must_survive_grid_coordinate_rounding() {
+    let mut first = node(0, None);
+    first.size.width = (1_u64 << 60) as f64;
+    let mut next = node(1, None);
+    next.size.width = 1024.0;
+    let graph = Graph {
+        direction: Direction::Right,
+        nodes: vec![first, next],
+        ..Default::default()
+    };
+    let alignment = Alignment {
+        first: NodeId(0),
+        next: NodeId(1),
+        axis: Axis::Horizontal,
+    };
+    let mut options = Options::default();
+    options.spacing.rank = 48.0;
+    assert_eq!(
+        layout_with_control(&graph, &[alignment], &options, &mut NoopWorkControl),
+        Err(PRECISION)
+    );
+}
+
+#[test]
 fn automatic_top_title_keeps_the_center_entry_straight_between_two_fans() {
     let mut title = group(0, None);
     title.title = Some(Size {

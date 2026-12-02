@@ -261,6 +261,39 @@ pub(super) fn replacement_preserves_separation(
     Ok(overlaps_with_replacement(occurrence, solved, spacing, |_| true, work)?.is_empty())
 }
 
+pub(super) fn markers_clear_foreign_shafts(
+    markers: [Option<Rect>; 2],
+    occurrence: usize,
+    solved: &[Option<SolvedRequest>],
+    clearance: RouteClearance,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<bool> {
+    if markers == [None; 2] {
+        return Ok(true);
+    }
+    work.charge_adapter(solved.len())?;
+    for peer in solved
+        .iter()
+        .flatten()
+        .filter(|route| route.request.placement.occurrence != occurrence)
+    {
+        let pad = clearance
+            .margin
+            .max(peer.request.placement.stroke_width / 2.0 + clearance.rough);
+        let areas = markers.map(|marker| marker.map(|rect| rect.inflate(pad, pad)));
+        work.charge_adapter(peer.points.len())?;
+        if peer.shafts().any(|shaft| {
+            areas
+                .iter()
+                .flatten()
+                .any(|&area| intersects(area, shaft.rect))
+        }) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub(super) fn parallel_overlaps(
     solved: &[Option<SolvedRequest>],
     spacing: (f64, f64),
@@ -332,7 +365,6 @@ fn collect_parallel_overlaps(
 }
 
 const LONG_TRACK_LENGTH: f64 = 12.0;
-const LONG_TRACK_CLEARANCE: f64 = 6.0;
 
 fn clear(
     shafts: &Bvh<Shaft>,
@@ -422,7 +454,7 @@ pub(super) fn separate_with_undo(
         let edge_half = edge_stroke / 2.0;
         let edge_max_clearance = pair_min_clearance(edge_stroke, max_stroke, margin);
         let wall_pad = margin.max(edge_half + 0.5);
-        let foreign_node_pad = wall_pad.max(clearance.node);
+        let foreign_node_pad = wall_pad.max(clearance.search_node_outset(edge_half));
         let count = route.points.len();
         // A bend can move along a terminal's lead if the full runway survives.
         for knot in 1..count - 2 {
@@ -925,25 +957,14 @@ fn slide_terminal(
                 }, work)? {
                     continue;
                 }
-                // The old marker was in the shared scene. Check the new one against
-                // paths that may already cross this terminal's neighborhood.
-                if let Some(marker) = marker {
-                    let area = marker.inflate(clearance.margin, clearance.margin);
-                    let mut clear = true;
-                    for peer in solved
-                        .iter()
-                        .flatten()
-                        .filter(|r| r.request.placement.occurrence != occurrence)
-                    {
-                        work.charge_adapter(peer.points.len())?;
-                        if peer.shafts().any(|shaft| intersects(area, shaft.rect)) {
-                            clear = false;
-                            break;
-                        }
-                    }
-                    if !clear {
-                        continue;
-                    }
+                if !markers_clear_foreign_shafts(
+                    [marker, None],
+                    occurrence,
+                    solved,
+                    clearance,
+                    work,
+                )? {
+                    continue;
                 }
 
                 let route = solved[occurrence].as_mut().expect("indexed parallel shaft");
@@ -1220,7 +1241,7 @@ pub(super) fn repair_conflicts(
 
 pub(super) fn track_clearance(policy: BlockLayoutPolicy) -> f64 {
     if policy.uses_native_corridors() {
-        LONG_TRACK_CLEARANCE
+        merman_render_structured::block::SHOAL_LONG_TRACK_CLEARANCE
     } else {
         0.0
     }

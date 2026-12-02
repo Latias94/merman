@@ -44,6 +44,7 @@ pub(super) struct GapUse {
     pub(super) runway: f64,
     pub(super) minimum: f64,
     pub(super) pitch: f64,
+    pub(super) shared_gutter_minimum: f64,
 }
 
 pub(super) fn required_extra(
@@ -193,11 +194,19 @@ fn native_extra(uses: &[GapUse], spans: &mut [Span], work: &OperationWorkMeter) 
     for (index, span) in spans.iter().enumerate() {
         work.charge(search_work(active.len() + 1))?;
         let [start, end] = span.across;
+        let mut adjoining = 0.0_f64;
         while let Some(&Reverse((end, previous))) = active.peek()
             && end <= start
         {
             work.charge(search_work(active.len()))?;
             active.pop();
+            if end == start
+                && let Some(track) = spans[previous].track
+            {
+                // A diagonal enters or leaves through its neighboring row band.
+                // Tracks reaching the same seam may overlap there.
+                adjoining = adjoining.max(uses[track].shared_gutter_minimum);
+            }
             thickness -= spans[previous].thickness;
             tracks -= usize::from(spans[previous].track.is_some());
         }
@@ -214,6 +223,14 @@ fn native_extra(uses: &[GapUse], spans: &mut [Span], work: &OperationWorkMeter) 
             band.room = band.room.min(usage.room);
             band.runway = band.runway.max(usage.runway);
             band.minimum = band.minimum.max(usage.minimum);
+            if usage.shared_gutter_minimum > 0.0 && adjoining > 0.0 {
+                band.minimum = band.minimum.max(adjoining.max(usage.shared_gutter_minimum));
+            }
+            band.shared_gutter_minimum =
+                band.shared_gutter_minimum.max(usage.shared_gutter_minimum);
+            if tracks > 1 {
+                band.minimum = band.minimum.max(band.shared_gutter_minimum);
+            }
             band.needs_room |= usage.needs_room || tracks > 1;
         }
         band.thickness = band.thickness.max(thickness);
@@ -226,6 +243,7 @@ struct BandDemand {
     thickness: f64,
     runway: f64,
     minimum: f64,
+    shared_gutter_minimum: f64,
     needs_room: bool,
 }
 
@@ -236,6 +254,7 @@ impl Default for BandDemand {
             thickness: 0.0,
             runway: 0.0,
             minimum: 0.0,
+            shared_gutter_minimum: 0.0,
             needs_room: false,
         }
     }

@@ -1022,33 +1022,28 @@ impl GridEnv<'_> {
                 [p.top, p.bottom]
             };
             let mut cur = [pad[0] + insets[id][0], pad[1] + insets[id][1]];
-            if axis == 1 && scope.caption.height > 0.0 {
+            if axis == 1 && !scope.caption_edges.is_empty() {
                 let content = [base[first], base[last + 1] - gap];
+                let frame_height = content[1] - content[0] + cur[0] + cur[1];
+                let bottom_inset = cur[1];
+                let clearance = self.metrics.label_clearance();
                 let mut title_band = [0.0; 2];
                 if let Some(title) = group.title {
                     title_band[usize::from(!is_top_title(group.title_position))] =
                         self.metrics.title_inset() + title.height;
                 }
-                for link in &scope.links {
+                for caption in &scope.caption_edges {
                     work.visit(1)?;
-                    let Some(edge) = link.edge.map(|edge| &self.graph.edges[edge]) else {
+                    let half = caption.height / 2.0 + clearance;
+                    if caption.ends[0] == caption.ends[1] && 2.0 * half > frame_height {
+                        // An oversized loop caption can use the detached seat near the bottom
+                        // of its scope. Leave a full caption band below the existing content.
+                        cur[1] = cur[1].max(bottom_inset + caption.height + clearance + margin);
                         continue;
-                    };
-                    let height = [edge.label, edge.start_label, edge.end_label]
-                        .into_iter()
-                        .flatten()
-                        .map(|label| label.height)
-                        .reduce(f64::max);
-                    let Some(height) = height else { continue };
-                    let half = height / 2.0 + self.metrics.label_clearance();
+                    }
                     // A horizontal run can seat its caption inline at the row baseline.
                     // Reserve the part outside the scope's content, clear of its heading.
-                    for ((end, side), hint) in link
-                        .ends
-                        .into_iter()
-                        .zip(link.sides)
-                        .zip([edge.source_port, edge.target_port])
-                    {
+                    for (end, (side, hint)) in caption.ends.into_iter().zip(caption.ports) {
                         if side.axis() != Axis::Horizontal {
                             continue;
                         }
@@ -1201,6 +1196,9 @@ impl GridEnv<'_> {
                 }
             }
             if let Some(prev) = previous {
+                if gap > 0.0 && start <= prev.end() {
+                    return Err(PRECISION);
+                }
                 let gutter = if compact {
                     prev.end().midpoint(start)
                 } else {
@@ -1479,8 +1477,15 @@ pub(super) fn fit(
         let Some(painted_width) = painted_width else {
             return Ok(raw);
         };
-        work.charge(drawing.geometry.nodes.len())?;
-        let painted = painted_width(&drawing.geometry);
+        let geometry = &drawing.geometry;
+        work.charge(
+            geometry
+                .nodes
+                .len()
+                .checked_add(geometry.groups.len())
+                .ok_or(WorkError::ArithmeticOverflow)?,
+        )?;
+        let painted = painted_width(geometry);
         if !painted.is_finite() || painted < raw {
             return Err(PRECISION);
         }

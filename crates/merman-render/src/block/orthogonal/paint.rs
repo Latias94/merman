@@ -1,9 +1,9 @@
 //! Convert validated route knots and their terminal markers to painted geometry.
 
 use super::{
-    BlockOrthogonalRoute, EdgeClearance, Marker, ObstacleOwner, PathSeg, Point, Rect, Request,
-    Result, RoutePoint, RouteStyle, Terminal, Wall, canonical_number, canonicalize_number,
-    knot_point, layout_point, route_paint,
+    BlockOrthogonalRoute, EdgeClearance, Marker, ObstacleOwner, OperationLayoutWorkControl,
+    PathSeg, Point, Rect, Request, Result, RoutePoint, RouteStyle, Terminal, Wall,
+    canonical_number, canonicalize_number, knot_point, layout_point, route_paint,
 };
 use kurbo::Line;
 use merman_render_core::route_paint::{CurveTerminals, RoutePaintError};
@@ -41,6 +41,7 @@ impl SolvedRequest {
         clearance: Option<EdgeClearance<'_>>,
         scratch: &mut route_paint::RoutePaintScratch,
         recorded: Option<&mut Vec<PathSeg>>,
+        work: &mut OperationLayoutWorkControl,
     ) -> Result<Option<BlockOrthogonalRoute>> {
         let [a, b] = &self.request.ends;
         let marker = |end: &Terminal| -> Marker {
@@ -91,7 +92,7 @@ impl SolvedRequest {
             stitches: &[],
             clearance: clearance.map(|guard| guard.with_terminal_contacts((a.contact, b.contact))),
         }
-        .paint_svg(scratch);
+        .paint_svg_controlled(scratch, work);
         let path = match painted {
             Ok(path) => path,
             Err(
@@ -102,8 +103,9 @@ impl SolvedRequest {
             Err(
                 RoutePaintError::ClearanceAllocationFailed | RoutePaintError::ShaftAllocationFailed,
             ) => {
-                return Err(crate::Error::LayoutAllocationFailed { backend: "shoal" });
+                return Err(work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit));
             }
+            Err(RoutePaintError::Work(error)) => return Err(work.map_shoal_error(error.into())),
             Err(error) => {
                 return Err(crate::Error::InvalidModel {
                     message: format!("Block route {}: {error}", self.request.placement.occurrence),

@@ -17,6 +17,19 @@ pub fn constrained_rough_edge_path(
     Ok(ops_to_svg_path_d(&stroke))
 }
 
+/// Paints an SVG shaft inside the clearance reserved for its sketch stroke.
+pub fn constrained_rough_edge_path_in_corridor(
+    path: &str,
+    markers: (Marker, Marker),
+    meter: &OperationWorkMeter,
+    randomness: &RoughRandomness,
+    clearance: f64,
+) -> crate::Result<String> {
+    let stroke =
+        constrained_rough_edge_stroke(path, markers, meter, randomness, false, Some(clearance))?;
+    Ok(ops_to_svg_path_d(&stroke))
+}
+
 /// Produce the SVG shaft and the same centerlines for caption ownership and bounds checks.
 pub fn constrained_rough_edge_with_geometry(
     path: &str,
@@ -137,6 +150,16 @@ fn sketched_long_run_stays_within_the_reserved_corridor() {
             .unwrap();
     assert_eq!(BezPath::from_svg(&svg).unwrap(), limited);
     assert!(extent(limited) <= 1.5);
+
+    let svg = constrained_rough_edge_path_in_corridor(
+        route,
+        Default::default(),
+        &meter,
+        &randomness,
+        1.0,
+    )
+    .unwrap();
+    assert!(extent(BezPath::from_svg(&svg).unwrap()) <= 1.0);
 }
 
 fn constrained_rough_edge_stroke(

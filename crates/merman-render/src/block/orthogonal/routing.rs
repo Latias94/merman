@@ -2,33 +2,68 @@
 
 use super::obstacles::{BaseSpanObstacles, obstacle_of};
 use super::{
-    Obstacle, ObstacleOwner, OperationLayoutWorkControl, Rect, Request, Result, RoutePoint,
-    RouteStyle, SolvedRequest, Wall, containment, knot_point, parallel_spacing, rect_bounds,
+    Clearance, EdgeClearance, EdgePlacement, Endpoint, Obstacle, ObstacleOwner,
+    OperationLayoutWorkControl, Rect, Request, Result, RoutePoint, RouteStyle, SolvedRequest, Vec2,
+    Wall, containment, knot_point, parallel_spacing, rect_bounds,
 };
 use kurbo::Line;
 use merman_layout_shoal::geom::{Bounds, Bvh, BvhEntry};
 use merman_layout_shoal::{route_grid_spans_with_blockers, route_grid_spans_with_soft_clearance};
+use merman_render_structured::block::{
+    SHOAL_MIN_NODE_CLEARANCE as MIN_NODE_CLEARANCE, SHOAL_ROUGH_SHAFT_OUTSET as ROUGH_SHAFT_OUTSET,
+};
 use std::ops::ControlFlow;
-
-pub(super) const MIN_NODE_CLEARANCE: f64 = 4.0;
-const ROUGH_SHAFT_OUTSET: f64 = 1.0;
 
 #[derive(Clone, Copy)]
 pub(super) struct RouteClearance {
     pub(super) margin: f64,
     pub(super) node: f64,
     pub(super) rough: f64,
+    stroked_search: bool,
 }
 
 impl RouteClearance {
     pub(super) fn new(margin: f64, rough_shaft: bool) -> Self {
-        // The margin already covers half of the widest connector stroke.
         let rough = if rough_shaft { ROUGH_SHAFT_OUTSET } else { 0.0 };
         Self {
             margin,
-            node: margin.max(MIN_NODE_CLEARANCE) + rough,
+            node: Self::foreign_node_outset(margin, rough, 0.0),
             rough,
+            stroked_search: false,
         }
+    }
+
+    pub(super) fn with_stroked_search(mut self, enabled: bool) -> Self {
+        self.stroked_search = enabled;
+        self
+    }
+
+    pub(super) fn node_outset(self, half_stroke: f64) -> f64 {
+        Self::foreign_node_outset(self.margin, self.rough, half_stroke)
+    }
+
+    pub(super) fn search_node_outset(self, half_stroke: f64) -> f64 {
+        if self.stroked_search {
+            self.node_outset(half_stroke)
+        } else {
+            self.node
+        }
+    }
+
+    fn foreign_node_outset(margin: f64, rough: f64, half_stroke: f64) -> f64 {
+        margin.max(MIN_NODE_CLEARANCE + half_stroke) + rough
+    }
+
+    pub(super) fn paint_guard(
+        self,
+        obstacles: &Clearance,
+        placement: EdgePlacement,
+    ) -> EdgeClearance<'_> {
+        let [from, to] = placement.bodies.map(Endpoint::Node);
+        let half_stroke = placement.stroke_width / 2.0;
+        obstacles
+            .for_edge(placement.occurrence, (from, to), Vec2::ZERO, half_stroke)
+            .with_node_outset(self.node_outset(half_stroke))
     }
 
     pub(super) fn wall_pad(self, owner: ObstacleOwner, endpoints: [u32; 2]) -> f64 {
@@ -259,7 +294,17 @@ fn solve_batch(
 ) -> Result<Vec<Request>> {
     let edge_sep = 2.0 * clearance.margin;
     let pitch = parallel_spacing(clearance.margin);
-    let hard_outset = clearance.node - clearance.margin;
+    let node_outset = if clearance.stroked_search {
+        work.charge_adapter(requests.len())?;
+        let widest = requests
+            .iter()
+            .map(|request| request.placement.stroke_width)
+            .fold(0.0, f64::max);
+        clearance.node_outset(widest / 2.0)
+    } else {
+        clearance.node
+    };
+    let hard_outset = node_outset - clearance.margin;
     let preferred_outset = pitch / 2.0 - clearance.margin;
     let prefer_node_clearance = !matches!(preference, NodeClearance::Hard);
     // The span router adds the ordinary obstacle halo. Every pass also includes

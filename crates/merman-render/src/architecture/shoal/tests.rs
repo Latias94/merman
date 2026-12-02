@@ -119,6 +119,59 @@ fn tall_intra_group_caption_stays_inside_its_group_and_ancestors() {
 }
 
 #[test]
+fn tall_self_loop_backplate_stays_inside_zero_padding_owner_and_ancestors() {
+    let theme = NativeTheme::new(
+        ThemeCompiler::new()
+            .compile_preset(BuiltinPreset::Studio, None)
+            .unwrap(),
+    );
+    let caption = "wrapped label words ".repeat(40);
+    let (_, svg) = render_with_theme(
+        &format!(
+            "---\nconfig:\n  layout: shoal\n  architecture: {{padding: 0}}\n---\n\
+             architecture-beta\n\
+             group outer(cloud)[Parent]\n\
+             group inner(cloud)[Owner] in outer\n\
+             service a(server) in inner\n\
+             a:R -[{caption}]-> R:a\n"
+        ),
+        &LayoutOptions::default(),
+        Some(theme),
+    );
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let label = doc
+        .descendants()
+        .find(|node| node.attribute("data-et") == Some("edge-label"))
+        .unwrap();
+    let anchor: svgtypes::Transform = label.attribute("transform").unwrap().parse().unwrap();
+    let plate = label
+        .descendants()
+        .find(|node| node.has_tag_name("rect") && node.attribute("class") == Some("background"))
+        .unwrap();
+    let rect = |node: roxmltree::Node<'_, '_>| {
+        let [x, y, width, height]: [f64; 4] =
+            ["x", "y", "width", "height"].map(|key| node.attribute(key).unwrap().parse().unwrap());
+        kurbo::Rect::from_origin_size((x, y), (width, height))
+    };
+    let ink = rect(plate) + kurbo::Vec2::new(anchor.e, anchor.f);
+    assert!(
+        ink.height() > 300.0,
+        "caption must wrap into a tall backplate"
+    );
+    for id in ["inner", "outer"] {
+        let group = doc
+            .descendants()
+            .find(|node| {
+                node.attribute("data-et") == Some("cluster")
+                    && node.attribute("data-id") == Some(id)
+            })
+            .unwrap();
+        let frame = rect(group);
+        assert_eq!(frame.union(ink), frame, "{id}={frame:?}, backplate={ink:?}");
+    }
+}
+
+#[test]
 fn asymmetric_titles_keep_service_centers_and_horizontal_ports_aligned() {
     let (layout, _) = render(
         "architecture-beta\n\
@@ -226,6 +279,35 @@ fn fit_width_reserves_both_sides_of_the_emitted_viewport() {
     assert_ne!(layout.nodes[0].y, layout.nodes[1].y);
     let view_box = view_box(&svg);
     assert!(view_box.w <= options.container_width, "{view_box:?}");
+}
+
+#[test]
+fn classic_fit_width_wraps_for_the_painted_iconless_service_stroke() {
+    let source = "\
+---
+config:
+  layout: shoal
+  architecture: {iconSize: 80, idealEdgeLengthMultiplier: 1, padding: 0}
+  themeVariables: {archGroupBorderWidth: 2px}
+---
+architecture-beta
+service a
+service b
+";
+    for (width, wraps) in [(240.0, true), (242.0, false)] {
+        let options = LayoutOptions::headless_svg_defaults()
+            .with_adaptation(LayoutAdaptation::FitWidth)
+            .with_container_size(width, 600.0);
+        let (layout, svg) = render_with_theme(source, &options, None);
+        let [a, b] = layout.nodes.as_slice() else {
+            panic!("expected two services");
+        };
+        assert_eq!((a.width, b.width), (80.0, 80.0));
+        assert_eq!(a.x == b.x, wraps);
+        assert_eq!(a.y != b.y, wraps);
+        let view = view_box(&svg);
+        assert_eq!(view.w, if wraps { 82.0 } else { 242.0 }, "{view:?}");
+    }
 }
 
 #[test]

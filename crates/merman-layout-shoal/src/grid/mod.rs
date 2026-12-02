@@ -118,7 +118,7 @@ pub fn layout_unfolded_with_group_port_anchors(
 
 /// Fits the painted width of an Architecture grid, including any ink beyond its routed geometry.
 /// The measurement must return a finite width at least as large as the geometry's width and
-/// visit at most its node count. The width policy excludes any fixed viewport padding.
+/// visit at most its node and group counts. The width policy excludes any fixed viewport padding.
 #[doc(hidden)]
 pub fn layout_with_painted_width(
     graph: &Graph,
@@ -196,13 +196,25 @@ fn layout_grid(
     };
     for (edge, proj) in graph.edges.iter().zip(projections) {
         work.visit(1)?;
-        edges.push((
-            proj,
-            [
-                port_side(edge.source_port, outward),
-                port_side(edge.target_port, inward),
-            ],
-        ));
+        let hints = [edge.source_port, edge.target_port];
+        let sides = [port_side(hints[0], outward), port_side(hints[1], inward)];
+        if proj.scope != hierarchy.root()
+            && let Some(height) = [edge.label, edge.start_label, edge.end_label]
+                .into_iter()
+                .flatten()
+                .map(|label| label.height)
+                .reduce(f64::max)
+        {
+            push(
+                &mut hierarchy.scopes[proj.scope].caption_edges,
+                CaptionEdge {
+                    ends: proj.ends,
+                    ports: [(sides[0], hints[0]), (sides[1], hints[1])],
+                    height,
+                },
+            )?;
+        }
+        edges.push((proj, sides));
     }
     if !group_ports.is_empty() {
         hierarchy.reserve_group_faces(graph, group_ports, &edges, metrics, options, &mut work)?;
@@ -411,10 +423,17 @@ struct Link {
     edge: Option<usize>,
 }
 
+struct CaptionEdge {
+    ends: [usize; 2],
+    ports: [(Side, PortSideHint); 2],
+    height: f64,
+}
+
 #[derive(Default)]
 pub(crate) struct Scope {
     pub(crate) items: Vec<usize>,
     links: Vec<Link>,
+    caption_edges: Vec<CaptionEdge>,
     depth: usize,
     pub(crate) caption: Size,
     pub(crate) port_minimum: Size,

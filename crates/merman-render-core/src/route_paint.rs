@@ -142,6 +142,8 @@ pub enum RoutePaintError {
     DetourBudgetExceeded,
     ClearanceAllocationFailed,
     ShaftAllocationFailed,
+    #[cfg(feature = "layout-shoal")]
+    Work(merman_layout_shoal::WorkError),
 }
 
 impl std::fmt::Display for RoutePaintError {
@@ -152,6 +154,8 @@ impl std::fmt::Display for RoutePaintError {
             Self::DetourBudgetExceeded => "canonical route detour budget exceeded",
             Self::ClearanceAllocationFailed => "could not allocate the route clearance index",
             Self::ShaftAllocationFailed => "could not allocate the painted route segments",
+            #[cfg(feature = "layout-shoal")]
+            Self::Work(error) => return error.fmt(formatter),
         })
     }
 }
@@ -335,20 +339,15 @@ fn move_step(
             next_c.y = next_level;
         }
     }
-    if let Some(clearance) = clearance {
-        let candidate = [a, next_b, next_c, d];
-        if candidate
-            .windows(2)
-            .any(|seg| clearance.blocks_line(position(seg[0]), position(seg[1])))
+    if let Some(clearance) = clearance
+        && clearance.blocks_path(&[a, next_b, next_c, d].map(position))?
+    {
+        if shortened
+            && (step_level(RouteStyle::Step, from, to, ends, Some(level)) - level).abs() > ALIGN_EPS
         {
-            if shortened
-                && (step_level(RouteStyle::Step, from, to, ends, Some(level)) - level).abs()
-                    > ALIGN_EPS
-            {
-                return Err(RoutePaintError::NoClearDetour);
-            }
-            return Ok(());
+            return Err(RoutePaintError::NoClearDetour);
         }
+        return Ok(());
     }
     knots[1] = next_b;
     knots[2] = next_c;
@@ -361,7 +360,7 @@ fn steps(
     route: &[RoutePoint],
     terminals: (Option<&Terminal>, Option<&Terminal>),
     clearance: Option<EdgeClearance<'_>>,
-) {
+) -> Result<(), RoutePaintError> {
     out.clear();
     out.reserve(route.len());
     out.push(route[0]);
@@ -395,20 +394,20 @@ fn steps(
                         (RoutePoint { x, ..a }, RoutePoint { x, ..b })
                     }
                 };
-                if clearance.is_none_or(|guard| {
-                    [a, p, q, b]
-                        .windows(2)
-                        .all(|leg| !guard.blocks_line(position(leg[0]), position(leg[1])))
-                }) {
-                    push_knot(out, p);
-                    push_knot(out, q);
-                    break;
+                if let Some(guard) = clearance
+                    && guard.blocks_path(&[a, p, q, b].map(position))?
+                {
+                    continue;
                 }
+                push_knot(out, p);
+                push_knot(out, q);
+                break;
             }
             // An offset leg without a clear crossbar reaches the bounded rectilinear detour.
         }
         push_knot(out, b);
     }
+    Ok(())
 }
 
 /// Reduce multiple same-direction offsets between fixed borders to one clear turn near the caption.
@@ -416,13 +415,12 @@ fn caption_crossbar(
     route: &[RoutePoint],
     style: RouteStyle,
     guard: EdgeClearance<'_>,
-) -> Option<[RoutePoint; 4]> {
-    let &[first, second, .., penultimate, last] = route else {
-        return None;
+) -> Result<Option<[RoutePoint; 4]>, RoutePaintError> {
+    let (&[first, second, .., penultimate, last], Some(label)) = (route, guard.label_bounds) else {
+        return Ok(None);
     };
-    let label = guard.label_bounds?;
     if !label.is_finite() || label.width() <= 0.0 || label.height() <= 0.0 {
-        return None;
+        return Ok(None);
     }
     let vertical = (first.x - second.x).abs() <= ALIGN_EPS;
     let axes = |p: Point| if vertical { (p.y, p.x) } else { (p.x, p.y) };
@@ -443,7 +441,7 @@ fn caption_crossbar(
         || (axes(position(second)).1 - start_lane).abs() > ALIGN_EPS
         || (axes(position(penultimate)).1 - end_lane).abs() > ALIGN_EPS
     {
-        return None;
+        return Ok(None);
     }
     let mut changes = 0;
     let mut first_turn = None;
@@ -452,7 +450,7 @@ fn caption_crossbar(
     for pair in route.windows(2) {
         let (a, b) = (axes(position(pair[0])), axes(position(pair[1])));
         if (b.0 - a.0) * (end_run - start_run).signum() < -ALIGN_EPS {
-            return None;
+            return Ok(None);
         }
         if (b.1 - a.1).abs() > ALIGN_EPS {
             changes += 1;
@@ -461,9 +459,11 @@ fn caption_crossbar(
             lateral_reversal += ((a.1 - b.1) * (end_lane - start_lane).signum()).max(0.0);
         }
     }
-    let first_turn = first_turn?;
+    let Some(first_turn) = first_turn else {
+        return Ok(None);
+    };
     if changes < 2 || lateral_reversal > STEP_INSET || !inside(first_turn, run, last_turn) {
-        return None;
+        return Ok(None);
     }
     let axis = if vertical {
         Axis::Horizontal
@@ -482,9 +482,9 @@ fn caption_crossbar(
     } else {
         [hi + gap, lo - gap]
     };
-    levels.into_iter().find_map(|level| {
+    for level in levels {
         if !inside(first_turn, level, last_turn) {
-            return None;
+            continue;
         }
         let lane_at_caption = if inside(start_run, run, level) {
             start_lane
@@ -492,7 +492,7 @@ fn caption_crossbar(
             end_lane
         };
         if !attaches(lane_at_caption) {
-            return None;
+            continue;
         }
         let on_plane = |p: RoutePoint| {
             if vertical {
@@ -510,11 +510,11 @@ fn caption_crossbar(
             }
         };
         let candidate = [first, on_plane(first), on_plane(last), last];
-        candidate
-            .windows(2)
-            .all(|pair| !guard.blocks_line(position(pair[0]), position(pair[1])))
-            .then_some(candidate)
-    })
+        if !guard.blocks_path(&candidate.map(position))? {
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
 }
 
 fn sweep_curve(from: Point, end: RoutePoint, contour_departure: bool, scale: f64) -> CubicBez {
@@ -596,9 +596,15 @@ pub fn may_use_rounded_crossbar(
     })
 }
 
-fn steep_crossbar(from: Point, end: RoutePoint, guard: EdgeClearance<'_>) -> Option<[CubicBez; 2]> {
+fn steep_crossbar(
+    from: Point,
+    end: RoutePoint,
+    guard: EdgeClearance<'_>,
+) -> Result<Option<[CubicBez; 2]>, RoutePaintError> {
     let to = position(end);
-    let (run, span) = steep_offset(from, end)?;
+    let Some((run, span)) = steep_offset(from, end) else {
+        return Ok(None);
+    };
     let (u, v) = match end.axis {
         Axis::Vertical => (Vec2::new(0.0, run.signum()), Vec2::new(span.signum(), 0.0)),
         Axis::Horizontal => (Vec2::new(run.signum(), 0.0), Vec2::new(0.0, span.signum())),
@@ -611,7 +617,7 @@ fn steep_crossbar(from: Point, end: RoutePoint, guard: EdgeClearance<'_>) -> Opt
         .label_bounds
         .filter(|label| label.is_finite() && label.width() > 0.0 && label.height() > 0.0)
         .filter(|&label| cubic_meets_label(sweep_curve(from, end, false, 1.0), label));
-    [0.5_f64, 0.35, 0.65].into_iter().find_map(|fraction| {
+    for fraction in [0.5_f64, 0.35, 0.65] {
         let arm = (run.abs() * fraction.min(1.0 - fraction))
             .min(span.abs() / 2.0)
             .min(MAX_CORNER_ARM);
@@ -619,12 +625,8 @@ fn steep_crossbar(from: Point, end: RoutePoint, guard: EdgeClearance<'_>) -> Opt
             Axis::Vertical => [from, to].map(|p| Point::new(p.x, from.y + run * fraction)),
             Axis::Horizontal => [from, to].map(|p| Point::new(from.x + run * fraction, p.y)),
         };
-        if arm < MIN_CROSSBAR_ARM
-            || [from, first, last, to]
-                .windows(2)
-                .any(|leg| guard.blocks_line(leg[0], leg[1]))
-        {
-            return None;
+        if arm < MIN_CROSSBAR_ARM || guard.blocks_path(&[from, first, last, to])? {
+            continue;
         }
         let turns = |scale| {
             let arm = arm * scale;
@@ -633,10 +635,15 @@ fn steep_crossbar(from: Point, end: RoutePoint, guard: EdgeClearance<'_>) -> Opt
                 corner_curve(last, v, u, arm, arm, QUARTER_CIRCLE_HANDLE),
             ]
         };
-        let scale =
-            smoothing_scale(|scale| turns(scale).into_iter().any(|c| guard.blocks_cubic(c)))?;
+        let Some(scale) = smoothing_scale(|scale| {
+            let [a, b] = turns(scale);
+            Ok(guard.blocks_cubic(a)? || guard.blocks_cubic(b)?)
+        })?
+        else {
+            continue;
+        };
         if arm * scale < MIN_CROSSBAR_ARM {
-            return None;
+            continue;
         }
         let [a, b] = turns(scale);
         // Off-center candidates can clear the blockers by leaving the host caption behind.
@@ -651,10 +658,11 @@ fn steep_crossbar(from: Point, end: RoutePoint, guard: EdgeClearance<'_>) -> Opt
                 && !cubic_meets_label(a, label)
                 && !cubic_meets_label(b, label)
         }) {
-            return None;
+            continue;
         }
-        Some([a, b])
-    })
+        return Ok(Some([a, b]));
+    }
+    Ok(None)
 }
 
 enum RouteOutput<'a, E> {
@@ -868,7 +876,8 @@ impl<'a, 'b, E> Pen<'a, 'b, E> {
     ) -> Result<(), RouteCommandError<E>> {
         // A layout-certified cubic corridor alone cannot prove an alternative crossbar clear.
         if !contour_departure
-            && let Some(turns) = clearance.and_then(|guard| steep_crossbar(self.at, end, guard))
+            && let Some(guard) = clearance
+            && let Some(turns) = steep_crossbar(self.at, end, guard)?
         {
             for turn in turns {
                 self.line(turn.p0)?;
@@ -880,7 +889,7 @@ impl<'a, 'b, E> Pen<'a, 'b, E> {
         let curve = |scale| sweep_curve(self.at, end, contour_departure, scale);
         let full = curve(1.0);
         let sweep = if let Some(guard) = clearance
-            && guard.blocks_cubic(full)
+            && guard.blocks_cubic(full)?
         {
             let Some(scale) = shrink_smoothing_scale(|scale| {
                 if scale == 0. {
@@ -888,7 +897,8 @@ impl<'a, 'b, E> Pen<'a, 'b, E> {
                 } else {
                     guard.blocks_cubic(curve(scale))
                 }
-            }) else {
+            })?
+            else {
                 return self.detour_to(target, guard, false);
             };
             if scale == 0.0 {
@@ -1134,26 +1144,30 @@ fn sweep_shortcut(
     }
 }
 
-fn smoothing_scale(blocked: impl Fn(f64) -> bool) -> Option<f64> {
-    if !blocked(1.0) {
-        return Some(1.0);
+fn smoothing_scale(
+    blocked: impl Fn(f64) -> Result<bool, RoutePaintError>,
+) -> Result<Option<f64>, RoutePaintError> {
+    if !blocked(1.0)? {
+        return Ok(Some(1.0));
     }
     shrink_smoothing_scale(blocked)
 }
 
-fn shrink_smoothing_scale(blocked: impl Fn(f64) -> bool) -> Option<f64> {
+fn shrink_smoothing_scale(
+    blocked: impl Fn(f64) -> Result<bool, RoutePaintError>,
+) -> Result<Option<f64>, RoutePaintError> {
     // The caller has already checked that scale 1.0 is blocked.
     let mut safe: f64 = 0.0;
     let mut limit: f64 = 1.0;
     for _ in 0..12 {
         let scale = safe.midpoint(limit);
-        if blocked(scale) {
+        if blocked(scale)? {
             limit = scale;
         } else {
             safe = scale;
         }
     }
-    (safe > 0.0 || !blocked(0.0)).then_some(safe)
+    Ok((safe > 0.0 || !blocked(0.0)?).then_some(safe))
 }
 
 fn draw_body<E>(
@@ -1168,10 +1182,10 @@ fn draw_body<E>(
     {
         for (i, &knot) in body.iter().enumerate().skip(1) {
             let p = position(knot);
-            if (style.stepped() && !aligned(pen.at, p)) || guard.blocks_line(pen.at, p) {
+            if (style.stepped() && !aligned(pen.at, p)) || guard.blocks_line(pen.at, p)? {
                 // A bend from the placement style can lie inside an obstacle after switching
                 // styles. The section ends capture the fixed terminals and border contacts.
-                if i + 1 < body.len() && guard.blocks_line(p, p) {
+                if i + 1 < body.len() && guard.blocks_line(p, p)? {
                     continue;
                 }
                 pen.detour_to(p, guard, style.stepped())?;
@@ -1194,12 +1208,14 @@ fn draw_body<E>(
             if let RouteStyle::Rounded(radius) = style {
                 let r = radius.min(turn.before).min(turn.after);
                 let (u, v) = (turn.incoming, turn.outgoing);
-                let r = r * clearance.map_or(1., |guard| {
-                    smoothing_scale(|scale| {
+                let safe = match clearance {
+                    Some(guard) => smoothing_scale(|scale| {
                         guard.blocks_quarter(p - u * (r * scale), p, p + v * (r * scale))
-                    })
-                    .unwrap_or(0.)
-                });
+                    })?
+                    .unwrap_or(0.),
+                    None => 1.,
+                };
+                let r = r * safe;
                 if r > 1e-6 {
                     pen.line(p - u * r)?;
                     pen.quarter_arc(r, u.cross(v) > 0.0, p + v * r)?;
@@ -1208,9 +1224,12 @@ fn draw_body<E>(
                 }
             } else {
                 let curve = turn.cubic(body, i, terminals);
-                let scale = clearance.map_or(1., |guard| {
-                    smoothing_scale(|scale| guard.blocks_cubic(curve(scale))).unwrap_or(0.)
-                });
+                let scale = match clearance {
+                    Some(guard) => {
+                        smoothing_scale(|scale| guard.blocks_cubic(curve(scale)))?.unwrap_or(0.)
+                    }
+                    None => 1.,
+                };
                 if scale == 0. {
                     pen.line(p)?;
                     continue;
@@ -1231,7 +1250,7 @@ fn draw_body<E>(
                         svg_point(curve.p3),
                     ),
                     pen.detour_budget,
-                )
+                )?
             {
                 if aligned(curve.p0, curve.p3) {
                     pen.line(curve.p3)?;
@@ -1470,6 +1489,26 @@ pub struct RoutePaintRequest<'a> {
 }
 
 impl RoutePaintRequest<'_> {
+    /// Paints a route while charging each clearance index visit to the layout operation.
+    #[cfg(feature = "layout-shoal")]
+    pub fn paint_svg_controlled(
+        self,
+        scratch: &mut RoutePaintScratch,
+        work: &mut impl merman_layout_shoal::WorkControl,
+    ) -> Result<PaintedRoute, RoutePaintError> {
+        let work = std::cell::RefCell::new(work);
+        let charge = || {
+            work.borrow_mut()
+                .charge_with_checkpoint(1)
+                .map_err(RoutePaintError::Work)
+        };
+        RoutePaintRequest {
+            clearance: self.clearance.map(|guard| guard.with_visit_charge(&charge)),
+            ..self
+        }
+        .paint_svg(scratch)
+    }
+
     pub fn paint_svg(
         self,
         scratch: &mut RoutePaintScratch,
@@ -1729,8 +1768,13 @@ fn draw_section<E>(
             if gap < start.marker.depth.max(end.marker.depth) {
                 return Err(RoutePaintError::InvalidGeometry.into());
             }
-            let blocked = (style.stepped() || style == RouteStyle::Linear)
-                && clearance.is_some_and(|guard| guard.blocks_line(pen.at, end.shaft_end()));
+            let blocked = if (style.stepped() || style == RouteStyle::Linear)
+                && let Some(guard) = clearance
+            {
+                guard.blocks_line(pen.at, end.shaft_end())?
+            } else {
+                false
+            };
             if !blocked {
                 pen.start_path(2, RouteStyle::Linear)?;
                 return pen.line(end.shaft_end());
@@ -1757,13 +1801,14 @@ fn draw_section<E>(
         if style != RouteStyle::Step
             && terminals.0.is_none()
             && terminals.1.is_none()
-            && let Some(path) = clearance.and_then(|guard| caption_crossbar(route, style, guard))
+            && let Some(guard) = clearance
+            && let Some(path) = caption_crossbar(route, style, guard)?
         {
             route.clear();
             route.extend(path);
         }
         if has_offset_leg(route) {
-            steps(body, style, route, terminals, clearance);
+            steps(body, style, route, terminals, clearance)?;
             std::mem::swap(route, body);
         }
     }
@@ -1771,7 +1816,7 @@ fn draw_section<E>(
     // With different endpoint sides, inserting a normal shaft can create an offset leg even
     // on a previously orthogonal route. Step renderers must still emit only axis-aligned legs.
     if style.stepped() && has_offset_leg(body) {
-        steps(route, style, body, (None, None), clearance);
+        steps(route, style, body, (None, None), clearance)?;
         std::mem::swap(route, body);
     }
     pen.start_path(body.len(), style)?;
@@ -2813,10 +2858,14 @@ mod tests {
         let guard = tree.for_edge(0, (Endpoint::Node(0), Endpoint::Node(1)), Vec2::ZERO, 1.);
         let sweep = sweep_curve(Point::ORIGIN, end, false, 1.0);
         assert!(clearance::cubic_enters(sweep, label));
-        assert!(!guard.blocks_cubic(sweep));
-        assert!(steep_crossbar(Point::ORIGIN, end, guard).is_some());
+        assert!(!guard.blocks_cubic(sweep).unwrap());
+        assert!(steep_crossbar(Point::ORIGIN, end, guard).unwrap().is_some());
         let captioned = guard.with_label_bounds(Some(label));
-        assert!(steep_crossbar(Point::ORIGIN, end, captioned).is_none());
+        assert!(
+            steep_crossbar(Point::ORIGIN, end, captioned)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -2960,15 +3009,20 @@ mod tests {
         pen.flush_line().unwrap();
         pen.finish().unwrap();
         assert_eq!(svg, "M0,0L0,42L36,42L36,90");
-        let fallback =
-            caption_crossbar(&points, RouteStyle::StepAfter, guard(&one_side_blocked)).unwrap();
+        let fallback = caption_crossbar(&points, RouteStyle::StepAfter, guard(&one_side_blocked))
+            .unwrap()
+            .unwrap();
         assert_eq!((fallback[1].y, fallback[2].y), (22.0, 22.0));
         assert!(
-            caption_crossbar(&points, RouteStyle::StepBefore, guard(&both_sides_blocked)).is_none()
+            caption_crossbar(&points, RouteStyle::StepBefore, guard(&both_sides_blocked))
+                .unwrap()
+                .is_none()
         );
         let target_lane_only =
             guard(&unblocked).with_label_bounds(Some(Rect::new(29., 28., 43., 36.)));
-        let attached = caption_crossbar(&points, RouteStyle::StepAfter, target_lane_only).unwrap();
+        let attached = caption_crossbar(&points, RouteStyle::StepAfter, target_lane_only)
+            .unwrap()
+            .unwrap();
         assert_eq!((attached[1].y, attached[2].y), (22.0, 22.0));
 
         for label in [
@@ -2982,6 +3036,7 @@ mod tests {
                     RouteStyle::StepAfter,
                     guard(&unblocked).with_label_bounds(Some(label)),
                 )
+                .unwrap()
                 .is_none()
             );
         }
@@ -3103,7 +3158,7 @@ mod tests {
                 segments.iter().all(|segment| {
                     matches!(segment, PathSeg::Line(_))
                         && (!style.stepped() || aligned(segment.start(), segment.end()))
-                        && !guard.blocks_line(segment.start(), segment.end())
+                        && !guard.blocks_line(segment.start(), segment.end()).unwrap()
                 }),
                 "{style:?}: {}",
                 route.d

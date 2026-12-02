@@ -1,8 +1,8 @@
 use super::{
     BlockDiagramLayout, BlockDiagramRenderModel, EdgePlacement, EdgeStyle, LayoutLabel,
-    LayoutPoint, OperationLayoutWorkControl, Point, Rect, Result, RoutePoint, Side, SolvedRequest,
-    Vec2, Wall, block_render_marked_edge_points_for_shapes, contact_work, intersects, knot_point,
-    marker_bounds, rect_bounds, to_point,
+    LayoutPoint, OperationLayoutWorkControl, Point, Rect, Result, RouteClearance, RoutePoint, Side,
+    SolvedRequest, Vec2, Wall, block_render_marked_edge_points_for_shapes, contact_work,
+    intersects, knot_point, marker_bounds, rect_bounds, to_point,
 };
 use kurbo::{ParamCurve, PathSeg, Shape};
 use merman_layout_shoal::geom::{Bounds, Bvh, BvhEntry};
@@ -52,6 +52,7 @@ pub(super) struct LazyGridEdges<'a> {
     layout: &'a BlockDiagramLayout,
     fixed: &'a Bvh<Wall>,
     style: Option<EdgeStyle>,
+    clearance: RouteClearance,
     placements: Vec<Option<EdgePlacement>>,
     initial_captions: Vec<bool>,
     cache: Vec<Option<GridEdge>>,
@@ -69,7 +70,7 @@ impl<'a> LazyGridEdges<'a> {
         placed_loops: &[bool],
         fixed: &'a Bvh<Wall>,
         captions: &[Option<LayoutLabel>],
-        style: Option<EdgeStyle>,
+        (style, clearance): (Option<EdgeStyle>, RouteClearance),
         work: &mut OperationLayoutWorkControl,
     ) -> Result<Self> {
         work.charge_adapter(work.checked_add(model.edges.len(), placements.len())?)?;
@@ -87,6 +88,7 @@ impl<'a> LazyGridEdges<'a> {
             layout,
             fixed,
             style,
+            clearance,
             placements: by_occurrence,
             initial_captions,
             cache,
@@ -155,8 +157,12 @@ impl<'a> LazyGridEdges<'a> {
             if is_collinear_monotone(&points) {
                 if let (Some(first), Some(last)) = (points.first(), points.last())
                     && points.len() >= 2
-                    && Footprint::Shaft(to_point(first), to_point(last))
-                        .blocked_by(self.fixed, bodies, work)?
+                    && Footprint::Shaft(to_point(first), to_point(last)).blocked_by(
+                        self.fixed,
+                        placement,
+                        self.clearance,
+                        work,
+                    )?
                 {
                     grid.blocked = true;
                 }
@@ -164,7 +170,12 @@ impl<'a> LazyGridEdges<'a> {
                 work.charge_adapter(points.len())?;
                 let path = curve_basis_bez_path(&points);
                 for segment in path.segments() {
-                    if Footprint::Curve(segment).blocked_by(self.fixed, bodies, work)? {
+                    if Footprint::Curve(segment).blocked_by(
+                        self.fixed,
+                        placement,
+                        self.clearance,
+                        work,
+                    )? {
                         grid.blocked = true;
                         break;
                     }
@@ -172,9 +183,12 @@ impl<'a> LazyGridEdges<'a> {
             }
         } else {
             for leg in points.windows(2) {
-                if Footprint::Shaft(to_point(&leg[0]), to_point(&leg[1]))
-                    .blocked_by(self.fixed, bodies, work)?
-                {
+                if Footprint::Shaft(to_point(&leg[0]), to_point(&leg[1])).blocked_by(
+                    self.fixed,
+                    placement,
+                    self.clearance,
+                    work,
+                )? {
                     grid.blocked = true;
                     break;
                 }
@@ -194,7 +208,12 @@ impl<'a> LazyGridEdges<'a> {
                 let rect = marker_bounds(marker, first, outward);
                 if rect.is_finite() {
                     if !grid.blocked
-                        && Footprint::Marker(rect).blocked_by(self.fixed, bodies, work)?
+                        && Footprint::Marker(rect).blocked_by(
+                            self.fixed,
+                            placement,
+                            self.clearance,
+                            work,
+                        )?
                     {
                         grid.blocked = true;
                     }
@@ -304,10 +323,17 @@ impl Footprint {
     fn blocked_by(
         &self,
         walls: &Bvh<Wall>,
-        endpoints: [u32; 2],
+        placement: EdgePlacement,
+        clearance: RouteClearance,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<bool> {
         let bounds = self.bounds();
+        let stroke = match self {
+            Self::Marker(_) => 0.0,
+            _ => placement.stroke_width / 2.0,
+        };
+        let outset = clearance.node_outset(stroke);
+        let search_bounds = bounds.inflate(outset, outset);
         work.charge_adapter(1)?;
         let result = walls.visit(|entry| -> Result<ControlFlow<(), bool>> {
             work.charge_adapter(1)?;
@@ -316,17 +342,18 @@ impl Footprint {
                     x: [x0, x1],
                     y: [y0, y1],
                 }) => Ok(ControlFlow::Continue(intersects(
-                    bounds,
+                    search_bounds,
                     Rect::new(x0, y0, x1, y1),
                 ))),
                 BvhEntry::Item(wall) => {
-                    let fixed_non_endpoint = match wall.owner {
-                        ObstacleOwner::Node(node) | ObstacleOwner::GroupTitle(node) => {
-                            !endpoints.contains(&node)
+                    let pad = match wall.owner {
+                        ObstacleOwner::Node(node) if !placement.bodies.contains(&node) => outset,
+                        ObstacleOwner::GroupTitle(node) if !placement.bodies.contains(&node) => {
+                            clearance.margin
                         }
-                        _ => false,
+                        _ => return Ok(ControlFlow::Continue(true)),
                     };
-                    if fixed_non_endpoint && self.enters(wall.rect) {
+                    if self.enters(wall.rect.inflate(pad, pad)) {
                         Ok(ControlFlow::Break(()))
                     } else {
                         Ok(ControlFlow::Continue(true))
@@ -471,9 +498,14 @@ pub(super) fn restore(
                         halo,
                     ))),
                     BvhEntry::Item((edge, footprint)) => {
-                        if solved[*edge].is_some() && footprint.enters(halo) {
-                            solved[*edge] = None;
+                        if solved[*edge].is_some()
+                            && footprint.enters(halo)
+                            && fallback.has_placement(*edge)
+                            && !fallback.get(*edge, work)?.blocked
+                        {
+                            work.try_reserve_vec(&mut pending, 1)?;
                             pending.push(*edge);
+                            solved[*edge] = None;
                         }
                         Ok(ControlFlow::Continue(true))
                     }

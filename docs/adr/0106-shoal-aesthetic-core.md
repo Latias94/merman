@@ -137,7 +137,9 @@ Keep one public Shoal IR, `WorkControl`, geometry verifier, and `route_paint` co
 - Grid captions share a drawing-wide obstacle scene. C4 wraps long relationship captions and seats
   technology rows using measured text extents. Card gutters budget those extents along both axes.
   Parallel labeled relations between the same boundaries reserve extra room on the first natural-width
-  solve. Fit-width starts with the narrower gutters. Final checks against painted shafts keep rescued
+  solve. FitWidth starts with the narrower gutters and deducts both the diagram margins and the
+  resolved canvas padding. Native cards can move automatic contacts to another face when the
+  preferred face cannot separate their leads. Final checks against painted shafts keep rescued
   captions closest to their own relation. Each shaft cuts out the union of the caption envelopes
   it crosses. Classic
   Shoal relation markers use the resolved shaft ink, including per-relation overrides. Dark Mermaid
@@ -158,9 +160,13 @@ Keep one public Shoal IR, `WorkControl`, geometry verifier, and `route_paint` co
   both the obstacle inventory and the corner control curves. The painter classifies the offset
   after applying the terminal lead distances, so ordinary sweeps can retain their corridor proof.
   Long fan spans keep their distributed sweeps. Architecture reserves the full size of relationship
-  label backings and their clearance during placement. Compact columns preserve a caption run for
-  the aligned spoke of a fan, leaving space for the neighboring turns and common marker runway.
-  Architecture measures visible service shapes separately from routing boxes.
+  label backings and their clearance in the owning group, including for self-loops. Compact columns
+  preserve a caption run for the aligned spoke of a fan, leaving space for the neighboring turns and
+  common marker runway. Architecture measures visible service shapes separately from routing boxes
+  and includes service and group strokes in FitWidth decisions.
+- Block checks rounded corners, grid replacements, and self-loops against a four-pixel gap from
+  painted shaft ink to foreign nodes. Caption reroutes check new markers against retained shafts.
+  The clearance index's construction and visits consume the shared layout work budget.
 - Compound crossing comparisons index line and curve bounds before sampling overlapping curves.
   Geometry-only solves skip the statistic when it cannot affect route selection. Orthogonal
   refinement shares projected segments and route bounds, and the visibility router combines

@@ -280,15 +280,35 @@ pub(super) fn spill_crowded_faces(
     let mut spilled_forbidden = work.try_filled(requests.len(), [0u8; 2])?;
     if requests.len() >= 2 {
         let cap = work.checked_mul(requests.len(), 2)?;
+        work.charge_adapter(work.checked_add(cap, bounds.len())?)?;
+        let mut use_by_face = work.try_filled(bounds.len(), [0u8; 4])?;
+        for request in requests
+            .iter()
+            .filter(|req| req.placement.enclosure().is_none())
+        {
+            for (&node, end) in request.placement.bodies.iter().zip(&request.ends) {
+                let count = &mut use_by_face[node as usize][end.side as usize];
+                *count = count.saturating_add(1);
+            }
+        }
         work.charge_adapter(cap)?;
         let mut blocked_ends = work.try_vec_with_capacity(cap)?;
         for (req_idx, request) in requests.iter().enumerate() {
-            if request.placement.enclosure().is_some()
+            let shared: [bool; 2] = std::array::from_fn(|slot| {
+                let node = request.placement.bodies[slot] as usize;
+                let side = request.ends[slot].side as usize;
+                use_by_face[node][side] >= 2
+            });
+            if shared == [false; 2]
+                || request.placement.enclosure().is_some()
                 || !grid.is_blocked(request.placement.occurrence, work)?
             {
                 continue;
             }
             for (slot, end) in request.ends.iter().enumerate() {
+                if !shared[slot] {
+                    continue;
+                }
                 blocked_ends.push((
                     request.placement.bodies[slot],
                     end.side as u8,

@@ -8,11 +8,11 @@ mod runways;
 use gutters::{CardSkip, GutterSpan, LaneUse, card_channel, gutter_route, simple_candidate};
 
 use super::*;
-use crate::card_grid::CardGridGeometryProfile;
+use crate::card_grid::{CardGridGeometryProfile, track_spacing};
 use crate::geom::Bounds;
 use crate::ortho::{OrthoRequest, OrthoRouter, OrthoSegment};
 use crate::{
-    BorderStitch, EdgeGeometry, EdgeId, MarkerMetrics, Rect, RoutePoint, TitlePosition,
+    BorderStitch, EdgeGeometry, EdgeId, MarkerMetrics, NodeSpec, Rect, RoutePoint, TitlePosition,
     TruncatedRoute,
 };
 
@@ -173,6 +173,193 @@ fn anchor(graph: &Graph, drawing: &LayoutOutput, item: usize) -> Point {
         x: body.center().x,
         y,
     }
+}
+
+fn node_seat(node: &NodeSpec, body: Rect, side: Side, direction: Direction) -> [f64; 3] {
+    let trans = 1 - normal(side).0;
+    let bounds = Bounds::of(body);
+    let [lo, hi] = [bounds.x, bounds.y][trans];
+    let center = if trans == 1 {
+        body.y + node.anchor_y.unwrap_or(body.height / 2.0)
+    } else {
+        body.center().x
+    };
+    let span = if side.axis() == direction.axis() {
+        node.port_span
+    } else {
+        node.perpendicular_port_span.or(node.port_span)
+    };
+    let half = span.unwrap_or(hi - lo) / 2.0;
+    [(center - half).max(lo), center, (center + half).min(hi)]
+}
+
+#[derive(Clone, Copy, Default)]
+struct CardPortLoad {
+    counts: [usize; 4],
+    marked: [usize; 4],
+    marker_width: f64,
+}
+
+impl CardPortLoad {
+    fn fits(self, side: Side, span: f64, spacing: f64, added: Option<bool>) -> bool {
+        let index = side as usize;
+        let count = self.counts[index] + usize::from(added.is_some());
+        let pitch = if self.marked[index] != 0 || added == Some(true) {
+            spacing.max(self.marker_width)
+        } else {
+            spacing
+        };
+        count.saturating_sub(1) as f64 * pitch <= span + SNAP_EPS
+    }
+}
+
+/// Move automatic card contacts when the preferred face lacks room for separated leads.
+/// Resolve faces before planning any boundary stitches or terminal runways.
+pub(crate) fn spread_card_ports(
+    graph: &Graph,
+    drawing: &LayoutOutput,
+    edges: &mut [(Projection, [Side; 2])],
+    options: &Options,
+    check_capacity: bool,
+    work: &mut Work<'_>,
+) -> LayoutResult<Vec<(NodeId, Size)>> {
+    if edges.is_empty() {
+        return Ok(Vec::new());
+    }
+    let spacing = track_spacing(options);
+    work.charge(graph.nodes.len())?;
+    let mut loads = filled(graph.nodes.len(), CardPortLoad::default())?;
+    let terminal_width = |marker: MarkerMetrics| {
+        if check_capacity && marker.length > 0.0 {
+            marker.width
+        } else {
+            0.0
+        }
+    };
+    for (edge, &(projection, sides)) in graph.edges.iter().zip(edges.iter()) {
+        work.visit(2)?;
+        let widths = [edge.start_marker, edge.end_marker].map(terminal_width);
+        for ((item, side), width) in projection.ends.into_iter().zip(sides).zip(widths) {
+            if let Some(load) = loads.get_mut(item) {
+                let index = side as usize;
+                load.counts[index] += 1;
+                load.marked[index] += usize::from(width > 0.0);
+                load.marker_width = load.marker_width.max(width);
+            }
+        }
+    }
+    // Reserve the preferred faces before moving any overflow. Later occurrences yield
+    // first, and authored sides and offsets retain their places.
+    // Keep the track-based assignment when the measured marker runways already fit it.
+    for reserve_markers in [false, true] {
+        if reserve_markers && !check_capacity {
+            return Ok(Vec::new());
+        }
+        for (edge, (projection, sides)) in graph.edges.iter().zip(edges.iter_mut()).rev() {
+            let widths = [edge.start_marker, edge.end_marker].map(terminal_width);
+            for (end, (side, hint)) in sides
+                .iter_mut()
+                .zip([edge.source_port, edge.target_port])
+                .enumerate()
+            {
+                work.visit(1)?;
+                let item = projection.ends[end];
+                let Some(load) = loads.get_mut(item) else {
+                    continue;
+                };
+                let current = *side as usize;
+                if hint != PortSideHint::Auto || load.counts[current] <= 1 {
+                    continue;
+                }
+                let body = drawing.nodes[item];
+                let mut room = *load;
+                if !reserve_markers {
+                    room.marker_width = 0.0;
+                }
+                let fits = |side, added| {
+                    let [lo, _, hi] = node_seat(&graph.nodes[item], body, side, graph.direction);
+                    room.fits(side, hi - lo, spacing, added)
+                };
+                if fits(*side, None) {
+                    continue;
+                }
+                let marked = widths[end] > 0.0;
+                let center = body.center();
+                let peer = rect(drawing, projection.ends[1 - end]).center();
+                for candidate in alternate_card_faces(*side, center, peer, load.counts) {
+                    work.visit(1)?;
+                    if fits(candidate, Some(marked)) {
+                        let next = candidate as usize;
+                        load.counts[current] -= 1;
+                        load.counts[next] += 1;
+                        load.marked[current] -= usize::from(marked);
+                        load.marked[next] += usize::from(marked);
+                        *side = candidate;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut needs = Vec::new();
+    for (item, load) in loads.into_iter().enumerate() {
+        work.visit(1)?;
+        let body = drawing.nodes[item];
+        let marks = load
+            .marked
+            .map(|n| if n > 0 { load.marker_width } else { 0.0 });
+        let mut spans = Size::default();
+        for side in [Side::Top, Side::Right, Side::Bottom, Side::Left] {
+            let [lo, _, hi] = node_seat(&graph.nodes[item], body, side, graph.direction);
+            if load.fits(side, hi - lo, spacing, None) {
+                continue;
+            }
+            let index = side as usize;
+            let pitch = native_card_pitch(options, marks[index]);
+            let [before, after] =
+                card_face_insets(side, marks, [lo, hi], face_range(body, side), pitch);
+            let need = load.counts[index].saturating_sub(1) as f64 * pitch + before + after;
+            if !need.is_finite() {
+                return Err(WorkError::ArithmeticOverflow.into());
+            }
+            match side.axis() {
+                Axis::Vertical => spans.width = spans.width.max(need),
+                Axis::Horizontal => spans.height = spans.height.max(need),
+            }
+        }
+        if spans != Size::default() {
+            let id = u32::try_from(item).map_err(|_| WorkError::ArithmeticOverflow)?;
+            push(&mut needs, (NodeId(id), spans))?;
+        }
+    }
+    Ok(needs)
+}
+
+fn alternate_card_faces(side: Side, center: Point, peer: Point, counts: [usize; 4]) -> [Side; 3] {
+    let (toward, delta) = match side.axis() {
+        Axis::Horizontal => (
+            if peer.y > center.y {
+                Side::Bottom
+            } else {
+                Side::Top
+            },
+            peer.y - center.y,
+        ),
+        Axis::Vertical => (
+            if peer.x > center.x {
+                Side::Right
+            } else {
+                Side::Left
+            },
+            peer.x - center.x,
+        ),
+    };
+    let mut alternate = [toward, opposite(toward), opposite(side)];
+    if delta.abs() <= SNAP_EPS && counts[alternate[0] as usize] > counts[alternate[1] as usize] {
+        alternate.swap(0, 1);
+    }
+    alternate
 }
 
 impl Plan {
@@ -569,16 +756,28 @@ fn sort_sites(sites: &[Site], indices: &mut [usize], work: &mut Work<'_>) -> Lay
     })
 }
 
-fn card_face_room(
+fn native_card_pitch(options: &Options, marker_width: f64) -> f64 {
+    options
+        .spacing
+        .port_pitch
+        .max(marker_width)
+        .max(track_spacing(options))
+}
+
+fn face_range(body: Rect, side: Side) -> [f64; 2] {
+    let bounds = Bounds::of(body);
+    [bounds.x, bounds.y][1 - normal(side).0]
+}
+
+fn card_face_insets(
     side: Side,
     marked: [f64; 4],
     [lo, hi]: [f64; 2],
     [face_lo, face_hi]: [f64; 2],
-    slots: f64,
     pitch: f64,
 ) -> [f64; 2] {
     if marked[side as usize] == 0.0 {
-        return [lo, hi];
+        return [0.0; 2];
     }
     let [before, after] = if side.axis() == Axis::Vertical {
         [Side::Left, Side::Right]
@@ -592,10 +791,24 @@ fn card_face_room(
             0.0
         }
     };
-    let (b, a) = (
+    [
         inset(marked[before as usize], lo - face_lo),
         inset(marked[after as usize], face_hi - hi),
-    );
+    ]
+}
+
+fn card_face_room(
+    side: Side,
+    marked: [f64; 4],
+    [lo, hi]: [f64; 2],
+    face: [f64; 2],
+    slots: f64,
+    pitch: f64,
+) -> [f64; 2] {
+    if marked[side as usize] == 0.0 {
+        return [lo, hi];
+    }
+    let [b, a] = card_face_insets(side, marked, [lo, hi], face, pitch);
     let spare = (hi - lo - slots * pitch).max(0.0);
     let scale = if b + a > spare { spare / (b + a) } else { 1.0 };
     [b.mul_add(scale, lo), (-a).mul_add(scale, hi)]
@@ -704,22 +917,11 @@ impl Routing<'_> {
 
     fn seat(&self, owner: usize, side: Side, inner: bool) -> [f64; 3] {
         let body = rect(self.drawing, owner);
+        if let Some(node) = self.graph.nodes.get(owner) {
+            return node_seat(node, body, side, self.graph.direction);
+        }
         let trans = 1 - normal(side).0;
         let [lo, hi] = [Bounds::of(body).x, Bounds::of(body).y][trans];
-        if let Some(node) = self.graph.nodes.get(owner) {
-            let center = if trans == 1 {
-                body.y + node.anchor_y.unwrap_or(body.height / 2.0)
-            } else {
-                body.center().x
-            };
-            let span = if side.axis() == self.graph.direction.axis() {
-                node.port_span
-            } else {
-                node.perpendicular_port_span.or(node.port_span)
-            };
-            let half = span.unwrap_or(hi - lo) / 2.0;
-            return [(center - half).max(lo), center, (center + half).min(hi)];
-        }
         let inset = self
             .options
             .spacing
@@ -897,7 +1099,11 @@ impl Routing<'_> {
             } else {
                 0.0
             };
-            let measured_pitch = self.options.spacing.port_pitch.max(marker_pitch);
+            let measured_pitch = if on_card && self.native_cards() {
+                native_card_pitch(self.options, marker_pitch)
+            } else {
+                self.options.spacing.port_pitch.max(marker_pitch)
+            };
             let [lo, hi] = if on_card {
                 card_face_room(
                     first.side,
@@ -2439,7 +2645,7 @@ fn normalize(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{NodeSpec, NoopWorkControl};
+    use crate::NoopWorkControl;
 
     #[test]
     fn perimeter_dogleg_cannot_cross_its_source_contact_lead() {

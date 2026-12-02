@@ -1,4 +1,4 @@
-use std::{cell::Cell, sync::Arc};
+use std::{cell::Cell, fmt::Write as _, sync::Arc};
 
 use merman_model::presentation::RenderSemanticModel;
 use merman_render_core::{
@@ -385,15 +385,22 @@ fn studio_hand_drawn_keeps_the_native_layout_corridor() {
 }
 
 #[test]
-fn repeated_skip_row_edges_with_one_column_gap_use_linear_layout_work() {
+fn repeated_skip_row_edges_reuse_a_unique_gutter_across_full_rows() {
+    const FULL_ROWS: usize = 128;
+    const HALF_EDGES: usize = 250;
+
     let studio = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
         .unwrap();
-    let prepare = |count: usize| {
-        let source = format!(
-            "block\ncolumns 2\nA B\nC D\nE F\n{}",
-            "A --> F\n".repeat(count)
-        );
+    let prepare = |rows: usize, count: usize| {
+        let mut source =
+            String::from("---\nconfig: {htmlLabels: false}\n---\nblock\ncolumns 4\nA TopFill:3\n");
+        // Cuts 1 through 3 lie between the endpoints. Each full row leaves only cut 2 open.
+        for row in 0..rows {
+            writeln!(source, "L{row}:2 R{row}:2").unwrap();
+        }
+        source.push_str("BottomFill:3 F\n");
+        source.push_str(&"A --> F\n".repeat(count));
         let parsed = merman_core::MermaidEngine::new()
             .parse_diagram_for_render_model_sync(&source, merman_core::ParseOptions::strict())
             .unwrap()
@@ -417,10 +424,10 @@ fn repeated_skip_row_edges_with_one_column_gap_use_linear_layout_work() {
         )
         .unwrap();
         assert_eq!(layout.edges.len(), count);
-        (col_gap(&layout, "C", "D"), work.used())
+        (col_gap(&layout, "L0", "R0"), work.used())
     };
-    let (half_gap, half_work) = prepare(250);
-    let (gap, work) = prepare(500);
+    let (half_gap, half_work) = prepare(FULL_ROWS, HALF_EDGES);
+    let (gap, work) = prepare(FULL_ROWS, 2 * HALF_EDGES);
     // All edges still use the cut. Track sorting adds a small logarithmic cost.
     assert!(
         gap > 1.9 * half_gap,
@@ -429,6 +436,16 @@ fn repeated_skip_row_edges_with_one_column_gap_use_linear_layout_work() {
     assert!(
         work <= 2 * half_work + 5_000,
         "work after 250 and 500 edges: {half_work}, {work}"
+    );
+
+    let (_, short_half_work) = prepare(1, HALF_EDGES);
+    let (_, short_work) = prepare(1, 2 * HALF_EDGES);
+    let extra_work = work - half_work;
+    let short_extra_work = short_work - short_half_work;
+    // The extra edges register the same tracks in either grid, regardless of the row span.
+    assert!(
+        extra_work <= short_extra_work + HALF_EDGES,
+        "added work over 1 and {FULL_ROWS} interior rows: {short_extra_work}, {extra_work}"
     );
 }
 

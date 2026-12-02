@@ -898,6 +898,211 @@ Rel(n1, n1, "Caption 4 for the relationship", "HTTPS")
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn c4_shoal_seats_both_relationships_into_a_short_studio_card() {
+    let source = r#"---
+config:
+  layout: shoal
+  c4:
+    c4ShapePadding: 0
+    systemFontSize: 8
+---
+C4Context
+UpdateLayoutConfig($c4ShapeInRow="3")
+System(a, "a")
+System(b, "b")
+System(c, "c")
+Rel(b,c,"")
+Rel(a,c,"")
+"#;
+    let (layout, svg) = studio_shoal_c4(source);
+    let [a, b, c] = layout.shapes.as_slice() else {
+        panic!("expected three C4 cards");
+    };
+    for card in [a, b] {
+        assert!((card.y + card.height / 2.0 - c.y - c.height / 2.0).abs() < 1e-7);
+    }
+    assert!(a.x < b.x && b.x < c.x);
+    let [near, far] = layout.rels.as_slice() else {
+        panic!("expected both relationships");
+    };
+    assert_eq!((near.from.as_str(), near.to.as_str()), ("b", "c"));
+    assert_eq!((far.from.as_str(), far.to.as_str()), ("a", "c"));
+    assert!((near.end_point.x - c.x).abs() < 1e-7);
+    let far_y = far.end_point.y - c.y;
+    assert!(far_y.abs() < 1e-7 || (far_y - c.height).abs() < 1e-7);
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let edges: Vec<_> = document
+        .descendants()
+        .filter(|node| node.attribute("data-et") == Some("edge"))
+        .collect();
+    assert_eq!(edges.len(), 2);
+    assert!(
+        edges
+            .iter()
+            .all(|edge| edge.attribute("marker-end").is_some())
+    );
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn c4_shoal_grows_an_intrinsic_card_to_seat_twelve_marked_relations() {
+    use std::fmt::Write as _;
+
+    let mut source = String::from(
+        "---\nconfig:\n  layout: shoal\n  c4:\n    width: 0\n    c4ShapePadding: 0\n    systemFontSize: 8\n---\nC4Context\n",
+    );
+    for name in 'a'..='m' {
+        writeln!(source, "System({name}, \"{name}\")").unwrap();
+    }
+    for name in ('a'..='l').rev() {
+        writeln!(source, "Rel({name},m,\"\")").unwrap();
+    }
+
+    let (layout, svg) = studio_shoal_c4(&source);
+    let (target, sources) = layout.shapes.split_last().unwrap();
+    assert_eq!(target.alias, "m");
+    assert!(
+        sources
+            .iter()
+            .all(|card| target.width > card.width || target.height > card.height)
+    );
+    assert_eq!(layout.rels.len(), 12);
+
+    let mut seats: [Vec<f64>; 4] = std::array::from_fn(|_| Vec::new());
+    let [right, bottom] = [target.x + target.width, target.y + target.height];
+    let tolerance = 1e-6;
+    for rel in &layout.rels {
+        assert_eq!(rel.to, "m");
+        let (x, y) = (rel.end_point.x, rel.end_point.y);
+        assert!((target.x - tolerance..=right + tolerance).contains(&x));
+        assert!((target.y - tolerance..=bottom + tolerance).contains(&y));
+        if (x - target.x).abs() <= tolerance {
+            seats[0].push(y);
+        } else if (x - right).abs() <= tolerance {
+            seats[1].push(y);
+        } else if (y - target.y).abs() <= tolerance {
+            seats[2].push(x);
+        } else {
+            assert!(
+                (y - bottom).abs() <= tolerance,
+                "contact off the painted card: {x}, {y}"
+            );
+            seats[3].push(x);
+        }
+    }
+    let pitch = merman_layout_shoal::Options::default()
+        .spacing
+        .min_port_pitch;
+    for face in &mut seats {
+        face.sort_unstable_by(f64::total_cmp);
+        assert!(
+            face.windows(2)
+                .all(|pair| pair[1] - pair[0] >= pitch - tolerance),
+            "{face:?}"
+        );
+    }
+
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let rect = document
+        .descendants()
+        .find(|node| {
+            node.attribute("data-et") == Some("node") && node.attribute("data-id") == Some("m")
+        })
+        .unwrap()
+        .children()
+        .find(|node| node.has_tag_name("rect"))
+        .unwrap();
+    for (attribute, extent) in [("width", target.width), ("height", target.height)] {
+        let painted = rect.attribute(attribute).unwrap().parse::<f64>().unwrap();
+        assert!((painted - extent).abs() <= tolerance);
+    }
+    let edges: Vec<_> = document
+        .descendants()
+        .filter(|node| node.attribute("data-et") == Some("edge"))
+        .collect();
+    assert_eq!(edges.len(), 12);
+    assert!(
+        edges
+            .iter()
+            .all(|edge| edge.attribute("marker-end").is_some())
+    );
+}
+
+#[cfg(feature = "layout-shoal")]
+fn studio_shoal_c4(source: &str) -> (C4DiagramLayout, String) {
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let theme = ThemeCompiler::new()
+        .compile_preset(merman_theme_contract::v2::BuiltinPreset::Studio, None)
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let artifact = family::prepare(
+        parsed.presentation(),
+        &LayoutOptions::headless_svg_defaults(),
+        session,
+    )
+    .unwrap();
+    let layout =
+        serde_json::from_value(artifact.layout_json().unwrap()["layout"]["C4Diagram"].clone())
+            .unwrap();
+    let rendered = artifact
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap();
+    (layout, rendered.svg().to_owned())
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn c4_shoal_fit_width_s58_includes_theme_canvas_padding() {
+    let source = include_str!(concat!(
+        "../../../fixtures/_verification/shoal-stress/mmd/",
+        "S58_c4_flat_no_boundary_12card.mmd"
+    ));
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br#"{"schema_version":2,"extends":"studio","appearances":{"light":{"canvas":{"padding_px":32}}}}"#,
+            Some(merman_theme_contract::v2::Appearance::Light),
+        )
+        .unwrap();
+    assert_eq!(theme.canvas().padding_px, 32.0);
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let width = 550.0;
+    let options = LayoutOptions::headless_svg_defaults()
+        .with_adaptation(merman_render::LayoutAdaptation::FitWidth)
+        .with_container_size(width, 600.0);
+    let rendered = family::prepare(parsed.presentation(), &options, session)
+        .unwrap()
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap();
+    let document = roxmltree::Document::parse(rendered.svg()).unwrap();
+    let viewport = document
+        .root_element()
+        .attribute("viewBox")
+        .unwrap()
+        .parse::<svgtypes::ViewBox>()
+        .unwrap();
+    assert!(viewport.w <= width + 1e-7, "viewport width {}", viewport.w);
+    assert_eq!(
+        document
+            .descendants()
+            .filter(|node| node.attribute("data-et") == Some("edge"))
+            .count(),
+        16
+    );
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn c4_shoal_fit_width_wraps_only_the_exterior_reference_for_a_long_alias() {
     let alias = "W".repeat(36);
     let message = "Retry one request";

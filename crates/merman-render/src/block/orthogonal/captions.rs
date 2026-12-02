@@ -12,8 +12,7 @@ pub(super) fn seat_on_route(
     points: &[RoutePoint],
     label: &LayoutLabel,
     occurrence: usize,
-    walls: WallSearch<'_>,
-    shafts: WallSearch<'_>,
+    (walls, shafts, bends): (WallSearch<'_>, WallSearch<'_>, WallSearch<'_>),
     (margin, frame, shaft_outset): (f64, Option<Rect>, f64),
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Option<LayoutLabel>> {
@@ -25,7 +24,7 @@ pub(super) fn seat_on_route(
     // Any clear seat on the shaft outranks every side seat. Search the shaft
     // first so those side seats need no obstacle queries in the common case.
     for sides in [&[0.0][..], &[-1.0, 1.0][..]] {
-        if matches!(best, Some(((false, _, _), _))) {
+        if matches!(best, Some(((false, false, _, _), _))) {
             break;
         }
         work.charge_adapter(points.len())?;
@@ -78,7 +77,7 @@ pub(super) fn seat_on_route(
                     let displacement = (center - original).hypot2();
                     // A candidate can only acquire a foreign-shaft penalty. Its best score
                     // is known before testing any of the walls or shafts.
-                    let best_possible = (false, side_distance, displacement);
+                    let best_possible = (false, false, side_distance, displacement);
                     if best.as_ref().is_some_and(|(old, _)| best_possible >= *old) {
                         continue;
                     }
@@ -108,8 +107,25 @@ pub(super) fn seat_on_route(
                             },
                             work,
                         )?;
-                        let score = (covers_foreign, side_distance, displacement);
-                        if score == (false, 0.0, 0.0) {
+                        if best.as_ref().is_some_and(|(old, _)| {
+                            (false, covers_foreign, side_distance, displacement) >= *old
+                        }) {
+                            continue;
+                        }
+                        // If a crossing is unavoidable, prefer to cross a straight run.
+                        // Covering a foreign bend can block all of its rounded radii.
+                        let covers_bend = covers_foreign
+                            && !bends.clear(
+                                shaft_area,
+                                0.0,
+                                |wall| {
+                                    wall.owner != ObstacleOwner::EdgeLabel(occurrence)
+                                        && intersects(shaft_area, wall.rect)
+                                },
+                                work,
+                            )?;
+                        let score = (covers_bend, covers_foreign, side_distance, displacement);
+                        if score == (false, false, 0.0, 0.0) {
                             return Ok(Some(proposed));
                         }
                         if best.as_ref().is_none_or(|(old, _)| score < *old) {
@@ -375,6 +391,24 @@ pub(super) fn try_reroute(
     work: &mut OperationLayoutWorkControl,
 ) -> Result<bool> {
     let occurrence = request.placement.occurrence;
+    let markers = request.ends.each_ref().map(super::Terminal::marker_bounds);
+    let changed_markers = std::array::from_fn(|slot| {
+        markers[slot].filter(|marker| {
+            solved[occurrence]
+                .as_ref()
+                .and_then(|route| route.request.ends[slot].marker_bounds())
+                != Some(*marker)
+        })
+    });
+    if !separation::markers_clear_foreign_shafts(
+        changed_markers,
+        occurrence,
+        solved,
+        selector.clearance,
+        work,
+    )? {
+        return Ok(false);
+    }
     let mut single = work.try_vec_with_capacity(1)?;
     single.push(request);
     let draft = solved[occurrence].take();
@@ -431,12 +465,19 @@ pub(super) fn place_remaining(
     );
     let margin = clearance.margin;
     let mut shafts = Vec::new();
+    let mut bends = Vec::new();
+    let rounded =
+        selector.policy.uses_native_corridors() && matches!(route_style, RouteStyle::Rounded(_));
     for route in solved.iter().flatten() {
         work.charge_adapter(route.points.len())?;
         work.try_reserve_vec(&mut shafts, route.points.len())?;
         shafts.extend(route.shafts());
+        if rounded {
+            add_bends(route, &mut bends, work)?;
+        }
     }
     let mut shaft_index = None;
+    let mut bend_index = None;
     work.charge_adapter(placements.len())?;
     for &placement in placements {
         let occurrence = placement.occurrence;
@@ -478,12 +519,25 @@ pub(super) fn place_remaining(
                 Some(index) => index,
                 None => shaft_index.insert(WallSearch::build(&shafts, work)?),
             };
+            let bend_search = if bends.is_empty() {
+                WallSearch::scan(&[])
+            } else {
+                let index = match &bend_index {
+                    Some(index) => index,
+                    None => bend_index.insert(WallSearch::build(&bends, work)?),
+                };
+                WallSearch::with_index(&bends, index)
+            };
             if let Some(caption) = seat_on_route(
                 &route.points,
                 label,
                 occurrence,
-                WallSearch::with_index(&label_walls, wall_index).with_exterior(placement, bounds),
-                WallSearch::with_index(&shafts, shaft_index),
+                (
+                    WallSearch::with_index(&label_walls, wall_index)
+                        .with_exterior(placement, bounds),
+                    WallSearch::with_index(&shafts, shaft_index),
+                    bend_search,
+                ),
                 (margin, frame, clearance.rough),
                 work,
             )? {
@@ -575,6 +629,12 @@ pub(super) fn place_remaining(
                 shafts.retain(|shaft| shaft.owner != ObstacleOwner::EdgeLabel(occurrence));
                 work.try_reserve_vec(&mut shafts, route.points.len())?;
                 shafts.extend(route.shafts());
+                if rounded {
+                    work.charge_adapter(bends.len())?;
+                    bends.retain(|bend| bend.owner != ObstacleOwner::EdgeLabel(occurrence));
+                    add_bends(route, &mut bends, work)?;
+                    bend_index = None;
+                }
                 // A successful repair replaces marker walls and shafts within the indexed prefixes.
                 wall_index = None;
                 shaft_index = None;
@@ -634,6 +694,27 @@ pub(super) fn place_remaining(
             if let Some(displaced) = displaced {
                 captions[occurrence] = Some(displaced);
             }
+        }
+    }
+    Ok(())
+}
+
+fn add_bends(
+    route: &SolvedRequest,
+    bends: &mut Vec<Wall>,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<()> {
+    work.charge_adapter(route.points.len())?;
+    let owner = ObstacleOwner::EdgeLabel(route.request.placement.occurrence);
+    for points in route.points.windows(3) {
+        let [a, b, c] = [points[0], points[1], points[2]].map(knot_point);
+        let (into, out) = (b - a, c - b);
+        if into.dot(out) == 0.0 && into.cross(out) != 0.0 {
+            work.try_reserve_vec(bends, 1)?;
+            bends.push(Wall {
+                rect: Rect::from_points(b, b),
+                owner,
+            });
         }
     }
     Ok(())

@@ -8,8 +8,8 @@ use crate::grid::{Hierarchy, Metrics, Projection, rect, route};
 use crate::validate;
 use crate::work::{Work, filled, reserved};
 use crate::{
-    Graph, LayoutError, LayoutGeometry, LayoutOutput, Options, PortSideHint, Rect, Side,
-    WorkControl,
+    Graph, LayoutError, LayoutGeometry, LayoutOutput, NodeId, Options, PortSideHint, Rect, Side,
+    Size, WorkControl,
 };
 
 pub(crate) const TITLE_INSET: f64 = 10.0;
@@ -128,6 +128,39 @@ pub fn layout_with_hints(
     hints: CardGridOptions,
     control: &mut impl WorkControl,
 ) -> Result<LayoutGeometry, LayoutError> {
+    let CardGridLayout::Placed(geometry) = layout(graph, options, hints, false, control)? else {
+        unreachable!("port span checks are disabled")
+    };
+    Ok(geometry)
+}
+
+/// Result of laying out renderer-owned card contours.
+#[doc(hidden)]
+pub enum CardGridLayout {
+    Placed(LayoutGeometry),
+    /// The owner must remeasure these cards before routing. Width is the usable top/bottom
+    /// port span, and height is the usable left/right port span.
+    NeedsPortSpan(Vec<(NodeId, Size)>),
+}
+
+/// Lays out cards, returning any missing native port spans to the contour owner before routing.
+#[doc(hidden)]
+pub fn layout_with_port_capacity(
+    graph: &Graph,
+    options: &Options,
+    hints: CardGridOptions,
+    control: &mut impl WorkControl,
+) -> Result<CardGridLayout, LayoutError> {
+    layout(graph, options, hints, true, control)
+}
+
+fn layout(
+    graph: &Graph,
+    options: &Options,
+    hints: CardGridOptions,
+    check_port_capacity: bool,
+    control: &mut impl WorkControl,
+) -> Result<CardGridLayout, LayoutError> {
     let mut work = Work::new(control);
     work.check()?;
     validate::options(options)?;
@@ -176,6 +209,23 @@ pub fn layout_with_hints(
             }
             edges.push((projection, sides));
         }
+        if hints
+            .profile
+            .is_some_and(CardGridGeometryProfile::is_native)
+        {
+            let needs = route::spread_card_ports(
+                graph,
+                &drawing,
+                &mut edges,
+                options,
+                check_port_capacity,
+                &mut work,
+            )?;
+            if !needs.is_empty() {
+                work.finish()?;
+                return Ok(CardGridLayout::NeedsPortSpan(needs));
+            }
+        }
         let mut congested = None;
         match route::draw(
             graph,
@@ -193,7 +243,7 @@ pub fn layout_with_hints(
         ) {
             Ok(_) => {
                 work.finish()?;
-                return Ok(drawing.into());
+                return Ok(CardGridLayout::Placed(drawing.into()));
             }
             Err(error) => {
                 let Some((scope, routes)) = congested else {

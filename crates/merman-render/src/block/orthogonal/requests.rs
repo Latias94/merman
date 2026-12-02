@@ -143,7 +143,11 @@ impl Request {
                 return false;
             }
             let obstacle = wall.rect.inflate(margin, margin);
-            let pad = clearance.wall_pad(wall.owner, placement.bodies);
+            let pad = if matches!(wall.owner, ObstacleOwner::Node(_)) {
+                clearance.node_outset(placement.stroke_width / 2.0)
+            } else {
+                margin
+            };
             intersects(shaft, wall.rect.inflate(pad, pad))
                 || ink.iter().flatten().any(|&rect| intersects(rect, obstacle))
         }) || !reserved.clear_box(shaft.inflate(margin, margin), work)?

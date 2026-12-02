@@ -61,6 +61,20 @@ pub(crate) const SVG_EDGE_LABEL_BACKGROUND_PADDING: f64 = 2.0;
 #[doc(hidden)]
 pub const SHOAL_CAPTION_OUTSET: f64 = 2.0;
 
+/// Minimum gap from painted connector ink to an unrelated node.
+#[cfg(feature = "layout-shoal")]
+#[doc(hidden)]
+pub const SHOAL_MIN_NODE_CLEARANCE: f64 = 4.0;
+
+/// Minimum centerline separation for long overlapping native Shoal tracks.
+#[cfg(feature = "layout-shoal")]
+#[doc(hidden)]
+pub const SHOAL_LONG_TRACK_CLEARANCE: f64 = 6.0;
+
+/// Maximum centerline wobble reserved for native Shoal Block edges.
+#[doc(hidden)]
+pub const SHOAL_ROUGH_SHAFT_OUTSET: f64 = 1.0;
+
 // Prepared XHTML uses a document root independently of the diagram's font size.
 const HTML_DOCUMENT_ROOT_FONT_SIZE_PX: f64 = 16.0;
 
