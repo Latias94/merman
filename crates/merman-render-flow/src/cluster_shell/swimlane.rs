@@ -58,6 +58,7 @@ fn rect_stroke_outset(style: Option<&FlowchartCompiledStyles>) -> f64 {
         * 0.5
 }
 
+#[cfg(feature = "layout-shoal")]
 fn authored_rect_stroke_outset(style: Option<&FlowchartCompiledStyles>) -> f64 {
     if style
         .and_then(|style| style.stroke.as_deref())

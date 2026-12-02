@@ -359,6 +359,7 @@ pub(super) fn render_class_flat_adapter_dom<O: SvgOutput>(
 
     // Mermaid 12 paints clusters before paths so namespace fills cannot cover relations.
     let mut relation_ink = ctx.relation_ink()?;
+    #[cfg_attr(not(feature = "layout-layered"), allow(clippy::unused_enumerate_index))]
     let paint_clusters = root.cluster_ids.iter().enumerate().map(|(_index, id)| {
         #[cfg(feature = "layout-layered")]
         if let Some(layered) = edge_ctx.layered {

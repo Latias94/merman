@@ -4,6 +4,7 @@ use merman_model::config::MermaidThemeId;
 use merman_model::families::c4::C4DiagramModel;
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::mermaid_style::is_safe_css_interpolation_value;
+#[cfg(feature = "layout-shoal")]
 use merman_render_core::theme_svg::best_ink;
 use merman_theme_contract::v2::Color;
 
@@ -134,6 +135,7 @@ impl C4TextPaintPlan {
                 .as_deref()
                 .filter(|value| is_safe_css_interpolation_value(value));
             let text = source_text.or_else(|| config_color(&text_path));
+            #[cfg(feature = "layout-shoal")]
             let authored_text = source_text.is_some()
                 || text.is_some() && config.explicit_config_owns_path(&text_path);
             let text = text
@@ -325,6 +327,7 @@ fn readable_title_ink(backdrop: Color, text: &str) -> Option<&str> {
         .find_map(|(ink, css)| (title_contrast(backdrop, ink) >= MINIMUM_CONTRAST).then_some(css))
 }
 
+#[cfg(feature = "layout-shoal")]
 fn adaptive_text_ink(backdrop: Color, text: &str) -> &str {
     let Some(ink) = literal_color(text) else {
         return text;
