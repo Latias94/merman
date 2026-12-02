@@ -1807,8 +1807,33 @@ fn preflight_numbered_namespace(
         let candidate = namespace.path(index);
         let candidate_absolute = anchored_absolute(&candidate, cwd);
         match std::fs::symlink_metadata(&candidate_absolute) {
-            Ok(_) => {
+            Ok(candidate_metadata) => {
                 if candidate.file_name() != Some(entry.file_name().as_ref()) {
+                    let entry_type = match entry.file_type() {
+                        Ok(file_type) => file_type,
+                        Err(source) if source.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(source) => {
+                            return Err(CliError::file(
+                                FileOperation::Inspect,
+                                entry.path(),
+                                source,
+                            ));
+                        }
+                    };
+                    if entry_type.is_symlink() {
+                        if candidate_metadata.file_type().is_symlink() {
+                            // On case-insensitive or normalizing filesystems, a differently cased
+                            // symlink can still resolve through `candidate`. Let
+                            // `preflight_file_target` reject `candidate` cleanly without following
+                            // any symlink via `same_file`.
+                            preflight_file_target(&candidate, cwd, inputs, MissingParent::Reject)?;
+                        }
+                        continue;
+                    }
+                    if candidate_metadata.file_type().is_symlink() {
+                        preflight_file_target(&candidate, cwd, inputs, MissingParent::Reject)?;
+                        continue;
+                    }
                     match same_file::is_same_file(&candidate_absolute, entry.path()) {
                         Ok(true) => {
                             return Err(CliError::InvalidOutput(format!(
@@ -1818,6 +1843,7 @@ fn preflight_numbered_namespace(
                             )));
                         }
                         Ok(false) => continue,
+                        Err(source) if source.kind() == std::io::ErrorKind::NotFound => continue,
                         Err(source) => {
                             return Err(CliError::file(
                                 FileOperation::InspectIdentity,
@@ -1828,9 +1854,11 @@ fn preflight_numbered_namespace(
                     }
                 }
                 let target = preflight_file_target(&candidate, cwd, inputs, MissingParent::Reject)?;
-                let identity = target.identity.expect(
-                    "an entry returned by read_dir and inspected successfully has an identity",
-                );
+                let Some(identity) = target.identity else {
+                    // The entry vanished concurrently between `read_dir`/`symlink_metadata` and
+                    // `preflight_file_target`; treat it as absent instead of panicking.
+                    continue;
+                };
                 let file_name = entry.file_name();
                 if existing.insert(file_name.clone(), identity).is_some() {
                     return Err(CliError::InvalidOutput(format!(
@@ -2488,6 +2516,77 @@ mod tests {
 
         assert_eq!(guard.existing.len(), 1);
         assert!(guard.existing.contains_key(OsStr::new("out-1.svg")));
+    }
+
+    #[cfg(all(feature = "markdown", unix))]
+    #[test]
+    fn numbered_namespace_preflight_ignores_unrelated_dangling_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("out.svg");
+        let expected = directory.path().join("out-1.svg");
+        std::fs::write(&expected, b"old numbered output").unwrap();
+        symlink(
+            directory.path().join("missing-target.txt"),
+            directory.path().join("other-1.txt"),
+        )
+        .unwrap();
+        let namespace = crate::markdown::NumberedOutputNamespace::new(
+            &target,
+            crate::cli::RenderFormat::Svg,
+            None,
+        );
+        let control = merman::OperationControl::new();
+
+        let guard = preflight_numbered_namespace(
+            &namespace,
+            directory.path(),
+            &[],
+            MissingParent::Reject,
+            &control,
+        )
+        .unwrap();
+
+        assert_eq!(guard.existing.len(), 1);
+        assert!(guard.existing.contains_key(OsStr::new("out-1.svg")));
+    }
+
+    #[cfg(all(feature = "markdown", unix))]
+    #[test]
+    fn numbered_namespace_preflight_rejects_dangling_symlink_target_even_with_unrelated_sibling() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("out.svg");
+        symlink(
+            directory.path().join("missing-target.svg"),
+            directory.path().join("out-1.svg"),
+        )
+        .unwrap();
+        std::fs::write(directory.path().join("other-1.txt"), b"unrelated").unwrap();
+        let namespace = crate::markdown::NumberedOutputNamespace::new(
+            &target,
+            crate::cli::RenderFormat::Svg,
+            None,
+        );
+        let control = merman::OperationControl::new();
+
+        let error = match preflight_numbered_namespace(
+            &namespace,
+            directory.path(),
+            &[],
+            MissingParent::Reject,
+            &control,
+        ) {
+            Ok(_) => panic!("dangling symlink target unexpectedly passed preflight"),
+            Err(error) => error,
+        };
+
+        assert!(
+            matches!(error, CliError::InvalidOutput(ref message) if message.contains("is a symlink")),
+            "expected symlink rejection, got {error:?}"
+        );
     }
 
     #[cfg(feature = "markdown")]
