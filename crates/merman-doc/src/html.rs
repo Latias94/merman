@@ -74,11 +74,11 @@ pub fn write_diagram_html(
                     "\n<div class=\"merman-rustdoc-theme merman-rustdoc-theme-{theme}\" data-merman-rustdoc-theme=\"{theme}\">\n"
                 )?;
                 write_svg(output, svg)?;
-                output.write_str("\n</div>\n")?;
+                output.write_str("\n</div>")?;
             }
         }
     }
-    output.write_str("</div>")?;
+    output.write_str("\n</div>")?;
     if show_source {
         output.write_str("\n<details class=\"merman-rustdoc-source\"><summary>Mermaid source</summary>\n<pre><code class=\"language-mermaid\">")?;
         write_escaped_html(output, source)?;
@@ -263,24 +263,51 @@ mod tests {
 
     #[test]
     fn surrounding_markdown_keeps_block_boundaries() {
-        for show_source in [true, false] {
-            let mut markdown = "**before**".to_owned();
-            write_diagram_html(
-                &mut markdown,
-                None,
-                "A-->B\n\n**not Markdown**",
-                SvgVariants::Single("<svg></svg>"),
-                show_source,
-            )
-            .unwrap();
-            markdown.push_str("**after**\n\n- next item");
-            let mut html = String::new();
-            pulldown_cmark::html::push_html(&mut html, pulldown_cmark::Parser::new(&markdown));
-            assert!(html.contains("<strong>before</strong>"), "{html}");
-            assert!(html.contains("<strong>after</strong>"), "{html}");
-            assert!(html.contains("<li>next item</li>"), "{html}");
-            assert!(!html.contains("&lt;svg"), "{html}");
-            assert!(!html.contains("<strong>not Markdown</strong>"), "{html}");
+        use pulldown_cmark::{Event, Parser, Tag};
+
+        let source = "A-->B\n\n**not Markdown**";
+        for variants in [
+            SvgVariants::Single("<svg></svg>"),
+            SvgVariants::RustdocTheme {
+                light: "<svg id=\"light\"/>",
+                dark: "<svg id=\"dark\"/>",
+            },
+        ] {
+            for show_source in [true, false] {
+                let mut diagram = String::new();
+                write_diagram_html(&mut diagram, None, source, variants, show_source).unwrap();
+                assert_eq!(
+                    diagram_html_len(None, source, variants, show_source),
+                    Some(diagram.len())
+                );
+                assert!(!diagram.trim().contains("\n\n"), "{diagram}");
+
+                let markdown = format!("**before**{diagram}**after**\n\n- next item");
+                let events = Parser::new(&markdown).collect::<Vec<_>>();
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|event| matches!(event, Event::Start(Tag::HtmlBlock)))
+                        .count(),
+                    1
+                );
+                let raw_html = events
+                    .iter()
+                    .filter_map(|event| match event {
+                        Event::Html(line) => Some(line.as_ref()),
+                        _ => None,
+                    })
+                    .collect::<String>();
+                assert_eq!(raw_html.trim_end(), diagram.trim());
+
+                let mut html = String::new();
+                pulldown_cmark::html::push_html(&mut html, events.into_iter());
+                assert!(html.contains("<strong>before</strong>"), "{html}");
+                assert!(html.contains("<strong>after</strong>"), "{html}");
+                assert!(html.contains("<li>next item</li>"), "{html}");
+                assert!(!html.contains("&lt;svg"), "{html}");
+                assert!(!html.contains("<strong>not Markdown</strong>"), "{html}");
+            }
         }
     }
 }

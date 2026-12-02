@@ -388,12 +388,7 @@ pub fn __render_doc(input: TokenStream) -> TokenStream {
     let result = syn::parse::<expand::DeferredDoc>(input)
         .map_err(error::Error::from)
         .and_then(|deferred| {
-            let fragments = deferred
-                .documents
-                .iter()
-                .map(LitStr::value)
-                .collect::<Vec<_>>();
-            let document = doc::normalize_document(&fragments, deferred.indentation);
+            let document = doc::normalize_document(&deferred.documents, deferred.indentation);
             let namespace = deferred.namespace.value();
             let marker = format!("{namespace}-__merman_callsite__");
             let mut rendered = doc::rewrite_document(&document, &deferred.options, &marker)?;

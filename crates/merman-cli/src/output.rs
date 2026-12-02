@@ -85,6 +85,8 @@ impl LocalPreflight {
 pub(crate) struct PublicationGuards {
     #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
     protected: Vec<GuardedInput>,
+    #[cfg(all(test, feature = "rustdoc"))]
+    protected_input_checks: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
     cwd: Option<PathBuf>,
     #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
@@ -93,6 +95,27 @@ pub(crate) struct PublicationGuards {
     transaction_root: Option<Arc<DirectoryGuard>>,
     #[cfg(feature = "markdown")]
     recovered_generations: HashMap<PathBuf, RestoredTransactionTarget>,
+}
+
+#[cfg(feature = "rustdoc")]
+pub(crate) struct VerifiedTransactionPreflight<'a>(&'a PublicationGuards);
+
+#[cfg(feature = "rustdoc")]
+impl VerifiedTransactionPreflight<'_> {
+    pub(crate) fn approved_target(
+        &self,
+        requested: &Path,
+    ) -> Result<ApprovedTransactionTarget, CliError> {
+        self.0.transaction_target_from_preflight(requested)
+    }
+
+    pub(crate) fn approve_stale_artifact(
+        &self,
+        acquired: &AcquiredTransaction,
+        target: &merman_fs_tx::engine::RelativeTarget,
+    ) -> Result<ApprovedTransactionTarget, CliError> {
+        acquired.stale_artifact_from_preflight(self.0, target)
+    }
 }
 
 #[cfg(feature = "markdown")]
@@ -136,6 +159,8 @@ impl PublicationGuards {
         Self {
             #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
             protected: Vec::new(),
+            #[cfg(all(test, feature = "rustdoc"))]
+            protected_input_checks: Arc::default(),
             #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
             cwd: cwd.map(Path::to_path_buf),
             #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
@@ -184,6 +209,9 @@ impl PublicationGuards {
     #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
     pub(crate) fn verify(&self) -> Result<(), CliError> {
         for input in &self.protected {
+            #[cfg(all(test, feature = "rustdoc"))]
+            self.protected_input_checks
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let identity = same_file::Handle::from_path(&input.absolute).map_err(|source| {
                 CliError::file(FileOperation::VerifyPublication, &input.requested, source)
             })?;
@@ -199,6 +227,12 @@ impl PublicationGuards {
             }
         }
         Ok(())
+    }
+
+    #[cfg(all(test, feature = "rustdoc"))]
+    pub(crate) fn protected_input_checks(&self) -> usize {
+        self.protected_input_checks
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
@@ -310,6 +344,23 @@ impl PublicationGuards {
         &self,
         requested: &Path,
     ) -> Result<ApprovedTransactionTarget, CliError> {
+        self.verify()?;
+        self.transaction_target_from_preflight(requested)
+    }
+
+    #[cfg(feature = "rustdoc")]
+    pub(crate) fn verify_transaction_preflight(
+        &self,
+    ) -> Result<VerifiedTransactionPreflight<'_>, CliError> {
+        self.verify()?;
+        Ok(VerifiedTransactionPreflight(self))
+    }
+
+    #[cfg(feature = "markdown")]
+    fn transaction_target_from_preflight(
+        &self,
+        requested: &Path,
+    ) -> Result<ApprovedTransactionTarget, CliError> {
         let lexical = lexical_absolute(requested, self.working_directory()?);
         let file_name = lexical.file_name().ok_or_else(|| {
             CliError::InvalidOutput(format!(
@@ -331,7 +382,6 @@ impl PublicationGuards {
                     safe_path(requested)
                 ))
             })?;
-        self.verify()?;
         scope.parent.verify_anchor()?;
         let path = scope.parent.expected.join(file_name);
         let generation = self
@@ -2080,6 +2130,16 @@ impl AcquiredTransaction {
         target: &merman_fs_tx::engine::RelativeTarget,
     ) -> Result<ApprovedTransactionTarget, CliError> {
         publications.verify()?;
+        let approved = self.stale_artifact_from_preflight(publications, target)?;
+        publications.verify()?;
+        Ok(approved)
+    }
+
+    fn stale_artifact_from_preflight(
+        &self,
+        publications: &PublicationGuards,
+        target: &merman_fs_tx::engine::RelativeTarget,
+    ) -> Result<ApprovedTransactionTarget, CliError> {
         let root_guard = publications.transaction_root.as_ref().ok_or_else(|| {
             CliError::InvalidOutput(
                 "managed cleanup has no transaction root approved by local preflight".to_string(),
@@ -2123,7 +2183,6 @@ impl AcquiredTransaction {
                 )));
             }
         }
-        publications.verify()?;
         let file_name = requested.file_name().ok_or_else(|| {
             CliError::InvalidOutput(format!(
                 "generation-owned stale artifact {} must name a file",

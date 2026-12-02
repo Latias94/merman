@@ -2,80 +2,143 @@ use crate::error::{Error, Result};
 use crate::options::{FailMode, Options, SourceMode};
 use crate::render::{DiagramOrigin, read_include_mmd, render_mermaid_diagram, source_preview};
 use merman_doc::BlockKind;
+use syn::LitStr;
 
 const MAX_EMBEDDED_DOC_BYTES: usize = 32 * 1024 * 1024;
 
+pub(crate) struct DocFragment {
+    pub(crate) text: LitStr,
+    pub(crate) sugared: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DocIndentation {
+    pub(crate) sugared: usize,
+    pub(crate) raw: usize,
+}
+
 /// Prepare the lexical comment sugar before rustdoc's common indentation pass.
 /// Raw doc attributes are Markdown and must not lose literal list markers.
-pub(crate) fn prepare_literal(literal: &syn::LitStr) -> String {
-    let text = literal.value();
+pub(crate) fn prepare_literal(literal: LitStr) -> DocFragment {
     let source = literal.span().source_text().unwrap_or_default();
     let block = source.starts_with("/**") || source.starts_with("/*!");
     let sugared = block || source.starts_with("///") || source.starts_with("//!");
-    if !sugared {
-        return text;
+    let text = if block {
+        LitStr::new(&prepare_block_comment(&literal.value()), literal.span())
+    } else {
+        literal
+    };
+    DocFragment { text, sugared }
+}
+
+fn prepare_block_comment(text: &str) -> String {
+    if !text.contains('\n') {
+        return text.to_owned();
     }
+
     let mut lines = text.lines().collect::<Vec<_>>();
-    if block {
-        let first = lines
-            .iter()
-            .position(|line| !line.trim().is_empty())
-            .unwrap_or(lines.len());
-        let end = lines
-            .iter()
-            .rposition(|line| !line.trim().is_empty())
-            .map_or(first, |index| index + 1);
-        lines = lines[first..end].to_vec();
-        let decorated_start = usize::from(
-            lines
-                .first()
-                .is_some_and(|line| !line.trim_start().starts_with('*')),
-        );
-        if !lines[decorated_start..].is_empty()
-            && lines[decorated_start..]
-                .iter()
-                .all(|line| line.trim().is_empty() || line.trim_start().starts_with('*'))
-        {
-            for line in &mut lines[decorated_start..] {
-                *line = line.trim_start().strip_prefix('*').unwrap_or("");
+    let first = lines
+        .iter()
+        .position(|line| !line.trim().is_empty())
+        .unwrap_or(lines.len());
+    let end = lines
+        .iter()
+        .rposition(|line| !line.trim().is_empty())
+        .map_or(first, |index| index + 1);
+    let lines = &mut lines[first..end];
+    let decorated_start = usize::from(
+        lines
+            .first()
+            .is_some_and(|line| !line.trim_start().starts_with('*')),
+    );
+    let decorated = &mut lines[decorated_start..];
+    if let Some(first_line) = decorated
+        .iter()
+        .copied()
+        .find(|line| !line.trim().is_empty())
+    {
+        let column = leading_indentation(first_line);
+        let prefix = &first_line[..column];
+        if decorated.iter().all(|line| {
+            let indentation = leading_indentation(line);
+            line.trim().is_empty()
+                || (indentation == column && line[indentation..].starts_with('*'))
+        }) {
+            for line in decorated {
+                if let Some(after_prefix) = line.strip_prefix(prefix) {
+                    *line = if after_prefix == "*"
+                        || after_prefix.starts_with("* ")
+                        || after_prefix.starts_with("**")
+                    {
+                        &after_prefix[1..]
+                    } else {
+                        after_prefix
+                    };
+                }
             }
         }
     }
-    lines
-        .into_iter()
-        .map(|line| line.strip_prefix(' ').unwrap_or(line))
-        .collect::<Vec<_>>()
-        .join("\n")
+    lines.join("\n")
 }
 
-pub(crate) fn common_indentation(fragments: &[syn::LitStr]) -> usize {
-    fragments
-        .iter()
-        .filter_map(|fragment| {
-            fragment
-                .value()
-                .lines()
-                .filter(|line| !line.trim().is_empty())
-                .map(|line| line.bytes().take_while(|b| *b == b' ').count())
-                .min()
-        })
-        .min()
-        .unwrap_or(0)
+pub(crate) fn common_indentation(fragments: &[DocFragment], dynamic: bool) -> DocIndentation {
+    let has_sugared = fragments.iter().any(|fragment| fragment.sugared);
+    let has_raw = dynamic || fragments.iter().any(|fragment| !fragment.sugared);
+    let raw_offset = usize::from(has_sugared && has_raw);
+    let mut minimum = if dynamic { raw_offset } else { usize::MAX };
+    for fragment in fragments {
+        let offset = if fragment.sugared { 0 } else { raw_offset };
+        for line in fragment
+            .text
+            .value()
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+        {
+            minimum = minimum.min(leading_indentation(line) + offset);
+        }
+    }
+    if minimum == usize::MAX {
+        minimum = 0;
+    }
+    DocIndentation {
+        sugared: minimum,
+        raw: minimum.saturating_sub(raw_offset),
+    }
 }
 
-pub(crate) fn normalize_document(fragments: &[String], indentation: usize) -> String {
-    let combined = fragments.join("\n");
-    combined
-        .lines()
-        .map(|line| {
-            &line[line
-                .bytes()
-                .take_while(|b| *b == b' ')
-                .count()
-                .min(indentation)..]
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+fn leading_indentation(line: &str) -> usize {
+    line.bytes()
+        .take_while(|byte| matches!(byte, b' ' | b'\t'))
+        .count()
+}
+
+pub(crate) fn normalize_document(fragments: &[DocFragment], indentation: DocIndentation) -> String {
+    let mut document = String::new();
+    for fragment in fragments {
+        let indentation = if fragment.sugared {
+            indentation.sugared
+        } else {
+            indentation.raw
+        };
+        let text = fragment.text.value();
+        if text.is_empty() {
+            document.push('\n');
+        }
+        for line in text.lines() {
+            document.push_str(unindent_line(line, indentation));
+            document.push('\n');
+        }
+    }
+    document.pop();
+    document
+}
+
+fn unindent_line(line: &str, indentation: usize) -> &str {
+    if line.trim().is_empty() {
+        line
+    } else {
+        &line[leading_indentation(line).min(indentation)..]
+    }
 }
 
 pub(crate) fn rewrite_document(source: &str, options: &Options, namespace: &str) -> Result<String> {
@@ -167,14 +230,63 @@ fn rewrite_document_with_budget(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_comment_decoration_preserves_markdown_emphasis() {
+        assert_eq!(prepare_block_comment(" *emphasis* "), " *emphasis* ");
+        assert_eq!(
+            prepare_block_comment("\n * *emphasis*\n * Continued\n "),
+            " *emphasis*\n Continued"
+        );
+        assert_eq!(
+            prepare_block_comment("\n * List\n   * Nested\n "),
+            " * List\n   * Nested"
+        );
+    }
+
+    #[test]
+    fn fragment_line_endings_preserve_only_intentional_blank_lines() {
+        for (first, expected) in [
+            ("First\n", "First\nSecond"),
+            ("First\r\n", "First\nSecond"),
+            ("First\n\n", "First\n\nSecond"),
+        ] {
+            let fragments = [first, "Second"].map(|text| DocFragment {
+                text: LitStr::new(text, proc_macro2::Span::call_site()),
+                sugared: false,
+            });
+            let indentation = common_indentation(&fragments, false);
+            assert_eq!(normalize_document(&fragments, indentation), expected);
+        }
+    }
+
     #[test]
     fn normalizes_lines_and_multiline_fragments_without_flattening_code() {
+        let sugared = |text| DocFragment {
+            text: LitStr::new(text, proc_macro2::Span::call_site()),
+            sugared: true,
+        };
+        let raw = |text| DocFragment {
+            text: LitStr::new(text, proc_macro2::Span::call_site()),
+            sugared: false,
+        };
+        let normalize = |fragments: &[DocFragment]| {
+            normalize_document(fragments, common_indentation(fragments, false))
+        };
         assert_eq!(
-            normalize_document(&[" Intro".into(), "".into(), "     example".into()], 1),
+            normalize(&[sugared(" Intro"), sugared(""), sugared("     example")]),
             "Intro\n\n    example"
         );
         assert_eq!(
-            normalize_document(&["Intro\n\n    example".into()], 0),
+            normalize(&[raw("Intro\n\n    example")]),
+            "Intro\n\n    example"
+        );
+        assert_eq!(
+            normalize(&[raw(" \tIntro"), sugared("\t\t continuation")]),
+            "Intro\ncontinuation"
+        );
+        assert_eq!(
+            normalize(&[sugared("Intro"), sugared(""), sugared("    example")]),
             "Intro\n\n    example"
         );
     }

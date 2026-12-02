@@ -5,6 +5,7 @@ use syn::{
     parse_quote,
 };
 
+use crate::doc::{DocFragment, DocIndentation, common_indentation, prepare_literal};
 use crate::error::{Error, Result};
 use crate::options::{Options, ScopeMode};
 use syn::parse::{Parse, ParseStream};
@@ -58,7 +59,9 @@ fn validate_scope(item: &Item, scope: ScopeMode) -> Result<()> {
 type AttributeVisitor<'a> = dyn FnMut(&mut Vec<Attribute>) -> Result<()> + 'a;
 
 fn visit_item(item: &mut Item, recurse: bool, visitor: &mut AttributeVisitor<'_>) -> Result<()> {
-    visitor(item_attrs_mut(item))?;
+    if let Some(attrs) = item_attrs_mut(item) {
+        visitor(attrs)?;
+    }
     if recurse {
         visit_item_children(item, visitor)?;
     }
@@ -157,8 +160,8 @@ fn visit_foreign_item(item: &mut ForeignItem, visitor: &mut AttributeVisitor<'_>
     }
 }
 
-fn item_attrs_mut(item: &mut Item) -> &mut Vec<Attribute> {
-    match item {
+fn item_attrs_mut(item: &mut Item) -> Option<&mut Vec<Attribute>> {
+    Some(match item {
         Item::Const(item) => &mut item.attrs,
         Item::Enum(item) => &mut item.attrs,
         Item::ExternCrate(item) => &mut item.attrs,
@@ -174,9 +177,9 @@ fn item_attrs_mut(item: &mut Item) -> &mut Vec<Attribute> {
         Item::Type(item) => &mut item.attrs,
         Item::Union(item) => &mut item.attrs,
         Item::Use(item) => &mut item.attrs,
-        Item::Verbatim(_) => unreachable!("attribute macros are not invoked on verbatim items"),
-        _ => unreachable!("unsupported syn item variant"),
-    }
+        Item::Verbatim(_) => return None,
+        _ => return None,
+    })
 }
 
 struct Expansion<'a> {
@@ -190,8 +193,8 @@ struct Expansion<'a> {
 pub(crate) struct DeferredDoc {
     pub(crate) options: Options,
     pub(crate) namespace: LitStr,
-    pub(crate) indentation: usize,
-    pub(crate) documents: Vec<LitStr>,
+    pub(crate) indentation: DocIndentation,
+    pub(crate) documents: Vec<DocFragment>,
 }
 
 impl Parse for DeferredDoc {
@@ -203,12 +206,29 @@ impl Parse for DeferredDoc {
         input.parse::<Token![,]>()?;
         let namespace = input.parse()?;
         input.parse::<Token![,]>()?;
-        let indentation = input.parse::<syn::LitInt>()?.base10_parse()?;
+        let indentation_input;
+        parenthesized!(indentation_input in input);
+        let sugared = indentation_input.parse::<syn::LitInt>()?.base10_parse()?;
+        indentation_input.parse::<Token![,]>()?;
+        let raw = indentation_input.parse::<syn::LitInt>()?.base10_parse()?;
+        let indentation = DocIndentation { sugared, raw };
         input.parse::<Token![,]>()?;
         let documents_input;
         bracketed!(documents_input in input);
         let documents = documents_input
-            .parse_terminated(|input| input.parse::<LitStr>(), Token![,])?
+            .parse_terminated(
+                |input| {
+                    let fragment;
+                    parenthesized!(fragment in input);
+                    let sugared = fragment.parse::<syn::LitBool>()?.value;
+                    fragment.parse::<Token![,]>()?;
+                    Ok(DocFragment {
+                        sugared,
+                        text: fragment.parse()?,
+                    })
+                },
+                Token![,],
+            )?
             .into_iter()
             .collect();
         Ok(Self {
@@ -226,23 +246,14 @@ fn rewrite_attrs(attrs: &mut Vec<Attribute>, context: &mut Expansion<'_>) -> Res
     let mut dynamic = false;
     for attr in &input {
         if let Some(value) = doc_attr_value(attr) {
-            let literal = LitStr::new(&value, attr.span());
-            all_documents.push(LitStr::new(
-                &crate::doc::prepare_literal(&literal),
-                attr.span(),
-            ));
+            all_documents.push(prepare_literal(value));
         } else if let Some(deferred) = deferred_doc(attr, context.helper)? {
             all_documents.extend(deferred.documents);
-        } else if attr.path().is_ident("doc") || attr.path().is_ident("cfg_attr") {
+        } else if may_emit_doc_text(attr) {
             dynamic = true;
         }
     }
-    // Dynamic documentation is left to rustdoc; do not infer indentation from an isolated group.
-    let indentation = if dynamic {
-        0
-    } else {
-        crate::doc::common_indentation(&all_documents)
-    };
+    let indentation = common_indentation(&all_documents, dynamic);
     let mut output = Vec::with_capacity(input.len());
     let mut documents = Vec::new();
     let mut insert_at = None;
@@ -253,11 +264,7 @@ fn rewrite_attrs(attrs: &mut Vec<Attribute>, context: &mut Expansion<'_>) -> Res
                 insert_at = Some(output.len());
                 style = attr.style;
             }
-            let literal = LitStr::new(&value, attr.span());
-            documents.push(LitStr::new(
-                &crate::doc::prepare_literal(&literal),
-                attr.span(),
-            ));
+            documents.push(prepare_literal(value));
         } else if let Some(deferred) = deferred_doc(&attr, context.helper)? {
             if insert_at.is_none() {
                 insert_at = Some(output.len());
@@ -267,7 +274,7 @@ fn rewrite_attrs(attrs: &mut Vec<Attribute>, context: &mut Expansion<'_>) -> Res
         } else {
             // Rust owns conditional expansion. A cfg_attr may emit docs (even through
             // another cfg_attr), so keep it between the original literal groups.
-            if attr.path().is_ident("doc") || attr.path().is_ident("cfg_attr") {
+            if may_emit_doc_text(&attr) {
                 flush_documents(
                     &mut documents,
                     &mut insert_at,
@@ -290,6 +297,11 @@ fn rewrite_attrs(attrs: &mut Vec<Attribute>, context: &mut Expansion<'_>) -> Res
     );
     *attrs = output;
     Ok(())
+}
+
+fn may_emit_doc_text(attr: &Attribute) -> bool {
+    (attr.path().is_ident("doc") && matches!(&attr.meta, Meta::NameValue(_)))
+        || attr.path().is_ident("cfg_attr")
 }
 
 fn deferred_doc(attr: &Attribute, helper: &syn::Path) -> Result<Option<DeferredDoc>> {
@@ -317,12 +329,12 @@ fn deferred_doc(attr: &Attribute, helper: &syn::Path) -> Result<Option<DeferredD
 }
 
 fn flush_documents(
-    documents: &mut Vec<LitStr>,
+    documents: &mut Vec<DocFragment>,
     insert_at: &mut Option<usize>,
     style: &syn::AttrStyle,
     output: &mut Vec<Attribute>,
     context: &mut Expansion<'_>,
-    indentation: usize,
+    indentation: DocIndentation,
 ) {
     let Some(index) = insert_at.take() else {
         return;
@@ -336,21 +348,28 @@ fn flush_documents(
     let values = std::mem::take(documents);
     let first = values
         .iter()
-        .position(|value| !value.value().is_empty())
+        .position(|fragment| !fragment.text.value().trim().is_empty())
         .unwrap_or(values.len());
     let end = values
         .iter()
-        .rposition(|value| !value.value().is_empty())
+        .rposition(|fragment| !fragment.text.value().trim().is_empty())
         .map_or(first, |index| index + 1);
     let middle = &values[first..end];
     let mut replacement: Vec<Attribute> = Vec::new();
-    for value in &values[..first] {
+    for fragment in &values[..first] {
+        let value = &fragment.text;
         replacement.push(parse_quote! { #[doc = #value] });
     }
     if !middle.is_empty() {
-        replacement.push(parse_quote! { #[doc = #helper::__render_doc!((#options), #namespace, #indentation, [#(#middle),*])] });
+        let DocIndentation { sugared, raw } = indentation;
+        let fragments = middle.iter().map(|fragment| {
+            let DocFragment { sugared, text } = fragment;
+            quote! { (#sugared, #text) }
+        });
+        replacement.push(parse_quote! { #[doc = #helper::__render_doc!((#options), #namespace, (#sugared, #raw), [#(#fragments),*])] });
     }
-    for value in &values[end..] {
+    for fragment in &values[end..] {
+        let value = &fragment.text;
         replacement.push(parse_quote! { #[doc = #value] });
     }
     for mut attr in replacement.into_iter().rev() {
@@ -359,7 +378,7 @@ fn flush_documents(
     }
 }
 
-fn doc_attr_value(attr: &Attribute) -> Option<String> {
+fn doc_attr_value(attr: &Attribute) -> Option<LitStr> {
     if !attr.path().is_ident("doc") {
         return None;
     }
@@ -375,7 +394,9 @@ fn doc_attr_value(attr: &Attribute) -> Option<String> {
         return None;
     };
 
-    Some(value.value())
+    let mut value = value.clone();
+    value.set_span(attr.span());
+    Some(value)
 }
 
 #[cfg(test)]
@@ -383,6 +404,50 @@ mod tests {
     use quote::quote;
 
     use super::*;
+
+    #[test]
+    fn directly_annotated_verbatim_item_is_preserved() {
+        let input = quote! { macro verbatim() {} };
+        assert!(matches!(
+            syn::parse2::<Item>(input.clone()).unwrap(),
+            Item::Verbatim(_)
+        ));
+        let output = expand(
+            input.clone(),
+            &Options::default(),
+            "test",
+            &parse_quote!(::merman_rustdoc),
+        )
+        .unwrap();
+        assert_eq!(output.to_string(), input.to_string());
+    }
+
+    #[test]
+    fn tree_scope_skips_verbatim_items_and_visits_siblings() {
+        let input = quote! {
+            mod inline {
+                macro verbatim() {}
+                #[doc = "Sibling"]
+                pub fn sibling() {}
+            }
+        };
+        let Item::Mod(module) = syn::parse2::<Item>(input.clone()).unwrap() else {
+            panic!("expected inline module");
+        };
+        let (_, children) = module.content.unwrap();
+        assert!(matches!(children[0], Item::Verbatim(_)));
+        let options = Options {
+            scope: ScopeMode::Tree,
+            ..Options::default()
+        };
+        let output = expand(input, &options, "test", &parse_quote!(::merman_rustdoc)).unwrap();
+        assert!(
+            output
+                .to_string()
+                .contains(&quote! { macro verbatim() {} }.to_string())
+        );
+        assert!(output.to_string().contains("__render_doc"));
+    }
 
     #[test]
     fn tree_scope_rejects_external_modules() {
