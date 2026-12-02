@@ -57,9 +57,18 @@ test("SVG admission pairs qualified style tags and still accepts HTML case fixup
   const svg = '<svg xmlns:s="http://www.w3.org/2000/svg" xmlns:t="http://www.w3.org/2000/svg">';
   for (const validate of validators) {
     assert.doesNotThrow(() => validate(`${svg}<s:style>text{fill:red}</s:style ></svg>`, "test"));
+    assert.doesNotThrow(() => validate('<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:style/><s:text>qualified SVG</s:text></s:svg>', "test"));
     assert.doesNotThrow(() => validate("<SVG><style>text{fill:red}</StYlE></SVG>", "test"));
     for (const close of ["</style>", "</t:style>", "</s:stylex>"]) {
       assert.throws(() => validate(`${svg}<s:style>text{fill:red}${close}</svg>`, "test"), /style must contain text only/);
+    }
+    for (const unsafe of [
+      '<s:svg xmlns:s="http://www.w3.org/2000/svg"><style/>svg{position:fixed}/*</s:svg>',
+      '<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:foreignObject/><s:style/></s:svg>',
+      '<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:desc><s:style/></s:desc></s:svg>',
+      '<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:desc/><s:style/></s:svg>',
+    ]) {
+      assert.throws(() => validate(unsafe, "test"), /style must contain text only/, unsafe);
     }
     assert.throws(() => validate(`${svg}<s:g></g></svg>`, "test"), /malformed SVG output/);
   }

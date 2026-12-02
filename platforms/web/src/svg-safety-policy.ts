@@ -427,6 +427,7 @@ class SvgSafetyScanner {
   private rootClosedAt: number | null = null;
   private foreignObjectDepth = 0;
   private canSkipCdata = false;
+  private enteredHtmlIntegration = false;
   private embeddedImageEncodedBytes = 0;
   private embeddedImageBytes = 0;
   private embeddedImagePixels = 0;
@@ -492,12 +493,12 @@ class SvgSafetyScanner {
         this.canSkipCdata = tagName === "svg";
       }
       if (
-        this.canSkipCdata &&
-        (inForeignObject ||
-          SVG_HTML_INTEGRATION_POINTS.has(localName(parentName ?? "")) ||
-          (tag.selfClosing && SVG_HTML_INTEGRATION_POINTS.has(elementName)))
+        inForeignObject ||
+        SVG_HTML_INTEGRATION_POINTS.has(localName(parentName ?? "")) ||
+        (tag.selfClosing && SVG_HTML_INTEGRATION_POINTS.has(elementName))
       ) {
         // HTML can keep label elements open beyond the scanner's matching end tags.
+        this.enteredHtmlIntegration = true;
         this.canSkipCdata = false;
       }
       if (!tag.selfClosing) {
@@ -547,10 +548,16 @@ class SvgSafetyScanner {
 
       if (elementName === "style") {
         if (tag.selfClosing) {
-          if (!this.canSkipCdata) {
+          if (
+            !this.canSkipCdata &&
+            !(tag.name.includes(":") && !this.enteredHtmlIntegration)
+          ) {
             // Outside direct SVG foreign content (HTML integration points or after
             // self-closing HTML descendants), HTML5 ignores `/` on `<style/>` and
             // enters RAWTEXT mode, executing following markup as unvalidated CSS.
+            // Namespace-prefixed `<s:style/>` before any HTML integration point is
+            // produced by XMLSerializer for empty XML `<s:style></s:style>` elements
+            // and never enters HTML5 RAWTEXT mode.
             throw this.error("SVG style must contain text only.");
           }
         } else {

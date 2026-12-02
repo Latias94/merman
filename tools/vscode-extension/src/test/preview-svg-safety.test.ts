@@ -869,6 +869,11 @@ describe("preview SVG safety", () => {
       assert.throws(() => assertSelfContainedPreviewSvg(svg), /viewport-escaping CSS/, svg);
     }
 
+    assert.doesNotThrow(() =>
+      assertSelfContainedPreviewSvg(
+        '<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:style/><s:text>qualified SVG</s:text></s:svg>',
+      ),
+    );
     for (const svg of [
       '<svg><desc><style/>svg{position:fixed}/*</desc></svg>',
       '<svg><title><style/>@import "https://attacker.example/evil.css";/*</title></svg>',
@@ -877,6 +882,10 @@ describe("preview SVG safety", () => {
       '<svg><desc><a/></desc><style/>svg{position:fixed}/*</svg>',
       '<svg><desc/><style/>svg{position:fixed}/*</svg>',
       '<svg><foreignObject/><style/>svg{position:fixed}/*</svg>',
+      '<s:svg xmlns:s="http://www.w3.org/2000/svg"><style/>svg{position:fixed}/*</s:svg>',
+      '<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:foreignObject/><s:style/></s:svg>',
+      '<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:desc><s:style/></s:desc></s:svg>',
+      '<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:desc/><s:style/></s:svg>',
     ]) {
       assert.throws(() => assertSelfContainedPreviewSvg(svg), /style must contain text only/, svg);
     }
