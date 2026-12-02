@@ -27,15 +27,22 @@ pub struct BlockSvgRoutes<'a> {
 }
 
 impl<'a> BlockSvgRoutes<'a> {
-    pub const fn new(
-        edges: &'a [Option<BlockOrthogonalRoute>],
-        #[cfg(feature = "layout-shoal")] shafts: &'a [Vec<kurbo::PathSeg>],
-    ) -> Self {
+    pub const fn new(edges: &'a [Option<BlockOrthogonalRoute>]) -> Self {
         Self {
             edges,
             #[cfg(feature = "layout-shoal")]
-            shafts,
+            shafts: &[],
         }
+    }
+
+    pub const fn empty() -> Self {
+        Self::new(&[])
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    pub const fn with_shafts(mut self, shafts: &'a [Vec<kurbo::PathSeg>]) -> Self {
+        self.shafts = shafts;
+        self
     }
 }
 

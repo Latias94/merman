@@ -24,7 +24,7 @@ pub(super) fn seat_on_route(
     // Any clear seat on the shaft outranks every side seat. Search the shaft
     // first so those side seats need no obstacle queries in the common case.
     for sides in [&[0.0][..], &[-1.0, 1.0][..]] {
-        if matches!(best, Some(((false, false, _, _), _))) {
+        if matches!(best, Some(((false, false, _, _), _, _))) {
             break;
         }
         work.charge_adapter(points.len())?;
@@ -78,7 +78,10 @@ pub(super) fn seat_on_route(
                     // A candidate can only acquire a foreign-shaft penalty. Its best score
                     // is known before testing any of the walls or shafts.
                     let best_possible = (false, false, side_distance, displacement);
-                    if best.as_ref().is_some_and(|(old, _)| best_possible >= *old) {
+                    if best
+                        .as_ref()
+                        .is_some_and(|(old, _, _)| best_possible >= *old)
+                    {
                         continue;
                     }
                     let proposed = LayoutLabel {
@@ -107,7 +110,7 @@ pub(super) fn seat_on_route(
                             },
                             work,
                         )?;
-                        if best.as_ref().is_some_and(|(old, _)| {
+                        if best.as_ref().is_some_and(|(old, _, _)| {
                             (false, covers_foreign, side_distance, displacement) >= *old
                         }) {
                             continue;
@@ -128,15 +131,86 @@ pub(super) fn seat_on_route(
                         if score == (false, false, 0.0, 0.0) {
                             return Ok(Some(proposed));
                         }
-                        if best.as_ref().is_none_or(|(old, _)| score < *old) {
-                            best = Some((score, proposed));
+                        if best.as_ref().is_none_or(|(old, _, _)| score < *old) {
+                            best = Some((score, proposed, axis.x.abs() >= axis.y.abs()));
                         }
                     }
                 }
             }
         }
     }
-    Ok(best.map(|(_, caption)| caption))
+    let Some(((_, covers_foreign, _, _), caption, horizontal)) = best else {
+        return Ok(None);
+    };
+    if covers_foreign
+        && shaft_outset > 0.0
+        && let Some(clear) = slide_clear_of_sketch(
+            &caption,
+            occurrence,
+            horizontal,
+            (walls, shafts),
+            (margin, frame, shaft_outset),
+            work,
+        )?
+    {
+        return Ok(Some(clear));
+    }
+    Ok(Some(caption))
+}
+
+fn slide_clear_of_sketch(
+    caption: &LayoutLabel,
+    occurrence: usize,
+    horizontal: bool,
+    (walls, shafts): (WallSearch<'_>, WallSearch<'_>),
+    (margin, frame, shaft_outset): (f64, Option<Rect>, f64),
+    work: &mut OperationLayoutWorkControl,
+) -> Result<Option<LayoutLabel>> {
+    let project = |rect: Rect| {
+        if horizontal {
+            ([rect.x0, rect.x1], [rect.y0, rect.y1])
+        } else {
+            ([rect.y0, rect.y1], [rect.x0, rect.x1])
+        }
+    };
+    let area = label_box(caption).inflate(margin, margin);
+    let ([along_min, along_max], [cross_min, cross_max]) = project(area);
+    let half_cross = (cross_max - cross_min) / 2.0;
+    let original = cross_min.midpoint(cross_max);
+    let mut occupied = Vec::new();
+    for (obstacles, outset) in [(walls, 0.0), (shafts, shaft_outset)] {
+        for wall in obstacles.walls() {
+            work.charge_adapter(1)?;
+            if wall.owner == ObstacleOwner::EdgeLabel(occurrence) {
+                continue;
+            }
+            let ([left, right], [start, end]) = project(wall.rect.inflate(outset, outset));
+            if left < along_max && along_min < right {
+                work.try_reserve_vec(&mut occupied, 1)?;
+                occupied.push([start - half_cross, end + half_cross]);
+            }
+        }
+    }
+    let levels = occupied.len().checked_ilog2().map_or(0, |n| n as usize + 1);
+    work.charge_adapter(work.checked_mul(occupied.len(), levels)?)?;
+    occupied.sort_unstable_by(|left, right| left[0].total_cmp(&right[0]));
+    let shifted = closest_free(original, &occupied);
+    let moved = if horizontal {
+        LayoutLabel {
+            y: shifted,
+            ..*caption
+        }
+    } else {
+        LayoutLabel {
+            x: shifted,
+            ..*caption
+        }
+    };
+    Ok((shifted != original
+        && frame.is_none_or(|frame| {
+            containment::encloses(frame, label_box(&moved).inflate(margin, margin))
+        }))
+    .then_some(moved))
 }
 
 pub(super) fn seat(

@@ -11,7 +11,7 @@ use euclid::{
     default::{Point2D, Size2D},
     point2,
 };
-use merman_model::families::c4::{C4Boundary, C4DiagramModel, C4Relation, C4Shape};
+use merman_model::families::c4::{C4Boundary, C4Relation, C4Shape};
 use merman_render_core::resources::OperationWorkMeter;
 use merman_render_core::text::TextMeasurer;
 use merman_render_core::{Bounds, LayoutPoint};
@@ -140,13 +140,12 @@ struct C4LayoutContext<'a> {
     measure: C4Measurement<'a>,
     c4_shape_in_row: f64,
     c4_boundary_in_row: f64,
-    boundary_children: &'a HashMap<String, Vec<usize>>,
-    shape_children: &'a HashMap<String, Vec<usize>>,
+    tree: &'a super::C4BoundaryTree,
 }
 
 struct C4LayoutState {
-    boundaries: HashMap<String, C4BoundaryLayout>,
-    shapes: HashMap<String, C4ShapeLayout>,
+    boundaries: Vec<Option<C4BoundaryLayout>>,
+    shapes: Vec<Option<C4ShapeLayout>>,
     global_max_x: f64,
     global_max_y: f64,
 }
@@ -700,23 +699,23 @@ fn layout_c4_shape_array(
         current_bounds.insert_rect(&mut rect, ctx.c4_shape_in_row, ctx.measure.conf);
         shape.x = rect.origin.x;
         shape.y = rect.origin.y;
-        state.shapes.insert(shape.alias.clone(), shape);
+        state.shapes[idx] = Some(shape);
     }
 
     current_bounds.bump_last_margin(ctx.measure.conf.c4_shape_margin);
 }
 
-struct C4BoundaryFrame {
-    boundary_indices: Vec<usize>,
+struct C4BoundaryFrame<'a> {
+    boundary_indices: &'a [usize],
     next_index: usize,
     parent_bounds: BoundsState,
     current_bounds: BoundsState,
-    pending: Option<C4BoundaryLayout>,
+    pending: Option<(usize, C4BoundaryLayout)>,
 }
 
-impl C4BoundaryFrame {
+impl<'a> C4BoundaryFrame<'a> {
     fn new(
-        boundary_indices: Vec<usize>,
+        boundary_indices: &'a [usize],
         parent_bounds: BoundsState,
         ctx: &C4LayoutContext<'_>,
     ) -> Self {
@@ -824,7 +823,7 @@ pub fn prepare_c4_boundary_layout(
 fn finish_c4_boundary_layout(
     parent_bounds: &mut BoundsState,
     current_bounds: &BoundsState,
-    mut pending: C4BoundaryLayout,
+    (index, mut pending): (usize, C4BoundaryLayout),
     ctx: &C4LayoutContext<'_>,
     state: &mut C4LayoutState,
 ) {
@@ -837,7 +836,7 @@ fn finish_c4_boundary_layout(
     pending.y = starty;
     pending.width = stopx - startx;
     pending.height = stopy - starty;
-    state.boundaries.insert(pending.alias.clone(), pending);
+    state.boundaries[index] = Some(pending);
 
     let stopx_with_margin = stopx + ctx.measure.conf.c4_shape_margin;
     let stopy_with_margin = stopy + ctx.measure.conf.c4_shape_margin;
@@ -871,7 +870,7 @@ fn layout_inside_boundary(
     state: &mut C4LayoutState,
 ) -> Result<()> {
     let mut stack = vec![C4BoundaryFrame::new(
-        boundary_indices.to_vec(),
+        boundary_indices,
         parent_bounds.clone(),
         ctx,
     )];
@@ -940,19 +939,17 @@ fn layout_inside_boundary(
             frame.current_bounds.set_data(x, x, y0, y0);
         }
 
-        if let Some(shape_indices) = ctx.shape_children.get(&boundary.alias)
-            && !shape_indices.is_empty()
-        {
+        let shape_indices = &ctx.tree.shapes[idx];
+        if !shape_indices.is_empty() {
             layout_c4_shape_array(&mut frame.current_bounds, shape_indices, ctx, state);
         }
 
-        if let Some(next_boundaries) = ctx.boundary_children.get(&boundary.alias)
-            && !next_boundaries.is_empty()
-        {
-            frame.pending = Some(pending);
+        let next_boundaries = &ctx.tree.boundaries[idx];
+        if !next_boundaries.is_empty() {
+            frame.pending = Some((idx, pending));
             let child_parent_bounds = frame.current_bounds.clone();
             stack.push(C4BoundaryFrame::new(
-                next_boundaries.clone(),
+                next_boundaries,
                 child_parent_bounds,
                 ctx,
             ));
@@ -962,7 +959,7 @@ fn layout_inside_boundary(
         finish_c4_boundary_layout(
             &mut frame.parent_bounds,
             &frame.current_bounds,
-            pending,
+            (idx, pending),
             ctx,
             state,
         );
@@ -1042,39 +1039,29 @@ pub fn measure_c4_relation(
 
 /// Lays out a typed C4 render model without a compatibility-JSON round trip.
 pub(super) fn layout_c4_diagram_typed(
-    model: &C4DiagramModel,
-    effective_config: &Value,
+    preparation: &super::C4Preparation<'_>,
     typography: &super::C4TypographyThemePlan,
-    measurer: &dyn TextMeasurer,
-    container: Size2D<f64>,
-    screen_available_width: Option<f64>,
-    work: &OperationWorkMeter,
+    tree: &super::C4BoundaryTree,
 ) -> Result<C4DiagramLayout> {
+    let &super::C4Preparation {
+        model,
+        config,
+        measurer,
+        container,
+        screen_available_width,
+        work_meter: work,
+        ..
+    } = preparation;
     work.charge(1)?;
-    let c4_cfg = C4ConfigView::new(effective_config);
+    let c4_cfg = C4ConfigView::new(config.as_value());
     let conf = c4_cfg.layout_settings();
 
     let c4_shape_in_row = model.layout.c4_shape_in_row.max(1.0);
     let c4_boundary_in_row = model.layout.c4_boundary_in_row.max(1.0);
 
-    let mut boundary_children: HashMap<String, Vec<usize>> = HashMap::new();
-    for (i, b) in model.boundaries.iter().enumerate() {
-        boundary_children
-            .entry(b.parent_boundary.clone())
-            .or_default()
-            .push(i);
-    }
-    let mut shape_children: HashMap<String, Vec<usize>> = HashMap::new();
-    for (i, s) in model.shapes.iter().enumerate() {
-        shape_children
-            .entry(s.parent_boundary.clone())
-            .or_default()
-            .push(i);
-    }
-
     let mut state = C4LayoutState {
-        boundaries: HashMap::new(),
-        shapes: HashMap::new(),
+        boundaries: vec![None; model.boundaries.len()],
+        shapes: vec![None; model.shapes.len()],
         global_max_x: conf.diagram_margin_x,
         global_max_y: conf.diagram_margin_y,
     };
@@ -1088,13 +1075,6 @@ pub(super) fn layout_c4_diagram_typed(
     );
     screen_bounds.data.width_limit = screen_available_width.unwrap_or(container.width);
 
-    let root_boundaries = boundary_children.get("").cloned().unwrap_or_default();
-    if root_boundaries.is_empty() {
-        return Err(Error::InvalidModel {
-            message: "c4: expected at least the implicit global boundary".to_string(),
-        });
-    }
-
     let ctx = C4LayoutContext {
         model,
         measure: C4Measurement {
@@ -1105,11 +1085,10 @@ pub(super) fn layout_c4_diagram_typed(
         },
         c4_shape_in_row,
         c4_boundary_in_row,
-        boundary_children: &boundary_children,
-        shape_children: &shape_children,
+        tree,
     };
 
-    layout_inside_boundary(&mut screen_bounds, &root_boundaries, &ctx, &mut state)?;
+    layout_inside_boundary(&mut screen_bounds, &[tree.root()], &ctx, &mut state)?;
 
     screen_bounds.data.stopx = Some(state.global_max_x);
     screen_bounds.data.stopy = Some(state.global_max_y);
@@ -1129,31 +1108,40 @@ pub(super) fn layout_c4_diagram_typed(
         max_y: box_stopy,
     });
 
+    let boundaries = state
+        .boundaries
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| Error::InvalidModel {
+            message: "c4: missing boundary layout".into(),
+        })?;
+    let shapes = state
+        .shapes
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| Error::InvalidModel {
+            message: "c4: missing shape layout".into(),
+        })?;
     let mut endpoint_rects: HashMap<&str, (Rect, Option<C4NodeShape>)> = HashMap::new();
-    for s in model.shapes.iter() {
-        let Some(l) = state.shapes.get(&s.alias) else {
-            continue;
-        };
-        endpoint_rects.insert(
-            s.alias.as_str(),
-            (
-                Rect {
-                    origin: point2(l.x, l.y),
-                    size: Size2D::new(l.width, l.height),
-                    margin: l.margin,
-                },
-                Some(c4_node_shape(s)),
-            ),
-        );
+    for (shape, placed) in model.shapes.iter().zip(&shapes) {
+        endpoint_rects
+            .entry(shape.alias.as_str())
+            .or_insert_with(|| {
+                (
+                    Rect {
+                        origin: point2(placed.x, placed.y),
+                        size: Size2D::new(placed.width, placed.height),
+                        margin: placed.margin,
+                    },
+                    Some(c4_node_shape(shape)),
+                )
+            });
     }
 
     // Mermaid's getC4Shape resolves a shape first, then falls back to a boundary.
-    for boundary in &model.boundaries {
-        let Some(layout) = state.boundaries.get(&boundary.alias) else {
-            continue;
-        };
+    for layout in &boundaries {
         endpoint_rects
-            .entry(boundary.alias.as_str())
+            .entry(layout.alias.as_str())
             .or_insert_with(|| {
                 (
                     Rect {
@@ -1210,26 +1198,6 @@ pub(super) fn layout_c4_diagram_typed(
         rels_out.push(measured);
     }
 
-    let mut boundaries_out = Vec::with_capacity(model.boundaries.len());
-    for b in &model.boundaries {
-        let Some(l) = state.boundaries.get(&b.alias) else {
-            return Err(Error::InvalidModel {
-                message: format!("c4: missing boundary layout for {}", b.alias),
-            });
-        };
-        boundaries_out.push(l.clone());
-    }
-
-    let mut shapes_out = Vec::with_capacity(model.shapes.len());
-    for s in &model.shapes {
-        let Some(l) = state.shapes.get(&s.alias) else {
-            return Err(Error::InvalidModel {
-                message: format!("c4: missing shape layout for {}", s.alias),
-            });
-        };
-        shapes_out.push(l.clone());
-    }
-
     Ok(C4DiagramLayout {
         bounds,
         width,
@@ -1240,8 +1208,8 @@ pub(super) fn layout_c4_diagram_typed(
         c4_type: model.c4_type.clone(),
         title: model.title.clone(),
         use_max_width: conf.use_max_width,
-        boundaries: boundaries_out,
-        shapes: shapes_out,
+        boundaries,
+        shapes,
         rels: rels_out,
     })
 }

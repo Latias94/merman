@@ -4,10 +4,10 @@ use merman_model::config::MermaidThemeId;
 use merman_model::families::c4::C4DiagramModel;
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::mermaid_style::is_safe_css_interpolation_value;
-#[cfg(feature = "layout-shoal")]
-use merman_render_core::theme_svg::edge_label_background::{adaptive_text_ink, literal_fill};
+use merman_render_core::theme_svg::best_ink;
+use merman_theme_contract::v2::Color;
 
-use super::C4DiagramLayout;
+use super::{C4DiagramLayout, theme::literal_color};
 
 /// Source-owned colors and theme fallbacks for each prepared layout occurrence.
 #[derive(Debug)]
@@ -20,7 +20,13 @@ pub(super) struct C4TextPaintPlan {
     relationship_line_is_authored: bool,
     #[cfg(feature = "layout-shoal")]
     relationship_text_is_authored: bool,
-    boundary_text: Vec<Option<String>>,
+    boundary_text: Vec<Option<C4BoundaryTextPaint>>,
+}
+
+#[derive(Debug)]
+struct C4BoundaryTextPaint {
+    ink: String,
+    adaptive: bool,
 }
 
 #[derive(Debug)]
@@ -44,13 +50,6 @@ impl C4TextPaintPlan {
         config: &PresentationConfig,
         uses_shoal: bool,
     ) -> merman_render_core::Result<Self> {
-        // The last source entry for an alias owns overrides. Defaults belong to each
-        // layout occurrence's actual type, even when aliases repeat.
-        let source_shapes: BTreeMap<_, _> = model
-            .shapes
-            .iter()
-            .map(|shape| (shape.alias.as_str(), shape))
-            .collect();
         let view = super::C4ConfigView::new(config.as_value());
         let native = typography.native_style().is_some();
         let config_color = |path: &str| {
@@ -87,12 +86,14 @@ impl C4TextPaintPlan {
             .unwrap_or(typography.relationship_line_color())
             .to_owned();
         let mut elements = Vec::with_capacity(layout.shapes.len());
-        for shape in &layout.shapes {
-            let source = source_shapes.get(shape.alias.as_str()).ok_or_else(|| {
-                merman_render_core::Error::InvalidModel {
-                    message: format!("c4: missing model shape {}", shape.alias),
-                }
-            })?;
+        for (index, shape) in layout.shapes.iter().enumerate() {
+            let source =
+                model
+                    .shapes
+                    .get(index)
+                    .ok_or_else(|| merman_render_core::Error::InvalidModel {
+                        message: format!("c4: missing model shape {}", shape.alias),
+                    })?;
             let defaults = typography
                 .prepare_element_colors(&shape.type_c4_shape, &view)
                 .ok_or_else(|| merman_render_core::Error::InvalidModel {
@@ -109,16 +110,14 @@ impl C4TextPaintPlan {
                 .as_deref()
                 .filter(|value| is_safe_css_interpolation_value(value));
             let text = source_text.or_else(|| config_color(&text_path));
-            #[cfg(feature = "layout-shoal")]
             let authored_text = source_text.is_some()
                 || text.is_some() && config.explicit_config_owns_path(&text_path);
             let text = text.unwrap_or(&defaults.text);
-            #[cfg(feature = "layout-shoal")]
             let text = if uses_shoal
                 && !authored_text
-                && let (Some(backdrop), Some(ink)) = (literal_fill(background), literal_fill(text))
+                && let Some(backdrop) = literal_color(background)
             {
-                adaptive_text_ink(backdrop, ink).unwrap_or(text)
+                adaptive_text_ink(backdrop, text)
             } else {
                 text
             };
@@ -169,22 +168,16 @@ impl C4TextPaintPlan {
                 }
             })
             .collect();
-        let source_boundaries: BTreeMap<_, _> = model
-            .boundaries
-            .iter()
-            .map(|boundary| (boundary.alias.as_str(), boundary))
-            .collect();
-        let boundary_text = layout
+        let boundary_text = model
             .boundaries
             .iter()
             .map(|boundary| {
                 (!boundary.parent_boundary.is_empty()).then(|| {
-                    let source = source_boundaries.get(boundary.alias.as_str()).copied();
-                    let source_font = source
-                        .and_then(|boundary| boundary.font_color.as_deref())
+                    let source_font = boundary
+                        .font_color
+                        .as_deref()
                         .filter(|value| is_safe_css_interpolation_value(value));
                     let config_font = config_color("c4.boundary_font_color");
-                    #[cfg(feature = "layout-shoal")]
                     let authored_text = source_font.is_some()
                         || (config_font.is_some()
                             && config.explicit_config_owns_path("c4.boundary_font_color"));
@@ -196,24 +189,10 @@ impl C4TextPaintPlan {
                                 .native_style()
                                 .map_or("#444444", |native| native.text_ink.as_str())
                         });
-                    #[cfg(feature = "layout-shoal")]
-                    let text = {
-                        let bg = source
-                            .and_then(|boundary| boundary.bg_color.as_deref())
-                            .filter(|value| is_safe_css_interpolation_value(value))
-                            .or_else(|| config_color("c4.boundary_bg_color"));
-                        if (uses_shoal || typography.native_style().is_some())
-                            && !authored_text
-                            && let Some(bg) = bg
-                            && let (Some(backdrop), Some(ink)) =
-                                (literal_fill(bg), literal_fill(text))
-                        {
-                            adaptive_text_ink(backdrop, ink).unwrap_or(text)
-                        } else {
-                            text
-                        }
-                    };
-                    text.to_owned()
+                    C4BoundaryTextPaint {
+                        ink: text.to_owned(),
+                        adaptive: (uses_shoal || native) && !authored_text,
+                    }
                 })
             })
             .collect();
@@ -230,8 +209,13 @@ impl C4TextPaintPlan {
         })
     }
 
-    pub(crate) fn boundary_text_color(&self, index: usize) -> Option<&str> {
-        self.boundary_text.get(index)?.as_deref()
+    pub(crate) fn boundary_text_color(&self, index: usize, backdrop: Color) -> Option<&str> {
+        let paint = self.boundary_text.get(index)?.as_ref()?;
+        Some(if paint.adaptive {
+            adaptive_text_ink(backdrop, &paint.ink)
+        } else {
+            &paint.ink
+        })
     }
 
     pub(crate) fn element_paint(&self, index: usize) -> Option<&C4ElementTerminalPaint> {
@@ -269,12 +253,37 @@ impl C4TextPaintPlan {
     }
 }
 
+fn adaptive_text_ink(backdrop: Color, text: &str) -> &str {
+    const MINIMUM_CONTRAST: f64 = 4.5;
+    const WHITE: Color = Color::rgb(255, 255, 255);
+    const SLATE: Color = Color::rgb(15, 23, 42);
+    const BLACK: Color = Color::rgb(0, 0, 0);
+    let Some(ink) = literal_color(text) else {
+        return text;
+    };
+    if backdrop.channels()[3] != u8::MAX
+        || ink.composite(backdrop, 1.0).contrast(backdrop) >= MINIMUM_CONTRAST
+    {
+        return text;
+    }
+    let candidates = if WHITE.contrast(backdrop) >= SLATE.contrast(backdrop) {
+        [WHITE, SLATE, BLACK]
+    } else {
+        [SLATE, WHITE, BLACK]
+    };
+    match best_ink(backdrop, None, &candidates, MINIMUM_CONTRAST) {
+        WHITE => "#FFFFFF",
+        SLATE => "#0F172A",
+        _ => "#000000",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn source_terminal_binding_preserves_actual_layout_defaults_and_last_metadata() {
+    fn source_terminal_binding_preserves_occurrence_metadata_and_layout_defaults() {
         let model = serde_json::from_value(serde_json::json!({
             "shapes": [
                 {"alias": "duplicate", "typeC4Shape": "person", "bgColor": "red", "fontColor": "blue"},
@@ -310,9 +319,9 @@ mod tests {
         let plan = C4TextPaintPlan::prepare(&model, &layout, &mut typography, &config, false)
             .expect("C4 source paint");
         let paint = plan.element_paint(0).expect("bound occurrence");
-        assert_eq!(paint.background, "");
+        assert_eq!(paint.background, "red");
         assert_eq!(paint.border, "var(--actual-border)");
-        assert_eq!(paint.text, "var(--label)");
+        assert_eq!(paint.text, "blue");
         let external = plan.element_paint(1).expect("second bound occurrence");
         assert_eq!(external.background, "");
         assert_eq!(external.border, "#8A8A8A");

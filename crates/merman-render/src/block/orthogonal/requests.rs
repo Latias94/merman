@@ -8,7 +8,7 @@ use super::{
     OperationLayoutWorkControl, Point, Rect, Reservations, Result, RouteClearance, RoutePoint,
     SIDES, Side, SolvedRequest, Terminal, Vec2, Wall, WallSearch, across_coordinate, contact_work,
     containment, face_span, intersects, knot_point, label_box, minimum_pitch, normal, opposite,
-    parallel_spacing,
+    parallel_spacing, shape_box,
 };
 use merman_layout_shoal::OrthogonalSpan;
 
@@ -87,7 +87,7 @@ impl Request {
         placement: EdgePlacement,
         mut ends: [Terminal; 2],
         bounds: [Rect; 2],
-        walls: &[Wall],
+        walls: WallSearch<'_>,
         reserved: &Reservations,
         clearance: RouteClearance,
         work: &mut OperationLayoutWorkControl,
@@ -134,23 +134,32 @@ impl Request {
         }
         let [from, to] = placement.bodies;
         let margin = clearance.margin;
-        work.charge_adapter(walls.len())?;
-        if walls.iter().any(|wall| {
-            if matches!(wall.owner, ObstacleOwner::Node(node) if node == from || node == to)
-                || wall.text_behind(from, &ends[0])
-                || wall.text_behind(to, &ends[1])
-            {
-                return false;
-            }
-            let obstacle = wall.rect.inflate(margin, margin);
-            let pad = if matches!(wall.owner, ObstacleOwner::Node(_)) {
-                clearance.node_outset(placement.stroke_width / 2.0)
-            } else {
-                margin
-            };
-            intersects(shaft, wall.rect.inflate(pad, pad))
-                || ink.iter().flatten().any(|&rect| intersects(rect, obstacle))
-        }) || !reserved.clear_box(shaft.inflate(margin, margin), work)?
+        let node_pad = clearance.node_outset(placement.stroke_width / 2.0);
+        let footprint = ink
+            .into_iter()
+            .flatten()
+            .fold(shaft, |bounds, rect| bounds.union(rect));
+        if !walls.clear(
+            footprint,
+            node_pad,
+            |wall| {
+                if matches!(wall.owner, ObstacleOwner::Node(node) if node == from || node == to)
+                    || wall.text_behind(from, &ends[0])
+                    || wall.text_behind(to, &ends[1])
+                {
+                    return false;
+                }
+                let obstacle = wall.rect.inflate(margin, margin);
+                let pad = if matches!(wall.owner, ObstacleOwner::Node(_)) {
+                    node_pad
+                } else {
+                    margin
+                };
+                intersects(shaft, wall.rect.inflate(pad, pad))
+                    || ink.iter().flatten().any(|&rect| intersects(rect, obstacle))
+            },
+            work,
+        )? || !reserved.clear_box(shaft.inflate(margin, margin), work)?
             || !reserved.clear(&ends[0], from, margin, placement.stroke_width, work)?
             || !reserved.clear(&ends[1], to, margin, placement.stroke_width, work)?
         {
@@ -542,7 +551,6 @@ impl RequestSelector<'_> {
         let mut ends = [Vec::new(), Vec::new()];
         for (slot, node) in bodies.into_iter().enumerate() {
             let shape = &layout.shape_geometries[node as usize];
-            let bounds = bounds[slot];
             let marker = markers[slot];
             let inward = enclosing_slot == Some(slot);
             let half_width = marker.map_or(0.0, |marker| marker.routing.width / 2.0);
@@ -563,7 +571,7 @@ impl RequestSelector<'_> {
                 if (constraints.forbidden[slot] & (1u8 << (side as u8))) != 0 {
                     continue;
                 }
-                let face = face_span(bounds, side);
+                let face = face_span(shape_box(shape), side);
                 let offset_draft = native && !retry && facing[slot] == Some(side);
                 let offsets = (retry || offset_draft)
                     .then_some(())

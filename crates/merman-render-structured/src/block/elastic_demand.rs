@@ -183,8 +183,11 @@ fn seat_caption(
 }
 
 fn native_extra(uses: &[GapUse], spans: &mut [Span], work: &OperationWorkMeter) -> Result<f64> {
-    work.charge(spans.len().saturating_mul(search_work(spans.len())))?;
-    spans.sort_unstable_by_key(|span| span.across);
+    work.charge(spans.len())?;
+    if !spans.is_sorted_by_key(|span| span.across) {
+        work.charge(spans.len().saturating_mul(search_work(spans.len())))?;
+        spans.sort_unstable_by_key(|span| span.across);
+    }
     let mut active = BinaryHeap::<Reverse<(u64, usize)>>::new();
     active.try_reserve(spans.len()).map_err(allocation_failed)?;
     let mut needed: f64 = 0.0;

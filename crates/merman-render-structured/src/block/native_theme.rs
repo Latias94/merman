@@ -42,7 +42,7 @@ impl BlockNativeStyle {
                 canvas_caption: TransparentCanvasCaption::for_theme(theme, background),
             },
             BlockCssThemeBinding {
-                class_definitions: Vec::new(),
+                class_definitions: Default::default(),
                 look_defs: None,
                 node_text_color: text_color.clone(),
                 text_color,

@@ -21,6 +21,7 @@ pub(super) struct CompositeSurface {
     paint: Option<CompositePaint>,
 }
 
+#[derive(Clone, Copy)]
 struct CompositePaint {
     fill: Color,
     opacity: f64,
@@ -79,6 +80,29 @@ impl CompositeSurface {
             paint,
         }))
     }
+
+    #[cfg(feature = "layout-shoal")]
+    pub(super) fn caption_backdrop(
+        layers: &[Self],
+        center: kurbo::Point,
+        canvas: Color,
+        work: &OperationWorkMeter,
+    ) -> Result<Option<Color>> {
+        use kurbo::Shape as _;
+
+        work.charge_emit_work(layers.len())?;
+        let mut backdrop = Some(canvas);
+        for layer in layers.iter().filter(|layer| layer.contour.contains(center)) {
+            backdrop = match layer.paint {
+                Some(paint) if paint.opacity == 1.0 && paint.fill.channels()[3] == u8::MAX => {
+                    Some(paint.fill)
+                }
+                Some(paint) => backdrop.map(|under| paint.fill.composite(under, paint.opacity)),
+                None => None,
+            };
+        }
+        Ok(backdrop)
+    }
 }
 
 pub(super) struct CompositeSurfaces<'a> {
@@ -88,7 +112,7 @@ pub(super) struct CompositeSurfaces<'a> {
 
 impl<'a> CompositeSurfaces<'a> {
     pub(super) fn prepare(
-        layers: Vec<CompositeSurface>,
+        layers: &[CompositeSurface],
         canvas: Color,
         work: &'a OperationWorkMeter,
     ) -> Result<Option<Self>> {

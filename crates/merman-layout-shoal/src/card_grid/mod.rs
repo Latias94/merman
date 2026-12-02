@@ -6,10 +6,10 @@ mod tests;
 
 use crate::grid::{Hierarchy, Metrics, Projection, rect, reserve_batch, route};
 use crate::validate;
-use crate::work::{LayoutResult, Work, filled};
+use crate::work::{LayoutResult, Work, filled, push};
 use crate::{
-    Graph, LayoutError, LayoutGeometry, LayoutOutput, NodeId, Options, PackingPolicy, PortSideHint,
-    Rect, Side, Size, WidthPolicy, WorkControl,
+    Axis, Graph, LayoutError, LayoutGeometry, LayoutOutput, NodeId, Options, PackingPolicy,
+    PortSideHint, Rect, Side, Size, WidthPolicy, WorkControl, WorkError,
 };
 
 pub(crate) const TITLE_INSET: f64 = 10.0;
@@ -157,7 +157,7 @@ pub enum CardGridLayout {
     NeedsPortSpan(Vec<(NodeId, Size)>),
 }
 
-/// Lays out cards, returning any missing native port spans to the contour owner before routing.
+/// Lays out cards, returning any missing port spans to the contour owner before routing.
 #[doc(hidden)]
 pub fn layout_with_port_capacity(
     graph: &Graph,
@@ -243,6 +243,8 @@ fn layout(
                 check_port_capacity,
                 &mut work,
             )?
+        } else if check_port_capacity {
+            classic_port_spans(graph, &drawing, &edges, options, &mut work)?
         } else {
             Vec::new()
         };
@@ -323,6 +325,75 @@ fn layout(
         hints.boundary_columns = Some(hints.boundary_columns.unwrap_or(limit).min(limit));
         retry.reset(&mut work)?;
     }
+}
+
+fn classic_port_spans(
+    graph: &Graph,
+    drawing: &LayoutOutput,
+    edges: &[(Projection, [Side; 2])],
+    options: &Options,
+    work: &mut Work<'_>,
+) -> LayoutResult<Vec<(NodeId, Size)>> {
+    if edges.is_empty() {
+        return Ok(Vec::new());
+    }
+    work.charge(graph.nodes.len())?;
+    let mut faces = filled(graph.nodes.len(), [(0usize, 0.0_f64); 4])?;
+    for (edge, &(projection, sides)) in graph.edges.iter().zip(edges) {
+        work.visit(2)?;
+        let hints = [edge.source_port, edge.target_port];
+        let widths = edge.port_widths();
+        for (end, item) in projection.ends.into_iter().enumerate() {
+            if let Some(card) = faces.get_mut(item) {
+                let (count, width) = &mut card[sides[end] as usize];
+                *count += usize::from(!matches!(hints[end], PortSideHint::FixedOffset { .. }));
+                *width = width.max(widths[end]);
+            }
+        }
+    }
+    let mut needs = Vec::new();
+    for (item, faces) in faces.into_iter().enumerate() {
+        work.visit(4)?;
+        let body = drawing.nodes[item];
+        let node = &graph.nodes[item];
+        let mut spans = Size::default();
+        for side in [Side::Top, Side::Right, Side::Bottom, Side::Left] {
+            let (count, width) = faces[side as usize];
+            if count < 2 {
+                continue;
+            }
+            let need = (count - 1) as f64 * options.spacing.port_pitch.max(width);
+            if !need.is_finite() {
+                return Err(LayoutError::Precision(
+                    "card port span exceeds finite precision",
+                ));
+            }
+            let (extent, center, requested) = match side.axis() {
+                Axis::Vertical => (body.width, body.width / 2.0, &mut spans.width),
+                Axis::Horizontal => (
+                    body.height,
+                    node.anchor_y.unwrap_or(body.height / 2.0),
+                    &mut spans.height,
+                ),
+            };
+            let half_span = if side.axis() == graph.direction.axis() {
+                node.port_span
+            } else {
+                node.perpendicular_port_span.or(node.port_span)
+            }
+            .unwrap_or(extent)
+                / 2.0;
+            let available = (center + half_span).min(extent) - (center - half_span).max(0.0);
+            if need > available + 1e-9 {
+                *requested = requested.max(need);
+            }
+        }
+        if spans != Size::default() {
+            let id = u32::try_from(item).map_err(|_| WorkError::ArithmeticOverflow)?;
+            push(&mut needs, (NodeId(id), spans))?;
+        }
+    }
+    Ok(needs)
 }
 
 #[derive(Default)]

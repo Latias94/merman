@@ -15,7 +15,6 @@ use std::ops::ControlFlow;
 #[derive(Clone, Copy, Default)]
 pub(super) struct GridEdge {
     pub(super) blocked: bool,
-    pub(super) requires_detour: bool,
     pub(super) markers: [Option<Wall>; 2],
     pub(super) caption: Option<Wall>,
 }
@@ -155,6 +154,24 @@ impl<'a> LazyGridEdges<'a> {
             placement.marker_theme,
         );
         let points = fallback_points.rendered_points;
+        work.charge_adapter(points.len())?;
+        if fallback_points
+            .suppressed_markers
+            .into_iter()
+            .any(|suppressed| suppressed)
+            || !points.first().is_some_and(|first| {
+                points
+                    .iter()
+                    .skip(1)
+                    .any(|point| point.x != first.x || point.y != first.y)
+            })
+            || points
+                .iter()
+                .any(|point| !point.x.is_finite() || !point.y.is_finite())
+        {
+            grid.blocked = true;
+            return Ok(grid);
+        }
         if matches!(self.style, None | Some(EdgeStyle::Curved)) {
             if is_collinear_monotone(&points) {
                 if let (Some(first), Some(last)) = (points.first(), points.last())
@@ -198,7 +215,6 @@ impl<'a> LazyGridEdges<'a> {
         }
         if grid.blocked && !placement.is_loop() {
             // Reserve the markers only after routing this shaft around the wall.
-            grid.requires_detour = true;
             return Ok(grid);
         }
         for (slot, (marker, body)) in markers.into_iter().zip(bodies).enumerate() {

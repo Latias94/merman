@@ -1,8 +1,7 @@
-use std::collections::VecDeque;
-
 use super::metrics::{ARCHITECTURE_CREATE_TEXT_DEFAULT_WRAP_WIDTH_PX, extend_bounds};
 use merman_render_core::Bounds;
 use merman_render_core::entities::decode_mermaid_entities_for_render_text;
+use merman_render_core::text::{TextMeasurer, TextStyle, WrapMode, try_measure_wrapped_text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SvgWordType {
@@ -53,22 +52,19 @@ fn svg_word_rendered_text(word: &SvgWord, word_index: usize) -> String {
     }
 }
 
-pub(crate) fn svg_line_computed_length_px(
-    line: &[SvgWord],
-    measurer: &dyn merman_render_core::text::TextMeasurer,
-    style: &merman_render_core::text::TextStyle,
-) -> f64 {
-    if style.font_size == 0.0 {
-        return 0.0;
+fn svg_row_runs(line: &[SvgWord]) -> Vec<(SvgWordType, String)> {
+    let mut runs: Vec<(SvgWordType, String)> = Vec::new();
+    for (word_index, word) in line.iter().enumerate() {
+        if let Some((word_type, text)) = runs.last_mut()
+            && *word_type == word.word_type
+        {
+            text.push(' ');
+            text.push_str(&word.content);
+        } else {
+            runs.push((word.word_type, svg_word_rendered_text(word, word_index)));
+        }
     }
-    line.iter()
-        .enumerate()
-        .map(|(index, word)| {
-            let text = svg_word_rendered_text(word, index);
-            let word_style = svg_word_style(style, word.word_type);
-            measurer.measure_svg_text_computed_length_px(&text, &word_style)
-        })
-        .sum()
+    runs
 }
 
 pub fn svg_service_title_bounds(
@@ -84,18 +80,7 @@ pub fn svg_service_title_bounds(
         if !svg_lines_have_visible_text(std::slice::from_ref(line), style.font_size) {
             continue;
         }
-        let mut runs: Vec<(SvgWordType, String)> = Vec::new();
-        for (word_index, word) in line.iter().enumerate() {
-            if let Some((word_type, text)) = runs.last_mut()
-                && *word_type == word.word_type
-            {
-                text.push(' ');
-                text.push_str(&word.content);
-            } else {
-                runs.push((word.word_type, svg_word_rendered_text(word, word_index)));
-            }
-        }
-
+        let runs = svg_row_runs(line);
         let mixed_faces = runs.len() > 1;
         let mut advance = 0.0;
         let mut row_bounds = None;
@@ -201,192 +186,122 @@ pub fn architecture_svg_text_terminal_bounds_with_rows(
             max_y: anchor_y,
         };
     }
-    let mut width = 0.0_f64;
-    for line in lines {
-        let row = svg_line_formatted_bbox_width_px(line, measurer, style);
-        row_width(row);
-        width = width.max(row);
+    let mut bounds = None;
+    for (index, line) in lines.iter().enumerate() {
+        let width = svg_line_formatted_bbox_width_px(line, measurer, style);
+        row_width(width);
+        if !svg_lines_have_visible_text(std::slice::from_ref(line), style.font_size) {
+            continue;
+        }
+        let baseline = anchor_y + index as f64 * style.font_size * 1.1;
+        for (word_type, text) in svg_row_runs(line) {
+            let run_style = svg_word_style(style, word_type);
+            let top =
+                baseline + measurer.measure_svg_create_text_bbox_y_offset_px(&text, &run_style);
+            let height = measurer
+                .measure_svg_tspan_text_bbox_height_px(&text, &run_style)
+                .max(0.0);
+            extend_bounds(
+                &mut bounds,
+                Bounds {
+                    min_x: anchor_x,
+                    min_y: top,
+                    max_x: anchor_x + width,
+                    max_y: top + height,
+                },
+            );
+        }
     }
-
-    let first_line = lines
-        .first()
-        .map(|line| svg_line_plain_text(line))
-        .unwrap_or_default();
-    let first_line_height = measurer
-        .measure_svg_tspan_text_bbox_height_px(&first_line, style)
-        .max(0.0);
-    let extra_lines = lines.len().max(1).saturating_sub(1) as f64;
-    let height = first_line_height + style.font_size * extra_lines * 1.1;
-    let y_offset = measurer.measure_svg_create_text_bbox_y_offset_px(&first_line, style);
-    Bounds {
+    bounds.unwrap_or(Bounds {
         min_x: anchor_x,
-        min_y: anchor_y + y_offset,
-        max_x: anchor_x + width,
-        max_y: anchor_y + y_offset + height,
-    }
+        min_y: anchor_y,
+        max_x: anchor_x,
+        max_y: anchor_y,
+    })
 }
 
-pub fn wrap_svg_words_to_lines(
+/// Wraps Mermaid SVG Markdown words while charging source scans and complete width probes.
+pub fn wrap_svg_words_to_lines<E>(
     text: &str,
     max_width_px: f64,
-    measurer: &dyn merman_render_core::text::TextMeasurer,
-    style: &merman_render_core::text::TextStyle,
-) -> Vec<SvgLine> {
-    // Mirrors Mermaid `createText(..., { useHtmlLabels: false, width })` behavior for SVG text
-    // labels:
-    // - tokenization matches `markdownToLines(...)`:
-    //   - Markdown parsed (strong/em) into per-word style tags
-    //   - inline HTML is kept as an atomic "word" (even if it contains spaces)
-    //   - plain text splits on ASCII space and drops empties
-    // - long tokens are split by character when they do not fit (via `splitWordToFitWidth`)
-    // - lines are greedily constructed and then split further as needed (`splitLineToFitWidth`)
-    //
-    // References (Mermaid@11.16.0):
-    // - `packages/mermaid/src/rendering-util/createText.ts`
-    // - `packages/mermaid/src/rendering-util/splitText.ts`
-    // - `packages/mermaid/src/rendering-util/handle-markdown-text.ts`
+    measurer: &dyn TextMeasurer,
+    style: &TextStyle,
+    mut charge: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Vec<SvgLine>, E> {
     let max_width_px = if max_width_px.is_finite() && max_width_px > 0.0 {
         max_width_px
     } else {
         ARCHITECTURE_CREATE_TEXT_DEFAULT_WRAP_WIDTH_PX
     };
-
-    fn check_fit(
-        measurer: &dyn merman_render_core::text::TextMeasurer,
-        style: &merman_render_core::text::TextStyle,
-        max_width_px: f64,
-        line: &[SvgWord],
-    ) -> bool {
-        if line.is_empty() {
-            return true;
-        }
-        svg_line_computed_length_px(line, measurer, style) <= max_width_px
-    }
-
-    fn split_word_to_fit_width(
-        measurer: &dyn merman_render_core::text::TextMeasurer,
-        style: &merman_render_core::text::TextStyle,
-        max_width_px: f64,
-        word: SvgWord,
-    ) -> (SvgWord, SvgWord) {
-        if word.content.is_empty() {
-            return (
-                SvgWord {
-                    content: String::new(),
-                    word_type: word.word_type,
-                },
-                SvgWord {
-                    content: String::new(),
-                    word_type: word.word_type,
-                },
-            );
-        }
-
-        let mut used = String::new();
-        let mut remaining: VecDeque<char> = word.content.chars().collect::<VecDeque<_>>();
-
-        while let Some(ch) = remaining.pop_front() {
-            let mut candidate = used.clone();
-            candidate.push(ch);
-            let candidate_word = SvgWord {
-                content: candidate.clone(),
-                word_type: word.word_type,
-            };
-            if check_fit(
-                measurer,
-                style,
-                max_width_px,
-                std::slice::from_ref(&candidate_word),
-            ) {
-                used = candidate;
-                continue;
-            }
-
-            if used.is_empty() {
-                // If the first character does not fit, split it anyway (Mermaid behavior).
-                used.push(ch);
-            } else {
-                remaining.push_front(ch);
-            }
-            break;
-        }
-
-        let rest: String = remaining.into_iter().collect();
-        (
-            SvgWord {
-                content: used,
-                word_type: word.word_type,
-            },
-            SvgWord {
-                content: rest,
-                word_type: word.word_type,
-            },
-        )
-    }
-
-    fn split_line_to_fit_width(
-        measurer: &dyn merman_render_core::text::TextMeasurer,
-        style: &merman_render_core::text::TextStyle,
-        max_width_px: f64,
-        line: SvgLine,
-    ) -> Vec<SvgLine> {
-        let mut words: VecDeque<SvgWord> = line.into_iter().collect::<VecDeque<_>>();
-        let mut lines: Vec<SvgLine> = Vec::new();
-        let mut new_line: SvgLine = Vec::new();
-
-        while let Some(next_word) = words.pop_front() {
-            let mut line_with_next = new_line.clone();
-            line_with_next.push(next_word.clone());
-
-            if check_fit(measurer, style, max_width_px, &line_with_next) {
-                new_line = line_with_next;
-                continue;
-            }
-
-            if !new_line.is_empty() {
-                lines.push(new_line);
-                new_line = Vec::new();
-                words.push_front(next_word);
-                continue;
-            }
-
-            if !next_word.content.is_empty() {
-                let (head, rest) =
-                    split_word_to_fit_width(measurer, style, max_width_px, next_word);
-                lines.push(vec![head]);
-                if !rest.content.is_empty() {
-                    words.push_front(rest);
-                }
-            }
-        }
-
-        if !new_line.is_empty() {
-            lines.push(new_line);
-        }
-
-        lines
-    }
-
+    charge(text.len())?;
     let parsed_lines = parse_svg_word_lines(text);
+    if style.font_size == 0.0 {
+        return Ok(parsed_lines);
+    }
 
     let mut out: Vec<SvgLine> = Vec::new();
     for line in parsed_lines {
-        if line.is_empty() {
-            out.push(Vec::new());
-            continue;
+        let empty = line.is_empty();
+        let mut current = SvgLine::new();
+        let mut width = 0.0;
+        for word in line {
+            let word_style = svg_word_style(style, word.word_type);
+            if !current.is_empty() {
+                charge(word.content.len().saturating_add(1))?;
+                let text = format!(" {}", word.content);
+                let next = width + measurer.measure_svg_text_computed_length_px(&text, &word_style);
+                if next <= max_width_px {
+                    width = next;
+                    current.push(word);
+                    continue;
+                }
+                out.push(std::mem::take(&mut current));
+            }
+
+            charge(word.content.len())?;
+            width = measurer.measure_svg_text_computed_length_px(&word.content, &word_style);
+            if width <= max_width_px {
+                current.push(word);
+                continue;
+            }
+            charge(word.content.len())?;
+            let mut measure = |candidate: &str, style: &TextStyle| {
+                charge(candidate.len())?;
+                Ok(measurer.measure_svg_text_computed_length_px(candidate, style))
+            };
+            let mut chunks = try_measure_wrapped_text(
+                &word.content,
+                &word_style,
+                Some(max_width_px),
+                WrapMode::SvgLike,
+                0.0,
+                &mut measure,
+            )?
+            .lines;
+            let tail = chunks.pop();
+            let chunk = |content| SvgWord {
+                content,
+                word_type: word.word_type,
+            };
+            out.extend(chunks.into_iter().map(|part| vec![chunk(part)]));
+            if let Some(tail) = tail.filter(|tail| !tail.is_empty()) {
+                width = measure(&tail, &word_style)?;
+                if width <= max_width_px {
+                    current.push(chunk(tail));
+                } else {
+                    out.push(vec![chunk(tail)]);
+                }
+            }
         }
-        if check_fit(measurer, style, max_width_px, &line) {
-            out.push(line);
-        } else {
-            out.extend(split_line_to_fit_width(measurer, style, max_width_px, line));
+        if empty || !current.is_empty() {
+            out.push(current);
         }
     }
 
     if out.is_empty() {
-        vec![Vec::new()]
-    } else {
-        out
+        out.push(Vec::new());
     }
+    Ok(out)
 }
 
 fn parse_svg_word_lines(text: &str) -> Vec<SvgLine> {

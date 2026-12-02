@@ -1,7 +1,7 @@
 #![cfg(all(feature = "diagram-block", feature = "layout-shoal"))]
 
 use base64::Engine as _;
-use kurbo::{Affine, BezPath, ParamCurve, Point, Rect, Shape, Vec2};
+use kurbo::{Affine, BezPath, Line, ParamCurve, PathEl, PathSeg, Point, Rect, Shape, Vec2};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::RenderEnvironment;
 use merman_render::model::LayoutPoint;
@@ -9,7 +9,7 @@ use merman_render::resources::RenderResourcePolicy;
 use merman_render::svg::SvgRenderOptions;
 use merman_render::theme::{Color, NativeTheme};
 use merman_render::{LayoutOptions, family};
-use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
+use merman_theme_contract::v2::{Appearance, BuiltinPreset, ThemeCompiler};
 use roxmltree::{Document, Node};
 use serde_json::{Value, json};
 
@@ -20,6 +20,81 @@ const BLOCK: &str = r#"block
   A -- "sync" <--> B
   C --> D
 "#;
+
+#[test]
+fn t05_painted_reciprocal_shafts_and_classic_captions_stay_clear() {
+    let source = concat!(
+        "---\nconfig: {layout: shoal, look: handDrawn}\n---\n",
+        "block-beta\ncolumns 3\n",
+        "A[\"Gateway\"] B[\"Router\"] C[\"Store\"]\n",
+        "D[\"Worker 1\"] E[\"Worker 2\"] F[\"Audit\"]\n",
+        "A -- \"route\" --> C\nA -- \"fanout\" --> F\nC -- \"retry\" --> A\n",
+        "D -- \"sync\" --> F\nB -- \"check\" --> E\n",
+    );
+    for preset in [
+        None,
+        Some((BuiltinPreset::Studio, Appearance::Light)),
+        Some((BuiltinPreset::Tokyo, Appearance::Dark)),
+    ] {
+        let theme = preset.map(|(preset, appearance)| {
+            NativeTheme::new(
+                ThemeCompiler::new()
+                    .compile_preset(preset, Some(appearance))
+                    .unwrap(),
+            )
+        });
+        let svg = render_source(source, theme, Color::TRANSPARENT);
+        let document = Document::parse(&svg).unwrap();
+        let [outbound, inbound] = ["-A-C", "-C-A"].map(|id| edge(&document, id));
+        let [out_lines, in_lines] = [outbound, inbound].map(|shaft| {
+            assert!(shaft.attribute("data-merman-centerline").is_some());
+            let path = BezPath::from_svg(shaft.attribute("d").unwrap()).unwrap();
+            let mut lines = Vec::new();
+            let mut previous = Point::ORIGIN;
+            kurbo::flatten(path, 0.05, |element| match element {
+                PathEl::MoveTo(point) => previous = point,
+                PathEl::LineTo(point) => {
+                    lines.push(Line::new(previous, point));
+                    previous = point;
+                }
+                _ => unreachable!(),
+            });
+            lines
+        });
+        assert!(
+            out_lines.iter().all(|&line| {
+                in_lines.iter().all(|&other| {
+                    PathSeg::Line(line).intersect_line(other).iter().all(|hit| {
+                        !(1e-6..1.0 - 1e-6).contains(&hit.segment_t)
+                            || !(1e-6..1.0 - 1e-6).contains(&hit.line_t)
+                    })
+                })
+            }),
+            "{preset:?}: the painted sibling edges cross"
+        );
+        if preset.is_none() {
+            let shafts = ["-A-C", "-A-F", "-C-A", "-D-F", "-B-E"].map(|id| edge(&document, id));
+            for (owner, caption) in shafts.iter().enumerate() {
+                let rect = caption_bounds(*caption, true).inflate(-1.0, -1.0);
+                for (other, shaft) in shafts.iter().enumerate().filter(|(slot, _)| *slot != owner) {
+                    let path = BezPath::from_svg(shaft.attribute("d").unwrap()).unwrap();
+                    assert!(
+                        !path.segments().any(|segment| {
+                            rect.contains(segment.start())
+                                || rect.path_segments(0.0).any(|side| {
+                                    !segment
+                                        .intersect_line(Line::new(side.start(), side.end()))
+                                        .is_empty()
+                                })
+                        }),
+                        "caption {owner} {rect:?} sits on foreign shaft {other} {} in Classic handDrawn",
+                        shaft.attribute("d").unwrap(),
+                    );
+                }
+            }
+        }
+    }
+}
 
 fn render(body: &str, config: Value, mode: Option<&str>, canvas: Color) -> String {
     let source = format!("---\nconfig: {config}\n---\n{body}");
@@ -368,7 +443,6 @@ fn shoal_block_cuts_transparent_captions_on_the_owning_shaft() {
 
 #[test]
 fn shoal_block_s61_separates_shapes_routes_and_transparent_captions() {
-    use kurbo::{Line, PathSeg};
     use merman_layout_shoal::Side;
     use merman_render::model::{BlockDiagramLayout, LayoutPoint};
     use merman_render::theme::Appearance;

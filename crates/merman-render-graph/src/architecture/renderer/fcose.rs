@@ -1,9 +1,10 @@
+use super::group_frames::{allocation_failed, architecture_group_frames};
 use super::metrics::{
     architecture_cytoscape_child_contribution_bounds, architecture_cytoscape_child_label_bounds,
     architecture_cytoscape_edge_label_metrics,
     architecture_measure_cytoscape_compound_child_bbox_extras,
     architecture_measure_cytoscape_final_node_bbox_extras,
-    architecture_node_bbox_extras_to_manatee,
+    architecture_node_bbox_extras_to_manatee, extend_bounds,
 };
 use crate::architecture::{
     ArchitectureCompoundBounds, ArchitectureCytoscapeServiceBounds,
@@ -195,6 +196,63 @@ impl Dir {
     fn is_x(self) -> bool {
         matches!(self, Self::L | Self::R)
     }
+
+    fn outward(self) -> kurbo::Vec2 {
+        match self {
+            Self::L => kurbo::Vec2::new(-1.0, 0.0),
+            Self::R => kurbo::Vec2::new(1.0, 0.0),
+            Self::T => kurbo::Vec2::new(0.0, -1.0),
+            Self::B => kurbo::Vec2::new(0.0, 1.0),
+        }
+    }
+}
+
+fn architecture_self_loop(node: &LayoutNode, from: Dir, to: Dir) -> Vec<LayoutPoint> {
+    use kurbo::{Point, Vec2};
+
+    let half = node.width / 2.0;
+    let center = Point::new(node.x + half, node.y + half);
+    let start_dir = from.outward();
+    let end_dir = to.outward();
+    let stagger = if from == to {
+        let offset = (half / 2.0).min(10.0);
+        if from.is_x() {
+            Vec2::new(0.0, offset)
+        } else {
+            Vec2::new(offset, 0.0)
+        }
+    } else {
+        Vec2::ZERO
+    };
+    let start = center + start_dir * half - stagger;
+    let end = center + end_dir * half + stagger;
+    let rail = (node.width / 3.0).max(8.0);
+    let exit = start + start_dir * rail;
+    let entry = end + end_dir * rail;
+    let mut route = Vec::with_capacity(6);
+    route.extend([start, exit]);
+    if from.is_x() != to.is_x() {
+        route.push(if from.is_x() {
+            Point::new(exit.x, entry.y)
+        } else {
+            Point::new(entry.x, exit.y)
+        });
+    } else if from != to {
+        let around = if from.is_x() {
+            Vec2::new(0.0, -half - rail)
+        } else {
+            Vec2::new(half + rail, 0.0)
+        };
+        route.extend([exit + around, entry + around]);
+    }
+    route.extend([entry, end]);
+    route
+        .into_iter()
+        .map(|point| LayoutPoint {
+            x: point.x,
+            y: point.y,
+        })
+        .collect()
 }
 
 fn dir_pair_key(source: Dir, target: Dir) -> Option<&'static str> {
@@ -907,6 +965,9 @@ fn build_architecture_spatial_maps<'a>(
     let mut incident_edges: FxHashMap<&'a str, Vec<usize>> = FxHashMap::default();
     incident_edges.reserve(model.nodes.len().saturating_mul(2));
     for (edge_idx, e) in model.edges.iter().enumerate() {
+        if e.lhs_id == e.rhs_id {
+            continue;
+        }
         incident_edges.entry(e.lhs_id).or_default().push(edge_idx);
         incident_edges.entry(e.rhs_id).or_default().push(edge_idx);
     }
@@ -1416,6 +1477,9 @@ fn build_architecture_fcose_input_plan<'a>(
                 message: format!("edge rhs node not found: {}", e.rhs_id),
             });
         };
+        if a_idx == b_idx {
+            continue;
+        }
         let (k1, k2) = if a_idx <= b_idx {
             (a_idx, b_idx)
         } else {
@@ -1527,7 +1591,6 @@ fn build_architecture_fcose_input_plan<'a>(
             };
         indexed_compounds.push(manatee::algo::fcose::IndexedCompound { parent });
     }
-
     let graph = manatee::algo::fcose::IndexedGraph {
         nodes: indexed_nodes,
         edges,
@@ -1959,9 +2022,6 @@ fn layout_architecture_diagram_model_admitted(
             }
         }
 
-        let (sx, sy) = endpoint(a.x, a.y, e.lhs_dir, icon_size, half_icon);
-        let (tx, ty) = endpoint(b.x, b.y, e.rhs_dir, icon_size, half_icon);
-
         fn cytoscape_segments_weight_distance_for_point(
             source: (f64, f64),
             target: (f64, f64),
@@ -2052,33 +2112,43 @@ fn layout_architecture_diagram_model_admitted(
         //
         // Note: Group/junction endpoint shifts are applied later during SVG emission; these
         // layout points represent the raw Cytoscape endpoints.
-        let is_xy = match (
-            e.lhs_dir.and_then(Dir::from_char),
-            e.rhs_dir.and_then(Dir::from_char),
-        ) {
-            (Some(a), Some(b)) => a.is_x() != b.is_x(),
-            _ => false,
-        };
-        let mid = if is_xy {
-            let (point_x, point_y) = if matches!(e.lhs_dir, Some('T' | 'B')) {
-                (sx, ty)
-            } else {
-                (tx, sy)
-            };
-            let (w, d) = cytoscape_segments_weight_distance_for_point(
-                (sx, sy),
-                (tx, ty),
-                (point_x, point_y),
-            )
-            .unwrap_or((0.0, 0.0));
-            let (mx, my) = cytoscape_segments_point_from_weight_distance((sx, sy), (tx, ty), w, d)
-                .unwrap_or((point_x, point_y));
-            LayoutPoint { x: mx, y: my }
+        let from = e.lhs_dir.and_then(Dir::from_char);
+        let to = e.rhs_dir.and_then(Dir::from_char);
+        let points = if e.lhs_id == e.rhs_id
+            && let (Some(from), Some(to)) = (from, to)
+        {
+            architecture_self_loop(a, from, to)
         } else {
-            LayoutPoint {
-                x: (sx + tx) / 2.0,
-                y: (sy + ty) / 2.0,
-            }
+            let (sx, sy) = endpoint(a.x, a.y, e.lhs_dir, icon_size, half_icon);
+            let (tx, ty) = endpoint(b.x, b.y, e.rhs_dir, icon_size, half_icon);
+            let is_xy = from.zip(to).is_some_and(|(a, b)| a.is_x() != b.is_x());
+            let mid = if is_xy {
+                let (point_x, point_y) = if matches!(e.lhs_dir, Some('T' | 'B')) {
+                    (sx, ty)
+                } else {
+                    (tx, sy)
+                };
+                let (w, d) = cytoscape_segments_weight_distance_for_point(
+                    (sx, sy),
+                    (tx, ty),
+                    (point_x, point_y),
+                )
+                .unwrap_or((0.0, 0.0));
+                let (mx, my) =
+                    cytoscape_segments_point_from_weight_distance((sx, sy), (tx, ty), w, d)
+                        .unwrap_or((point_x, point_y));
+                LayoutPoint { x: mx, y: my }
+            } else {
+                LayoutPoint {
+                    x: (sx + tx) / 2.0,
+                    y: (sy + ty) / 2.0,
+                }
+            };
+            vec![
+                LayoutPoint { x: sx, y: sy },
+                mid,
+                LayoutPoint { x: tx, y: ty },
+            ]
         };
         edges.push(LayoutEdge {
             id: format!("edge-{idx}"),
@@ -2086,11 +2156,7 @@ fn layout_architecture_diagram_model_admitted(
             to: e.rhs_id.to_string(),
             from_cluster: None,
             to_cluster: None,
-            points: vec![
-                LayoutPoint { x: sx, y: sy },
-                mid,
-                LayoutPoint { x: tx, y: ty },
-            ],
+            points,
             label: None,
             start_label_left: None,
             start_label_right: None,
@@ -2101,7 +2167,63 @@ fn layout_architecture_diagram_model_admitted(
             stroke_dasharray: None,
         });
     }
-    let bounds = compute_bounds(&nodes, &edges);
+    let mut bounds = compute_bounds(&nodes, &edges);
+    if !model.groups.is_empty() {
+        let member_count = model
+            .groups
+            .len()
+            .checked_add(nodes.len())
+            .ok_or_else(|| work_meter.arithmetic_overflow())?;
+        work_meter.charge(member_count)?;
+        let mut occupied = FxHashSet::default();
+        occupied
+            .try_reserve(member_count)
+            .map_err(allocation_failed)?;
+        occupied.extend(
+            model
+                .groups
+                .iter()
+                .filter_map(|group| group.in_group)
+                .chain(model.nodes.iter().filter_map(|node| node.in_group)),
+        );
+        if model
+            .groups
+            .iter()
+            .any(|group| !occupied.contains(group.id))
+        {
+            let mut service_bounds = FxHashMap::default();
+            service_bounds
+                .try_reserve(cytoscape_service_bounds.len())
+                .map_err(allocation_failed)?;
+            service_bounds.extend(
+                cytoscape_service_bounds
+                    .iter()
+                    .filter(|service| service.in_group.is_some())
+                    .map(|service| (service.id.as_str(), &service.union_bounds)),
+            );
+            let members = model.nodes.iter().zip(&nodes).map(|(model_node, node)| {
+                let ink = service_bounds
+                    .get(model_node.id)
+                    .map(|bounds| (*bounds).clone())
+                    .unwrap_or(Bounds {
+                        min_x: node.x,
+                        min_y: node.y,
+                        max_x: node.x + icon_size,
+                        max_y: node.y + icon_size,
+                    });
+                (model_node.in_group, ink)
+            });
+            let frames = architecture_group_frames(
+                model.groups.iter().map(|group| (group.id, group.in_group)),
+                members,
+                icon_size,
+                padding_px,
+            )?;
+            for frame in frames.into_values() {
+                extend_bounds(&mut bounds, frame);
+            }
+        }
+    }
 
     Ok(ArchitectureDiagramLayout {
         nodes,

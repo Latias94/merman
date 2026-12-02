@@ -37,16 +37,8 @@ pub struct C4Preparation<'a> {
 
 impl C4Preparation<'_> {
     pub fn prepare_grid(self) -> Result<C4PreparedArtifact> {
-        let (artifact, ()) = self.prepare(false, |config, typography_theme, _| {
-            let layout = layout_c4_diagram_typed(
-                self.model,
-                config,
-                typography_theme,
-                self.measurer,
-                self.container,
-                self.screen_available_width,
-                self.work_meter,
-            )?;
+        let (artifact, ()) = self.prepare(false, |_, typography_theme, cluster| {
+            let layout = layout_c4_diagram_typed(&self, typography_theme, cluster.tree())?;
             Ok((layout, ()))
         })?;
         Ok(artifact)
@@ -77,10 +69,11 @@ impl C4Preparation<'_> {
             C4TypographyThemePlan::resolve(self.native_theme, self.config, self.model);
         let cluster_theme = C4ClusterThemePlan::resolve(
             self.native_theme,
-            &self.model.boundaries,
+            self.model,
             self.config,
             uses_shoal,
-        );
+            self.work_meter,
+        )?;
         let config = self.config.as_value();
         let (layout, routes) = solve(config, &typography_theme, &cluster_theme)?;
         let text_paint = C4TextPaintPlan::prepare(
@@ -151,8 +144,9 @@ mod tests {
         }))
         .unwrap();
         let config = super::super::test_config(json!({"c4": {"boundaryFontFamily": "monospace"}}));
+        let tree_work = 1 + "global".len();
 
-        for limit in [17, 16] {
+        for limit in [17 + tree_work, 16 + tree_work] {
             let work = OperationWorkMeter::new(
                 RenderResourcePolicy::unbounded_for_trusted_input()
                     .with_limit(ResourceLimitId::MaxLayoutWorkUnits, limit)
@@ -174,11 +168,14 @@ mod tests {
             .prepare_grid();
             assert_eq!(
                 measurer.calls.into_inner(),
-                [("sans-serif".to_owned(), 13), ("monospace".to_owned(), 16)]
+                [
+                    ("sans-serif".to_owned(), 13 + tree_work),
+                    ("monospace".to_owned(), 16 + tree_work)
+                ]
             );
             assert_eq!(work.used(), limit);
 
-            if limit == 17 {
+            if limit == 17 + tree_work {
                 let prepared = prepared.unwrap();
                 let layout = prepared.layout();
                 assert_eq!(layout.container_width, 640.0);
@@ -226,10 +223,14 @@ mod tests {
 
         let grid = preparation().prepare_grid().unwrap();
         assert_eq!(
-            grid.cluster_theme.boundary_tokens("region"),
+            grid.cluster_theme.boundary_tokens(1),
             Some(("none", "#444444", "2.5"))
         );
-        assert_eq!(grid.text_paint.boundary_text_color(1), Some("#444444"));
+        let unknown = merman_theme_contract::v2::Color::TRANSPARENT;
+        assert_eq!(
+            grid.text_paint.boundary_text_color(1, unknown),
+            Some("#444444")
+        );
 
         struct Routes(&'static str);
 
@@ -237,15 +238,15 @@ mod tests {
             .prepare_canonical(|raw_config, typography, cluster| {
                 assert!(std::ptr::eq(raw_config, config.as_value()));
                 assert!(typography.native_style().is_none());
-                assert_eq!(
-                    cluster.boundary_tokens("region"),
-                    Some(("none", "#123456", "2.5"))
-                );
+                assert_eq!(cluster.boundary_tokens(1), Some(("none", "#123456", "2.5")));
                 Ok((grid.layout, Routes("routed")))
             })
             .unwrap();
         assert_eq!(routes.0, "routed");
         assert_eq!(prepared.layout().boundaries[1].alias, "region");
-        assert_eq!(prepared.text_paint.boundary_text_color(1), Some("#abcdef"));
+        assert_eq!(
+            prepared.text_paint.boundary_text_color(1, unknown),
+            Some("#abcdef")
+        );
     }
 }

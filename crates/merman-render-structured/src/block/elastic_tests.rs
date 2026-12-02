@@ -450,6 +450,146 @@ fn repeated_skip_row_edges_reuse_a_unique_gutter_across_full_rows() {
 }
 
 #[test]
+fn repeated_diagonals_share_multiple_gutters_under_constrained_work() {
+    let mut source =
+        String::from("---\nconfig: {htmlLabels: false}\n---\nblock\ncolumns 6\nA Top:5\n");
+    for row in 0..24 {
+        for column in 0..6 {
+            write!(source, "R{row}C{column} ").unwrap();
+        }
+        source.push('\n');
+    }
+    source.push_str("Bottom:5 Z\n");
+    source.push_str(&"A --> Z\n".repeat(500));
+    let parsed = merman_core::MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(&source, merman_core::ParseOptions::strict())
+        .unwrap()
+        .unwrap()
+        .into_presentation();
+    let RenderSemanticModel::Block(model) = parsed.model() else {
+        panic!("expected a Block model");
+    };
+    let studio = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    let config = &parsed.metadata().effective_config;
+    let work = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::constrained()));
+    let (layout, _, typography) = prepare_shoal_block_layout(
+        model,
+        config,
+        Some((studio.family("block"), None)),
+        &DeterministicTextMeasurer::default(),
+        &work,
+        14.0,
+    )
+    .unwrap();
+    assert_eq!(layout.edges.len(), 500);
+    let widened = (0..5)
+        .filter(|column| {
+            col_gap(
+                &layout,
+                &format!("R0C{column}"),
+                &format!("R0C{}", column + 1),
+            ) > typography.padding()
+        })
+        .count();
+    assert!(widened > 1, "expected several gutters, got {widened}");
+}
+
+#[test]
+fn projected_sparse_spans_must_keep_distinct_columns() {
+    struct TenPixelText;
+    impl TextMeasurer for TenPixelText {
+        fn measure(&self, _: &str, _: &TextStyle) -> TextMetrics {
+            TextMetrics {
+                width: 10.0,
+                height: 10.0,
+                line_count: 1,
+            }
+        }
+    }
+
+    let parsed = merman_core::MermaidEngine::new()
+        .parse_diagram_for_render_model_sync("block\nA B C\n", merman_core::ParseOptions::strict())
+        .unwrap()
+        .unwrap()
+        .into_presentation();
+    let RenderSemanticModel::Block(model) = parsed.model() else {
+        panic!("expected a Block model");
+    };
+    let mut model = model.clone();
+    model.blocks_flat[1].width_in_columns = Some(9_007_199_254_740_988.0);
+    let config = super::test_presentation_config(serde_json::json!({
+        "htmlLabels": false, "block": {"padding": 0}
+    }));
+    let work = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::constrained()));
+    let error =
+        prepare_shoal_block_layout(&model, &config, None, &TenPixelText, &work, 14.0).unwrap_err();
+    assert!(
+        matches!(error, merman_render_core::Error::InvalidModel { message } if message.contains("drawing-coordinate precision"))
+    );
+}
+
+#[test]
+fn tiny_circle_growth_changes_the_painted_boundary_only_when_needed() {
+    let base = "---\nconfig: {htmlLabels: false, block: {padding: 0}}\n---\n";
+    let radius = |layout: &BlockDiagramLayout| {
+        let shape = layout
+            .shape_geometries
+            .iter()
+            .find(|shape| shape.id == "A")
+            .unwrap();
+        let BlockShapeBoundary::Circle { radius, .. } = shape.boundary else {
+            panic!("expected a painted circle");
+        };
+        (radius, shape.allocated.width.min(shape.allocated.height))
+    };
+    let ordinary = format!("{base}block\ncolumns 3\nA((\" \")) X B((\" \"))\n");
+    let single = format!("{ordinary}A --> B\n");
+    let repeated = format!("{ordinary}{}", "A --> B\n".repeat(5));
+    let (_, no_edges) = layouts(&ordinary, &DeterministicTextMeasurer::default());
+    let (_, single) = layouts(&single, &DeterministicTextMeasurer::default());
+    let (legacy, repeated) = layouts(&repeated, &DeterministicTextMeasurer::default());
+    assert_eq!(radius(&no_edges).0, 0.5);
+    assert_eq!(radius(&single).0, 0.5);
+    assert_eq!(radius(&legacy).0, 0.5);
+    let (grown, slot) = radius(&repeated);
+    assert!(grown > 0.5 && 2.0 * grown <= slot);
+
+    let bidirectional = studio_layout(&format!("{base}block\nA((\" \"))\nA <--> A\n"));
+    let (grown, slot) = radius(&bidirectional);
+    assert!(grown > 0.5 && 2.0 * grown <= slot);
+}
+
+#[test]
+fn repeated_child_to_ancestor_edges_open_both_internal_row_bands() {
+    let source = concat!(
+        "---\nconfig: {htmlLabels: false, block: {padding: 0}}\n---\n",
+        "block\nblock:G\ncolumns 3\nX A((\" \")) Y\nend\n",
+        "A --- G\n",
+    );
+    let pockets = |layout: &BlockDiagramLayout| {
+        let [frame, neighbor] = ["G", "X"].map(|id| node(layout, id));
+        [
+            (neighbor.y - neighbor.height / 2.0) - (frame.y - frame.height / 2.0),
+            (frame.y + frame.height / 2.0) - (neighbor.y + neighbor.height / 2.0),
+        ]
+    };
+    let (_, single) = layouts(source, &DeterministicTextMeasurer::default());
+    let (_, repeated) = layouts(
+        &format!("{source}A --- G\n"),
+        &DeterministicTextMeasurer::default(),
+    );
+    let before = pockets(&single);
+    assert!(
+        pockets(&repeated)
+            .into_iter()
+            .zip(before)
+            .all(|(after, before)| after > before + 8.0)
+    );
+}
+
+#[test]
 fn a_nested_single_row_bypass_opens_the_ancestor_row_band() {
     let (legacy, elastic) = layouts(
         "---\nconfig: {block: {padding: 0}}\n---\n\

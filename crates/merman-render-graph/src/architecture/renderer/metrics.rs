@@ -12,16 +12,6 @@ const CYTOSCAPE_NODE_LABEL_MARGIN_OF_ERROR_PX: f64 = 2.0;
 const CYTOSCAPE_PARENT_BODY_BORDER_WIDTH_PX: f64 = 1.0;
 const CYTOSCAPE_FINAL_ELEMENT_BBOX_EXPANSION_PX: f64 = 1.0;
 
-#[derive(Debug, Clone)]
-pub(crate) struct ArchitectureServiceBoundsEstimate {
-    // Actual emitted icon bounds used when grouped service labels should not affect root getBBox.
-    pub(crate) emitted_icon_bounds: Bounds,
-    // Approximation of Mermaid's final SVG getBBox() for top-level services.
-    pub(crate) svg_root_bounds: Bounds,
-    // Explicit Cytoscape child contribution phases for compound sizing.
-    pub(crate) cytoscape_group_child_contribution: ArchitectureCytoscapeChildContributionBounds,
-}
-
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ArchitectureCytoscapeCanvasLabelMetrics {
     #[cfg(any(feature = "layout-cytoscape", test))]
@@ -284,60 +274,6 @@ pub(crate) fn architecture_node_bbox_extras_to_manatee(
         right: extras.right,
         top: extras.top,
         bottom: extras.bottom,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn architecture_estimate_service_bounds(
-    x: f64,
-    y: f64,
-    icon_size_px: f64,
-    arch_font_size_px: f64,
-    title: Option<&str>,
-    text_measurer: &dyn TextMeasurer,
-    compound_text_style: &TextStyle,
-    measure_svg_title_bounds: impl Fn(&str) -> Option<Bounds>,
-) -> ArchitectureServiceBoundsEstimate {
-    let emitted_icon_bounds = Bounds {
-        min_x: x,
-        min_y: y,
-        max_x: x + icon_size_px,
-        max_y: y + icon_size_px,
-    };
-    let mut svg_root_bounds = emitted_icon_bounds.clone();
-    let mut cytoscape_group_child_contribution =
-        architecture_cytoscape_child_contribution_bounds(&emitted_icon_bounds, None);
-    if let Some(title) = title.map(str::trim).filter(|t| !t.is_empty()) {
-        if let Some(label) = measure_svg_title_bounds(title) {
-            let cx = x + icon_size_px / 2.0;
-            let baseline_y = y + icon_size_px;
-            svg_root_bounds = union_bounds(
-                &svg_root_bounds,
-                &Bounds {
-                    min_x: cx + label.min_x,
-                    min_y: baseline_y + label.min_y,
-                    max_x: cx + label.max_x,
-                    max_y: baseline_y + label.max_y,
-                },
-            );
-        }
-        if let Some(cytoscape_label_bounds) = architecture_cytoscape_child_label_bounds(
-            Some(title),
-            text_measurer,
-            compound_text_style,
-            arch_font_size_px,
-        ) {
-            cytoscape_group_child_contribution = architecture_cytoscape_child_contribution_bounds(
-                &emitted_icon_bounds,
-                Some(&cytoscape_label_bounds),
-            );
-        }
-    }
-
-    ArchitectureServiceBoundsEstimate {
-        emitted_icon_bounds,
-        svg_root_bounds,
-        cytoscape_group_child_contribution,
     }
 }
 

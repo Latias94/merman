@@ -748,17 +748,29 @@ UpdateRelStyle(b, c, $textColor="#112233", $lineColor="#2468AC")
 
 #[test]
 fn c4_nodes_render_each_layout_occurrence_after_alias_updates() {
-    let source =
+    let body =
         "C4Context\nSystem(a, \"A\")\nSystem(b, \"B\")\nUpdateElementStyle(a, $alias=\"b\")\n";
-    let svg = render_c4_svg_with_environment(source, &RenderEnvironment::deterministic());
-    let document = roxmltree::Document::parse(&svg).unwrap();
-    assert_eq!(
-        document
+    for prefix in c4_layout_prefixes() {
+        let svg = render_c4_svg_with_environment(
+            &format!("{prefix}{body}"),
+            &RenderEnvironment::deterministic(),
+        );
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let labels: Vec<_> = document
             .descendants()
-            .filter(|node| { node.has_tag_name("text") && svg_text_content(*node) == "B" })
-            .count(),
-        2
-    );
+            .filter(|node| node.has_tag_name("text"))
+            .map(svg_text_content)
+            .filter(|text| matches!(text.as_str(), "A" | "B"))
+            .collect();
+        assert_eq!(labels, ["A", "B"]);
+        let mut ids = std::collections::HashSet::new();
+        assert!(
+            document
+                .descendants()
+                .filter_map(|node| node.attribute("id"))
+                .all(|id| ids.insert(id))
+        );
+    }
 }
 
 #[cfg(feature = "layout-shoal")]
@@ -1571,16 +1583,262 @@ UpdateRelStyle(computer, gradient, $lineColor="#1144AA")
 
 #[test]
 fn c4_boundary_labels_render_each_layout_occurrence_after_alias_updates() {
-    let source = "C4Context\nBoundary(a, \"A\") {\nUpdateLayoutConfig(4)\n}\nBoundary(b, \"B\") {\nUpdateLayoutConfig(4)\n}\nSystem(outside, \"Outside\")\nUpdateElementStyle(a, $alias=\"b\")\n";
-    let baseline = render_c4_svg_with_environment(source, &RenderEnvironment::deterministic());
-    let document = roxmltree::Document::parse(&baseline).unwrap();
-    assert_eq!(
-        document
+    let body = r##"C4Context
+Boundary(outer, "Outer") {
+  Boundary(inner, "Inner") {
+    System(inside, "Inner card")
+  }
+}
+Boundary(sibling, "Sibling") {
+  System(beside, "Sibling card")
+}
+System(reparented, "Reparented card")
+UpdateElementStyle(reparented, $parentBoundary="sibling")
+UpdateElementStyle(outer, $bgColor="#112233")
+UpdateElementStyle(inner, $bgColor="#224466")
+UpdateElementStyle(sibling, $bgColor="#335577")
+UpdateElementStyle(inner, $alias="outer")
+UpdateElementStyle(sibling, $alias="outer")
+"##;
+    let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+        .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 100_000)
+        .unwrap();
+    for prefix in c4_layout_prefixes() {
+        let source = format!("{prefix}{body}");
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let session = RenderEnvironment::deterministic()
+            .with_resource_policy(policy)
+            .begin_session()
+            .unwrap();
+        let artifact =
+            family::prepare(&parsed, &LayoutOptions::headless_svg_defaults(), session).unwrap();
+        let layout: C4DiagramLayout =
+            serde_json::from_value(artifact.layout_json().unwrap()["layout"]["C4Diagram"].clone())
+                .unwrap();
+        let [_, outer, inner, sibling] = layout.boundaries.as_slice() else {
+            panic!("expected a root and three boundary records");
+        };
+        for boundary in [outer, inner, sibling] {
+            assert_eq!(boundary.alias, "outer");
+        }
+        assert!(inner.x >= outer.x && inner.y > outer.y);
+        assert!(inner.x + inner.width <= outer.x + outer.width + 1e-6);
+        assert!(sibling.x >= outer.x + outer.width || sibling.y >= outer.y + outer.height);
+        assert_eq!(layout.shapes.len(), 3);
+        for (shape, boundary) in layout.shapes.iter().zip([inner, sibling, sibling]) {
+            assert!(shape.x >= boundary.x && shape.y >= boundary.y);
+            assert!(shape.x + shape.width <= boundary.x + boundary.width + 1e-6);
+            assert!(shape.y + shape.height <= boundary.y + boundary.height + 1e-6);
+        }
+        let rendered = artifact
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let document = roxmltree::Document::parse(rendered.svg()).unwrap();
+        for label in [
+            "Outer",
+            "Inner",
+            "Sibling",
+            "Inner card",
+            "Sibling card",
+            "Reparented card",
+        ] {
+            assert_eq!(
+                document
+                    .descendants()
+                    .filter(|node| node.has_tag_name("text") && svg_text_content(*node) == label)
+                    .count(),
+                1,
+                "{prefix}{label}"
+            );
+        }
+        let backgrounds: Vec<_> = document
             .descendants()
-            .filter(|node| { node.has_tag_name("text") && svg_text_content(*node) == "B" })
-            .count(),
-        2
-    );
+            .filter(|node| node.attribute("class") == Some("c4-boundary-background"))
+            .map(|node| node.attribute("fill").unwrap())
+            .collect();
+        assert_eq!(backgrounds, ["#112233", "#224466", "#335577"]);
+    }
+}
+
+#[test]
+fn c4_typed_same_named_siblings_keep_distinct_layout_records() {
+    use merman_model::{
+        MermaidConfig, OperationControl,
+        families::c4::{C4Boundary, C4DiagramModel, C4LayoutConfig, C4Shape, C4Text},
+        presentation::{
+            AuthoredPresentationMetadata, PresentationContext, PresentationDiagram,
+            RenderSemanticModel,
+        },
+        resources::InputResourcePolicy,
+    };
+
+    let boundary = |label: &str, fill: &str| C4Boundary {
+        alias: "team".into(),
+        parent_boundary: "global".into(),
+        label: C4Text::String(label.into()),
+        bg_color: Some(fill.into()),
+        ..Default::default()
+    };
+    let shape = |alias: &str, parent: &str| C4Shape {
+        alias: alias.into(),
+        parent_boundary: parent.into(),
+        type_c4_shape: C4Text::String("system".into()),
+        label: C4Text::String(alias.into()),
+        ..Default::default()
+    };
+    let model = C4DiagramModel {
+        c4_type: "C4Context".into(),
+        title: None,
+        acc_title: None,
+        acc_descr: None,
+        wrap: false,
+        boundaries: vec![
+            C4Boundary {
+                alias: "global".into(),
+                ..Default::default()
+            },
+            boundary("First team", "#112233"),
+            boundary("Second team", "#335577"),
+        ],
+        shapes: vec![shape("First card", "team"), shape("Second card", "\u{0}2")],
+        layout: C4LayoutConfig {
+            c4_shape_in_row: 2.0,
+            c4_boundary_in_row: 2.0,
+        },
+        rels: Vec::new(),
+    };
+    for prefix in c4_layout_prefixes() {
+        let config = if prefix.is_empty() {
+            MermaidConfig::empty_object()
+        } else {
+            MermaidConfig::from_value(serde_json::json!({"layout": "shoal"}))
+        };
+        let input = PresentationDiagram::try_new(
+            AuthoredPresentationMetadata {
+                diagram_type: "c4".into(),
+                config: config.clone(),
+                effective_config: config,
+                title: None,
+            },
+            RenderSemanticModel::C4(model.clone()),
+            PresentationContext::None,
+            &InputResourcePolicy::default(),
+            &OperationControl::new(),
+        )
+        .unwrap()
+        .unwrap();
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let artifact = family::prepare(&input, &LayoutOptions::headless_svg_defaults(), session)
+            .unwrap_or_else(|err| panic!("{prefix}{err}"));
+        let layout: C4DiagramLayout =
+            serde_json::from_value(artifact.layout_json().unwrap()["layout"]["C4Diagram"].clone())
+                .unwrap();
+        let [_, first, second] = layout.boundaries.as_slice() else {
+            panic!("expected two team records and the root");
+        };
+        assert_eq!([first.alias.as_str(), second.alias.as_str()], ["team"; 2]);
+        assert!(second.x >= first.x + first.width || second.y >= first.y + first.height);
+        assert_eq!(layout.shapes.len(), 2);
+        for (shape, owner) in layout.shapes.iter().zip([first, second]) {
+            assert!(shape.x >= owner.x && shape.y >= owner.y);
+            assert!(shape.x + shape.width <= owner.x + owner.width + 1e-6);
+            assert!(shape.y + shape.height <= owner.y + owner.height + 1e-6);
+        }
+        let svg = artifact
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let document = roxmltree::Document::parse(svg.svg()).unwrap();
+        let fills: Vec<_> = document
+            .descendants()
+            .filter(|node| node.attribute("class") == Some("c4-boundary-background"))
+            .map(|node| node.attribute("fill").unwrap())
+            .collect();
+        assert_eq!(fills, ["#112233", "#335577"]);
+        for label in ["First team", "Second team", "First card", "Second card"] {
+            assert_eq!(
+                document
+                    .descendants()
+                    .filter(|node| node.has_tag_name("text") && svg_text_content(*node) == label)
+                    .count(),
+                1,
+                "{prefix}{label}"
+            );
+        }
+    }
+}
+
+#[test]
+fn c4_boundary_tree_rejects_cycles_and_limits_semantic_depth() {
+    let cycle = r#"C4Context
+Boundary(outer, "Outer") {
+  Boundary(inner, "Inner") {
+    System(app, "App")
+  }
+}
+UpdateElementStyle(outer, $parentBoundary="inner")
+"#;
+    let mut nested = String::from("C4Context\n");
+    for index in 0..10 {
+        nested.push_str(&format!("Boundary(b{index}, \"Layer {index}\") {{\n"));
+    }
+    nested.push_str("System(app, \"App\")\n");
+    nested.push_str(&"}\n".repeat(10));
+    let depth_limited = RenderResourcePolicy::unbounded_for_trusted_input()
+        .with_limit(ResourceLimitId::MaxModelNestingDepth, 8)
+        .unwrap();
+    for prefix in c4_layout_prefixes() {
+        assert!(matches!(
+            try_render_c4_svg_with_resource_policy(
+                &format!("{prefix}{cycle}"),
+                RenderResourcePolicy::unbounded_for_trusted_input(),
+            ),
+            Err(merman_render::Error::InvalidModel { message }) if message.contains("cycle")
+        ));
+        let source = format!("{prefix}{nested}");
+        assert!(matches!(
+            try_render_c4_svg_with_resource_policy(&source, depth_limited),
+            Err(merman_render::Error::ResourceLimitExceeded(error))
+                if error.limit == ResourceLimitId::MaxModelNestingDepth.as_str()
+                    && error.cause == ResourceLimitCause::Ceiling
+                    && error.phase == ResourceLimitPhase::LayoutModel
+                    && error.actual == 10
+                    && error.max == 8
+        ));
+        let exact = RenderResourcePolicy::unbounded_for_trusted_input()
+            .with_limit(ResourceLimitId::MaxModelNestingDepth, 10)
+            .unwrap();
+        assert!(try_render_c4_svg_with_resource_policy(&source, exact).is_ok());
+    }
+}
+
+#[test]
+fn c4_model_derived_svg_attributes_are_xml_escaped() {
+    let body = r#"C4Context
+System("app&api", "App")
+UpdateElementStyle("app&api", $typeC4Shape="R&D")
+"#;
+    for prefix in c4_layout_prefixes() {
+        let svg = render_c4_svg_with_environment(
+            &format!("{prefix}{body}"),
+            &RenderEnvironment::deterministic(),
+        );
+        let document = roxmltree::Document::parse(&svg).expect("valid C4 XML");
+        let node = document
+            .descendants()
+            .find(|node| {
+                node.attribute("class")
+                    .is_some_and(|class| class.split_whitespace().any(|class| class == "c4-R&D"))
+            })
+            .expect("decoded custom type class");
+        assert!(node.attribute("id").unwrap().ends_with("-app&api"));
+        if !prefix.is_empty() {
+            assert_eq!(node.attribute("data-id"), Some("app&api"));
+        }
+    }
 }
 
 #[test]
@@ -2888,8 +3146,7 @@ Rel(api, database, "Reads", "SQL")
 }
 
 #[test]
-fn c4_public_layout_and_svg_render_handle_deep_boundary_chain() {
-    let session = RenderEnvironment::deterministic().begin_session().unwrap();
+fn c4_public_layout_and_svg_render_handle_deep_boundary_chain_within_policy() {
     const DEPTH: usize = 1500;
     let source = deep_c4_boundary_chain(DEPTH);
 
@@ -2901,6 +3158,19 @@ fn c4_public_layout_and_svg_render_handle_deep_boundary_chain() {
     assert_eq!(parsed.metadata().diagram_type, "c4");
 
     let options = LayoutOptions::default();
+    let env = RenderEnvironment::deterministic();
+    assert!(matches!(
+        family::prepare(&parsed, &options, env.begin_session().unwrap()),
+        Err(merman_render::Error::ResourceLimitExceeded(error))
+            if error.limit == ResourceLimitId::MaxModelNestingDepth.as_str()
+                && error.phase == ResourceLimitPhase::LayoutModel
+                && error.actual == DEPTH
+                && error.max < DEPTH
+    ));
+    let policy = RenderResourcePolicy::interactive()
+        .with_limit(ResourceLimitId::MaxModelNestingDepth, DEPTH)
+        .unwrap();
+    let session = env.with_resource_policy(policy).begin_session().unwrap();
     let artifact = family::prepare(&parsed, &options, session)
         .expect("layout should not depend on recursive boundary traversal");
     let projection = artifact.layout_json().expect("serialize C4 layout");
@@ -3628,68 +3898,169 @@ fn c4_svg_preserves_db_accessibility_text() {
     }
 }
 
+#[test]
+fn c4_nested_boundary_text_uses_all_ancestors_unless_ink_is_authored() {
+    use merman_render::theme::Color;
+
+    let body = r##"C4Context
+Boundary(outer, "Outer") {
+  Boundary(middle, "Middle") {
+    Boundary(inner, "Inner") {
+      System(app, "App")
+    }
+  }
+  Boundary(explicit, "Authored Title") {
+    System(edge, "Edge")
+  }
+}
+UpdateElementStyle(outer, $bgColor="OUTER_FILL")
+UpdateElementStyle(middle, $bgColor="MIDDLE_FILL")
+UpdateElementStyle(inner, $bgColor="transparent", $descr="Details")
+UpdateElementStyle(explicit, $bgColor="none", $fontColor="#f59e0b")
+"##;
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br##"{"schema_version":2,"extends":"paper","roles":{"text.primary":"#444444"}}"##,
+            None,
+        )
+        .unwrap();
+    for prefix in c4_layout_prefixes() {
+        for (outer, middle, visible) in [
+            ("#444444", "none", "#444444"),
+            ("#ffffff", "#000000b3", "#4c4c4c"),
+        ] {
+            let source = format!(
+                "{prefix}{}",
+                body.replace("OUTER_FILL", outer)
+                    .replace("MIDDLE_FILL", middle)
+            );
+            let parsed = MermaidEngine::new()
+                .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+                .unwrap()
+                .unwrap();
+            let session = RenderEnvironment::deterministic()
+                .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+                .unwrap();
+            let artifact = family::prepare(
+                parsed.presentation(),
+                &LayoutOptions::headless_svg_defaults(),
+                session,
+            )
+            .unwrap();
+            let svg = artifact
+                .render_svg(&Default::default(), &Default::default())
+                .unwrap();
+            let doc = roxmltree::Document::parse(svg.svg()).unwrap();
+            let ink = |label: &str| {
+                doc.descendants()
+                    .find(|node| node.has_tag_name("text") && svg_text_content(*node) == label)
+                    .unwrap_or_else(|| panic!("missing boundary text {label}"))
+                    .attribute("fill")
+                    .unwrap()
+            };
+            let outer_ink = if outer == "#ffffff" {
+                "#444444"
+            } else {
+                "#ffffff"
+            };
+            for (label, background, expected_ink) in [
+                ("Outer", outer, outer_ink),
+                ("Middle", visible, "#ffffff"),
+                ("Inner", visible, "#ffffff"),
+                ("Details", visible, "#ffffff"),
+            ] {
+                let paint = Color::parse(ink(label)).unwrap();
+                let surface = Color::parse(background).unwrap();
+                assert_eq!(
+                    paint,
+                    Color::parse(expected_ink).unwrap(),
+                    "{prefix}{label}"
+                );
+                assert!(
+                    paint.contrast(surface) >= 4.5,
+                    "{prefix}{label}: {paint:?} over {surface:?}"
+                );
+            }
+            assert_eq!(ink("Authored Title"), "#f59e0b");
+        }
+    }
+}
+
 #[cfg(feature = "layout-shoal")]
 #[test]
-fn c4_authored_dark_boundary_adapts_title_ink_unless_font_color_authored() {
-    use merman_render::theme::Color;
-    use merman_theme_contract::v2::BuiltinPreset;
-
-    let source = r##"---
+fn c4_classic_shoal_tiny_cards_keep_distinct_birel_contacts() {
+    let source = r#"---
 config:
   layout: shoal
+  c4:
+    c4ShapePadding: 0
+    systemFontSize: 4
 ---
 C4Context
-System_Boundary(vault, "Dark Vault") {
-  System(a, "Core")
-}
-System_Boundary(explicit, "Authored Title") {
-  System(b, "Edge")
-}
-UpdateElementStyle(vault, $bgColor="#0f172a")
-UpdateElementStyle(explicit, $bgColor="#0f172a", $fontColor="#f59e0b")
-"##;
-    let parsed = MermaidEngine::new()
-        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
-        .unwrap()
-        .unwrap();
-    let theme = ThemeCompiler::new()
-        .compile_preset(BuiltinPreset::Paper, None)
-        .unwrap();
-    let session = RenderEnvironment::deterministic()
-        .begin_session_with_native_theme(NativeTheme::new(theme))
-        .unwrap();
-    let svg = family::prepare(
-        parsed.presentation(),
-        &LayoutOptions::headless_svg_defaults(),
-        session,
-    )
-    .unwrap()
-    .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
-    .unwrap()
-    .svg()
-    .to_owned();
-    let doc = roxmltree::Document::parse(&svg).unwrap();
-    let dark = Color::parse("#0f172a").unwrap();
-    let vault_title = doc
-        .descendants()
-        .find(|n| n.has_tag_name("text") && svg_text_content(*n) == "Dark Vault")
-        .expect("Dark Vault boundary title");
-    let vault_ink = Color::parse(vault_title.attribute("fill").unwrap()).unwrap();
+UpdateLayoutConfig($c4ShapeInRow="2")
+System(a, "A")
+System(b, "B")
+BiRel(a, b, "")
+BiRel(b, a, "")
+"#;
+    let options = LayoutOptions::headless_svg_defaults();
+    let short = layout_c4_with_options(source.split_once("BiRel(").unwrap().0, &options);
     assert!(
-        vault_ink.contrast(dark) >= 4.5,
-        "Dark Vault title ink {vault_ink:?} must contrast against {dark:?}"
+        short.shapes.iter().all(|card| card.height <= 24.0),
+        "{:?}",
+        short.shapes
     );
-    let explicit_title = doc
+    let layout = layout_c4_with_options(source, &options);
+    let [forward, backward] = layout.rels.as_slice() else {
+        panic!("expected two reverse relationships");
+    };
+    assert_eq!(layout.shapes[0].y, layout.shapes[1].y, "{layout:?}");
+    let right = layout.shapes[0].x + layout.shapes[0].width;
+    let left = layout.shapes[1].x;
+    for (point, face) in [
+        (&forward.start_point, right),
+        (&backward.end_point, right),
+        (&forward.end_point, left),
+        (&backward.start_point, left),
+    ] {
+        assert!(
+            (point.x - face).abs() < 1e-6,
+            "{point:?} is off face x={face}: {layout:?}"
+        );
+    }
+    for (first, reverse) in [
+        (&forward.start_point, &backward.end_point),
+        (&forward.end_point, &backward.start_point),
+    ] {
+        let separation = (first.x - reverse.x).hypot(first.y - reverse.y);
+        assert!(
+            separation >= 11.0 - 1e-6,
+            "overlapping terminal markers: {first:?}, {reverse:?}"
+        );
+    }
+    let svg = render_c4_svg_with_environment(source, &RenderEnvironment::deterministic());
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let shafts: Vec<_> = doc
         .descendants()
-        .find(|n| n.has_tag_name("text") && svg_text_content(*n) == "Authored Title")
-        .expect("Authored Title boundary title");
-    assert_eq!(explicit_title.attribute("fill"), Some("#f59e0b"));
+        .filter(|node| node.attribute("data-et") == Some("edge"))
+        .collect();
+    assert_eq!(shafts.len(), 2);
+    for shaft in shafts {
+        assert!(shaft.has_attribute("marker-start") && shaft.has_attribute("marker-end"));
+    }
 }
 
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn c4_shoal_cross_boundary_dense_birel_orders_both_route_cleanly() {
+    use base64::Engine as _;
+    use kurbo::{BezPath, Line, ParamCurve, Point, Rect};
+    use merman_render_core::{
+        LayoutPoint, svg_edge_parity::edge_path::shaft_contacts,
+        svg_output::cutout::segments_intersect_rect,
+    };
     use merman_theme_contract::v2::BuiltinPreset;
+    use std::collections::HashMap;
 
     let rels = [
         ("a", "c"),
@@ -3705,6 +4076,27 @@ fn c4_shoal_cross_boundary_dense_birel_orders_both_route_cleanly() {
     let theme = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, None)
         .unwrap();
+    let crossings = |path: &BezPath, rect: Rect| {
+        let corners = [
+            rect.origin(),
+            Point::new(rect.x1, rect.y0),
+            Point::new(rect.x1, rect.y1),
+            Point::new(rect.x0, rect.y1),
+        ];
+        let mut points: Vec<Point> = Vec::new();
+        for side in 0..4 {
+            let border = Line::new(corners[side], corners[(side + 1) % 4]);
+            for segment in path.segments() {
+                for hit in segment.intersect_line(border) {
+                    let point = segment.eval(hit.segment_t);
+                    if points.iter().all(|other| other.distance(point) > 1e-6) {
+                        points.push(point);
+                    }
+                }
+            }
+        }
+        points
+    };
     for reversed in [false, true] {
         let mut source = String::from(
             "---\nconfig:\n  layout: shoal\n  c4:\n    c4ShapePadding: 0\n    systemFontSize: 8\n---\n\
@@ -3718,12 +4110,12 @@ fn c4_shoal_cross_boundary_dense_birel_orders_both_route_cleanly() {
                  System(d, \"d\")\n\
                }\n",
         );
-        let iter: Vec<_> = if reversed {
+        let order: Vec<_> = if reversed {
             rels.into_iter().rev().collect()
         } else {
             rels.into_iter().collect()
         };
-        for (u, v) in iter {
+        for &(u, v) in &order {
             source.push_str(&format!("  BiRel({u}, {v}, \"\")\n"));
         }
         let parsed = MermaidEngine::new()
@@ -3733,16 +4125,256 @@ fn c4_shoal_cross_boundary_dense_birel_orders_both_route_cleanly() {
         let session = RenderEnvironment::deterministic()
             .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
             .unwrap();
-        let svg = family::prepare(
+        let artifact = family::prepare(
             parsed.presentation(),
             &LayoutOptions::headless_svg_defaults(),
             session,
         )
-        .unwrap_or_else(|err| panic!("reversed={reversed} failed: {err}"))
-        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
-        .unwrap()
-        .svg()
-        .to_owned();
-        assert!(svg.contains("<svg"), "reversed={reversed} missing svg");
+        .unwrap_or_else(|err| panic!("reversed={reversed} failed: {err}"));
+        let layout: C4DiagramLayout =
+            serde_json::from_value(artifact.layout_json().unwrap()["layout"]["C4Diagram"].clone())
+                .unwrap();
+        let svg = artifact
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let document = roxmltree::Document::parse(svg.svg()).unwrap();
+        let marker_defs: HashMap<_, _> = document
+            .descendants()
+            .filter(|node| node.has_tag_name("marker"))
+            .map(|node| (node.attribute("id").unwrap(), node))
+            .collect();
+        let shafts: Vec<_> = document
+            .descendants()
+            .filter(|node| node.attribute("data-et") == Some("edge"))
+            .collect();
+        assert_eq!(layout.rels.len(), order.len());
+        assert_eq!(shafts.len(), order.len());
+        let cards: HashMap<_, _> = layout
+            .shapes
+            .iter()
+            .map(|card| {
+                (
+                    card.alias.as_str(),
+                    (
+                        card.parent_boundary.as_str(),
+                        Rect::from_origin_size((card.x, card.y), (card.width, card.height)),
+                    ),
+                )
+            })
+            .collect();
+        let frames: HashMap<_, _> = layout
+            .boundaries
+            .iter()
+            .filter(|boundary| !boundary.parent_boundary.is_empty())
+            .map(|boundary| {
+                (
+                    boundary.alias.as_str(),
+                    Rect::from_origin_size(
+                        (boundary.x, boundary.y),
+                        (boundary.width, boundary.height),
+                    ),
+                )
+            })
+            .collect();
+        let mut contacts = HashMap::<_, ([Point; 2], Option<[Point; 2]>)>::new();
+        for (index, ((&(from, to), relation), shaft)) in
+            order.iter().zip(&layout.rels).zip(shafts).enumerate()
+        {
+            let id = format!("c4-rel-{index}");
+            let context = format!("{from} -> {to} reversed={reversed}");
+            assert_eq!(shaft.attribute("data-id"), Some(id.as_str()), "{context}");
+            assert_eq!(
+                (relation.from.as_str(), relation.to.as_str()),
+                (from, to),
+                "{context}"
+            );
+            let data = base64::engine::general_purpose::STANDARD
+                .decode(shaft.attribute("data-points").unwrap())
+                .unwrap();
+            let points: Vec<LayoutPoint> = serde_json::from_slice(&data).unwrap();
+            let [first, .., last] = points.as_slice() else {
+                panic!("{context}: missing canonical contacts");
+            };
+            let endpoints = [Point::new(first.x, first.y), Point::new(last.x, last.y)];
+            let path = BezPath::from_svg(shaft.attribute("d").unwrap()).unwrap();
+            let marker_carrier = shaft
+                .next_sibling_element()
+                .filter(|node| node.attribute("class") == Some("c4-relation-markers"));
+            for ((endpoint, alias), (attribute, tangent)) in
+                endpoints.into_iter().zip([from, to]).zip(
+                    ["marker-start", "marker-end"]
+                        .into_iter()
+                        .zip(shaft_contacts(path.segments())),
+                )
+            {
+                let (_, card) = cards[alias];
+                let perimeter = (endpoint.x - card.x0)
+                    .abs()
+                    .min((endpoint.x - card.x1).abs())
+                    .min((endpoint.y - card.y0).abs())
+                    .min((endpoint.y - card.y1).abs());
+                assert!(
+                    card.inflate(1e-6, 1e-6).contains(endpoint) && perimeter < 1e-6,
+                    "{context}: {endpoint:?} missed {alias}"
+                );
+                let marker = shaft
+                    .attribute(attribute)
+                    .or_else(|| marker_carrier?.attribute(attribute))
+                    .unwrap();
+                let def = marker_defs[marker
+                    .strip_prefix("url(#")
+                    .unwrap()
+                    .strip_suffix(')')
+                    .unwrap()];
+                assert_eq!(
+                    def.attribute("orient"),
+                    Some("auto-start-reverse"),
+                    "{context}"
+                );
+                let (reference, outward) = tangent.unwrap();
+                assert!(
+                    outward.dot(card.center() - reference) > 0.0,
+                    "{context}: {attribute} points away from {alias}"
+                );
+                assert!(
+                    (endpoint - reference).hypot() <= 3.0,
+                    "{context}: {attribute} floats off {alias}"
+                );
+            }
+            let stroke_outset = shaft
+                .attribute("stroke-width")
+                .unwrap()
+                .parse::<f64>()
+                .unwrap()
+                / 2.0;
+            for (&alias, &(_, card)) in &cards {
+                if alias != from && alias != to {
+                    assert!(
+                        !segments_intersect_rect(path.segments(), card, stroke_outset + 1.0),
+                        "{context}: shaft lacks clearance from {alias}"
+                    );
+                }
+            }
+            let from_group = cards[from].0;
+            let to_group = cards[to].0;
+            let border = (from_group != to_group).then(|| {
+                [from_group, to_group].map(|group| {
+                    let hits = crossings(&path, frames[group]);
+                    assert_eq!(
+                        hits.len(),
+                        1,
+                        "{context}: expected one crossing of {group}, got {hits:?}"
+                    );
+                    hits[0]
+                })
+            });
+            if let Some((opposite_contacts, opposite_border)) = contacts.get(&(to, from)) {
+                for (contact, opposite) in endpoints.into_iter().zip(opposite_contacts.iter().rev())
+                {
+                    assert!(
+                        contact.distance(*opposite) >= 10.0,
+                        "{context}: reverse marker contacts overlap"
+                    );
+                }
+                if let Some((border, opposite_border)) = border.zip(*opposite_border) {
+                    for (hit, opposite) in border.into_iter().zip(opposite_border.iter().rev()) {
+                        assert!(
+                            hit.distance(*opposite) > 3.0,
+                            "{context}: reverse boundary crossings overlap"
+                        );
+                    }
+                }
+            }
+            contacts.insert((from, to), (endpoints, border));
+        }
+    }
+}
+
+#[test]
+fn c4_dynamic_five_distinct_steps_keep_their_labels_and_arrow_directions() {
+    let body = r#"C4Dynamic
+Container(a, "Client")
+Container(b, "Gateway")
+Container(c, "Worker")
+Container(d, "Store")
+Rel(a, b, "Submit", "HTTPS")
+Rel_Back(b, a, "Acknowledge", "HTTP")
+BiRel(b, c, "Exchange", "RPC")
+Rel(c, d, "Persist", "SQL")
+Rel_Back(d, c, "Confirm", "Event")
+"#;
+    let steps = [
+        ("a", "b", "Submit", "HTTPS", [false, true]),
+        ("b", "a", "Acknowledge", "HTTP", [true, false]),
+        ("b", "c", "Exchange", "RPC", [true, true]),
+        ("c", "d", "Persist", "SQL", [false, true]),
+        ("d", "c", "Confirm", "Event", [true, false]),
+    ];
+    for prefix in c4_layout_prefixes() {
+        let source = format!("{prefix}{body}");
+        let layout = layout_c4_with_options(&source, &LayoutOptions::headless_svg_defaults());
+        let svg = render_c4_svg_with_environment(&source, &RenderEnvironment::deterministic());
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let shafts: Vec<_> = document
+            .descendants()
+            .filter(|node| {
+                if prefix.is_empty() {
+                    node.has_attribute("marker-start") || node.has_attribute("marker-end")
+                } else {
+                    node.attribute("data-et") == Some("edge")
+                }
+            })
+            .collect();
+        assert_eq!(layout.rels.len(), steps.len());
+        assert_eq!(shafts.len(), steps.len());
+        let mut visible_steps = document
+            .descendants()
+            .filter(|node| node.has_tag_name("text"))
+            .map(svg_text_content)
+            .filter(|label| {
+                label
+                    .split_once(": ")
+                    .is_some_and(|(ordinal, _)| ordinal.parse::<usize>().is_ok())
+            });
+        for (index, ((relation, shaft), (from, to, message, tech, arrows))) in
+            layout.rels.iter().zip(shafts).zip(steps).enumerate()
+        {
+            assert_eq!((relation.from.as_str(), relation.to.as_str()), (from, to));
+            let label = format!("{}: {message}", index + 1);
+            assert_eq!(relation.label.text, label);
+            assert_eq!(visible_steps.next().as_deref(), Some(label.as_str()));
+            let carrier = shaft
+                .next_sibling_element()
+                .filter(|node| node.attribute("class") == Some("c4-relation-markers"));
+            assert_eq!(
+                ["marker-start", "marker-end"].map(|attribute| {
+                    shaft.has_attribute(attribute)
+                        || carrier.is_some_and(|node| node.has_attribute(attribute))
+                }),
+                arrows,
+                "{prefix}{label}"
+            );
+            let caption = if prefix.is_empty() {
+                shaft.next_sibling_element().unwrap()
+            } else {
+                let id = format!("c4-rel-{index}");
+                document
+                    .descendants()
+                    .find(|node| {
+                        node.attribute("class") == Some("label")
+                            && node.attribute("data-id") == Some(id.as_str())
+                    })
+                    .unwrap()
+                    .children()
+                    .find(|node| node.has_tag_name("text"))
+                    .unwrap()
+            };
+            assert_eq!(svg_text_content(caption), label);
+            assert_eq!(
+                svg_text_content(caption.next_sibling_element().unwrap()),
+                format!("[{tech}]")
+            );
+        }
+        assert!(visible_steps.next().is_none());
     }
 }

@@ -4,7 +4,7 @@ use super::{
     Axis, BlockEdgeMarkerGeometry, BlockRectangleKind, BlockShapeBoundary, BlockShapeGeometry,
     ObstacleOwner, OperationLayoutWorkControl, Point, Rect, Result, RouteClearance, RoutePoint,
     Side, Vec2, WallSearch, across_coordinate, face_span, intersects, knot_point, minimum_pitch,
-    normal, opposite, route_paint, separation, to_point,
+    normal, opposite, route_paint, separation, shape_box, to_point,
 };
 use merman_layout_shoal::geom::Bounds;
 
@@ -35,8 +35,15 @@ impl Terminal {
         }
         let center = Point::new(shape.allocated.x, shape.allocated.y);
         let across = across.unwrap_or_else(|| across_coordinate(center, side));
-        let contact = to_point(&shape.face_contact(side, across)?);
+        let shape_bounds = shape_box(shape);
+        let base_contact = to_point(&shape.face_contact(side, across)?);
         let normal = normal(side);
+        let stroke_outset = if inward {
+            0.0
+        } else {
+            (bounds.x1 - shape_bounds.x1).max(0.0)
+        };
+        let contact = base_contact + normal * stroke_outset;
         if inward {
             let BlockShapeBoundary::Rectangle {
                 kind: BlockRectangleKind::Composite,
@@ -46,21 +53,21 @@ impl Terminal {
             else {
                 return None;
             };
-            let [lo, hi] = face_span(bounds, side);
+            let [lo, hi] = face_span(shape_bounds, side);
             let inset = radius + marker.map_or(0.0, |mark| mark.routing.width / 2.0) + margin;
             if !((lo + inset)..=(hi - inset)).contains(&across) {
                 return None;
             }
         } else if let Some(marker) = marker {
-            let [lo, hi] = face_span(bounds, side);
+            let [lo, hi] = face_span(shape_bounds, side);
             let inset = marker.routing.width / 2.0 + margin;
             let face = match side {
-                Side::Top | Side::Left => bounds.origin(),
-                Side::Bottom | Side::Right => Point::new(bounds.x1, bounds.y1),
+                Side::Top | Side::Left => shape_bounds.origin(),
+                Side::Bottom | Side::Right => Point::new(shape_bounds.x1, shape_bounds.y1),
             };
             // A marker can overhang the end of a flat face without entering its own outline.
             if !((lo + inset)..=(hi - inset)).contains(&across)
-                && (contact - face).dot(normal) < 0.0
+                && (base_contact - face).dot(normal) < 0.0
             {
                 return None;
             }

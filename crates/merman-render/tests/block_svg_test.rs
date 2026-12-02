@@ -1714,20 +1714,19 @@ fn block_detached_database_records_do_not_require_visible_html_labels() {
 }
 
 fn terminal_stroke(style: &str) -> Option<&str> {
-    style
-        .split(';')
-        .filter_map(|declaration| declaration.trim().split_once(':'))
-        .filter(|(property, _)| property.trim().eq_ignore_ascii_case("stroke"))
-        .map(|(_, value)| value.trim())
-        .next_back()
+    terminal_paint(style, "stroke")
 }
 
 fn terminal_fill(style: &str) -> Option<&str> {
+    terminal_paint(style, "fill")
+}
+
+fn terminal_paint<'a>(style: &'a str, property: &str) -> Option<&'a str> {
     style
         .split(';')
-        .filter_map(|declaration| declaration.trim().split_once(':'))
-        .filter(|(property, _)| property.trim().eq_ignore_ascii_case("fill"))
-        .map(|(_, value)| value.trim())
+        .filter_map(merman_render_core::mermaid_style::parse_style_declaration)
+        .filter(|declaration| declaration.property() == property)
+        .map(|declaration| declaration.value())
         .next_back()
 }
 
@@ -3544,4 +3543,66 @@ fn shoal_block_doublecircle_reserves_corner_clearance_inside_inner_ring() {
         padded >= tight + 3.5,
         "default padding inner ring radius {padded} must add corner clearance over zero-padding radius {tight}"
     );
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_block_zero_padding_thick_stroke_clears_ports_and_gutters() {
+    use merman_theme_contract::v2::BuiltinPreset;
+
+    let source = r#"---
+config:
+  layout: shoal
+  block:
+    padding: 0
+---
+block-beta
+  columns 3
+  A B C
+  D E F
+  A --> C
+  B --> D
+  B --> F
+  C --> D
+  style B stroke-width:12px
+  style E stroke-width:12px
+"#;
+
+    let classic_svg = render_block_svg_from_text(source);
+    let classic_doc = roxmltree::Document::parse(&classic_svg).unwrap();
+    let classic_edges = classic_doc
+        .descendants()
+        .filter(|n| n.has_tag_name("path") && n.attribute("data-et") == Some("edge"))
+        .count();
+    assert_eq!(classic_edges, 4, "all four edges must route under classic");
+
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    for preset in [BuiltinPreset::Studio, BuiltinPreset::Tokyo] {
+        let theme = ThemeCompiler::new()
+            .compile_preset(preset, None)
+            .expect("compile builtin preset");
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme))
+            .unwrap();
+        let rendered = family::prepare(
+            parsed.presentation(),
+            &LayoutOptions::headless_svg_defaults(),
+            session,
+        )
+        .expect("zero-padding thick-stroke Block diagram must route cleanly")
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap();
+        let doc = roxmltree::Document::parse(rendered.svg()).unwrap();
+        let edge_count = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("path") && n.attribute("data-et") == Some("edge"))
+            .count();
+        assert_eq!(
+            edge_count, 4,
+            "all four edges must route under {preset:?} preset"
+        );
+    }
 }

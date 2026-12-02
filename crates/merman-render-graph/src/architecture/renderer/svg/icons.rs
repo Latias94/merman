@@ -7,6 +7,15 @@ use merman_render_core::resources::OperationWorkMeter;
 
 use super::{SvgOutput, fmt_into};
 
+const BUILTIN_PACKAGE: &str = "mermaid-architecture";
+
+fn bare_builtin_icon_name(name: &str) -> &str {
+    match name.split_once(':') {
+        Some((BUILTIN_PACKAGE, bare)) => bare,
+        _ => name,
+    }
+}
+
 fn rewrite_builtin_icon_ids(
     body: &'static str,
     scope: IconIdScope,
@@ -24,7 +33,7 @@ pub(super) fn arch_icon_body(name: &str) -> &'static str {
     //
     // Note: SVG DOM parity checks ignore `style` attributes, but we keep the upstream bodies as-is
     // to preserve element structure and any stable non-style attributes (e.g. `id`).
-    match name {
+    match bare_builtin_icon_name(name) {
         "database" => {
             r#"<g><rect width="80" height="80" style="fill: #087ebf; stroke-width: 0px;"/><path id="b" data-name="4" d="m20,57.86c0,3.94,8.95,7.14,20,7.14s20-3.2,20-7.14" style="fill: none; stroke: #fff; stroke-miterlimit: 10; stroke-width: 2px;"/><path id="c" data-name="3" d="m20,45.95c0,3.94,8.95,7.14,20,7.14s20-3.2,20-7.14" style="fill: none; stroke: #fff; stroke-miterlimit: 10; stroke-width: 2px;"/><path id="d" data-name="2" d="m20,34.05c0,3.94,8.95,7.14,20,7.14s20-3.2,20-7.14" style="fill: none; stroke: #fff; stroke-miterlimit: 10; stroke-width: 2px;"/><ellipse id="e" data-name="1" cx="40" cy="22.14" rx="20" ry="7.14" style="fill: none; stroke: #fff; stroke-miterlimit: 10; stroke-width: 2px;"/><line x1="20" y1="57.86" x2="20" y2="22.14" style="fill: none; stroke: #fff; stroke-miterlimit: 10; stroke-width: 2px;"/><line x1="60" y1="57.86" x2="60" y2="22.14" style="fill: none; stroke: #fff; stroke-miterlimit: 10; stroke-width: 2px;"/></g>"#
         }
@@ -51,7 +60,7 @@ pub(super) fn arch_icon_body(name: &str) -> &'static str {
 }
 
 fn arch_icon_body_has_internal_ids(name: &str) -> bool {
-    matches!(name, "database")
+    bare_builtin_icon_name(name) == "database"
 }
 
 pub(super) fn arch_icon_needs_id_scope(icon_name: &str, has_registry: bool) -> bool {
@@ -115,7 +124,7 @@ pub(super) fn write_arch_icon_svg_with_registry(
                 icon_name,
                 width_px: icon_size_px,
                 height_px: icon_size_px,
-                fallback_prefix: Some("mermaid-architecture"),
+                fallback_prefix: Some(BUILTIN_PACKAGE),
                 id_scope,
                 effective_config: resources.effective_config,
                 work_meter: resources.work_meter,
@@ -174,6 +183,22 @@ mod tests {
         assert!(arch_icon_needs_id_scope("server", true));
         assert!(!arch_icon_needs_id_scope("server", false));
         assert!(!arch_icon_needs_id_scope("blank", false));
+    }
+
+    #[test]
+    fn explicit_builtin_package_uses_the_same_icons_and_scopes_as_bare_names() {
+        for name in ["server", "database"] {
+            let prefixed = format!("mermaid-architecture:{name}");
+            let render = |icon| {
+                let mut svg = String::new();
+                let scope = arch_icon_needs_id_scope(icon, false)
+                    .then(|| icon_id_scope_for_test("builtin"));
+                write_arch_icon_svg(&mut svg, icon, 80.0, scope, None).unwrap();
+                svg
+            };
+            assert_eq!(render(&prefixed), render(name));
+        }
+        assert_eq!(arch_icon_body("other:server"), arch_icon_body("unknown"));
     }
 
     #[test]

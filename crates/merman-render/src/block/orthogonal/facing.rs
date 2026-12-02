@@ -31,9 +31,10 @@ pub(super) fn place(
     (clearance, padding): (RouteClearance, f64),
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
-    let margin = clearance.margin;
     work.charge_adapter(work.checked_mul(placements.len(), 2)?)?;
     let shapes = &layout.shape_geometries;
+    let fixed_count = walls.len();
+    let fixed = WallSearch::build(walls, work)?;
     let mut groups: HashMap<[u32; 2], LaneGroup> = work.try_hash_map(placements.len())?;
     let mut facing = work.try_vec_with_capacity(placements.len())?;
     for &placement in placements {
@@ -57,6 +58,7 @@ pub(super) fn place(
         let occurrence = placement.occurrence;
         let edge = &model.edges[occurrence];
         let label = layout.edges[placement.index].label.as_ref();
+        let search = WallSearch::with_index(&walls[..fixed_count], &fixed);
         let result = if let Some(facing) = facing {
             let group = groups.get_mut(&facing.nodes).unwrap();
             let result = facing.route(
@@ -65,7 +67,7 @@ pub(super) fn place(
                 label,
                 shapes,
                 bounds,
-                walls,
+                search,
                 reservations,
                 group,
                 clearance,
@@ -81,7 +83,7 @@ pub(super) fn place(
                 label,
                 shapes,
                 bounds,
-                walls,
+                search,
                 reservations,
                 clearance,
                 work,
@@ -98,7 +100,7 @@ pub(super) fn place(
         if let Some((route, caption)) = result {
             let mut route = route;
             route.reserved_shaft = true;
-            reservations.reserve(&route.request, margin, work)?;
+            reservations.reserve_route(&route, caption.as_ref(), clearance, work)?;
             work.charge_adapter(route.points.len())?;
             work.try_reserve_vec(walls, work.checked_add(route.points.len(), 3)?)?;
             walls.extend(route.shafts());
@@ -179,7 +181,7 @@ impl Facing {
         label: Option<&LayoutLabel>,
         shapes: &[BlockShapeGeometry],
         bounds: &[Rect],
-        walls: &[Wall],
+        walls: WallSearch<'_>,
         reserved: &Reservations,
         group: &LaneGroup,
         clearance: RouteClearance,
@@ -258,11 +260,15 @@ impl Facing {
         // A facing lane belongs to a single gap. Leave edges that skip over a block
         // to the general router, even if their captions could be seated above it.
         let corridor = Rect::from_points(knot_point(ends[0].contact), knot_point(ends[1].contact));
-        work.charge_adapter(walls.len())?;
-        if walls.iter().any(|wall| {
-            matches!(wall.owner, ObstacleOwner::Node(node) if !nodes.contains(&node))
-                && intersects(corridor, wall.rect.inflate(clearance.node, clearance.node))
-        }) {
+        if !walls.clear(
+            corridor,
+            clearance.node,
+            |wall| {
+                matches!(wall.owner, ObstacleOwner::Node(node) if !nodes.contains(&node))
+                    && intersects(corridor, wall.rect.inflate(clearance.node, clearance.node))
+            },
+            work,
+        )? {
             return Ok(None);
         }
 
@@ -325,9 +331,8 @@ impl Facing {
             if !clear_pair(&ends[0], &ends[1], margin) {
                 continue;
             }
-            let wall_search = WallSearch::scan(walls);
-            if !ends[0].clear(wall_search, nodes, clearance, 0.0, work)?
-                || !ends[1].clear(wall_search, [nodes[1], nodes[0]], clearance, 0.0, work)?
+            if !ends[0].clear(walls, nodes, clearance, 0.0, work)?
+                || !ends[1].clear(walls, [nodes[1], nodes[0]], clearance, 0.0, work)?
                 || !reserved.clear(&ends[0], nodes[0], margin, placement.stroke_width, work)?
                 || !reserved.clear(&ends[1], nodes[1], margin, placement.stroke_width, work)?
             {
@@ -339,94 +344,106 @@ impl Facing {
                 bridge,
                 rect(right, lane, right, shelf),
             ];
-            work.charge_adapter(walls.len())?;
-            if walls.iter().any(|wall| {
-                let pad = clearance.wall_pad(wall.owner, nodes);
-                !matches!(wall.owner, ObstacleOwner::Node(node) if nodes.contains(&node))
-                    && legs
-                        .iter()
-                        .any(|&leg| intersects(leg, wall.rect.inflate(pad, pad)))
-            }) || !reserved.clear_box(bridge.inflate(margin, margin), work)?
-                || !reserved.clear_box(legs[0].inflate(margin, margin), work)?
-                || !reserved.clear_box(legs[2].inflate(margin, margin), work)?
-            {
+            let envelope = legs[0].union(bridge).union(legs[2]);
+            if !walls.clear(
+                envelope,
+                clearance.node,
+                |wall| {
+                    let pad = clearance.wall_pad(wall.owner, nodes);
+                    !matches!(wall.owner, ObstacleOwner::Node(node) if nodes.contains(&node))
+                        && legs
+                            .iter()
+                            .any(|&leg| intersects(leg, wall.rect.inflate(pad, pad)))
+                },
+                work,
+            )? {
                 continue;
             }
-            let caption = if let Some((label, size)) = label.zip(label_size) {
-                let area = Rect::from_center_size((center, shelf), (size.x, size.y));
-                let mut limit = [left, right];
-                for slot in 0..2 {
-                    if let Some(extent) = strip_extent(
-                        shapes[slot],
-                        bounds[slot],
-                        sides[slot],
-                        [area.y0 - margin, area.y1 + margin],
-                        work,
-                    )? {
-                        let inset = extent + margin + size.x / 2.0;
-                        if slot == 0 {
-                            limit[0] = limit[0].max(inset);
-                        } else {
-                            limit[1] = limit[1].min(-inset);
+            let mut clear = true;
+            for leg in legs {
+                clear &= reserved.clear_box(leg.inflate(margin, margin), work)?;
+                if !clear {
+                    break;
+                }
+            }
+            if !clear {
+                continue;
+            }
+            let caption =
+                if let Some((label, size)) = label.zip(label_size) {
+                    let area = Rect::from_center_size((center, shelf), (size.x, size.y));
+                    let mut limit = [left, right];
+                    for slot in 0..2 {
+                        if let Some(extent) = strip_extent(
+                            shapes[slot],
+                            bounds[slot],
+                            sides[slot],
+                            [area.y0 - margin, area.y1 + margin],
+                            work,
+                        )? {
+                            let inset = extent + margin + size.x / 2.0;
+                            if slot == 0 {
+                                limit[0] = limit[0].max(inset);
+                            } else {
+                                limit[1] = limit[1].min(-inset);
+                            }
                         }
                     }
-                }
-                for (slot, end) in ends.iter().enumerate() {
-                    if let Some(marker) = end
-                        .marker_bounds()
-                        .map(|bounds| axis_rect(self.axis, bounds))
-                        && area.y0 < marker.y1 + margin
-                        && marker.y0 - margin < area.y1
-                    {
-                        if slot == 0 {
-                            limit[0] = limit[0].max(marker.x1 + margin + size.x / 2.0);
-                        } else {
-                            limit[1] = limit[1].min(marker.x0 - margin - size.x / 2.0);
+                    for (slot, end) in ends.iter().enumerate() {
+                        if let Some(marker) = end
+                            .marker_bounds()
+                            .map(|bounds| axis_rect(self.axis, bounds))
+                            && area.y0 < marker.y1 + margin
+                            && marker.y0 - margin < area.y1
+                        {
+                            if slot == 0 {
+                                limit[0] = limit[0].max(marker.x1 + margin + size.x / 2.0);
+                            } else {
+                                limit[1] = limit[1].min(marker.x0 - margin - size.x / 2.0);
+                            }
                         }
                     }
-                }
-                if shelf != lane {
-                    // Keep the caption clear of both transverse approaches to the shelf.
-                    let half = size.x / 2.0 + margin;
-                    limit[0] = limit[0].max(left + half);
-                    limit[1] = limit[1].min(right - half);
-                }
-                if limit[0] > limit[1] {
-                    continue;
-                }
-                // Keep the caption outside the full endpoint boxes when the gap permits.
-                // Narrow curved gaps can still fit the caption against the actual contour.
-                let mut preferred = limit;
-                if area.y0 - margin < bounds[0].y1 && bounds[0].y0 < area.y1 + margin {
-                    preferred[0] = preferred[0].max(bounds[0].x1 + margin + size.x / 2.0);
-                }
-                if area.y0 - margin < bounds[1].y1 && bounds[1].y0 < area.y1 + margin {
-                    preferred[1] = preferred[1].min(bounds[1].x0 - margin - size.x / 2.0);
-                }
-                let [lo, hi] = if preferred[0] <= preferred[1] {
-                    preferred
-                } else {
-                    limit
-                };
-                let seat = coordinates(Point::new(center.clamp(lo, hi), shelf));
-                let caption = LayoutLabel {
-                    x: seat.x,
-                    y: seat.y,
-                    ..label.clone()
-                };
-                let area = label_box(&caption).inflate(margin, margin);
-                work.charge_adapter(walls.len())?;
-                if walls.iter().any(|wall| {
+                    if shelf != lane {
+                        // Keep the caption clear of both transverse approaches to the shelf.
+                        let half = size.x / 2.0 + margin;
+                        limit[0] = limit[0].max(left + half);
+                        limit[1] = limit[1].min(right - half);
+                    }
+                    if limit[0] > limit[1] {
+                        continue;
+                    }
+                    // Keep the caption outside the full endpoint boxes when the gap permits.
+                    // Narrow curved gaps can still fit the caption against the actual contour.
+                    let mut preferred = limit;
+                    if area.y0 - margin < bounds[0].y1 && bounds[0].y0 < area.y1 + margin {
+                        preferred[0] = preferred[0].max(bounds[0].x1 + margin + size.x / 2.0);
+                    }
+                    if area.y0 - margin < bounds[1].y1 && bounds[1].y0 < area.y1 + margin {
+                        preferred[1] = preferred[1].min(bounds[1].x0 - margin - size.x / 2.0);
+                    }
+                    let [lo, hi] = if preferred[0] <= preferred[1] {
+                        preferred
+                    } else {
+                        limit
+                    };
+                    let seat = coordinates(Point::new(center.clamp(lo, hi), shelf));
+                    let caption = LayoutLabel {
+                        x: seat.x,
+                        y: seat.y,
+                        ..label.clone()
+                    };
+                    let area = label_box(&caption).inflate(margin, margin);
+                    if !walls.clear(area, 0.0, |wall| {
                     !matches!(wall.owner, ObstacleOwner::Node(node) if nodes.contains(&node))
                         && intersects(area, wall.rect)
-                }) || !reserved.clear_box(area, work)?
+                }, work)? || !reserved.clear_box(area, work)?
                 {
                     continue;
                 }
-                Some(caption)
-            } else {
-                None
-            };
+                    Some(caption)
+                } else {
+                    None
+                };
             let gap_knot = |along| {
                 let point = coordinates(Point::new(along, shelf));
                 RoutePoint::gap_boundary(point.x, point.y, self.axis)

@@ -387,14 +387,17 @@ pub(crate) fn layout_architecture_shoal(
 
         if let (Some(native), Some(width)) = (native, fit_width) {
             let fits = |sizing: GridSizing| {
-                let outer_stroke = binding
-                    .edge_stroke_outset()
-                    .max(binding.group_stroke_outset());
+                let group_stroke = binding.group_stroke_outset();
+                let (outer_stroke, group_outsets) = if model.edges.is_empty() {
+                    (0.0, [group_stroke; 2])
+                } else {
+                    (binding.edge_stroke_outset().max(group_stroke), [0.0; 2])
+                };
                 GridWidth {
                     painted: width,
                     outer_stroke,
                     routed_edge_stroke: 0.0,
-                    group_outsets: [0.0; 2],
+                    group_outsets,
                     service_ink: native.service_horizontal_ink(sizing.icon),
                     iconless_only: false,
                 }
@@ -953,7 +956,11 @@ fn layout_architecture_shoal_with_work(
     };
     let mut options = input.options_for(&graph);
     // Leave room for the marker lead and visible node clearance when using narrow gaps.
-    options.spacing.edge = (2.0 * edge_stroke_outset).max(8.5);
+    options.spacing.edge = if m == 0 {
+        8.5
+    } else {
+        (2.0 * edge_stroke_outset).max(8.5)
+    };
     options.spacing.end_label_across = label_clearance;
     let mut measured = project_input(&graph, &input, work)?;
     for edge in &mut measured.edges {

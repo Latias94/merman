@@ -3,10 +3,10 @@ use super::super::metrics::{
     architecture_create_text_middle_bbox_y_range_px,
 };
 use merman_model::families::architecture::{ArchitectureDiagramModel, ArchitectureEdgeModel};
-use merman_render_core::Bounds;
 use merman_render_core::svg_css::{scoped_svg_id, scoped_svg_url};
 use merman_render_core::text::TextMeasurer;
 use merman_render_core::theme_svg::marker::{CanonicalMarkerSpec, PositionedMarker};
+use merman_render_core::{Bounds, Error, LayoutPoint, Result, resources::OperationWorkMeter};
 use merman_theme_contract::v2::EdgeStyle;
 use std::borrow::Cow;
 
@@ -110,14 +110,15 @@ impl ArchitectureArrowPoints {
 }
 
 #[derive(Clone, Copy)]
-enum ArchitectureEdgeRoute {
+enum ArchitectureEdgeRoute<'a> {
     Straight,
     Curved,
     Orthogonal { first: (f64, f64), last: (f64, f64) },
     Segments,
+    Loop(&'a [LayoutPoint]),
 }
 
-impl ArchitectureEdgeRoute {
+impl ArchitectureEdgeRoute<'_> {
     fn resolve(
         edge: &ArchitectureEdgeModel,
         points: ArchitectureEdgePoints,
@@ -161,6 +162,10 @@ impl ArchitectureEdgeRoute {
             Self::Orthogonal { first, last } => (first, last),
             Self::Curved | Self::Segments => {
                 ((points.mid_x, points.mid_y), (points.mid_x, points.mid_y))
+            }
+            Self::Loop(knots) => {
+                let (first, last) = (&knots[0], &knots[knots.len() - 1]);
+                ((first.x, first.y), (last.x, last.y))
             }
         }
     }
@@ -258,7 +263,8 @@ fn write_architecture_edge_path(
     diagram_id: SvgDiagramId<'_>,
     edge: &ArchitectureEdgeModel,
     points: ArchitectureEdgePoints,
-    route: ArchitectureEdgeRoute,
+    route: ArchitectureEdgeRoute<'_>,
+    occurrence: usize,
 ) {
     out.push_str(r#"<path d="M "#);
     fmt_into(out, points.start_x);
@@ -286,12 +292,18 @@ fn write_architecture_edge_path(
             fmt_into(out, points.mid_y);
             out.push_str(" L");
         }
+        ArchitectureEdgeRoute::Loop(knots) => {
+            for knot in knots {
+                let _ = write!(out, " L{},{}", fmt(knot.x), fmt(knot.y));
+            }
+            out.push_str(" L");
+        }
     }
     fmt_into(out, points.end_x);
     out.push(',');
     fmt_into(out, points.end_y);
     out.push_str(r#" " class="edge" id=""#);
-    write_architecture_edge_id_attr(out, diagram_id, "L", &edge.lhs_id, &edge.rhs_id, 0);
+    write_architecture_edge_id_attr(out, diagram_id, "L", &edge.lhs_id, &edge.rhs_id, occurrence);
     out.push('"');
     out.push_str("/>");
 }
@@ -354,7 +366,7 @@ fn architecture_dir_unit(dir: char) -> (f64, f64) {
 fn native_arrows(
     marker: CanonicalMarkerSpec,
     points: &mut ArchitectureEdgePoints,
-    route: &mut ArchitectureEdgeRoute,
+    route: &mut ArchitectureEdgeRoute<'_>,
     edge: &ArchitectureEdgeModel,
 ) -> [Option<PositionedMarker>; 2] {
     if edge.lhs_into != Some(true) && edge.rhs_into != Some(true) {
@@ -378,7 +390,7 @@ fn native_arrows(
                 points.mid_y = start.1.midpoint(end.1);
             }
         }
-        ArchitectureEdgeRoute::Straight => {}
+        ArchitectureEdgeRoute::Straight | ArchitectureEdgeRoute::Loop(_) => {}
     }
     let (start_lead, end_lead) = route.arrow_neighbors(*points);
     let trim = marker.routing().trim;
@@ -513,21 +525,31 @@ fn architecture_edge_label_plan(
     settings: &ArchitectureRenderSettings,
     text_measurer: &dyn TextMeasurer,
     classic: bool,
-) -> Option<ArchitectureEdgeLabelPlan<'static>> {
-    let label = edge
+    work_meter: &OperationWorkMeter,
+) -> Result<Option<ArchitectureEdgeLabelPlan<'static>>> {
+    let Some(label) = edge
         .title
         .as_deref()
         .map(str::trim)
-        .filter(|t| !t.is_empty())?;
-    let axis = match (is_arch_dir_x(edge.lhs_dir), is_arch_dir_x(edge.rhs_dir)) {
-        (true, true) => "X",
-        (false, false) => "Y",
+        .filter(|t| !t.is_empty())
+    else {
+        return Ok(None);
+    };
+    let self_loop = edge.lhs_id == edge.rhs_id;
+    let axis = match (
+        self_loop,
+        is_arch_dir_x(edge.lhs_dir),
+        is_arch_dir_x(edge.rhs_dir),
+    ) {
+        (true, _, _) | (_, true, true) => "X",
+        (_, false, false) => "Y",
         _ => "XY",
     };
 
-    let wrap_width = match axis {
-        "X" => (points.start_x - points.end_x).abs(),
-        "Y" => (points.start_y - points.end_y).abs() / 1.5,
+    let wrap_width = match (self_loop, axis) {
+        (true, _) => ARCHITECTURE_CREATE_TEXT_DEFAULT_WRAP_WIDTH_PX,
+        (_, "X") => (points.start_x - points.end_x).abs(),
+        (_, "Y") => (points.start_y - points.end_y).abs() / 1.5,
         _ => (points.start_x - points.end_x).abs() / 2.0,
     };
     let wrap_width = if wrap_width.is_finite() && wrap_width > 0.0 {
@@ -535,7 +557,13 @@ fn architecture_edge_label_plan(
     } else {
         ARCHITECTURE_CREATE_TEXT_DEFAULT_WRAP_WIDTH_PX
     };
-    let lines = wrap_svg_words_to_lines(label, wrap_width, text_measurer, &settings.text_style);
+    let lines = wrap_svg_words_to_lines(
+        label,
+        wrap_width,
+        text_measurer,
+        &settings.text_style,
+        |bytes| work_meter.charge_emit_work(bytes),
+    )?;
 
     let mut bbox_w = 0.0f64;
     let mut first_line_text = None;
@@ -654,21 +682,21 @@ fn architecture_edge_label_plan(
         ),
     };
 
-    Some(ArchitectureEdgeLabelPlan {
+    Ok(Some(ArchitectureEdgeLabelPlan {
         lines: Cow::Owned(lines),
         bounds,
         dominant_baseline,
         transform,
         #[cfg(feature = "layout-shoal")]
         backplate: None,
-    })
+    }))
 }
 
 enum ArchitectureShaft<'a> {
     Legacy(
         ArchitectureEdgePoints,
         &'a ArchitectureEdgeModel,
-        ArchitectureEdgeRoute,
+        ArchitectureEdgeRoute<'a>,
     ),
     #[cfg(feature = "layout-shoal")]
     Shoal(canonical::Shaft<'a>),
@@ -679,12 +707,18 @@ impl ArchitectureShaft<'_> {
         use kurbo::{Point, QuadBez, Shape};
 
         match self {
-            Self::Legacy(points, _, _) if classic => architecture_edge_segment_bounds(*points),
             Self::Legacy(points, _, route) => {
                 let start = (points.start_x, points.start_y);
                 let middle = (points.mid_x, points.mid_y);
                 let end = (points.end_x, points.end_y);
                 match route {
+                    ArchitectureEdgeRoute::Loop(knots) => Bounds::from_points(
+                        [start, end]
+                            .into_iter()
+                            .chain(knots.iter().map(|point| (point.x, point.y))),
+                    )
+                    .expect("loop route has endpoints"),
+                    _ if classic => architecture_edge_segment_bounds(*points),
                     ArchitectureEdgeRoute::Straight => Bounds::from_points([start, end]).unwrap(),
                     ArchitectureEdgeRoute::Orthogonal { first, last } => {
                         Bounds::from_points([start, *first, *last, end]).unwrap()
@@ -707,27 +741,25 @@ impl ArchitectureShaft<'_> {
         &self,
         out: &mut impl SvgOutput,
         diagram_id: SvgDiagramId<'_>,
-        ordinal: usize,
+        occurrence: usize,
         #[cfg(feature = "layout-shoal")] points_json: &mut Vec<u8>,
         #[cfg(feature = "layout-shoal")] points_base64: &mut String,
         #[cfg(feature = "layout-shoal")] clip_id: Option<&str>,
     ) -> merman_render_core::Result<()> {
         match self {
             Self::Legacy(points, edge, route) => {
-                write_architecture_edge_path(out, diagram_id, edge, *points, *route)
+                write_architecture_edge_path(out, diagram_id, edge, *points, *route, occurrence)
             }
             #[cfg(feature = "layout-shoal")]
             Self::Shoal(shaft) => shaft.write(
                 out,
                 diagram_id,
-                ordinal,
+                occurrence,
                 points_json,
                 points_base64,
                 clip_id,
             )?,
         }
-        #[cfg(not(feature = "layout-shoal"))]
-        let _ = ordinal;
         Ok(())
     }
 }
@@ -937,15 +969,64 @@ pub(super) fn push_architecture_edges<O: SvgOutput>(
                 )
             })
             .transpose()?;
+        let mut occurrences = rustc_hash::FxHashMap::<(&str, &str), usize>::default();
         for (edge_idx, edge) in model.edges.iter().enumerate() {
+            checkpoints.work_meter.charge_emit_work(
+                edge.lhs_id
+                    .len()
+                    .saturating_add(edge.rhs_id.len())
+                    .saturating_add(1),
+            )?;
+            let pair = (edge.lhs_id.as_str(), edge.rhs_id.as_str());
+            let occurrence = if let Some(count) = occurrences.get_mut(&pair) {
+                let occurrence = *count;
+                *count += 1;
+                occurrence
+            } else {
+                occurrences
+                    .try_reserve(1)
+                    .map_err(|_| Error::LayoutAllocationFailed {
+                        backend: "architecture",
+                    })?;
+                occurrences.insert(pair, 1);
+                0
+            };
             let legacy = || {
-                let mut points = edge_points(edge_idx, edge);
-                let mut route = ArchitectureEdgeRoute::resolve(edge, points, edge_style);
-                if !classic && let Some(title) = &edge.title {
-                    checkpoints.work_meter.charge_emit_work(title.len())?;
-                }
-                let label =
-                    architecture_edge_label_plan(edge, points, settings, text_measurer, classic);
+                let layout_loop = (edge.lhs_id == edge.rhs_id)
+                    .then(|| layout.edges.get(edge_idx))
+                    .flatten()
+                    .filter(|edge| edge.points.len() >= 4);
+                let (mut points, mut route) = if let Some(edge) = layout_loop {
+                    let start = &edge.points[0];
+                    let end = &edge.points[edge.points.len() - 1];
+                    let knots = &edge.points[1..edge.points.len() - 1];
+                    let middle = [&knots[(knots.len() - 1) / 2], &knots[knots.len() / 2]];
+                    (
+                        ArchitectureEdgePoints {
+                            start_x: start.x,
+                            start_y: start.y,
+                            mid_x: middle[0].x.midpoint(middle[1].x),
+                            mid_y: middle[0].y.midpoint(middle[1].y),
+                            end_x: end.x,
+                            end_y: end.y,
+                        },
+                        ArchitectureEdgeRoute::Loop(knots),
+                    )
+                } else {
+                    let points = edge_points(edge_idx, edge);
+                    (
+                        points,
+                        ArchitectureEdgeRoute::resolve(edge, points, edge_style),
+                    )
+                };
+                let label = architecture_edge_label_plan(
+                    edge,
+                    points,
+                    settings,
+                    text_measurer,
+                    classic,
+                    checkpoints.work_meter,
+                )?;
                 let arrows = if let Some(marker) = native_marker {
                     EdgeArrows::Native(marker, native_arrows(marker, &mut points, &mut route, edge))
                 } else {
@@ -1062,7 +1143,7 @@ pub(super) fn push_architecture_edges<O: SvgOutput>(
             shaft.write(
                 out,
                 diagram_id,
-                edge_idx,
+                occurrence,
                 #[cfg(feature = "layout-shoal")]
                 &mut points_json,
                 #[cfg(feature = "layout-shoal")]

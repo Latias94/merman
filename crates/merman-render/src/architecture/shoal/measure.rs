@@ -65,8 +65,9 @@ impl ArchitectureShoalText {
         let Some(source) = source.map(str::trim).filter(|s| !s.is_empty()) else {
             return Ok(None);
         };
-        work.charge_adapter(source.len())?;
-        let lines = wrap_svg_words_to_lines(source, wrap, measurer, style);
+        let lines = wrap_svg_words_to_lines(source, wrap, measurer, style, |bytes| {
+            work.charge_adapter(bytes)
+        })?;
         Ok(ink_bounds(&lines).map(|bounds| Self { lines, bounds }))
     }
 

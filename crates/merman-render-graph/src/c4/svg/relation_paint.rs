@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use kurbo::{ParamCurve, PathSeg, Rect, Vec2};
-use merman_model::config::MermaidThemeId;
 use merman_render_core::{
     Result,
     resources::OperationWorkMeter,
@@ -16,33 +15,15 @@ use merman_render_core::{
 use merman_theme_contract::v2::Color;
 
 use super::super::{
-    C4BoundaryLayout, C4RoutedRelation, SHAFT_CLEARANCE, theme::C4BoundaryBackground,
+    C4BoundaryLayout, C4RoutedRelation, SHAFT_CLEARANCE, boundary_tree::allocation_error,
+    theme::C4BoundaryBackground,
 };
 use super::{RelationInk, routed::ShaftGeometry};
-
-pub(super) fn classic_canvas(config: &serde_json::Value) -> Color {
-    config
-        .pointer("/themeVariables/background")
-        .and_then(serde_json::Value::as_str)
-        .and_then(literal_fill)
-        .unwrap_or_else(|| {
-            let dark = config
-                .get("theme")
-                .and_then(serde_json::Value::as_str)
-                .and_then(|theme| MermaidThemeId::parse(theme).ok())
-                .is_some_and(MermaidThemeId::is_dark);
-            if dark {
-                Color::rgb(51, 51, 51)
-            } else {
-                Color::rgb(255, 255, 255)
-            }
-        })
-}
 
 /// Backgrounds in their SVG paint order. A fully covering surface hides earlier paint.
 pub(super) struct BoundarySurfaces<'a> {
     canvas: Backdrop,
-    ancestors: HashMap<&'a str, Backdrop>,
+    ancestors: HashMap<usize, Backdrop>,
     surfaces: SurfaceStack<'a>,
     work: &'a OperationWorkMeter,
 }
@@ -60,14 +41,14 @@ impl<'a> BoundarySurfaces<'a> {
 
     pub(super) fn push(
         &mut self,
-        boundary: &'a C4BoundaryLayout,
+        index: usize,
+        parent: Option<usize>,
+        boundary: &C4BoundaryLayout,
         background: Option<&C4BoundaryBackground<'_>>,
     ) -> Result<()> {
         self.work.charge_emit_work(1)?;
-        let parent = self
-            .ancestors
-            .get(boundary.parent_boundary.as_str())
-            .copied()
+        let parent = parent
+            .and_then(|index| self.ancestors.get(&index).copied())
             .unwrap_or(self.canvas);
         let mut backdrop = parent;
         if let Some(background) = background {
@@ -90,7 +71,8 @@ impl<'a> BoundarySurfaces<'a> {
                 self.surfaces.push(rect.to_rounded_rect(radius), backdrop)?;
             }
         }
-        self.ancestors.insert(&boundary.alias, backdrop);
+        self.ancestors.try_reserve(1).map_err(allocation_error)?;
+        self.ancestors.insert(index, backdrop);
         Ok(())
     }
 
@@ -186,6 +168,7 @@ fn adapt_ink<'a>(ink: RelationInk<'a>, samples: &[Backdrop], minimum: f64) -> Re
 
 #[cfg(test)]
 mod tests {
+    use super::super::classic_canvas;
     use super::*;
 
     #[test]

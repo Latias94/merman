@@ -1,8 +1,11 @@
 use std::fmt::Write as _;
 
-use merman_model::families::block::BlockDiagramRenderModel;
+use indexmap::IndexMap;
+use merman_model::families::block::{BlockClassDef, BlockDiagramRenderModel};
+use merman_render_core::mermaid_style::parse_style_declaration;
+use merman_render_core::{Error, Result};
 
-use super::BlockDiagramLayout;
+use super::{BlockDiagramLayout, allocation_failed, try_vec};
 use merman_render_core::resources::{OperationWorkError, OperationWorkMeter};
 
 pub(super) fn is_font_key(key: &str) -> bool {
@@ -126,7 +129,8 @@ mod tests {
             ],
             &[],
             &indexmap::IndexMap::new(),
-        );
+        )
+        .unwrap();
         assert_eq!(
             binding.box_style,
             "fill:blue !important;stroke:var(--edge);"
@@ -155,7 +159,8 @@ mod tests {
                 ],
                 &[],
                 &indexmap::IndexMap::new(),
-            );
+            )
+            .unwrap();
             assert_eq!(binding.text_style, format!("{expected};color:#123456;"));
             assert_eq!(binding.svg_text_style, format!("{expected};fill:#123456;"));
             assert_eq!(
@@ -170,64 +175,10 @@ mod tests {
 #[derive(Debug)]
 pub(crate) struct BlockNodeTerminalBinding {
     pub(crate) box_style: String,
+    pub(crate) classic_box_style: String,
     pub(crate) text_style: String,
     pub(crate) svg_text_style: String,
     pub(crate) div_style_prefix: String,
-}
-
-impl BlockNodeTerminalBinding {
-    pub(crate) fn painted_stroke_width(
-        &self,
-        classes: &[String],
-        definitions: &indexmap::IndexMap<String, merman_model::families::block::BlockClassDef>,
-        default: f64,
-        work: &OperationWorkMeter,
-    ) -> Result<f64, OperationWorkError> {
-        use merman_render_core::mermaid_style::{
-            parse_safe_style_decl, parse_svg_number_or_px, visit_parsed_style_declarations,
-        };
-
-        let parse_width = |value: &str| parse_svg_number_or_px(value).filter(|width| *width >= 0.0);
-        let mut class_width = None;
-        if !definitions.is_empty() {
-            for class in ["node", "flowchart-label"]
-                .into_iter()
-                .chain(classes.is_empty().then_some("default"))
-                .chain(classes.iter().map(String::as_str))
-            {
-                work.charge_emit_work(1)?;
-                let Some((order, _, definition)) = definitions.get_full(class) else {
-                    continue;
-                };
-                if class_width.is_some_and(|(previous, _)| previous > order) {
-                    continue;
-                }
-                for raw in &definition.styles {
-                    work.charge_emit_work(raw.len().div_ceil(32))?;
-                    if let Some((key, value)) = parse_safe_style_decl(raw)
-                        && key.eq_ignore_ascii_case("stroke-width")
-                        && let Some(width) = parse_width(value)
-                    {
-                        class_width = Some((order, width));
-                    }
-                }
-            }
-        }
-        // Block class rules are important and apply to each painted shape primitive.
-        let mut width = class_width.map_or(default, |(_, width)| width);
-        if !self.box_style.is_empty() {
-            work.charge_emit_work(self.box_style.len().div_ceil(32))?;
-            visit_parsed_style_declarations(&self.box_style, |style| {
-                if style.property() == "stroke-width"
-                    && (class_width.is_none() || style.important())
-                    && let Some(inline) = parse_width(style.value())
-                {
-                    width = inline;
-                }
-            });
-        }
-        Ok(width)
-    }
 }
 
 #[cfg(feature = "layout-shoal")]
@@ -238,7 +189,7 @@ impl BlockNodeTerminalBinding {
         classes: &[String],
         definitions: &indexmap::IndexMap<String, merman_model::families::block::BlockClassDef>,
         work: &OperationWorkMeter,
-    ) -> Result<Option<&'static str>, OperationWorkError> {
+    ) -> std::result::Result<Option<&'static str>, OperationWorkError> {
         use merman_render_core::{
             mermaid_style::visit_parsed_style_declarations,
             theme_svg::edge_label_background::{adaptive_text_ink, literal_fill, literal_opacity},
@@ -282,7 +233,7 @@ impl BlockNodeTerminalBinding {
         definitions: &'a indexmap::IndexMap<String, merman_model::families::block::BlockClassDef>,
         work: &OperationWorkMeter,
         for_label: bool,
-    ) -> Result<Option<[Option<&'a str>; 3]>, OperationWorkError> {
+    ) -> std::result::Result<Option<[Option<&'a str>; 3]>, OperationWorkError> {
         use merman_render_core::mermaid_style::{
             parse_style_declaration, visit_parsed_style_declarations,
         };
@@ -327,10 +278,6 @@ impl BlockNodeTerminalBinding {
                 if let Some(slot) = properties.iter().position(|property| *property == key)
                     && class_paint[slot].is_none_or(|(previous, _)| order >= previous)
                 {
-                    if !for_label && style.important() {
-                        // Block's class writer appends its own priority flag.
-                        return Ok(None);
-                    }
                     class_paint[slot] = Some((order, style.value()));
                 }
             }
@@ -353,17 +300,73 @@ impl BlockNodeTerminalBinding {
 fn lower(
     styles: &[String],
     classes: &[String],
-    definitions: &indexmap::IndexMap<String, merman_model::families::block::BlockClassDef>,
-) -> BlockNodeTerminalBinding {
+    definitions: &IndexMap<String, BlockClassDef>,
+) -> Result<BlockNodeTerminalBinding> {
+    const BOX_KEYS: [&str; 7] = [
+        "fill",
+        "stroke",
+        "stroke-width",
+        "stroke-dasharray",
+        "opacity",
+        "fill-opacity",
+        "stroke-opacity",
+    ];
+    let mut class_shapes = [None; BOX_KEYS.len()];
+    let mut implicit_shapes = [false; BOX_KEYS.len()];
+    let mut ordered = [0; BOX_KEYS.len()];
+    let mut ordered_count = 0;
+    for class in classes {
+        let Some(definition) = definitions.get(class) else {
+            continue;
+        };
+        for raw in &definition.styles {
+            let raw = raw.trim().trim_end_matches(';').trim();
+            if let Some(declaration) = parse_style_declaration(raw)
+                && let Some(key) = BOX_KEYS
+                    .iter()
+                    .position(|&key| key == declaration.property())
+            {
+                if class_shapes[key].is_none() {
+                    ordered[ordered_count] = key;
+                    ordered_count += 1;
+                }
+                class_shapes[key] = Some((raw, declaration.important()));
+            }
+        }
+    }
+    for name in ["node", "flowchart-label"]
+        .into_iter()
+        .chain(classes.is_empty().then_some("default"))
+    {
+        let Some(definition) = definitions
+            .get(name)
+            .filter(|definition| definition.id == name)
+        else {
+            continue;
+        };
+        for raw in &definition.styles {
+            if let Some(declaration) = parse_style_declaration(raw)
+                && let Some(key) = BOX_KEYS
+                    .iter()
+                    .position(|&key| key == declaration.property())
+            {
+                implicit_shapes[key] = true;
+            }
+        }
+    }
     let mut box_style = String::new();
+    let mut classic_box_style = String::new();
     let mut text_style = String::new();
     let mut div_prefix = String::new();
     let mut svg_text_style = String::new();
     let fonts = source_font_styles(styles, classes, definitions);
-    let mut declarations = source_style_winners(styles)
-        .into_iter()
-        .map(|(raw, _)| raw.to_owned())
-        .collect::<Vec<_>>();
+    let winners = source_style_winners(styles);
+    let mut declarations = try_vec(winners.len().saturating_add(fonts.len()))?;
+    declarations.extend(
+        winners
+            .into_iter()
+            .map(|(raw, _)| std::borrow::Cow::Borrowed(raw)),
+    );
     for font in fonts {
         let parsed = merman_render_core::mermaid_style::parse_style_declaration(&font)
             .expect("prepared font declaration");
@@ -371,24 +374,37 @@ fn lower(
             merman_render_core::mermaid_style::parse_style_declaration(raw)
                 .is_some_and(|declaration| declaration.property() == parsed.property())
         }) {
-            *raw = font;
+            *raw = std::borrow::Cow::Owned(font);
         } else {
-            declarations.push(font);
+            declarations.push(std::borrow::Cow::Owned(font));
         }
     }
+    let mut direct_shapes = [None; BOX_KEYS.len()];
     for raw in &declarations {
         let parsed = merman_render_core::mermaid_style::parse_style_declaration(raw)
             .expect("prepared source declaration");
         let key = parsed.property();
-        if is_box_style_key(key) {
-            box_style.push_str(raw);
-            box_style.push(';');
+        if let Some(key) = BOX_KEYS.iter().position(|&property| property == key) {
+            if class_shapes[key].is_none() {
+                ordered[ordered_count] = key;
+                ordered_count += 1;
+            }
+            direct_shapes[key] = Some((raw.as_ref(), parsed.important()));
         }
         if !merman_render_core::mermaid_style::is_label_style_key(key) {
             continue;
         }
+        text_style
+            .try_reserve(raw.len().saturating_add(1))
+            .map_err(allocation_failed)?;
         text_style.push_str(raw);
         text_style.push(';');
+        svg_text_style
+            .try_reserve(raw.len().saturating_add(8))
+            .map_err(allocation_failed)?;
+        div_prefix
+            .try_reserve(raw.len().saturating_add(32))
+            .map_err(allocation_failed)?;
         if key == "color" {
             let value = parsed.source_value();
             let _ = write!(&mut svg_text_style, "fill:{value};");
@@ -405,40 +421,85 @@ fn lower(
         }
     }
 
-    BlockNodeTerminalBinding {
+    for &key in &ordered[..ordered_count] {
+        let from_class = class_shapes[key].is_some();
+        let (raw, important) = direct_shapes[key].or(class_shapes[key]).unwrap();
+        for (out, force_important) in [
+            (&mut box_style, from_class || implicit_shapes[key]),
+            (&mut classic_box_style, true),
+        ] {
+            let priority = if force_important && !important {
+                " !important"
+            } else {
+                ""
+            };
+            out.try_reserve(raw.len().saturating_add(priority.len()).saturating_add(1))
+                .map_err(allocation_failed)?;
+            out.push_str(raw);
+            out.push_str(priority);
+            out.push(';');
+        }
+    }
+
+    Ok(BlockNodeTerminalBinding {
         box_style,
+        classic_box_style,
         text_style,
         svg_text_style,
         div_style_prefix: div_prefix,
-    }
+    })
 }
 
 /// Lowered source declarations in layout node order.
 #[derive(Debug, Default)]
-pub struct BlockNodeBindings(Box<[Option<BlockNodeTerminalBinding>]>);
+pub struct BlockNodeBindings(Vec<BlockNodeTerminalBinding>);
 
 impl BlockNodeBindings {
     pub fn prepare(
         model: &BlockDiagramRenderModel,
         layout: &BlockDiagramLayout,
         work: &OperationWorkMeter,
-    ) -> Result<Self, OperationWorkError> {
+    ) -> Result<Self> {
         work.charge(layout.nodes.len())?;
-        let sources = super::resolve_block_node_sources(model);
-        let bindings = layout
-            .nodes
-            .iter()
-            .map(|node| {
-                work.charge(1)?;
-                Ok(sources
-                    .get(node.id.as_str())
-                    .map(|source| lower(source.styles, source.classes, &model.class_defs)))
-            })
-            .collect::<Result<_, OperationWorkError>>()?;
+        if layout.node_records.len() != layout.nodes.len() {
+            return Err(Error::InvalidModel {
+                message: "misaligned Block node bindings".into(),
+            });
+        }
+        let mut bindings = try_vec(layout.nodes.len())?;
+        for (&record, placed) in layout.node_records.iter().zip(&layout.nodes) {
+            let node = model
+                .block(record)
+                .filter(|node| node.id == placed.id)
+                .ok_or_else(|| Error::InvalidModel {
+                    message: format!("missing Block model record {record}"),
+                })?;
+            work.charge(
+                1usize
+                    .saturating_add(node.styles.len())
+                    .saturating_add(node.classes.len()),
+            )?;
+            for style in &node.styles {
+                work.charge(style.len().div_ceil(32))?;
+            }
+            for class in ["node", "flowchart-label"]
+                .into_iter()
+                .chain(node.classes.is_empty().then_some("default"))
+                .chain(node.classes.iter().map(String::as_str))
+            {
+                if let Some(definition) = model.class_defs.get(class) {
+                    work.charge(definition.styles.len())?;
+                    for style in &definition.styles {
+                        work.charge(style.len().div_ceil(32))?;
+                    }
+                }
+            }
+            bindings.push(lower(&node.styles, &node.classes, &model.class_defs)?);
+        }
         Ok(Self(bindings))
     }
 
     pub(crate) fn get(&self, node_index: usize) -> Option<&BlockNodeTerminalBinding> {
-        self.0.get(node_index)?.as_ref()
+        self.0.get(node_index)
     }
 }

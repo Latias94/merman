@@ -1,6 +1,10 @@
+use indexmap::IndexMap;
 use merman_render_core::config::{
     ConfigLookup, FontFamilyPolicy, HandDrawnSeedPolicy, HtmlLabelsPolicy, ResolvedRootConfig,
     value_at,
+};
+use merman_render_core::{
+    Result, mermaid_style::parse_style_declaration, resources::OperationWorkMeter,
 };
 use serde_json::Value;
 use std::borrow::Cow;
@@ -10,11 +14,12 @@ pub(crate) struct BlockClassCssDeclarations {
     pub(crate) id: String,
     pub(crate) shape: Vec<(String, String)>,
     pub(crate) text: Vec<(String, String)>,
+    pub(crate) stroke_width: Option<Option<f64>>,
 }
 
 #[derive(Debug, Clone)]
 pub struct BlockCssThemeBinding {
-    pub(crate) class_definitions: Vec<BlockClassCssDeclarations>,
+    pub(crate) class_definitions: IndexMap<String, BlockClassCssDeclarations>,
     pub(crate) look_defs: Option<merman_render_core::svg_css::PreparedLookDefs>,
     pub(crate) text_color: String,
     pub(crate) node_text_color: String,
@@ -121,23 +126,56 @@ impl BlockCssThemeBinding {
 
     pub(crate) fn prepare_class_definitions(
         &mut self,
-        definitions: &indexmap::IndexMap<String, merman_model::families::block::BlockClassDef>,
-    ) {
-        let declarations = |styles: &[String]| {
-            styles
-                .iter()
-                .filter_map(|style| merman_render_core::mermaid_style::parse_safe_style_decl(style))
-                .map(|(key, value)| (key.to_owned(), value.to_owned()))
-                .collect()
+        definitions: &IndexMap<String, merman_model::families::block::BlockClassDef>,
+        work: &OperationWorkMeter,
+    ) -> Result<()> {
+        use super::{allocation_failed, try_string, try_vec};
+
+        work.charge(definitions.len())?;
+        for (key, definition) in definitions {
+            work.charge(
+                key.len().div_ceil(32)
+                    + definition.id.len().div_ceil(32)
+                    + definition.styles.len()
+                    + definition.text_styles.len(),
+            )?;
+            for style in definition.styles.iter().chain(&definition.text_styles) {
+                work.charge(style.len().div_ceil(32))?;
+            }
+        }
+        self.class_definitions
+            .try_reserve(definitions.len())
+            .map_err(allocation_failed)?;
+        let declarations = |styles: &[String], stroke_width: &mut Option<Option<f64>>| {
+            let mut declarations = try_vec(styles.len())?;
+            for raw in styles {
+                let Some(style) = parse_style_declaration(raw) else {
+                    continue;
+                };
+                if style.property() == "stroke-width" {
+                    *stroke_width = Some(style.svg_number_or_px().filter(|width| *width >= 0.0));
+                }
+                declarations.push((
+                    try_string(style.property_source())?,
+                    try_string(style.value())?,
+                ));
+            }
+            Ok::<_, super::Error>(declarations)
         };
-        self.class_definitions = definitions
-            .values()
-            .map(|definition| BlockClassCssDeclarations {
-                id: definition.id.clone(),
-                shape: declarations(&definition.styles),
-                text: declarations(&definition.text_styles),
-            })
-            .collect();
+        for (key, definition) in definitions {
+            work.checkpoint(merman_model::OperationPhase::Layout)?;
+            let mut stroke_width = None;
+            self.class_definitions.insert(
+                try_string(key)?,
+                BlockClassCssDeclarations {
+                    id: try_string(&definition.id)?,
+                    shape: declarations(&definition.styles, &mut stroke_width)?,
+                    text: declarations(&definition.text_styles, &mut None)?,
+                    stroke_width,
+                },
+            );
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -201,7 +239,7 @@ impl BlockCssThemeBinding {
             })
             .unwrap_or_default();
         Ok(Self {
-            class_definitions: Vec::new(),
+            class_definitions: IndexMap::new(),
             look_defs: Some(merman_render_core::svg_css::PreparedLookDefs::new(config)),
             text_color,
             node_text_color,
@@ -244,7 +282,14 @@ mod tests {
         definition.text_styles = vec!["COLOR:currentColor".into()];
         let definitions = indexmap::IndexMap::from([("branded".into(), definition)]);
         let mut binding = BlockCssThemeBinding::resolve(&serde_json::json!({})).unwrap();
-        binding.prepare_class_definitions(&definitions);
+        binding
+            .prepare_class_definitions(
+                &definitions,
+                &OperationWorkMeter::new(
+                    merman_render_core::resources::RenderResourcePolicy::unbounded_for_trusted_input(),
+                ),
+            )
+            .unwrap();
         let class = &binding.class_definitions[0];
         assert_eq!(class.id, "branded");
         assert_eq!(
@@ -252,10 +297,38 @@ mod tests {
             vec![
                 ("fill".into(), "red".into()),
                 ("stroke".into(), "var(--border)".into()),
-                ("fill".into(), "blue !important".into()),
+                ("fill".into(), "blue".into()),
             ]
         );
         assert_eq!(class.text, vec![("COLOR".into(), "currentColor".into())]);
+    }
+
+    #[test]
+    fn class_definitions_precharge_all_source_bytes_before_parsing() {
+        use merman_render_core::resources::{
+            RenderResourcePolicy, ResourceLimitId, ResourceLimitPhase,
+        };
+
+        let mut short = merman_model::families::block::BlockClassDef::new("short");
+        short.styles.push("fill:red".into());
+        let mut long = merman_model::families::block::BlockClassDef::new("long");
+        long.styles.push("x".repeat(16_384));
+        let definitions = IndexMap::from([("short".into(), short), ("long".into(), long)]);
+        let mut binding = BlockCssThemeBinding::resolve(&serde_json::json!({})).unwrap();
+        let work = OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 64)
+                .unwrap(),
+        );
+        let error = binding
+            .prepare_class_definitions(&definitions, &work)
+            .unwrap_err();
+        let merman_render_core::Error::ResourceLimitExceeded(error) = error else {
+            panic!("expected class source work rejection");
+        };
+        assert_eq!(error.limit, ResourceLimitId::MaxLayoutWorkUnits.as_str());
+        assert_eq!(error.phase, ResourceLimitPhase::LayoutModel);
+        assert!(binding.class_definitions.is_empty());
     }
 
     #[test]

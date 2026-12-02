@@ -1062,7 +1062,7 @@ fn architecture_shoal_paints_a_shared_crossbar_with_a_marked_leaf() {
     for index in 0..6 {
         let leaf_id = format!("leaf{index}");
         let path = element(&doc, "edge", &format!("edge-{index}"));
-        let id = format!("{diagram_id}-L_hub_{leaf_id}_{index}");
+        let id = format!("{diagram_id}-L_hub_{leaf_id}_0");
         assert!(path.has_tag_name("path"));
         assert_eq!(path.attribute("id"), Some(id.as_str()));
         assert!(
@@ -1139,6 +1139,23 @@ fn architecture_shoal_paints_a_shared_crossbar_with_a_marked_leaf() {
         }),
         "expected two edge paths to share a positive length of the crossbar"
     );
+}
+
+#[test]
+fn architecture_shoal_edge_ids_count_occurrences_per_ordered_pair() {
+    let (_, svg) = render(
+        "architecture-beta\nservice a(server)\nservice b(server)\n\
+         a:R --> L:b\nb:L --> R:a\na:R --> L:b\n",
+    );
+    let doc = Document::parse(&svg).unwrap();
+    let diagram_id = doc.root_element().attribute("id").unwrap();
+    for (index, suffix) in ["a_b_0", "b_a_0", "a_b_1"].into_iter().enumerate() {
+        let path = element(&doc, "edge", &format!("edge-{index}"));
+        assert_eq!(
+            path.attribute("id"),
+            Some(format!("{diagram_id}-L_{suffix}").as_str())
+        );
+    }
 }
 
 #[test]

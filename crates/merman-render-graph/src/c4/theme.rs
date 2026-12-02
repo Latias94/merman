@@ -1,9 +1,10 @@
-use std::collections::BTreeMap;
-
 use merman_model::{
-    config::MermaidThemeId, families::c4::C4Boundary, presentation::PresentationConfig,
+    config::MermaidThemeId, families::c4::C4DiagramModel, presentation::PresentationConfig,
 };
-use merman_theme_contract::v2::{Color, FamilyTheme};
+use merman_render_core::{Result, resources::OperationWorkMeter};
+use merman_theme_contract::v2::{Color, FamilyTheme, Paint};
+
+use super::C4BoundaryTree;
 
 const MERMAID_BOUNDARY_FILL: &str = "none";
 const MERMAID_BOUNDARY_STROKE: &str = "#444444";
@@ -34,16 +35,20 @@ pub(super) struct C4BoundaryBackground<'a> {
 /// Fill, stroke, and radius for the explicit boundaries rendered by C4.
 #[derive(Debug)]
 pub struct C4ClusterThemePlan {
-    boundaries: BTreeMap<Box<str>, C4BoundaryStyle>,
+    tree: C4BoundaryTree,
+    boundaries: Vec<Option<C4BoundaryStyle>>,
+    pub(super) theme_canvas: Option<Color>,
 }
 
 impl C4ClusterThemePlan {
     pub fn resolve(
         native: Option<&FamilyTheme>,
-        boundaries: &[C4Boundary],
+        model: &C4DiagramModel,
         config: &PresentationConfig,
         uses_shoal: bool,
-    ) -> Self {
+        work: &OperationWorkMeter,
+    ) -> Result<Self> {
+        let tree = C4BoundaryTree::new(model, work)?;
         let dark_shoal_stroke = if uses_shoal
             && native.is_none()
             && config
@@ -55,74 +60,91 @@ impl C4ClusterThemePlan {
         } else {
             None
         };
-        let mut styles: BTreeMap<Box<str>, C4BoundaryStyle> = boundaries
+        let owns =
+            |path: &str| config.explicit_config_owns_path(path) && config.get_str(path).is_some();
+        let native_colors = native.map(|theme| {
+            (
+                theme.roles.surface_container,
+                theme.roles.surface_container.to_string(),
+                theme.roles.stroke_border.to_string(),
+                theme.form.container_radius.to_string(),
+            )
+        });
+        let boundaries = model
+            .boundaries
             .iter()
-            .filter(|boundary| !boundary.parent_boundary.is_empty())
-            .map(|boundary| {
-                (
-                    boundary.alias.as_str().into(),
+            .enumerate()
+            .map(|(index, boundary)| {
+                (index != tree.root()).then(|| {
+                    let authored_fill = boundary.bg_color.as_deref().or_else(|| {
+                        (native.is_none() || owns("c4.boundary_bg_color"))
+                            .then(|| config.get_str("c4.boundary_bg_color"))
+                            .flatten()
+                    });
+                    let authored_stroke = boundary.border_color.as_deref().or_else(|| {
+                        (native.is_none() || owns("c4.boundary_border_color"))
+                            .then(|| config.get_str("c4.boundary_border_color"))
+                            .flatten()
+                    });
+                    let (fill, stroke, radius, theme_background) =
+                        if let Some((theme_fill, fill, stroke, radius)) = &native_colors {
+                            (
+                                authored_fill.unwrap_or(fill),
+                                authored_stroke.unwrap_or(stroke),
+                                radius.as_str(),
+                                authored_fill.is_none().then_some(*theme_fill),
+                            )
+                        } else {
+                            (
+                                authored_fill.unwrap_or(MERMAID_BOUNDARY_FILL),
+                                authored_stroke
+                                    .or(dark_shoal_stroke)
+                                    .unwrap_or(MERMAID_BOUNDARY_STROKE),
+                                MERMAID_BOUNDARY_RADIUS_PX,
+                                None,
+                            )
+                        };
                     C4BoundaryStyle {
-                        fill: boundary
-                            .bg_color
-                            .as_deref()
-                            .or_else(|| config.get_str("c4.boundary_bg_color"))
-                            .unwrap_or(MERMAID_BOUNDARY_FILL)
-                            .into(),
-                        stroke: boundary
-                            .border_color
-                            .as_deref()
-                            .or_else(|| config.get_str("c4.boundary_border_color"))
-                            .or(dark_shoal_stroke)
-                            .unwrap_or(MERMAID_BOUNDARY_STROKE)
-                            .into(),
-                        radius: MERMAID_BOUNDARY_RADIUS_PX.into(),
-                        theme_background: None,
-                    },
-                )
+                        fill: fill.into(),
+                        stroke: stroke.into(),
+                        radius: radius.into(),
+                        theme_background,
+                    }
+                })
             })
             .collect();
-        if let Some(theme) = native {
-            let fill = theme.roles.surface_container;
-            let fill_css = fill.to_string();
-            let stroke = theme.roles.stroke_border.to_string();
-            let radius = theme.form.container_radius.to_string();
-            let owns = |path: &str| {
-                config.explicit_config_owns_path(path) && config.get_str(path).is_some()
-            };
-            for boundary in boundaries {
-                let Some(style) = styles.get_mut(boundary.alias.as_str()) else {
-                    continue;
-                };
-                if boundary.bg_color.is_none() && !owns("c4.boundary_bg_color") {
-                    style.fill = fill_css.as_str().into();
-                    style.theme_background = Some(fill);
-                }
-                if boundary.border_color.is_none() && !owns("c4.boundary_border_color") {
-                    style.stroke = stroke.as_str().into();
-                }
-                style.radius = radius.as_str().into();
-            }
-        }
-        Self { boundaries: styles }
+        Ok(Self {
+            tree,
+            boundaries,
+            theme_canvas: native.and_then(|theme| match &theme.roles.canvas {
+                Paint::Solid(color) => Some(*color),
+                Paint::LinearGradient(_) => None,
+            }),
+        })
     }
 
-    pub fn boundary_tokens(&self, alias: &str) -> Option<(&str, &str, &str)> {
-        let style = self.boundaries.get(alias)?;
+    pub const fn tree(&self) -> &C4BoundaryTree {
+        &self.tree
+    }
+
+    pub fn boundary_tokens(&self, index: usize) -> Option<(&str, &str, &str)> {
+        let style = self.boundaries.get(index)?.as_ref()?;
         Some((&style.fill, &style.stroke, &style.radius))
     }
 
-    pub(crate) fn has_separate_background(&self, alias: &str) -> bool {
+    pub(crate) fn has_separate_background(&self, index: usize) -> bool {
         self.boundaries
-            .get(alias)
+            .get(index)
+            .and_then(Option::as_ref)
             .is_some_and(C4BoundaryStyle::has_separate_background)
     }
 
     pub(super) fn boundary_background(
         &self,
-        alias: &str,
+        index: usize,
         soften: bool,
     ) -> Option<C4BoundaryBackground<'_>> {
-        let style = self.boundaries.get(alias)?;
+        let style = self.boundaries.get(index)?.as_ref()?;
         let authored = style.theme_background.is_none();
         style
             .has_separate_background()
@@ -139,7 +161,7 @@ impl C4ClusterThemePlan {
     pub fn has_authored_background(&self) -> bool {
         use merman_render_core::theme_svg::edge_label_background::literal_fill;
 
-        self.boundaries.values().any(|style| {
+        self.boundaries.iter().flatten().any(|style| {
             style.theme_background.is_none()
                 && style.has_separate_background()
                 && literal_fill(&style.fill).is_some_and(|fill| fill.channels()[3] != 0)
@@ -148,16 +170,41 @@ impl C4ClusterThemePlan {
 
     pub(super) fn transparent_title_background(
         &self,
-        alias: &str,
+        index: usize,
         font_color: &str,
     ) -> Option<Color> {
-        let fill = self.boundaries.get(alias)?.theme_background?;
+        let fill = self.boundaries.get(index)?.as_ref()?.theme_background?;
         Some(readable_opaque_background(fill, literal_color(font_color)))
     }
 }
 
 pub(super) fn literal_color(value: &str) -> Option<Color> {
     merman_render_core::theme_svg::parse_css_to_color(value)
+}
+
+pub(super) fn classic_canvas(config: &serde_json::Value) -> Color {
+    config
+        .pointer("/themeVariables/background")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|fill| {
+            if fill.trim().eq_ignore_ascii_case("none") {
+                Some(Color::TRANSPARENT)
+            } else {
+                literal_color(fill)
+            }
+        })
+        .unwrap_or_else(|| {
+            let dark = config
+                .get("theme")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|theme| MermaidThemeId::parse(theme).ok())
+                .is_some_and(MermaidThemeId::is_dark);
+            if dark {
+                Color::rgb(51, 51, 51)
+            } else {
+                Color::rgb(255, 255, 255)
+            }
+        })
 }
 
 pub(super) fn readable_opaque_background(preferred: Color, ink: Option<Color>) -> Color {

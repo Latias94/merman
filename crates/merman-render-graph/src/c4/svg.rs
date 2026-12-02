@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use euclid::default::{Box2D, Point2D};
 use merman_model::{
     OperationPhase,
-    families::c4::{C4Boundary, C4DiagramModel, C4Relation, C4Shape},
+    families::c4::{C4DiagramModel, C4Relation},
     runtime::OperationContext,
 };
 #[cfg(feature = "layout-shoal")]
@@ -34,10 +34,13 @@ use merman_theme_contract::v2::EdgeLabelBackground;
 use merman_theme_contract::v2::{Color, EdgeStyle};
 
 use super::{
-    C4_ELEMENT_TYPES, C4_FRAMED_FRAME_WIDTH, C4_ROUNDED_RADIUS, C4_TECHNOLOGY_GAP, C4ConfigView,
-    C4DiagramLayout, C4Look, C4NativeStyle, C4NodeShape, C4PersonOutline, C4PreparedArtifact,
-    C4ShapeLayout, C4TextBlockLayout, C4TypographyThemePlan, c4_cap_radius, c4_node_shape,
-    c4_relation_markers, c4_relation_offset, c4_text_row_offset, geometry::C4TextRenderPlan,
+    C4_ELEMENT_TYPES, C4_FRAMED_FRAME_WIDTH, C4_ROUNDED_RADIUS, C4_TECHNOLOGY_GAP, C4BoundaryTree,
+    C4ConfigView, C4DiagramLayout, C4Look, C4NativeStyle, C4NodeShape, C4PersonOutline,
+    C4PreparedArtifact, C4ShapeLayout, C4TextBlockLayout, C4TypographyThemePlan,
+    boundary_tree::{allocation_error, try_vec_with_capacity},
+    c4_cap_radius, c4_node_shape, c4_relation_markers, c4_relation_offset, c4_text_row_offset,
+    geometry::C4TextRenderPlan,
+    theme::{classic_canvas, literal_color},
     typography::C4PreparedFont,
 };
 #[cfg(feature = "layout-shoal")]
@@ -47,9 +50,6 @@ use super::{C4PaintedShaft, C4RoutedGeometry, C4ShoalSvgRoutes, CLASSIC_SHAFT_OU
 mod relation_paint;
 #[cfg(feature = "layout-shoal")]
 mod routed;
-
-type C4SvgModelShape = C4Shape;
-type C4SvgModelBoundary = C4Boundary;
 
 // C4 diagram SVG renderer implementation (split from parity.rs).
 
@@ -66,95 +66,41 @@ enum C4PaintVisit {
     PaintBoundary(usize),
 }
 
-fn c4_paint_order(layout: &C4DiagramLayout) -> Result<Vec<C4PaintItem>> {
-    let mut shapes_by_parent: std::collections::HashMap<&str, Vec<usize>> =
-        std::collections::HashMap::new();
-    for (index, shape) in layout.shapes.iter().enumerate() {
-        shapes_by_parent
-            .entry(shape.parent_boundary.as_str())
-            .or_default()
-            .push(index);
-    }
-
-    let mut boundaries_by_parent: std::collections::HashMap<&str, Vec<usize>> =
-        std::collections::HashMap::new();
-    for (index, boundary) in layout.boundaries.iter().enumerate() {
-        boundaries_by_parent
-            .entry(boundary.parent_boundary.as_str())
-            .or_default()
-            .push(index);
-    }
-
-    let mut roots = layout
-        .boundaries
-        .iter()
-        .enumerate()
-        .filter_map(|(index, boundary)| boundary.parent_boundary.is_empty().then_some(index));
-    let Some(root) = roots.next() else {
-        return Err(Error::InvalidModel {
-            message: "c4: expected the implicit global boundary while painting".to_string(),
-        });
-    };
-    if roots.next().is_some() {
-        return Err(Error::InvalidModel {
-            message: "c4: expected exactly one implicit global boundary while painting".to_string(),
-        });
-    }
-
-    let mut order = Vec::with_capacity(layout.shapes.len() + layout.boundaries.len() - 1);
-    let mut painted_shapes = vec![false; layout.shapes.len()];
-    let mut visited_boundaries = vec![false; layout.boundaries.len()];
-    let mut stack = vec![C4PaintVisit::EnterBoundary(root)];
+fn c4_paint_order(
+    tree: &C4BoundaryTree,
+    layout: &C4DiagramLayout,
+    work: &OperationWorkMeter,
+) -> Result<Vec<C4PaintItem>> {
+    let root = tree.root();
+    let count = layout
+        .shapes
+        .len()
+        .saturating_add(layout.boundaries.len().saturating_sub(1).saturating_mul(2));
+    work.charge_emit_work(count)?;
+    let mut order = try_vec_with_capacity(count)?;
+    let mut stack = try_vec_with_capacity(layout.boundaries.len())?;
+    stack.push(C4PaintVisit::EnterBoundary(root));
 
     while let Some(visit) = stack.pop() {
         match visit {
             C4PaintVisit::EnterBoundary(index) => {
-                if std::mem::replace(&mut visited_boundaries[index], true) {
-                    return Err(Error::InvalidModel {
-                        message: format!(
-                            "c4: boundary {} is reachable more than once while painting",
-                            layout.boundaries[index].alias
-                        ),
-                    });
-                }
-
-                let boundary = &layout.boundaries[index];
                 if index != root {
                     order.push(C4PaintItem::BoundaryBackground(index));
                     stack.push(C4PaintVisit::PaintBoundary(index));
                 }
-                if let Some(children) = boundaries_by_parent.get(boundary.alias.as_str()) {
-                    stack.extend(
-                        children
-                            .iter()
-                            .rev()
-                            .copied()
-                            .map(C4PaintVisit::EnterBoundary),
-                    );
-                }
-                if let Some(shapes) = shapes_by_parent.get(boundary.alias.as_str()) {
-                    for &shape_index in shapes {
-                        painted_shapes[shape_index] = true;
-                        order.push(C4PaintItem::Shape(shape_index));
-                    }
-                }
+                stack.extend(
+                    tree.boundaries[index]
+                        .iter()
+                        .rev()
+                        .copied()
+                        .map(C4PaintVisit::EnterBoundary),
+                );
+                order.extend(tree.shapes[index].iter().copied().map(C4PaintItem::Shape));
             }
             C4PaintVisit::PaintBoundary(index) => {
                 order.push(C4PaintItem::Boundary(index));
             }
         }
-    }
-
-    if visited_boundaries.iter().any(|visited| !visited) {
-        return Err(Error::InvalidModel {
-            message: "c4: found an orphaned or cyclic boundary while painting".to_string(),
-        });
-    }
-    if painted_shapes.iter().any(|painted| !painted) {
-        return Err(Error::InvalidModel {
-            message: "c4: found a shape outside the global boundary tree while painting"
-                .to_string(),
-        });
     }
 
     Ok(order)
@@ -1244,10 +1190,9 @@ pub fn render_c4_diagram_svg_typed(
 
     let c4_cfg = C4ConfigView::new(effective_config);
     let look = c4_cfg.look();
-    let soften_boundary_surfaces = native.is_some()
-        && context
-            .canvas_background
-            .is_some_and(|color| color.channels()[3] == 0);
+    let canvas = context.canvas_background.or(cluster_theme.theme_canvas);
+    let soften_boundary_surfaces =
+        native.is_some() && canvas.is_some_and(|color| color.channels()[3] == 0);
     let [diagram_margin_x, diagram_margin_y] = {
         let padding = [c4_cfg.diagram_margin_x(), c4_cfg.diagram_margin_y()];
         #[cfg(feature = "layout-shoal")]
@@ -1419,15 +1364,16 @@ pub fn render_c4_diagram_svg_typed(
         write_c4_base_defs(&mut out, diagram_id)?;
     }
 
-    let mut shape_meta: std::collections::HashMap<&str, &C4SvgModelShape> =
-        std::collections::HashMap::new();
-    for s in &model.shapes {
-        shape_meta.insert(s.alias.as_str(), s);
-    }
-    let mut boundary_meta: std::collections::HashMap<&str, &C4SvgModelBoundary> =
-        std::collections::HashMap::new();
-    for b in &model.boundaries {
-        boundary_meta.insert(b.alias.as_str(), b);
+    context.work_meter.charge_emit_work(model.shapes.len())?;
+    let mut shape_aliases = std::collections::HashMap::new();
+    shape_aliases
+        .try_reserve(model.shapes.len())
+        .map_err(allocation_error)?;
+    for (index, shape) in model.shapes.iter().enumerate() {
+        context
+            .work_meter
+            .charge_emit_work(shape.alias.len().div_ceil(32))?;
+        shape_aliases.entry(shape.alias.as_str()).or_insert(index);
     }
     let hand_drawn_randomness = operation_randomness(
         context.operation,
@@ -1437,26 +1383,39 @@ pub fn render_c4_diagram_svg_typed(
         .resolve_or_zero(merman_render_core::config::HandDrawnSeedPolicy::JsonNumber),
         "render.c4.roughjs",
     );
+    let canvas = canvas.or_else(|| native.is_none().then(|| classic_canvas(effective_config)));
+    let tree = cluster_theme.tree();
+    let mut boundary_backdrops = if is_shoal || native.is_some() {
+        let count = layout.boundaries.len();
+        context.work_meter.charge_emit_work(count)?;
+        let mut backdrops = try_vec_with_capacity(count)?;
+        backdrops.resize(count, canvas.unwrap_or(Color::TRANSPARENT));
+        Some(backdrops)
+    } else {
+        None
+    };
     #[cfg(feature = "layout-shoal")]
-    let mut relation_surfaces = (is_shoal && cluster_theme.has_authored_background()).then(|| {
-        let canvas = context.canvas_background.or_else(|| {
-            native
-                .is_none()
-                .then(|| relation_paint::classic_canvas(effective_config))
-        });
-        relation_paint::BoundarySurfaces::new(canvas, context.work_meter)
-    });
+    let mut relation_surfaces = (is_shoal && cluster_theme.has_authored_background())
+        .then(|| relation_paint::BoundarySurfaces::new(canvas, context.work_meter));
 
-    for item in c4_paint_order(layout)? {
+    for item in c4_paint_order(tree, layout, context.work_meter)? {
         context.work_meter.checkpoint(OperationPhase::Emit)?;
         match item {
             C4PaintItem::BoundaryBackground(index) => {
                 let boundary = &layout.boundaries[index];
-                let background =
-                    cluster_theme.boundary_background(&boundary.alias, soften_boundary_surfaces);
+                let background = cluster_theme.boundary_background(index, soften_boundary_surfaces);
+                let parent = tree.parent(index);
+                if let (Some(backdrops), Some(parent)) = (&mut boundary_backdrops, parent) {
+                    let underlay = backdrops[parent];
+                    backdrops[index] = background.as_ref().map_or(underlay, |background| {
+                        literal_color(background.fill).map_or(Color::TRANSPARENT, |fill| {
+                            fill.composite(underlay, background.opacity)
+                        })
+                    });
+                }
                 #[cfg(feature = "layout-shoal")]
                 if let Some(surfaces) = &mut relation_surfaces {
-                    surfaces.push(boundary, background.as_ref())?;
+                    surfaces.push(index, parent, boundary, background.as_ref())?;
                 }
                 let Some(background) = background else {
                     continue;
@@ -1469,7 +1428,7 @@ pub fn render_c4_diagram_svg_typed(
                     escape_attr(background.fill),
                     fmt(boundary.width),
                     fmt(boundary.height),
-                    radius = background.radius,
+                    radius = escape_attr_display(background.radius),
                 );
                 if background.opacity < 1.0 {
                     let _ = write!(&mut out, r#" fill-opacity="{}""#, fmt(background.opacity));
@@ -1479,7 +1438,7 @@ pub fn render_c4_diagram_svg_typed(
             }
             C4PaintItem::Shape(index) => {
                 let s = &layout.shapes[index];
-                let meta = shape_meta.get(s.alias.as_str()).copied();
+                let meta = model.shapes.get(index);
                 let paint = text_paint
                     .element_paint(index)
                     .ok_or_else(|| Error::InvalidModel {
@@ -1495,12 +1454,15 @@ pub fn render_c4_diagram_svg_typed(
                 };
                 let node_shape = c4_node_shape(meta);
                 let classes = c4_shape_classes(s.type_c4_shape.as_str());
-                let disambiguated = reserved(&s.alias)
+                let duplicate = shape_aliases
+                    .get(s.alias.as_str())
+                    .is_some_and(|&first| first != index);
+                let disambiguated = (reserved(&s.alias) || duplicate)
                     .then(|| {
                         available_local_svg_id(
                             format!("c4-node-{index}"),
-                            shape_meta.len().saturating_add(a11y_suffixes.len()),
-                            |id| shape_meta.contains_key(id) || reserved(id),
+                            shape_aliases.len().saturating_add(a11y_suffixes.len()),
+                            |id| shape_aliases.contains_key(id) || reserved(id),
                             context.work_meter,
                         )
                     })
@@ -1512,7 +1474,7 @@ pub fn render_c4_diagram_svg_typed(
                     fmt(s.x + s.width / 2.0),
                     fmt(s.y + s.height / 2.0),
                     escape_attr_display(scoped_svg_id(diagram_id, node_id)),
-                    classes,
+                    escape_attr_display(&classes),
                 );
                 if look != C4Look::Classic {
                     let _ = write!(out, r#" data-look="{}""#, look.as_str());
@@ -1627,22 +1589,25 @@ pub fn render_c4_diagram_svg_typed(
             }
             C4PaintItem::Boundary(index) => {
                 let b = &layout.boundaries[index];
-                let meta = boundary_meta.get(b.alias.as_str()).copied();
+                let meta = model.boundaries.get(index);
+                let backdrop = boundary_backdrops
+                    .as_ref()
+                    .map_or(Color::TRANSPARENT, |colors| colors[index]);
                 let font_color =
                     text_paint
-                        .boundary_text_color(index)
+                        .boundary_text_color(index, backdrop)
                         .ok_or_else(|| Error::InvalidModel {
                             message: format!("c4: missing prepared boundary paint {}", b.alias),
                         })?;
                 let is_node_type = meta.and_then(|m| m.node_type.as_deref()).is_some();
                 let Some((fill_color, stroke_color, boundary_radius_attr)) =
-                    cluster_theme.boundary_tokens(&b.alias)
+                    cluster_theme.boundary_tokens(index)
                 else {
                     return Err(Error::InvalidModel {
                         message: format!("C4 cluster theme plan is missing boundary `{}`", b.alias),
                     });
                 };
-                let terminal_fill = if cluster_theme.has_separate_background(&b.alias) {
+                let terminal_fill = if cluster_theme.has_separate_background(index) {
                     "none"
                 } else {
                     fill_color
@@ -1697,8 +1662,8 @@ pub fn render_c4_diagram_svg_typed(
                         escape_attr(stroke_color),
                         fmt(b.width),
                         fmt(b.height),
-                        boundary_radius_attr,
-                        boundary_radius_attr,
+                        escape_attr_display(boundary_radius_attr),
+                        escape_attr_display(boundary_radius_attr),
                         fmt(stroke_width),
                     );
                 }
@@ -1736,7 +1701,7 @@ pub fn render_c4_diagram_svg_typed(
                 ];
                 if soften_boundary_surfaces
                     && let Some(fill) =
-                        cluster_theme.transparent_title_background(&b.alias, font_color)
+                        cluster_theme.transparent_title_background(index, font_color)
                     && let Some(plate) = if let Some(ink) = title_ink {
                         Some(ink)
                     } else {
@@ -1852,7 +1817,10 @@ pub fn render_c4_diagram_svg_typed(
                 .enumerate()
                 .filter_map(|(i, title)| {
                     let title = title.as_ref().filter(|title| title.struck)?;
-                    let ink = text_paint.boundary_text_color(i)?;
+                    let backdrop = boundary_backdrops
+                        .as_ref()
+                        .map_or(Color::TRANSPARENT, |colors| colors[i]);
+                    let ink = text_paint.boundary_text_color(i, backdrop)?;
                     (!is_transparent_paint(ink)).then_some(title.bounds)
                 });
             let holes = boxes.chain(titles);
