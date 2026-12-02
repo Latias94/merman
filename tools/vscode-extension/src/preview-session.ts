@@ -231,11 +231,11 @@ export class PreviewSession {
     retainSource = false,
     openDocuments: readonly vscode.TextDocument[] = [],
   ): PreviewSnapshot | undefined {
-    const preferred = this.resolvePreferredSource(visibleEditors);
+    const preferred = this.resolvePreferredSource(visibleEditors, { commit: true });
     if (!this.locked) {
       this.preferredEditorUri = undefined;
     }
-    const source = preferred ?? this.resolveSource(activeEditor, visibleEditors);
+    const source = preferred ?? this.resolveSource(activeEditor, visibleEditors, { commit: true });
     if (!source) {
       return this.locked || retainSource
         ? this.createSnapshotFromCurrentState(openDocuments, diagnosticsProvider)
@@ -281,9 +281,10 @@ export class PreviewSession {
   resolveSource(
     activeEditor: vscode.TextEditor | undefined,
     visibleEditors: readonly vscode.TextEditor[],
+    options: { commit?: boolean } = {},
   ): PreviewSourceResolution | undefined {
     if (!this.locked && activeEditor) {
-      const source = this.resolveEditorSource(activeEditor);
+      const source = this.resolveEditorSource(activeEditor, options);
       if (source) {
         return source;
       }
@@ -295,7 +296,7 @@ export class PreviewSession {
 
     for (const editor of visibleEditors) {
       if (editor.document.uri.toString() === this.lastPreviewEditorUri) {
-        const source = this.resolveEditorSource(editor);
+        const source = this.resolveEditorSource(editor, options);
         if (source) {
           return source;
         }
@@ -421,13 +422,23 @@ export class PreviewSession {
     return true;
   }
 
-  private resolveEditorSource(editor: vscode.TextEditor): PreviewSourceResolution | undefined {
+  private resolveEditorSource(
+    editor: vscode.TextEditor,
+    options: { commit?: boolean } = {},
+  ): PreviewSourceResolution | undefined {
     const { inputs } = getPreviewSourceSnapshot(editor.document);
     const editorUri = editor.document.uri.toString();
     if (this.selectedSource?.uri === editorUri) {
-      const selected = this.resolveSelectedInput(editor.document, inputs, this.selectedSource.identity);
+      const selected = this.resolveSelectedInput(
+        editor.document,
+        inputs,
+        this.selectedSource.identity,
+        options,
+      );
       if (selected) {
-        this.rememberResolvedSelectedInput(selected, editor.document.version);
+        if (options.commit) {
+          this.rememberResolvedSelectedInput(selected, editor.document.version);
+        }
         return {
           editor,
           inputs,
@@ -438,7 +449,9 @@ export class PreviewSession {
       if (this.locked) {
         return undefined;
       }
-      this.selectedSource = undefined;
+      if (options.commit) {
+        this.selectedSource = undefined;
+      }
     }
     const input = selectPreviewInput(inputs, { activeLine: editor.selection.active.line });
     return input ? { editor, inputs, input, selected: false } : undefined;
@@ -446,6 +459,7 @@ export class PreviewSession {
 
   private resolvePreferredSource(
     visibleEditors: readonly vscode.TextEditor[],
+    options: { commit?: boolean } = {},
   ): PreviewSourceResolution | undefined {
     if (this.locked || !this.preferredEditorUri) {
       return undefined;
@@ -453,7 +467,7 @@ export class PreviewSession {
 
     for (const editor of visibleEditors) {
       if (editor.document.uri.toString() === this.preferredEditorUri) {
-        const source = this.resolveEditorSource(editor);
+        const source = this.resolveEditorSource(editor, options);
         if (source) {
           return source;
         }
@@ -472,8 +486,11 @@ export class PreviewSession {
 
     const document = openDocuments.find((candidate) => candidate.uri.toString() === this.currentSnapshot!.documentUri);
     const inputs = document ? getPreviewSourceSnapshot(document).inputs : undefined;
+    const identity = this.selectedSource?.uri === this.currentSnapshot.documentUri
+      ? this.selectedSource.identity
+      : previewSourceIdentity(this.currentSnapshot.input);
     const updated = document && inputs
-      ? this.resolveSelectedInput(document, inputs, previewSourceIdentity(this.currentSnapshot.input))
+      ? this.resolveSelectedInput(document, inputs, identity, { commit: true })
       : null;
     const lockedSourceMissing = this.locked && this.currentSnapshot.input.kind === "markdown-fence" &&
       !updated && (!!document || this.currentSnapshot.lockedSourceMissing === true ||
@@ -559,6 +576,7 @@ export class PreviewSession {
     document: vscode.TextDocument,
     inputs: readonly PreviewInput[],
     identity: PreviewSourceIdentity,
+    options: { commit?: boolean } = {},
   ): PreviewInput | null {
     const tracked = this.trackedLockedMarkdownSource;
     if (
@@ -579,7 +597,7 @@ export class PreviewSession {
           candidate.sourceRange.endLine === tracked.sourceRange.endLine,
       ) ?? null
       : resolvePreviewInputIdentity(inputs, identity);
-    if (!input) {
+    if (!input && options.commit) {
       this.trackedLockedMarkdownSource = invalidateTrackedMarkdownSource(tracked, document.version);
     }
     return input;
