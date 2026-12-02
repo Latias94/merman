@@ -91,6 +91,11 @@ fn render_short_help_prioritizes_the_common_workflow() {
         "--theme-precedence",
         "--background",
         "--quiet",
+        "--scale",
+        "--config-file",
+        "--width",
+        "--height",
+        "--font-family",
     ] {
         assert!(
             short.contains(common),
@@ -104,6 +109,8 @@ fn render_short_help_prioritizes_the_common_workflow() {
         "--embedded-image-max-bytes",
         "--system-timing",
         "--allow-private-network",
+        "--font-max-bytes",
+        "--font-max-measurements",
     ] {
         assert!(
             !short.contains(advanced),
@@ -118,6 +125,81 @@ fn render_short_help_prioritizes_the_common_workflow() {
         short.contains("merman-cli render") && short.contains("--help"),
         "short help should end with a copyable example and long-help cue:\n{short}"
     );
+}
+
+#[cfg(all(feature = "svg", feature = "diagram-flowchart"))]
+#[test]
+fn render_font_family_is_a_site_default_that_frontmatter_can_override() {
+    let args = ["render", "-", "--font-family", "Site font"];
+    let output = run_with_stdin(&args, "flowchart LR\nA --> B\n");
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Site font"));
+
+    let source = "---\nconfig:\n  fontFamily: Diagram font\n---\nflowchart LR\nA --> B\n";
+    let override_output = run_with_stdin(&args, source);
+    let baseline = run_with_stdin(&["render", "-"], source);
+    assert!(override_output.status.success(), "{override_output:?}");
+    assert!(baseline.status.success(), "{baseline:?}");
+    assert_eq!(override_output.stdout, baseline.stdout);
+    assert!(String::from_utf8_lossy(&override_output.stdout).contains("Diagram font"));
+}
+
+#[cfg(feature = "icons")]
+#[test]
+fn icon_diagnostics_name_the_flags_for_each_command() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        temp.path().join("input.md"),
+        "```mermaid\nflowchart TD; A-->B;\n```\n",
+    )
+    .unwrap();
+    let cases = [
+        (vec!["render", "-"], "--icon-pack", "--icon-pack-source"),
+        (
+            vec!["mmdc", "-i", "-", "-o", "-"],
+            "--iconPacks",
+            "--iconPacksNamesAndUrls",
+        ),
+        #[cfg(feature = "markdown")]
+        (
+            vec!["batch", "input.md", "--output-dir", "out"],
+            "--icon-pack",
+            "--icon-pack-source",
+        ),
+    ];
+    for (args, package, source) in cases {
+        for (flag, value) in [(package, "@"), (source, "missing-separator")] {
+            let mut invocation = args.clone();
+            invocation.extend([flag, value]);
+            let output = support::run_with_stdin_in_dir(&invocation, "", Some(temp.path()));
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(2), "{stderr}");
+            assert!(stderr.contains(flag), "{stderr}");
+        }
+    }
+}
+
+#[cfg(all(feature = "pdf", feature = "ascii"))]
+#[test]
+fn pdf_option_conflict_names_the_canonical_unicode_format() {
+    let output = run_with_stdin(
+        &[
+            "render",
+            "-",
+            "--format",
+            "unicode",
+            "--pdf-filter-scale",
+            "2",
+        ],
+        "",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("not valid with --format unicode"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("--format txt"), "{stderr}");
 }
 
 #[test]

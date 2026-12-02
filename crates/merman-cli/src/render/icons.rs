@@ -1,6 +1,6 @@
 use crate::error::CliError;
-use crate::input::InputLimit;
-use crate::invocation::ResolvedIconSources;
+use crate::input::{InputLimit, InputReadError, ObservedSize};
+use crate::invocation::{IconFlagNames, ResolvedIconSources};
 use crate::io::read_named_bytes_file_controlled;
 use crate::resources::{ByteLedgerKind, CheckedBytes, CountLedgerKind, ResolvedResourcePolicy};
 use crate::runtime::NetworkService;
@@ -18,6 +18,7 @@ struct IconPackBodyLimits {
 
 pub(super) fn load_icon_registry(
     icon_sources: &ResolvedIconSources,
+    flags: IconFlagNames,
     resources: &ResolvedResourcePolicy,
     cwd: &Path,
     control: &merman::OperationControl,
@@ -28,7 +29,7 @@ pub(super) fn load_icon_registry(
     }
 
     validate_icon_source_count(icon_sources, resources)?;
-    let icon_packs = resolve_icon_pack_sources(icon_sources, cwd)?;
+    let icon_packs = resolve_icon_pack_sources(icon_sources, flags, cwd)?;
     let mut aggregate_bytes = resources.checked_bytes(ByteLedgerKind::AggregateIcons);
     let limits = resources.icons();
     #[cfg(feature = "network-icons")]
@@ -151,7 +152,7 @@ pub(crate) fn resolve_local_icon_paths(
     cwd: &Path,
 ) -> Result<Vec<PathBuf>, CliError> {
     let mut paths = Vec::new();
-    for pack in resolve_icon_pack_sources(icon_sources, cwd)? {
+    for pack in resolve_icon_pack_sources(icon_sources, icon_sources.flags, cwd)? {
         match pack.source {
             IconPackSource::LocalPath(path) => paths.push(path),
             #[cfg(feature = "network-icons")]
@@ -188,6 +189,7 @@ pub(crate) fn validate_icon_source_count(
 
 fn resolve_icon_pack_sources(
     icon_sources: &ResolvedIconSources,
+    flags: IconFlagNames,
     cwd: &Path,
 ) -> Result<Vec<ResolvedIconPackSource>, CliError> {
     let capacity = icon_sources
@@ -205,7 +207,7 @@ fn resolve_icon_pack_sources(
             let registration_name = if looks_like_path(icon_pack) {
                 None
             } else {
-                Some(icon_pack_package_prefix(icon_pack)?)
+                Some(icon_pack_package_prefix(icon_pack, flags.package)?)
             };
             resolved.push(ResolvedIconPackSource {
                 registration_name,
@@ -214,7 +216,7 @@ fn resolve_icon_pack_sources(
             continue;
         }
 
-        let prefix = icon_pack_package_prefix(icon_pack)?;
+        let prefix = icon_pack_package_prefix(icon_pack, flags.package)?;
         #[cfg(feature = "network-icons")]
         if icon_sources.allow_network {
             resolved.push(ResolvedIconPackSource {
@@ -225,14 +227,15 @@ fn resolve_icon_pack_sources(
         }
         #[cfg(not(feature = "network-icons"))]
         let _ = prefix;
-        return Err(missing_local_icon_pack_error(icon_pack));
+        return Err(missing_local_icon_pack_error(icon_pack, flags));
     }
 
     for named_source in &icon_sources.named_sources {
         let Some((prefix, source)) = named_source.split_once('#') else {
-            return Err(CliError::InvalidInput(
-                "invalid --iconPacksNamesAndUrls value; expected prefix#url".to_string(),
-            ));
+            return Err(CliError::InvalidInput(format!(
+                "invalid {} value; expected prefix#URL or prefix#icons.json",
+                flags.source
+            )));
         };
         let prefix = prefix.trim();
         let source = source.trim();
@@ -240,46 +243,50 @@ fn resolve_icon_pack_sources(
         // prevents a URL fragment from being misread as `prefix#local-path` and then echoed by a
         // filesystem diagnostic; the renderer builder remains the sole prefix-policy owner.
         if prefix.is_empty() || source.is_empty() || looks_like_path(prefix) {
-            return Err(CliError::InvalidInput(
-                "invalid --iconPacksNamesAndUrls value; expected a safe prefix and URL".to_string(),
-            ));
+            return Err(CliError::InvalidInput(format!(
+                "invalid {} value; expected a safe prefix and a URL or local JSON path",
+                flags.source
+            )));
         }
         resolved.push(ResolvedIconPackSource {
             registration_name: Some(prefix.to_string()),
-            source: icon_pack_source_from_cli(source, cwd)?,
+            source: icon_pack_source_from_cli(source, cwd, flags)?,
         });
     }
 
     Ok(resolved)
 }
 
-fn missing_local_icon_pack_error(icon_pack: &str) -> CliError {
+fn missing_local_icon_pack_error(icon_pack: &str, flags: IconFlagNames) -> CliError {
     #[cfg(feature = "network-icons")]
     {
         CliError::InvalidInput(format!(
-            "Icon pack `{icon_pack}` was not found in node_modules or as a local JSON path. Install it locally or pass --allow-network to fetch it from unpkg."
+            "Icon pack `{icon_pack}` from {} was not found in node_modules or as a local JSON path. Install it locally or pass --allow-network to fetch it from unpkg.",
+            flags.package
         ))
     }
 
     #[cfg(not(feature = "network-icons"))]
     {
         CliError::InvalidInput(format!(
-            "Icon pack `{icon_pack}` was not found in node_modules or as a local JSON path. Install it locally or build merman-cli with --features network-icons to fetch it from unpkg."
+            "Icon pack `{icon_pack}` from {} was not found in node_modules or as a local JSON path.\nhelp: {}",
+            flags.package,
+            network_icons_hint(flags)
         ))
     }
 }
 
-fn icon_pack_package_prefix(icon_pack: &str) -> Result<String, CliError> {
+fn icon_pack_package_prefix(icon_pack: &str, flag: &str) -> Result<String, CliError> {
     let icon_pack = icon_pack.trim().trim_end_matches('/');
     if !valid_npm_package_name(icon_pack) && !looks_like_path(icon_pack) {
         return Err(CliError::InvalidInput(format!(
-            "invalid --iconPacks value {icon_pack:?}; expected an npm package name or local JSON path"
+            "invalid {flag} value {icon_pack:?}; expected an npm package name or local JSON path"
         )));
     }
     let prefix = icon_pack.rsplit('/').next().unwrap_or(icon_pack).trim();
     if prefix.is_empty() || prefix.starts_with('@') {
         return Err(CliError::InvalidInput(format!(
-            "invalid --iconPacks value {icon_pack:?}; expected an Iconify package such as @iconify-json/logos"
+            "invalid {flag} value {icon_pack:?}; expected an Iconify package such as @iconify-json/logos"
         )));
     }
     Ok(prefix.to_string())
@@ -308,7 +315,11 @@ fn local_icon_pack_path(icon_pack: &str, cwd: &Path) -> Result<Option<PathBuf>, 
     Ok(None)
 }
 
-fn icon_pack_source_from_cli(source: &str, cwd: &Path) -> Result<IconPackSource, CliError> {
+fn icon_pack_source_from_cli(
+    source: &str,
+    cwd: &Path,
+    #[cfg_attr(feature = "network-icons", allow(unused_variables))] flags: IconFlagNames,
+) -> Result<IconPackSource, CliError> {
     if source.starts_with("http://") || source.starts_with("https://") {
         #[cfg(feature = "network-icons")]
         {
@@ -316,10 +327,10 @@ fn icon_pack_source_from_cli(source: &str, cwd: &Path) -> Result<IconPackSource,
         }
         #[cfg(not(feature = "network-icons"))]
         {
-            Err(CliError::InvalidInput(
-                "remote icon pack URLs require building merman-cli with --features network-icons"
-                    .to_string(),
-            ))
+            Err(CliError::InvalidInput(format!(
+                "remote icon pack URLs require network icon support\nhelp: {}",
+                network_icons_hint(flags)
+            )))
         }
     } else if source.starts_with("file:") {
         let path = file_url_to_path(source).ok_or_else(|| {
@@ -336,6 +347,14 @@ fn icon_pack_source_from_cli(source: &str, cwd: &Path) -> Result<IconPackSource,
             "icon pack URL scheme {scheme:?} is not supported; expected file, http, or https"
         )))
     }
+}
+
+#[cfg(not(feature = "network-icons"))]
+fn network_icons_hint(flags: IconFlagNames) -> String {
+    format!(
+        "run `cargo install merman-cli --locked --features network-icons`, use a prebuilt release binary, or pass {} prefix#icons.json for a local icon pack.",
+        flags.source
+    )
 }
 
 #[cfg(feature = "network-icons")]
@@ -377,7 +396,8 @@ fn read_icon_pack_source(
         IconPackSource::LocalPath(path) => {
             let limit =
                 effective_body_limit(body_limits.local, remaining, renderer_input_remaining);
-            read_named_bytes_file_controlled(path, "icon pack", limit, control)?
+            read_named_bytes_file_controlled(path, "icon pack", limit, control)
+                .map_err(|error| with_aggregate_icon_usage(error, aggregate_bytes))?
         }
         #[cfg(feature = "network-icons")]
         IconPackSource::RemoteUrl { url, .. }
@@ -408,6 +428,32 @@ fn read_icon_pack_source(
         .try_add(bytes.len() as u64)
         .map_err(resource_input_error)?;
     Ok(bytes)
+}
+
+fn with_aggregate_icon_usage(error: CliError, aggregate_bytes: &CheckedBytes) -> CliError {
+    let CliError::Input { role, mut error } = error else {
+        return error;
+    };
+    if let InputReadError::LimitExceeded {
+        resource,
+        actual,
+        limit,
+        limit_id,
+        ..
+    } = error.as_mut()
+        && *limit_id == crate::resources::CliResourceLimitId::MaxAggregateIconBytes.as_str()
+        && let Some(maximum) = aggregate_bytes.max()
+        && let Ok(maximum) = usize::try_from(maximum)
+    {
+        *resource = format!("total icon pack input (including {resource})");
+        *limit = maximum;
+        let total = actual.bytes().checked_add(aggregate_bytes.used());
+        *actual = match (*actual, total) {
+            (ObservedSize::Exact(_), Some(total)) => ObservedSize::Exact(total),
+            (_, total) => ObservedSize::AtLeast(total.unwrap_or(u64::MAX)),
+        };
+    }
+    CliError::Input { role, error }
 }
 
 fn looks_like_path(value: &str) -> bool {

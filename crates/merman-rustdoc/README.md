@@ -8,8 +8,6 @@ Render Mermaid diagrams as inline SVG while `cargo doc` runs. Generated rustdoc 
 
 > This guide and its dependency examples cover `merman-rustdoc 0.11.0`. See the [host guide](../../docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
 
-> The offline resource defaults and resource-budget options documented below are new in `0.8.0`. Published `0.8.0-alpha.7` uses the interactive 800,000-unit budget and does not expose these options.
-
 ## Quick Start
 
 Keep the renderer out of ordinary builds by making it an optional documentation dependency:
@@ -105,6 +103,11 @@ merman-cli rustdoc build --config merman-rustdoc.toml
 merman-cli rustdoc check --config merman-rustdoc.toml --quiet
 cargo doc --no-deps
 ```
+
+In current CLI builds, `build` and `check` accept `--resource-profile` and repeatable
+`--resource-limit ID=VALUE` overrides. Builds with `parallel-markdown` also accept `--jobs`.
+`check` lists stale and missing fragments without changing them. Run `merman-cli rustdoc build`
+to regenerate the bundle after fixing any reported chart errors.
 
 ```rust
 #![doc = include_str!(concat!(

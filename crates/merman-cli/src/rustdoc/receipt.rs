@@ -90,23 +90,37 @@ impl ExpectedRustdocBundle {
                 .parent()
                 .expect("the receipt path has a managed-root parent"),
         )?;
-        let actual_receipt = read_receipt(&self.receipt_path, resources, control)?;
-        let decoded = RustdocReceipt::decode(&actual_receipt, &self.receipt_path)?;
-        if decoded != self.receipt || actual_receipt != self.receipt_bytes {
-            return Err(CliError::rustdoc_stale(
+        let mut stale = Vec::new();
+        if let Some(actual_receipt) = read_receipt_optional(&self.receipt_path, resources, control)?
+        {
+            let decoded = RustdocReceipt::decode(&actual_receipt, &self.receipt_path)?;
+            if decoded != self.receipt || actual_receipt != self.receipt_bytes {
+                stale.push(CliError::rustdoc_stale(
+                    &self.receipt_path,
+                    receipt_difference(&self.receipt, &decoded),
+                ));
+            }
+        } else {
+            stale.push(CliError::rustdoc_stale(
                 &self.receipt_path,
-                receipt_difference(&self.receipt, &decoded),
+                "receipt is missing",
             ));
         }
 
         for fragment in self.generated.fragments() {
-            compare_managed_file(fragment.output(), fragment.bytes(), control)?;
+            match compare_managed_file(fragment.output(), fragment.bytes(), control) {
+                Err(error @ CliError::RustdocStale { .. }) => stale.push(error),
+                result => result?,
+            }
         }
         ensure_no_transaction_evidence(
             self.receipt_path
                 .parent()
                 .expect("the receipt path has a managed-root parent"),
         )?;
+        if !stale.is_empty() {
+            return Err(CliError::RustdocStaleBundle(stale));
+        }
         Ok(())
     }
 }
@@ -415,6 +429,7 @@ pub(crate) fn check(
     control: &merman::OperationControl,
     stderr: &SharedWriter,
     quiet: bool,
+    jobs: usize,
 ) -> Result<(), CliError> {
     ensure_no_transaction_evidence(config.output_root())?;
     let receipt_path = config.receipt_path();
@@ -422,7 +437,7 @@ pub(crate) fn check(
     if let Some(previous) = previous.as_ref() {
         previous.ensure_owner(config, &receipt_path)?;
     }
-    let generated = super::generate(config, resources, control, stderr)?;
+    let generated = super::generate(config, resources, control, stderr, jobs)?;
     let expected = ExpectedRustdocBundle::new(config, generated, resources)?;
     expected.check_disk(resources, control)?;
     super::document::verify_input_snapshots(config, expected.generated(), resources, control)?;
@@ -495,15 +510,6 @@ pub(super) fn decode_previous(
         ));
     }
     Ok(PreviousRustdocReceipt { receipt })
-}
-
-fn read_receipt(
-    path: &Path,
-    resources: &ResolvedResourcePolicy,
-    control: &merman::OperationControl,
-) -> Result<Vec<u8>, CliError> {
-    read_receipt_optional(path, resources, control)?
-        .ok_or_else(|| CliError::rustdoc_stale(path, "receipt is missing"))
 }
 
 fn read_receipt_optional(
@@ -926,7 +932,8 @@ mod tests {
         let config =
             super::super::config::load(&root.join("merman-rustdoc.toml"), &resources(), &control)
                 .unwrap();
-        let generated = super::super::generate(&config, &resources(), &control, &stderr()).unwrap();
+        let generated =
+            super::super::generate(&config, &resources(), &control, &stderr(), 1).unwrap();
         ExpectedRustdocBundle::new(&config, generated, &resources()).unwrap()
     }
 
@@ -964,7 +971,8 @@ mod tests {
             &control,
         )
         .unwrap();
-        let generated = super::super::generate(&config, &resources(), &control, &stderr()).unwrap();
+        let generated =
+            super::super::generate(&config, &resources(), &control, &stderr(), 1).unwrap();
         let mut limited = resources();
         limited.apply_override("max_config_bytes", 64).unwrap();
 
@@ -995,7 +1003,8 @@ mod tests {
             &control,
         )
         .unwrap();
-        let generated = super::super::generate(&config, &resources(), &control, &stderr()).unwrap();
+        let generated =
+            super::super::generate(&config, &resources(), &control, &stderr(), 1).unwrap();
         let fragment_bytes = generated
             .fragments()
             .iter()

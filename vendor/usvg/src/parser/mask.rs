@@ -123,7 +123,7 @@ pub(crate) fn convert(
         let object_bbox = match object_bbox() {
             Some(v) => v,
             None => {
-                omissions.merge(missing_bbox_text());
+                omissions.merge(&missing_bbox_text());
                 log::warn!("Masking of zero-sized shapes is not allowed.");
                 return None;
             }
@@ -145,7 +145,7 @@ pub(crate) fn convert(
         // A mask without children at this point is invalid.
         // Only masks with zero bbox and `objectBoundingBox` can be empty.
         if !real_root.has_children() {
-            omissions.merge(real_root.text_font_omissions);
+            omissions.merge(&real_root.text_font_omissions);
             return None;
         }
     }

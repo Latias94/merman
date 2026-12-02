@@ -226,8 +226,7 @@ pub(crate) struct SourceCliArgs {
         short = 'c',
         long = "config-file",
         value_hint = ValueHint::FilePath,
-        help_heading = "Mermaid configuration",
-        hide_short_help = true
+        help_heading = "Mermaid configuration"
     )]
     pub(crate) config_file: Option<PathBuf>,
 

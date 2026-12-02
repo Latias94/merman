@@ -184,10 +184,9 @@ ordinary format.
 
 Current-source default builds and the official release profile include
 `native-fonts` and `system-fonts`. Mermaid SVG keeps deterministic, font-agnostic
-measurement by default. The current release profile queries system fonts through
+measurement by default. Cargo defaults and the release profile query system fonts through
 DirectWrite on Windows, Core Text on macOS, and Fontconfig on Linux for Mermaid
-PNG/JPEG/PDF. Measurement and painting share the selected fonts. Default Cargo
-builds use bounded discovery. Font selection can change wrapping, node sizes, and
+PNG/JPEG/PDF. Measurement and painting share the selected fonts. Font selection can change wrapping, node sizes, and
 image/PDF output across hosts or discovery providers.
 
 With those CLI capabilities compiled:
@@ -213,7 +212,7 @@ defaults apply to Mermaid input through `render`, `batch`, and `mmdc`. Raw SVG
 conversion only paints existing geometry and is never relaid out.
 
 Builds with `system-fonts` use their default provider for raw SVG PNG, JPEG, and
-PDF, including bounded discovery in ordinary Cargo builds. A font source or
+PDF. A font source or
 system provider option selects the conversion font context explicitly.
 `--font-max-bytes` applies the byte budget to the selected provider. The CLI
 checks the finalized SVG for text, including text inside nested `<svg>`
@@ -317,13 +316,16 @@ work; supply the fonts used by your document when precise wrapping and node
 bounds matter. The [saved measurements](../../docs/performance/cli_font_runtime_policy_2026-10-12.md)
 record this particular probe.
 
-`fontFamily` selects among available faces; it does not supply a font file or
-change the output's measurement policy. `--css-file` is incompatible with native
-Mermaid measurement even when the named file is empty. The CLI rejects this option
-before opening the input or CSS file. Nonempty `themeCSS` is also incompatible:
-post-layout CSS can change typography. For encoded output that needs CSS, explicitly
-select `--font-measurement deterministic` without font sources; existing CSS
-security admission still applies.
+`render` and `batch` accept `--font-family FAMILY` to set Mermaid's site `fontFamily`.
+Diagram frontmatter can override it. This option selects among available faces without
+supplying a font file or changing the measurement policy.
+
+Automatic native measurement for encoded output falls back to deterministic measurement
+when the diagram uses a CSS file, nonempty `themeCSS`, or unsupported text geometry styles.
+The selected native fonts still paint the output. The CLI explains the fallback on stderr
+unless `--quiet` is set. Explicit `--font-measurement native`, `--font-file`, or `--font-dir`
+keeps strict native measurement. Use `--font-measurement deterministic` without font sources
+to select compatibility layout explicitly. CSS security admission still applies.
 
 Minimal builds without the CLI `system-fonts` capability keep deterministic
 encoded-output defaults and require explicit sources for native measurement.
@@ -537,7 +539,9 @@ overwrites the configuration, Markdown sources, or included Mermaid files. `chec
 same bounded generation in memory, compares the exact receipt-owned file set, receipt, and fragment
 bytes, and never writes. A stale or missing generation exits `1`, invalid invocation or
 configuration exits `2`, and an invalid receipt, unfinished publication, or other operational
-failure exits `3`.
+failure exits `3`. `check` lists stale and missing fragments together and suggests rebuilding.
+Both commands accept `--resource-profile` and `--resource-limit`. When `parallel-markdown` is
+enabled, `--jobs` caps worker concurrency.
 
 Consume generated fragments at crate or item scope without a documentation dependency:
 
@@ -689,9 +693,9 @@ Use `merman-cli capabilities --json` as the machine-readable authority for the i
 For native-font builds, `native_fonts.default_policy_scope` is `mermaid-svg-input`:
 `default_measurement`, `default_font_source`, and `default_system_discovery` remain
 `deterministic`, `none`, and `disabled`. The additive `encoded_output_defaults`
-object reports `measurement: "native"`, `font_source: "bounded-system-discovery"`,
-and `system_discovery: "before-layout"` in source-default builds with `system-fonts`.
-Current release-profile builds report `platform-managed-system-query` and
+object reports `measurement: "native"`. Builds with only bounded system discovery report
+`font_source: "bounded-system-discovery"` and `system_discovery: "before-layout"`.
+Current source defaults and release-profile builds report `platform-managed-system-query` and
 `platform-initialization-then-on-demand-families` for the encoded font source and
 discovery policy. Without `system-fonts`, the three values are `deterministic`, `none`,
 and `disabled`. Explicit font sources enable native measurement with a closed set.

@@ -44,7 +44,7 @@ pub(crate) fn convert(
         let object_bbox = match object_bbox() {
             Some(v) => v,
             None => {
-                omissions.merge(missing_bbox_text());
+                omissions.merge(&missing_bbox_text());
                 log::warn!("Clipping of zero-sized shapes is not allowed.");
                 return None;
             }
@@ -96,7 +96,7 @@ pub(crate) fn convert(
         Some(clip)
     } else {
         // A clip path without children is invalid.
-        omissions.merge(clip.root.text_font_omissions);
+        omissions.merge(&clip.root.text_font_omissions);
         None
     }
 }

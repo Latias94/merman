@@ -6,7 +6,15 @@ fn font_byte_sizes_accept_positive_integers_and_check_overflow() {
     for (size, bytes) in [
         ("42", 42),
         ("2KiB", 2048),
+        ("2k", 2048),
+        ("2kB", 2048),
+        ("2KIB", 2048),
+        ("1M", 1 << 20),
+        ("1mb", 1 << 20),
         ("256MiB", 256 << 20),
+        ("1miB", 1 << 20),
+        ("1g", 1 << 30),
+        ("1GB", 1 << 30),
         ("1GiB", 1 << 30),
     ] {
         assert_eq!(parse_font_max_bytes(size), Ok(bytes));
@@ -15,7 +23,7 @@ fn font_byte_sizes_accept_positive_integers_and_check_overflow() {
         parse_font_max_bytes(&usize::MAX.to_string()),
         Ok(usize::MAX)
     );
-    for size in ["", "0", "0MiB", "-1", "+1", "1.5MiB", "1 MiB", "1MB", "MiB"] {
+    for size in ["", "0", "0MiB", "-1", "+1", "1.5MiB", "1 MiB", "1TB", "MiB"] {
         assert!(parse_font_max_bytes(size).is_err(), "{size:?}");
     }
     assert!(parse_font_max_bytes(&format!("{}0", usize::MAX)).is_err());

@@ -211,7 +211,7 @@ fn convert_pattern(
 
         converter::convert_children(node_with_children, state, cache, &mut g);
         if !g.has_children() {
-            omissions.merge(g.text_font_omissions);
+            omissions.merge(&g.text_font_omissions);
             return None;
         }
 
@@ -222,7 +222,7 @@ fn convert_pattern(
             if has_bbox
                 || (units == Units::UserSpaceOnUse && content_units == Units::UserSpaceOnUse)
             {
-                omissions.merge(patt.root.text_font_omissions);
+                omissions.merge(&patt.root.text_font_omissions);
             }
             return None;
         }

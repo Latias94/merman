@@ -417,7 +417,7 @@ impl BackendAdmission {
             {
                 self.budget.check_single(actual)?;
             }
-            return Err(CliError::InvalidOutput(format!(
+            return Err(CliError::Internal(format!(
                 "backend admission estimate was too small: actual={actual} reserved={}",
                 self.weight
             )));
@@ -868,7 +868,7 @@ mod tests {
             .unwrap();
         let admission = BackendAdmission::bounded_encoding(&policy, 40, 60, 20).unwrap();
         let error = admission.ensure_actual_weight(61).unwrap_err();
-        assert!(matches!(error, CliError::InvalidOutput(_)));
+        assert_eq!(error.exit_code(), std::process::ExitCode::from(3));
         assert!(error.to_string().contains("estimate was too small"));
     }
 
@@ -974,6 +974,23 @@ mod tests {
         admission
             .acquire_controlled(&merman::OperationControl::new())
             .expect("a subsequent operation must be admitted after failure");
+    }
+
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[test]
+    fn encoding_underestimation_is_an_operational_error() {
+        let mut policy = ResolvedResourcePolicy::for_profile(ResourceProfile::Constrained);
+        policy
+            .apply_override("max_scheduling_weight_bytes", 200)
+            .unwrap();
+        let admission = BackendAdmission::bounded_encoding(&policy, 40, 60, 20).unwrap();
+        let error = admission.ensure_actual_weight(61).unwrap_err();
+        assert_eq!(error.exit_code(), std::process::ExitCode::from(3));
+        assert!(
+            error
+                .to_string()
+                .contains("backend admission estimate was too small")
+        );
     }
 
     #[test]

@@ -635,6 +635,13 @@ fn cli_rasterizes_svg_input_to_png_with_max_width_limit() {
         stderr.contains("constrained from 1000x500 to 128x64 pixels"),
         "{stderr}"
     );
+    for flag in [
+        "--raster-max-width",
+        "--raster-max-height",
+        "--raster-unbounded",
+    ] {
+        assert!(stderr.contains(flag), "{stderr}");
+    }
 
     let bytes = fs::read(&out).expect("read png");
     assert_eq!(png_dimensions(&bytes), (128, 64));

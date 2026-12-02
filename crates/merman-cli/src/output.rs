@@ -970,7 +970,8 @@ fn render_inputs(
     for source in &common.render.fonts.sources {
         inputs.push(match source {
             crate::cli::FontSource::File(path) => {
-                ProtectedInput::inspect("font input", InputRole::Auxiliary, path, &common.cwd)?
+                ProtectedInput::inspect("font input", InputRole::Auxiliary, path, &common.cwd)
+                    .map_err(CliError::font_source_preflight)?
             }
             crate::cli::FontSource::Directory(path) => ProtectedInput::inspect_path(
                 "font directory input",
@@ -978,7 +979,8 @@ fn render_inputs(
                 path,
                 &common.cwd,
                 true,
-            )?,
+            )
+            .map_err(CliError::font_source_preflight)?,
         });
     }
     if let Some(path) = puppeteer_config {

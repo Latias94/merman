@@ -80,18 +80,32 @@ pub(crate) fn render_charts(
                 })
                 .collect::<Vec<_>>()
         });
-        return rendered.into_iter().collect();
+        return collect_chart_results(rendered);
     }
 
-    charts
-        .iter()
-        .zip(slots)
-        .zip(urls)
-        .enumerate()
-        .map(|(index, ((chart, slot), url))| {
+    collect_chart_results(charts.iter().zip(slots).zip(urls).enumerate().map(
+        |(index, ((chart, slot), url))| {
             render_chart(context, chart, slot, url, chart_number(index))
-        })
-        .collect()
+        },
+    ))
+}
+
+fn collect_chart_results(
+    results: impl IntoIterator<Item = Result<MarkdownImage, CliError>>,
+) -> Result<Vec<MarkdownImage>, CliError> {
+    let mut images = Vec::new();
+    let mut errors = Vec::new();
+    for result in results {
+        match result {
+            Ok(image) => images.push(image),
+            Err(error) => errors.push(error),
+        }
+    }
+    if errors.is_empty() {
+        Ok(images)
+    } else {
+        Err(CliError::ChartFailures(errors))
+    }
 }
 
 fn render_chart(
@@ -171,6 +185,8 @@ mod tests {
             font_context: None,
             #[cfg(feature = "native-fonts")]
             font_diagnostics: false,
+            #[cfg(feature = "native-fonts")]
+            warn_on_font_fallback: false,
         };
 
         let mut markdown = String::new();

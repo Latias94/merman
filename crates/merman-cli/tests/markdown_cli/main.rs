@@ -82,6 +82,65 @@ fn assert_success(output: &Output) {
     );
 }
 
+#[cfg(feature = "diagram-flowchart")]
+#[test]
+fn batch_reports_all_failed_charts_without_publishing_successes() {
+    let root = tempfile::tempdir().unwrap();
+    let mut args = vec!["batch", "input.md", "--output-dir", "out"];
+    if cfg!(feature = "parallel-markdown") {
+        args.extend(["--jobs", "2"]);
+    }
+    fs::write(
+        root.path().join("input.md"),
+        "```mermaid\nflowchart TD\nA --> B\n```\n",
+    )
+    .unwrap();
+    assert_success(&run_in(root.path(), &args));
+    fs::write(
+        root.path().join("input.md"),
+        "```mermaid\nnot a diagram\n```\n\n```mermaid\nflowchart LR\nA --> B\n```\n\n```mermaid\nalso not a diagram\n```\n",
+    )
+    .unwrap();
+    let before = snapshot_tree(root.path());
+    let output = run_in(root.path(), &args);
+    let stderr = stderr(&output);
+    assert_eq!(exit_code(&output), 1, "{stderr}");
+    assert!(
+        stderr.contains("Markdown chart 1 at line 1, column 1"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("Markdown chart 3 at line 10, column 1"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Markdown chart 2"), "{stderr}");
+    assert_eq!(snapshot_tree(root.path()), before);
+}
+
+#[cfg(feature = "diagram-flowchart")]
+#[test]
+fn batch_uses_the_requested_site_font_family() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("input.md"),
+        "```mermaid\nflowchart LR\nA --> B\n```\n",
+    )
+    .unwrap();
+    assert_success(&run_in(
+        root.path(),
+        &[
+            "batch",
+            "input.md",
+            "--output-dir",
+            "out",
+            "--font-family",
+            "Site font",
+        ],
+    ));
+    let svg = fs::read_to_string(root.path().join("out/input-1.svg")).unwrap();
+    assert!(svg.contains("Site font"));
+}
+
 fn manifest(path: &Path) -> serde_json::Value {
     serde_json::from_slice(&fs::read(path).expect("read generation manifest"))
         .expect("parse generation manifest")

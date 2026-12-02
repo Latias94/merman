@@ -59,3 +59,8 @@ Clip paths, masks, patterns and markers that become empty after text conversion 
 omissions to the element that used them. The exporter follows the retained clip and mask chains
 from their visible consumers and recognizes zero-opacity groups and unpainted outline text.
 Filter images that lose their text retain the omissions on their transparent image root.
+
+Visible omission evidence also retains bounded samples of unresolved family names and
+codepoints for `merman-export` diagnostics. Samples follow the same visibility and resource
+rules as the omission flags. Root percentage dimensions without a viewBox resolve against
+`Options::default_size`, so the export host can supply an inline `max-width` fallback.

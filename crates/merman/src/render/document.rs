@@ -35,7 +35,7 @@ pub struct SvgOutput {
 /// projections reuse this exact object without repeating parsing, layout, SVG emission, or terminal
 /// finalization. Each terminal target evaluates its own portability; completing a document does not
 /// construct a standalone-SVG target result.
-/// A native font context selected for layout is retained for every native projection. Export
+/// A native font context selected before layout is retained for every native projection. Export
 /// options can share that exact context but cannot replace it or add one after layout completed.
 #[derive(Debug, PartialEq)]
 pub struct RenderedDocument {
@@ -164,6 +164,7 @@ impl RenderedDocument {
             crate::theme::Color,
         >,
         #[cfg(feature = "native-fonts")] native_fonts: Option<merman_export::NativeFontContext>,
+        #[cfg(feature = "native-fonts")] measurement_fallback_reason: Option<String>,
         #[cfg(all(
             feature = "native-fonts",
             any(feature = "png", feature = "jpeg", feature = "pdf")
@@ -174,7 +175,8 @@ impl RenderedDocument {
         let (svg, family) = completion.into_output_and_report();
         let evidence = RenderEvidence::from_family(family, required_capabilities);
         #[cfg(feature = "native-fonts")]
-        let evidence = evidence.with_native_font_diagnostics(native_fonts.as_ref());
+        let evidence = evidence
+            .with_native_font_diagnostics(native_fonts.as_ref(), measurement_fallback_reason);
         let evidence = Arc::new(evidence);
         let portability = document_portability_report(&svg, &evidence);
         Self {
@@ -434,8 +436,11 @@ impl SvgOutput {
     pub(super) fn with_native_font_diagnostics(
         mut self,
         context: Option<&merman_export::NativeFontContext>,
+        measurement_fallback_reason: Option<String>,
     ) -> Self {
-        self.evidence = self.evidence.with_native_font_diagnostics(context);
+        self.evidence = self
+            .evidence
+            .with_native_font_diagnostics(context, measurement_fallback_reason);
         self
     }
 

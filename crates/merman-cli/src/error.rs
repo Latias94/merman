@@ -51,7 +51,7 @@ impl std::fmt::Display for FileOperation {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ErrorCategory {
     Success,
     Content,
@@ -220,24 +220,29 @@ pub(crate) enum CliError {
         maximum: u64,
     },
     #[cfg(feature = "native-fonts")]
+    #[error("{0}")]
+    NativeFontOperational(String),
+    #[cfg(feature = "native-fonts")]
     #[error(
-        "native font limit {resource} exceeded: {actual} > {limit}\nhelp: {hint}",
-        hint = font_discovery_limit_hint(resource, *platform_requested)
+        "{source}\nhelp: {hint}",
+        hint = font_discovery_limit_hint(*resource, *used_platform)
     )]
     NativeFontDiscoveryLimit {
-        resource: &'static str,
-        actual: usize,
-        limit: usize,
-        platform_requested: bool,
+        source: Box<dyn std::error::Error + Send + Sync>,
+        resource: Option<&'static str>,
+        used_platform: bool,
     },
     #[cfg(feature = "native-fonts")]
     #[error(
         "native font measurement budget (`native_font_measurements`) exhausted: actual={actual} maximum={maximum}\nhelp: simplify the diagram or retry with --font-max-measurements {suggested}. Actual counts the first rejected probe. Render resource profiles do not change this limit.",
-        actual = .0.actual,
-        maximum = .0.maximum,
-        suggested = retry_budget(.0.actual, merman::svg::export::NativeFontLimits::default().max_measurements as u64).min(usize::MAX as u64)
+        suggested = retry_budget(*actual, merman::svg::export::NativeFontLimits::default().max_measurements as u64).min(usize::MAX as u64)
     )]
-    NativeFontMeasurementLimit(Box<merman::render::ResourceLimitExceeded>),
+    NativeFontMeasurementLimit { actual: u64, maximum: u64 },
+    #[cfg(feature = "jpeg")]
+    #[error(
+        "JPEG does not support transparent backgrounds; use --format png or an opaque --background color (e.g. white)"
+    )]
+    JpegTransparentBackground,
     #[cfg(feature = "ascii")]
     #[error("{0}")]
     Ascii(Box<merman::ascii::AsciiDiagnostic>),
@@ -253,7 +258,7 @@ pub(crate) enum CliError {
     #[error("{0}")]
     Network(Box<merman_icon_fetch::NetworkError>),
     #[cfg(any(test, feature = "svg", feature = "ascii"))]
-    #[error("{0}")]
+    #[error("{0}{help}", help = resource_ledger_help(.0))]
     Resource(Box<crate::resources::ResourceLedgerError>),
     #[cfg(feature = "markdown")]
     #[error("{0}")]
@@ -280,7 +285,7 @@ pub(crate) enum CliError {
     },
     #[error("No Mermaid diagram detected")]
     NoDiagram,
-    #[error("{error}{help}", help = Self::input_limit_help(*role, error))]
+    #[error("{error}{help}", help = Self::input_limit_help(error))]
     Input {
         role: InputRole,
         #[source]
@@ -290,7 +295,13 @@ pub(crate) enum CliError {
     MissingInput { command: &'static str },
     #[error("{0}")]
     InvalidInput(String),
-    #[cfg(any(feature = "icons", feature = "rustdoc"))]
+    #[cfg(any(
+        feature = "icons",
+        feature = "rustdoc",
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf"
+    ))]
     #[error("internal error: {0}")]
     Internal(String),
     #[cfg(feature = "rustdoc")]
@@ -324,6 +335,25 @@ pub(crate) enum CliError {
     #[cfg(feature = "rustdoc")]
     #[error("Rustdoc output is stale at {path:?}: {reason}")]
     RustdocStale { path: PathBuf, reason: String },
+    #[cfg(feature = "rustdoc")]
+    #[error("{}\nhelp: run 'merman-cli rustdoc build'", JoinedDiagnostics(.0))]
+    RustdocStaleBundle(Vec<CliError>),
+    #[cfg(feature = "rustdoc")]
+    #[error(
+        "Rustdoc chart {index} in {path:?} at line {line}, column {column}: {context}: {rendered_source}"
+    )]
+    RustdocChart {
+        path: PathBuf,
+        index: usize,
+        line: usize,
+        column: usize,
+        context: std::sync::Arc<str>,
+        rendered_source: std::sync::Arc<str>,
+        source: std::sync::Arc<CliError>,
+    },
+    #[cfg(feature = "markdown")]
+    #[error("{}", JoinedDiagnostics(.0))]
+    ChartFailures(Vec<CliError>),
     #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
     #[error("{0}")]
     InvalidOutput(String),
@@ -342,6 +372,43 @@ pub(crate) enum CliError {
         #[source]
         source: Box<CliError>,
     },
+}
+
+#[cfg(feature = "markdown")]
+struct JoinedDiagnostics<'a>(&'a [CliError]);
+
+#[cfg(feature = "markdown")]
+impl std::fmt::Display for JoinedDiagnostics<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (index, error) in self.0.iter().enumerate() {
+            if index > 0 {
+                formatter.write_str("\n")?;
+            }
+            write!(formatter, "{error}")?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(any(test, feature = "svg", feature = "ascii"))]
+fn resource_ledger_help(error: &crate::resources::ResourceLedgerError) -> String {
+    use crate::resources::{CliResourceLimitId, ResourceLedgerError};
+
+    let ResourceLedgerError::LimitExceeded {
+        limit, actual, max, ..
+    } = *error
+    else {
+        return String::new();
+    };
+    if actual <= max
+        || CliResourceLimitId::from_stable_id(limit)
+            .is_none_or(|id| id.descriptor().hard_cap.is_some_and(|cap| actual > cap))
+    {
+        return String::new();
+    }
+    format!(
+        "\nhelp: set --resource-limit {limit}={actual} or reduce the workload. The reported usage is the first rejected total."
+    )
 }
 
 impl From<merman::Error> for CliError {
@@ -395,20 +462,6 @@ impl From<merman_fs_tx::identity::RootVerificationError> for CliError {
 }
 
 #[cfg(feature = "native-fonts")]
-pub(crate) fn is_requested_native_font_cancellation(
-    error: &merman::svg::export::NativeFontError,
-) -> bool {
-    use merman::model::OperationLedgerError;
-    use merman::svg::export::NativeFontError;
-
-    matches!(
-        error,
-        NativeFontError::Operation(OperationLedgerError::Cancelled(cancelled))
-            if cancelled.reason == merman::CancelReason::Requested
-    )
-}
-
-#[cfg(feature = "native-fonts")]
 fn font_budget_size(bytes: u64) -> String {
     const MIB: u64 = 1024 * 1024;
     if bytes >= MIB && bytes.is_multiple_of(MIB) {
@@ -434,58 +487,27 @@ fn font_budget_hint(actual: u64, maximum: u64) -> String {
 }
 
 #[cfg(feature = "native-fonts")]
-pub(crate) fn is_system_discovery_limit(resource: &str) -> bool {
-    matches!(
-        resource,
-        "system-cmap-bytes"
-            | "system-cmap-table-bytes"
-            | "system-cmap-subtables"
-            | "system-files"
-            | "system-scan-bytes"
-            | "system-font-faces"
-            | "system-directory-depth"
-            | "system-directory-entries"
-            | "system-font-table-bytes"
-    )
-}
-
-#[cfg(feature = "native-fonts")]
-fn font_discovery_limit_hint(resource: &'static str, platform_requested: bool) -> &'static str {
-    if platform_requested {
-        return match resource {
-            "system-cmap-table-bytes"
-            | "system-cmap-subtables"
-            | "system-font-table-bytes"
-            | "system-cmap-bytes" => {
-                "a system font table exceeded the discovery safety limit. Supply explicit fonts with --font-file or --font-dir (and --font-system off)."
-            }
-            _ => {
-                "system font discovery exceeded its safety limit. Supply explicit fonts with --font-file or --font-dir (and --font-system off)."
-            }
-        };
-    }
-    #[cfg(feature = "platform-system-font-query")]
+fn font_discovery_limit_hint(resource: Option<&str>, used_platform: bool) -> &'static str {
+    if !used_platform
+        && matches!(
+            resource,
+            Some(
+                "system-cmap-bytes"
+                    | "system-files"
+                    | "system-scan-bytes"
+                    | "system-font-faces"
+                    | "system-directory-depth"
+                    | "system-directory-entries"
+                    | "system-discovery-bytes"
+            )
+        )
     {
-        match resource {
-            "system-cmap-bytes" => {
-                "bounded system font discovery exceeded its character-map scan budget. Retry with --font-system platform to query the OS font service on demand, or supply explicit fonts with --font-file or --font-dir (and --font-system off)."
-            }
-            _ => {
-                "bounded system font discovery exceeded its scan budget. Retry with --font-system platform to query the OS font service on demand, or supply explicit fonts with --font-file or --font-dir (and --font-system off)."
-            }
-        }
+        #[cfg(feature = "platform-system-font-query")]
+        return "Retry with --font-system platform to query the OS font service on demand, or select fewer fonts with --font-file or --font-dir and --font-system off.";
+        #[cfg(not(feature = "platform-system-font-query"))]
+        return "Select fewer fonts with --font-file or --font-dir and --font-system off, or install platform discovery with `cargo install merman-cli --locked --features platform-system-font-default` or a prebuilt release archive.";
     }
-    #[cfg(not(feature = "platform-system-font-query"))]
-    {
-        match resource {
-            "system-cmap-bytes" => {
-                "bounded system font discovery exceeded its character-map scan budget. Supply explicit fonts with --font-file or --font-dir (and --font-system off), or use a build with platform-system-font-query for --font-system platform."
-            }
-            _ => {
-                "bounded system font discovery exceeded its scan budget. Supply explicit fonts with --font-file or --font-dir (and --font-system off), or use a build with platform-system-font-query for --font-system platform."
-            }
-        }
-    }
+    "Select fewer or smaller fonts with --font-file or --font-dir and use --font-system off to exclude system fonts."
 }
 
 #[cfg(feature = "svg")]
@@ -569,22 +591,43 @@ impl From<merman::RenderError> for CliError {
             }
             #[cfg(feature = "native-fonts")]
             merman::RenderError::NativeFont(error) => {
-                if let Some(("native_font_bytes", actual, maximum)) = error.resource_limit() {
-                    Self::NativeFontByteLimit {
-                        activity: FontBudgetActivity::Measure,
-                        actual,
-                        maximum,
-                    }
-                } else {
-                    Self::Render(Box::new(merman::RenderError::NativeFont(error)))
-                }
+                Self::native_font(error, FontBudgetActivity::Measure, false)
+            }
+            #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+            merman::RenderError::Export(merman::svg::export::ExportError::NativeFont(error)) => {
+                Self::native_font(error, FontBudgetActivity::Paint, false)
+            }
+            #[cfg(feature = "jpeg")]
+            merman::RenderError::Export(
+                merman::svg::export::ExportError::JpegOpaqueMatteRequired,
+            ) => Self::JpegTransparentBackground,
+            #[cfg(any(feature = "png", feature = "jpeg"))]
+            merman::RenderError::Export(merman::svg::export::ExportError::InvalidRasterMatte) => {
+                Self::InvalidInput(
+                    "invalid raster background color; use a CSS color such as white or #ffffff"
+                        .to_owned(),
+                )
             }
             #[cfg(feature = "native-fonts")]
             merman::RenderError::ResourceLimitExceeded(limit)
                 if limit.id == "native_font_measurements"
                     && limit.cause == merman::ResourceLimitCause::Ceiling =>
             {
-                Self::NativeFontMeasurementLimit(Box::new(limit))
+                Self::NativeFontMeasurementLimit {
+                    actual: limit.actual,
+                    maximum: limit.maximum,
+                }
+            }
+            #[cfg(feature = "native-fonts")]
+            merman::RenderError::ResourceLimitExceeded(limit)
+                if limit.id == "native_font_resources" =>
+            {
+                let resource = limit.detail_resource();
+                Self::NativeFontDiscoveryLimit {
+                    source: Box::new(limit),
+                    resource,
+                    used_platform: false,
+                }
             }
             other => Self::Render(Box::new(other)),
         }
@@ -592,6 +635,78 @@ impl From<merman::RenderError> for CliError {
 }
 
 impl CliError {
+    #[cfg(feature = "native-fonts")]
+    pub(crate) fn native_font(
+        error: merman::svg::export::NativeFontError,
+        activity: FontBudgetActivity,
+        used_platform: bool,
+    ) -> Self {
+        use merman::model::OperationLedgerError;
+        use merman::svg::export::{NativeFontError, NativeFontErrorKind};
+
+        match (error.kind(), error) {
+            (NativeFontErrorKind::ByteBudget, NativeFontError::Limit { actual, limit, .. }) => {
+                Self::NativeFontByteLimit {
+                    activity,
+                    actual: actual as u64,
+                    maximum: limit as u64,
+                }
+            }
+            (
+                NativeFontErrorKind::DiscoveryLimit,
+                error @ NativeFontError::Limit { resource, .. },
+            ) => Self::NativeFontDiscoveryLimit {
+                source: Box::new(error),
+                resource: Some(resource),
+                used_platform,
+            },
+            (
+                NativeFontErrorKind::Measurement,
+                NativeFontError::Limit {
+                    resource: "measurements",
+                    actual,
+                    limit,
+                },
+            ) => Self::NativeFontMeasurementLimit {
+                actual: actual as u64,
+                maximum: limit as u64,
+            },
+            (NativeFontErrorKind::SourceIo, NativeFontError::Source { path, message }) => {
+                Self::NativeFontOperational(format!(
+                    "font source {}: {}\nhelp: pass an existing readable TTF/OTF/TTC font file with --font-file or a font directory with --font-dir, or omit explicit font sources to use --font-system.",
+                    safe_path(path),
+                    merman::normalize_terminal_diagnostic(&message)
+                ))
+            }
+            (NativeFontErrorKind::EmptyFontSet, error) => Self::NativeFontOperational(format!(
+                "{error}\nhelp: provide a usable font with --font-file or --font-dir, or enable system fonts with --font-system on."
+            )),
+            (NativeFontErrorKind::PlatformUnavailable, error) => {
+                let hint = if matches!(error, NativeFontError::PlatformDiscoveryUnavailable { .. })
+                {
+                    "Retry with --font-system bounded, or provide --font-file or --font-dir and use --font-system off."
+                } else {
+                    "Provide --font-file or --font-dir and use --font-system off."
+                };
+                Self::NativeFontOperational(format!("{error}\nhelp: {hint}"))
+            }
+            (_, NativeFontError::Operation(OperationLedgerError::Cancelled(cancelled))) => {
+                Self::cancelled(cancelled)
+            }
+            (_, NativeFontError::Operation(error)) => {
+                Self::NativeFontOperational(error.to_string())
+            }
+            (_, error) => Self::Render(Box::new(merman::RenderError::NativeFont(error))),
+        }
+    }
+
+    #[cfg(feature = "native-fonts")]
+    pub(crate) fn font_source_preflight(error: Self) -> Self {
+        Self::NativeFontOperational(format!(
+            "{error}\nhelp: pass an existing readable TTF/OTF/TTC font file with --font-file or a font directory with --font-dir, or omit explicit font sources to use --font-system."
+        ))
+    }
+
     #[cfg(any(feature = "svg", feature = "ascii"))]
     pub(crate) fn cancelled(cancelled: merman::OperationCancelled) -> Self {
         Self::Render(Box::new(merman::RenderError::Cancelled(cancelled)))
@@ -633,7 +748,7 @@ impl CliError {
         Self::AsciiResource(Box::new(AsciiResourceError { details, profile }))
     }
 
-    fn input_limit_help(role: InputRole, error: &InputReadError) -> String {
+    fn input_limit_help(error: &InputReadError) -> String {
         use crate::input::{IO_CHUNK_BYTES, ObservedSize};
 
         let InputReadError::LimitExceeded {
@@ -642,20 +757,19 @@ impl CliError {
         else {
             return String::new();
         };
-        // Rustdoc sets its own input policy. Icon and theme limits can be fixed or shared.
-        if !matches!(
-            (role, *limit_id),
-            (
-                InputRole::Primary,
-                "max_source_bytes" | "max_svg_bytes" | "max_markdown_document_bytes"
-            ) | (
-                InputRole::Auxiliary,
-                "max_css_bytes" | "max_puppeteer_config_bytes"
-            )
-        ) {
+        use crate::resources::CliResourceLimitId;
+
+        let mut max_buffer = isize::MAX as u64;
+        if let Some(id) = CliResourceLimitId::from_stable_id(limit_id) {
+            if let Some(cap) = id.descriptor().hard_cap {
+                if actual.bytes() > cap {
+                    return String::new();
+                }
+                max_buffer = max_buffer.min(cap);
+            }
+        } else if !matches!(*limit_id, "max_source_bytes" | "max_svg_bytes") {
             return String::new();
         }
-        let max_buffer = isize::MAX as u64;
         if actual.bytes() > max_buffer {
             return "\nhelp: reduce the source size to fit this target's address space".to_owned();
         }
@@ -915,7 +1029,13 @@ impl CliError {
             #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
             Self::InvalidOutput(_) => ErrorCategory::Usage,
             Self::Io(_) | Self::JsonOutput(_) | Self::Stream { .. } => ErrorCategory::Operational,
-            #[cfg(any(feature = "icons", feature = "rustdoc"))]
+            #[cfg(any(
+                feature = "icons",
+                feature = "rustdoc",
+                feature = "png",
+                feature = "jpeg",
+                feature = "pdf"
+            ))]
             Self::Internal(_) => ErrorCategory::Operational,
             #[cfg(feature = "rustdoc")]
             Self::RustdocConfig { source, .. } => source.category(),
@@ -926,7 +1046,15 @@ impl CliError {
             #[cfg(feature = "rustdoc")]
             Self::RustdocReceipt { .. } => ErrorCategory::Operational,
             #[cfg(feature = "rustdoc")]
-            Self::RustdocStale { .. } => ErrorCategory::Content,
+            Self::RustdocStale { .. } | Self::RustdocStaleBundle(_) => ErrorCategory::Content,
+            #[cfg(feature = "rustdoc")]
+            Self::RustdocChart { source, .. } => source.category(),
+            #[cfg(feature = "markdown")]
+            Self::ChartFailures(errors) => errors
+                .iter()
+                .map(Self::category)
+                .max()
+                .unwrap_or(ErrorCategory::Content),
             #[cfg(feature = "markdown")]
             Self::Transaction(_) => ErrorCategory::Operational,
             #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
@@ -968,16 +1096,6 @@ impl CliError {
                 {
                     ErrorCategory::Interrupted
                 }
-                #[cfg(feature = "native-fonts")]
-                merman::RenderError::NativeFont(error)
-                    if is_requested_native_font_cancellation(error) =>
-                {
-                    ErrorCategory::Interrupted
-                }
-                #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
-                merman::RenderError::Export(merman::svg::export::ExportError::NativeFont(
-                    error,
-                )) if is_requested_native_font_cancellation(error) => ErrorCategory::Interrupted,
                 _ => ErrorCategory::Content,
             },
             #[cfg(feature = "svg")]
@@ -990,9 +1108,13 @@ impl CliError {
             #[cfg(feature = "native-fonts")]
             Self::NativeFontByteLimit { .. } => ErrorCategory::Content,
             #[cfg(feature = "native-fonts")]
-            Self::NativeFontDiscoveryLimit { .. } => ErrorCategory::Operational,
+            Self::NativeFontDiscoveryLimit { .. } | Self::NativeFontOperational(_) => {
+                ErrorCategory::Operational
+            }
             #[cfg(feature = "native-fonts")]
-            Self::NativeFontMeasurementLimit(_) => ErrorCategory::Content,
+            Self::NativeFontMeasurementLimit { .. } => ErrorCategory::Content,
+            #[cfg(feature = "jpeg")]
+            Self::JpegTransparentBackground => ErrorCategory::Usage,
         }
     }
 
@@ -1155,5 +1277,32 @@ mod tests {
             assert!(message.contains("\\u{7}"));
             assert_eq!(error.category(), ErrorCategory::Content);
         }
+    }
+
+    #[cfg(all(
+        feature = "native-fonts",
+        any(feature = "png", feature = "jpeg", feature = "pdf")
+    ))]
+    #[test]
+    fn export_native_font_discovery_limit_preserves_exit_code_and_help() {
+        use merman::RenderError;
+        use merman::svg::export::{ExportError, NativeFontError};
+
+        let render_error = RenderError::from(ExportError::from(NativeFontError::Limit {
+            resource: "system-cmap-bytes",
+            actual: 2,
+            limit: 1,
+        }));
+        assert!(matches!(
+            render_error,
+            RenderError::ResourceLimitExceeded(ref limit)
+                if limit.id == "native_font_resources"
+                    && limit.detail_resource() == Some("system-cmap-bytes")
+        ));
+        let cli_error = CliError::from(render_error);
+        assert_eq!(cli_error.exit_code(), ExitCode::from(3));
+        let rendered = cli_error.to_string();
+        assert!(rendered.contains("\nhelp: "), "{rendered}");
+        assert!(rendered.contains("--font-file"), "{rendered}");
     }
 }

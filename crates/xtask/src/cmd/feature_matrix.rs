@@ -250,8 +250,7 @@ const LOCAL_FONT_FEATURE_CONTRACTS: &[(&str, &str, &str)] = &[
     ("merman-uniffi", "system-fonts", "svg"),
 ];
 const PRODUCT_FEATURE_CONTRACTS: usize = 3;
-const CLI_RELEASE_ONLY_FEATURES: &[&str] =
-    &["math", "network-icons", "platform-system-font-default"];
+const CLI_RELEASE_ONLY_FEATURES: &[&str] = &["math", "network-icons"];
 
 fn transport_packages() -> impl Iterator<Item = &'static str> {
     TRANSPORT_TARGETS.iter().map(|(package, _)| *package)

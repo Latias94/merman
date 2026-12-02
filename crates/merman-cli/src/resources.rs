@@ -818,12 +818,12 @@ pub(crate) struct CheckedBytes(CheckedLedger);
 
 #[cfg(any(test, feature = "icons", feature = "markdown"))]
 impl CheckedBytes {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "icons"))]
     pub(crate) const fn used(&self) -> u64 {
         self.0.used
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "icons"))]
     pub(crate) const fn max(&self) -> Option<u64> {
         self.0.max
     }

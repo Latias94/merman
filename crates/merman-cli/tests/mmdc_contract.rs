@@ -7,6 +7,52 @@ use std::process::Command;
 use support::serve_icon_json_once;
 use support::{exit_code, pdf_media_box, repo_root, run_with_stdin, run_with_stdin_in_dir};
 
+#[cfg(feature = "diagram-flowchart")]
+#[test]
+fn mmdc_infers_case_insensitive_output_extensions() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join("input.mmd"), "flowchart LR\nA --> B\n").unwrap();
+    for (name, signature) in [
+        ("chart.SVG", b"<svg".as_slice()),
+        #[cfg(feature = "png")]
+        ("chart.PNG", b"\x89PNG\r\n\x1a\n".as_slice()),
+        #[cfg(feature = "pdf")]
+        ("chart.PDF", b"%PDF-".as_slice()),
+    ] {
+        let output = run_with_stdin_in_dir(
+            &["mmdc", "-i", "input.mmd", "-o", name],
+            "",
+            Some(temp.path()),
+        );
+        assert!(output.status.success(), "{name}: {output:?}");
+        assert!(
+            fs::read(temp.path().join(name))
+                .unwrap()
+                .starts_with(signature),
+            "{name}"
+        );
+    }
+    #[cfg(feature = "markdown")]
+    {
+        fs::write(
+            temp.path().join("input.MD"),
+            "```mermaid\nflowchart LR\nA --> B\n```\n",
+        )
+        .unwrap();
+        let output = run_with_stdin_in_dir(
+            &["mmdc", "-i", "input.MD", "-o", "output.MD"],
+            "",
+            Some(temp.path()),
+        );
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            fs::read_to_string(temp.path().join("output.MD"))
+                .unwrap()
+                .contains(".svg)")
+        );
+    }
+}
+
 #[test]
 fn mmdc_gantt_uses_precise_host_instants_with_fixed_offsets() {
     let source = "gantt\ndateFormat x\nTask: task,0,1000ms\n";

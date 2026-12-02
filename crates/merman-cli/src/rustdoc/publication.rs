@@ -60,13 +60,14 @@ pub(crate) fn build(
     publications: &mut PublicationGuards,
     context: &mut RunContext,
     quiet: bool,
+    jobs: usize,
 ) -> Result<(), CliError> {
     let receipt_path = config.receipt_path();
     let previous_before_generation = read_previous(&receipt_path, resources, control)?;
     if let Some(previous) = previous_before_generation.as_ref() {
         previous.ensure_owner(config, &receipt_path)?;
     }
-    let generated = super::generate(config, resources, control, &context.stderr)?;
+    let generated = super::generate(config, resources, control, &context.stderr, jobs)?;
     for input in generated.inputs() {
         publications.protect_rustdoc_input(input.path(), input.identity())?;
     }

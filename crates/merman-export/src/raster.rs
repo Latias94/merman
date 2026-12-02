@@ -12,7 +12,7 @@ use crate::operation::{
 };
 use crate::viewport::{
     RasterFitBox, RasterGeometry, RasterSizeLimit, parse_root_svg_metadata,
-    raster_geometry_for_svg, raster_plan_for_geometry, raster_usvg_options,
+    raster_geometry_for_svg, raster_plan_for_geometry, svg_usvg_options,
 };
 use crate::{
     EmbeddedImageLimit, EmbeddedImagePlan, ExportError, ExportFontPlan, ExportRgbaColor,
@@ -286,7 +286,9 @@ impl PreparedRaster {
             let report = self.report_for_output(RasterOutputKind::Png);
             let pixmap = self.into_pixmap(matte, control)?;
             export_checkpoint(control)?;
-            let bytes = pixmap.encode_png().map_err(|_| ExportError::PngEncode);
+            let bytes = pixmap.encode_png().map_err(|error| {
+                ExportError::PngEncode(crate::operation::sanitized_backend_cause(error))
+            });
             export_checkpoint(control)?;
             let bytes = bytes?;
             #[cfg(feature = "native-fonts")]
@@ -339,10 +341,13 @@ impl PreparedRaster {
             export_checkpoint(control)?;
             // The encoder drops alpha and uses the same three stored color bytes per pixel.
             let encoded = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(w, h, rgba)
-                .ok_or(ExportError::JpegEncode)
+                .ok_or_else(|| {
+                    ExportError::JpegEncode("pixel buffer size does not match the frame".to_owned())
+                })
                 .and_then(|frame| {
-                    enc.encode_image(&frame)
-                        .map_err(|_| ExportError::JpegEncode)
+                    enc.encode_image(&frame).map_err(|error| {
+                        ExportError::JpegEncode(crate::operation::sanitized_backend_cause(error))
+                    })
                 });
             export_checkpoint(control)?;
             encoded?;
@@ -487,7 +492,7 @@ fn prepare_raster_on_backend_stack(
         font_context,
     } = parse_svg_tree(
         svg.as_str(),
-        raster_usvg_options(root_metadata),
+        svg_usvg_options(root_metadata),
         fonts,
         control,
     )?;

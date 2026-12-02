@@ -1035,20 +1035,115 @@ impl Node {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+/// Bounded samples of font families and characters omitted from visible text.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FontOmissionSamples {
+    families: [FamilySample; 3],
+    characters: [Option<char>; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FamilySample {
+    bytes: [u8; 64],
+    len: u8,
+}
+
+impl Default for FamilySample {
+    fn default() -> Self {
+        Self {
+            bytes: [0; 64],
+            len: 0,
+        }
+    }
+}
+
+impl FamilySample {
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()
+    }
+}
+
+impl FontOmissionSamples {
+    /// Names requested by visible spans for which no font could be resolved.
+    pub fn families(&self) -> impl Iterator<Item = &str> {
+        self.families
+            .iter()
+            .take_while(|sample| sample.len != 0)
+            .map(FamilySample::as_str)
+    }
+
+    /// Codepoints sampled from visible text with incomplete font coverage.
+    pub fn characters(&self) -> impl Iterator<Item = char> + '_ {
+        self.characters.iter().copied().flatten()
+    }
+
+    pub(crate) fn record_family(&mut self, name: &str) {
+        let mut end = name.len().min(64);
+        while end > 0 && !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        let name = &name[..end];
+        if !name.is_empty() && !self.families().any(|sample| sample == name) {
+            if let Some(slot) = self.families.iter_mut().find(|sample| sample.len == 0) {
+                slot.bytes[..end].copy_from_slice(name.as_bytes());
+                slot.len = end as u8;
+            }
+        }
+    }
+
+    /// Records a few distinct, non-whitespace codepoints from a missing text cluster.
+    pub fn record_characters(&mut self, text: &str) {
+        for character in text.chars() {
+            if self.characters[3].is_some() {
+                break;
+            }
+            if !character.is_whitespace() && !self.characters.contains(&Some(character)) {
+                if let Some(slot) = self.characters.iter_mut().find(|sample| sample.is_none()) {
+                    *slot = Some(character);
+                }
+            }
+        }
+    }
+
+    /// Combines samples in document order, within the same fixed limits.
+    pub fn merge(&mut self, other: &Self) {
+        for name in other.families() {
+            self.record_family(name);
+        }
+        for character in other.characters() {
+            self.record_characters(character.encode_utf8(&mut [0; 4]));
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
 pub(crate) struct TextFontOmissions {
     pub(crate) no_primary_face: bool,
     pub(crate) dropped_notdef: bool,
+    samples: Option<Arc<FontOmissionSamples>>,
 }
 
 impl TextFontOmissions {
-    pub(crate) fn any(self) -> bool {
+    pub(crate) fn any(&self) -> bool {
         self.no_primary_face || self.dropped_notdef
     }
 
-    pub(crate) fn merge(&mut self, other: Self) {
+    #[cfg(feature = "text")]
+    pub(crate) fn samples_mut(&mut self) -> &mut FontOmissionSamples {
+        Arc::make_mut(self.samples.get_or_insert_with(Arc::default))
+    }
+
+    pub(crate) fn merge(&mut self, other: &Self) {
         self.no_primary_face |= other.no_primary_face;
         self.dropped_notdef |= other.dropped_notdef;
+        if let Some(samples) = &other.samples {
+            if let Some(current) = &mut self.samples {
+                Arc::make_mut(current).merge(samples);
+            } else {
+                self.samples = Some(Arc::clone(samples));
+            }
+        }
     }
 }
 
@@ -1257,6 +1352,12 @@ impl Group {
             self.text_font_omissions.no_primary_face,
             self.text_font_omissions.dropped_notdef,
         )
+    }
+
+    /// Samples that accompany [`Self::text_font_omissions`].
+    #[doc(hidden)]
+    pub fn text_font_omission_samples(&self) -> Option<&FontOmissionSamples> {
+        self.text_font_omissions.samples.as_deref()
     }
 
     fn bounding_boxes(&self) -> &GroupBoundingBoxes {

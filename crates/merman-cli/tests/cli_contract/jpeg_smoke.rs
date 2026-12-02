@@ -138,3 +138,46 @@ fn cli_applies_jpeg_pixel_limits_before_encoding() {
     let bytes = fs::read(&out).expect("read JPEG");
     assert_eq!(jpeg_dimensions(&bytes), Some((20, 10)));
 }
+
+#[test]
+fn jpeg_rejects_transparency_before_reading_stdin() {
+    for background in ["transparent", "#ffffff80"] {
+        let output = super::support::run_before_stdin_close_in_dir(
+            &["render", "-", "--format", "jpg", "--background", background],
+            None,
+            std::time::Duration::from_secs(5),
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(output.stdout.is_empty());
+        assert!(stderr.contains("JPEG does not support transparent backgrounds; use --format png or an opaque --background color (e.g. white)"), "{stderr}");
+        assert!(!stderr.contains("matte"), "{stderr}");
+    }
+}
+
+#[test]
+fn jpeg_quality_controls_the_encoder_and_rejects_out_of_range_values() {
+    use super::support::run_with_stdin;
+
+    let source = r##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><circle cx="25" cy="20" r="19" fill="#33ccaa"/></svg>"##;
+    let convert = |extra: &[&str]| {
+        let mut args = vec!["render", "-", "--input-kind=svg", "--format=jpg"];
+        args.extend_from_slice(extra);
+        run_with_stdin(&args, source)
+    };
+    let default = convert(&[]);
+    let low = convert(&["--jpeg-quality", "1"]);
+    let normal = convert(&["--jpeg-quality", "90"]);
+    for output in [&default, &low, &normal] {
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(jpeg_dimensions(&output.stdout), Some((60, 40)));
+    }
+    assert_eq!(default.stdout, normal.stdout);
+    assert_ne!(default.stdout, low.stdout);
+    for value in ["0", "101"] {
+        let output = convert(&["--jpeg-quality", value]);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--jpeg-quality"));
+    }
+}
