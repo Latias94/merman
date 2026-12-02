@@ -109,10 +109,10 @@ set edit:completion:arg-completer[merman-cli] = {|@words|
             cand --version 'Print version'
         }
         &'merman-cli;theme;check'= {
-            cand --appearance 'Check this appearance. Defaults to the document''s default appearance'
+            cand --appearance 'Check only this appearance. When omitted, check all available appearances, including those inherited via `extends`'
             cand --operation-timeout-ms 'Cancel the complete command operation after this many milliseconds'
-            cand --strict-contrast 'Fail when any checked contrast pair misses its target'
-            cand --json 'Print the resolved theme, contrast ratios, and diagnostics as JSON'
+            cand --strict-contrast 'Exit with status 1 if any checked appearance misses a contrast target'
+            cand --json 'Print JSON with an aggregate `ok` and, when checking multiple appearances, per-appearance results in `appearances`'
             cand -h 'Print help (see more with ''--help'')'
             cand --help 'Print help (see more with ''--help'')'
             cand -V 'Print version'

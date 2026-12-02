@@ -1,5 +1,7 @@
 //! Flowchart v2 icon square shape.
 
+use crate::shape_geometry::details::{asset_icon_size, asset_label_band, icon_rect_extent};
+
 use std::fmt::Write as _;
 
 use crate::svg::escape_attr;
@@ -250,27 +252,16 @@ fn prepare_icon_rect_frame_geometry(
 ) -> (bool, f64, f64, f64, f64, f64, f64, f64, String, bool) {
     // Port of Mermaid `iconSquare.ts` and `iconRounded.ts` (`icon-shape default`).
     let has_label = !label.text.is_empty();
-    let label_padding = if has_label { 8.0 } else { 0.0 };
     let top_label = common.node_pos == Some("t");
     let (icon_size, width, height, rounded_rect) = icon_frame_geometry(ctx, common, corner_radius);
-    let mut metrics = common.label_metrics(ctx, label);
-    if !has_label {
-        metrics.width = 0.0;
-        metrics.height = 0.0;
-    }
-
-    // Mermaid's `labelHelper(...)` wraps icon labels in `.labelBkg` (2px padding).
-    let label_bbox_w = metrics.width + if has_label { 4.0 } else { 0.0 };
-    let label_bbox_h = metrics.height + if has_label { 4.0 } else { 0.0 };
+    let metrics = common.label_metrics(ctx, label);
+    let (label_box, label_padding, icon_dy) =
+        asset_label_band((metrics.width, metrics.height).into(), has_label, top_label);
+    let label_bbox_w = label_box.width;
+    let label_bbox_h = label_box.height;
 
     let outer_w = width.max(label_bbox_w);
     let outer_h = height + label_bbox_h + label_padding;
-
-    let icon_dy = if top_label {
-        label_bbox_h / 2.0 + label_padding / 2.0
-    } else {
-        -label_bbox_h / 2.0 - label_padding / 2.0
-    };
 
     let hand_drawn = common.look_is_hand_drawn();
 
@@ -321,13 +312,9 @@ fn icon_frame_geometry(
     common: &super::super::FlowchartNodeGeometry<'_>,
     corner_radius: f64,
 ) -> (f64, f64, f64, String) {
-    let half_padding = (ctx.node_padding / 2.0).max(0.0);
-    let icon_size = common
-        .node_asset_height
-        .unwrap_or(48.0)
-        .max(common.node_asset_width.unwrap_or(48.0));
-    let width = icon_size + half_padding * 2.0;
-    let height = icon_size + half_padding * 2.0;
+    let icon_size = asset_icon_size(common.node_asset_width, common.node_asset_height);
+    let width = icon_rect_extent(icon_size, ctx.node_padding);
+    let height = width;
     (
         icon_size,
         width,

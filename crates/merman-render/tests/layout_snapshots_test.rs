@@ -186,6 +186,20 @@ fn normalize_dynamic_fields(diagram_type: &str, v: &mut JsonValue) {
     }
 }
 
+fn project_legacy_flowchart_snapshot(expected: &JsonValue, actual: &mut JsonValue) {
+    let (Some(expected), Some(actual)) = (expected.get("layout"), actual.get_mut("layout")) else {
+        return;
+    };
+    for family in ["FlowchartV2", "AgentflowDiagram"] {
+        if let Some(expected) = expected.get(family)
+            && expected.get("shapeGeometries").is_none()
+            && let Some(actual) = actual.get_mut(family).and_then(JsonValue::as_object_mut)
+        {
+            actual.remove("shapeGeometries");
+        }
+    }
+}
+
 fn is_parser_only_fixture(path: &Path) -> bool {
     let diagram = path
         .parent()
@@ -395,6 +409,7 @@ fn fixtures_match_layout_golden_snapshots_when_present() {
             }
         };
         normalize_dynamic_fields(&diagram_type, &mut expected);
+        project_legacy_flowchart_snapshot(&expected, &mut actual);
 
         if actual != expected {
             let first_mismatch = first_json_mismatch(&expected, &actual, "")
@@ -411,6 +426,24 @@ fn fixtures_match_layout_golden_snapshots_when_present() {
 
     if !failures.is_empty() {
         panic!("{}", failures.join("\n\n"));
+    }
+}
+
+#[test]
+fn legacy_flowchart_goldens_keep_checking_their_recorded_layout_fields() {
+    for family in ["FlowchartV2", "AgentflowDiagram"] {
+        let legacy = serde_json::json!({"layout": {family: {"nodes": ["A"]}}});
+        let current = serde_json::json!({
+            "layout": {family: {"nodes": ["A"], "shapeGeometries": [{"id": "A"}]}}
+        });
+        let mut actual = current.clone();
+        project_legacy_flowchart_snapshot(&legacy, &mut actual);
+        assert_eq!(actual, legacy);
+
+        let mut actual = current.clone();
+        actual["layout"][family]["shapeGeometries"][0]["id"] = serde_json::json!("B");
+        project_legacy_flowchart_snapshot(&current, &mut actual);
+        assert_ne!(actual, current);
     }
 }
 

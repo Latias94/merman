@@ -230,6 +230,12 @@
 //! options. Each diagram and light/dark variant gets its own budget. Mermaid frontmatter and init
 //! directives cannot override these host policies.
 //!
+//! A doc expansion can embed at most 32 MiB of generated diagram HTML in total. This includes
+//! both light/dark SVGs, the HTML wrappers, optional source details, and Markdown container
+//! prefixes. Ordinary doc text does not count. This limit applies to every resource profile
+//! and reports an error at the first diagram that would exceed it, including with
+//! `fail = "keep-source"`. Split large sets of diagrams across documented items.
+//!
 //! # Scope
 //!
 //! Supported today:

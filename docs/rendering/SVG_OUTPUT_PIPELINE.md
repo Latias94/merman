@@ -66,6 +66,17 @@ Native-font typography admission inspects canonical typed declaration owners; it
 compatibility JSON to discover styles. Layout JSON projects its semantic payload from the exact
 family artifact owning that layout, under the active operation control.
 
+Flowchart layout JSON adds `layout.FlowchartV2.shapeGeometries` for both materialized and Shoal
+projected layouts. Each record identifies a solved node. Its `allocated` rectangle uses the
+diagram-space center, while its visible boundary, decorations, `labelBounds`, and `contentBounds`
+use node-local, Y-down coordinates. Local rectangles use a top-left origin. Compound boundaries
+keep separate parts in painter order, and decorations distinguish strokes, fills, layers, and the
+console prompt. `text` and braces have no closed boundary. Icons and images expose only known
+frame and content geometry, without asset markup or URLs. Ellipses retain a layout slot only.
+The `max_layout_json_bytes` limit applies to the complete encoded document, including its
+semantic and geometry arrays when present. Rust writers, bindings, and CLI layout output finish
+bounded serialization before publishing JSON, so cancellation or overflow cannot truncate an array.
+
 Edge geometry is a separate output. Flowchart-family route and label decisions are shared with
 SVG, but geometry queries do not serialize a document or run SVG postprocessing/admission.
 Use the [geometry resource contract](../integrations/RESOURCE_POLICY.md#edge-geometry-budgets) for
@@ -107,13 +118,16 @@ let svg = Renderer::new().render_svg_with(
   plain headings in both Mermaid and Theme v2. `rect` blocks keep their background order and
   accept resolved color or `none` fills. Plain visible titles reuse the prepared title placement.
   `autonumber` badges share the parity counter and activation-aware anchor.
-- With `diagram-flowchart`, the producer supports classic diagrams with rectangular,
-  rounded, stadium, diamond, circle, cylinder, or hexagon nodes. Set `htmlLabels` to `false`.
-  Plain node labels may wrap between whole words. Literal edge labels use the prepared anchor,
-  text rows, and background paint. Markdown edge labels and math still require parity output.
-  Expanded subgraphs use the prepared frames, plain titles, and layout-root paint order.
-  Collapsed subgraphs, empty Dagre subgraphs, authored subgraph styles, and titles that need
-  a route-overlap halo still require parity output.
+- With `diagram-flowchart`, Stage 1 draws 58 crisp, asset-free shape variants from the prepared
+  node-local geometry. This includes all nine glyphless BPMN subkinds, text-only and label-less
+  nodes, open braces, and multipart shapes such as Browser, Person, and Stacked Document.
+  Expanded subgraphs keep their frames, plain titles, and layout-root paint order. A collapsed
+  subgraph paints as one node, with the separator and indicator dots after its label.
+  Empty Dagre subgraphs, authored subgraph styles, and titles that need a route-overlap halo still
+  require parity output. Use `look: classic` and set `htmlLabels` to `false`. Plain node labels may
+  wrap between whole words. Literal edge labels use the prepared anchor, text rows, and background
+  paint. Hand-drawn and Neo looks, HTML, Markdown and math labels, external assets, BPMN glyphs,
+  relative CSS corner radii, and the layout-only Ellipse are explicitly rejected in Compact.
   Normal, dotted, and thick shafts support no arrowhead, a point at the end, or a point at each
   end. Other endpoint styles and authored edge paint still require parity output.
   Stadiums use a smooth capsule from the family's measured dimensions rather than the parity
@@ -130,13 +144,13 @@ let svg = Renderer::new().render_svg_with(
     caption boxes from each shaft and preserve arrowheads at the cutout boundary. On a translucent
     or transparent Theme v2 canvas, automatic captions use the resolved surface tone at 88% opacity
     with corner radii up to 10 px. Shoal uses resolved rectangle radii when reserving parallel contacts.
-    Compact still rejects a contour that would move a prepared port's point of contact.
+    Compact verifies that the prepared contact reaches the visible outline or open stroke and
+    rejects mismatches it cannot paint without changing the route.
 - Both producers support Theme v2 arrow styles for their admitted edges and hard shadow layers
-  on rectangular nodes. Flowchart also paints hard shadows for stadium, diamond, and circle
-  nodes using the same contours as their foregrounds. With Shoal, cylinders and hexagons also
-  cast hard shadows from their closed outlines. The viewport contains the offset layers. A fully
-  transparent canvas suppresses theme canvas textures. A
-  visible textured canvas or a blurred elevation still requires the parity producer. Flowchart
+  on rectangular nodes. Flowchart Compact uses the prepared closed silhouettes for hard shadows,
+  excluding open strokes, labels, and decorative details. Its viewport includes all visible
+  parts, including offset layers. A fully transparent canvas suppresses theme canvas textures.
+  A visible textured canvas or a blurred elevation still requires the parity producer. Flowchart
   also rejects non-solid Theme v2 fills for subgraphs and emphasis shapes when those fills would
   be used.
 

@@ -227,6 +227,7 @@ pub(crate) fn prepare_render_for_batch(
     Ok(PreparedWorkflow::Markdown(Box::new(PreparedBatch {
         dialect: BatchDialect::NativeBatchV1,
         source,
+        link_relocation: resolved.link_relocation,
         output: resolved.output,
         common: resolved.common,
         native_theme,
@@ -358,6 +359,7 @@ fn prepare_mmdc_markdown(
     Ok(PreparedWorkflow::Markdown(Box::new(PreparedBatch {
         dialect: BatchDialect::Mmdc11_16_0,
         source,
+        link_relocation: None,
         output: resolved.output,
         common: resolved.common,
         native_theme: None,

@@ -54,6 +54,7 @@ fn adapt_swimlane_layout(layout: &SwimlaneLayout) -> FlowchartLayout {
         .map_or(route_contract, |shoal| shoal.routes.clone());
     FlowchartLayout {
         nodes,
+        shape_geometries: Vec::new(),
         edges,
         edge_owners: layout.edge_owners.clone(),
         clusters,

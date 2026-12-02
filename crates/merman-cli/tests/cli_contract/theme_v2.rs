@@ -193,6 +193,20 @@ fn all_builtin_presets_pass_strict_contrast_without_notices() {
 }
 
 #[test]
+fn check_help_describes_the_default_appearance_scope_and_json_status() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = run(directory.path(), &["theme", "check", "--help"]);
+    success(&output);
+    let help = String::from_utf8(output.stdout).unwrap();
+    let text = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(text.contains("When omitted, check all available appearances"));
+    assert!(text.contains("including those inherited via `extends`"));
+    assert!(text.contains("Exit with status 1 if any checked appearance"));
+    assert!(text.contains("an aggregate `ok`"));
+    assert!(text.contains("per-appearance results in `appearances`"));
+}
+
+#[test]
 fn check_reports_syntax_location_and_strict_contrast() {
     let bad_color = "{\n  \"schema_version\": 2,\n  \"extends\": \"studio\",\n  \"seed\": {\"accent\": 17}\n}\n";
     let output = run_with_stdin(&["theme", "check", "-", "--json"], bad_color);

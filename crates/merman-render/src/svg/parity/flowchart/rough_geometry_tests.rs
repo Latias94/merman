@@ -49,6 +49,7 @@ fn with_context<T>(
         panic!("Flowchart")
     };
     let layout = crate::model::FlowchartLayout {
+        shape_geometries: Vec::new(),
         nodes: vec![crate::model::LayoutNode {
             id: "A".into(),
             x: 100.0,

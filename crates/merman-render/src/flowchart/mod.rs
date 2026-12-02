@@ -103,6 +103,7 @@ pub(crate) fn grid_layout(
     )?;
     Ok(crate::model::FlowchartLayout {
         nodes: grid.nodes,
+        shape_geometries: Vec::new(),
         edges: grid.edges,
         edge_owners: FlowchartEdgeOwners::new(grid.edge_keys),
         clusters: grid.clusters,
@@ -137,6 +138,7 @@ pub(crate) fn layered_layout(
     )?;
     Ok(crate::model::FlowchartLayout {
         nodes: layout.nodes,
+        shape_geometries: Vec::new(),
         edges: layout.edges,
         edge_owners: layout.edge_owners,
         clusters: layout.clusters,

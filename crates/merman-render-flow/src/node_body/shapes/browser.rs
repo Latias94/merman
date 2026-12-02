@@ -2,6 +2,7 @@
 
 use super::super::{NodeBodyGeometry, NodeBodySvg, escape_attr, prepare_node_path};
 use super::rounded_rect_points;
+use crate::shape_geometry::details::{BROWSER_ADDRESS_RADIUS, BROWSER_DOT_RADIUS, BandFrame};
 use merman_render_core::{
     number_format::canonical_number as fmt,
     rough_svg::{closed_path_d_from_points as path_from_points, paths::RoughGeometryTarget},
@@ -16,8 +17,8 @@ pub(super) fn render_browser(
     padding: f64,
     accent: &str,
 ) -> f64 {
-    let (bar_height, radius, w, h, top, body_path) =
-        prepare_browser_geometry(&svg.geometry, metrics, padding);
+    let (frame, body_path) = prepare_browser_geometry(&svg.geometry, metrics, padding);
+    let bounds = frame.bounds;
     if svg.geometry.hand_drawn {
         let _ = write!(
             out,
@@ -42,12 +43,12 @@ pub(super) fn render_browser(
         let _ = write!(
             out,
             r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{}" ry="{}" style="{}"/>"#,
-            fmt(-w / 2.0),
-            fmt(top),
-            fmt(w),
-            fmt(h),
-            fmt(radius),
-            fmt(radius),
+            fmt(bounds.x0),
+            fmt(bounds.y0),
+            fmt(bounds.width()),
+            fmt(bounds.height()),
+            fmt(frame.radius),
+            fmt(frame.radius),
             escape_attr(svg.style),
         );
     }
@@ -55,51 +56,59 @@ pub(super) fn render_browser(
     let _ = write!(
         out,
         r#"<line x1="{}" y1="{}" x2="{}" y2="{}" style="stroke:{};stroke-width:1px"/>"#,
-        fmt(-w / 2.0),
-        fmt(top + bar_height),
-        fmt(w / 2.0),
-        fmt(top + bar_height),
+        fmt(bounds.x0),
+        fmt(frame.divider_y()),
+        fmt(bounds.x1),
+        fmt(frame.divider_y()),
         escape_attr(accent),
     );
-    for i in 0..3 {
+    for [x, y] in frame.browser_dots() {
         let _ = write!(
             out,
-            r#"<circle cx="{}" cy="{}" r="2.5" style="fill:{};stroke:none"/>"#,
-            fmt(-w / 2.0 + 12.0 + i as f64 * 9.0),
-            fmt(top + bar_height / 2.0),
+            r#"<circle cx="{}" cy="{}" r="{}" style="fill:{};stroke:none"/>"#,
+            fmt(x),
+            fmt(y),
+            fmt(BROWSER_DOT_RADIUS),
             escape_attr(accent),
         );
     }
+    let [x, y, width, height] = frame.address();
     let _ = write!(
         out,
-        r#"<rect class="browser-address-bar" x="{}" y="{}" width="{}" height="{}" rx="3" ry="3" style="fill:none;stroke:{};stroke-width:1px;opacity:0.6"/>"#,
-        fmt(-w / 2.0 + 44.0),
-        fmt(top + 4.0),
-        fmt((w - 56.0).max(10.0)),
-        fmt(bar_height - 8.0),
+        r#"<rect class="browser-address-bar" x="{}" y="{}" width="{}" height="{}" rx="{}" ry="{}" style="fill:none;stroke:{};stroke-width:1px;opacity:0.6"/>"#,
+        fmt(x),
+        fmt(y),
+        fmt(width),
+        fmt(height),
+        fmt(BROWSER_ADDRESS_RADIUS),
+        fmt(BROWSER_ADDRESS_RADIUS),
         escape_attr(accent),
     );
     out.push_str("</g>");
 
-    top + bar_height + (h - bar_height) / 2.0
+    frame.label_y()
 }
 
 fn prepare_browser_geometry(
     geometry: &NodeBodyGeometry<'_>,
     metrics: TextMetrics,
     padding: f64,
-) -> (f64, f64, f64, f64, f64, String) {
-    let p = padding.max(0.0);
-    let bar_height = 18.0;
-    let radius = 12.0;
-    let w = (metrics.width + 2.0 * p)
-        .max(geometry.width.max(0.0))
-        .max(90.0);
-    let h = (metrics.height + 2.0 * p + bar_height).max(geometry.height.max(0.0));
-    let top = -h / 2.0;
-    let body_path = path_from_points(&rounded_rect_points(-w / 2.0, top, w, h, radius));
-
-    (bar_height, radius, w, h, top, body_path)
+) -> (BandFrame, String) {
+    let frame = BandFrame::new(
+        (geometry.width, geometry.height).into(),
+        (metrics.width, metrics.height).into(),
+        padding,
+        true,
+    );
+    let bounds = frame.bounds;
+    let body_path = path_from_points(&rounded_rect_points(
+        bounds.x0,
+        bounds.y0,
+        bounds.width(),
+        bounds.height(),
+        frame.radius,
+    ));
+    (frame, body_path)
 }
 
 pub(super) fn advance_rough_geometry(
@@ -107,7 +116,7 @@ pub(super) fn advance_rough_geometry(
     metrics: TextMetrics,
     padding: f64,
 ) {
-    let (_, _, _, _, _, body_path) = prepare_browser_geometry(&geometry, metrics, padding);
+    let (_, body_path) = prepare_browser_geometry(&geometry, metrics, padding);
     let target = RoughGeometryTarget::Query;
     let _ = prepare_node_path(&geometry, &body_path, target);
 }

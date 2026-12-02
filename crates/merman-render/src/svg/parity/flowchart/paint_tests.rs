@@ -333,6 +333,10 @@ fn dagre_linear_typed_route_keeps_layout_cancellation_for_labeled_edges() {
 #[cfg(all(feature = "layout-elk", feature = "native-compact"))]
 #[test]
 fn elk_compact_refuses_a_missing_section_even_when_parity_can_paint_it() {
+    use merman_render_flow::shape_geometry::{
+        FlowchartShapeBoundary, FlowchartShapeGeometry, FlowchartShapeRect,
+    };
+
     let mut layout: FlowchartLayout = serde_json::from_value(serde_json::json!({
         "nodes": [
             {"id":"A", "x":0, "y":0, "width":40, "height":24, "is_cluster":false},
@@ -345,6 +349,28 @@ fn elk_compact_refuses_a_missing_section_even_when_parity_can_paint_it() {
     for node in &mut layout.nodes {
         node.label_width = Some(24.0);
         node.label_height = Some(14.0);
+        let allocated = FlowchartShapeRect {
+            x: node.x,
+            y: node.y,
+            width: node.width,
+            height: node.height,
+        };
+        layout.shape_geometries.push(FlowchartShapeGeometry {
+            id: node.id.clone(),
+            allocated,
+            boundary: Some(FlowchartShapeBoundary::Rect {
+                bounds: FlowchartShapeRect {
+                    x: -allocated.width / 2.0,
+                    y: -allocated.height / 2.0,
+                    ..allocated
+                },
+                rx: 0.0,
+                ry: 0.0,
+            }),
+            decorations: vec![],
+            label_bounds: None,
+            content_bounds: None,
+        });
     }
     layout.edge_owners = crate::flowchart::FlowchartEdgeOwners::from_semantic_indices([0]);
     layout.route_contract = crate::graph_layout::RouteContract::ElkParity;

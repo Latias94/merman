@@ -66,6 +66,13 @@ struct MermanAppleSmoke {
         guard geometryOptions.contains(#""max_geometry_json_bytes":1"#) else {
             throw SmokeError.failed("geometry resource override was lost in the generated binding")
         }
+        let layoutOptions = try resourceOptionsJson(
+            profile: nil,
+            overrides: [MermanResourceLimitOverride(id: .maxLayoutJsonBytes, value: 1)]
+        )
+        guard layoutOptions.contains(#""max_layout_json_bytes":1"#) else {
+            throw SmokeError.failed("layout resource override was lost in the generated binding")
+        }
         do {
             _ = try engine.edgeGeometryJson(source: basicSource, optionsJson: geometryOptions)
             throw SmokeError.failed("geometry output ceiling was not enforced")

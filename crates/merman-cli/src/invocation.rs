@@ -549,6 +549,7 @@ pub(crate) struct ResolvedBatchRender {
     pub(crate) input: ResolvedInput,
     pub(crate) output_root: PathBuf,
     pub(crate) output: ResolvedOutput,
+    pub(crate) link_relocation: Option<crate::markdown::MarkdownLinkRelocation>,
     pub(crate) common: ResolvedRenderCommon,
     #[cfg(feature = "parallel-markdown")]
     pub(crate) jobs: usize,

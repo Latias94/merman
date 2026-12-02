@@ -49,12 +49,14 @@ impl MarkerGlyph {
         const CONTAINS: &[ScenePathCommand] = &[
             MoveTo([9.5, 5.0]),
             ArcTo {
+                x_axis_rotation_deg: 0.0,
                 radii: [CONTAINS_RADIUS; 2],
                 large_arc: true,
                 clockwise: false,
                 end: [0.5, 5.0],
             },
             ArcTo {
+                x_axis_rotation_deg: 0.0,
                 radii: [CONTAINS_RADIUS; 2],
                 large_arc: true,
                 clockwise: false,

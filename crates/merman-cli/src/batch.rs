@@ -2,7 +2,7 @@ use crate::error::CliError;
 use crate::invocation::{ResolvedOutput, ResolvedRenderCommon};
 use crate::io::{is_native_markdown_path, lexical_absolute};
 use crate::markdown::{
-    self, MarkdownChart, MarkdownChartLimitExceeded, MarkdownImage, NumberedOutputNamespace,
+    self, MarkdownImage, MarkdownLinkRelocation, NumberedOutputNamespace, ScannedMarkdown,
 };
 use crate::output::transaction_targets::observe_target;
 use crate::output::{AcquiredTransaction, PublicationGuards};
@@ -30,13 +30,6 @@ pub(crate) enum BatchDialect {
 }
 
 impl BatchDialect {
-    fn scanner(self) -> MarkdownScanner {
-        match self {
-            Self::NativeBatchV1 => markdown::scan_native_limited,
-            Self::Mmdc11_16_0 => markdown::scan_mmdc_11_16_0_limited,
-        }
-    }
-
     fn writes_document(self, output_path: &Path) -> bool {
         match self {
             Self::NativeBatchV1 => true,
@@ -49,15 +42,10 @@ impl BatchDialect {
     }
 }
 
-type MarkdownScanner =
-    for<'source> fn(
-        &'source str,
-        Option<u64>,
-    ) -> Result<Vec<MarkdownChart<'source>>, MarkdownChartLimitExceeded>;
-
 pub(crate) struct PreparedBatch {
     pub(crate) dialect: BatchDialect,
     pub(crate) source: String,
+    pub(crate) link_relocation: Option<MarkdownLinkRelocation>,
     pub(crate) native_theme: Option<merman::theme::ThemeSelection>,
     pub(crate) output: ResolvedOutput,
     pub(crate) common: ResolvedRenderCommon,
@@ -127,6 +115,7 @@ pub(crate) fn execute(prepared: PreparedBatch, context: &mut RunContext) -> Resu
     let PreparedBatch {
         dialect,
         source,
+        link_relocation,
         native_theme,
         output,
         common,
@@ -141,7 +130,8 @@ pub(crate) fn execute(prepared: PreparedBatch, context: &mut RunContext) -> Resu
     } = prepared;
     crate::operation::checkpoint(&control, merman::OperationPhase::Admission)?;
     let resources = common.resources;
-    let charts = scan_charts(dialect.scanner(), &source, &resources)?;
+    let document = scan_document(dialect, &source, link_relocation.as_ref(), &resources)?;
+    let charts = &document.charts;
     crate::operation::checkpoint(&control, merman::OperationPhase::Semantic)?;
     let mut requested = RequestedLayout::resolve(
         dialect,
@@ -281,7 +271,7 @@ pub(crate) fn execute(prepared: PreparedBatch, context: &mut RunContext) -> Resu
                 #[cfg(feature = "parallel-markdown")]
                 jobs,
             );
-            render_markdown_charts(&render_context, &charts, artifact_slots, urls)
+            render_markdown_charts(&render_context, charts, artifact_slots, urls)
         }
         None => Ok(Vec::new()),
     };
@@ -301,7 +291,7 @@ pub(crate) fn execute(prepared: PreparedBatch, context: &mut RunContext) -> Resu
     }
     if let Err(error) = stage_generation_metadata(
         &source,
-        &charts,
+        &document,
         &images,
         GenerationMetadataSlots {
             manifest: manifest_slot,
@@ -497,14 +487,23 @@ impl ApprovedTarget {
     }
 }
 
-fn scan_charts<'source>(
-    scan: MarkdownScanner,
+fn scan_document<'source>(
+    dialect: BatchDialect,
     source: &'source str,
+    relocation: Option<&'source MarkdownLinkRelocation>,
     resources: &ResolvedResourcePolicy,
-) -> Result<Vec<MarkdownChart<'source>>, CliError> {
+) -> Result<ScannedMarkdown<'source>, CliError> {
     let mut chart_counter = resources.checked_count(CountLedgerKind::MarkdownCharts);
-    let charts = match scan(source, chart_counter.max()) {
-        Ok(charts) => charts,
+    let max_charts = chart_counter.max();
+    let scanned = match dialect {
+        BatchDialect::NativeBatchV1 => {
+            markdown::scan_native_document(source, max_charts, relocation)
+        }
+        BatchDialect::Mmdc11_16_0 => markdown::scan_mmdc_11_16_0_limited(source, max_charts)
+            .map(ScannedMarkdown::without_link_edits),
+    };
+    let document = match scanned {
+        Ok(document) => document,
         Err(error) => {
             debug_assert_eq!(chart_counter.max(), Some(error.max));
             let limit_error = chart_counter
@@ -517,10 +516,10 @@ fn scan_charts<'source>(
             ));
         }
     };
-    let count = u64::try_from(charts.len())
+    let count = u64::try_from(document.charts.len())
         .map_err(|_| CliError::InvalidInput("Markdown chart count overflow".to_string()))?;
     chart_counter.try_add(count)?;
-    Ok(charts)
+    Ok(document)
 }
 
 fn ensure_direct_child(root: &Path, target: &Path, role: &str) -> Result<(), CliError> {
@@ -723,7 +722,7 @@ fn issue_stage_slots(
 
 fn stage_generation_metadata(
     source: &str,
-    charts: &[MarkdownChart<'_>],
+    document: &ScannedMarkdown<'_>,
     images: &[MarkdownImage],
     slots: GenerationMetadataSlots,
     manifest_bytes: &[u8],
@@ -732,10 +731,9 @@ fn stage_generation_metadata(
 ) -> Result<(), CliError> {
     charge_and_stage(slots.manifest, manifest_bytes, staged_bytes, control)?;
     if let Some(document_slot) = slots.document {
-        let rewritten_len = markdown::rewritten_markdown_len(source, charts, images)?;
+        let rewritten_len = document.rewritten_len(source, images)?;
         charge_staged_bytes(staged_bytes, rewritten_len)?;
-        let rewritten =
-            markdown::replace_known_charts_with_images(source, charts, images, rewritten_len);
+        let rewritten = document.rewrite(source, images, rewritten_len);
         crate::output::write_stage_slot_controlled(document_slot, rewritten.as_bytes(), control)?;
     }
     Ok(())

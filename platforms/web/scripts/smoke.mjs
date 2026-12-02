@@ -560,7 +560,13 @@ assert.deepEqual(generatedAsciiResourceLimitIds, [
 const expectedResourceLimitIds = [
   ...(hasCapability("ascii") ? generatedAsciiResourceLimitIds : []),
   ...(hasCapability("analysis") ? ["max_document_diagrams"] : []),
-  ...(hasCapability("svg") ? ["max_geometry_json_bytes", "max_layout_work_units"] : []),
+  ...(hasCapability("svg")
+    ? [
+        "max_geometry_json_bytes",
+        "max_layout_json_bytes",
+        "max_layout_work_units",
+      ]
+    : []),
   "max_model_items",
   "max_model_nesting_depth",
   "max_model_text_bytes",

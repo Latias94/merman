@@ -96,6 +96,7 @@ fn prepare_flowchart_artifact<'parsed, L>(
         native_theme: execution.native_family_theme(),
         canvas_background: session.canvas_background(),
         math_backend: execution.math_backend(),
+        measurer: execution.text_measurer(),
         work_meter: session.work_meter(),
         grid: execution.layout_backend() == GraphLayoutBackend::Grid,
         swimlane,
@@ -136,7 +137,7 @@ fn prepare_projected_flowchart<'parsed>(
     execution: &LayoutExecution<'_>,
     preparation: FamilyPreparation,
 ) -> Result<Box<FlowchartFamilyArtifact<'parsed, crate::model::FlowchartLayout>>> {
-    prepare_flowchart_artifact(
+    let mut artifact = prepare_flowchart_artifact(
         model,
         render_context,
         execution,
@@ -188,7 +189,9 @@ fn prepare_projected_flowchart<'parsed>(
             )
             .map_err(FlowchartLayoutFailure::Render)
         },
-    )
+    )?;
+    artifact.pair.layout.shape_geometries = artifact.paint.take_shape_geometries();
+    Ok(artifact)
 }
 
 #[inline(never)]

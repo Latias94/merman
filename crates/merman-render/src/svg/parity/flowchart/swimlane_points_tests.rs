@@ -38,6 +38,7 @@ fn actual_swimlane_renderer_clips_two_point_routes_when_config_names_elk() {
     };
     let edge = &model.edges[0];
     let layout = FlowchartLayout {
+        shape_geometries: Vec::new(),
         nodes: [("A", 0.0), ("B", 100.0)]
             .into_iter()
             .map(|(id, y)| LayoutNode {

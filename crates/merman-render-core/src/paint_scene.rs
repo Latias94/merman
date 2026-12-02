@@ -171,9 +171,10 @@ pub enum ScenePathCommand {
         control2: [f64; 2],
         end: [f64; 2],
     },
-    /// An axis-aligned elliptical arc, including circular arcs with equal radii.
+    /// An SVG elliptical arc with an x-axis rotation in degrees.
     ArcTo {
         radii: [f64; 2],
+        x_axis_rotation_deg: f64,
         large_arc: bool,
         clockwise: bool,
         end: [f64; 2],
@@ -804,6 +805,7 @@ impl SceneSvgWriter<'_, '_> {
                 }
                 ScenePathCommand::ArcTo {
                     radii: [rx, ry],
+                    x_axis_rotation_deg,
                     large_arc,
                     clockwise,
                     end,
@@ -811,10 +813,11 @@ impl SceneSvgWriter<'_, '_> {
                     nonnegative(rx)?;
                     nonnegative(ry)?;
                     let [rx, ry] = [rx, ry].map(canonical_number);
+                    let rotation = finite(x_axis_rotation_deg)?;
                     let [end_x, end_y] = point(end)?;
                     let [large_arc, sweep] = [large_arc, clockwise].map(u8::from);
                     self.emit(format_args!(
-                        "{separator}A{rx} {ry} 0 {large_arc} {sweep} {end_x} {end_y}"
+                        "{separator}A{rx} {ry} {rotation} {large_arc} {sweep} {end_x} {end_y}"
                     ))?;
                 }
                 ScenePathCommand::Close => self.emit(format_args!("{separator}Z"))?,

@@ -118,6 +118,16 @@ old element-limit error must request the appropriate consumer admission or bound
 Native tree hard caps do not become universal producer or browser limits. Current browser DOM
 admission is not a general bound on SVG reference expansion.
 
+## Layout JSON budget
+
+`layout-json` accepts `max_layout_json_bytes` in addition to source/model limits and
+`max_layout_work_units`. The encoded limit applies to the full binding response, including
+semantic data and all `shapeGeometries` entries. Over-limit responses return a resource error in
+phase `geometry_output`, with no partial JSON returned. Rust layout writers and CLI layout output
+admit the complete compact or pretty JSON before publishing bytes. Cancellation remains active
+during serialization, but only an I/O failure can interrupt publication after it begins. The CLI's
+trailing newline is outside the JSON byte budget.
+
 ## Edge geometry budgets
 
 `edge-geometry-json` computes the family's actual route/label geometry without generating an SVG.

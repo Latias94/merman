@@ -383,6 +383,12 @@ and zero are rejected. The example value is not a guarantee for every diagram. A
 error's `actual` value identifies the charge that was rejected, not the total budget a successful
 render would need. Each diagram and each light/dark variant receives its own budget.
 
+A doc expansion can embed at most 32 MiB of generated diagram HTML in total, including both
+light/dark SVGs, wrappers, optional source details, and Markdown container prefixes. Ordinary
+doc text does not count. The macro reports the first diagram that would exceed the limit,
+even with `fail = "keep-source"` or an unbounded resource profile. Split large sets of diagrams
+across documented items.
+
 Use `resource_profile = "interactive"` or `"constrained"` when intentionally tightening the broader
 input/model/output policy for a restricted build environment. `unbounded-for-trusted-input`
 explicitly removes policy ceilings for trusted documentation; hard implementation guards remain.

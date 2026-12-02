@@ -83,11 +83,11 @@ complete -c merman-cli -n "__fish_merman_cli_using_subcommand theme; and __fish_
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand theme; and __fish_seen_subcommand_from export" -l minimal -d 'Export a small template that extends the preset'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand theme; and __fish_seen_subcommand_from export" -s h -l help -d 'Print help'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand theme; and __fish_seen_subcommand_from export" -s V -l version -d 'Print version'
-complete -c merman-cli -n "__fish_merman_cli_using_subcommand theme; and __fish_seen_subcommand_from check" -l appearance -d 'Check this appearance. Defaults to the document\'s default appearance' -r -f -a "light\t''
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand theme; and __fish_seen_subcommand_from check" -l appearance -d 'Check only this appearance. When omitted, check all available appearances, including those inherited via `extends`' -r -f -a "light\t''
 dark\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand theme; and __fish_seen_subcommand_from check" -l operation-timeout-ms -d 'Cancel the complete command operation after this many milliseconds' -r
-complete -c merman-cli -n "__fish_merman_cli_using_subcommand theme; and __fish_seen_subcommand_from check" -l strict-contrast -d 'Fail when any checked contrast pair misses its target'
-complete -c merman-cli -n "__fish_merman_cli_using_subcommand theme; and __fish_seen_subcommand_from check" -l json -d 'Print the resolved theme, contrast ratios, and diagnostics as JSON'
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand theme; and __fish_seen_subcommand_from check" -l strict-contrast -d 'Exit with status 1 if any checked appearance misses a contrast target'
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand theme; and __fish_seen_subcommand_from check" -l json -d 'Print JSON with an aggregate `ok` and, when checking multiple appearances, per-appearance results in `appearances`'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand theme; and __fish_seen_subcommand_from check" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand theme; and __fish_seen_subcommand_from check" -s V -l version -d 'Print version'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand capabilities" -l json -d 'Emit the machine-readable capability document'

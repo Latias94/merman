@@ -1,6 +1,6 @@
 //! Flowchart v2 paper tape (flag) shape.
 
-use super::super::document_shapes::generate_full_sine_wave_points;
+use super::super::document_shapes::{SINE_WAVE_POINT_COUNT, full_sine_wave_points};
 use super::super::{NodeBodyGeometry, NodeBodySvg, escape_attr, prepare_node_path};
 use merman_render_core::{
     rough_svg::{
@@ -11,6 +11,8 @@ use merman_render_core::{
     text::TextMetrics,
 };
 
+pub(crate) const PAPER_TAPE_POINT_COUNT: usize = 2 * SINE_WAVE_POINT_COUNT + 2;
+
 pub(super) fn render_paper_tape(
     out: &mut impl SvgOutput,
     mut svg: NodeBodySvg<'_>,
@@ -18,7 +20,11 @@ pub(super) fn render_paper_tape(
     padding: f64,
     neo: bool,
 ) {
-    let (path_data,) = prepare_paper_tape_geometry(neo, metrics, padding);
+    let path_data = path_from_points(&paper_tape_points(
+        neo,
+        (metrics.width, metrics.height),
+        padding,
+    ));
     if let Some((fill_d, stroke_d)) = svg.hand_drawn_path_pair(&path_data) {
         let _ = write!(
             out,
@@ -61,18 +67,22 @@ pub(super) fn render_paper_tape(
     }
 }
 
-fn prepare_paper_tape_geometry(neo: bool, metrics: TextMetrics, padding: f64) -> (String,) {
+pub(crate) fn paper_tape_points(
+    neo: bool,
+    (label_width, label_height): (f64, f64),
+    padding: f64,
+) -> Vec<(f64, f64)> {
     let p = padding;
     let padding_x = if neo { 16.0 } else { p };
     let padding_y = if neo { 20.0 } else { p };
-    let w = (metrics.width + 2.0 * padding_x).max(0.0);
-    let h = (metrics.height + padding_y).max(0.0);
+    let w = (label_width + 2.0 * padding_x).max(0.0);
+    let h = (label_height + padding_y).max(0.0);
     let wave_amplitude = h / 8.0;
     let final_h = h + wave_amplitude * 2.0;
 
-    let mut points: Vec<(f64, f64)> = Vec::new();
+    let mut points = Vec::with_capacity(PAPER_TAPE_POINT_COUNT);
     points.push((-w / 2.0, final_h / 2.0));
-    points.extend(generate_full_sine_wave_points(
+    points.extend(full_sine_wave_points(
         -w / 2.0,
         final_h / 2.0,
         w / 2.0,
@@ -81,7 +91,7 @@ fn prepare_paper_tape_geometry(neo: bool, metrics: TextMetrics, padding: f64) ->
         1.0,
     ));
     points.push((w / 2.0, -final_h / 2.0));
-    points.extend(generate_full_sine_wave_points(
+    points.extend(full_sine_wave_points(
         w / 2.0,
         -final_h / 2.0,
         -w / 2.0,
@@ -90,8 +100,7 @@ fn prepare_paper_tape_geometry(neo: bool, metrics: TextMetrics, padding: f64) ->
         -1.0,
     ));
 
-    let path_data = path_from_points(&points);
-    (path_data,)
+    points
 }
 
 pub(super) fn advance_rough_geometry(
@@ -100,7 +109,11 @@ pub(super) fn advance_rough_geometry(
     padding: f64,
     neo: bool,
 ) {
-    let (path_data,) = prepare_paper_tape_geometry(neo, metrics, padding);
+    let path_data = path_from_points(&paper_tape_points(
+        neo,
+        (metrics.width, metrics.height),
+        padding,
+    ));
     let target = RoughGeometryTarget::Query;
     let _ = prepare_node_path(&geometry, &path_data, target);
 }

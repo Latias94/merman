@@ -217,6 +217,7 @@ fn compact_scene_emits_typed_contours_under_the_element_and_work_limits() {
             end: [8.0, 0.0],
         },
         ScenePathCommand::ArcTo {
+            x_axis_rotation_deg: -32.5,
             radii: [4.0, 2.0],
             large_arc: false,
             clockwise: true,
@@ -271,7 +272,10 @@ fn compact_scene_emits_typed_contours_under_the_element_and_work_limits() {
     assert_eq!(ellipse.attribute("rx"), Some("4"));
     assert_eq!(ellipse.attribute("ry"), Some("2"));
     assert_eq!(polygon.attribute("points"), Some("1,-1 9,-1 5,3"));
-    assert_eq!(path.attribute("d"), Some("M0 0 Q4 2 8 0 A4 2 0 0 1 0 0 Z"));
+    assert_eq!(
+        path.attribute("d"),
+        Some("M0 0 Q4 2 8 0 A4 2 -32.5 0 1 0 0 Z")
+    );
 
     let elements = parsed
         .descendants()

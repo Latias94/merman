@@ -120,10 +120,10 @@ Register-ArgumentCompleter -Native -CommandName 'merman-cli' -ScriptBlock {
             break
         }
         'merman-cli;theme;check' {
-            [CompletionResult]::new('--appearance', '--appearance', [CompletionResultType]::ParameterName, 'Check this appearance. Defaults to the document''s default appearance')
+            [CompletionResult]::new('--appearance', '--appearance', [CompletionResultType]::ParameterName, 'Check only this appearance. When omitted, check all available appearances, including those inherited via `extends`')
             [CompletionResult]::new('--operation-timeout-ms', '--operation-timeout-ms', [CompletionResultType]::ParameterName, 'Cancel the complete command operation after this many milliseconds')
-            [CompletionResult]::new('--strict-contrast', '--strict-contrast', [CompletionResultType]::ParameterName, 'Fail when any checked contrast pair misses its target')
-            [CompletionResult]::new('--json', '--json', [CompletionResultType]::ParameterName, 'Print the resolved theme, contrast ratios, and diagnostics as JSON')
+            [CompletionResult]::new('--strict-contrast', '--strict-contrast', [CompletionResultType]::ParameterName, 'Exit with status 1 if any checked appearance misses a contrast target')
+            [CompletionResult]::new('--json', '--json', [CompletionResultType]::ParameterName, 'Print JSON with an aggregate `ok` and, when checking multiple appearances, per-appearance results in `appearances`')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             [CompletionResult]::new('--help', '--help', [CompletionResultType]::ParameterName, 'Print help (see more with ''--help'')')
             [CompletionResult]::new('-V', '-V ', [CompletionResultType]::ParameterName, 'Print version')

@@ -333,6 +333,27 @@ fn edge_geometry_json_is_a_descriptor_owned_operation() {
 
 #[cfg(feature = "svg")]
 #[test]
+fn layout_json_admits_only_its_own_output_budget() {
+    let scope = BindingOperationKind::from_id("layout-json")
+        .unwrap()
+        .resource_scope();
+    assert!(scope.accepts("max_layout_json_bytes"));
+    assert!(scope.accepts("max_layout_work_units"));
+    assert!(!scope.accepts("max_geometry_json_bytes"));
+    assert!(!scope.accepts("max_svg_bytes"));
+    for scope in [
+        BindingResourceScope::EdgeGeometry,
+        BindingResourceScope::Svg,
+        BindingResourceScope::Png,
+        BindingResourceScope::Jpeg,
+        BindingResourceScope::Pdf,
+    ] {
+        assert!(!scope.accepts("max_layout_json_bytes"));
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
 fn edge_geometry_json_is_scoped_to_its_actual_output_budget() {
     let operation = BindingOperationKind::from_id("edge-geometry-json").unwrap();
     let scope = operation.resource_scope();
