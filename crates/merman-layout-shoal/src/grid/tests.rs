@@ -589,6 +589,77 @@ fn fit_width_repacks_cross_group_alignment_tracks() {
 }
 
 #[test]
+fn cross_group_alignment_packs_unrelated_sibling_group_without_depth_exhaustion() {
+    // 23 nodes, 0 edges, 3 root groups: G0={7..22}, G1={0,1,2}, G2={3,4,5,6},
+    // with horizontal cross-group alignments 0->3 and 1->6.
+    let nodes = (0..23u32)
+        .map(|seq| {
+            let parent = match seq {
+                0..=2 => Some(1),
+                3..=6 => Some(2),
+                _ => Some(0),
+            };
+            node(seq, parent)
+        })
+        .collect();
+    let graph = Graph {
+        nodes,
+        groups: vec![group(0, None), group(1, None), group(2, None)],
+        ..Default::default()
+    };
+    let alignments = [(0, 3), (1, 6)].map(|(first, next)| Alignment {
+        first: NodeId(first),
+        next: NodeId(next),
+        axis: Axis::Horizontal,
+    });
+    let drawing =
+        layout_with_control(&graph, &alignments, &Options::default(), &mut Limit(50_000)).unwrap();
+    for Alignment { first, next, .. } in alignments {
+        let a = drawing.nodes[first.0 as usize].center();
+        let b = drawing.nodes[next.0 as usize].center();
+        assert_eq!(a.y, b.y);
+        assert!(a.x < b.x);
+    }
+    for (i, a) in drawing.nodes.iter().enumerate() {
+        for b in &drawing.nodes[i + 1..] {
+            assert!(!Bounds::of(*a).overlaps_strictly(Bounds::of(*b)));
+        }
+    }
+    for (i, a) in drawing.groups.iter().enumerate() {
+        for b in &drawing.groups[i + 1..] {
+            assert!(!Bounds::of(a.rect).overlaps_strictly(Bounds::of(b.rect)));
+        }
+    }
+}
+
+#[test]
+fn reverse_acyclic_alignment_chain_solves_in_linear_work() {
+    let n = 512u32;
+    let graph = Graph {
+        nodes: (0..n).map(|seq| node(seq, None)).collect(),
+        ..Default::default()
+    };
+    let alignments: Vec<_> = (1..n)
+        .map(|i| Alignment {
+            first: NodeId(i),
+            next: NodeId(i - 1),
+            axis: Axis::Horizontal,
+        })
+        .collect();
+    let drawing = layout_with_control(
+        &graph,
+        &alignments,
+        &Options::default(),
+        &mut Limit(100_000),
+    )
+    .unwrap();
+    for i in 1..n as usize {
+        assert!(drawing.nodes[i].x < drawing.nodes[i - 1].x);
+        assert_eq!(drawing.nodes[i].center().y, drawing.nodes[i - 1].center().y);
+    }
+}
+
+#[test]
 fn grid_rejects_self_referential_alignment() {
     let graph = Graph {
         nodes: vec![node(0, None)],

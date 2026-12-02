@@ -23,7 +23,6 @@ use crate::{
 use hierarchy::{Hierarchy, Terminal};
 use solve::{FrameArena, FrameId, LevelMemo};
 use std::cell::RefCell;
-use std::rc::Rc;
 
 const IN_LINE: f64 = 0.5;
 pub(super) const GROUP_PORT_OUTSIDE_FACE: LayoutError =
@@ -237,17 +236,49 @@ impl Frames {
     }
 }
 
-#[derive(Clone)]
 struct FlatHints {
     items: Vec<Option<f64>>,
     ports: Vec<Option<f64>>,
     flat_crossings: u64,
 }
 
-#[derive(Clone, Default)]
+impl FlatHints {
+    fn try_clone(&self, work: &mut Work<'_>) -> LayoutResult<Self> {
+        let len = self
+            .items
+            .len()
+            .checked_add(self.ports.len())
+            .ok_or(WorkError::ArithmeticOverflow)?;
+        work.charge(len)?;
+        let mut items = reserved(self.items.len())?;
+        items.extend_from_slice(&self.items);
+        let mut ports = reserved(self.ports.len())?;
+        ports.extend_from_slice(&self.ports);
+        Ok(Self {
+            items,
+            ports,
+            flat_crossings: self.flat_crossings,
+        })
+    }
+}
+
+#[derive(Default)]
 struct OrderedHints {
-    hints: Option<Rc<FlatHints>>,
+    hints: Option<FlatHints>,
     by_editor: bool,
+}
+
+impl OrderedHints {
+    fn try_clone(&self, work: &mut Work<'_>) -> LayoutResult<Self> {
+        Ok(Self {
+            hints: self
+                .hints
+                .as_ref()
+                .map(|hints| hints.try_clone(work))
+                .transpose()?,
+            by_editor: self.by_editor,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1001,8 +1032,7 @@ impl Topology {
         if let Some((cached, hints)) = self.flat_order.borrow().as_ref()
             && *cached == key
         {
-            work.check()?;
-            return Ok(hints.clone());
+            return hints.try_clone(work);
         }
         let (hints, by_editor) = work.capture_editor_choice(|w| {
             compute_flat_order(
@@ -1014,11 +1044,9 @@ impl Topology {
                 w,
             )
         })?;
-        let result = OrderedHints {
-            hints: hints.map(Rc::new),
-            by_editor,
-        };
-        *self.flat_order.borrow_mut() = Some((key, result.clone()));
+        let result = OrderedHints { hints, by_editor };
+        let cached = result.try_clone(work)?;
+        *self.flat_order.borrow_mut() = Some((key, cached));
         Ok(result)
     }
 }
@@ -1062,7 +1090,7 @@ impl InitialOrder {
             leaf_orders: no_lanes.then_some(&topology.leaf_orders),
             memo: no_lanes.then_some(&topology.memo),
         };
-        let hints = self.ordered.hints.as_deref();
+        let hints = self.ordered.hints.as_ref();
         let proxy = Pass {
             items: hints.map_or(&self.no_keys, |h| &h.items),
             ports: hints.map_or(&self.no_hints, |h| &h.ports),
@@ -1473,7 +1501,7 @@ impl Prepared {
         let try_refine = |d: &Drawing| refine_frames && d.output.stats.routed_crossings != 0;
         if measure_optional || try_refine(&drawing) {
             let (first, independent) = order.passes(graph, options, topology);
-            let flat_c = order.ordered.hints.as_deref().map(|h| h.flat_crossings);
+            let flat_c = order.ordered.hints.as_ref().map(|h| h.flat_crossings);
             let mixed_dir = graph
                 .groups
                 .iter()

@@ -121,7 +121,11 @@ impl BoundaryInsets {
         } else {
             self.root_wall / 2.0
         };
-        base + self.extra / 2.0
+        if self.profile.is_native() {
+            base + self.extra / 2.0
+        } else {
+            base
+        }
     }
 
     fn expanded(self, extra: f64) -> Self {

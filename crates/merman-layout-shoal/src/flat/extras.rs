@@ -361,7 +361,7 @@ pub(super) fn finish(
                 *id, pair[0].at, pair[1].at, size, gap, &walls, work,
             )?);
         }
-        let blockers = walls.for_route(*id, pair, work)?;
+        let blockers = walls.for_stroked_route(*id, pair, spec.shaft_width * 0.5, work)?;
         if is_loop && !changed && pair[0].at != pair[1].at {
             let mut clear = true;
             for leg in edge.points.windows(2) {

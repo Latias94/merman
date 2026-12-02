@@ -1878,3 +1878,111 @@ fn indexed_flanking_places_many_external_cards_accurately_and_respects_work_budg
         full
     );
 }
+
+#[test]
+fn classic_perimeter_track_does_not_shift_under_loop_reserve() {
+    let mut graph = cards(3);
+    graph.groups.push(GroupSpec::new(0));
+    for node in &mut graph.nodes {
+        node.parent = Some(GroupId(0));
+    }
+    graph.edges.push(edge(0, 2));
+    for _ in 0..2 {
+        let mut loop_edge = edge(1, 1);
+        loop_edge.source_port = PortSideHint::FixedOffset {
+            side: Side::Bottom,
+            offset: 0.0,
+        };
+        loop_edge.target_port = PortSideHint::FixedOffset {
+            side: Side::Bottom,
+            offset: 0.0,
+        };
+        graph.edges.push(loop_edge);
+    }
+    let options = Options::default();
+    let hints = CardGridOptions::with_column_limits(Some(3), None)
+        .prefer_columns(true, false)
+        .with_geometry_profile(CardGridGeometryProfile::Classic);
+    let (drawing, gutters) = placement(&graph, &options, hints);
+    let group_rect = drawing.groups[0].rect;
+    // Classic perimeter track stays at base (root_wall / 2.0 == margin / 2.0 == 14.0),
+    // unaffected by loop_reserve expansion.
+    assert_eq!(gutters[0][1][0] - group_rect.y, 14.0);
+    let routed = layout_with_hints(&graph, &options, hints, &mut NoopWorkControl).unwrap();
+    assert_eq!(routed.edges.len(), 3);
+}
+
+#[test]
+fn native_reserved_leads_allow_short_diverging_fixed_ports() {
+    let mut graph = cards(2);
+    let mut top = edge(0, 1);
+    top.source_port = PortSideHint::FixedOffset {
+        side: Side::Right,
+        offset: -3.5,
+    };
+    top.target_port = PortSideHint::FixedOffset {
+        side: Side::Left,
+        offset: -20.0,
+    };
+    let mut bottom = edge(0, 1);
+    bottom.source_port = PortSideHint::FixedOffset {
+        side: Side::Right,
+        offset: 3.5,
+    };
+    bottom.target_port = PortSideHint::FixedOffset {
+        side: Side::Left,
+        offset: 20.0,
+    };
+    graph.edges.extend([top, bottom]);
+    let mut options = Options::default();
+    options.spacing.edge = 5.0;
+    let hints = CardGridOptions::with_column_limits(Some(2), None).prefer_columns(true, false);
+    let routed = layout_with_hints(&graph, &options, hints, &mut NoopWorkControl).unwrap();
+    assert_eq!(routed.edges.len(), 2);
+}
+
+#[test]
+fn native_card_grid_narrows_columns_when_wider_column_count_is_unroutable() {
+    let mut graph = Graph::default();
+    graph.nodes.push(NodeSpec::new(
+        Size {
+            width: 60.0,
+            height: 40.0,
+        },
+        0,
+    ));
+    graph.nodes.push(NodeSpec::new(
+        Size {
+            width: 400.0,
+            height: 40.0,
+        },
+        1,
+    ));
+    let mut loop_edge = edge(0, 0);
+    loop_edge.source_port = PortSideHint::FixedOffset {
+        side: Side::Top,
+        offset: 0.0,
+    };
+    loop_edge.target_port = PortSideHint::FixedOffset {
+        side: Side::Top,
+        offset: 0.0,
+    };
+    loop_edge.start_marker = MarkerMetrics {
+        length: 6.0,
+        width: 200.0,
+    };
+    graph.edges.push(loop_edge);
+    let options = Options {
+        width_policy: WidthPolicy::FitWidth {
+            max_width: 550.0,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: false,
+        },
+        ..Options::default()
+    };
+    let hints = CardGridOptions::with_column_limits(Some(2), None).prefer_columns(true, false);
+    let routed = layout_with_hints(&graph, &options, hints, &mut NoopWorkControl).unwrap();
+    assert!(routed.nodes[0].y < routed.nodes[1].y);
+    assert!(routed.bounds.width <= 550.0);
+}

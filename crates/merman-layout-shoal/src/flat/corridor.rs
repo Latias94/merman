@@ -580,6 +580,7 @@ impl Obstacles {
         Ok(Point { x, ..mid })
     }
 
+    #[cfg(test)]
     pub(super) fn for_route(
         &self,
         edge: u32,

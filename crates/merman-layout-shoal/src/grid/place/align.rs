@@ -139,13 +139,55 @@ impl TrackOrder {
 
     fn reset(&mut self, work: &mut Work<'_>) -> LayoutResult<()> {
         let count = self.positions.len();
-        work.charge(count)?;
-        self.positions.fill(Position {
-            queued: true,
-            ..Position::default()
-        });
+        work.charge(count.saturating_mul(2))?;
+        self.positions.fill(Position::default());
         self.queue.clear();
-        self.queue.extend(0..count);
+        let mut indegree = filled(count, 0usize)?;
+        for edges in &self.outgoing {
+            work.visit(edges.len() + 1)?;
+            for &(b, _) in edges {
+                indegree[b] = indegree[b]
+                    .checked_add(1)
+                    .ok_or(WorkError::ArithmeticOverflow)?;
+            }
+        }
+        for (node, &deg) in indegree.iter().enumerate() {
+            work.visit(1)?;
+            if deg == 0 {
+                self.queue.push_back(node);
+            }
+        }
+        let mut visited = 0usize;
+        while let Some(a) = self.queue.pop_front() {
+            work.visit(1)?;
+            visited += 1;
+            let origin = self.positions[a].origin;
+            for &(b, separation) in &self.outgoing[a] {
+                work.visit(1)?;
+                let next = origin
+                    .checked_add(separation)
+                    .ok_or(WorkError::ArithmeticOverflow)?;
+                if next > self.positions[b].origin {
+                    self.positions[b].origin = next;
+                }
+                indegree[b] -= 1;
+                if indegree[b] == 0 {
+                    self.queue.push_back(b);
+                }
+            }
+        }
+        if visited == count {
+            return Ok(());
+        }
+        // Remaining nodes belong to or descend from a cycle; run Bellman-Ford/SPFA
+        // to accept zero-weight cycles and reject positive cycles deterministically.
+        for (node, &deg) in indegree.iter().enumerate() {
+            work.visit(1)?;
+            if deg > 0 {
+                self.positions[node].queued = true;
+                self.queue.push_back(node);
+            }
+        }
         self.solve(work)?.then_some(()).ok_or(CONFLICT)
     }
 
@@ -318,6 +360,55 @@ impl Packing<'_> {
         Ok(true)
     }
 
+    fn batch_aligned<'items>(
+        &mut self,
+        scopes: impl Iterator<Item = &'items [usize]> + Clone,
+        added: &mut Vec<AddedOrder>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        let axis = usize::from(self.width.is_some());
+        let mut peers = Vec::new();
+        for items in scopes {
+            work.visit(1)?;
+            if items.len() < 2 {
+                continue;
+            }
+            peers.clear();
+            work.charge(items.len())?;
+            peers
+                .try_reserve(items.len())
+                .map_err(|_| LayoutError::AllocationLimit)?;
+            for (index, &item) in items.iter().enumerate() {
+                peers.push((
+                    self.axes[1 - axis].position(item)?,
+                    self.axes[axis].position(item)?,
+                    index,
+                    item,
+                ));
+            }
+            work.charge_sort(peers.len())?;
+            peers.sort_unstable();
+            work.visit(peers.len())?;
+            for track in peers.chunk_by(|first, next| first.0 == next.0) {
+                let mut overlaps = false;
+                for pair in track.windows(2) {
+                    work.visit(1)?;
+                    if self.end(pair[0].3, axis)? > pair[1].1 {
+                        overlaps = true;
+                        break;
+                    }
+                }
+                if overlaps {
+                    for pair in track.windows(2) {
+                        let order = self.add(axis, pair[0].3, pair[1].3, work)?;
+                        push(added, order)?;
+                    }
+                }
+            }
+        }
+        Ok(self.axes[axis].solve(work)? && self.fits()?)
+    }
+
     fn collision<'items>(
         &mut self,
         scopes: impl Iterator<Item = &'items [usize]>,
@@ -354,7 +445,6 @@ impl Packing<'_> {
         scopes: impl Iterator<Item = &'items [usize]> + Clone,
         work: &mut Work<'_>,
     ) -> LayoutResult<bool> {
-        let depth_limit = self.spans.len().saturating_mul(4);
         let mut decisions: Vec<Decision> = Vec::new();
         let mut backtracks = 0;
         let preferred_axis = usize::from(self.width.is_some());
@@ -362,9 +452,6 @@ impl Packing<'_> {
             let Some(items) = self.collision(scopes.clone(), work)? else {
                 return Ok(true);
             };
-            if decisions.len() == depth_limit {
-                break;
-            }
             push(
                 &mut decisions,
                 Decision {
@@ -420,12 +507,32 @@ impl Packing<'_> {
         if !self.fits()? {
             return Err(NO_PACKING);
         }
-        let mut batches = Vec::new();
-        if self.batch(scopes.clone(), &mut batches, work)? && self.search(scopes.clone(), work)? {
-            return Ok(());
+        let mut hard_batches = Vec::new();
+        if self.batch(scopes.clone(), &mut hard_batches, work)? {
+            let mut soft_batches = Vec::new();
+            if self.batch_aligned(scopes.clone(), &mut soft_batches, work)?
+                && self.search(scopes.clone(), work)?
+            {
+                return Ok(());
+            }
+            if !soft_batches.is_empty() {
+                self.rewind(soft_batches.into_iter().rev(), work)?;
+                if self.search(scopes.clone(), work)? {
+                    return Ok(());
+                }
+            }
         }
-        if !batches.is_empty() {
-            self.rewind(batches.into_iter().rev(), work)?;
+        if !hard_batches.is_empty() {
+            self.rewind(hard_batches.into_iter().rev(), work)?;
+            let mut soft_batches = Vec::new();
+            if self.batch_aligned(scopes.clone(), &mut soft_batches, work)?
+                && self.search(scopes.clone(), work)?
+            {
+                return Ok(());
+            }
+            if !soft_batches.is_empty() {
+                self.rewind(soft_batches.into_iter().rev(), work)?;
+            }
             if self.search(scopes, work)? {
                 return Ok(());
             }

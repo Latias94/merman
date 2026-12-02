@@ -2099,6 +2099,7 @@ fn coalesce_overcapacity_crowded_faces(
     if !has_candidate {
         return Ok(Vec::new());
     }
+    work.charge(node_count)?;
     let mut has_loop = filled(node_count, false)?;
     for loop_edge in &c.loops {
         work.visit(1)?;
@@ -2106,6 +2107,7 @@ fn coalesce_overcapacity_crowded_faces(
             *flag = true;
         }
     }
+    work.charge(face_count + 1)?;
     let mut starts = filled(face_count + 1, 0usize)?;
     let mut total_entries = 0usize;
     for slot in 0..face_count {
@@ -2118,7 +2120,11 @@ fn coalesce_overcapacity_crowded_faces(
         }
     }
     starts[face_count] = total_entries;
-    work.charge(total_entries)?;
+    work.charge(
+        face_count
+            .checked_add(total_entries)
+            .ok_or(WorkError::ArithmeticOverflow)?,
+    )?;
     let mut cursor = reserved(face_count)?;
     cursor.extend_from_slice(&starts[..face_count]);
     let mut entries = filled(total_entries, FaceOcc::default())?;

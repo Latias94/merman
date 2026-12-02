@@ -342,7 +342,9 @@ impl LaneUse {
                     let (min, max) = (seg.min.max(along[0]), seg.max.min(along[1]));
                     let overlap = max - min;
                     let gap = (across[0] - seg.fixed).abs();
-                    if overlap > self.roundoff && (gap == 0.0 || gap + self.roundoff < self.spacing)
+                    let seg_len = seg.max - seg.min;
+                    if overlap > self.roundoff
+                        && (gap == 0.0 || (gap + self.roundoff < self.spacing && seg_len >= 12.0))
                     {
                         conflict = Some(OrthoSegment { min, max, ..seg });
                         return Ok(Break(()));
@@ -1033,8 +1035,8 @@ pub(super) fn fan_order(
     }
     work.charge_sort(fans.len())?;
     fans.sort_unstable_by_key(|&(key, index, _)| (key, index));
-    let mut order = reserved(parts.len())?;
     work.charge(parts.len())?;
+    let mut order = reserved(parts.len())?;
     order.extend(0..parts.len());
     let mut slots = Vec::new();
     let mut start = 0;

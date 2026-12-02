@@ -201,6 +201,7 @@ fn layout(
     let mut retry = CongestionRetry::default();
     let max_width = fit_width_target(options);
     let mut best: Option<(f64, LayoutOutput)> = None;
+    let mut last_unroutable: Option<LayoutError> = None;
     loop {
         let place::Placement {
             mut drawing,
@@ -293,8 +294,14 @@ fn layout(
                     {
                         continue;
                     }
-                    if best.is_none() || !matches!(error, LayoutError::Unroutable(_)) {
+                    if !matches!(error, LayoutError::Unroutable(_)) {
                         return Err(error);
+                    }
+                    if best.is_none() {
+                        if !max_width.is_finite() || columns <= 1 {
+                            return Err(error);
+                        }
+                        last_unroutable = Some(error);
                     }
                 }
             }
@@ -303,7 +310,11 @@ fn layout(
             return Ok(CardGridLayout::NeedsPortSpan(needs));
         }
         if columns <= 1 {
-            let (_, drawing) = best.expect("an overwide candidate has been routed");
+            let Some((_, drawing)) = best else {
+                return Err(last_unroutable.expect(
+                    "narrowing ended with neither a routed layout nor an unroutable error",
+                ));
+            };
             work.finish()?;
             return Ok(CardGridLayout::Placed(drawing.into()));
         }
