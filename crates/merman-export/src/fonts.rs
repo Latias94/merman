@@ -80,6 +80,8 @@ pub struct NativeFontLimits {
     /// Cumulative temporary discovery reads; selected snapshots use `max_bytes` instead.
     pub max_system_scan_bytes: usize,
     pub max_system_faces: usize,
+    /// Cumulative character-map (`cmap`) bytes retained across bounded system font discovery
+    /// (default: 64 MiB).
     pub max_system_cmap_bytes: usize,
     pub max_system_cmap_table_bytes: usize,
 }
@@ -101,7 +103,7 @@ impl Default for NativeFontLimits {
             max_system_files: 4096,
             max_system_scan_bytes: 2 * 1024 * 1024 * 1024,
             max_system_faces: 16_384,
-            max_system_cmap_bytes: 16 * 1024 * 1024,
+            max_system_cmap_bytes: 64 * 1024 * 1024,
             max_system_cmap_table_bytes: 1024 * 1024,
         }
     }

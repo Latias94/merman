@@ -1,12 +1,12 @@
 {
   "schema_version": 4,
   "source": {
-    "mermaid_version": "12.4.0",
+    "mermaid_version": "12.4.1",
     "mermaid_cli_version": "12.2.0",
-    "mermaid_source_tag": "mermaid@12.4.0",
-    "mermaid_source_commit": "9f93a44a36e46a36b1379f9de72fb1ee5684ee3f",
-    "package_json_sha256": "5f638289fd05a3f23e20ca18dfbba3d46d97d117d7471559e5802cc19cb83458",
-    "package_lock_sha256": "1f0ca38a5fb1a39125f887d17c8eb01965e69e002e13bdb1c2cea91987142cdf",
+    "mermaid_source_tag": "mermaid@12.4.1",
+    "mermaid_source_commit": "9667c1be1b0735890aa3d2663b4bc3a9cd5be613",
+    "package_json_sha256": "48acd5c6263ca16f446dcb7703c44875665f3dd5d1ebcc4fd71745dc56b8cb68",
+    "package_lock_sha256": "b10c84598d5a1de302441c8ae6a117f195c623ef21b659a8eaae18da7e3b93c0",
     "mermaid_config_sha256": "da34e9d1dae1882d3b32a479e6223bad495f31877e6d0a3f0a3e3a157832eacc",
     "renderer_revision": "xtask-upstream-svg-v5"
   },
@@ -29,13 +29,13 @@
         "release": "10.0.26300"
       },
       "mermaid_runtime": {
-        "mermaid_version": "12.4.0",
+        "mermaid_version": "12.4.1",
         "dompurify_version": "3.4.17",
         "compiler_version": "0.28.2",
-        "artifact_sha256": "1683f26875fc5ed4ce134b7c76252add15dbc5053d1301ff6eb22970971fb408",
+        "artifact_sha256": "097abdf37ec6964ed3038ca5a6c7ced06765ab637cb35dff919ac63eabb16e2b",
         "dompurify_package_sha256": "2a67a4d0cb2f51dbde8e63138391edd707e0d4bef608b1ad19c509d162e75bb6",
         "compiler_package_sha256": "0e4a34c8580ead6721d606c22db93fe468cec72ca21824be4dfe4c770e23100e",
-        "mermaid_package_sha256": "e104992b5e4a0c794dd7f3834757173583836a9ee0387ee7460032327bc2ce63",
+        "mermaid_package_sha256": "a454e1192d940651ab9eabc640f55aef3dd5a7652fb4810a33a73e945ea1072c",
         "mermaid_cli_package_sha256": "7d43b6fab89acc14a4d1164d59675ceccbdcfe5d68944229461597031688ac5d"
       },
       "font_probe": {
@@ -263,7 +263,7 @@
     },
     "upstream_treemap_classdef_and_css_compiled_styles_db": {
       "input_sha256": "c05c8ed2b9e0edfbfdd207413608219f71cb1a94e2a4dfe9d6d0899b05f7f4a3",
-      "svg_sha256": "1ab584ee7084b6cec201b11398ca3b22f40985cf1e6e21361b512c320921f163",
+      "svg_sha256": "5a279c968a3d9f28bf1ac862ca49ec3cf4232a4a10d80feb9e4c345a4e839fb5",
       "renderer_profile": "owned-runtime-seeded-puppeteer-seed-1-fixed-date-1704067200000"
     },
     "upstream_treemap_complex_nesting_utils_test": {

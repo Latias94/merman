@@ -16,6 +16,7 @@ const SURFACE_CHECKPOINT_PRIMARY_CELLS: usize = 64;
 // cell; surface compaction additionally copies the cell buffer once.
 const CELL_COMPACTION_FIXED_WORK_PASSES: usize = 3;
 const CELL_COMPACTION_WORK_PASSES: usize = CELL_COMPACTION_FIXED_WORK_PASSES + 1;
+#[cfg(test)]
 pub(crate) const SURFACE_COMPACTION_WORK_PASSES: usize = 1 + CELL_COMPACTION_WORK_PASSES;
 #[cfg(test)]
 pub(crate) const SURFACE_COMPACTION_FIXED_WORK_PASSES: usize =
@@ -717,6 +718,7 @@ impl GlyphArena {
         Ok((cells, arena))
     }
 
+    #[cfg(test)]
     pub(crate) fn try_compact_surface_with_resources(
         source: &Self,
         cells: &[TerminalCell],

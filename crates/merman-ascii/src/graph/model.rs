@@ -191,15 +191,12 @@ impl GraphNodeLabelPolicy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GraphNodeCompartments {
     pub(super) title: String,
-    pub(super) body: String,
+    pub(super) sections: Vec<String>,
 }
 
 impl GraphNodeCompartments {
-    pub(crate) fn new(title: impl Into<String>, body: impl Into<String>) -> Self {
-        Self {
-            title: title.into(),
-            body: body.into(),
-        }
+    pub(super) fn new(title: String, sections: Vec<String>) -> Self {
+        Self { title, sections }
     }
 }
 
@@ -291,6 +288,9 @@ pub(super) struct AsciiGraphEdge {
     pub(super) from: String,
     pub(super) to: String,
     pub(super) label: Option<String>,
+    /// Labels owned by `from` and `to`, even when layout mirrors the route.
+    pub(super) start_label: Option<String>,
+    pub(super) end_label: Option<String>,
     pub(super) label_break_policy: LabelBreakPolicy,
     pub(super) stroke: GraphEdgeStroke,
     pub(super) start_marker: GraphEdgeMarker,
@@ -322,6 +322,8 @@ pub(crate) struct GraphEdgeAttrs {
     pub(crate) id: Option<String>,
     pub(crate) is_user_defined_id: bool,
     pub(crate) label: Option<String>,
+    pub(crate) start_label: Option<String>,
+    pub(crate) end_label: Option<String>,
     pub(crate) stroke: GraphEdgeStroke,
     pub(crate) start_marker: GraphEdgeMarker,
     pub(crate) end_marker: GraphEdgeMarker,
@@ -337,6 +339,8 @@ impl Default for GraphEdgeAttrs {
             id: None,
             is_user_defined_id: false,
             label: None,
+            start_label: None,
+            end_label: None,
             stroke: GraphEdgeStroke::Normal,
             start_marker: GraphEdgeMarker::Open,
             end_marker: GraphEdgeMarker::Point,
@@ -360,6 +364,7 @@ pub(super) struct AsciiGraphGroup {
     pub(super) id: String,
     pub(super) title: String,
     pub(super) title_break_policy: LabelBreakPolicy,
+    pub(super) wrap_title: bool,
     pub(super) kind: GraphGroupKind,
     pub(super) direction: Option<GraphDirection>,
     pub(super) nodes: Vec<String>,
@@ -393,12 +398,45 @@ impl GraphEdgeStroke {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum GraphEdgeMarker {
     Open,
     Point,
     Circle,
     Cross,
+    /// A one-row symbol with a private berth, selected by the physical direction toward the node.
+    #[cfg_attr(
+        not(any(test, feature = "diagram-class", feature = "diagram-er")),
+        expect(dead_code, reason = "Reserved for relation projections")
+    )]
+    Terminal {
+        ascii: &'static GraphMarkerGlyphs,
+        unicode: &'static GraphMarkerGlyphs,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct GraphMarkerGlyphs {
+    /// Glyphs for a marker pointing toward a node on the left.
+    pub(crate) left: &'static str,
+    /// Glyphs for a marker pointing toward a node on the right.
+    pub(crate) right: &'static str,
+    /// Glyphs centred across a vertical stem pointing up.
+    pub(crate) up: &'static str,
+    /// Glyphs centred across a vertical stem pointing down.
+    pub(crate) down: &'static str,
+}
+
+impl GraphEdgeMarker {
+    pub(super) const fn glyphs(self, unicode: bool) -> Option<&'static GraphMarkerGlyphs> {
+        match self {
+            Self::Terminal {
+                ascii,
+                unicode: glyphs,
+            } => Some(if unicode { glyphs } else { ascii }),
+            _ => None,
+        }
+    }
 }
 
 impl AsciiGraph {
@@ -542,6 +580,8 @@ impl AsciiGraph {
             from: from.into(),
             to: to.into(),
             label: attrs.label,
+            start_label: attrs.start_label,
+            end_label: attrs.end_label,
             stroke: attrs.stroke,
             start_marker: attrs.start_marker,
             end_marker: attrs.end_marker,
@@ -550,6 +590,11 @@ impl AsciiGraph {
             source_port: attrs.source_port,
             target_port: attrs.target_port,
         });
+    }
+
+    #[cfg(any(feature = "diagram-class", feature = "diagram-er"))]
+    pub(crate) fn clear_edges(&mut self) {
+        self.edges.clear();
     }
 
     pub(crate) fn add_group_with_style(
@@ -583,6 +628,7 @@ impl AsciiGraph {
             id: id.into(),
             title: title.into(),
             title_break_policy: LabelBreakPolicy::MermaidLabelBreaks,
+            wrap_title: true,
             kind,
             direction,
             nodes,
@@ -603,5 +649,27 @@ impl AsciiGraph {
         if let Some(group) = self.groups.last_mut() {
             group.title_break_policy = title_break_policy;
         }
+    }
+
+    #[cfg(any(feature = "diagram-class", feature = "diagram-er"))]
+    pub(crate) fn add_group_with_unwrapped_title(
+        &mut self,
+        id: String,
+        title: String,
+        direction: GraphDirection,
+        nodes: Vec<String>,
+    ) {
+        self.add_group_with_title_policy(
+            id,
+            title,
+            Some(direction),
+            nodes,
+            GraphGroupStyle::default(),
+            LabelBreakPolicy::LiteralRows,
+        );
+        self.groups
+            .last_mut()
+            .expect("the group was just added")
+            .wrap_title = false;
     }
 }

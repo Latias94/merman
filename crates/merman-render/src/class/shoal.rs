@@ -12,6 +12,7 @@ use crate::model::{
 };
 use crate::{LayoutAdaptation, LayoutExecution, Result};
 use merman_model::presentation::PresentationConfig;
+use merman_render_graph::class::ClassNamespaceLayoutIds;
 use merman_theme_contract::v2::EdgeStyle;
 
 mod ports;
@@ -26,8 +27,10 @@ pub(crate) fn layout(
 ) -> Result<(ClassDiagramLayout, ClassPreparedLabels, CanonicalRoutes)> {
     let settings = render.layout_settings();
     let theme = execution.native_family_theme();
+    let namespace_layout_ids = ClassNamespaceLayoutIds::new(model);
     let (mut measured, labels) = measure_for_shoal(
         model,
+        &namespace_layout_ids,
         config,
         execution.text_measurer(),
         execution.math_renderer(),
@@ -162,7 +165,7 @@ pub(crate) fn layout(
             height: group.rect.height,
             diff: 0.0,
             offset_y: 0.0,
-            title: class_namespace_label(model, id).to_owned(),
+            title: class_namespace_label(model, namespace_layout_ids.semantic_id(id)).to_owned(),
             title_margin_top: title_label.y - title_label.height / 2.0 - group.rect.y,
             title_margin_bottom: settings.title_margin_bottom,
             title_label,

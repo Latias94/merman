@@ -1,7 +1,10 @@
 use crate::Result;
 use crate::error::AsciiError;
+use crate::operation::AsciiExecution;
 use crate::resource::{AsciiResourceLimitPhase, ResourceContext};
-use crate::safe_text::charge_text_layout;
+use crate::safe_text::{
+    BudgetedTextDocument, charge_text_layout, push_document_field, push_line_field,
+};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
@@ -35,22 +38,7 @@ impl SectionedTextPlan {
         admission: SectionedTextAdmission,
         resources: &ResourceContext,
     ) -> Result<Self> {
-        resources.checkpoint()?;
-        let mut section_lookup = HashMap::new();
-        section_lookup
-            .try_reserve(admission.section_capacity)
-            .map_err(|_| layout_allocation_error())?;
-        for (section_index, section) in sections.iter().enumerate() {
-            resources.checkpoint()?;
-            match section_lookup.entry(section.as_str()) {
-                Entry::Vacant(entry) => {
-                    entry.insert(SectionLookup::Unique(section_index));
-                }
-                Entry::Occupied(mut entry) => {
-                    entry.insert(SectionLookup::Ambiguous);
-                }
-            }
-        }
+        let section_lookup = build_declared_section_lookup(sections, resources)?;
 
         resources.checkpoint()?;
         let mut tasks_by_section = Vec::new();
@@ -71,8 +59,8 @@ impl SectionedTextPlan {
                     let section_label = task.section_label();
                     resources.checkpoint()?;
                     match section_lookup.get(section_label) {
-                        Some(SectionLookup::Unique(section_index)) => Some(*section_index),
-                        Some(SectionLookup::Ambiguous) => {
+                        Some(DeclaredSectionMatch::Unique(section_index)) => Some(*section_index),
+                        Some(DeclaredSectionMatch::Ambiguous) => {
                             return Err(AsciiError::UnsupportedFeature {
                                 diagram_type,
                                 feature: "ambiguous section label without occurrence index",
@@ -152,9 +140,32 @@ impl SectionedTextAdmission {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum SectionLookup {
+pub(crate) enum DeclaredSectionMatch {
     Unique(usize),
     Ambiguous,
+}
+
+pub(crate) fn build_declared_section_lookup<'a>(
+    sections: &'a [String],
+    resources: &ResourceContext,
+) -> Result<HashMap<&'a str, DeclaredSectionMatch>> {
+    resources.checkpoint()?;
+    let mut section_lookup = HashMap::new();
+    section_lookup
+        .try_reserve(sections.len())
+        .map_err(|_| layout_allocation_error())?;
+    for (section_index, section) in sections.iter().enumerate() {
+        resources.checkpoint()?;
+        match section_lookup.entry(section.as_str()) {
+            Entry::Vacant(entry) => {
+                entry.insert(DeclaredSectionMatch::Unique(section_index));
+            }
+            Entry::Occupied(mut entry) => {
+                *entry.get_mut() = DeclaredSectionMatch::Ambiguous;
+            }
+        }
+    }
+    Ok(section_lookup)
 }
 
 pub(crate) fn plan_sectioned_text<T: SectionedTextTask>(
@@ -167,6 +178,52 @@ pub(crate) fn plan_sectioned_text<T: SectionedTextTask>(
         let admission =
             SectionedTextAdmission::preflight(diagram_type, sections, tasks, resources)?;
         SectionedTextPlan::materialize(diagram_type, sections, tasks, admission, resources)
+    })
+}
+
+pub(crate) fn emit_sectioned_tasks<T: SectionedTextTask>(
+    document: &mut BudgetedTextDocument,
+    sections: &[String],
+    tasks: &[T],
+    section_plan: &SectionedTextPlan,
+    execution: AsciiExecution<'_>,
+    mut push_task: impl FnMut(&mut BudgetedTextDocument, &T, AsciiExecution<'_>) -> Result<()>,
+) -> Result<()> {
+    if !sections.is_empty() {
+        for (section_index, section) in sections.iter().enumerate() {
+            execution.checkpoint(merman_model::OperationPhase::Emit)?;
+            push_document_field(document, "section", section)?;
+            for task_index in section_plan.tasks_for_section(section_index) {
+                push_task(document, &tasks[*task_index], execution)?;
+            }
+        }
+    }
+    let mut previous_section = None;
+    for task_index in section_plan.orphan_task_indices() {
+        let task = &tasks[*task_index];
+        // A section-less Mermaid journey or timeline is a valid flat list; keep its established
+        // projection while still disclosing empty ownership once sections are declared.
+        if task.section_label().is_empty() && sections.is_empty() {
+            push_task(document, task, execution)?;
+            continue;
+        }
+        if previous_section != Some(task.section_label()) {
+            push_orphan_section(document, task.section_label())?;
+            previous_section = Some(task.section_label());
+        }
+        push_task(document, task, execution)?;
+    }
+    Ok(())
+}
+
+fn push_orphan_section(document: &mut BudgetedTextDocument, section: &str) -> Result<()> {
+    document.push_line_with(|line| {
+        push_line_field(line, "", "section", section)?;
+        line.push_str(if section.is_empty() {
+            " status=unsectioned"
+        } else {
+            " status=undeclared"
+        })
     })
 }
 

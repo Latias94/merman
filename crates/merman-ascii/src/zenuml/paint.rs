@@ -1,7 +1,7 @@
 use super::layout::{Label, Scene};
 use super::plan::{ArrowKind, EventKind};
 use super::reserve;
-use crate::canvas::Canvas;
+use crate::canvas::{Canvas, strokes};
 use crate::operation::AsciiExecution;
 use crate::resource::ResourceContext;
 use crate::text::display_width_with_profile;
@@ -322,39 +322,29 @@ fn arrow(
     } else {
         chars.h
     };
-    if from == to {
+    let (tip_row, rightward) = if from == to {
         let right = resources.checked_grid_add(from, self_width)?;
         horizontal(canvas, from + 1, right, y, stroke, resources)?;
         vertical(canvas, right, y + 1, y + 2, chars.v, resources)?;
         horizontal(canvas, from + 1, right, y + 2, stroke, resources)?;
         canvas.try_set(right, y, chars.tr)?;
         canvas.try_set(right, y + 2, chars.br)?;
-        canvas.try_set(
-            from,
-            y + 2,
-            if matches!(kind, ArrowKind::Async) {
-                '<'
-            } else {
-                chars.left
-            },
-        )?;
+        (y + 2, false)
     } else {
         let left = from.min(to);
         let right = from.max(to);
         horizontal(canvas, left + 1, right - 1, y, stroke, resources)?;
-        canvas.try_set(
-            to,
-            y,
-            if matches!(kind, ArrowKind::Async) {
-                if to > from { '>' } else { '<' }
-            } else if to > from {
-                chars.right
-            } else {
-                chars.left
-            },
-        )?;
-    }
-    Ok(())
+        (y, to > from)
+    };
+    let tip = match (kind, rightward) {
+        (ArrowKind::Async, true) => '>',
+        (ArrowKind::Async, false) => '<',
+        (_, true) => chars.right,
+        (_, false) => chars.left,
+    };
+    strokes::arrowhead(to, tip, None, |column, glyph| {
+        canvas.try_set(column, tip_row, glyph)
+    })
 }
 
 fn paint_label(
@@ -392,11 +382,12 @@ fn rectangle(
     horizontal(canvas, left, right, bottom, chars.h, resources)?;
     vertical(canvas, left, top, bottom, chars.v, resources)?;
     vertical(canvas, right, top, bottom, chars.v, resources)?;
-    canvas.try_set(left, top, chars.tl)?;
-    canvas.try_set(right, top, chars.tr)?;
-    canvas.try_set(left, bottom, chars.bl)?;
-    canvas.try_set(right, bottom, chars.br)?;
-    Ok(())
+    strokes::corners(
+        left..=right,
+        top..=bottom,
+        [chars.tl, chars.tr, chars.bl, chars.br],
+        |column, row, glyph| canvas.try_set(column, row, glyph),
+    )
 }
 
 fn horizontal(
@@ -411,13 +402,12 @@ fn horizontal(
         return Ok(());
     }
     resources.charge_layout_work(right - left + 1)?;
-    for x in left..=right {
+    strokes::run(left..=right, glyph, |x, glyph| {
         if x % 64 == 0 {
             resources.checkpoint()?;
         }
-        canvas.try_set(x, y, glyph)?;
-    }
-    Ok(())
+        canvas.try_set(x, y, glyph)
+    })
 }
 
 fn vertical(
@@ -432,11 +422,10 @@ fn vertical(
         return Ok(());
     }
     resources.charge_layout_work(bottom - top + 1)?;
-    for y in top..=bottom {
+    strokes::run(top..=bottom, glyph, |y, glyph| {
         if y % 64 == 0 {
             resources.checkpoint()?;
         }
-        canvas.try_set(x, y, glyph)?;
-    }
-    Ok(())
+        canvas.try_set(x, y, glyph)
+    })
 }

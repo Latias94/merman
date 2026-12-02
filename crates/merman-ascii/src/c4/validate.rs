@@ -2,6 +2,7 @@
 
 use super::{allocation_failed, reserve, text};
 use crate::Result;
+use crate::graph::positioned::hierarchy;
 use crate::resource::{AsciiResourceLimitId, ResourceContext};
 use merman_model::families::c4::C4DiagramModel;
 use rustc_hash::FxHashMap;
@@ -117,22 +118,11 @@ pub(super) fn prepare(
         reserve(&mut children[owner], 1)?;
         children[owner].push(index);
     }
-    let mut preorder = Vec::new();
-    let mut stack = Vec::new();
-    reserve(&mut preorder, hierarchy_count)?;
-    reserve(&mut stack, hierarchy_count)?;
-    stack.push((count, 0usize));
-    while let Some((index, depth)) = stack.pop() {
-        resources.charge_layout_work(1)?;
-        resources.check_nesting_depth(depth)?;
-        preorder.push(index);
-        let depth = resources.checked_grid_add(depth, 1)?;
-        resources.charge_layout_work(children[index].len())?;
-        stack.extend(children[index].iter().rev().map(|&child| (child, depth)));
-    }
-    if preorder.len() != hierarchy_count {
+    let Some(preorder) =
+        hierarchy::collect_virtual_root_preorder(&children, count, resources, "ascii_c4")?
+    else {
         return Ok(None); // A parent cycle is disconnected from the virtual root.
-    }
+    };
     let mut endpoints = Vec::new();
     reserve(&mut endpoints, model.rels.len())?;
     for relation in &model.rels {
@@ -183,8 +173,5 @@ fn columns(value: f64, count: usize) -> Option<usize> {
 }
 
 pub(super) fn filled<T: Clone>(count: usize, value: T) -> Result<Vec<T>> {
-    let mut values = Vec::new();
-    reserve(&mut values, count)?;
-    values.resize(count, value);
-    Ok(values)
+    hierarchy::filled_vec(count, value, "ascii_c4")
 }

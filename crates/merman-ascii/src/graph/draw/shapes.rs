@@ -842,9 +842,9 @@ pub(super) fn redraw_transformed_node_compartments(
         ) {
             continue;
         }
-        let Some(title_line_count) = layout.label.compartment_break_after() else {
+        if layout.label.compartment_breaks().is_empty() {
             continue;
-        };
+        }
         let node_left = transform.text_x(layout.x, layout.width, width);
         let node_top = match transform {
             OutputTransform::VerticalMirror => transform.text_y(layout.bottom(), height),
@@ -852,32 +852,31 @@ pub(super) fn redraw_transformed_node_compartments(
         };
         let node_right = node_left.saturating_add(layout.width.saturating_sub(1));
         let node_bottom = node_top.saturating_add(layout.height.saturating_sub(1));
-        let divider_offset = layout
-            .label
-            .line_y_offset(title_line_count)
-            .saturating_sub(1);
-        let divider_y =
-            transformed_label_content_y(layout, transform, height).saturating_add(divider_offset);
-        if divider_y <= node_top || divider_y >= node_bottom {
-            continue;
-        }
+        let content_y = transformed_label_content_y(layout, transform, height);
+        for &section_start in layout.label.compartment_breaks() {
+            let divider_y = content_y
+                .saturating_add(layout.label.line_y_offset(section_start).saturating_sub(1));
+            if divider_y <= node_top || divider_y >= node_bottom {
+                continue;
+            }
 
-        set_node_border(
-            &mut surface,
-            node_left,
-            divider_y,
-            charset.compartment_left,
-            layout.style,
-        )?;
-        set_node_border(
-            &mut surface,
-            node_right,
-            divider_y,
-            charset.compartment_right,
-            layout.style,
-        )?;
-        for x in (node_left + 1)..node_right {
-            set_node_border(&mut surface, x, divider_y, charset.horizontal, layout.style)?;
+            set_node_border(
+                &mut surface,
+                node_left,
+                divider_y,
+                charset.compartment_left,
+                layout.style,
+            )?;
+            set_node_border(
+                &mut surface,
+                node_right,
+                divider_y,
+                charset.compartment_right,
+                layout.style,
+            )?;
+            for x in (node_left + 1)..node_right {
+                set_node_border(&mut surface, x, divider_y, charset.horizontal, layout.style)?;
+            }
         }
     }
     Ok(())
@@ -933,7 +932,7 @@ fn redraw_transformed_node_label(
         } else {
             content_y + layout.label.line_y_offset(line_index)
         };
-        let block_width = if layout.label.is_tabular_body(line_index) {
+        let block_width = if layout.label.uses_tabular_block_width(line_index) {
             layout.label.width()
         } else {
             text_width
@@ -951,7 +950,7 @@ fn redraw_transformed_node_label(
         let text_width = layout.label.line_width(line);
         let transformed_y = transformed_content_y + layout.label.line_y_offset(line_index);
         let contour_y = transform.text_y(transformed_y, height);
-        let block_width = if layout.label.is_tabular_body(line_index) {
+        let block_width = if layout.label.uses_tabular_block_width(line_index) {
             layout.label.width()
         } else {
             text_width

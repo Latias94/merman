@@ -1,12 +1,12 @@
 {
   "schema_version": 4,
   "source": {
-    "mermaid_version": "12.4.0",
+    "mermaid_version": "12.4.1",
     "mermaid_cli_version": "12.2.0",
-    "mermaid_source_tag": "mermaid@12.4.0",
-    "mermaid_source_commit": "9f93a44a36e46a36b1379f9de72fb1ee5684ee3f",
-    "package_json_sha256": "5f638289fd05a3f23e20ca18dfbba3d46d97d117d7471559e5802cc19cb83458",
-    "package_lock_sha256": "1f0ca38a5fb1a39125f887d17c8eb01965e69e002e13bdb1c2cea91987142cdf",
+    "mermaid_source_tag": "mermaid@12.4.1",
+    "mermaid_source_commit": "9667c1be1b0735890aa3d2663b4bc3a9cd5be613",
+    "package_json_sha256": "48acd5c6263ca16f446dcb7703c44875665f3dd5d1ebcc4fd71745dc56b8cb68",
+    "package_lock_sha256": "b10c84598d5a1de302441c8ae6a117f195c623ef21b659a8eaae18da7e3b93c0",
     "mermaid_config_sha256": "da34e9d1dae1882d3b32a479e6223bad495f31877e6d0a3f0a3e3a157832eacc",
     "renderer_revision": "xtask-upstream-svg-v5"
   },
@@ -29,13 +29,13 @@
         "release": "10.0.26300"
       },
       "mermaid_runtime": {
-        "mermaid_version": "12.4.0",
+        "mermaid_version": "12.4.1",
         "dompurify_version": "3.4.17",
         "compiler_version": "0.28.2",
-        "artifact_sha256": "1683f26875fc5ed4ce134b7c76252add15dbc5053d1301ff6eb22970971fb408",
+        "artifact_sha256": "097abdf37ec6964ed3038ca5a6c7ced06765ab637cb35dff919ac63eabb16e2b",
         "dompurify_package_sha256": "2a67a4d0cb2f51dbde8e63138391edd707e0d4bef608b1ad19c509d162e75bb6",
         "compiler_package_sha256": "0e4a34c8580ead6721d606c22db93fe468cec72ca21824be4dfe4c770e23100e",
-        "mermaid_package_sha256": "e104992b5e4a0c794dd7f3834757173583836a9ee0387ee7460032327bc2ce63",
+        "mermaid_package_sha256": "a454e1192d940651ab9eabc640f55aef3dd5a7652fb4810a33a73e945ea1072c",
         "mermaid_cli_package_sha256": "7d43b6fab89acc14a4d1164d59675ceccbdcfe5d68944229461597031688ac5d"
       },
       "font_probe": {
@@ -48,22 +48,22 @@
   "fixtures": {
     "basic": {
       "input_sha256": "f097b5f4f46cda2da21b954c9ff4097e1e14ae7064ecdee2c2cec2d3c1f08e6b",
-      "svg_sha256": "fa8033950943fa0e40175e03f45265d25bb14a447217e1ec6b5e5a3ba210d17d",
+      "svg_sha256": "e9431ced24fe42f8d72e2da49a5a1a4a1e1e4a92cbc785225b5ec43980f5f597",
       "renderer_profile": "seeded-puppeteer-seed-1-fixed-date-1704067200000-error-fallback-v1"
     },
     "upstream_pkgtests_statediagram_spec_024": {
       "input_sha256": "76fd510b6693194ba0339c9d980c81417ec9eb099fb26cbb54e7b03dd7f194ce",
-      "svg_sha256": "72590572fca6bb558b6fafcc2cb3e7c5d91bd2b18650f7cf0907ff83070181c9",
+      "svg_sha256": "47c1aeee29401f8dd5a56a17fef1e44aac1797654cf9a4a6b71256118464b76d",
       "renderer_profile": "seeded-puppeteer-seed-1-fixed-date-1704067200000-error-fallback-v1"
     },
     "upstream_pkgtests_statediagram_spec_030": {
       "input_sha256": "8d3563652b4cf6e549f4e9d9803fe7b6c704579cca49e9a7396a224f1b2f87e0",
-      "svg_sha256": "061c8340e030b84dd5d0f253bbd4219c085e34e50bdfa28bb8fbe94ece8b79e1",
+      "svg_sha256": "3a6018cc497bf5a021b3579d3956a2cb4c9d4f87ca51bb1b0e454c645cac7d2f",
       "renderer_profile": "seeded-puppeteer-seed-1-fixed-date-1704067200000-error-fallback-v1"
     },
     "upstream_pkgtests_statediagram_v2_spec_024": {
       "input_sha256": "3523f6d7544be322caee5c5cb630e79a56791cd292cc42fa140f479a65ab4873",
-      "svg_sha256": "451b49975ce87683043987985574758d489162a97c3162eec2fddbd677f9d827",
+      "svg_sha256": "199c72a148a513446f1f0affd27d897c7800e728285c1d9eeaaeefc9ca8688b0",
       "renderer_profile": "seeded-puppeteer-seed-1-fixed-date-1704067200000-error-fallback-v1"
     }
   },

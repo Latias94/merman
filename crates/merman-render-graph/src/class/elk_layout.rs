@@ -278,7 +278,6 @@ fn class_layout_from_elk(
         work,
     )?;
     let namespace_ids = class_namespace_ids_in_decl_order(model);
-    let namespace_set: HashSet<&str> = namespace_ids.iter().copied().collect();
     let source_node_by_id: HashMap<&str, &elk::Node> = elk_graph
         .nodes
         .iter()
@@ -519,14 +518,12 @@ fn class_layout_from_elk(
 
     let mut clusters = Vec::new();
     for &id in &namespace_ids {
-        if !namespace_set.contains(id) {
-            continue;
-        }
-        let Some(node) = node_by_id.get(id).copied() else {
+        let layout_id = measured.namespace_layout_ids.layout_id(id);
+        let Some(node) = node_by_id.get(layout_id).copied() else {
             continue;
         };
         let title = class_namespace_label(model, id).to_string();
-        let (title_width, title_height) = measured.namespace_label_metrics_by_id[id];
+        let (title_width, title_height) = measured.namespace_label_metrics_by_id[layout_id];
         let title_label = LayoutLabel {
             x: node.x,
             y: node.y - node.height / 2.0 + settings.title_margin_top + title_height / 2.0,
@@ -538,7 +535,7 @@ fn class_layout_from_elk(
         let width = node.width;
         let diff = -settings.namespace_padding;
         clusters.push(LayoutCluster {
-            id: id.to_string(),
+            id: layout_id.to_string(),
             x: node.x,
             y: node.y,
             width,
@@ -559,7 +556,7 @@ fn class_layout_from_elk(
         .iter()
         .copied()
         .enumerate()
-        .map(|(idx, id)| (id, idx))
+        .map(|(idx, id)| (measured.namespace_layout_ids.layout_id(id), idx))
         .collect();
     clusters.sort_by(|a, b| {
         namespace_order

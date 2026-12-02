@@ -1,3 +1,4 @@
+use crate::canvas::Canvas;
 use crate::color::AsciiColorRole;
 use crate::operation::AsciiExecution;
 use crate::options::TerminalWidthProfile;
@@ -9,7 +10,6 @@ use crate::safe_text::{
     charge_text_layout, grapheme_safe_trim, terminal_text_requires_normalization,
     visit_safe_line_graphemes,
 };
-use crate::text::StyledLine;
 #[cfg(test)]
 use crate::text::display_width_with_profile;
 use crate::{AsciiCharset, AsciiError, AsciiRenderOptions, Result};
@@ -128,6 +128,7 @@ pub(super) struct XyChartPlotArea {
 }
 
 impl XyChartPlotArea {
+    #[cfg(test)]
     pub(super) fn from_options(options: &AsciiRenderOptions) -> Self {
         Self::from_policy(options.xychart_layout())
     }
@@ -219,47 +220,6 @@ impl XyChartPlotArea {
             )?);
         }
         Ok(rendered)
-    }
-
-    pub(super) fn category_axis_labels<T: AsRef<str>>(
-        self,
-        categories: &[T],
-        resources: &mut ResourceContext,
-        checkpoints: &mut XyChartCheckpointCursor<'_>,
-    ) -> Result<String> {
-        self.band_labels(categories, resources, checkpoints)
-    }
-
-    pub(super) fn band_labels_retained_width<T: AsRef<str>>(
-        self,
-        labels: &[T],
-        resources: &mut ResourceContext,
-    ) -> Result<usize> {
-        let stride = resources.checked_grid_add(self.category_band_width, BAND_GAP)?;
-        let mut retained_width = 0usize;
-        for (index, label) in labels.iter().enumerate() {
-            let metrics = visit_fitted_safe_line(
-                label.as_ref(),
-                self.category_band_width,
-                self.width_profile,
-                resources,
-                |_| Ok(()),
-            )?;
-            let remaining = checked_grid_sub(
-                resources,
-                self.category_band_width,
-                metrics.materialized_width,
-            )?;
-            let left_padding = remaining / 2;
-            if metrics.retained_width == 0 {
-                continue;
-            }
-            let band_start = resources.checked_grid_mul(index, stride)?;
-            let text_start = resources.checked_grid_add(band_start, left_padding)?;
-            retained_width =
-                retained_width.max(resources.checked_grid_add(text_start, metrics.retained_width)?);
-        }
-        Ok(retained_width)
     }
 }
 
@@ -674,12 +634,6 @@ pub(super) struct TerminalDisclosurePlan {
     pub(super) y_linear_domain: bool,
 }
 
-impl TerminalDisclosurePlan {
-    pub(super) const fn is_required(self) -> bool {
-        self.values || self.band_domain || self.x_linear_domain || self.y_linear_domain
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct TerminalChartCardinality {
     max_data_count: usize,
@@ -888,10 +842,6 @@ impl<'a> TerminalChartPlan<'a> {
             labels.push(label.materialize(resources)?);
         }
         Ok(labels)
-    }
-
-    pub(super) fn horizontal_row_count(&self, resources: &ResourceContext) -> Result<usize> {
-        resources.checked_grid_mul(self.slot_count, self.horizontal_rows_per_slot())
     }
 
     pub(super) fn sample_slot(&self, datum: &SeriesDatum<'_>) -> usize {
@@ -1746,170 +1696,6 @@ fn build_value_range(
     })
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct VerticalPlot {
-    pub(super) rows: Vec<StyledLine>,
-    pub(super) width: usize,
-}
-
-#[derive(Debug)]
-pub(super) struct VerticalPlotAdmissionPlan {
-    row_widths: Vec<usize>,
-}
-
-impl VerticalPlotAdmissionPlan {
-    pub(super) fn row_widths(&self) -> &[usize] {
-        &self.row_widths
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct RetainedInterval {
-    start: usize,
-    end: usize,
-}
-
-#[derive(Debug)]
-struct RetainedCellMask {
-    extent: LogicalExtent,
-    cells: Vec<u8>,
-}
-
-impl RetainedCellMask {
-    fn try_new(
-        extent: LogicalExtent,
-        resources: &mut ResourceContext,
-        checkpoints: &mut XyChartCheckpointCursor<'_>,
-    ) -> Result<Self> {
-        resources.check(AsciiResourceLimitId::MaxGridCells, extent.cells())?;
-        resources.charge_layout_work(extent.cells())?;
-        let mut cells = Vec::new();
-        cells
-            .try_reserve_exact(extent.cells())
-            .map_err(|_| AsciiError::AllocationFailed {
-                phase: AsciiResourceLimitPhase::Layout.as_str(),
-            })?;
-        for _ in 0..extent.cells() {
-            checkpoints.tick(OperationPhase::Layout)?;
-            cells.push(0);
-        }
-        Ok(Self { extent, cells })
-    }
-
-    fn fill(
-        &mut self,
-        row: usize,
-        start: usize,
-        width: usize,
-        resources: &mut ResourceContext,
-        checkpoints: &mut XyChartCheckpointCursor<'_>,
-    ) -> Result<()> {
-        let end = resources.checked_grid_add(start, width)?;
-        self.overwrite(
-            row,
-            RetainedInterval { start, end },
-            Some(RetainedInterval { start, end }),
-            resources,
-            checkpoints,
-        )
-    }
-
-    fn overwrite(
-        &mut self,
-        row: usize,
-        target: RetainedInterval,
-        replacement: Option<RetainedInterval>,
-        resources: &mut ResourceContext,
-        checkpoints: &mut XyChartCheckpointCursor<'_>,
-    ) -> Result<()> {
-        if row >= self.extent.height()
-            || target.start > target.end
-            || target.end > self.extent.width()
-            || replacement.is_some_and(|value| {
-                value.start > value.end || value.start < target.start || value.end > target.end
-            })
-        {
-            return Err(resources.grid_overflow());
-        }
-        let target_width = checked_grid_sub(resources, target.end, target.start)?;
-        resources.charge_layout_work(target_width)?;
-        let row_start = resources.checked_grid_mul(row, self.extent.width())?;
-        for col in target.start..target.end {
-            checkpoints.tick(OperationPhase::Layout)?;
-            let index = resources.checked_grid_add(row_start, col)?;
-            let cell = self
-                .cells
-                .get_mut(index)
-                .ok_or_else(|| resources.grid_overflow())?;
-            *cell =
-                u8::from(replacement.is_some_and(|value| value.start <= col && col < value.end));
-        }
-        Ok(())
-    }
-
-    fn write_row_widths(
-        &self,
-        widths: &mut [usize],
-        resources: &mut ResourceContext,
-        checkpoints: &mut XyChartCheckpointCursor<'_>,
-    ) -> Result<()> {
-        if widths.len() != self.extent.height() {
-            return Err(resources.grid_overflow());
-        }
-        for (row, width) in widths.iter_mut().enumerate() {
-            resources.charge_layout_work(self.extent.width())?;
-            let row_start = resources.checked_grid_mul(row, self.extent.width())?;
-            let mut retained_width = 0;
-            for col in 0..self.extent.width() {
-                checkpoints.tick(OperationPhase::Layout)?;
-                let index = resources.checked_grid_add(row_start, col)?;
-                if self
-                    .cells
-                    .get(index)
-                    .copied()
-                    .ok_or_else(|| resources.grid_overflow())?
-                    != 0
-                {
-                    retained_width = resources.checked_grid_add(col, 1)?;
-                }
-            }
-            *width = retained_width;
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct HorizontalPlotRow {
-    pub(super) line: StyledLine,
-    pub(super) category_index: usize,
-    pub(super) show_category_label: bool,
-    pub(super) bar_value: Option<f64>,
-    pub(super) bar_label: Option<String>,
-}
-
-#[derive(Debug)]
-pub(super) struct HorizontalPlotAdmissionPlan {
-    row_widths: Vec<usize>,
-    compact_bar_values: Option<CompactBarSlotValues>,
-}
-
-impl HorizontalPlotAdmissionPlan {
-    pub(super) fn row_widths(&self) -> &[usize] {
-        &self.row_widths
-    }
-
-    pub(super) fn compact_bar_value(&self, slot: usize) -> Option<f64> {
-        self.compact_bar_values
-            .as_ref()
-            .and_then(|values| values.value(slot))
-    }
-
-    pub(super) fn into_compact_bar_values(self) -> Option<CompactBarSlotValues> {
-        self.compact_bar_values
-    }
-}
-
 #[derive(Debug)]
 pub(super) struct CompactBarSlotValues(Vec<Option<Option<f64>>>);
 
@@ -2025,388 +1811,6 @@ impl OrthogonalConnection {
     }
 }
 
-pub(super) fn plan_horizontal_plot_admission(
-    plan: &TerminalChartPlan<'_>,
-    plot_area: XyChartPlotArea,
-    row_count: usize,
-    resources: &mut ResourceContext,
-    checkpoints: &mut XyChartCheckpointCursor<'_>,
-) -> Result<HorizontalPlotAdmissionPlan> {
-    let mut widths = Vec::new();
-    widths
-        .try_reserve_exact(row_count)
-        .map_err(|_| AsciiError::AllocationFailed {
-            phase: AsciiResourceLimitPhase::Layout.as_str(),
-        })?;
-    for _ in 0..row_count {
-        checkpoints.tick(OperationPhase::Layout)?;
-        resources.charge_layout_work(1)?;
-        widths.push(0);
-    }
-
-    let mut compact_bar_values = if plan.bar_series_count == 1 && plan.line_series_count == 0 {
-        Some(CompactBarSlotValues::try_new(
-            plan.slot_count,
-            resources,
-            checkpoints,
-        )?)
-    } else {
-        None
-    };
-
-    let rows_per_slot = plan.horizontal_rows_per_slot();
-    for series in &plan.series {
-        resources.charge_layout_work(1)?;
-        if series.plot_type != XyChartPlotType::Bar {
-            continue;
-        }
-        let lane = series.bar_lane.unwrap_or(0);
-        for datum in &series.data {
-            checkpoints.tick(OperationPhase::Layout)?;
-            resources.charge_layout_work(1)?;
-            let slot = plan.sample_slot(datum);
-            if let Some(values) = compact_bar_values.as_mut() {
-                values.record_first(slot, datum.value, resources)?;
-            }
-            let Some(value) = datum.value.filter(|value| value.is_finite()) else {
-                continue;
-            };
-            let row_start = resources.checked_grid_mul(slot, rows_per_slot)?;
-            let row = if plan.bar_series_count > 1 {
-                resources.checked_grid_add(row_start, lane)?
-            } else {
-                row_start
-            };
-            let span = horizontal_bar_span(value, plan.y_range, plot_area);
-            if !span.is_empty() {
-                include_horizontal_row_width(&mut widths, row, span.end, resources)?;
-            }
-        }
-    }
-
-    for series in &plan.series {
-        resources.charge_layout_work(1)?;
-        if series.plot_type != XyChartPlotType::Line {
-            continue;
-        }
-        let mut previous = None;
-        for datum in &series.data {
-            checkpoints.tick(OperationPhase::Layout)?;
-            resources.charge_layout_work(1)?;
-            let Some(value) = datum.value.filter(|value| value.is_finite()) else {
-                previous = None;
-                continue;
-            };
-            let row = plan.horizontal_anchor_row(plan.sample_slot(datum), resources)?;
-            let col = checked_grid_sub(
-                resources,
-                line_level(value, plan.y_range, plot_area.horizontal_width),
-                1,
-            )?;
-            let point = (row, col);
-            if let Some(previous) = previous {
-                include_horizontal_connection_widths(
-                    &mut widths,
-                    previous,
-                    point,
-                    resources,
-                    checkpoints,
-                )?;
-            }
-            include_horizontal_row_width(
-                &mut widths,
-                row,
-                resources.checked_grid_add(col, 1)?,
-                resources,
-            )?;
-            previous = Some(point);
-        }
-    }
-
-    Ok(HorizontalPlotAdmissionPlan {
-        row_widths: widths,
-        compact_bar_values,
-    })
-}
-
-pub(super) fn plan_vertical_plot_admission(
-    plan: &TerminalChartPlan<'_>,
-    plot_area: XyChartPlotArea,
-    plot_extent: LogicalExtent,
-    compact_inside_labels: bool,
-    preserve_color: bool,
-    resources: &mut ResourceContext,
-    checkpoints: &mut XyChartCheckpointCursor<'_>,
-) -> Result<VerticalPlotAdmissionPlan> {
-    let mut widths = Vec::new();
-    widths
-        .try_reserve_exact(plot_extent.height())
-        .map_err(|_| AsciiError::AllocationFailed {
-            phase: AsciiResourceLimitPhase::Layout.as_str(),
-        })?;
-    let track_plain_label_overwrites = compact_inside_labels
-        && !preserve_color
-        && plan.series.len() == 1
-        && plan.series[0].plot_type == XyChartPlotType::Bar;
-    let mut retained_mask = None;
-    for _ in 0..plot_extent.height() {
-        checkpoints.tick(OperationPhase::Layout)?;
-        resources.charge_layout_work(1)?;
-        widths.push(0);
-    }
-
-    for series in &plan.series {
-        resources.charge_layout_work(1)?;
-        if series.plot_type != XyChartPlotType::Bar {
-            continue;
-        }
-        for datum in &series.data {
-            checkpoints.tick(OperationPhase::Layout)?;
-            resources.charge_layout_work(1)?;
-            let Some(value) = datum.value.filter(|value| value.is_finite()) else {
-                continue;
-            };
-            let Some((low_level, high_level, label_level)) =
-                vertical_bar_levels(value, plan.y_range, plot_area.vertical_height)
-            else {
-                continue;
-            };
-            if track_plain_label_overwrites && retained_mask.is_none() {
-                retained_mask = Some(RetainedCellMask::try_new(
-                    plot_extent,
-                    resources,
-                    checkpoints,
-                )?);
-            }
-            let (band_start, band_width) = vertical_bar_span(
-                plan,
-                series,
-                datum,
-                plot_extent.width(),
-                plot_area,
-                resources,
-            )?;
-            let full_retained_width = resources.checked_grid_add(band_start, band_width)?;
-            let label_retained_width = if compact_inside_labels && retained_mask.is_none() {
-                Some(vertical_inside_label_retained_width(
-                    value,
-                    band_start,
-                    band_width,
-                    preserve_color,
-                    plot_area.width_profile,
-                    resources,
-                )?)
-            } else {
-                None
-            };
-            for level in low_level..=high_level {
-                checkpoints.tick(OperationPhase::Layout)?;
-                resources.charge_layout_work(1)?;
-                let row = checked_grid_sub(resources, plot_area.vertical_height, level)?;
-                if let Some(mask) = retained_mask.as_mut() {
-                    mask.fill(row, band_start, band_width, resources, checkpoints)?;
-                } else {
-                    let retained_width = if level == label_level {
-                        label_retained_width.unwrap_or(full_retained_width)
-                    } else {
-                        full_retained_width
-                    };
-                    include_horizontal_row_width(&mut widths, row, retained_width, resources)?;
-                }
-            }
-        }
-    }
-
-    for series in &plan.series {
-        resources.charge_layout_work(1)?;
-        if series.plot_type != XyChartPlotType::Line {
-            continue;
-        }
-        let mut previous = None;
-        for datum in &series.data {
-            checkpoints.tick(OperationPhase::Layout)?;
-            resources.charge_layout_work(1)?;
-            let Some(value) = datum.value.filter(|value| value.is_finite()) else {
-                previous = None;
-                continue;
-            };
-            let level = line_level(value, plan.y_range, plot_area.vertical_height);
-            let row = checked_grid_sub(resources, plot_area.vertical_height, level)?;
-            let col =
-                plan.sample_vertical_column(datum, plot_extent.width(), plot_area, resources)?;
-            let point = (row, col);
-            if let Some(previous) = previous {
-                include_horizontal_connection_widths(
-                    &mut widths,
-                    previous,
-                    point,
-                    resources,
-                    checkpoints,
-                )?;
-            }
-            include_horizontal_row_width(
-                &mut widths,
-                row,
-                resources.checked_grid_add(col, 1)?,
-                resources,
-            )?;
-            previous = Some(point);
-        }
-    }
-
-    if let Some(mask) = retained_mask.as_mut() {
-        let bar_series = &plan.series[0];
-        for datum in &bar_series.data {
-            checkpoints.tick(OperationPhase::Layout)?;
-            resources.charge_layout_work(1)?;
-            let Some(value) = datum.value.filter(|value| value.is_finite()) else {
-                continue;
-            };
-            let Some((_, _, label_level)) =
-                vertical_bar_levels(value, plan.y_range, plot_area.vertical_height)
-            else {
-                continue;
-            };
-            let row = checked_grid_sub(resources, plot_area.vertical_height, label_level)?;
-            let (band_start, band_width) = vertical_bar_span(
-                plan,
-                bar_series,
-                datum,
-                plot_extent.width(),
-                plot_area,
-                resources,
-            )?;
-            let target = RetainedInterval {
-                start: band_start,
-                end: resources.checked_grid_add(band_start, band_width)?,
-            };
-            let replacement = vertical_inside_label_retained_interval(
-                value,
-                band_start,
-                band_width,
-                plot_area.width_profile,
-                resources,
-            )?;
-            mask.overwrite(row, target, replacement, resources, checkpoints)?;
-        }
-        mask.write_row_widths(&mut widths, resources, checkpoints)?;
-    }
-
-    Ok(VerticalPlotAdmissionPlan { row_widths: widths })
-}
-
-fn vertical_inside_label_retained_width(
-    value: f64,
-    band_start: usize,
-    band_width: usize,
-    preserve_color: bool,
-    width_profile: TerminalWidthProfile,
-    resources: &mut ResourceContext,
-) -> Result<usize> {
-    if preserve_color {
-        return resources.checked_grid_add(band_start, band_width);
-    }
-    Ok(vertical_inside_label_retained_interval(
-        value,
-        band_start,
-        band_width,
-        width_profile,
-        resources,
-    )?
-    .map_or(0, |interval| interval.end))
-}
-
-fn vertical_inside_label_retained_interval(
-    value: f64,
-    band_start: usize,
-    band_width: usize,
-    width_profile: TerminalWidthProfile,
-    resources: &mut ResourceContext,
-) -> Result<Option<RetainedInterval>> {
-    let label = format_data_number(value);
-    let metrics = visit_fitted_safe_line(&label, band_width, width_profile, resources, |_| Ok(()))?;
-    if metrics.retained_width == 0 {
-        return Ok(None);
-    }
-    let remaining = checked_grid_sub(resources, band_width, metrics.materialized_width)?;
-    let left_padding = remaining / 2;
-    let start = resources.checked_grid_add(band_start, left_padding)?;
-    let end = resources.checked_grid_add(start, metrics.retained_width)?;
-    Ok(Some(RetainedInterval { start, end }))
-}
-
-fn include_horizontal_connection_widths(
-    widths: &mut [usize],
-    from: (usize, usize),
-    to: (usize, usize),
-    resources: &mut ResourceContext,
-    checkpoints: &mut XyChartCheckpointCursor<'_>,
-) -> Result<()> {
-    for segment in OrthogonalConnection::new(from, to, resources)?.segments() {
-        match segment {
-            OrthogonalSegment::Horizontal {
-                row,
-                from_col,
-                to_col,
-            } => {
-                checkpoints.tick(OperationPhase::Layout)?;
-                resources.charge_layout_work(1)?;
-                include_horizontal_row_width(
-                    widths,
-                    row,
-                    resources.checked_grid_add(from_col.max(to_col), 1)?,
-                    resources,
-                )?;
-            }
-            OrthogonalSegment::Vertical {
-                col,
-                from_row,
-                to_row,
-            } => include_vertical_connection_widths(
-                widths,
-                col,
-                from_row,
-                to_row,
-                resources,
-                checkpoints,
-            )?,
-        }
-    }
-    Ok(())
-}
-
-fn include_vertical_connection_widths(
-    widths: &mut [usize],
-    col: usize,
-    from_row: usize,
-    to_row: usize,
-    resources: &mut ResourceContext,
-    checkpoints: &mut XyChartCheckpointCursor<'_>,
-) -> Result<()> {
-    let start = from_row.min(to_row);
-    let end = from_row.max(to_row);
-    let width = resources.checked_grid_add(col, 1)?;
-    for row in start..=end {
-        checkpoints.tick(OperationPhase::Layout)?;
-        resources.charge_layout_work(1)?;
-        include_horizontal_row_width(widths, row, width, resources)?;
-    }
-    Ok(())
-}
-
-fn include_horizontal_row_width(
-    widths: &mut [usize],
-    row: usize,
-    width: usize,
-    resources: &ResourceContext,
-) -> Result<()> {
-    let planned = widths
-        .get_mut(row)
-        .ok_or_else(|| resources.grid_overflow())?;
-    *planned = (*planned).max(width);
-    Ok(())
-}
-
 #[derive(Debug)]
 struct LineTopology {
     width: usize,
@@ -2495,7 +1899,7 @@ impl LineTopology {
 
     fn paint(
         &self,
-        rows: &mut [StyledLine],
+        canvas: &mut Canvas,
         chars: ChartChars,
         plan: &TerminalChartPlan<'_>,
         resources: &mut ResourceContext,
@@ -2517,7 +1921,8 @@ impl LineTopology {
                 LineOwnership::Shared => ('X', AsciiColorRole::ChartAxis),
                 LineOwnership::Empty => (chars.line_glyph(cell), cell.owner.role()),
             };
-            set_cell(rows, row, col, glyph, role)?;
+            resources.check_grapheme_bytes(glyph.len_utf8())?;
+            canvas.try_set_role(col, row, glyph, role)?;
         }
         Ok(())
     }
@@ -2585,130 +1990,90 @@ impl LineTopology {
     }
 }
 
-pub(super) fn build_vertical_plot(
-    plan: &TerminalChartPlan<'_>,
-    chars: ChartChars,
-    plot_area: XyChartPlotArea,
-    plot_extent: LogicalExtent,
-    resources: &mut ResourceContext,
-    checkpoints: &mut XyChartCheckpointCursor<'_>,
-) -> Result<VerticalPlot> {
-    debug_assert_eq!(plot_extent.height(), plot_area.vertical_height);
-    let width = plot_extent.width();
-    let mut rows = Vec::new();
-    rows.try_reserve_exact(plot_extent.height())
-        .map_err(|_| AsciiError::AllocationFailed {
-            phase: AsciiResourceLimitPhase::Layout.as_str(),
-        })?;
-    for _ in 0..plot_extent.height() {
-        checkpoints.tick(OperationPhase::Layout)?;
-        rows.push(try_plot_row(width, plot_area, resources)?);
-    }
-
-    for series in &plan.series {
-        resources.charge_layout_work(1)?;
-        if series.plot_type == XyChartPlotType::Bar {
-            draw_vertical_bar_plot(
-                &mut rows,
-                series,
-                plan,
-                chars,
-                plot_area,
-                width,
-                resources,
-                checkpoints,
-            )?;
-        }
-    }
-
-    if plan.line_series_count > 0 {
-        let mut topology = LineTopology::new(width, rows.len(), resources, checkpoints)?;
-        for series in &plan.series {
-            resources.charge_layout_work(1)?;
-            if series.plot_type == XyChartPlotType::Line {
-                plan_vertical_line(
-                    &mut topology,
-                    series,
-                    plan,
-                    plot_area,
-                    width,
-                    resources,
-                    checkpoints,
-                )?;
-            }
-        }
-        topology.paint(&mut rows, chars, plan, resources, checkpoints)?;
-    }
-
-    Ok(VerticalPlot { rows, width })
+#[derive(Clone, Copy)]
+pub(super) struct PlotGeometry {
+    pub(super) area: XyChartPlotArea,
+    pub(super) extent: LogicalExtent,
+    pub(super) horizontal: bool,
 }
 
-pub(super) fn build_horizontal_plot_rows(
+pub(super) fn paint_plot(
+    canvas: &mut Canvas,
     plan: &TerminalChartPlan<'_>,
     chars: ChartChars,
-    plot_area: XyChartPlotArea,
-    plot_extent: LogicalExtent,
-    compact_bar_values: Option<&CompactBarSlotValues>,
+    geometry: PlotGeometry,
+    collect_bar_values: bool,
     resources: &mut ResourceContext,
     checkpoints: &mut XyChartCheckpointCursor<'_>,
-) -> Result<Vec<HorizontalPlotRow>> {
-    debug_assert_eq!(plot_extent.width(), plot_area.horizontal_width);
-    debug_assert_eq!(plot_extent.height(), plan.horizontal_row_count(resources)?);
-    let mut lines = Vec::new();
-    lines
-        .try_reserve_exact(plot_extent.height())
-        .map_err(|_| AsciiError::AllocationFailed {
-            phase: AsciiResourceLimitPhase::Layout.as_str(),
-        })?;
-    for _ in 0..plot_extent.height() {
-        checkpoints.tick(OperationPhase::Layout)?;
-        resources.charge_layout_work(1)?;
-        lines.push(try_plot_row(
-            plot_area.horizontal_width,
-            plot_area,
+) -> Result<Option<CompactBarSlotValues>> {
+    let mut bar_values = if collect_bar_values {
+        Some(CompactBarSlotValues::try_new(
+            plan.slot_count,
             resources,
-        )?);
-    }
-
-    let rows_per_slot = plan.horizontal_rows_per_slot();
+            checkpoints,
+        )?)
+    } else {
+        None
+    };
     for series in &plan.series {
         resources.charge_layout_work(1)?;
         if series.plot_type != XyChartPlotType::Bar {
             continue;
         }
-        let lane = series.bar_lane.unwrap_or(0);
+        let role = AsciiColorRole::ChartSeries(series.series_index);
         for datum in &series.data {
             checkpoints.tick(OperationPhase::Layout)?;
             resources.charge_layout_work(1)?;
+            let slot = plan.sample_slot(datum);
+            if let Some(values) = &mut bar_values {
+                values.record_first(slot, datum.value, resources)?;
+            }
             let Some(value) = datum.value.filter(|value| value.is_finite()) else {
                 continue;
             };
-            let slot = plan.sample_slot(datum);
-            let row_start = resources.checked_grid_mul(slot, rows_per_slot)?;
-            let row_index = if plan.bar_series_count > 1 {
-                resources.checked_grid_add(row_start, lane)?
-            } else {
-                row_start
-            };
-            if let Some(line) = lines.get_mut(row_index) {
-                draw_horizontal_bar_value(
-                    line,
-                    value,
-                    series.series_index,
-                    plan.y_range,
-                    chars,
-                    plot_area,
+            if geometry.horizontal {
+                let row_start =
+                    resources.checked_grid_mul(slot, plan.horizontal_rows_per_slot())?;
+                let row = resources.checked_grid_add(row_start, series.bar_lane.unwrap_or(0))?;
+                let span = horizontal_bar_span(value, plan.y_range, geometry.area);
+                resources.charge_layout_work(span.len())?;
+                if !span.is_empty() {
+                    resources.check_grapheme_bytes(chars.bar.len_utf8())?;
+                }
+                for col in span {
+                    checkpoints.tick(OperationPhase::Layout)?;
+                    canvas.try_set_role(col, row, chars.bar, role)?;
+                }
+            } else if let Some((low, high, _)) =
+                vertical_bar_levels(value, plan.y_range, geometry.area.vertical_height)
+            {
+                let (start, width) = vertical_bar_span(
+                    plan,
+                    series,
+                    datum,
+                    geometry.extent.width(),
+                    geometry.area,
                     resources,
-                    checkpoints,
                 )?;
+                let end = resources.checked_grid_add(start, width)?;
+                resources.check_grapheme_bytes(chars.bar.len_utf8())?;
+                for level in low..=high {
+                    checkpoints.tick(OperationPhase::Layout)?;
+                    resources.charge_layout_work(width)?;
+                    let row = checked_grid_sub(resources, geometry.area.vertical_height, level)?;
+                    for col in start..end {
+                        checkpoints.tick(OperationPhase::Layout)?;
+                        canvas.try_set_role(col, row, chars.bar, role)?;
+                    }
+                }
             }
         }
     }
 
     if plan.line_series_count > 0 {
         let mut topology = LineTopology::new(
-            plot_area.horizontal_width,
-            plot_extent.height(),
+            geometry.extent.width(),
+            geometry.extent.height(),
             resources,
             checkpoints,
         )?;
@@ -2721,18 +2086,12 @@ pub(super) fn build_horizontal_plot_rows(
             for datum in &series.data {
                 checkpoints.tick(OperationPhase::Layout)?;
                 resources.charge_layout_work(1)?;
-                let Some(value) = datum.value.filter(|value| value.is_finite()) else {
+                let Some(point) =
+                    plan.projected_point(datum, geometry.area, geometry.horizontal, resources)?
+                else {
                     previous = None;
                     continue;
                 };
-                let slot = plan.sample_slot(datum);
-                let row = plan.horizontal_anchor_row(slot, resources)?;
-                let col = checked_grid_sub(
-                    resources,
-                    line_level(value, plan.y_range, plot_area.horizontal_width),
-                    1,
-                )?;
-                let point = (row, col);
                 if let Some(previous) = previous {
                     topology.connect(
                         previous,
@@ -2743,153 +2102,54 @@ pub(super) fn build_horizontal_plot_rows(
                     )?;
                 }
                 resources.charge_layout_work(1)?;
-                topology.mark_point(row, col, series.series_index, resources)?;
+                topology.mark_point(point.0, point.1, series.series_index, resources)?;
                 previous = Some(point);
             }
         }
-        topology.paint(&mut lines, chars, plan, resources, checkpoints)?;
+        topology.paint(canvas, chars, plan, resources, checkpoints)?;
     }
 
-    let mut rows = Vec::new();
-    rows.try_reserve_exact(lines.len())
-        .map_err(|_| AsciiError::AllocationFailed {
-            phase: AsciiResourceLimitPhase::Layout.as_str(),
-        })?;
-    for (row_index, line) in lines.into_iter().enumerate() {
-        let category_index = row_index / rows_per_slot;
-        let show_category_label = row_index % rows_per_slot == 0;
-        let bar_value = compact_bar_values.and_then(|values| values.value(category_index));
-        let bar_label = bar_value.map(format_data_number);
-        rows.push(HorizontalPlotRow {
-            line,
-            category_index,
-            show_category_label,
-            bar_value,
-            bar_label,
-        });
-    }
-    Ok(rows)
+    Ok(bar_values)
 }
 
 pub(super) fn apply_vertical_bar_data_labels(
-    plot: &mut VerticalPlot,
+    canvas: &mut Canvas,
     plan: &TerminalChartPlan<'_>,
-    plot_area: XyChartPlotArea,
+    geometry: PlotGeometry,
     resources: &mut ResourceContext,
     checkpoints: &mut XyChartCheckpointCursor<'_>,
 ) -> Result<()> {
-    let Some(bar_series) = plan
-        .series
-        .iter()
-        .find(|series| series.plot_type == XyChartPlotType::Bar)
-    else {
-        return Ok(());
-    };
-
-    for datum in &bar_series.data {
+    let series = &plan.series[0];
+    let area = geometry.area;
+    // All bars are painted first. Overlapping labels can clear an earlier label's cells.
+    for datum in &series.data {
         checkpoints.tick(OperationPhase::Layout)?;
         resources.charge_layout_work(1)?;
         let Some(value) = datum.value.filter(|value| value.is_finite()) else {
             continue;
         };
         let Some((_, _, label_level)) =
-            vertical_bar_levels(value, plan.y_range, plot_area.vertical_height)
+            vertical_bar_levels(value, plan.y_range, area.vertical_height)
         else {
             continue;
         };
-
-        let row_idx = checked_grid_sub(resources, plot_area.vertical_height, label_level)?;
-        let (band_start, band_width) =
-            vertical_bar_span(plan, bar_series, datum, plot.width, plot_area, resources)?;
-        if let Some(row) = plot.rows.get_mut(row_idx) {
-            resources.charge_layout_work(band_width)?;
-            write_band_text(
-                row,
-                band_start,
-                band_width,
-                &format_data_number(value),
-                AsciiColorRole::Text,
-                resources,
-            )?;
-        }
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_vertical_bar_plot(
-    rows: &mut [StyledLine],
-    series: &SeriesPlan<'_>,
-    plan: &TerminalChartPlan<'_>,
-    chars: ChartChars,
-    plot_area: XyChartPlotArea,
-    plot_width: usize,
-    resources: &mut ResourceContext,
-    checkpoints: &mut XyChartCheckpointCursor<'_>,
-) -> Result<()> {
-    let role = AsciiColorRole::ChartSeries(series.series_index);
-    for datum in &series.data {
-        checkpoints.tick(OperationPhase::Layout)?;
-        resources.charge_layout_work(1)?;
-        let Some(value) = datum.value.filter(|value| value.is_finite()) else {
-            continue;
-        };
-        let Some((low_level, high_level, _)) =
-            vertical_bar_levels(value, plan.y_range, plot_area.vertical_height)
-        else {
-            continue;
-        };
-
-        let (band_start, band_width) =
-            vertical_bar_span(plan, series, datum, plot_width, plot_area, resources)?;
-        for level in low_level..=high_level {
-            checkpoints.tick(OperationPhase::Layout)?;
-            resources.charge_layout_work(band_width)?;
-            let row_idx = checked_grid_sub(resources, plot_area.vertical_height, level)?;
-            if let Some(row) = rows.get_mut(row_idx) {
-                fill_band(
-                    row,
-                    band_start,
-                    band_width,
-                    chars.bar,
-                    role,
-                    resources,
-                    checkpoints,
-                )?;
-            }
-        }
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn plan_vertical_line(
-    topology: &mut LineTopology,
-    series: &SeriesPlan<'_>,
-    plan: &TerminalChartPlan<'_>,
-    plot_area: XyChartPlotArea,
-    plot_width: usize,
-    resources: &mut ResourceContext,
-    checkpoints: &mut XyChartCheckpointCursor<'_>,
-) -> Result<()> {
-    let mut previous = None;
-    for datum in &series.data {
-        checkpoints.tick(OperationPhase::Layout)?;
-        resources.charge_layout_work(1)?;
-        let Some(value) = datum.value.filter(|value| value.is_finite()) else {
-            previous = None;
-            continue;
-        };
-        let level = line_level(value, plan.y_range, plot_area.vertical_height);
-        let row = checked_grid_sub(resources, plot_area.vertical_height, level)?;
-        let col = plan.sample_vertical_column(datum, plot_width, plot_area, resources)?;
-        let point = (row, col);
-        if let Some(previous) = previous {
-            topology.connect(previous, point, series.series_index, resources, checkpoints)?;
-        }
-        resources.charge_layout_work(1)?;
-        topology.mark_point(row, col, series.series_index, resources)?;
-        previous = Some(point);
+        let row = checked_grid_sub(resources, area.vertical_height, label_level)?;
+        let (start, width) = vertical_bar_span(
+            plan,
+            series,
+            datum,
+            geometry.extent.width(),
+            area,
+            resources,
+        )?;
+        resources.charge_layout_work(width)?;
+        let fitted = fit_centered(
+            &format_data_number(value),
+            width,
+            area.width_profile,
+            resources,
+        )?;
+        canvas.write_text_role(start, row, &fitted, AsciiColorRole::Text)?;
     }
     Ok(())
 }
@@ -2946,27 +2206,6 @@ fn vertical_bar_span(
     Ok((resources.checked_grid_add(start, offset)?, 1))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_horizontal_bar_value(
-    row: &mut StyledLine,
-    value: f64,
-    series_index: usize,
-    y_range: ValueRange,
-    chars: ChartChars,
-    plot_area: XyChartPlotArea,
-    resources: &mut ResourceContext,
-    checkpoints: &mut XyChartCheckpointCursor<'_>,
-) -> Result<()> {
-    let role = AsciiColorRole::ChartSeries(series_index);
-    let span = horizontal_bar_span(value, y_range, plot_area);
-    resources.charge_layout_work(span.len())?;
-    for col in span {
-        checkpoints.tick(OperationPhase::Layout)?;
-        row.try_set_role(col, chars.bar, role)?;
-    }
-    Ok(())
-}
-
 pub(super) fn horizontal_bar_span(
     value: f64,
     y_range: ValueRange,
@@ -2979,63 +2218,6 @@ pub(super) fn horizontal_bar_span(
     } else {
         0..bar_height(value, y_range, plot_area.horizontal_width)
     }
-}
-
-fn set_cell(
-    rows: &mut [StyledLine],
-    row: usize,
-    col: usize,
-    value: char,
-    role: AsciiColorRole,
-) -> Result<()> {
-    if let Some(row) = rows.get_mut(row) {
-        row.try_set_role(col, value, role)?;
-    }
-    Ok(())
-}
-
-fn try_plot_row(
-    width: usize,
-    plot_area: XyChartPlotArea,
-    resources: &ResourceContext,
-) -> Result<StyledLine> {
-    StyledLine::try_blank_with_resources(width, plot_area.width_profile, resources).map_err(
-        |error| match error {
-            AsciiError::AllocationFailed { .. } => AsciiError::AllocationFailed {
-                phase: AsciiResourceLimitPhase::Layout.as_str(),
-            },
-            other => other,
-        },
-    )
-}
-
-fn fill_band(
-    row: &mut StyledLine,
-    band_start: usize,
-    band_width: usize,
-    value: char,
-    role: AsciiColorRole,
-    resources: &ResourceContext,
-    checkpoints: &mut XyChartCheckpointCursor<'_>,
-) -> Result<()> {
-    for offset in 0..band_width {
-        checkpoints.tick(OperationPhase::Layout)?;
-        let col = resources.checked_grid_add(band_start, offset)?;
-        row.try_set_role(col, value, role)?;
-    }
-    Ok(())
-}
-
-fn write_band_text(
-    row: &mut StyledLine,
-    band_start: usize,
-    band_width: usize,
-    value: &str,
-    role: AsciiColorRole,
-    resources: &ResourceContext,
-) -> Result<()> {
-    let fitted = fit_centered(value, band_width, row.width_profile(), resources)?;
-    row.try_write_text_role(band_start, &fitted, role)
 }
 
 fn fit_centered(
@@ -3085,7 +2267,6 @@ fn fit_centered(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FittedSafeLineMetrics {
     materialized_width: usize,
-    retained_width: usize,
     truncated: bool,
 }
 
@@ -3097,7 +2278,6 @@ fn visit_fitted_safe_line(
     mut visit: impl FnMut(&str) -> Result<()>,
 ) -> Result<FittedSafeLineMetrics> {
     let mut materialized_width = 0usize;
-    let mut retained_width = 0usize;
     let mut truncated = false;
     let policy = resources.policy();
     visit_safe_line_graphemes(
@@ -3114,15 +2294,11 @@ fn visit_fitted_safe_line(
             }
             visit(grapheme)?;
             materialized_width = next_width;
-            if !grapheme.as_bytes().iter().all(|byte| *byte == b' ') {
-                retained_width = materialized_width;
-            }
             Ok(true)
         },
     )?;
     Ok(FittedSafeLineMetrics {
         materialized_width,
-        retained_width,
         truncated,
     })
 }
@@ -3299,41 +2475,29 @@ mod tests {
     }
 
     #[test]
-    fn write_band_text_preserves_wide_glyph_continuation_cells() {
-        let options = AsciiRenderOptions::unicode();
-        let policy = default_resources();
-        let resources = ResourceContext::new(policy);
-        let mut row = StyledLine::try_blank_with_policy(5, options.terminal_width_profile, policy)
-            .expect("wide-glyph test row should fit the configured resource policy");
-
-        write_band_text(&mut row, 1, 3, "中", AsciiColorRole::Text, &resources)
-            .expect("wide glyph should fit the authored band");
-
-        assert_eq!(row.len(), 5);
-        assert_eq!(row.text(), " 中  ");
-        assert_eq!(row.get(1), Some('中'));
-        assert_eq!(row.get(2), None);
-        assert_eq!(row.get(3), Some(' '));
-        assert_eq!(row.get(4), Some(' '));
-    }
-
-    #[test]
-    fn write_band_text_preserves_complex_grapheme_arena_entries() {
-        let options = AsciiRenderOptions::unicode();
-        let policy = default_resources();
-        let resources = ResourceContext::new(policy);
-        let mut row = StyledLine::try_blank_with_policy(6, options.terminal_width_profile, policy)
-            .expect("ZWJ test row should fit the configured resource policy");
-
-        write_band_text(&mut row, 1, 4, "👩‍💻", AsciiColorRole::Text, &resources)
-            .expect("ZWJ grapheme should fit the authored band");
-
-        assert_eq!(row.len(), 6);
-        assert_eq!(row.text(), "  👩‍💻  ");
-        assert_eq!(
-            display_width_with_profile(&row.text(), TerminalWidthProfile::Unicode),
-            6
-        );
+    fn centered_band_text_preserves_wide_and_complex_graphemes_in_canvas() {
+        let resources = ResourceContext::new(default_resources());
+        for (label, band_width, expected) in [("中", 3, " 中  "), ("👩‍💻", 4, "  👩‍💻  ")]
+        {
+            let width = band_width + 2;
+            let mut canvas = Canvas::try_with_controlled_resources(
+                width,
+                1,
+                TerminalWidthProfile::Unicode,
+                &resources,
+            )
+            .unwrap();
+            let label =
+                fit_centered(label, band_width, TerminalWidthProfile::Unicode, &resources).unwrap();
+            canvas
+                .write_text_role(1, 0, &label, AsciiColorRole::Text)
+                .unwrap();
+            assert_eq!(canvas.finish(), format!("{expected}\n"));
+            assert_eq!(
+                display_width_with_profile(expected, TerminalWidthProfile::Unicode),
+                width
+            );
+        }
     }
 
     #[test]
@@ -3481,77 +2645,6 @@ mod tests {
     }
 
     #[test]
-    fn retained_band_width_stops_after_the_first_overflowing_grapheme() {
-        let policy = default_resources()
-            .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, 3)
-            .expect("the exact bounded scan limit should be valid");
-        let mut resources = ResourceContext::new(policy);
-        let label = format!("{}\u{1b}", "A".repeat(4_096));
-        let plot_area = XyChartPlotArea::from_options(
-            &AsciiRenderOptions::ascii().with_xychart_category_band_width(1),
-        );
-
-        let retained = plot_area
-            .band_labels_retained_width(&[label], &mut resources)
-            .expect("the retained-width scan should stop after one fitted cell");
-
-        assert_eq!(retained, 1);
-        assert_eq!(resources.layout_work_used(), 3);
-    }
-
-    #[test]
-    fn retained_cell_mask_large_fixture_has_linear_work_boundary() {
-        const WIDTH: usize = 600;
-        const HEIGHT: usize = 10;
-        const REQUIRED_WORK: usize = 18_600;
-
-        let run = |limit| -> Result<(Vec<usize>, usize)> {
-            let policy = default_resources()
-                .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, limit)
-                .expect("the retained-mask work limit should be valid");
-            let mut resources = ResourceContext::new(policy);
-            let mut checkpoints = XyChartCheckpointCursor::new(AsciiExecution::for_test(&policy));
-            let extent = LogicalExtent::checked(WIDTH, HEIGHT, policy)?;
-            let mut mask = RetainedCellMask::try_new(extent, &mut resources, &mut checkpoints)?;
-
-            for col in 0..WIDTH {
-                for row in 0..HEIGHT {
-                    mask.fill(row, col, 1, &mut resources, &mut checkpoints)?;
-                }
-            }
-            for col in 0..WIDTH {
-                mask.overwrite(
-                    0,
-                    RetainedInterval {
-                        start: col,
-                        end: col + 1,
-                    },
-                    None,
-                    &mut resources,
-                    &mut checkpoints,
-                )?;
-            }
-
-            let mut widths = vec![0; HEIGHT];
-            mask.write_row_widths(&mut widths, &mut resources, &mut checkpoints)?;
-            Ok((widths, resources.layout_work_used()))
-        };
-
-        let (widths, used) = run(REQUIRED_WORK).expect("the exact linear work limit should fit");
-        assert_eq!(widths[0], 0);
-        assert!(widths[1..].iter().all(|width| *width == WIDTH));
-        assert_eq!(used, REQUIRED_WORK);
-
-        let error = run(REQUIRED_WORK - 1).expect_err("N-1 must reject the final linear scan");
-        let AsciiError::ResourceLimitExceeded(details) = error else {
-            panic!("expected a resource-limit error, got {error:?}");
-        };
-        assert_eq!(details.limit, AsciiResourceLimitId::MaxLayoutWorkUnits);
-        assert_eq!(details.actual, REQUIRED_WORK);
-        assert_eq!(details.max, REQUIRED_WORK - 1);
-    }
-
-    #[test]
     fn disclosure_stops_after_the_first_overflowing_category_grapheme() {
         let policy = default_resources()
             .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, 5)
@@ -3691,35 +2784,52 @@ mod tests {
         let policy = default_resources();
         let mut resources = ResourceContext::new(policy);
         let mut checkpoints = XyChartCheckpointCursor::new(AsciiExecution::for_test(&policy));
-        let mut row = StyledLine::try_blank_with_policy(
-            plot_area.horizontal_width,
-            TerminalWidthProfile::Cjk,
-            policy,
-        )
-        .expect("CJK plot row should fit the configured resource policy");
-
-        draw_horizontal_bar_value(
-            &mut row,
-            5.0,
-            0,
-            ValueRange {
-                min: 0.0,
-                max: 10.0,
+        let model = XyChartDiagramModel {
+            orientation: "horizontal".into(),
+            title: None,
+            acc_title: None,
+            acc_descr: None,
+            x_axis: XyChartAxisModel::Band {
+                title: String::new(),
+                categories: vec!["A".into()],
             },
+            y_axis: XyChartAxisModel::Linear {
+                title: String::new(),
+                min: Some(0.0),
+                max: Some(10.0),
+            },
+            plots: vec![XyChartPlotModel {
+                plot_type: XyChartPlotType::Bar,
+                title: None,
+                values: vec![5.0],
+                data: Vec::new(),
+                point_labels: Vec::new(),
+            }],
+        };
+        let cardinality = TerminalChartCardinality::measure(&model, &mut resources).unwrap();
+        let plan = TerminalChartPlan::build(&model, cardinality, true, &mut resources).unwrap();
+        let extent = plot_area.horizontal_plot_extent(1, &resources).unwrap();
+        let geometry = PlotGeometry {
+            area: plot_area,
+            extent,
+            horizontal: true,
+        };
+        let mut canvas = Canvas::with_width_profile(extent.width(), 1, TerminalWidthProfile::Cjk);
+        paint_plot(
+            &mut canvas,
+            &plan,
             chars,
-            plot_area,
+            geometry,
+            false,
             &mut resources,
             &mut checkpoints,
         )
-        .expect("horizontal bar paint should fit the configured work budget");
+        .unwrap();
 
-        assert_eq!(chars.bar, '#');
-        assert_eq!(row.len(), 10);
-        assert_eq!(row.text().chars().filter(|ch| *ch == '#').count(), 5);
-        assert_eq!(row.get(0), Some('#'));
-        assert_eq!(row.get(1), Some('#'));
+        let rendered = canvas.finish();
+        assert_eq!(rendered, "#####     \n");
         assert_eq!(
-            display_width_with_profile(&row.text(), TerminalWidthProfile::Cjk),
+            display_width_with_profile(rendered.lines().next().unwrap(), TerminalWidthProfile::Cjk),
             10
         );
     }

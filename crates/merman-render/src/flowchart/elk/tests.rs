@@ -1572,25 +1572,32 @@ fn flowchart_elk_graph_adapter_preserves_subgraph_parent_mapping() {
 }
 
 #[test]
-fn flowchart_elk_parent_validation_reports_mermaids_first_assignment_cycle() {
+fn flowchart_elk_parent_validation_drops_cycle_closing_assignments() {
     let mut model = model(Vec::new(), Vec::new());
     model.subgraphs = [("A", "B"), ("B", "A"), ("C", "D"), ("D", "C")]
         .into_iter()
         .map(|(parent, child)| subgraph(parent.to_string(), vec![child.to_string()]))
         .collect();
 
-    let error = build_flowchart_elk_graph(
+    let graph = build_flowchart_elk_graph(
         &model,
         &PresentationConfig::default(),
         &crate::text::DeterministicTextMeasurer::default(),
         None,
     )
-    .unwrap_err();
+    .expect("Mermaid 12.4.1 drops cycle-closing subgraph memberships");
 
-    let Error::InvalidModel { message } = error else {
-        panic!("expected InvalidModel");
+    let parent_of = |id: &str| {
+        graph
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .and_then(|node| node.parent.as_deref())
     };
-    assert_eq!(message, "Setting D as parent of C would create a cycle");
+    assert_eq!(parent_of("A"), Some("B"));
+    assert_eq!(parent_of("B"), None);
+    assert_eq!(parent_of("C"), Some("D"));
+    assert_eq!(parent_of("D"), None);
 }
 
 #[test]

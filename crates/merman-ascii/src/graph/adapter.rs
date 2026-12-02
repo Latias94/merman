@@ -181,6 +181,8 @@ fn from_flowchart_model_transactional(
                         })
                     })
                     .transpose()?,
+                start_label: None,
+                end_label: None,
                 stroke: parse_flow_edge_stroke(edge.stroke_kind, edge.visibility),
                 start_marker: parse_flow_edge_marker(edge.start_marker),
                 end_marker: parse_flow_edge_marker(edge.end_marker),
@@ -1301,9 +1303,9 @@ mod tests {
             .compartments()
             .expect("details need a measured compartment");
         assert_eq!(compartments.title, "Queued");
-        assert!(compartments.body.contains("shape: delay"));
-        assert!(compartments.body.contains("mdi:计时器\\\\n"));
-        assert!(compartments.body.contains("asset width: 80"));
+        assert!(compartments.sections[0].contains("shape: delay"));
+        assert!(compartments.sections[0].contains("mdi:计时器\\\\n"));
+        assert!(compartments.sections[0].contains("asset width: 80"));
         let work = measured_resources.layout_work_used();
         let cells = measured_resources.document_cells_used();
         assert!(work > 1 && cells > 0);

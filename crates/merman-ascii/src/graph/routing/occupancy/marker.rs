@@ -1,8 +1,9 @@
 use super::{MarkerOccupant, SceneOccupancy, TerminalClaim};
 use crate::error::{AsciiError, Result};
 use crate::graph::charset::GraphCharset;
+use crate::graph::layout::CanvasCoord;
 use crate::graph::routing::layout_allocation_failed;
-use crate::graph::routing::plan::{MarkerCandidate, MarkerEndpoint};
+use crate::graph::routing::plan::{MarkerCandidate, MarkerEndpoint, MarkerFootprint};
 use crate::graph::routing::{PreparedRoute, sort_levels};
 #[cfg(test)]
 use crate::resource::AsciiResourceLimitId;
@@ -174,28 +175,99 @@ fn allocate_pending_markers(
             resources,
             diagram_type,
         )?;
-        let cell = routes[marker.route_index]
-            .plan
-            .materialized_marker_cell(marker.endpoint, diagram_type)?
-            .ok_or(AsciiError::UnsupportedFeature {
-                diagram_type,
-                feature: "routes with unmaterialized endpoint markers",
-            })?;
-        occupancy.occupy_marker(
-            cell.coord,
-            MarkerOccupant {
-                route_index: marker.route_index,
-                endpoint: marker.endpoint,
-                point_direction: candidate.point_direction,
-                shared_group: routes[marker.route_index]
-                    .owner
-                    .shared_marker_group(marker.endpoint, cell.coord),
-            },
+        occupancy.occupy_route_marker(
+            marker.route_index,
+            &routes[marker.route_index],
+            marker.endpoint,
             resources,
             diagram_type,
         )?;
     }
     Ok(())
+}
+
+impl SceneOccupancy<'_> {
+    pub(super) fn terminal_marker_footprint_is_clear(
+        &self,
+        routes: &[PreparedRoute],
+        committed_route_index: Option<usize>,
+        anchor: CanvasCoord,
+        footprint: MarkerFootprint,
+        resources: &ResourceContext,
+    ) -> Result<bool> {
+        for coord in footprint.coordinates() {
+            self.checkpoint_layout()?;
+            resources.charge_layout_work(1)?;
+            let mut reserved =
+                self.labels.contains_key(&coord) || self.markers.contains_key(&coord);
+            if let Some(cell) = self.route_cells.get(&coord) {
+                resources.charge_layout_work(cell.owners.len())?;
+                reserved |= cell
+                    .owners
+                    .iter()
+                    .any(|owner| Some(owner.route_index) != committed_route_index);
+            }
+            if let Some(claims) = self.terminal_claims.get(&coord) {
+                resources.charge_layout_work(claims.len())?;
+                for claim in claims {
+                    if Some(claim.route_index) != committed_route_index {
+                        self.record_route_blocker(
+                            routes,
+                            claim.route_index,
+                            super::ReservationKind::Port,
+                            resources,
+                        )?;
+                        reserved = true;
+                    }
+                }
+            }
+            if reserved {
+                self.record_reserved_cell_blockers(routes, coord, resources)?;
+                return Ok(false);
+            }
+            if coord != anchor
+                && !self.protected.all_at(coord, resources, |protected| {
+                    !protected.shape.contains(coord)
+                })?
+            {
+                self.record_static_restriction(resources)?;
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub(super) fn occupy_route_marker(
+        &mut self,
+        route_index: usize,
+        route: &PreparedRoute,
+        endpoint: MarkerEndpoint,
+        resources: &mut ResourceContext,
+        diagram_type: &'static str,
+    ) -> Result<()> {
+        let Some(cell) = route
+            .plan
+            .materialized_marker_cell(endpoint, diagram_type)?
+        else {
+            return Ok(());
+        };
+        let footprint = route.plan.marker_footprint(endpoint, cell.coord);
+        let marker = MarkerOccupant {
+            route_index,
+            endpoint,
+            point_direction: route.plan.marker_point_direction(endpoint),
+            shared_group: route.owner.shared_marker_group(endpoint, cell.coord),
+        };
+        if route.plan.terminal_marker(endpoint).is_some() {
+            self.markers
+                .try_reserve(footprint.width)
+                .map_err(|_| layout_allocation_failed())?;
+        }
+        for coord in footprint.coordinates() {
+            self.occupy_marker(coord, marker, resources, diagram_type)?;
+        }
+        Ok(())
+    }
 }
 
 struct PendingMarker {

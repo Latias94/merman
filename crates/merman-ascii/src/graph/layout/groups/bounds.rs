@@ -236,7 +236,7 @@ pub(super) fn layout_groups_from_bounds(
                     .max(1);
                 GraphLabel::try_with_break_policy(
                     &group.title,
-                    Some(title_width),
+                    group.wrap_title.then_some(title_width),
                     policy.terminal_width_profile,
                     group.title_break_policy,
                     resources,
@@ -572,7 +572,7 @@ pub(super) fn raw_group_bounds_for_members(
             isize::try_from(policy.group_padding_x.max(1)).map_err(|_| grid_overflow(resources))?,
         )
         .ok_or_else(|| grid_overflow(resources))?;
-    let right = member_bounds
+    let mut right = member_bounds
         .right
         .checked_add(
             isize::try_from(policy.group_padding_x.max(1)).map_err(|_| grid_overflow(resources))?,
@@ -590,11 +590,20 @@ pub(super) fn raw_group_bounds_for_members(
                 .max(1);
             let title = GraphLabel::try_measure_with_break_policy(
                 &group.title,
-                Some(title_width),
+                group.wrap_title.then_some(title_width),
                 policy.terminal_width_profile,
                 group.title_break_policy,
                 resources,
             )?;
+            if !group.wrap_title {
+                let frame_width = resources.checked_grid_add(title.width, 2)?;
+                right = right.max(
+                    x.checked_add(
+                        isize::try_from(frame_width - 1).map_err(|_| grid_overflow(resources))?,
+                    )
+                    .ok_or_else(|| grid_overflow(resources))?,
+                );
+            }
             let title_space = title
                 .content_height
                 .checked_add(policy.group_title_clearance)

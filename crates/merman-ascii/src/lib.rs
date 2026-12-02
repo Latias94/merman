@@ -55,6 +55,8 @@ mod git_graph;
     feature = "diagram-usecase",
     feature = "diagram-agentflow",
     feature = "diagram-requirement",
+    feature = "diagram-class",
+    feature = "diagram-er",
     feature = "diagram-block",
     feature = "diagram-architecture",
     feature = "diagram-c4"
@@ -66,7 +68,9 @@ mod git_graph;
         feature = "diagram-state",
         feature = "diagram-usecase",
         feature = "diagram-agentflow",
-        feature = "diagram-requirement"
+        feature = "diagram-requirement",
+        feature = "diagram-class",
+        feature = "diagram-er"
     )),
     allow(
         dead_code,
@@ -103,15 +107,6 @@ mod output;
 mod packet;
 #[cfg(feature = "diagram-pie")]
 mod pie;
-#[cfg(any(feature = "diagram-class", feature = "diagram-er"))]
-#[cfg_attr(
-    not(all(feature = "diagram-class", feature = "diagram-er")),
-    allow(
-        dead_code,
-        reason = "Class and ER use different operations of the shared relation layout"
-    )
-)]
-mod relation_graph;
 #[cfg(feature = "diagram-requirement")]
 mod requirement;
 #[cfg_attr(
@@ -130,7 +125,22 @@ mod resource;
     )
 )]
 mod safe_text;
-#[cfg(any(feature = "diagram-journey", feature = "diagram-timeline"))]
+#[cfg(any(
+    feature = "diagram-gantt",
+    feature = "diagram-journey",
+    feature = "diagram-timeline"
+))]
+#[cfg_attr(
+    not(all(
+        feature = "diagram-gantt",
+        feature = "diagram-journey",
+        feature = "diagram-timeline"
+    )),
+    allow(
+        dead_code,
+        reason = "Shared sectioned text helpers serve different subset combinations"
+    )
+)]
 mod sectioned_text;
 #[cfg(feature = "diagram-sequence")]
 mod sequence;
@@ -162,6 +172,15 @@ mod terminal;
 mod text;
 #[cfg(feature = "diagram-timeline")]
 mod timeline;
+#[cfg(any(feature = "diagram-mindmap", feature = "diagram-tree-view"))]
+#[cfg_attr(
+    not(all(feature = "diagram-mindmap", feature = "diagram-tree-view")),
+    allow(
+        dead_code,
+        reason = "Shared tree-outline helpers serve both mindmap and treeView subsets"
+    )
+)]
+mod tree_outline;
 #[cfg(feature = "diagram-tree-view")]
 mod tree_view;
 #[cfg(feature = "diagram-usecase")]

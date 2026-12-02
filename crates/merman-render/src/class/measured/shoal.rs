@@ -13,7 +13,7 @@ use indexmap::IndexSet;
 use kurbo::Insets;
 use merman_model::presentation::PresentationConfig;
 use merman_render_graph::class::{
-    ClassLayoutSettings, class_native_canonical_marker,
+    ClassLayoutSettings, ClassNamespaceLayoutIds, class_native_canonical_marker,
     measured::{
         MeasuredLabels, MeasurementTarget, RelationTerminals, measure_into, positive_label_size,
     },
@@ -86,8 +86,13 @@ impl ShoalMeasurement<'_> {
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Shoal measurement shares Class measurement inputs alongside operation work control."
+)]
 pub(in crate::class) fn measure_for_shoal<'a>(
     model: &'a ClassDiagramModel,
+    namespace_layout_ids: &'a ClassNamespaceLayoutIds,
     config: &PresentationConfig,
     measurer: &dyn TextMeasurer,
     math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
@@ -122,6 +127,7 @@ pub(in crate::class) fn measure_for_shoal<'a>(
     };
     let labels = measure_into(
         model,
+        namespace_layout_ids,
         config,
         measurer,
         math_renderer,
@@ -448,12 +454,22 @@ mod tests {
         let render = ClassRenderConfig::resolve(config, &typography);
         let measurer = DeterministicTextMeasurer::default();
         let meter = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::default()));
+        let namespace_layout_ids = ClassNamespaceLayoutIds::new(&model);
         for (edge_style, expected) in [
             (None, (17.0, 4.0, 20.0)),
             (Some(EdgeStyle::Curved), (17.0, 1.5, 15.0)),
         ] {
             let (measured, _) = OperationLayoutWorkControl::scope(Arc::clone(&meter), |work| {
-                measure_for_shoal(&model, config, &measurer, None, &render, edge_style, work)
+                measure_for_shoal(
+                    &model,
+                    &namespace_layout_ids,
+                    config,
+                    &measurer,
+                    None,
+                    &render,
+                    edge_style,
+                    work,
+                )
             })
             .unwrap();
             let [aggregation, composition] = measured.graph.edges.as_slice() else {
@@ -515,8 +531,10 @@ A -- B : other
             RenderResourcePolicy::default(),
         )));
 
+        let namespace_layout_ids = ClassNamespaceLayoutIds::new(&model);
         let (measured, _) = measure_for_shoal(
             &model,
+            &namespace_layout_ids,
             config,
             &DeterministicTextMeasurer::default(),
             None,

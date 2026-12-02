@@ -731,6 +731,24 @@ fn layout_flowchart_with_model(
     // Parsed Mermaid 12.1 models already contain one canonical group per id. Public typed
     // callers can still construct duplicate groups; retain first-owner presentation and merged
     // membership for that supported input without rebuilding parser semantics here.
+    // Match Mermaid 12.4.1 `FlowDB.getData()` parent assignment once: walk subgraphs in reverse
+    // order, skipping only hidden collapsed descendants (`hiddenIds`), while letting visible
+    // collapsed subgraphs participate in cycle detection in strict O(1) on ordinary chains and
+    // charging every ancestor hop when reparenting/cycles walk existing subtrees.
+    let mut parent_forest = merman_model::ContainmentForest::new();
+    for subgraph in model.subgraphs.iter().rev() {
+        work_control.charge_adapter(1)?;
+        if model.collapsed_replacement(subgraph.id.as_str()).is_some() {
+            continue;
+        }
+        for child in &subgraph.nodes {
+            parent_forest.try_set_parent(child.as_str(), subgraph.id.as_str(), || {
+                work_control.charge_adapter(1)
+            })?;
+        }
+    }
+    let resolved_parent_by_id = parent_forest.into_parents();
+
     let mut subgraphs_by_id: FlowSubgraphIndex<'_> = HashMap::with_capacity(model.subgraphs.len());
     let mut subgraph_index_by_id: HashMap<&str, usize> =
         HashMap::with_capacity(model.subgraphs.len());
@@ -744,11 +762,15 @@ fn layout_flowchart_with_model(
             subgraph_index_by_id.insert(id, index);
             canonical_subgraphs_in_order.push((index, subgraph));
         }
-        subgraph_members_by_id
-            .entry(id)
-            .or_default()
-            .extend(subgraph.nodes.iter().map(String::as_str));
-        if !subgraph.nodes.is_empty() {
+        let members = subgraph_members_by_id.entry(id).or_default();
+        if model.collapsed_replacement(id).is_none() && !model.is_subgraph_collapsed(id) {
+            for child in &subgraph.nodes {
+                if resolved_parent_by_id.get(child.as_str()).copied() == Some(id) {
+                    members.push(child.as_str());
+                }
+            }
+        }
+        if !members.is_empty() {
             nonempty_subgraph_ids.insert(id);
         }
     }
@@ -770,7 +792,7 @@ fn layout_flowchart_with_model(
         .iter()
         .filter(|sg| !collapsed_subgraph_ids.contains(sg.id.as_str()))
         .filter(|sg| model.collapsed_replacement(sg.id.as_str()).is_none())
-        .filter(|sg| !sg.nodes.is_empty())
+        .filter(|sg| nonempty_subgraph_ids.contains(sg.id.as_str()))
         .map(|sg| sg.id.as_str())
         .collect();
     let mut g: Graph<NodeLabel, EdgeLabel, GraphLabel> = Graph::new(GraphOptions {
@@ -1144,21 +1166,7 @@ fn layout_flowchart_with_model(
 
     let mut existing_parent_count = 0usize;
     if has_subgraphs {
-        // Match Mermaid's `FlowDB.getData()` parent assignment: build `parentId` by iterating
-        // subgraphs in reverse order and recording each membership.
-        let mut parent_by_id: std::collections::HashMap<String, String> =
-            std::collections::HashMap::new();
-        let membership_count = model.subgraphs.iter().try_fold(0usize, |total, subgraph| {
-            work_control.checked_add(total, subgraph.nodes.len())
-        })?;
-        let hierarchy_validation_work =
-            work_control.checked_add(membership_count, model.subgraphs.len())?;
-        work_control.charge_adapter(hierarchy_validation_work)?;
-        for sg in model.subgraphs.iter().rev() {
-            for child in &sg.nodes {
-                parent_by_id.insert(child.clone(), sg.id.clone());
-            }
-        }
+        let parent_by_id = &resolved_parent_by_id;
 
         let insert_with_parent = |id: &str,
                                   g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>,
@@ -1172,7 +1180,7 @@ fn layout_flowchart_with_model(
             if !parent_assigned.insert(id.to_string()) {
                 return Ok(());
             }
-            if let Some(parent) = parent_by_id.get(id) {
+            if let Some(&parent) = parent_by_id.get(id) {
                 charge_node_insertion_ordering(g, parent, work_control)?;
                 g.ensure_node_ref(parent);
                 if let (Some(child_ix), Some(parent_ix)) = (g.node_ix(id), g.node_ix(parent)) {

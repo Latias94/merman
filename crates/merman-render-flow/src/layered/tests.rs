@@ -160,10 +160,12 @@ fn input_failures_are_typed_and_do_not_terminate_the_meter() {
     assert!(error.is_recoverable());
     assert!(meter.checkpoint(OperationPhase::Layout).is_ok());
 
-    model.subgraphs[0].nodes.push("Outer".to_owned());
-    let error = run(&model, &context, &meter).unwrap_err();
-    assert!(matches!(error, FlowLayeredError::InvalidNesting { .. }));
-    assert!(error.is_recoverable());
+    // Mermaid 12.4.1 drops cycle-closing subgraph memberships before Layered solves the graph.
+    let (mut cyclic_model, cyclic_context) = fixture();
+    cyclic_model.subgraphs[0].nodes.push("Outer".to_owned());
+    let placed = run(&cyclic_model, &cyclic_context, &meter)
+        .expect("Mermaid 12.4.1 recovers cyclic subgraph memberships in Layered");
+    assert_eq!(placed.clusters.len(), 3);
     assert!(meter.checkpoint(OperationPhase::Layout).is_ok());
 }
 

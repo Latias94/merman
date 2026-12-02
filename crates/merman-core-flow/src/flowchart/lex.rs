@@ -7,15 +7,51 @@ use super::{
 use merman_model::{SourceSpan, text::is_ecmascript_whitespace};
 
 pub(super) fn parse_node_label_text(raw: &str) -> std::result::Result<LabeledText, LexError> {
-    let (payload, kind) = parse_node_label_payload(raw)?;
-    Ok(parsed_label_text(raw, payload, kind))
+    let trim = super::text::trim_flowdb_label_text;
+    let span = |slice| super::text::borrowed_span(raw, slice);
+    let (head, tail, kind) = split_label_text(raw)?;
+    let text = if tail.is_empty() {
+        trim(head).to_string()
+    } else {
+        trim(&format!("{head}{tail}")).to_string()
+    };
+    // With a TEXT tail, the selection spans the closing string delimiter between the two pieces.
+    let (head, tail) = (trim(head), trim(tail));
+    let selection = match (head.is_empty(), tail.is_empty()) {
+        (_, true) => span(head),
+        (true, false) => span(tail),
+        (false, false) => SourceSpan::new(span(head).start, span(tail).end),
+    };
+    Ok(LabeledText {
+        text,
+        selection: Some(selection),
+        kind,
+        span: None,
+    })
 }
 
-pub(super) fn parse_node_label_payload(raw: &str) -> Result<(&str, TitleKind), LexError> {
-    if raw.starts_with('"') {
-        return super::text::parse_quoted_label(raw);
+fn split_label_text(raw: &str) -> Result<(&str, &str, TitleKind), LexError> {
+    if !raw.starts_with('"') {
+        validate_unquoted_label_text(raw)?;
+        return Ok((raw, "", TitleKind::Text));
     }
 
+    let (head, kind, quoted_len) = super::text::parse_quoted_prefix(raw)?;
+    let tail = &raw[quoted_len..];
+    // The quoted prefix ends outside every string state, so a quote here can only open a second
+    // string token after TEXT, which the Jison `text` rule rejects.
+    if tail.contains('"') {
+        return Err(LexError::new(
+            "Invalid string token sequence in flowchart label",
+        ));
+    }
+
+    validate_unquoted_label_text(tail)?;
+
+    Ok((head, tail, kind))
+}
+
+fn validate_unquoted_label_text(raw: &str) -> Result<(), LexError> {
     let text = super::text::trim_flowdb_label_text(raw);
 
     // Mermaid Jison-based flowchart lexer treats these as structural tokens (PS/PE/SQE/etc)
@@ -30,17 +66,7 @@ pub(super) fn parse_node_label_payload(raw: &str) -> Result<(&str, TitleKind), L
             "Invalid text label: unquoted `@` must be preceded by whitespace",
         ));
     }
-    Ok((raw, TitleKind::Text))
-}
-
-fn parsed_label_text(raw: &str, payload: &str, kind: TitleKind) -> LabeledText {
-    let text = super::text::trim_flowdb_label_text(payload);
-    LabeledText {
-        text: text.to_string(),
-        kind,
-        span: None,
-        selection: Some(super::text::borrowed_span(raw, text)),
-    }
+    Ok(())
 }
 
 fn contains_bound_at(raw: &str) -> bool {
@@ -972,6 +998,52 @@ mod tests {
                 let label = label.expect("valid Jison label token");
                 assert_eq!(label.text, expected, "{raw:?}");
                 assert_eq!(label.kind, expected_kind, "{raw:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn string_labels_accept_a_trailing_text_run() {
+        // Jison `text: STR | MD_STR | text textToken` concatenates TEXT after the string token.
+        for (raw, expected, expected_kind, selection) in [
+            (r#""foo"<br>bar"#, "foo<br>bar", TitleKind::String, (1, 12)),
+            (r#""a" b"#, "a b", TitleKind::String, (1, 5)),
+            (r#""a"b"#, "ab", TitleKind::String, (1, 4)),
+            (r#""a"   b  c "#, "a   b  c", TitleKind::String, (1, 10)),
+            (r#""a" "#, "a", TitleKind::String, (1, 2)),
+            (r#"" " b"#, "b", TitleKind::String, (4, 5)),
+            (r#""""a" b"#, "a b", TitleKind::String, (3, 7)),
+            ("\"`a`\" b", "a b", TitleKind::Markdown, (2, 7)),
+        ] {
+            for label in [parse_node_label_text(raw), parse_edge_text(raw)] {
+                let label = label.expect("valid Jison label token sequence");
+                assert_eq!(label.text, expected, "{raw:?}");
+                assert_eq!(label.kind, expected_kind, "{raw:?}");
+                assert_eq!(
+                    label.selection,
+                    Some(SourceSpan::new(selection.0, selection.1)),
+                    "{raw:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn string_label_tails_reject_string_and_structural_tokens() {
+        for (raw, message) in [
+            (r#""a" "b""#, "Invalid string token sequence"),
+            (r#""a" b""#, "Invalid string token sequence"),
+            (r#""a" (b)"#, "contains structural characters"),
+            (r#""a" b]"#, "contains structural characters"),
+            (r#""a"@b"#, "unquoted `@`"),
+        ] {
+            for label in [parse_node_label_text(raw), parse_edge_text(raw)] {
+                let error = label.expect_err("invalid Jison label token sequence");
+                assert!(
+                    error.message.contains(message),
+                    "{raw:?}: {}",
+                    error.message
+                );
             }
         }
     }

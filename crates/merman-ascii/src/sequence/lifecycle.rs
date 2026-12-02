@@ -1,7 +1,9 @@
-use super::projection_allocation_failed;
+use super::layout::initial_visible_actors;
+use super::model::AsciiSequenceDiagram;
+use super::{SequenceActorRenderState, SequenceCheckpointCursor, projection_allocation_failed};
 use crate::error::{AsciiError, Result};
 use crate::operation::AsciiExecution;
-use crate::resource::ResourceContext;
+use crate::resource::{AsciiResourceLimitPhase, ResourceContext};
 use merman_model::OperationPhase;
 use merman_model::families::sequence::{
     SequenceActorLifecycle as CoreSequenceActorLifecycle, SequenceDiagramModel,
@@ -13,6 +15,187 @@ use std::collections::HashMap;
 pub(super) struct SequenceActorLifecycle {
     pub(super) created_at: Option<usize>,
     pub(super) destroyed_at: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum SequenceActorChange {
+    Activate(usize),
+    Deactivate(usize),
+    Visibility { actor: usize, visible: bool },
+}
+
+#[derive(Debug)]
+pub(super) struct SequenceActorState {
+    active_counts: Vec<usize>,
+    visible_actors: Vec<bool>,
+}
+
+impl SequenceActorState {
+    pub(super) fn new(
+        diagram: &AsciiSequenceDiagram,
+        resources: &ResourceContext,
+        checkpoints: &mut SequenceCheckpointCursor<'_>,
+    ) -> Result<Self> {
+        checkpoints.before_charge()?;
+        resources.charge_layout_work(diagram.participants.len())?;
+        checkpoints.before_charge()?;
+        resources.charge_layout_work(diagram.lifecycles.len())?;
+        resources.grid_extent(diagram.participants.len().max(diagram.lifecycles.len()), 1)?;
+        let mut active_counts = Vec::new();
+        active_counts
+            .try_reserve_exact(diagram.participants.len())
+            .map_err(|_| layout_allocation_failed())?;
+        for _ in 0..diagram.participants.len() {
+            checkpoints.tick()?;
+            active_counts.push(0);
+        }
+        Ok(Self {
+            active_counts,
+            visible_actors: initial_visible_actors(diagram, resources, checkpoints)?,
+        })
+    }
+
+    pub(super) fn as_render_state(&self) -> SequenceActorRenderState<'_> {
+        SequenceActorRenderState::new(&self.active_counts, &self.visible_actors)
+    }
+
+    pub(super) fn apply(
+        &mut self,
+        change: SequenceActorChange,
+        resources: &ResourceContext,
+    ) -> Result<()> {
+        match change {
+            SequenceActorChange::Activate(actor) => {
+                let count = self
+                    .active_counts
+                    .get_mut(actor)
+                    .ok_or_else(|| sequence_lifecycle_feature("activation actor state"))?;
+                *count = count
+                    .checked_add(1)
+                    .ok_or_else(|| resources.work_overflow())?;
+            }
+            SequenceActorChange::Deactivate(actor) => {
+                let count = self
+                    .active_counts
+                    .get_mut(actor)
+                    .ok_or_else(|| sequence_lifecycle_feature("activation actor state"))?;
+                *count = count
+                    .checked_sub(1)
+                    .ok_or_else(|| sequence_lifecycle_feature("activation underflow"))?;
+            }
+            SequenceActorChange::Visibility { actor, visible } => {
+                if let Some(slot) = self.visible_actors.get_mut(actor) {
+                    *slot = visible;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default)]
+struct SequenceLifecycleActors {
+    created: Vec<usize>,
+    destroyed: Vec<usize>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct SequenceLifecycleEvents(HashMap<usize, SequenceLifecycleActors>);
+
+impl SequenceLifecycleEvents {
+    pub(super) fn new(
+        lifecycles: &[SequenceActorLifecycle],
+        resources: &ResourceContext,
+        checkpoints: &mut SequenceCheckpointCursor<'_>,
+    ) -> Result<Self> {
+        checkpoints.before_charge()?;
+        resources.charge_layout_work(lifecycles.len())?;
+        resources.grid_extent(lifecycles.len(), 1)?;
+        let mut events = HashMap::<_, SequenceLifecycleActors>::new();
+        for (actor, lifecycle) in lifecycles.iter().enumerate() {
+            checkpoints.tick()?;
+            for (index, created) in [
+                (lifecycle.created_at, true),
+                (lifecycle.destroyed_at, false),
+            ] {
+                let Some(index) = index else {
+                    continue;
+                };
+                resources.charge_layout_work(1)?;
+                events
+                    .try_reserve(1)
+                    .map_err(|_| layout_allocation_failed())?;
+                let actors = events.entry(index).or_default();
+                let targets = if created {
+                    &mut actors.created
+                } else {
+                    &mut actors.destroyed
+                };
+                targets
+                    .try_reserve(1)
+                    .map_err(|_| layout_allocation_failed())?;
+                targets.push(actor);
+            }
+        }
+        Ok(Self(events))
+    }
+
+    pub(super) fn at(&self, model_index: usize) -> (&[usize], &[usize]) {
+        self.0.get(&model_index).map_or((&[], &[]), |actors| {
+            (actors.created.as_slice(), actors.destroyed.as_slice())
+        })
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct SequenceActorReplay {
+    state: SequenceActorState,
+    changes: std::vec::IntoIter<SequenceActorChange>,
+    cursor: usize,
+    pub(super) lifecycles: SequenceLifecycleEvents,
+}
+
+impl SequenceActorReplay {
+    pub(super) fn new(
+        diagram: &AsciiSequenceDiagram,
+        changes: Vec<SequenceActorChange>,
+        lifecycles: SequenceLifecycleEvents,
+        resources: &ResourceContext,
+        checkpoints: &mut SequenceCheckpointCursor<'_>,
+    ) -> Result<Self> {
+        Ok(Self {
+            state: SequenceActorState::new(diagram, resources, checkpoints)?,
+            changes: changes.into_iter(),
+            cursor: 0,
+            lifecycles,
+        })
+    }
+
+    pub(super) fn advance_to(
+        &mut self,
+        cursor: usize,
+        resources: &ResourceContext,
+        checkpoints: &mut SequenceCheckpointCursor<'_>,
+    ) -> Result<()> {
+        let count = cursor
+            .checked_sub(self.cursor)
+            .filter(|count| *count <= self.changes.len())
+            .ok_or_else(|| sequence_lifecycle_feature("actor state replay"))?;
+        for change in self.changes.by_ref().take(count) {
+            checkpoints.tick()?;
+            self.state.apply(change, resources)?;
+        }
+        self.cursor = cursor;
+        Ok(())
+    }
+
+    pub(super) fn state(&self) -> SequenceActorRenderState<'_> {
+        self.state.as_render_state()
+    }
+}
+
+fn layout_allocation_failed() -> AsciiError {
+    AsciiError::allocation_failed(AsciiResourceLimitPhase::LayoutWork.as_str())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

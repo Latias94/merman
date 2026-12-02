@@ -193,11 +193,7 @@ fn checked_document_add(resources: &ResourceContext, left: usize, right: usize) 
         .ok_or_else(|| resources.overflow(AsciiResourceLimitId::MaxDocumentCells))
 }
 
-pub(crate) fn try_concat_layout_text(
-    left: &str,
-    right: &str,
-    resources: &ResourceContext,
-) -> Result<String> {
+fn try_concat_layout_text(left: &str, right: &str, resources: &ResourceContext) -> Result<String> {
     let byte_count = resources.checked_work_add(left.len(), right.len())?;
     resources.charge_layout_work(byte_count)?;
     let mut output = String::new();
@@ -211,23 +207,6 @@ pub(crate) fn try_concat_layout_text(
 
 pub(crate) fn try_clone_layout_text(value: &str, resources: &ResourceContext) -> Result<String> {
     try_concat_layout_text(value, "", resources)
-}
-
-pub(crate) fn try_repeat_layout_char(
-    ch: char,
-    count: usize,
-    resources: &ResourceContext,
-) -> Result<String> {
-    let byte_count = resources.checked_work_mul(ch.len_utf8(), count)?;
-    resources.charge_layout_work(byte_count)?;
-    let mut output = String::new();
-    output
-        .try_reserve_exact(byte_count)
-        .map_err(|_| layout_allocation_failed())?;
-    for _ in 0..count {
-        output.push(ch);
-    }
-    Ok(output)
 }
 
 fn layout_allocation_failed() -> AsciiError {

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "mermaidBaseline": "mermaid@12.4.0",
+  "mermaidBaseline": "mermaid@12.4.1",
   "examples": [
     {
       "diagramType": "agentflow",

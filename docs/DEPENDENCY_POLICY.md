@@ -72,7 +72,7 @@ The 2026-11-06 audit selected JNI 0.22.4, the latest stable release. Its [native
 
 ## Reference tools and JavaScript compatibility
 
-The 0.9.0 preparation audit selected Mermaid 12.1.0. Current development selects 12.4.0 through the
+The 0.9.0 preparation audit selected Mermaid 12.1.0. Current development selects 12.4.1 through the
 [selected reference graph](../tools/upstreams/MERMAID_REFERENCE_BUNDLE.json) and
 [development migration](migrations/mermaid-12-4.md); [the 12.3 migration](migrations/mermaid-12-3.md)
 and [ADR-0094](adr/0094-mermaid-12-2-upstream-transition.md) retain earlier upstream transitions. Published releases retain their original baseline.

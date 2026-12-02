@@ -310,8 +310,9 @@ have their own public semantic tests; the generator does not claim to exhaust ar
 - Use semantic assertions for structured-text output and relation-summary fallback, ensuring every retained entity/endpoint/label remains visible.
 - Use explicit `UnsupportedFeature` tests for unsupported semantics instead of silently dropping
   Mermaid input.
-- Keep Class/ER dense topology cases on the shared `relation_graph` summary path when routed output
-  would overlap boxes; a resource-limit error remains an error and never becomes a summary.
-- Keep directed cycles and DAG diamonds covered by Class/ER parser tests plus the shared
-  `relation_graph` tests for declaration-order stability, disjoint routes, exact/N−1 work
-  admission, and speculative-work/document-cell ownership on collision fallback.
+- Keep Class/ER dense topology cases on the family-owned `relations:` summary fallback when unified
+  `graph` routing cannot place every edge cleanly; a resource-limit error remains an error and never
+  becomes a summary.
+- Keep directed cycles and DAG diamonds covered by Class/ER parser tests plus shared `graph` engine
+  tests for declaration-order stability, disjoint routes, exact/N−1 work admission, and
+  speculative-work/document-cell ownership on collision fallback.

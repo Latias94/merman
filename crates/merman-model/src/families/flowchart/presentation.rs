@@ -345,17 +345,17 @@ impl FlowchartRenderContext {
 
 fn build_subgraph_color_ordinals(subgraphs: &[FlowSubgraph]) -> FxHashMap<String, usize> {
     let ids: FxHashSet<&str> = subgraphs.iter().map(|graph| graph.id.as_str()).collect();
-    let mut parents = FxHashMap::default();
-    for graph in subgraphs {
+    let mut forest = crate::ContainmentForest::new();
+    for graph in subgraphs.iter().rev() {
         for child in &graph.nodes {
             if ids.contains(child.as_str()) {
-                parents.insert(child.as_str(), graph.id.as_str());
+                forest.set_parent(child.as_str(), graph.id.as_str());
             }
         }
     }
     let mut children: FxHashMap<&str, Vec<&str>> = FxHashMap::default();
     for graph in subgraphs {
-        if let Some(&parent) = parents.get(graph.id.as_str()) {
+        if let Some(parent) = forest.parent_of(graph.id.as_str()) {
             children.entry(parent).or_default().push(graph.id.as_str());
         }
     }
@@ -364,7 +364,7 @@ fn build_subgraph_color_ordinals(subgraphs: &[FlowSubgraph]) -> FxHashMap<String
     let mut pending: Vec<_> = subgraphs
         .iter()
         .rev()
-        .filter(|graph| !parents.contains_key(graph.id.as_str()))
+        .filter(|graph| !forest.contains_child(graph.id.as_str()))
         .map(|graph| graph.id.as_str())
         .collect();
     let mut ordinals = FxHashMap::default();
@@ -385,11 +385,11 @@ fn build_collapsed_replacements(
     subgraphs: &[FlowSubgraph],
 ) -> FxHashMap<String, String> {
     let subgraph_ids: FxHashSet<&str> = subgraphs.iter().map(|sg| sg.id.as_str()).collect();
-    let mut parent_by_id: FxHashMap<&str, &str> = FxHashMap::default();
-    for subgraph in subgraphs {
+    let mut forest = crate::ContainmentForest::new();
+    for subgraph in subgraphs.iter().rev() {
         for child in &subgraph.nodes {
             if subgraph_ids.contains(child.as_str()) {
-                parent_by_id.insert(child.as_str(), subgraph.id.as_str());
+                forest.set_parent(child.as_str(), subgraph.id.as_str());
             }
         }
     }
@@ -397,7 +397,7 @@ fn build_collapsed_replacements(
     fn outermost_collapsed<'a>(
         id: &'a str,
         collapsed_subgraphs: &FxHashSet<String>,
-        parent_by_id: &FxHashMap<&'a str, &'a str>,
+        forest: &crate::ContainmentForest<'a>,
     ) -> Option<&'a str> {
         let mut current = Some(id);
         let mut result = None;
@@ -409,7 +409,7 @@ fn build_collapsed_replacements(
             if collapsed_subgraphs.contains(candidate) {
                 result = Some(candidate);
             }
-            current = parent_by_id.get(candidate).copied();
+            current = forest.parent_of(candidate);
         }
         result
     }
@@ -417,7 +417,7 @@ fn build_collapsed_replacements(
     let mut replacements = FxHashMap::default();
     for subgraph in subgraphs {
         let Some(ancestor) =
-            outermost_collapsed(subgraph.id.as_str(), collapsed_subgraphs, &parent_by_id)
+            outermost_collapsed(subgraph.id.as_str(), collapsed_subgraphs, &forest)
         else {
             continue;
         };
@@ -425,9 +425,15 @@ fn build_collapsed_replacements(
             replacements.insert(subgraph.id.clone(), ancestor.to_string());
         }
         for child in &subgraph.nodes {
-            if child != ancestor {
-                replacements.insert(child.clone(), ancestor.to_string());
+            if child == ancestor {
+                continue;
             }
+            if subgraph_ids.contains(child.as_str())
+                && forest.parent_of(child.as_str()) != Some(subgraph.id.as_str())
+            {
+                continue;
+            }
+            replacements.insert(child.clone(), ancestor.to_string());
         }
     }
     replacements

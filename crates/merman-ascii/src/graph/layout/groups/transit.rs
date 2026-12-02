@@ -76,6 +76,45 @@ pub(super) fn group_routing_policies(
             }
             continue;
         }
+        let direct_group = |id: &str| match topology.endpoint_index(id) {
+            Some(GraphEndpointIndex::Node(_)) => topology.direct_node_group_index(id),
+            Some(GraphEndpointIndex::Group(group_index)) => {
+                topology.parent_group_index(group_index)
+            }
+            None => None,
+        };
+        if edge.label_break_policy == crate::safe_text::LabelBreakPolicy::LiteralRows
+            && (topology.group_index(&edge.from).is_some()
+                || topology.group_index(&edge.to).is_some())
+            && let Some(parent) = direct_group(&edge.from)
+            && direct_group(&edge.to) == Some(parent)
+            && let Some(raw) = &edge.label
+            && let Some(label) = try_measure_edge_label(
+                raw,
+                policy.terminal_width_profile,
+                resources,
+                edge.label_break_policy,
+            )?
+        {
+            // The endpoints already share this scope. Measure their reading area before
+            // searching between the child frames, using the same member extent as layout.
+            let indices = topology.group_member_node_indices(parent, &mut resources.clone())?;
+            let mut left = usize::MAX;
+            let mut right = 0;
+            for index in indices {
+                resources.charge_layout_work(1)?;
+                if let Some(node) = layouts.get(index) {
+                    left = left.min(node.x);
+                    right = right.max(resources.checked_grid_add(node.x, node.width)?);
+                }
+            }
+            let span = right.saturating_sub(left);
+            let padding = resources
+                .checked_grid_add(label.max_width, 2)?
+                .saturating_sub(span)
+                .div_ceil(2);
+            policies[parent].group_padding_x = policies[parent].group_padding_x.max(padding);
+        }
         resources.charge_layout_work(resources.checked_work_mul(layouts.len(), 2)?)?;
         let Some(from) = layouts.iter().find(|node| node.id == edge.from) else {
             continue;

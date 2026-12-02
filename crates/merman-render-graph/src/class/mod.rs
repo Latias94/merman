@@ -225,6 +225,86 @@ pub fn class_namespace_label<'a>(model: &'a ClassDiagramModel, id: &'a str) -> &
         .unwrap_or(id)
 }
 
+/// Mermaid 12.4.1 `ClassDB.getNamespaceLayoutIds()` disambiguation map.
+///
+/// When a namespace shares an identifier with a class, note, or lollipop interface, Mermaid emits
+/// the namespace cluster with layout ID `{id}-namespace` (or `{id}-namespace-{n}` on further
+/// collisions) while keeping its displayed label unchanged.
+#[derive(Debug, Default)]
+pub struct ClassNamespaceLayoutIds {
+    layout_by_semantic: FxHashMap<String, String>,
+    semantic_by_layout: FxHashMap<String, String>,
+}
+
+impl ClassNamespaceLayoutIds {
+    pub fn new(model: &ClassDiagramModel) -> Self {
+        let classes = &model.model().classes;
+        let namespaces = &model.model().namespaces;
+        let mut note_ids = std::collections::HashSet::new();
+        for note in model.notes() {
+            note_ids.insert(note.id);
+        }
+        for note in &model.model().notes {
+            note_ids.insert(note.id.as_str());
+        }
+        let mut interface_ids = std::collections::HashSet::new();
+        for iface in model.interfaces() {
+            interface_ids.insert(iface.id);
+        }
+        for iface in &model.model().interfaces {
+            interface_ids.insert(iface.id.as_str());
+        }
+        let mut class_payload_ids = std::collections::HashSet::new();
+        for (_, class) in model.classes() {
+            class_payload_ids.insert(class.node.id.as_str());
+        }
+        let mut assigned = std::collections::HashSet::new();
+        let mut layout_by_semantic = FxHashMap::default();
+        let mut semantic_by_layout = FxHashMap::default();
+        for namespace_id in namespaces.keys() {
+            let ns = namespace_id.as_str();
+            if !classes.contains_key(ns) && !note_ids.contains(ns) && !interface_ids.contains(ns) {
+                continue;
+            }
+            let is_taken = |candidate: &str, assigned: &std::collections::HashSet<String>| {
+                classes.contains_key(candidate)
+                    || class_payload_ids.contains(candidate)
+                    || namespaces.contains_key(candidate)
+                    || note_ids.contains(candidate)
+                    || interface_ids.contains(candidate)
+                    || assigned.contains(candidate)
+            };
+            let mut layout_id = format!("{ns}-namespace");
+            let mut n = 1usize;
+            while is_taken(&layout_id, &assigned) {
+                layout_id = format!("{ns}-namespace-{n}");
+                n += 1;
+            }
+            assigned.insert(layout_id.clone());
+            semantic_by_layout.insert(layout_id.clone(), ns.to_owned());
+            layout_by_semantic.insert(ns.to_owned(), layout_id);
+        }
+        Self {
+            layout_by_semantic,
+            semantic_by_layout,
+        }
+    }
+
+    pub fn layout_id<'a>(&'a self, semantic_id: &'a str) -> &'a str {
+        self.layout_by_semantic
+            .get(semantic_id)
+            .map(String::as_str)
+            .unwrap_or(semantic_id)
+    }
+
+    pub fn semantic_id<'a>(&'a self, layout_id: &'a str) -> &'a str {
+        self.semantic_by_layout
+            .get(layout_id)
+            .map(String::as_str)
+            .unwrap_or(layout_id)
+    }
+}
+
 pub type Rect = merman_render_core::euclid_box::Box2;
 
 #[cfg(any(
@@ -1387,13 +1467,21 @@ fn class_namespace_layout_parent<'a>(model: &'a ClassDiagramModel, id: &str) -> 
     )
 }
 
-fn validate_class_namespace_hierarchy(model: &ClassDiagramModel, shared_ids: bool) -> Result<()> {
+fn validate_class_namespace_hierarchy(
+    model: &ClassDiagramModel,
+    shared_ids: bool,
+    namespace_layout_ids: &ClassNamespaceLayoutIds,
+) -> Result<()> {
     const UNVISITED: u8 = 0;
     const VISITING: u8 = 1;
     const COMPLETE: u8 = 2;
 
-    // Every parent target is a namespace key; other graph IDs cannot close a parent cycle.
-    let ids = model.namespaces().map(|(id, _)| id).collect::<Vec<_>>();
+    // Every parent target is a namespace layout key; other graph IDs cannot close a parent cycle
+    // unless a direct malformed model aliases a class payload ID onto an unremapped namespace.
+    let ids = model
+        .namespaces()
+        .map(|(id, _)| namespace_layout_ids.layout_id(id))
+        .collect::<Vec<_>>();
     let index_by_id = ids
         .iter()
         .copied()
@@ -1402,13 +1490,15 @@ fn validate_class_namespace_hierarchy(model: &ClassDiagramModel, shared_ids: boo
         .collect::<FxHashMap<_, _>>();
     let mut parents = vec![None; ids.len()];
     for (key, namespace) in model.namespaces() {
-        let id = if shared_ids {
+        let semantic_id = if shared_ids {
             namespace.namespace.id.as_str()
         } else {
             key
         };
-        if let Some(&index) = index_by_id.get(id) {
-            parents[index] = class_namespace_layout_parent(model, id)
+        let layout_id = namespace_layout_ids.layout_id(semantic_id);
+        if let Some(&index) = index_by_id.get(layout_id) {
+            parents[index] = class_namespace_layout_parent(model, semantic_id)
+                .map(|parent| namespace_layout_ids.layout_id(parent))
                 .and_then(|parent| index_by_id.get(parent).copied());
         }
     }
@@ -1421,6 +1511,7 @@ fn validate_class_namespace_hierarchy(model: &ClassDiagramModel, shared_ids: boo
         {
             if let Some(&index) = index_by_id.get(id)
                 && let Some(parent) = class_layout_parent(model, parent)
+                    .map(|parent| namespace_layout_ids.layout_id(parent))
             {
                 parents[index] = index_by_id.get(parent).copied();
             }

@@ -6,6 +6,13 @@ use crate::operation::AsciiExecution;
 use crate::{AsciiColorMode, AsciiRenderOptions, AsciiSourceContext};
 use merman_model::OperationPhase;
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-architecture",
+    feature = "diagram-c4",
+    feature = "diagram-pie",
+    all(test, feature = "diagram-git-graph")
+))]
 pub(crate) fn render_primary(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,

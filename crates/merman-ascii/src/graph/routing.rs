@@ -10,7 +10,6 @@ use super::model::{
 use super::surface::GraphSurface;
 use super::topology::{GraphEndpointIndex, GraphGroupTopology};
 use crate::canvas::Canvas as RawCanvas;
-#[cfg(test)]
 use crate::canvas::CanvasColor;
 use crate::color::AsciiRgb;
 use crate::error::{AsciiError, Result};
@@ -295,6 +294,7 @@ struct RouteOwner {
     stroke: GraphEdgeStroke,
     boundary_group_indices: Vec<usize>,
     allocated_branch: Option<allocation::AllocatedBranch>,
+    endpoint_labels: [Option<label::RoutedLabelDescriptor>; 2],
 }
 
 impl RouteOwner {
@@ -358,6 +358,7 @@ impl RouteOwner {
             stroke: GraphEdgeStroke::Normal,
             boundary_group_indices: Vec::new(),
             allocated_branch: None,
+            endpoint_labels: [None; 2],
         }
     }
 
@@ -774,6 +775,7 @@ fn route_scene_kernel<'a>(
                 stroke: edge.stroke,
                 boundary_group_indices,
                 allocated_branch: None,
+                endpoint_labels: label_plans.endpoint_descriptors(edge_index),
             };
             let mut selected = None::<(RouteCandidateScore, usize, RoutePlan)>;
             for (candidate_index, plan) in candidates.into_iter().enumerate() {
@@ -865,14 +867,17 @@ fn route_scene_kernel<'a>(
             if quality {
                 allowance.account_scene_work(start_work, initial_allowance, resources);
             }
-            let mut defer_loop_labels = edge.from == edge.to && !container_endpoint;
+            let mut defer_loop_labels =
+                edge.from == edge.to && !container_endpoint && owner.endpoint_labels == [None; 2];
             let mut needs_terminal_search = selected.is_none()
                 || (quality || input.independent_incidents[edge_index])
                     && !honors_allocation
                     && selected.as_ref().is_some_and(|(score, _, plan)| {
                         route_needs_search(forward, *score, plan, defer_loop_labels)
                     });
-            if needs_terminal_search && let Some(start) = pending_self_loop_start.take() {
+            if (needs_terminal_search || !defer_loop_labels)
+                && let Some(start) = pending_self_loop_start.take()
+            {
                 flush_deferred_loop_labels(
                     &mut routes,
                     start,
@@ -892,9 +897,12 @@ fn route_scene_kernel<'a>(
                         resources,
                     )?
                     .map(|(score, plan)| (score, index, plan));
+                    if selected.is_none() {
+                        needs_terminal_search = true;
+                    }
                 }
             }
-            if needs_terminal_search && !quality {
+            if needs_terminal_search && !quality && selected.is_none() {
                 occupancy.begin_blocker_collection(resources)?;
                 terminal::plan_direct_route(
                     request,
@@ -910,8 +918,7 @@ fn route_scene_kernel<'a>(
                 let witnesses = occupancy
                     .take_blocker_collection(resources)?
                     .unwrap_or_default();
-                if selected.is_none()
-                    && !witnesses.blockers.is_empty()
+                if !witnesses.blockers.is_empty()
                     && edge.from != edge.to
                     && let Some((score, plan)) = try_undisplaced_route(
                         request,
@@ -950,12 +957,27 @@ fn route_scene_kernel<'a>(
                     quality_requested = true;
                     continue;
                 }
-                if needs_terminal_search {
+                if needs_terminal_search && selected.is_none() {
                     occupancy.begin_blocker_collection(resources)?;
                 }
             }
-            if needs_terminal_search
-                && let Some((score, plan)) = terminal::plan_terminal_route_with_budget(
+            let mut optional_resources = if selected.is_some() {
+                resources.remaining_planning_work().map(|remaining| {
+                    // Keep half the remaining private planning slice so optional improvement
+                    // search cannot starve route commit, marker berths, or label allocation.
+                    resources
+                        .clone()
+                        .with_planning_work_allowance(remaining / 2)
+                })
+            } else {
+                None
+            };
+            let run_terminal_search = needs_terminal_search
+                && optional_resources
+                    .as_ref()
+                    .is_none_or(|capped| capped.remaining_planning_work() != Some(0));
+            if run_terminal_search
+                && let Some((score, plan)) = match terminal::plan_terminal_route_with_budget(
                     request,
                     path::RouteObstacles {
                         scene: &occupancy,
@@ -987,14 +1009,20 @@ fn route_scene_kernel<'a>(
                             .expect("scene search budget")
                             .feasibility
                     }),
-                    resources,
+                    optional_resources.as_mut().unwrap_or(resources),
                     execution,
-                )?
+                ) {
+                    Ok(candidate) => candidate,
+                    // Optional search cannot discard an already admitted route when a private
+                    // planning slice ends; feasibility misses still propagate.
+                    Err(AsciiError::PlanningWorkAllowanceExhausted) if selected.is_some() => None,
+                    Err(error) => return Err(error),
+                }
             {
                 selected = Some((score, usize::MAX, plan));
                 defer_loop_labels = false;
             }
-            if needs_terminal_search && !quality {
+            if needs_terminal_search && !quality && occupancy.is_collecting_blockers() {
                 let witnesses = occupancy
                     .take_blocker_collection(resources)?
                     .unwrap_or_default();
@@ -1056,6 +1084,7 @@ fn route_scene_kernel<'a>(
             if defer_loop_labels {
                 pending_self_loop_start.get_or_insert(route_index);
             } else {
+                debug_assert!(pending_self_loop_start.is_none());
                 allocate_committed_route_labels(
                     &mut routes,
                     route_index,
@@ -1542,13 +1571,33 @@ fn admit_route_candidate(
     {
         return Ok(None);
     }
-    let plan = plan
+    let mut plan = plan
         .with_marker_requests(
             request.edge.start_marker,
             request.edge.end_marker,
             request.graph.diagram_type(),
         )?
         .with_style(request.edge.style);
+    if obstacles.owner.allocated_branch.is_some()
+        && (obstacles.owner.endpoint_labels != [None; 2]
+            || matches!(request.edge.start_marker, GraphEdgeMarker::Terminal { .. })
+            || matches!(request.edge.end_marker, GraphEdgeMarker::Terminal { .. }))
+    {
+        return Ok(None);
+    }
+    if !plan.prepare_terminal_markers(
+        request.charset,
+        request.graph.direction,
+        request.graph.diagram_type(),
+        resources,
+    )? {
+        return Ok(None);
+    }
+    plan.append_endpoint_labels(
+        obstacles.owner.endpoint_labels,
+        request.graph.diagram_type(),
+        resources,
+    )?;
     obstacles.scene.admit_route(
         obstacles.routes,
         plan,
@@ -1614,7 +1663,34 @@ fn canonicalize_edges(
     }
 
     let sort_levels = sort_levels(order.len());
-    resources.charge_layout_work(resources.checked_work_mul(order.len(), sort_levels)?)?;
+    if sort_levels > 0 {
+        let mut sort_key_bytes = 0usize;
+        for edge in edges {
+            resources.checkpoint()?;
+            let mut key_bytes = 1usize;
+            for field in [
+                Some(edge.from.as_str()),
+                Some(edge.to.as_str()),
+                explicit_edge_id(edge),
+                edge.label.as_deref(),
+                edge.start_label.as_deref(),
+                edge.end_label.as_deref(),
+                edge.source_port
+                    .as_ref()
+                    .and_then(|port| port.anchor.as_deref()),
+                edge.target_port
+                    .as_ref()
+                    .and_then(|port| port.anchor.as_deref()),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                key_bytes = resources.checked_work_add(key_bytes, field.len())?;
+            }
+            sort_key_bytes = resources.checked_work_add(sort_key_bytes, key_bytes)?;
+        }
+        resources.charge_layout_work(resources.checked_work_mul(sort_key_bytes, sort_levels)?)?;
+    }
     order.sort_by(|left, right| {
         compare_edges(&edges[*left], &edges[*right]).then_with(|| left.cmp(right))
     });
@@ -1624,7 +1700,14 @@ fn canonicalize_edges(
         .try_reserve(edges.len())
         .map_err(|_| layout_allocation_failed())?;
     for index in &order {
+        resources.checkpoint()?;
         resources.charge_layout_work(1)?;
+        for label in [&edges[*index].start_label, &edges[*index].end_label]
+            .into_iter()
+            .flatten()
+        {
+            resources.charge_layout_work(label.len())?;
+        }
         for port in [&edges[*index].source_port, &edges[*index].target_port]
             .into_iter()
             .flatten()
@@ -1652,8 +1735,10 @@ fn compare_edges(left: &AsciiGraphEdge, right: &AsciiGraphEdge) -> Ordering {
         .then_with(|| explicit_edge_id(left).cmp(&explicit_edge_id(right)))
         .then_with(|| left.label.cmp(&right.label))
         .then_with(|| edge_stroke_order(left.stroke).cmp(&edge_stroke_order(right.stroke)))
-        .then_with(|| marker_order(left.start_marker).cmp(&marker_order(right.start_marker)))
-        .then_with(|| marker_order(left.end_marker).cmp(&marker_order(right.end_marker)))
+        .then_with(|| left.start_label.cmp(&right.start_label))
+        .then_with(|| left.end_label.cmp(&right.end_label))
+        .then_with(|| left.start_marker.cmp(&right.start_marker))
+        .then_with(|| left.end_marker.cmp(&right.end_marker))
         .then_with(|| left.length.cmp(&right.length))
         .then_with(|| left.source_port.cmp(&right.source_port))
         .then_with(|| left.target_port.cmp(&right.target_port))
@@ -1674,15 +1759,6 @@ const fn edge_stroke_order(stroke: GraphEdgeStroke) -> u8 {
         GraphEdgeStroke::Dotted => 1,
         GraphEdgeStroke::Thick => 2,
         GraphEdgeStroke::Invisible => 3,
-    }
-}
-
-const fn marker_order(marker: GraphEdgeMarker) -> u8 {
-    match marker {
-        GraphEdgeMarker::Open => 0,
-        GraphEdgeMarker::Point => 1,
-        GraphEdgeMarker::Circle => 2,
-        GraphEdgeMarker::Cross => 3,
     }
 }
 
@@ -1806,9 +1882,15 @@ fn paint_route_plan_markers_with_cursor(
     plan: &RoutePlan,
     cursor: &mut RoutePaintCursor<'_>,
 ) -> Result<()> {
+    let terminal_markers = MarkerEndpoint::ALL.map(|endpoint| plan.terminal_marker(endpoint));
     for (_, cell) in plan.active_cells() {
         cursor.checkpoint()?;
-        if cell.kind == PlannedRouteCellKind::EdgeArrow {
+        if cell.kind == PlannedRouteCellKind::EdgeArrow
+            && !terminal_markers
+                .iter()
+                .flatten()
+                .any(|marker| marker.footprint.contains(cell.coord))
+        {
             set_edge_cell_with_paint(
                 drawing.canvas,
                 cell.coord.x,
@@ -1816,6 +1898,26 @@ fn paint_route_plan_markers_with_cursor(
                 cell.ch,
                 cell.paint.color,
             )?;
+        }
+    }
+    for endpoint in MarkerEndpoint::ALL {
+        if let Some(marker) = terminal_markers[endpoint.index()]
+            && let Some(cell) = plan.materialized_marker_cell(endpoint, plan.diagram_type)?
+        {
+            cursor.checkpoint()?;
+            let left = marker.footprint.left;
+            match cell.paint.color {
+                CanvasColor::Role(role) => {
+                    drawing
+                        .canvas
+                        .write_text_role(left.x, left.y, marker.text, role.to_role())?
+                }
+                CanvasColor::Direct(color) => {
+                    drawing
+                        .canvas
+                        .write_text_color(left.x, left.y, marker.text, color)?
+                }
+            }
         }
     }
     Ok(())

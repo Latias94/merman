@@ -1131,11 +1131,8 @@ fn try_write_typed_semantic_document(
     feature = "diagram-agentflow",
     feature = "diagram-architecture",
     feature = "diagram-c4",
-    feature = "diagram-requirement",
     feature = "diagram-pie",
-    feature = "diagram-zenuml",
-    feature = "diagram-gantt",
-    feature = "diagram-git-graph"
+    all(test, feature = "diagram-git-graph")
 ))]
 pub(crate) use retained::render_primary as render_reading_primary;
 #[cfg(any(

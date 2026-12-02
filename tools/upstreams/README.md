@@ -5,7 +5,7 @@ are not submodules, and must resolve to the selected revisions in `REPOS.lock.js
 
 Typical selected checkouts include:
 
-- `repo-ref/mermaid-12.4.0` for Mermaid `12.4.0`;
+- `repo-ref/mermaid-12.4.1` for Mermaid `12.4.1`;
 - `repo-ref/dompurify` for the selected sanitizer source;
 - `repo-ref/zenuml-core` for the selected ZenUML Core `3.50.1` source;
 - the selected Dagre, Graphlib, Cytoscape, and layout sources listed in the lock.
@@ -58,8 +58,8 @@ carries the legacy ELK adapter. Do not register that adapter alongside the built
 it replaces core layout/shape registrations and can break Agentflow and Usecase.
 
 Tidy Tree 1.0.1 and ZenUML 1.0.1 remain external companions. Their published package tags resolve
-to `a86a2bf4d8fd2a9045f564b5b37c4c70cde18ca6`, independently of Mermaid 12.4.0's
-`9f93a44a36e46a36b1379f9de72fb1ee5684ee3f`. Parser 2.0.1 retains its own source commit
+to `a86a2bf4d8fd2a9045f564b5b37c4c70cde18ca6`, independently of Mermaid 12.4.1's
+`9667c1be1b0735890aa3d2663b4bc3a9cd5be613`. Parser 2.0.1 retains its own source commit
 `21f72f07ea22c0af48a3149c550654e80d8e40cb`; unchanged packages are not relabeled with the core's newer tag.
 The bundle records each package's own source and
 installed-content identity. Historical baseline and source-corpus records retain their original

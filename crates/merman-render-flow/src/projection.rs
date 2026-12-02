@@ -251,22 +251,32 @@ impl<'a> FlowchartRenderModelRef<'a> {
         self.render_context.subgraph_color_ordinal(id)
     }
 
-    /// Parent relations in the graph sent to layout, in FlowDB insertion order.
+    /// Parent relations in the graph sent to layout, in FlowDB insertion order, with
+    /// containment-cycle-closing memberships omitted (Mermaid 12.4.1 `FlowDB.getData()`).
     pub fn visible_memberships(self) -> impl Iterator<Item = (&'a str, &'a str)> {
-        self.semantic
-            .subgraphs
-            .iter()
-            .rev()
-            .filter(move |group| {
-                self.collapsed_replacement(&group.id).is_none()
-                    && !self.is_subgraph_collapsed(&group.id)
-            })
-            .flat_map(|group| {
-                group
-                    .nodes
-                    .iter()
-                    .map(move |child| (child.as_str(), group.id.as_str()))
-            })
+        let mut forest = merman_model::ContainmentForest::new();
+        for group in self.semantic.subgraphs.iter().rev() {
+            if self.collapsed_replacement(&group.id).is_some() {
+                continue;
+            }
+            for child in &group.nodes {
+                forest.set_parent(child.as_str(), group.id.as_str());
+            }
+        }
+        let mut memberships = Vec::new();
+        for group in self.semantic.subgraphs.iter().rev() {
+            if self.collapsed_replacement(&group.id).is_some()
+                || self.is_subgraph_collapsed(&group.id)
+            {
+                continue;
+            }
+            for child in &group.nodes {
+                if forest.parent_of(child.as_str()) == Some(group.id.as_str()) {
+                    memberships.push((child.as_str(), group.id.as_str()));
+                }
+            }
+        }
+        memberships.into_iter()
     }
 
     pub fn projected_edges(

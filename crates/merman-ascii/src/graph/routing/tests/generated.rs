@@ -220,6 +220,7 @@ fn marker_key(marker: GraphEdgeMarker) -> u8 {
         GraphEdgeMarker::Point => 1,
         GraphEdgeMarker::Circle => 2,
         GraphEdgeMarker::Cross => 3,
+        GraphEdgeMarker::Terminal { .. } => 4,
     }
 }
 
@@ -324,7 +325,7 @@ fn expected_marker(marker: GraphEdgeMarker, direction: StepDirection, unicode: b
             StepDirection::Down => '▼',
             StepDirection::Left => '◄',
         },
-        (GraphEdgeMarker::Open, _) => unreachable!("open endpoints have no materialized glyph"),
+        _ => unreachable!("these fixtures use only single-glyph markers"),
     }
 }
 

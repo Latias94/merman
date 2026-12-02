@@ -6,12 +6,14 @@ use super::plan::{
 };
 use super::{admit_route_candidate, layout_allocation_failed};
 use crate::error::Result;
+use crate::graph::charset::GraphCharset;
 use crate::graph::layout::{CanvasCoord, ROUTING_GRID_MARGIN};
-use crate::graph::model::{GraphEdgeMarker, GraphGroupKind, GraphNodeShape};
+use crate::graph::model::{GraphDirection, GraphEdgeMarker, GraphGroupKind, GraphNodeShape};
 use crate::graph::routing::cell::{DIR_DOWN, DIR_LEFT, DIR_RIGHT, DIR_UP};
 use crate::graph::routing::label::RoutedLabelDescriptor;
 use crate::operation::{AsciiExecution, SearchAllowance};
 use crate::resource::ResourceContext;
+use crate::text::display_width_with_profile;
 use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, VecDeque};
@@ -49,6 +51,51 @@ struct TerminalPort {
     berth: CanvasCoord,
     usage: usize,
     ordinal: usize,
+    marker_span: usize,
+}
+
+fn horizontal_marker_span(
+    marker: GraphEdgeMarker,
+    outward: StepDirection,
+    charset: &GraphCharset,
+    direction: GraphDirection,
+) -> usize {
+    if !matches!(outward, StepDirection::Left | StepDirection::Right) {
+        return 1;
+    }
+    let Some(glyphs) = marker.glyphs(charset.unicode) else {
+        return 1;
+    };
+    let point_direction = outward.opposite();
+    let heading = match (direction, point_direction) {
+        (GraphDirection::RightLeft, StepDirection::Left | StepDirection::Right) => {
+            point_direction.opposite()
+        }
+        _ => point_direction,
+    };
+    let text = match heading {
+        StepDirection::Left => glyphs.left,
+        StepDirection::Right => glyphs.right,
+        StepDirection::Up => glyphs.up,
+        StepDirection::Down => glyphs.down,
+    };
+    display_width_with_profile(text, charset.width_profile).max(1)
+}
+
+fn coord_in_terminal_berth_span(coord: CanvasCoord, port: TerminalPort) -> bool {
+    if port.marker_span <= 1 {
+        return coord == port.berth;
+    }
+    if coord.y != port.berth.y {
+        return false;
+    }
+    match port.attachment.outward {
+        StepDirection::Right => {
+            coord.x >= port.berth.x && coord.x - port.berth.x < port.marker_span
+        }
+        StepDirection::Left => coord.x <= port.berth.x && port.berth.x - coord.x < port.marker_span,
+        _ => coord == port.berth,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -367,11 +414,23 @@ fn plan_terminal_route_inner(
         if request.edge.start_marker != GraphEdgeMarker::Open {
             start.usage = obstacles.scene.source_port_usage(start.attachment);
         }
+        start.marker_span = horizontal_marker_span(
+            request.edge.start_marker,
+            start.attachment.outward,
+            request.charset,
+            request.graph.direction,
+        );
     }
     for end in &mut ends {
         execution.checkpoint(merman_model::OperationPhase::Layout)?;
         resources.charge_layout_work(1)?;
         end.usage = obstacles.scene.target_port_usage(end.attachment);
+        end.marker_span = horizontal_marker_span(
+            request.edge.end_marker,
+            end.attachment.outward,
+            request.charset,
+            request.graph.direction,
+        );
     }
     let extent = obstacles.scene.occupied_extent();
     let bounds = CanvasCoord {
@@ -1015,13 +1074,17 @@ fn plan_terminal_route_multi_source_target(
                             continue;
                         }
 
-                        let start_attachment = open_starts[entry.start_idx as usize].attachment;
+                        let start_port = open_starts[entry.start_idx as usize];
+                        let start_attachment = start_port.attachment;
                         let is_initial = entry.cost.length == 0;
                         let mut dir_work = 0usize;
                         for heading in DIRECTIONS {
                             dir_work += 1;
                             if heading == entry.position.heading.opposite()
                                 || (is_initial && heading != entry.position.heading)
+                                || (start_port.marker_span > 1
+                                    && coord_in_terminal_berth_span(coord, start_port)
+                                    && heading != start_port.attachment.outward)
                             {
                                 continue;
                             }
@@ -1034,13 +1097,17 @@ fn plan_terminal_route_multi_source_target(
                             let Some(next) = channels.coord(next_point) else {
                                 break;
                             };
-                            if end_berth_coords.contains_key(&next)
-                                && !goal_targets.contains_key(&ChannelPosition {
+                            if let Some(&end_idx) = end_berth_coords.get(&next) {
+                                let end = open_ends[end_idx];
+                                if !goal_targets.contains_key(&ChannelPosition {
                                     point: next_point,
                                     heading,
-                                })
-                            {
-                                continue;
+                                }) || (end.marker_span > 1
+                                    && coord_in_terminal_berth_span(coord, end)
+                                    && entry.position.heading != heading)
+                                {
+                                    continue;
+                                }
                             }
                             if dir_work > 0 {
                                 resources.charge_layout_work(dir_work)?;
@@ -1471,6 +1538,7 @@ fn terminal_ports(
                         berth,
                         usage: 0,
                         ordinal: ports.len(),
+                        marker_span: 1,
                     });
                 }
             }
@@ -1922,6 +1990,12 @@ fn find_path_with_allowance(
             dir_work += 1;
             if heading == entry.position.heading.opposite()
                 || (entry.position == initial && heading != initial.heading)
+                || (geometry.start.marker_span > 1
+                    && coord_in_terminal_berth_span(coord, geometry.start)
+                    && heading != geometry.start.attachment.outward)
+                || (geometry.end.marker_span > 1
+                    && coord_in_terminal_berth_span(coord, geometry.end)
+                    && heading != goal_heading)
             {
                 continue;
             }
@@ -1933,7 +2007,11 @@ fn find_path_with_allowance(
             let Some(next) = channels.coord(next_point) else {
                 return Ok(None);
             };
-            if next == geometry.end.berth && heading != goal_heading {
+            if (next == geometry.end.berth
+                || (geometry.end.marker_span > 1
+                    && coord_in_terminal_berth_span(next, geometry.end)))
+                && heading != goal_heading
+            {
                 continue;
             }
             if dir_work > 0 {

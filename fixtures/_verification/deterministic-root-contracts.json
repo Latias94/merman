@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
-  "mermaid_version": "12.4.0",
-  "mermaid_source_commit": "9f93a44a36e46a36b1379f9de72fb1ee5684ee3f",
+  "mermaid_version": "12.4.1",
+  "mermaid_source_commit": "9667c1be1b0735890aa3d2663b4bc3a9cd5be613",
   "comparison_revision": "root-viewport-contract-v2",
   "entries": [
     {
       "diagram": "error",
       "fixture": "basic",
       "input_sha256": "f097b5f4f46cda2da21b954c9ff4097e1e14ae7064ecdee2c2cec2d3c1f08e6b",
-      "upstream_svg_sha256": "fa8033950943fa0e40175e03f45265d25bb14a447217e1ec6b5e5a3ba210d17d",
+      "upstream_svg_sha256": "e9431ced24fe42f8d72e2da49a5a1a4a1e1e4a92cbc785225b5ec43980f5f597",
       "root": {
         "style": "max-width: 512px;",
         "view_box": "0 0 2412 512",
@@ -20,7 +20,7 @@
       "diagram": "info",
       "fixture": "upstream_info_show_info_spec",
       "input_sha256": "dbe1669f106bc61a4fac393605fe5198db59a66e5f6aa223022efc0b57c6dc4d",
-      "upstream_svg_sha256": "a423fb3398ab36ae874a59db58082993fbfac8ab5d8175c009f26adcc149a84b",
+      "upstream_svg_sha256": "62a49d022ba8f19cae025e888eeac7d0557776589fae55e18715e5afd925bdf8",
       "root": {
         "style": "max-width: 400px; background-color: white;",
         "view_box": null,

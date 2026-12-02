@@ -1,3 +1,4 @@
+#[cfg(test)]
 use crate::canvas::Canvas;
 use crate::color::{AsciiColorRole, AsciiRgb};
 use crate::error::{AsciiError, Result};
@@ -7,7 +8,7 @@ use crate::resource::{AsciiResourceLimitId, AsciiResourceLimitPhase, ResourceCon
 use crate::resource::{AsciiResourcePolicy, CheckedOutput};
 use crate::safe_text::{
     SafeLine, SafeTextLine, terminal_char_display_width, terminal_line_display_width,
-    visit_quoted_terminal_text, visit_safe_line_graphemes,
+    visit_safe_line_graphemes,
 };
 #[cfg(test)]
 use crate::safe_text::{SafeText, wrap_safe_lines};
@@ -48,6 +49,10 @@ impl PartialEq for StyledLine {
 impl Eq for StyledLine {}
 
 impl StyledLine {
+    pub(crate) fn surface_row(&self) -> crate::canvas::SurfaceRow<'_> {
+        (self.surface_cells(), self.surface_arena())
+    }
+
     /// Test-only convenience. Production renderers must pass their selected resource policy.
     #[cfg(test)]
     pub(crate) fn with_width_profile(width_profile: TerminalWidthProfile) -> Self {
@@ -75,6 +80,7 @@ impl StyledLine {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn try_from_surface_cells_with_resources(
         cells: &[StyledCell],
         arena: &GlyphArena,
@@ -111,6 +117,7 @@ impl StyledLine {
         Self::try_blank_with_resources(width, width_profile, &resources)
     }
 
+    #[cfg(test)]
     pub(crate) fn try_blank_with_resources(
         width: usize,
         width_profile: TerminalWidthProfile,
@@ -292,6 +299,7 @@ impl StyledLine {
         self.try_push_char_style(ch, CanvasStyle::default())
     }
 
+    #[cfg(test)]
     pub(crate) fn try_push_plain_text(&mut self, text: &str) -> Result<()> {
         let work_resources = self.resources.clone();
         let mut resources = self.resources.scoped();
@@ -355,6 +363,7 @@ impl StyledLine {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn try_push_line(&mut self, line: &StyledLine) -> Result<()> {
         let resources = self.resources.clone();
         self.try_push_line_with_checkpoint(line, &resources, || resources.checkpoint())
@@ -364,19 +373,34 @@ impl StyledLine {
         &mut self,
         line: &StyledLine,
         work_resources: &ResourceContext,
-        mut checkpoint: impl FnMut() -> Result<()>,
+        checkpoint: impl FnMut() -> Result<()>,
     ) -> Result<()> {
         if self.width_profile != line.width_profile {
             return self.record_error(width_profile_mismatch());
         }
-        if let Err(error) = self.resources.charge_document_cells(line.cells.len()) {
+        self.try_push_surface_cells_with_checkpoint(
+            &line.cells,
+            &line.arena,
+            work_resources,
+            checkpoint,
+        )
+    }
+
+    pub(crate) fn try_push_surface_cells_with_checkpoint(
+        &mut self,
+        cells: &[TerminalCell],
+        arena: &GlyphArena,
+        work_resources: &ResourceContext,
+        mut checkpoint: impl FnMut() -> Result<()>,
+    ) -> Result<()> {
+        if let Err(error) = self.resources.charge_document_cells(cells.len()) {
             return self.record_error(error);
         }
         match try_append_cells_from_surface_with_checkpoint(
             &mut self.cells,
             &mut self.arena,
-            &line.cells,
-            &line.arena,
+            cells,
+            arena,
             work_resources,
             &mut checkpoint,
         ) {
@@ -395,8 +419,8 @@ impl StyledLine {
                 match try_append_cells_from_surface_with_checkpoint(
                     &mut self.cells,
                     &mut self.arena,
-                    &line.cells,
-                    &line.arena,
+                    cells,
+                    arena,
                     work_resources,
                     &mut checkpoint,
                 ) {
@@ -419,6 +443,15 @@ impl StyledLine {
     }
 
     pub(crate) fn try_push_role_text(&mut self, text: &str, role: AsciiColorRole) -> Result<()> {
+        self.try_push_role_text_with_admission(text, role, |_, _| Ok(()))
+    }
+
+    pub(crate) fn try_push_role_text_with_admission(
+        &mut self,
+        text: &str,
+        role: AsciiColorRole,
+        mut admit: impl FnMut(usize, usize) -> Result<()>,
+    ) -> Result<()> {
         let style = CanvasStyle::foreground(CanvasColor::role(role));
         let work_resources = self.resources.clone();
         let mut resources = self.resources.scoped();
@@ -427,6 +460,7 @@ impl StyledLine {
             text,
             self.width_profile,
             |grapheme, width| {
+                admit(self.cells.len(), width)?;
                 self.try_push_measured_grapheme_with_resources(
                     grapheme,
                     width,
@@ -482,17 +516,6 @@ impl StyledLine {
         role: AsciiColorRole,
     ) -> Result<()> {
         self.try_push_role_text(text.as_str(), role)
-    }
-
-    pub(crate) fn try_push_role_quoted_text(
-        &mut self,
-        text: &str,
-        role: AsciiColorRole,
-    ) -> Result<()> {
-        let resources = self.resources.clone();
-        visit_quoted_terminal_text(text, &resources, |fragment| {
-            self.try_push_role_text(fragment, role)
-        })
     }
 
     pub(crate) fn try_push_role_text_with_unstyled_trailing_spaces(
@@ -758,6 +781,22 @@ impl StyledLine {
         Ok(self)
     }
 
+    #[cfg(feature = "diagram-xychart")]
+    pub(crate) fn try_trim_for_encoding(
+        &mut self,
+        preserve_color: bool,
+        mut inspect: impl FnMut() -> Result<()>,
+    ) -> Result<()> {
+        while let Some(cell) = self.cells.last() {
+            inspect()?;
+            if !cell.is_trimmable_blank(preserve_color) {
+                break;
+            }
+            self.cells.pop();
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(crate) fn write_to(&self, canvas: &mut Canvas, y: usize) {
         self.try_write_to(canvas, y)
@@ -769,6 +808,7 @@ impl StyledLine {
         self.try_write_to_at(canvas, 0, y)
     }
 
+    #[cfg(test)]
     pub(crate) fn try_write_to_at(
         &self,
         canvas: &mut Canvas,

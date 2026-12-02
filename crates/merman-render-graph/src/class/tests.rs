@@ -537,9 +537,10 @@ fn class_model_with_namespace_chain(count: usize) -> super::ClassDiagramModel {
 #[test]
 fn class_namespace_hierarchy_accepts_the_shared_depth_boundary() {
     let model = class_model_with_namespace_chain(merman_model::MAX_DIAGRAM_NESTING_DEPTH + 1);
+    let layout_ids = super::ClassNamespaceLayoutIds::new(&model);
 
     for shared_ids in [true, false] {
-        super::validate_class_namespace_hierarchy(&model, shared_ids)
+        super::validate_class_namespace_hierarchy(&model, shared_ids, &layout_ids)
             .expect("the shared maximum namespace nesting depth is valid");
     }
 }
@@ -547,9 +548,10 @@ fn class_namespace_hierarchy_accepts_the_shared_depth_boundary() {
 #[test]
 fn class_namespace_hierarchy_rejects_excessive_depth_without_recursion() {
     let model = class_model_with_namespace_chain(merman_model::MAX_DIAGRAM_NESTING_DEPTH + 2);
+    let layout_ids = super::ClassNamespaceLayoutIds::new(&model);
 
     for shared_ids in [true, false] {
-        let error = super::validate_class_namespace_hierarchy(&model, shared_ids)
+        let error = super::validate_class_namespace_hierarchy(&model, shared_ids, &layout_ids)
             .expect_err("namespace nesting beyond the shared limit must be rejected");
         assert_eq!(
             error.to_string(),
@@ -567,12 +569,34 @@ fn class_namespace_hierarchy_rejects_parent_cycles() {
     let mut model = class_model_with_namespace_chain(3).into_model();
     model.namespaces["ns0"].parent = Some("ns2".to_string());
     let model = super::ClassDiagramModel::new(model, &merman_model::MermaidConfig::default());
+    let layout_ids = super::ClassNamespaceLayoutIds::new(&model);
 
     for shared_ids in [true, false] {
-        let error = super::validate_class_namespace_hierarchy(&model, shared_ids)
+        let error = super::validate_class_namespace_hierarchy(&model, shared_ids, &layout_ids)
             .expect_err("namespace parent cycles must be rejected");
         assert!(error.to_string().contains("namespace parent cycle"));
     }
+}
+
+#[test]
+fn class_namespace_layout_ids_avoid_direct_model_class_payload_ids() {
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(
+            "classDiagram\nnamespace A {\n  class A\n}\nclass X\n",
+            ParseOptions::default(),
+        )
+        .unwrap()
+        .unwrap()
+        .into_presentation();
+    let RenderSemanticModel::Class(model) = parsed.model() else {
+        panic!("expected Class model");
+    };
+    let mut raw = model.clone().into_model();
+    raw.classes["X"].id = "A-namespace".to_string();
+    let model = super::ClassDiagramModel::new(raw, &merman_model::MermaidConfig::default());
+    let layout_ids = super::ClassNamespaceLayoutIds::new(&model);
+    assert_eq!(layout_ids.layout_id("A"), "A-namespace-1");
+    assert_eq!(layout_ids.semantic_id("A-namespace-1"), "A");
 }
 
 #[test]
