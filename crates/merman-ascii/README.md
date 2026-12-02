@@ -37,6 +37,11 @@ required families, or `all-diagrams` for the complete data and terminal-adapter 
 Each selector enables model data and this crate's local handler when one exists. It does not enable
 a source parser or system adapters. Model availability alone does not promise a terminal projection.
 
+The facade shares terminal primitives with [`merman-ascii-core`](../merman-ascii-core) and
+selects the [`graph`](../merman-ascii-graph), [`sequence`](../merman-ascii-sequence), and
+[`structured`](../merman-ascii-structured) backends through its `diagram-*` features. The
+public Rust API and output reports are available from `merman-ascii`.
+
 > **Implementation crate:** applications that ingest source can select the `ascii` feature on the [`merman`](https://crates.io/crates/merman) facade. Direct model consumers pass a `merman_model::ParsedSemanticDiagram` to `AsciiRenderer::render_parsed` or `render_parsed_report`, or supply a borrowed `AsciiDiagram` with `AsciiSourceContext`. A full `merman_model::presentation::RenderSemanticModel` requires explicit projection into the borrowed inputs.
 
 This model renderer does not own a runtime-policy constructor, so it does not forward `system-*`
@@ -650,7 +655,7 @@ The ASCII renderer work is based on and informed by MIT-licensed reference imple
   - Intended use: reference algorithms, output ideas, and tests for class, ER, xychart, color, and multiline ASCII work.
   - Promoted ideas are re-expressed as local semantic probes, including ampersand flowchart fan-in/fan-out, Class annotations and methods, ER attributes with identifying relationships, Sequence multi-message ordering, and XYChart multi-series value disclosure.
 
-The local `repo-ref/` directory is gitignored and is only a research reference. Any derived source, fixtures, or notices required for builds and releases must live in tracked paths in this crate. `merman-ascii` remains model-driven: reference parsers are not copied into this crate.
+The local `repo-ref/` directory is gitignored and is only a research reference. Any derived source, fixtures, or notices required for builds and releases must live in tracked paths in the ASCII workspace crates. `merman-ascii` remains model-driven: reference parsers are not copied into this crate.
 
 ## License
 

@@ -1,0 +1,44 @@
+[package]
+name = "merman-ascii-graph"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Terminal rendering for Merman's graph diagram families."
+documentation = "https://docs.rs/merman-ascii-graph"
+readme = "README.md"
+keywords = ["mermaid", "diagrams", "ascii", "unicode"]
+categories = ["visualization"]
+
+[package.metadata.merman-legal]
+third-party-bundle = true
+
+[features]
+default = []
+diagram-agentflow = ["dep:merman-model", "dep:dugong", "dep:rustc-hash", "merman-model/diagram-agentflow", "dep:serde_json", "merman-core/diagram-agentflow"]
+diagram-architecture = ["dep:merman-model", "dep:dugong", "dep:rustc-hash", "merman-model/diagram-architecture"]
+diagram-block = ["dep:merman-model", "dep:dugong", "dep:rustc-hash", "merman-model/diagram-block"]
+diagram-c4 = ["dep:merman-model", "dep:dugong", "dep:rustc-hash", "merman-model/diagram-c4"]
+diagram-class = ["dep:merman-model", "dep:dugong", "dep:rustc-hash", "merman-model/diagram-class", "merman-core/diagram-class"]
+diagram-er = ["dep:merman-model", "dep:dugong", "dep:rustc-hash", "merman-model/diagram-er"]
+diagram-flowchart = ["dep:merman-model", "dep:dugong", "dep:rustc-hash", "merman-model/diagram-flowchart", "dep:pulldown-cmark", "merman-core/diagram-flowchart"]
+diagram-requirement = ["dep:merman-model", "dep:dugong", "dep:rustc-hash", "merman-model/diagram-requirement", "merman-core/diagram-requirement"]
+diagram-state = ["dep:merman-model", "dep:dugong", "dep:rustc-hash", "merman-model/diagram-state", "merman-core/diagram-state"]
+diagram-swimlane = ["dep:merman-model", "dep:dugong", "dep:rustc-hash", "merman-model/diagram-swimlane", "dep:pulldown-cmark", "merman-core/diagram-swimlane"]
+diagram-usecase = ["dep:merman-model", "dep:dugong", "dep:rustc-hash", "merman-model/diagram-usecase", "dep:ryu-js", "dep:serde_json"]
+
+[dependencies]
+dugong = { workspace = true, optional = true }
+merman-ascii-core.workspace = true
+merman-model = { workspace = true, optional = true }
+pulldown-cmark = { workspace = true, optional = true }
+rustc-hash = { workspace = true, optional = true }
+ryu-js = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+
+[dev-dependencies]
+merman-ascii-core = { workspace = true, features = ["test-support"] }
+merman-core = { workspace = true, features = ["test-support", "presentation", "compat-json"] }
+serde_json.workspace = true

@@ -44,12 +44,20 @@ pub(super) fn write_if_gantt(
         let mut record = RecordWriter::new(lines)?;
         record.plain(&key)?;
         record.plain(" interval (UTC): ")?;
-        record.plain(&crate::gantt::format_date(task.start_ms, &utc))?;
+        record.plain(&merman_ascii_structured::format_gantt_date(
+            task.start_ms,
+            &utc,
+        ))?;
         record.plain(" -> ")?;
-        record.plain(&crate::gantt::format_date(task.end_ms, &utc))?;
+        record.plain(&merman_ascii_structured::format_gantt_date(
+            task.end_ms,
+            &utc,
+        ))?;
         if let Some(render_end) = task.render_end_ms {
             record.plain(" renderEnd=")?;
-            record.plain(&crate::gantt::format_date(render_end, &utc))?;
+            record.plain(&merman_ascii_structured::format_gantt_date(
+                render_end, &utc,
+            ))?;
         }
         record.finish()?;
 
@@ -134,6 +142,7 @@ mod tests {
     use super::*;
     use crate::error::AsciiError;
     use crate::operation::AsciiExecution;
+    use crate::resource::ResourceContext;
     use crate::{
         AsciiRenderOptions, AsciiResourceLimitId, AsciiResourcePolicy, TerminalWidthProfile,
     };
@@ -289,7 +298,7 @@ mod tests {
             title: None,
         };
         let render = |policy: AsciiResourcePolicy| {
-            crate::gantt::render_gantt_diagram(
+            crate::output::retained::render_gantt(
                 GanttTerminalView::from_model(&data, &config),
                 &AsciiRenderOptions::ascii(),
                 &LocalTimeZone::utc(),
@@ -315,6 +324,131 @@ mod tests {
                     "limit {limit}, peak {peak}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn canonical_gantt_tasks_match_full_terminal_dates_sections_and_constraints() {
+        use merman_core::presentation::SourcePresentationConfig;
+        use merman_core::{MermaidEngine, ParseOptions, SemanticParser};
+        use merman_model::presentation::RenderSemanticModel;
+        use merman_model::{MermaidConfig, SemanticDiagramModel};
+
+        let runtime = merman_model::runtime::RuntimePolicy::deterministic()
+            .with_local_time_zone(merman_model::time::LocalTimeZone::utc());
+        let config = serde_json::json!({});
+        let parser = SemanticParser::new()
+            .with_runtime_policy(runtime.clone())
+            .with_site_config(MermaidConfig::from_value(config.clone()));
+        let engine = MermaidEngine::new()
+            .with_runtime_policy(runtime)
+            .with_site_config(SourcePresentationConfig::from_value(config));
+        let options = AsciiRenderOptions::ascii();
+        let policy = AsciiResourcePolicy::default();
+        for source in [
+            "gantt\ndateFormat YYYY-MM-DD\nexcludes weekends\nsection Delivery\nTask: task,2019-02-01,1d\nsection Delivery\nNext: next,after task,2d\n",
+            "gantt\ndateFormat YYYY-MM-DD\nexcludes weekends\nincludes 2019-02-02\nsection Delivery\nTask: task,2019-02-01,1d\nFixed: fixed,2019-02-02,2019-02-04\n",
+            "gantt\nsection Empty\nsection Empty\n",
+            "---\nconfig:\n  gantt:\n    displayMode: compact\n---\ngantt\ndateFormat YYYY-MM-DD\nTask: a,2026-01-01,1d\n",
+            "gantt\ndateFormat YYYY-MM-DD\nTask: a,2026-01-01,1d\nNext: b,after a,1d\nLast: c,after b,1d\nclick c href \"https://example.com/c\"\nclick a href \"https://example.com/a\"\nclick b href \"https://example.com/b\"\n",
+        ] {
+            let canonical = parser
+                .parse_diagram_sync(source)
+                .expect("canonical Gantt parse");
+            let SemanticDiagramModel::Gantt(model) = &canonical.model else {
+                panic!("expected canonical Gantt");
+            };
+            let full = engine
+                .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+                .expect("full Gantt parse")
+                .expect("detected Gantt");
+            let RenderSemanticModel::Gantt(full) = full.model() else {
+                panic!("expected full Gantt");
+            };
+            for (canonical, full) in model.tasks.iter().zip(&full.tasks) {
+                assert_eq!(canonical.render_end_ms, full.render_end_ms);
+                assert_eq!(canonical.render_end_ms, full.semantic.render_end_ms);
+            }
+            let actual = crate::output::retained::render_gantt(
+                GanttTerminalView::from_model(model, &canonical.metadata.semantic_config),
+                &options,
+                &merman_model::time::LocalTimeZone::utc(),
+                AsciiSourceContext::from(&canonical.metadata),
+                AsciiExecution::for_test(&policy),
+            )
+            .expect("canonical Gantt terminal output");
+            let expected = crate::output::retained::render_gantt(
+                GanttTerminalView::from_render(full),
+                &options,
+                &merman_model::time::LocalTimeZone::utc(),
+                AsciiSourceContext::from(&canonical.metadata),
+                AsciiExecution::for_test(&policy),
+            )
+            .expect("full Gantt terminal output");
+            assert_eq!(actual, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn timeline_and_records_keep_exact_resource_boundaries_and_mid_render_cancellation() {
+        use merman_core::SemanticParser;
+        use merman_model::SemanticDiagramModel;
+
+        let parsed = SemanticParser::new()
+            .parse_diagram_sync("gantt\ndateFormat YYYY-MM-DD\nsection Build\n设计 👩‍💻: a,2026-01-01,1d\nShip: b,after a,1d\n")
+            .unwrap();
+        let SemanticDiagramModel::Gantt(model) = &parsed.model else {
+            panic!("Gantt model")
+        };
+        let policy = AsciiResourcePolicy::unbounded();
+        let ledger = ResourceContext::new(policy);
+        let render = |execution: AsciiExecution<'_>| {
+            let render_ledger = execution.new_resource_context(OperationPhase::Semantic);
+            crate::output::retained::render_gantt(
+                GanttTerminalView::from_model(model, &parsed.metadata.semantic_config),
+                &AsciiRenderOptions::unicode(),
+                &merman_model::time::LocalTimeZone::utc(),
+                AsciiSourceContext::from(&parsed.metadata),
+                execution.with_render_ledger(&render_ledger),
+            )
+        };
+        let text = render(AsciiExecution::for_test(&policy).with_render_ledger(&ledger)).unwrap();
+        for (limit, exact) in [
+            (
+                AsciiResourceLimitId::MaxLayoutWorkUnits,
+                ledger.layout_work_used(),
+            ),
+            (
+                AsciiResourceLimitId::MaxDocumentCells,
+                text.text
+                    .lines()
+                    .map(|line| {
+                        crate::text::display_width_with_profile(
+                            line,
+                            crate::TerminalWidthProfile::Unicode,
+                        )
+                    })
+                    .sum(),
+            ),
+            (AsciiResourceLimitId::MaxGridCells, 80 * 3),
+            (AsciiResourceLimitId::MaxGraphemeBytes, "👩‍💻".len()),
+        ] {
+            let exact_policy = policy.with_limit(limit, exact).unwrap();
+            render(AsciiExecution::for_test(&exact_policy)).unwrap();
+            let short = policy.with_limit(limit, exact - 1).unwrap();
+            let result = render(AsciiExecution::for_test(&short));
+            assert!(
+                matches!(&result, Err(AsciiError::ResourceLimitExceeded(details)) if details.limit == limit),
+                "{limit:?} at {exact}-1: {result:?}"
+            );
+        }
+        for after in [20, 80, 500] {
+            let control = OperationControl::new();
+            control.cancel_after_checkpoints(after);
+            assert!(matches!(
+                render(AsciiExecution::new(&control, &policy)),
+                Err(AsciiError::Cancelled(_))
+            ));
         }
     }
 }

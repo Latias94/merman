@@ -35,7 +35,9 @@ pub(super) fn write_if_git_graph(
         record.plain(" branch=")?;
         record.quoted(&commit.branch)?;
         record.plain(" kind=")?;
-        record.plain(crate::git_graph::commit_kind(commit.commit_type).unwrap_or("unknown"))?;
+        record.plain(
+            merman_ascii_structured::git_graph_commit_kind(commit.commit_type).unwrap_or("unknown"),
+        )?;
         record.plain(" message=")?;
         record.quoted(&commit.message)?;
         record.plain(" tags=[")?;
@@ -127,7 +129,7 @@ mod tests {
         };
         let unbounded = AsciiResourcePolicy::unbounded();
         let topology = "retained tracks";
-        let baseline = super::super::render_reading_primary(
+        let baseline = super::super::retained::render_primary(
             &model,
             source,
             &AsciiRenderOptions::ascii(),
@@ -141,7 +143,7 @@ mod tests {
             AsciiColorMode::Ansi16,
             AsciiColorMode::Html,
         ] {
-            let encoded = super::super::render_reading_primary(
+            let encoded = super::super::retained::render_primary(
                 &model,
                 source,
                 &AsciiRenderOptions::ascii().with_color_mode(color),
@@ -158,7 +160,7 @@ mod tests {
                 let policy = unbounded
                     .with_limit(AsciiResourceLimitId::MaxOutputBytes, limit)
                     .unwrap();
-                let result = super::super::render_reading_primary(
+                let result = super::super::retained::render_primary(
                     &model,
                     source,
                     &AsciiRenderOptions::ascii().with_color_mode(color),

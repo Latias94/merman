@@ -3,7 +3,7 @@
 use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};
 use super::{AsciiDiagram, Result};
 use crate::AsciiSourceContext;
-use crate::requirement::Identities;
+use merman_ascii_graph::RequirementIdentities;
 
 pub(super) fn write_if_requirement(
     model: &AsciiDiagram<'_>,
@@ -14,7 +14,7 @@ pub(super) fn write_if_requirement(
         return Ok(false);
     };
     lines.admit_node(0)?;
-    let identities = Identities::new(model, &lines.semantic_resources)?;
+    let identities = RequirementIdentities::new(model, &lines.semantic_resources)?;
     let mut record = RecordWriter::new(lines)?;
     record.plain("direction: ")?;
     record.quoted(&model.direction)?;
@@ -95,7 +95,7 @@ pub(super) fn write_if_requirement(
 
 fn reference(
     name: &str,
-    identities: &Identities<'_>,
+    identities: &RequirementIdentities<'_>,
     resources: &crate::resource::ResourceContext,
     record: &mut RecordWriter<'_, '_>,
 ) -> Result<()> {
@@ -120,7 +120,7 @@ fn reference(
 
 fn disclose_identity(
     name: &str,
-    identities: &Identities<'_>,
+    identities: &RequirementIdentities<'_>,
     lines: &mut SemanticRecordWriter<'_>,
 ) -> Result<()> {
     let resources = lines.semantic_resources.clone();
