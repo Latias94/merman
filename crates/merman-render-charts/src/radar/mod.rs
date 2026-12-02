@@ -54,10 +54,59 @@ pub fn prepare_radar_diagram_with_text_measurer(
     measurer: &dyn TextMeasurer,
     work_meter: &OperationWorkMeter,
 ) -> Result<(RadarDiagramLayout, RadarStyle)> {
-    let style = RadarStyle::resolve(native_theme, config, model, fallback_c_scale);
+    prepare_radar_with_style(model, config, measurer, work_meter, || {
+        RadarStyle::resolve(native_theme, config, model, fallback_c_scale)
+    })
+}
+
+fn prepare_radar_with_style(
+    model: &RadarDiagramModel,
+    config: &PresentationConfig,
+    measurer: &dyn TextMeasurer,
+    work_meter: &OperationWorkMeter,
+    resolve_style: impl FnOnce() -> RadarStyle,
+) -> Result<(RadarDiagramLayout, RadarStyle)> {
     let mut layout = layout::layout_radar_geometry(model, config.as_value(), work_meter)?;
+    let style = resolve_style();
     layout::fit_radar_legend(&mut layout, &style.typography, measurer, work_meter)?;
     Ok((layout, style))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merman_model::families::radar::RadarCurve;
+    use merman_render_core::{
+        Error,
+        resources::{RenderResourcePolicy, ResourceLimitId},
+    };
+
+    #[test]
+    fn radar_admission_rejects_expensive_models_before_resolving_style() {
+        let mut model = RadarDiagramModel::default();
+        model.curves.push(RadarCurve {
+            name: "series".to_owned(),
+            label: "Series".to_owned(),
+            entries: vec![1.0, 2.0],
+        });
+        for limit in [
+            ResourceLimitId::MaxModelItems,
+            ResourceLimitId::MaxLayoutWorkUnits,
+        ] {
+            let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(limit, 1)
+                .unwrap();
+            let meter = OperationWorkMeter::new(policy);
+            let result = prepare_radar_with_style(
+                &model,
+                &PresentationConfig::empty_object(),
+                &DeterministicTextMeasurer::default(),
+                &meter,
+                || panic!("rejected Radar model must not resolve style"),
+            );
+            assert!(matches!(result, Err(Error::ResourceLimitExceeded(_))));
+        }
+    }
 }
 
 #[cfg(test)]

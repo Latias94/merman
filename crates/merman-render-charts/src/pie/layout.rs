@@ -2,6 +2,8 @@ use merman_model::families::pie::{PieDiagramModel, PieSection};
 use merman_render_core::{Bounds, Error, Result, config::ConfigLookup, text::TextStyle};
 use merman_theme_contract::v2::DataPalette;
 
+use crate::geometry_limits::{nonnegative_svg_number, require_geometry, svg_bounds, svg_number};
+
 use super::{
     PIE_LEGEND_RECT_SIZE_PX, PIE_LEGEND_SPACING_PX, PIE_MARGIN_PX, PIE_TITLE_BASELINE_Y_PX,
     PieConfigView, PieDiagramLayout, PieLegendItemLayout, PieLegendPosition, PieMermaidStyle,
@@ -146,9 +148,16 @@ pub(super) fn layout_pie(
     let cfg = PieConfigView::new(effective_config).layout_settings();
     let title = model.title.as_deref().or(diagram_title);
     let label_radius = radius.max(0.0) * cfg.text_position;
+    require_geometry(svg_number(label_radius), "Pie textPosition")?;
     let mut legend_step_y = legend_rect_size + legend_spacing;
-    if let Some(vertical_extents) = vertical_extents {
-        let (ascent, descent) = vertical_extents(legend_style);
+    let legend_extents = vertical_extents
+        .filter(|_| !model.sections.is_empty())
+        .map(|measure| measure(legend_style));
+    if let Some((ascent, descent)) = legend_extents {
+        require_geometry(
+            nonnegative_svg_number(ascent) && nonnegative_svg_number(descent),
+            "Pie legend text height",
+        )?;
         legend_step_y = legend_step_y.max((ascent + descent).ceil() + legend_spacing);
     }
     let legend_position = cfg.legend_position;
@@ -208,34 +217,34 @@ pub(super) fn layout_pie(
         });
     }
 
+    let measure_used_width = |text: &str, style: &TextStyle, field: &str| -> Result<f64> {
+        let measured = measure_width(text, style);
+        let width = if style.font_size == 0.0 {
+            0.0
+        } else {
+            measured
+        };
+        require_geometry(nonnegative_svg_number(width), field)?;
+        Ok(width)
+    };
     let mut max_legend_width: f64 = 0.0;
     for sec in &model.sections {
         let label = pie_legend_text(&sec.label, sec.value, model.show_data);
         let trimmed = label.trim_end();
         // Mermaid 11.16 measures pie legend text via a single SVG `<text>` node's
         // `getBoundingClientRect().width`.
-        let w = if trimmed.is_empty() {
-            0.0
-        } else {
-            let width = measure_width(trimmed, legend_style);
-            if legend_style.font_size == 0.0 {
-                0.0
-            } else {
-                width
-            }
-        };
-        max_legend_width = max_legend_width.max(w);
+        if !trimmed.is_empty() {
+            max_legend_width = max_legend_width.max(measure_used_width(
+                trimmed,
+                legend_style,
+                "Pie legend text width",
+            )?);
+        }
     }
 
     let title_width = title
-        .map(|title| {
-            let width = measure_width(title, title_style);
-            if title_style.font_size == 0.0 {
-                0.0
-            } else {
-                width
-            }
-        })
+        .map(|title| measure_used_width(title, title_style, "Pie title text width"))
+        .transpose()?
         .unwrap_or(0.0);
 
     let base_w: f64 = center * 2.0;
@@ -284,25 +293,26 @@ pub(super) fn layout_pie(
     if model.sections.is_empty() {
         bounds.max_x = bounds.max_x.max(base_w);
     }
-    if let Some(vertical_extents) = vertical_extents {
-        if title.is_some_and(|title| !title.is_empty()) {
-            let (ascent, _) = vertical_extents(title_style);
-            bounds.min_y = bounds.min_y.min(center + PIE_TITLE_BASELINE_Y_PX - ascent);
-        }
-        if let Some(last) = legend_items.last() {
-            let (ascent, descent) = vertical_extents(legend_style);
-            let text_baseline = native_legend_baseline_y((ascent, descent));
-            let left = center + legend_x;
-            bounds.min_x = bounds.min_x.min(left);
-            bounds.max_x = bounds.max_x.max(left + legend_extra_width);
-            bounds.min_y = bounds
-                .min_y
-                .min(center + legend_start_y + (text_baseline - ascent).min(0.0));
-            bounds.max_y = bounds
-                .max_y
-                .max(center + last.y + (text_baseline + descent).max(legend_rect_size));
-        }
+    if let Some(vertical_extents) = vertical_extents
+        && title.is_some_and(|title| !title.is_empty())
+    {
+        let (ascent, _) = vertical_extents(title_style);
+        require_geometry(nonnegative_svg_number(ascent), "Pie title text height")?;
+        bounds.min_y = bounds.min_y.min(center + PIE_TITLE_BASELINE_Y_PX - ascent);
     }
+    if let (Some(last), Some((ascent, descent))) = (legend_items.last(), legend_extents) {
+        let text_baseline = native_legend_baseline_y((ascent, descent));
+        let left = center + legend_x;
+        bounds.min_x = bounds.min_x.min(left);
+        bounds.max_x = bounds.max_x.max(left + legend_extra_width);
+        bounds.min_y = bounds
+            .min_y
+            .min(center + legend_start_y + (text_baseline - ascent).min(0.0));
+        bounds.max_y = bounds
+            .max_y
+            .max(center + last.y + (text_baseline + descent).max(legend_rect_size));
+    }
+    require_geometry(svg_bounds(&bounds), "Pie viewBox")?;
 
     Ok(PieLayoutGeometry {
         layout: PieDiagramLayout {
