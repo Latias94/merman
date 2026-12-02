@@ -556,6 +556,15 @@ fn fit_width_preserves_the_junction_spine_and_side_by_side_shelves() {
 
 #[test]
 fn stacked_top_self_loops_stay_inside_group_with_vertical_chain() {
+    assert_stacked_vertical_loop_backplates_inside_ancestors('T');
+}
+
+#[test]
+fn stacked_opposite_side_self_loops_stay_inside_group_with_vertical_chain() {
+    assert_stacked_vertical_loop_backplates_inside_ancestors('B');
+}
+
+fn assert_stacked_vertical_loop_backplates_inside_ancestors(second_side: char) {
     let long_label = vec!["wrapped label words"; 20].join(" ");
     let source = format!(
         "---\nconfig:\n  layout: shoal\n  architecture:\n    padding: 0\n---\n\
@@ -570,7 +579,7 @@ fn stacked_top_self_loops_stay_inside_group_with_vertical_chain() {
          b0:B --> T:b1\n\
          b1:B --> T:b2\n\
          a:T -[{long_label}]-> T:a\n\
-         a:T -[{long_label}]-> T:a\n"
+         a:{second_side} -[{long_label}]-> {second_side}:a\n"
     );
     let theme = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, None)

@@ -37,7 +37,7 @@ pub(super) struct C4BoundaryBackground<'a> {
 pub struct C4ClusterThemePlan {
     tree: C4BoundaryTree,
     boundaries: Vec<Option<C4BoundaryStyle>>,
-    pub(super) theme_canvas: Option<Color>,
+    theme_canvas: Option<Color>,
 }
 
 impl C4ClusterThemePlan {
@@ -127,6 +127,11 @@ impl C4ClusterThemePlan {
         &self.tree
     }
 
+    #[doc(hidden)]
+    pub fn resolve_canvas_background(&self, background: Option<Color>) -> Option<Color> {
+        background.or(self.theme_canvas)
+    }
+
     pub fn boundary_tokens(&self, index: usize) -> Option<(&str, &str, &str)> {
         let style = self.boundaries.get(index)?.as_ref()?;
         Some((&style.fill, &style.stroke, &style.radius))
@@ -168,13 +173,8 @@ impl C4ClusterThemePlan {
         })
     }
 
-    pub(super) fn transparent_title_background(
-        &self,
-        index: usize,
-        font_color: &str,
-    ) -> Option<Color> {
-        let fill = self.boundaries.get(index)?.as_ref()?.theme_background?;
-        Some(readable_opaque_background(fill, literal_color(font_color)))
+    pub(super) fn boundary_theme_background(&self, index: usize) -> Option<Color> {
+        self.boundaries.get(index)?.as_ref()?.theme_background
     }
 }
 

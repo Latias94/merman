@@ -1143,7 +1143,9 @@ impl<'a> C4SvgContext<'a> {
             routes,
             shafts,
             viewport_padding,
+            canvas_background,
         } = routes.into();
+        self.canvas_background = canvas_background.or(self.canvas_background);
         self.shoal = Some(C4ShoalSvgContext {
             routes,
             shafts,
@@ -1190,7 +1192,7 @@ pub fn render_c4_diagram_svg_typed(
 
     let c4_cfg = C4ConfigView::new(effective_config);
     let look = c4_cfg.look();
-    let canvas = context.canvas_background.or(cluster_theme.theme_canvas);
+    let canvas = cluster_theme.resolve_canvas_background(context.canvas_background);
     let soften_boundary_surfaces =
         native.is_some() && canvas.is_some_and(|color| color.channels()[3] == 0);
     let [diagram_margin_x, diagram_margin_y] = {
@@ -1394,6 +1396,12 @@ pub fn render_c4_diagram_svg_typed(
     } else {
         None
     };
+    let boundary_title_paint = |index, backdrop| {
+        let theme_background = soften_boundary_surfaces
+            .then(|| cluster_theme.boundary_theme_background(index))
+            .flatten();
+        text_paint.boundary_title_paint(index, backdrop, theme_background)
+    };
     #[cfg(feature = "layout-shoal")]
     let mut relation_surfaces = (is_shoal && cluster_theme.has_authored_background())
         .then(|| relation_paint::BoundarySurfaces::new(canvas, context.work_meter));
@@ -1593,12 +1601,10 @@ pub fn render_c4_diagram_svg_typed(
                 let backdrop = boundary_backdrops
                     .as_ref()
                     .map_or(Color::TRANSPARENT, |colors| colors[index]);
-                let font_color =
-                    text_paint
-                        .boundary_text_color(index, backdrop)
-                        .ok_or_else(|| Error::InvalidModel {
-                            message: format!("c4: missing prepared boundary paint {}", b.alias),
-                        })?;
+                let (font_color, title_background) = boundary_title_paint(index, backdrop)
+                    .ok_or_else(|| Error::InvalidModel {
+                        message: format!("c4: missing prepared boundary paint {}", b.alias),
+                    })?;
                 let is_node_type = meta.and_then(|m| m.node_type.as_deref()).is_some();
                 let Some((fill_color, stroke_color, boundary_radius_attr)) =
                     cluster_theme.boundary_tokens(index)
@@ -1699,9 +1705,7 @@ pub fn render_c4_diagram_svg_typed(
                         "normal",
                     ),
                 ];
-                if soften_boundary_surfaces
-                    && let Some(fill) =
-                        cluster_theme.transparent_title_background(index, font_color)
+                if let Some(fill) = title_background
                     && let Some(plate) = if let Some(ink) = title_ink {
                         Some(ink)
                     } else {
@@ -1820,7 +1824,7 @@ pub fn render_c4_diagram_svg_typed(
                     let backdrop = boundary_backdrops
                         .as_ref()
                         .map_or(Color::TRANSPARENT, |colors| colors[i]);
-                    let ink = text_paint.boundary_text_color(i, backdrop)?;
+                    let (ink, _) = boundary_title_paint(i, backdrop)?;
                     (!is_transparent_paint(ink)).then_some(title.bounds)
                 });
             let holes = boxes.chain(titles);

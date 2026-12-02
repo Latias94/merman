@@ -173,6 +173,57 @@ fn typed_model(source: &str) -> BlockDiagramRenderModel {
 }
 
 #[test]
+fn block_polygon_vertices_are_metered_in_label_validation_and_svg() {
+    use std::sync::Arc;
+
+    let model = typed_model("block\nA{{\"Hexagon\"}}\n");
+    let meter = || OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+    let work = Arc::new(meter());
+    let (layout, labels, typography) = crate::block::prepare_block_layout(
+        &model,
+        &PresentationConfig::default(),
+        None,
+        &DeterministicTextMeasurer::default(),
+        &work,
+    )
+    .unwrap();
+    let bindings = BlockNodeBindings::prepare(&model, &layout, &work).unwrap();
+    let mut larger = layout.clone();
+    let BlockShapeBoundary::Polygon { points, .. } = &mut larger.shape_geometries[0].boundary
+    else {
+        panic!("expected a polygon");
+    };
+    let added = 256;
+    points.extend(std::iter::repeat_n(points[0].clone(), added));
+
+    let validation_work = |layout| {
+        let work = meter();
+        labels
+            .validate(&model, layout, typography.css_binding().html_labels, &work)
+            .unwrap();
+        work.used()
+    };
+    assert_eq!(validation_work(&larger) - validation_work(&layout), added);
+
+    let svg_work = |layout| {
+        let work = meter();
+        write_prepared_block(
+            &model,
+            layout,
+            &bindings,
+            &labels,
+            &typography,
+            BlockSvgRoutes::empty(),
+            &work,
+            (false, None),
+        )
+        .unwrap();
+        work.used()
+    };
+    assert!(svg_work(&larger) - svg_work(&layout) >= 3 * added);
+}
+
+#[test]
 fn public_writer_rejects_prepared_labels_from_another_model_or_layout() {
     let model = typed_model("block\nA[\"First\"] B[\"Second\"]\nA -- \"note\" --> B\n");
     let mut equal_length = model.clone();

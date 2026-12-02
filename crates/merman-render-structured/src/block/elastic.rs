@@ -18,6 +18,7 @@ use merman_render_core::{
     resources::OperationWorkMeter,
     route_types::{MIN_MARKER_LEAD, Marker, Side},
 };
+use merman_theme_contract::v2::EdgeStyle;
 
 #[path = "elastic_demand.rs"]
 mod demand;
@@ -128,6 +129,12 @@ pub(super) struct Spacing {
     native_radii: Option<(f64, f64)>,
     marker_theme: BlockEdgeMarkerTheme,
     policy: BlockLayoutPolicy,
+    orthogonal: bool,
+}
+
+#[doc(hidden)]
+pub fn block_frame_inset(radius: f64, margin: f64) -> f64 {
+    (1.0 - std::f64::consts::FRAC_1_SQRT_2) * radius + margin
 }
 
 impl Spacing {
@@ -150,6 +157,9 @@ impl Spacing {
             native_radii,
             marker_theme: typography.edge_marker_theme(),
             policy: typography.layout_policy(),
+            orthogonal: typography
+                .native()
+                .is_some_and(|style| style.form.edge_style == EdgeStyle::Orthogonal),
         }
     }
 }
@@ -746,7 +756,8 @@ impl Grid {
                         frame,
                         branch: child,
                         count: 0,
-                        lead: 0.0,
+                        runway: 0.0,
+                        pitch: 0.0,
                     }),
                 });
             }
@@ -935,6 +946,30 @@ impl Grid {
         gaps: &mut GridMap<Gap, f64>,
         work: &OperationWorkMeter,
     ) -> Result<()> {
+        let cell = self.cells[node];
+        let [block, parent] = [node, cell.parent].map(|index| &records[index]);
+        if self.loop_enclosure(node, records).is_some() {
+            let right = self
+                .local_gap(node, Side::Right, records)
+                .unwrap_or_else(|| {
+                    (
+                        Gap::column(cell.parent, cell.columns[1]),
+                        outward_edge(parent, Side::Right) - outward_edge(block, Side::Right),
+                    )
+                });
+            let top = self.local_gap(node, Side::Top, records).unwrap_or_else(|| {
+                let frame_room = outward_edge(parent, Side::Top) - outward_edge(block, Side::Top);
+                let title = if parent.label_width > 0.0 && parent.label_height > 0.0 {
+                    (self.scopes[cell.parent].top_inset + parent.label_height) / 2.0
+                } else {
+                    0.0
+                };
+                (Gap::row(cell.parent, cell.row), frame_room - title)
+            });
+            reserve(gaps, right.0, pocket.width - right.1, work)?;
+            reserve(gaps, top.0, pocket.height - top.1, work)?;
+            return Ok(());
+        }
         let right = self.side_channel(node, Side::Right, records, work)?;
         if let Some(band) = right {
             reserve(gaps, band.gap, pocket.width - band.room, work)?;
@@ -948,6 +983,12 @@ impl Grid {
             reserve(gaps, band.gap, height - band.room, work)?;
         }
         Ok(())
+    }
+
+    fn loop_enclosure(&self, node: usize, records: &[SizedBlock]) -> Option<usize> {
+        let parent = self.cells[node].parent;
+        (self.cells[parent].depth > 0 && records[parent].block_type == "composite")
+            .then_some(parent)
     }
 }
 
@@ -1028,7 +1069,8 @@ struct ContainmentApron {
     frame: usize,
     branch: usize,
     count: usize,
-    lead: f64,
+    runway: f64,
+    pitch: f64,
 }
 
 struct DiagonalChannel {
@@ -1167,7 +1209,6 @@ struct LoopPocket {
 struct LoopDemand {
     ports: BlockLoopPorts,
     required_radius: f64,
-    needs_two_markers: bool,
     next_outset: f64,
     exterior: [f64; 2],
 }
@@ -1208,6 +1249,70 @@ fn search_work(len: usize) -> usize {
     1 + len.max(1).ilog2() as usize
 }
 
+fn reserve_stroke_gaps(
+    grid: &Grid,
+    records: &[SizedBlock],
+    margin: f64,
+    gaps: &mut GridMap<Gap, f64>,
+    work: &OperationWorkMeter,
+) -> Result<GridMap<usize, f64>> {
+    work.charge(grid.order.len())?;
+    let mut scope_outsets = GridMap::default();
+    for &parent in &grid.order {
+        let scope = &grid.scopes[parent];
+        work.charge(scope.rows.len())?;
+        let mut scope_max = 0.0_f64;
+        let mut prev_row = None;
+        for (row_index, row) in scope.rows.iter().enumerate() {
+            work.charge(row.bodies.len())?;
+            let mut row_max = 0.0_f64;
+            let mut previous: Option<usize> = None;
+            for &index in row
+                .bodies
+                .iter()
+                .filter(|&&index| records[index].id != "root")
+            {
+                let current = &records[index];
+                row_max = row_max.max(current.stroke_outset);
+                if let Some(previous) = previous {
+                    let gap_outset = records[previous].stroke_outset + current.stroke_outset;
+                    if gap_outset > 0.0 {
+                        let room = axis_room(&records[previous], current, Axis::Column);
+                        reserve(
+                            gaps,
+                            Gap::column(parent, grid.cells[index].columns[0]),
+                            gap_outset + margin - room,
+                            work,
+                        )?;
+                    }
+                }
+                previous = Some(index);
+            }
+            if previous.is_none() {
+                continue;
+            }
+            scope_max = scope_max.max(row_max);
+            if let Some(previous_max) = prev_row {
+                let gap_outset = previous_max + row_max;
+                if gap_outset > 0.0 {
+                    reserve(
+                        gaps,
+                        Gap::row(parent, row_index),
+                        gap_outset + margin - scope.row_room[row_index],
+                        work,
+                    )?;
+                }
+            }
+            prev_row = Some(row_max);
+        }
+        if scope_max > 0.0 {
+            scope_outsets.try_reserve(1).map_err(allocation_failed)?;
+            scope_outsets.insert(parent, scope_max);
+        }
+    }
+    Ok(scope_outsets)
+}
+
 pub(super) fn place(
     root: usize,
     records: &mut [SizedBlock],
@@ -1235,7 +1340,18 @@ fn place_grid(
 ) -> Result<Vec<f64>> {
     let mut grid = Grid::new(root, records, work)?;
     placement::place(root, records, &mut grid, spacing.padding, work)?;
+    let mut reservations = GapReservations::default();
+    let scope_stroke_outset = reserve_stroke_gaps(
+        &grid,
+        records,
+        spacing.margin,
+        &mut reservations.growth,
+        work,
+    )?;
     if measured.is_empty() {
+        if !reservations.growth.is_empty() {
+            placement::reflow(root, records, &grid, reservations.growth, work)?;
+        }
         return Ok(Vec::new());
     }
     let native_clearance = spacing
@@ -1248,84 +1364,6 @@ fn place_grid(
         0.0
     };
     let loop_clearance = spacing.margin.max(SHOAL_MIN_NODE_CLEARANCE) + sketch_outset;
-    let mut reservations = GapReservations::default();
-    let mut scope_stroke_outset = GridMap::<usize, f64>::default();
-    work.charge(records.len())?;
-    for (index, record) in records.iter().enumerate() {
-        if record.stroke_outset > 0.0 && record.block_type != "composite" {
-            let cell = grid.cells[index];
-            let scope = cell.parent;
-            scope_stroke_outset
-                .try_reserve(1)
-                .map_err(allocation_failed)?;
-            let entry = scope_stroke_outset.entry(scope).or_insert(0.0);
-            *entry = entry.max(record.stroke_outset);
-            let scope_grid = &grid.scopes[scope];
-            let row = &scope_grid.rows[cell.row];
-            if let Some(prev) = cell
-                .body_index
-                .checked_sub(1)
-                .and_then(|idx| row.bodies.get(idx).copied())
-            {
-                let room = axis_room(&records[prev], record, Axis::Column);
-                let need = records[prev].stroke_outset + record.stroke_outset + spacing.margin;
-                reserve(
-                    &mut reservations.growth,
-                    Gap::column(scope, cell.columns[0]),
-                    need - room,
-                    work,
-                )?;
-            }
-            if let Some(&next) = row.bodies.get(cell.body_index + 1) {
-                let room = axis_room(record, &records[next], Axis::Column);
-                let need = record.stroke_outset + records[next].stroke_outset + spacing.margin;
-                reserve(
-                    &mut reservations.growth,
-                    Gap::column(scope, cell.columns[1]),
-                    need - room,
-                    work,
-                )?;
-            }
-            if cell.row > 0 {
-                let prev_outset = scope_grid.rows[cell.row - 1]
-                    .bodies
-                    .iter()
-                    .map(|&id| records[id].stroke_outset)
-                    .fold(0.0_f64, f64::max);
-                let room = scope_grid
-                    .row_room
-                    .get(cell.row)
-                    .copied()
-                    .unwrap_or_default();
-                let need = prev_outset + record.stroke_outset + spacing.margin;
-                reserve(
-                    &mut reservations.growth,
-                    Gap::row(scope, cell.row),
-                    need - room,
-                    work,
-                )?;
-            }
-            if cell.row + 1 < scope_grid.rows.len() {
-                let next_outset = scope_grid.rows[cell.row + 1]
-                    .bodies
-                    .iter()
-                    .map(|&id| records[id].stroke_outset)
-                    .fold(0.0_f64, f64::max);
-                let room = scope_grid
-                    .row_room
-                    .get(cell.row + 1)
-                    .copied()
-                    .unwrap_or_default();
-                let need = record.stroke_outset + next_outset + spacing.margin;
-                reserve(
-                    &mut reservations.growth,
-                    Gap::row(scope, cell.row + 1),
-                    need - room,
-                    work,
-                )?;
-            }
-        }
-    }
     let mut channels = GridMap::<[usize; 2], EdgeChannels>::default();
     let mut loops = GridMap::<usize, LoopDemand>::default();
     let mut exterior_ports = GridMap::<usize, ExteriorPortDemand>::default();
@@ -1367,7 +1405,6 @@ fn place_grid(
                 work,
             )?;
             demand.ports.add(markers);
-            demand.needs_two_markers |= terminals.iter().all(Option::is_some);
             let has_caption = edge.caption.is_some();
             demand.required_radius = demand
                 .required_radius
@@ -1433,11 +1470,10 @@ fn place_grid(
         let node_outset = spacing.margin.max(SHOAL_MIN_NODE_CLEARANCE + stroke / 2.0)
             + sketch_outset
             + wall_stroke_outset;
-        if spacing.padding == 0.0
-            && let Some(apron) = containment_apron
-        {
+        if let Some(apron) = containment_apron {
             apron.count += 1;
-            apron.lead = apron.lead.max(start + end + 2.0 * node_outset + pitch);
+            apron.runway = apron.runway.max(start + end + 2.0 * node_outset);
+            apron.pitch = apron.pitch.max(pitch);
         }
         if *exterior_row {
             for (node, marker) in edge.endpoints.into_iter().zip(markers) {
@@ -1535,6 +1571,10 @@ fn place_grid(
                         grows_ports |= growth > 0.0;
                     }
                     marker_gap + 2.0 * spacing.margin + 2.0 * wall_stroke_outset
+                } else if !has_composite
+                    && markers.iter().any(|marker| marker.depth > MIN_MARKER_LEAD)
+                {
+                    start + end + 2.0 * spacing.margin + 2.0 * wall_stroke_outset
                 } else if (has_composite && marker_gap > spacing.padding)
                     || wall_stroke_outset > 0.0
                 {
@@ -1593,14 +1633,31 @@ fn place_grid(
     for apron in channels
         .values()
         .filter_map(|channel| channel.containment_apron.as_ref())
-        .filter(|apron| apron.count > 1)
+        .filter(|apron| apron.count > 0)
     {
         let scope = &grid.scopes[apron.frame];
         let row = grid.cells[apron.branch].row;
-        let tracks = apron.count.div_ceil(2) - 1;
-        let depth = apron.lead + tracks as f64 * spacing.pitch;
+        let tracks = if apron.count == 1 {
+            0
+        } else {
+            apron.count.div_ceil(2)
+        };
+        let depth = apron.runway + tracks as f64 * apron.pitch;
         for cut in [row, row + 1] {
-            let room = scope.row_room.get(cut).copied().unwrap_or_default();
+            let room = if cut == 0 || cut == scope.rows.len() {
+                let side = if cut == 0 { Side::Top } else { Side::Bottom };
+                let mut room = outward_edge(&records[apron.frame], side)
+                    - outward_edge(&records[apron.branch], side);
+                if cut == 0
+                    && records[apron.frame].label_height > 0.0
+                    && records[apron.frame].label_width > 0.0
+                {
+                    room -= (scope.top_inset + records[apron.frame].label_height) / 2.0;
+                }
+                room
+            } else {
+                scope.row_room[cut]
+            };
             reserve(&mut gaps, Gap::row(apron.frame, cut), depth - room, work)?;
         }
     }
@@ -1683,24 +1740,54 @@ fn place_grid(
         // The circumference can fit both marker chords and still leave no clear
         // approach past text at the outline. Repeated rectangular loops also need
         // straight faces for their ordered exterior lanes.
-        let needs_exterior = body_width.min(body_height) / 2.0 < demand.required_radius
+        let diameter = demand
+            .ports
+            .span(spacing.margin)
+            .max(2.0 * demand.required_radius);
+        let circle_grew = grid.cells[node].fit_circle(block, &shape, diameter.next_up());
+        grows_ports |= circle_grew;
+        let enclosure = grid.loop_enclosure(node, records);
+        let needs_exterior = spacing.orthogonal
+            || circle_grew
+            || body_width.min(body_height) / 2.0 < demand.required_radius
             || tight_text
             || (rectangle.is_some() && count > 1);
+        if needs_exterior || enclosure.is_some() {
+            let inset = if let Some(parent) = enclosure {
+                let frame = geometry(parent, &records[parent])?;
+                let radius = match frame.boundary {
+                    BlockShapeBoundary::Rectangle { radius, .. } => radius,
+                    _ => 0.0,
+                };
+                let inset = block_frame_inset(radius, spacing.margin);
+                let cell = grid.cells[node];
+                for (side, gap) in [
+                    (Side::Left, Gap::column(parent, cell.columns[0])),
+                    (Side::Bottom, Gap::row(parent, cell.row + 1)),
+                ] {
+                    let room = outward_edge(&records[parent], side) - outward_edge(block, side);
+                    reserve(&mut gaps, gap, inset - room, work)?;
+                }
+                inset - spacing.margin
+            } else {
+                0.0
+            };
+            let [width, height] = demand.exterior.map(|reach| reach + inset);
+            grid.reserve_loop(
+                node,
+                LoopPocket {
+                    width,
+                    height,
+                    row_only: height,
+                },
+                records,
+                &mut gaps,
+                work,
+            )?;
+        }
         if !needs_exterior {
             continue;
         }
-        let [width, height] = demand.exterior;
-        grid.reserve_loop(
-            node,
-            LoopPocket {
-                width,
-                height,
-                row_only: height,
-            },
-            records,
-            &mut gaps,
-            work,
-        )?;
         if let Some(radius) = rectangle {
             let corner_room = if count == 1 { 0.0 } else { 2.0 * radius };
             let span = demand.ports.span(spacing.margin) + corner_room + spacing.margin;
@@ -1709,12 +1796,6 @@ fn place_grid(
                 *current = current.max(extra);
             }
             grows_ports |= growth.into_iter().any(|extra| extra > 0.0);
-        } else if demand.needs_two_markers {
-            let span = demand
-                .ports
-                .span(spacing.margin)
-                .max(2.0 * demand.required_radius);
-            grows_ports |= grid.cells[node].fit_circle(block, &shape, span.next_up());
         }
     }
     if !gaps.is_empty() || grows_ports {
@@ -1727,4 +1808,48 @@ fn place_grid(
     let mut diameters = try_vec(grid.cells.len())?;
     diameters.extend(grid.cells.iter().map(|cell| cell.circle_diameter));
     Ok(diameters)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merman_render_core::resources::RenderResourcePolicy;
+
+    #[test]
+    fn adjacent_block_rows_use_one_metered_maximum_per_row() {
+        let columns = 512;
+        let block = |id: String| SizedBlock {
+            id,
+            block_type: "square".into(),
+            children: Vec::new(),
+            columns: 1.0,
+            width_in_columns: 1.0,
+            width: 20.0,
+            height: 20.0,
+            label_width: 0.0,
+            label_height: 0.0,
+            stroke_outset: 3.0,
+            x: 0.0,
+            y: 0.0,
+        };
+        let mut root = block("root".into());
+        root.block_type = "composite".into();
+        root.columns = columns as f64;
+        root.children.extend(1..=2 * columns);
+        let mut records = vec![root];
+        records.extend((1..=2 * columns).map(|index| block(format!("n{index}"))));
+        records[1].stroke_outset = 14.0;
+        records[2 * columns].stroke_outset = 19.0;
+
+        let meter = || OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let setup = meter();
+        let mut grid = Grid::new(0, &records, &setup).unwrap();
+        placement::place(0, &mut records, &mut grid, 0.0, &setup).unwrap();
+        let work = meter();
+        let mut gaps = GridMap::default();
+        let outsets = reserve_stroke_gaps(&grid, &records, 2.0, &mut gaps, &work).unwrap();
+        assert_eq!(outsets[&0], 19.0);
+        assert_eq!(gaps[&Gap::row(0, 1)], 35.0);
+        assert!((2 * columns..=7 * columns).contains(&work.used()));
+    }
 }

@@ -119,7 +119,7 @@ pub(super) fn place(
     placements: &[EdgePlacement],
     model: &BlockDiagramRenderModel,
     layout: &BlockDiagramLayout,
-    bounds: &[Rect],
+    (bounds, frames): (&[Rect], &[Rect]),
     walls: &[Wall],
     (route_clearance, style): (RouteClearance, RouteStyle),
     work: &mut OperationLayoutWorkControl,
@@ -164,6 +164,7 @@ pub(super) fn place(
             placement,
             shape,
             body,
+            frame: placement.shared_enclosure.map(|body| frames[body as usize]),
             outline_work: node.outline_work,
             walls,
             earlier: &plans,
@@ -665,6 +666,7 @@ struct LoopClearance<'a> {
     placement: EdgePlacement,
     shape: &'a BlockShapeGeometry,
     body: Rect,
+    frame: Option<Rect>,
     outline_work: usize,
     walls: &'a [Wall],
     earlier: &'a [(EdgePlacement, LoopPlan)],
@@ -682,6 +684,12 @@ impl LoopClearance<'_> {
         approach: Option<&Terminal>,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<bool> {
+        if self
+            .frame
+            .is_some_and(|frame| !super::containment::encloses(frame, extent))
+        {
+            return Ok(false);
+        }
         work.charge_adapter(self.earlier.len())?;
         let earlier_walls = self
             .earlier
@@ -1015,6 +1023,7 @@ mod tests {
             let mut node = NodeLoops::new(&shape, body, &mut work).unwrap().unwrap();
             let clearance = LoopClearance {
                 placement: placement(0),
+                frame: None,
                 shape: &shape,
                 body,
                 outline_work: node.outline_work,
@@ -1077,6 +1086,7 @@ mod tests {
         let mut node = NodeLoops::new(&shape, body, &mut work).unwrap().unwrap();
         let clearance = LoopClearance {
             placement: placement(0),
+            frame: None,
             shape: &shape,
             body,
             outline_work: node.outline_work,
@@ -1159,6 +1169,7 @@ mod tests {
             for index in 0..3 {
                 let clearance = LoopClearance {
                     placement: placement(index),
+                    frame: None,
                     shape: &shape,
                     body,
                     outline_work: node.outline_work,

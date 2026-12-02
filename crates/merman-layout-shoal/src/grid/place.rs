@@ -1155,7 +1155,7 @@ impl GridEnv<'_> {
                 let mut title_band = [0.0; 2];
                 let mut loop_stack = 0.0;
                 let mut single_loop_overflow = false;
-                let mut vertical_loop_lanes = [0; 2];
+                let mut loop_count = 0;
                 if let Some(title) = group.title {
                     title_band[usize::from(!is_top_title(group.title_position))] =
                         self.metrics.title_inset() + title.height;
@@ -1167,16 +1167,12 @@ impl GridEnv<'_> {
                         if 2.0 * half > frame_height {
                             single_loop_overflow = true;
                         }
-                        let [(source, _), (target, _)] = caption.ports;
-                        if source == target && source.axis() == Axis::Vertical {
-                            vertical_loop_lanes[usize::from(source == Side::Bottom)] += 1;
-                        }
+                        loop_count += 1;
                         loop_stack += caption.height + clearance;
                     }
                 }
-                let stack_loops = single_loop_overflow
-                    || loop_stack > frame_height
-                    || vertical_loop_lanes.into_iter().any(|count| count > 1);
+                let stack_loops =
+                    single_loop_overflow || loop_stack > frame_height || loop_count > 1;
                 for caption in &scope.caption_edges {
                     work.visit(1)?;
                     let half = caption.height / 2.0 + clearance;

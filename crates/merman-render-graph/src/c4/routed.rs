@@ -2,6 +2,7 @@ use euclid::default::Size2D;
 use kurbo::{PathSeg, Rect, Shape};
 use merman_model::families::c4::C4DiagramModel;
 use merman_render_core::{Bounds, LayoutPoint};
+use merman_theme_contract::v2::Color;
 
 use super::{
     C4BoundaryLayout, C4DiagramLayout, C4LayoutSettings, C4RelLayout, C4ShapeLayout,
@@ -65,6 +66,7 @@ pub struct C4ShoalSvgRoutes<'a> {
     pub(super) routes: &'a C4RoutedGeometry,
     pub(super) shafts: Option<&'a [C4PaintedShaft]>,
     pub(super) viewport_padding: Option<[f64; 2]>,
+    pub(super) canvas_background: Option<Color>,
 }
 
 impl<'a> C4ShoalSvgRoutes<'a> {
@@ -73,11 +75,17 @@ impl<'a> C4ShoalSvgRoutes<'a> {
             routes,
             shafts: Some(shafts),
             viewport_padding: None,
+            canvas_background: None,
         }
     }
 
     pub const fn with_viewport_padding(mut self, padding: Option<[f64; 2]>) -> Self {
         self.viewport_padding = padding;
+        self
+    }
+
+    pub const fn with_canvas_background(mut self, background: Option<Color>) -> Self {
+        self.canvas_background = background;
         self
     }
 }
@@ -88,6 +96,7 @@ impl<'a> From<&'a C4RoutedGeometry> for C4ShoalSvgRoutes<'a> {
             routes,
             shafts: None,
             viewport_padding: None,
+            canvas_background: None,
         }
     }
 }

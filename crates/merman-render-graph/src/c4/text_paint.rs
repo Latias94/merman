@@ -7,7 +7,15 @@ use merman_render_core::mermaid_style::is_safe_css_interpolation_value;
 use merman_render_core::theme_svg::best_ink;
 use merman_theme_contract::v2::Color;
 
-use super::{C4DiagramLayout, theme::literal_color};
+use super::{
+    C4DiagramLayout,
+    theme::{literal_color, readable_opaque_background},
+};
+
+const MINIMUM_CONTRAST: f64 = 4.5;
+const WHITE: Color = Color::rgb(255, 255, 255);
+const SLATE: Color = Color::rgb(15, 23, 42);
+const BLACK: Color = Color::rgb(0, 0, 0);
 
 /// Source-owned colors and theme fallbacks for each prepared layout occurrence.
 #[derive(Debug)]
@@ -209,13 +217,30 @@ impl C4TextPaintPlan {
         })
     }
 
-    pub(crate) fn boundary_text_color(&self, index: usize, backdrop: Color) -> Option<&str> {
+    pub(super) fn boundary_title_paint(
+        &self,
+        index: usize,
+        backdrop: Color,
+        theme_background: Option<Color>,
+    ) -> Option<(&str, Option<Color>)> {
         let paint = self.boundary_text.get(index)?.as_ref()?;
-        Some(if paint.adaptive {
-            adaptive_text_ink(backdrop, &paint.ink)
-        } else {
-            &paint.ink
-        })
+        let ink = literal_color(&paint.ink);
+        if paint.adaptive && ink.is_some() {
+            if let Some(readable) = readable_title_ink(backdrop, &paint.ink) {
+                return Some((readable, None));
+            }
+            return Some((
+                &paint.ink,
+                Some(readable_opaque_background(
+                    theme_background.unwrap_or(backdrop),
+                    ink,
+                )),
+            ));
+        }
+        let plate = theme_background
+            .filter(|_| ink.is_none_or(|ink| title_contrast(backdrop, ink) < MINIMUM_CONTRAST))
+            .map(|background| readable_opaque_background(background, ink));
+        Some((&paint.ink, plate))
     }
 
     pub(crate) fn element_paint(&self, index: usize) -> Option<&C4ElementTerminalPaint> {
@@ -253,11 +278,29 @@ impl C4TextPaintPlan {
     }
 }
 
+fn title_contrast(backdrop: Color, ink: Color) -> f64 {
+    let against = |background| ink.composite(background, 1.0).contrast(background);
+    if backdrop.channels()[3] == u8::MAX {
+        against(backdrop)
+    } else {
+        against(backdrop.composite(BLACK, 1.0)).min(against(backdrop.composite(WHITE, 1.0)))
+    }
+}
+
+fn readable_title_ink(backdrop: Color, text: &str) -> Option<&str> {
+    if title_contrast(backdrop, literal_color(text)?) >= MINIMUM_CONTRAST {
+        return Some(text);
+    }
+    let mut candidates = [(WHITE, "#FFFFFF"), (SLATE, "#0F172A"), (BLACK, "#000000")];
+    if title_contrast(backdrop, SLATE) > title_contrast(backdrop, WHITE) {
+        candidates.swap(0, 1);
+    }
+    candidates
+        .into_iter()
+        .find_map(|(ink, css)| (title_contrast(backdrop, ink) >= MINIMUM_CONTRAST).then_some(css))
+}
+
 fn adaptive_text_ink(backdrop: Color, text: &str) -> &str {
-    const MINIMUM_CONTRAST: f64 = 4.5;
-    const WHITE: Color = Color::rgb(255, 255, 255);
-    const SLATE: Color = Color::rgb(15, 23, 42);
-    const BLACK: Color = Color::rgb(0, 0, 0);
     let Some(ink) = literal_color(text) else {
         return text;
     };

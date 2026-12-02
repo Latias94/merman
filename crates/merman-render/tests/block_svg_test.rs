@@ -1006,6 +1006,63 @@ fn block_direct_input_preserves_distinct_records_and_supported_column_spans() {
 }
 
 #[test]
+fn classic_block_edge_ids_never_reuse_node_or_definition_ids() {
+    use merman_model::families::block::BlockEdge;
+    use std::collections::HashSet;
+
+    let mut model =
+        independent_block_tree(&[&[1, 2, 3, 4, 5, 6, 7], &[], &[], &[], &[], &[], &[], &[]]);
+    for (block, id) in model.blocks_flat[1..].iter_mut().zip([
+        "block-edge-0",
+        "block-edge-0-0",
+        "drop-shadow",
+        "merman-repeated",
+        "block-node-2",
+        "block-edg\0e-0",
+        "merman-unique",
+    ]) {
+        block.id = id.into();
+    }
+    let edge = BlockEdge {
+        id: "repeated".into(),
+        start: "block-edge-0".into(),
+        end: "block-edge-0-0".into(),
+        ..Default::default()
+    };
+    model.edges = vec![
+        edge.clone(),
+        edge.clone(),
+        BlockEdge {
+            id: "uni\0que".into(),
+            ..edge
+        },
+    ];
+    let parsed = independent_block_presentation(model);
+    let session = RenderEnvironment::deterministic().begin_session().unwrap();
+    let rendered = family::prepare(&parsed, &LayoutOptions::headless_svg_defaults(), session)
+        .unwrap()
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap();
+    let document = roxmltree::Document::parse(rendered.svg()).unwrap();
+    let mut used = HashSet::new();
+    for id in document
+        .descendants()
+        .filter_map(|node| node.attribute("id"))
+    {
+        assert!(used.insert(id), "duplicate SVG id {id}");
+    }
+    assert!(used.contains("merman-block-edge-0"));
+    assert!(used.contains("merman-block-edge-0-0"));
+    assert_eq!(
+        document
+            .descendants()
+            .filter(|node| node.attribute("data-et") == Some("edge"))
+            .count(),
+        3
+    );
+}
+
+#[test]
 fn block_direct_input_validation_preserves_operation_error_priority() {
     use merman_model::OperationControl;
 
@@ -3605,4 +3662,64 @@ block-beta
             "all four edges must route under {preset:?} preset"
         );
     }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_block_detached_stroke_style_does_not_move_visible_records() {
+    let config =
+        serde_json::json!({"layout": "shoal", "htmlLabels": false, "block": {"padding": 0}});
+    let source = "block\ncolumns 2\nA B\nA --> B\n";
+    let (_, plain) = render_block_geometry(config.clone(), source);
+    let (_, styled) = render_block_geometry(
+        config,
+        &format!("{source}style missing stroke-width:96px\n"),
+    );
+    assert_eq!(plain, styled);
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_block_edgeless_rectangles_leave_room_for_painted_strokes() {
+    let (_, layout) = render_block_geometry(
+        serde_json::json!({"layout": "shoal", "htmlLabels": false, "block": {"padding": 0}}),
+        "block\ncolumns 2\nA B\nC D\n\
+         style A stroke-width:24px\nstyle B stroke-width:24px\n\
+         style C stroke-width:24px\nstyle D stroke-width:24px\n",
+    );
+    let ink = |id| {
+        let rect = &block_shape_geometry(&layout, id)["allocated"];
+        let value = |key: &str| rect[key].as_f64().unwrap();
+        kurbo::Rect::from_center_size(
+            (value("x"), value("y")),
+            (value("width") + 24.0, value("height") + 24.0),
+        )
+    };
+    assert!(ink("A").x1 < ink("B").x0, "horizontal ink overlaps");
+    assert!(ink("A").y1 < ink("C").y0, "vertical ink overlaps");
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_block_circle_markers_on_different_nodes_do_not_overlap() {
+    use kurbo::{BezPath, ParamCurve as _};
+
+    let source = "---\nconfig: {layout: shoal, htmlLabels: false, block: {padding: 2}}\n\
+                  ---\nblock\ncolumns 2\nA((\" \")) B C\nC --o A\nA --o B\n";
+    let svg = render_block_svg_from_text(source);
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let centers: Vec<_> = document
+        .descendants()
+        .filter(|node| node.attribute("data-et") == Some("edge"))
+        .map(|path| {
+            assert!(path.attribute("marker-end").unwrap().contains("circleEnd"));
+            let path = BezPath::from_svg(path.attribute("d").unwrap()).unwrap();
+            let last = path.segments().last().unwrap();
+            let reference = last.end();
+            let outward = (last.eval(0.99) - reference).normalize();
+            reference + outward * 6.6
+        })
+        .collect();
+    assert_eq!(centers.len(), 2);
+    assert!((centers[0] - centers[1]).hypot() >= 11.0);
 }

@@ -1174,6 +1174,69 @@ fn architecture_fcose_self_loops_keep_every_segment_outside_the_service() {
 }
 
 #[test]
+fn architecture_fcose_junction_self_loop_uses_the_same_center_as_other_edges() {
+    let svg = render_architecture_text_with_options(
+        "architecture-beta\nservice a(server)\njunction j\na:R --> L:j\nj:T --> R:j\n",
+        &SvgRenderOptions {
+            diagram_id: Some("junction-loop".into()),
+            ..Default::default()
+        },
+    );
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let edge_points = |id| {
+        let path = document
+            .descendants()
+            .find(|node| node.attribute("id") == Some(id))
+            .unwrap();
+        svgtypes::PathParser::from(path.attribute("d").unwrap())
+            .map(|segment| match segment.unwrap() {
+                svgtypes::PathSegment::MoveTo { x, y, .. }
+                | svgtypes::PathSegment::LineTo { x, y, .. } => (x, y),
+                other => panic!("unexpected path segment: {other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    let incoming = edge_points("junction-loop-L_a_j_0");
+    let loop_points = edge_points("junction-loop-L_j_j_0");
+    assert_eq!(loop_points.first(), incoming.last());
+    assert_eq!(loop_points.last(), incoming.last());
+    assert!(loop_points[1].1 < loop_points[0].1);
+    assert!(loop_points[loop_points.len() - 2].0 > loop_points[0].0);
+}
+
+#[test]
+fn architecture_fcose_parallel_self_loops_use_distinct_tracks_and_caption_anchors() {
+    let svg = render_architecture_text_with_options(
+        "architecture-beta\nservice a(server)\na:T -[once]-> T:a\na:T -[again]-> T:a\n",
+        &SvgRenderOptions {
+            diagram_id: Some("parallel-loop".into()),
+            ..Default::default()
+        },
+    );
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let [(first_path, first_label), (second_path, second_label)] =
+        ["parallel-loop-L_a_a_0", "parallel-loop-L_a_a_1"].map(|id| {
+            let path = document
+                .descendants()
+                .find(|node| node.attribute("id") == Some(id))
+                .unwrap();
+            let label: svgtypes::Transform = path
+                .parent()
+                .unwrap()
+                .children()
+                .find(|node| node.attribute("text-anchor") == Some("middle"))
+                .unwrap()
+                .attribute("transform")
+                .unwrap()
+                .parse()
+                .unwrap();
+            (path.attribute("d").unwrap(), label)
+        });
+    assert_ne!(first_path, second_path);
+    assert!(first_label.f - second_label.f >= 16.0);
+}
+
+#[test]
 fn architecture_fcose_empty_sibling_groups_have_independent_minimum_frames() {
     for tail in ["", "service live(server) in outer\n"] {
         let svg = render_architecture_text_with_options(
@@ -1226,6 +1289,38 @@ fn architecture_fcose_empty_sibling_groups_have_independent_minimum_frames() {
 }
 
 #[test]
+fn architecture_native_fcose_empty_group_keeps_clear_of_root_service() {
+    let source = "---\nconfig:\n  layout: cose-bilkent\n  architecture: {padding: 0}\n---\n\
+                  architecture-beta\ngroup empty\nservice live(server)\n";
+    let (parsed, options, _) = prepare_architecture_text_with_engine(&MermaidEngine::new(), source);
+    let theme = ThemeCompiler::new()
+        .compile_preset(merman_render::theme::BuiltinPreset::Studio, None)
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let rendered = family::prepare(&parsed, &options, session)
+        .unwrap()
+        .render_svg(
+            &SvgRenderOptions {
+                diagram_id: Some("root-service".into()),
+                ..Default::default()
+            },
+            &Default::default(),
+        )
+        .unwrap();
+    let svg = rendered.svg();
+    let (x, y, width, height) = group_rect(svg, "root-service-group-empty");
+    let (left, top) = service_translate(svg, "root-service-service-live");
+    let group = kurbo::Rect::from_origin_size((x, y), (width, height));
+    let service = kurbo::Rect::from_origin_size((left, top), (80.0, 80.0));
+    assert!(
+        group.intersect(service).is_zero_area(),
+        "{group:?} overlaps {service:?}"
+    );
+}
+
+#[test]
 fn architecture_edge_ids_count_occurrences_per_ordered_pair() {
     let svg = render_architecture_text_with_options(
         "architecture-beta\nservice a(server)\nservice b(server)\n\
@@ -1247,6 +1342,32 @@ fn architecture_edge_ids_count_occurrences_per_ordered_pair() {
             "edge-occurrences-L_a_b_0",
             "edge-occurrences-L_b_a_0",
             "edge-occurrences-L_a_b_1"
+        ]
+    );
+}
+
+#[test]
+fn architecture_edge_ids_count_occurrences_across_ambiguous_serialized_pairs() {
+    let svg = render_architecture_text_with_options(
+        "architecture-beta\nservice a_b(server)\nservice c(server)\nservice a(server)\n\
+         service b_c(server)\na_b:R --> L:c\na:R --> L:b_c\na_b:R --> L:c\n",
+        &SvgRenderOptions {
+            diagram_id: Some("architecture".into()),
+            ..Default::default()
+        },
+    );
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let ids: Vec<_> = document
+        .descendants()
+        .filter(|node| node.has_tag_name("path") && node.attribute("class") == Some("edge"))
+        .map(|node| node.attribute("id").unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "architecture-L_a_b_c_0",
+            "architecture-L_a_b_c_1",
+            "architecture-L_a_b_c_2"
         ]
     );
 }

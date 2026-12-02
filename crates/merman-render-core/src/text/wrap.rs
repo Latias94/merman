@@ -136,6 +136,34 @@ pub(super) fn visit_grapheme_lines_to_width<'a, E>(
     })
 }
 
+/// Splits an already-parsed atomic token into extended-grapheme-aligned chunks fitting
+/// `max_width_px`, preserving internal whitespace without re-tokenizing on spaces.
+/// Returns the remaining tail slice after any completed lines emitted via `emit_chunk`.
+pub fn try_split_grapheme_chunks_to_width<'a, E>(
+    token: &'a str,
+    max_width_px: f64,
+    mut measure_candidate: impl FnMut(&str) -> Result<f64, E>,
+    mut emit_chunk: impl FnMut(&'a str) -> Result<(), E>,
+) -> Result<&'a str, E> {
+    let mut emit_error: Option<E> = None;
+    let visit = visit_grapheme_lines_to_width(
+        token,
+        max_width_px,
+        |candidate, _, _| measure_candidate(candidate),
+        |line| match emit_chunk(line) {
+            Ok(()) => true,
+            Err(err) => {
+                emit_error = Some(err);
+                false
+            }
+        },
+    )?;
+    if let Some(err) = emit_error {
+        return Err(err);
+    }
+    Ok(visit.tail)
+}
+
 /// Splits at a grapheme boundary using complete candidates and their newly appended graphemes.
 #[cfg(test)]
 fn split_graphemes_to_width<E>(

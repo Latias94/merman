@@ -80,7 +80,7 @@ pub use wrap::wrap_label_like_mermaid_lines_with_checkpoint;
 #[cfg(feature = "text-layout")]
 pub use wrap::{
     ceil_to_1_64_px, round_to_1_64_px, round_to_1_64_px_ties_to_even,
-    wrap_label_like_mermaid_lines, wrap_text_lines_measurer,
+    try_split_grapheme_chunks_to_width, wrap_label_like_mermaid_lines, wrap_text_lines_measurer,
 };
 #[cfg(feature = "text-layout")]
 mod css_font_stack;

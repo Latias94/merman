@@ -10,7 +10,7 @@ use crate::graph_layout::Marker;
 use crate::graph_layout::canonical::{
     CanonicalPaintScratch, CanonicalPaintedEdge, CanonicalRoutes, CaptionClearance,
 };
-use crate::graph_layout::contour::{c4_shape, c4_shape_for_ports, shoal_contour};
+use crate::graph_layout::contour::{ShapePortProfile, c4_shape, c4_shape_for_ports, shoal_contour};
 use crate::graph_layout::ir::{
     Direction, Endpoint, MeasuredEdge, MeasuredGraph, MeasuredGroup, MeasuredNode, Rect, Side,
     Size, TitlePosition,
@@ -22,8 +22,8 @@ use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{Bounds, C4DiagramLayout, C4RelLayout};
 use crate::{Error, LayoutAdaptation, LayoutAdaptationObservation, LayoutExecution, Result};
 use kurbo::{Insets, Shape, Vec2};
-use merman_layout_shoal::card_grid::{CardGridGeometryProfile, CardGridLayout};
-use merman_layout_shoal::{WidthPolicy, card_grid};
+use merman_layout_shoal::card_grid::{CardGridCandidate, CardGridGeometryProfile, CardGridLayout};
+use merman_layout_shoal::{LayoutError, WidthPolicy, card_grid};
 use merman_model::families::c4::{C4DiagramModel, C4LayoutConfig, C4RowPreferences};
 use merman_render_core::graph_layout::shoal::{Placement, project_input, project_output};
 use merman_render_core::rough_svg::{
@@ -34,7 +34,7 @@ use merman_render_graph::c4::{
     C4PaintedShaft, C4RoutedBoundaryTitle, C4RoutedGeometry, C4RoutedRelation, C4ShoalSvgRoutes,
     CLASSIC_SHAFT_OUTLINE_WIDTH,
 };
-use merman_theme_contract::v2::EdgeStyle;
+use merman_theme_contract::v2::{Color, EdgeStyle};
 use rustc_hash::FxHashMap;
 use serde_json::Value;
 
@@ -53,6 +53,18 @@ pub(crate) struct C4ShoalGeometry {
     shafts: Vec<C4PaintedShaft>,
     rough_centerlines: Vec<Option<String>>,
     viewport_padding: Option<[f64; 2]>,
+    canvas_background: Option<Color>,
+}
+
+struct CardPortSnapshot {
+    index: usize,
+    node: MeasuredNode,
+    profile: ShapePortProfile,
+    paint: Size,
+    label_y: f64,
+    type_y: f64,
+    description_y: Option<f64>,
+    dx: f64,
 }
 
 struct PaintedRelation {
@@ -70,6 +82,7 @@ impl C4ShoalGeometry {
     pub(crate) const fn routed(&self) -> C4ShoalSvgRoutes<'_> {
         C4ShoalSvgRoutes::new(&self.routed, self.shafts.as_slice())
             .with_viewport_padding(self.viewport_padding)
+            .with_canvas_background(self.canvas_background)
     }
 
     pub(crate) fn rough_centerlines(&self) -> &[Option<String>] {
@@ -288,12 +301,10 @@ fn layout_c4_shoal_with_work(
     let node_radius = native.map_or(C4_ROUNDED_RADIUS, |theme| theme.radius);
     let marker_glyph = native.and_then(|theme| theme.relation_marker());
     let authored_background = cluster_theme.has_authored_background();
-    let can_emit_casing = authored_background
-        || execution
-            .family
-            .session()
-            .canvas_background()
-            .is_some_and(|color| color.channels()[3] == 0);
+    let canvas_background =
+        cluster_theme.resolve_canvas_background(execution.family.session().canvas_background());
+    let can_emit_casing =
+        authored_background || canvas_background.is_some_and(|color| color.channels()[3] == 0);
     let marker_casing = native.zip(marker_glyph).and_then(|(theme, glyph)| {
         can_emit_casing
             .then(|| glyph.casing(theme.routed_shaft_outline_width()))
@@ -576,7 +587,7 @@ fn layout_c4_shoal_with_work(
     };
     let mut measured = project_input(&graph, &input, work)?;
     let row_limit = |value: f64| (value.is_finite() && value >= 1.0).then_some(value as usize);
-    let rows = if let Some(authored) = authored_rows {
+    let mut rows = if let Some(authored) = authored_rows {
         let card_columns = authored.cards.and_then(row_limit);
         let boundary_columns = authored.boundaries.and_then(row_limit);
         card_grid::CardGridOptions::with_column_limits(
@@ -593,16 +604,43 @@ fn layout_c4_shoal_with_work(
         .prefer_columns(true, true)
     }
     .with_geometry_profile(profile);
-    let geometry = loop {
+    let mut fallback: Option<CardGridCandidate> = None;
+    let mut rollback = Vec::new();
+    let narrowed = loop {
         let attempt = crate::layout_work::measure_layout_solve!(
             card_grid::layout_with_port_capacity(&measured, &options, rows, work)
-        )
-        .map_err(|error| work.map_shoal_error(error))?;
+        );
         let spans = match attempt {
-            CardGridLayout::Placed(geometry) => break geometry,
-            CardGridLayout::NeedsPortSpan(spans) => spans,
+            Ok(CardGridLayout::Placed(candidate)) => {
+                break fallback
+                    .as_ref()
+                    .is_none_or(|wider| candidate.painted_width < wider.painted_width)
+                    .then_some(candidate.geometry);
+            }
+            Ok(CardGridLayout::NeedsPortSpan {
+                spans,
+                retry,
+                wider,
+            }) => {
+                rows = retry;
+                if let Some(wider) = wider
+                    && fallback
+                        .as_ref()
+                        .is_none_or(|old| wider.painted_width < old.painted_width)
+                {
+                    work.charge_adapter(rollback.len())?;
+                    fallback = Some(wider);
+                    rollback.clear();
+                }
+                spans
+            }
+            Err(LayoutError::Unroutable(_)) if fallback.is_some() => break None,
+            Err(error) => return Err(work.map_shoal_error(error)),
         };
         work.charge_adapter(spans.len())?;
+        if fallback.is_some() {
+            work.try_reserve_vec(&mut rollback, spans.len())?;
+        }
         for (id, mut spans) in spans {
             work.charge_adapter(0)?;
             let item = id.0 as usize;
@@ -634,22 +672,60 @@ fn layout_c4_shoal_with_work(
                 .anchor_y()
                 .zip(resized.anchor_y())
                 .map_or((paint.height - shape.height) / 2.0, |(old, new)| new - old);
+            let node = &mut graph.nodes[item];
+            let resized_node = MeasuredNode {
+                size,
+                contour: shoal_contour(&resized, size),
+                port_span: Some(new_spans[0]),
+                perpendicular_port_span: Some(new_spans[1]),
+                anchor_y: resized.anchor_y(),
+                seq: node.seq,
+                parent: node.parent,
+            };
+            if fallback.is_some() {
+                rollback.push(CardPortSnapshot {
+                    index: item,
+                    node: std::mem::replace(node, resized_node),
+                    profile: std::mem::replace(profile, resized),
+                    paint: old_paint,
+                    label_y: shape.label.y,
+                    type_y: shape.type_block.y,
+                    description_y: shape.descr.as_ref().map(|description| description.y),
+                    dx: shape_offsets[item],
+                });
+            } else {
+                *node = resized_node;
+                *profile = resized;
+            }
             shape.label.y += offset;
             shape.type_block.y += offset;
             if let Some(description) = &mut shape.descr {
                 description.y += offset;
             }
             (shape.width, shape.height) = (paint.width, paint.height);
-            let node = &mut graph.nodes[item];
-            node.size = size;
-            node.contour = shoal_contour(&resized, size);
-            node.port_span = Some(new_spans[0]);
-            node.perpendicular_port_span = Some(new_spans[1]);
-            node.anchor_y = resized.anchor_y();
-            *profile = resized;
             shape_offsets[item] = dx;
         }
         measured = project_input(&graph, &input, work)?;
+    };
+    let geometry = if let Some(narrowed) = narrowed {
+        narrowed
+    } else {
+        work.charge_adapter(rollback.len())?;
+        for previous in rollback.into_iter().rev() {
+            let item = previous.index;
+            let shape = &mut shapes[item];
+            shape.width = previous.paint.width;
+            shape.height = previous.paint.height;
+            shape.label.y = previous.label_y;
+            shape.type_block.y = previous.type_y;
+            if let Some((description, y)) = shape.descr.as_mut().zip(previous.description_y) {
+                description.y = y;
+            }
+            graph.nodes[item] = previous.node;
+            profiles[item] = previous.profile;
+            shape_offsets[item] = previous.dx;
+        }
+        fallback.expect("a wider layout was retained").geometry
     };
     // Captions without a grid seat remain in `labels` for the painted-shaft search.
     work.charge_adapter(graph.edges.len())?;
@@ -993,6 +1069,7 @@ fn layout_c4_shoal_with_work(
             shafts,
             rough_centerlines: rough_centerlines.unwrap_or_default(),
             viewport_padding: native.map(|_| conf.viewport_padding()),
+            canvas_background,
             routed: C4RoutedGeometry {
                 boundary_titles,
                 relations: geometry,

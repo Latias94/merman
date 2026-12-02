@@ -693,6 +693,49 @@ fn descendant_routes_inside_its_ancestor_and_around_siblings_and_title() {
     }
 }
 
+#[test]
+fn single_child_edge_has_an_apron_inside_a_low_padding_block_frame() {
+    for padding in [0, 4] {
+        let source = format!(
+            "---\nconfig: {{htmlLabels: false, block: {{padding: {padding}}}}}\n---\n\
+             block\nblock:G\ncolumns 2\nA B\nend\nB --> G\n"
+        );
+        let (model, mut layout, typography, meter) = placed_with_spacing(&source, None, true);
+        let routes = prepare(&model, &mut layout, &typography, &meter)
+            .unwrap_or_else(|error| panic!("padding {padding}: {error}"));
+        let route = routes[0].as_ref().expect("the single edge needs a shaft");
+        let path =
+            assert_enclosing_terminals(&model, &layout, route, 1, typography.edge_marker_theme());
+        assert!(path.perimeter(1e-6) > 8.0);
+        let sibling = layout
+            .shape_geometries
+            .iter()
+            .find(|shape| shape.id == "A")
+            .unwrap();
+        assert_shaft_clears_body(&route.path, shape_box(sibling), 0.0);
+    }
+}
+
+#[test]
+fn block_routing_uses_the_same_recovered_root_as_layout() {
+    let source = "block\nblock:G\nA[\"Child\"]\nend\nA --> G\n";
+    let (mut model, layout, typography, meter) = placed_with_spacing(source, None, true);
+    let mut reference = layout.clone();
+    let routes = prepare(&model, &mut reference, &typography, &meter).unwrap();
+    let shaft = &routes[0].as_ref().expect("contained edge").path;
+    let wrong_record = model
+        .blocks_flat
+        .iter()
+        .position(|block| block.id == "G")
+        .unwrap();
+    for root in [usize::MAX, wrong_record] {
+        model.root = Some(root);
+        let mut layout = layout.clone();
+        let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+        assert_eq!(&routes[0].as_ref().expect("contained edge").path, shaft);
+    }
+}
+
 fn assert_enclosing_terminals(
     model: &BlockDiagramRenderModel,
     layout: &BlockDiagramLayout,
@@ -858,11 +901,11 @@ fn blocked_crowded_self_loop_does_not_publish_the_grid_path() {
 fn route_occupancy_does_not_claim_the_first_port_when_the_second_is_unavailable() {
     let (_, _, _, meter) = placed("block\nA B\nA --> B\n");
     OperationLayoutWorkControl::scope(meter, |work| {
-        let mut occupancy = RouteOccupancy::new(3, 2, work)?;
-        let placement = |occurrence| EdgePlacement {
+        let mut occupancy = RouteOccupancy::new(3, work)?;
+        let placement = |occurrence, bodies| EdgePlacement {
             occurrence,
             index: occurrence,
-            bodies: [0, 1],
+            bodies,
             enclosing_slot: None,
             shared_enclosure: None,
             exterior_composites: [None; 2],
@@ -887,20 +930,61 @@ fn route_occupancy_does_not_claim_the_first_port_when_the_second_is_unavailable(
                 None,
             )
         };
-        assert!(occupancy.admit(placement(0), grid([None, Some(marker(1))]), None, 1, work)?);
+        assert!(occupancy.admit(
+            placement(0, [0, 1]),
+            grid([None, Some(marker(1))]),
+            None,
+            1,
+            work
+        )?);
+        let mut cross_node_marker = marker(0);
+        cross_node_marker.rect = marker(1).rect.inflate(0.5, 0.5);
         assert!(!occupancy.admit(
-            placement(1),
-            grid([Some(marker(0)), Some(marker(1))]),
+            placement(1, [1, 0]),
+            grid([Some(marker(0)), Some(cross_node_marker)]),
             None,
             2,
             work,
         )?);
-        assert!(occupancy.admit(placement(2), grid([Some(marker(0)), None]), None, 1, work)?);
+        assert!(occupancy.admit(
+            placement(2, [0, 1]),
+            grid([Some(marker(0)), None]),
+            None,
+            1,
+            work
+        )?);
         let (_, updates) = occupancy.finish();
         assert_eq!(updates.len(), 2);
         Ok(())
     })
     .unwrap();
+}
+
+#[test]
+fn empty_circle_block_self_loop_leaves_a_visible_shaft_for_either_marker_count() {
+    for edge in ["A --> A", "A <--> A"] {
+        let source = format!(
+            "---\nconfig: {{htmlLabels: false, block: {{padding: 0}}}}\n---\n\
+             block\nA((\" \"))\n{edge}\n"
+        );
+        let (model, mut layout, typography, meter) = placed_with_spacing(&source, None, true);
+        let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+        let route = routes[0]
+            .as_ref()
+            .expect("the empty circle loop needs a shaft");
+        let path = BezPath::from_svg(&route.path).unwrap();
+        assert!(path.perimeter(1e-6) >= 8.0 + route.markers.0.depth + route.markers.1.depth);
+        let circle = shape_box(&layout.shape_geometries[0]);
+        let contacts = [
+            layout.edges[0].points.first(),
+            layout.edges[0].points.last(),
+        ]
+        .map(|point| to_point(point.unwrap()));
+        assert_ne!(contacts[0], contacts[1]);
+        for contact in contacts {
+            assert!(((contact - circle.center()).hypot() - circle.width() / 2.0).abs() < 1e-6);
+        }
+    }
 }
 
 #[test]
@@ -1145,6 +1229,46 @@ fn explicit_orthogonal_style_also_keeps_roomy_self_loops_polyline() {
     assert!(path.segments().all(|segment| {
         matches!(segment, PathSeg::Line(line) if line.p0.x == line.p1.x || line.p0.y == line.p1.y)
     }), "{}", route.path);
+}
+
+#[test]
+fn prism_block_self_loop_stays_inside_its_direct_composite() {
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Prism, Some(Appearance::Light))
+        .unwrap();
+    for (child, edge) in [
+        ("A[\"roomy node\"]\n", "A -- \"return\" --> A"),
+        ("block:A\nB[\"roomy node\"]\nend\n", "A --> A"),
+    ] {
+        let source = format!(
+            "---\nconfig: {{block: {{padding: 12}}}}\n---\nblock\nblock:G\n{child}end\n{edge}\n"
+        );
+        let (model, mut layout, typography, meter) =
+            placed_with_spacing(&source, Some(theme.family("block")), true);
+        let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+        let route = routes[0].as_ref().expect("nested orthogonal self-loop");
+        let path = BezPath::from_svg(&route.path).unwrap();
+        let frame = layout
+            .shape_geometries
+            .iter()
+            .find(|shape| shape.id == "G")
+            .unwrap();
+        let frame = shape_box(frame).inflate(1e-6, 1e-6);
+        let ink = Rect::new(
+            route.bounds.min_x,
+            route.bounds.min_y,
+            route.bounds.max_x,
+            route.bounds.max_y,
+        );
+        assert!(
+            containment::encloses(frame, ink),
+            "{edge}: {ink:?} escapes {frame:?}"
+        );
+        assert!(path.segments().count() >= 4);
+        if let Some(caption) = &layout.edges[0].label {
+            assert!(containment::encloses(frame, label_box(caption)));
+        }
+    }
 }
 
 fn assert_clear_bidirectional_loop(

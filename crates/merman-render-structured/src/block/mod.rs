@@ -29,12 +29,14 @@ pub use edge_geometry::{
     block_render_marked_edge_points_for_shapes,
 };
 #[cfg(feature = "layout-shoal")]
-pub use elastic::{BlockLoopFootprint, BlockLoopPorts};
+pub use elastic::{BlockLoopFootprint, BlockLoopPorts, block_frame_inset};
 pub use native_theme::BlockNativeStyle;
 pub use node_binding::BlockNodeBindings;
 
 pub(crate) use config::BlockShapeSettings;
 pub use model::BlockDiagramLayout;
+#[doc(hidden)]
+pub use model::resolve_block_root;
 pub use source::{BlockNodeSource, resolve_block_node_sources};
 #[doc(hidden)]
 pub use svg::render_block_diagram_svg_model_with_route_paint;
@@ -1281,14 +1283,9 @@ fn prepare_block_layout_with_spacing<const ELASTIC: bool>(
     BlockTypographyThemePlan,
 )> {
     work_meter.charge(model.blocks_flat.len())?;
-    let is_root = |block: &BlockNode| block.id == "root" && block.block_type == "composite";
-    let root = model
-        .root
-        .filter(|&index| model.block(index).is_some_and(is_root))
-        .or_else(|| model.blocks_flat.iter().position(is_root))
-        .ok_or_else(|| Error::InvalidModel {
-            message: "missing block root composite".to_string(),
-        })?;
+    let root = resolve_block_root(model).ok_or_else(|| Error::InvalidModel {
+        message: "missing block root composite".into(),
+    })?;
     validate_block_columns::<ELASTIC>(root, &model.blocks_flat, work_meter)?;
     let mut typography_theme = match native {
         Some((theme, background)) => {

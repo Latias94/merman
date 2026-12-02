@@ -1,5 +1,6 @@
 use super::{
-    CardGridGeometryProfile, CardGridOptions, layout_with_control, layout_with_hints, place,
+    CardGridGeometryProfile, CardGridLayout, CardGridOptions, layout_with_control,
+    layout_with_hints, layout_with_port_capacity, place,
 };
 use crate::grid::{Hierarchy, Metrics};
 use crate::work::Work;
@@ -1285,17 +1286,19 @@ fn fit_width_retries_when_a_routed_loop_overhangs_the_card_row() {
 fn fit_width_retries_with_painted_node_outsets() {
     let (mut graph, options) = width_trial_cards();
     graph.fit_width_node_outsets = vec![[10.0, 0.0], [0.0, 10.0]];
-    let fitted = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    let CardGridLayout::Placed(candidate) = layout_with_port_capacity(
+        &graph,
+        &options,
+        CardGridOptions::default(),
+        &mut NoopWorkControl,
+    )
+    .unwrap() else {
+        panic!("an edgeless card grid does not need port growth");
+    };
+    let fitted = candidate.geometry;
     assert_eq!(fitted.node_ranks, [0, 1]);
     assert_eq!(fitted.bounds.width, 100.0);
-    assert_eq!(
-        crate::geom::width_with_node_outsets(
-            fitted.bounds.width,
-            &fitted.nodes,
-            &graph.fit_width_node_outsets,
-        ),
-        120.0,
-    );
+    assert_eq!(candidate.painted_width, 120.0);
 }
 
 #[test]

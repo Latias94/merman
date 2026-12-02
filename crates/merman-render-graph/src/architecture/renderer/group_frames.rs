@@ -1,15 +1,95 @@
+use kurbo::{Rect, Vec2};
 use merman_render_core::{Bounds, Error, Result};
 use rustc_hash::FxHashMap;
 use std::collections::TryReserveError;
 
-use super::metrics::{architecture_svg_group_bbox_padding_px, extend_bounds};
+use super::metrics::architecture_svg_group_bbox_padding_px;
 
 #[derive(Default)]
 struct Scope {
     parent: usize,
     children: Vec<usize>,
-    bounds: Option<Bounds>,
+    members: Vec<Rect>,
+    frame: Option<Rect>,
     anchored: bool,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct ArchitectureGroupFrames {
+    pub(super) bounds: FxHashMap<String, Bounds>,
+    pub(super) has_empty: bool,
+}
+
+fn include(rect: &mut Option<Rect>, other: Rect) {
+    *rect = Some(rect.map_or(other, |rect| rect.union(other)));
+}
+
+fn new_overlap(before: Rect, after: Rect, obstacle: Rect) -> bool {
+    let overlap = after.intersect(obstacle);
+    overlap.width() > 0.0 && overlap.height() > 0.0 && before.union(overlap) != before
+}
+
+fn expansion_overlaps(
+    scopes: &[Scope],
+    root: usize,
+    mut index: usize,
+    mut added: Rect,
+    gap: f64,
+    charge: &mut impl FnMut(usize) -> Result<()>,
+) -> Result<bool> {
+    while index != root {
+        charge(1)?;
+        let before = scopes[index].frame.unwrap();
+        let after = before.union(added.inflate(gap, gap));
+        if after == before {
+            break;
+        }
+        let parent = scopes[index].parent;
+        for &obstacle in &scopes[parent].members {
+            charge(1)?;
+            if new_overlap(before, after, obstacle) {
+                return Ok(true);
+            }
+        }
+        for &sibling in &scopes[parent].children {
+            charge(1)?;
+            if sibling != index
+                && scopes[sibling].anchored
+                && new_overlap(before, after, scopes[sibling].frame.unwrap())
+            {
+                return Ok(true);
+            }
+        }
+        added = after;
+        index = parent;
+    }
+    Ok(false)
+}
+
+fn grow_frames(
+    scopes: &mut [Scope],
+    root: usize,
+    mut index: usize,
+    mut added: Rect,
+    gap: f64,
+    charge: &mut impl FnMut(usize) -> Result<()>,
+) -> Result<()> {
+    loop {
+        charge(1)?;
+        let pad = if index == root { 0.0 } else { gap };
+        let before = scopes[index].frame.unwrap();
+        let after = before.union(added.inflate(pad, pad));
+        if after == before {
+            break;
+        }
+        scopes[index].frame = Some(after);
+        if index == root {
+            break;
+        }
+        added = after;
+        index = scopes[index].parent;
+    }
+    Ok(())
 }
 
 pub(super) fn architecture_group_frames<'a>(
@@ -17,19 +97,23 @@ pub(super) fn architecture_group_frames<'a>(
     members: impl Iterator<Item = (Option<&'a str>, Bounds)>,
     icon_size: f64,
     padding: f64,
-) -> Result<FxHashMap<&'a str, Bounds>> {
+    mut charge: impl FnMut(usize) -> Result<()>,
+) -> Result<ArchitectureGroupFrames> {
     let root = groups.len();
     if root == 0 {
-        return Ok(FxHashMap::default());
+        return Ok(ArchitectureGroupFrames::default());
     }
+    charge(root)?;
     let mut indices = FxHashMap::default();
     indices.try_reserve(root).map_err(allocation_failed)?;
-    indices.extend(
-        groups
-            .clone()
-            .enumerate()
-            .map(|(index, (id, _))| (id, index)),
-    );
+    for (index, (id, _)) in groups.clone().enumerate() {
+        charge(id.len())?;
+        if indices.insert(id, index).is_some() {
+            return Err(Error::InvalidModel {
+                message: "duplicate Architecture group ID".into(),
+            });
+        }
+    }
     let scope_count = root.saturating_add(1);
     let mut scopes = Vec::new();
     scopes
@@ -41,7 +125,8 @@ pub(super) fn architecture_group_frames<'a>(
             .and_then(|id| indices.get(id).copied())
             .unwrap_or(root)
     };
-    for (index, (_, parent)) in groups.enumerate() {
+    for (index, (_, parent)) in groups.clone().enumerate() {
+        charge(1 + parent.map_or(0, str::len))?;
         let parent = parent_index(parent);
         scopes[index].parent = parent;
         let children = &mut scopes[parent].children;
@@ -49,7 +134,15 @@ pub(super) fn architecture_group_frames<'a>(
         children.push(index);
     }
     for (parent, bounds) in members {
-        extend_bounds(&mut scopes[parent_index(parent)].bounds, bounds);
+        charge(1 + parent.map_or(0, str::len))?;
+        let members = &mut scopes[parent_index(parent)].members;
+        members.try_reserve(1).map_err(allocation_failed)?;
+        members.push(Rect::new(
+            bounds.min_x,
+            bounds.min_y,
+            bounds.max_x,
+            bounds.max_y,
+        ));
     }
 
     let mut order = Vec::new();
@@ -59,6 +152,7 @@ pub(super) fn architecture_group_frames<'a>(
     order.push(root);
     let mut cursor = 0;
     while let Some(&index) = order.get(cursor) {
+        charge(1 + scopes[index].children.len())?;
         order.extend_from_slice(&scopes[index].children);
         cursor += 1;
     }
@@ -69,66 +163,108 @@ pub(super) fn architecture_group_frames<'a>(
     }
 
     let gap = architecture_svg_group_bbox_padding_px(padding);
+    let mut has_empty = false;
     for &index in order.iter().rev() {
+        charge(1 + scopes[index].children.len() + scopes[index].members.len())?;
         let pad = if index == root { 0.0 } else { gap };
-        let mut content = scopes[index].bounds.take();
+        let mut content = scopes[index]
+            .members
+            .iter()
+            .copied()
+            .reduce(|bounds, next| bounds.union(next));
         for &child in &scopes[index].children {
             if scopes[child].anchored {
-                extend_bounds(&mut content, scopes[child].bounds.clone().unwrap());
+                include(&mut content, scopes[child].frame.unwrap());
             }
         }
         let anchored = content.is_some();
-        let mut next_x = content.as_ref().map_or(pad, |bounds| bounds.max_x + gap);
-        let row_y = content.as_ref().map_or(pad, |bounds| bounds.min_y);
-        for child_index in 0..scopes[index].children.len() {
-            let child = scopes[index].children[child_index];
-            if !scopes[child].anchored {
-                let bounds = scopes[child].bounds.as_mut().unwrap();
-                bounds.min_x = next_x;
-                bounds.max_x += next_x;
-                bounds.min_y = row_y;
-                bounds.max_y += row_y;
-                next_x = bounds.max_x + gap;
-                extend_bounds(&mut content, bounds.clone());
+        if !anchored {
+            has_empty |= index != root;
+            charge(scopes[index].children.len())?;
+            let mut next_x = pad;
+            for child_index in 0..scopes[index].children.len() {
+                let child = scopes[index].children[child_index];
+                let frame = scopes[child].frame.unwrap().with_origin((next_x, pad));
+                scopes[child].frame = Some(frame);
+                next_x = frame.x1 + gap;
+                include(&mut content, frame);
             }
         }
         scopes[index].anchored = anchored;
-        scopes[index].bounds = Some(content.map_or(
-            Bounds {
-                min_x: 0.0,
-                min_y: 0.0,
-                max_x: icon_size,
-                max_y: icon_size,
-            },
-            |bounds| Bounds {
-                min_x: bounds.min_x - pad,
-                min_y: bounds.min_y - pad,
-                max_x: bounds.max_x + pad,
-                max_y: bounds.max_y + pad,
-            },
-        ));
+        scopes[index].frame = Some(
+            content.map_or(Rect::new(0.0, 0.0, icon_size, icon_size), |frame| {
+                frame.inflate(pad, pad)
+            }),
+        );
     }
 
-    for index in order.into_iter().skip(1) {
-        let parent = scopes[index].parent;
-        if parent != root && !scopes[parent].anchored {
-            let origin = scopes[parent].bounds.as_ref().unwrap();
-            let (x, y) = (origin.min_x, origin.min_y);
-            let bounds = scopes[index].bounds.as_mut().unwrap();
-            bounds.min_x += x;
-            bounds.max_x += x;
-            bounds.min_y += y;
-            bounds.max_y += y;
+    if has_empty {
+        for &index in order.iter().rev() {
+            charge(1)?;
+            if !scopes[index].anchored {
+                continue;
+            }
+            let pad = if index == root { 0.0 } else { gap };
+            for child_index in 0..scopes[index].children.len() {
+                charge(1)?;
+                let child = scopes[index].children[child_index];
+                if scopes[child].anchored {
+                    continue;
+                }
+                let body = scopes[index].frame.unwrap();
+                let empty = scopes[child].frame.unwrap();
+                let origins = [
+                    (body.x1 + gap - pad, body.y0 + pad),
+                    (body.x0 + pad, body.y1 + gap - pad),
+                    (body.x0 + pad - gap - empty.width(), body.y0 + pad),
+                    (body.x0 + pad, body.y0 + pad - gap - empty.height()),
+                ];
+                let mut placed = None;
+                for origin in origins {
+                    let candidate = empty.with_origin(origin);
+                    if !expansion_overlaps(&scopes, root, index, candidate, gap, &mut charge)? {
+                        placed = Some(candidate);
+                        break;
+                    }
+                }
+                let placed = placed.ok_or(Error::UnsupportedLayoutConstruct {
+                    backend: "cytoscape",
+                    construct: "Architecture empty-group frame expansion blocked on all four sides",
+                })?;
+                scopes[child].frame = Some(placed);
+                grow_frames(&mut scopes, root, index, placed, gap, &mut charge)?;
+            }
         }
     }
-    let mut frames = FxHashMap::default();
-    frames.try_reserve(root).map_err(allocation_failed)?;
-    frames.extend(
-        indices
-            .into_iter()
-            .map(|(id, index)| (id, scopes[index].bounds.take().unwrap())),
-    );
-    Ok(frames)
+    for index in order.into_iter().skip(1) {
+        charge(1)?;
+        let parent = scopes[index].parent;
+        if parent != root && !scopes[parent].anchored {
+            let origin = scopes[parent].frame.unwrap().origin();
+            let frame = scopes[index].frame.unwrap();
+            scopes[index].frame = Some(frame + Vec2::new(origin.x, origin.y));
+        }
+    }
+    charge(root)?;
+    let mut bounds = FxHashMap::default();
+    bounds.try_reserve(root).map_err(allocation_failed)?;
+    for (index, (id, _)) in groups.enumerate() {
+        charge(id.len())?;
+        let frame = scopes[index].frame.unwrap();
+        let mut key = String::new();
+        key.try_reserve_exact(id.len()).map_err(allocation_failed)?;
+        key.push_str(id);
+        bounds.insert(
+            key,
+            Bounds {
+                min_x: frame.x0,
+                min_y: frame.y0,
+                max_x: frame.x1,
+                max_y: frame.y1,
+            },
+        );
+    }
+    Ok(ArchitectureGroupFrames { bounds, has_empty })
 }
 
 pub(super) fn allocation_failed(_: TryReserveError) -> Error {
@@ -140,6 +276,79 @@ pub(super) fn allocation_failed(_: TryReserveError) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn architecture_empty_subgroups_do_not_expand_into_populated_sibling_frames() {
+        let groups = [
+            ("left", None),
+            ("empty1", Some("left")),
+            ("empty2", Some("left")),
+            ("right", None),
+        ];
+        let members = [("left", 0.0), ("right", 100.0)].map(|(parent, x)| {
+            (
+                Some(parent),
+                Bounds {
+                    min_x: x,
+                    min_y: 0.0,
+                    max_x: x + 80.0,
+                    max_y: 80.0,
+                },
+            )
+        });
+        let frames =
+            architecture_group_frames(groups.into_iter(), members.into_iter(), 80.0, 0.0, |_| {
+                Ok(())
+            })
+            .unwrap();
+        let rect = |id: &str| {
+            let bounds = &frames.bounds[id];
+            kurbo::Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y)
+        };
+        let (left, right) = (rect("left"), rect("right"));
+        assert!(
+            left.intersect(right).is_zero_area(),
+            "{left:?} overlaps {right:?}"
+        );
+        let (first, second) = (rect("empty1"), rect("empty2"));
+        assert_eq!(left.union(first).union(second), left);
+        assert!(first.intersect(second).is_zero_area());
+    }
+
+    #[test]
+    fn architecture_empty_group_rejects_when_every_cardinal_expansion_is_blocked() {
+        let groups = [("middle", None), ("empty", Some("middle"))];
+        let members = [
+            (Some("middle"), 0.0, 0.0),
+            (None, 100.0, 0.0),
+            (None, 0.0, 100.0),
+            (None, -100.0, 0.0),
+            (None, 0.0, -100.0),
+        ]
+        .map(|(parent, x, y)| {
+            (
+                parent,
+                Bounds {
+                    min_x: x,
+                    min_y: y,
+                    max_x: x + 80.0,
+                    max_y: y + 80.0,
+                },
+            )
+        });
+        let error =
+            architecture_group_frames(groups.into_iter(), members.into_iter(), 80.0, 0.0, |_| {
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::UnsupportedLayoutConstruct {
+                backend: "cytoscape",
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn architecture_group_frames_handle_a_deep_empty_chain_with_a_small_stack() {
@@ -158,9 +367,10 @@ mod tests {
                     )
                 });
                 let frames =
-                    architecture_group_frames(groups, std::iter::empty(), 80.0, 40.0).unwrap();
-                let first = &frames["g0"];
-                let last = &frames[ids[DEPTH - 1].as_str()];
+                    architecture_group_frames(groups, std::iter::empty(), 80.0, 40.0, |_| Ok(()))
+                        .unwrap();
+                let first = &frames.bounds["g0"];
+                let last = &frames.bounds[ids[DEPTH - 1].as_str()];
                 assert_eq!(last.max_x - last.min_x, 80.0);
                 assert!(first.min_x < last.min_x && last.max_x < first.max_x);
                 assert!(first.min_y < last.min_y && last.max_y < first.max_y);

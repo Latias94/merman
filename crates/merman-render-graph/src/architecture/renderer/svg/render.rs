@@ -2,12 +2,14 @@ use super::super::group_frames::{allocation_failed, architecture_group_frames};
 use super::super::metrics::{
     architecture_cytoscape_child_contribution_bounds, architecture_cytoscape_child_label_bounds,
 };
-use crate::architecture::{ArchitectureCytoscapeServiceBounds, ArchitectureDiagramLayout};
+use crate::architecture::{ArchitectureCytoscapeServiceBounds, ArchitecturePreparedArtifact};
 use merman_model::families::architecture::{
     ArchitectureDiagramModel, ArchitectureNodeKind, ArchitectureNodeModel,
 };
 use merman_render_core::{
-    Bounds, Result, root_svg,
+    Bounds, Error, Result,
+    resources::OperationWorkMeter,
+    root_svg,
     svg_css::PreparedLookDefs,
     svg_output::{BoundedSvgOutput, SvgOutput, timing::RenderTimings},
     theme_svg::{
@@ -98,13 +100,16 @@ impl<'a> ArchitectureDrawingGeometry<'a> {
 }
 
 fn architecture_cytoscape_geometry<'a>(
-    layout: &ArchitectureDiagramLayout,
+    artifact: &ArchitecturePreparedArtifact,
     model: &'a ArchitectureDiagramModel,
     node_xy: &rustc_hash::FxHashMap<&'a str, (f64, f64)>,
     settings: &ArchitectureRenderSettings,
     text_measurer: &dyn merman_render_core::text::TextMeasurer,
     mut classic_bounds: Option<&mut Option<Bounds>>,
+    work_meter: &OperationWorkMeter,
 ) -> Result<ArchitectureDrawingGeometry<'a>> {
+    let cached_frames = artifact.fcose_group_frames();
+    let needs_members = cached_frames.is_none() && !model.groups.is_empty();
     let icon_size_px = settings.icon_size_px;
     let padding_px = settings.padding_px;
     let arch_font_size_px = settings.arch_font_size_px;
@@ -119,29 +124,35 @@ fn architecture_cytoscape_geometry<'a>(
         &str,
         &ArchitectureCytoscapeServiceBounds,
     > = rustc_hash::FxHashMap::default();
-    cached_service_bounds_by_id
-        .try_reserve(layout.cytoscape_service_bounds.len())
-        .map_err(allocation_failed)?;
-    for bounds in &layout.cytoscape_service_bounds {
-        cached_service_bounds_by_id.insert(bounds.id.as_str(), bounds);
-    }
-
     let mut members = Vec::new();
-    members
-        .try_reserve_exact(model.nodes.len())
-        .map_err(allocation_failed)?;
+    if needs_members {
+        let service_bounds = &artifact.layout().cytoscape_service_bounds;
+        work_meter.charge_emit_work(service_bounds.len())?;
+        cached_service_bounds_by_id
+            .try_reserve(service_bounds.len())
+            .map_err(allocation_failed)?;
+        for bounds in service_bounds {
+            cached_service_bounds_by_id.insert(bounds.id.as_str(), bounds);
+        }
+        members
+            .try_reserve_exact(model.nodes.len())
+            .map_err(allocation_failed)?;
+    }
     for svc in model
         .nodes
         .iter()
         .filter(|node| node.node_type == ArchitectureNodeKind::Service)
     {
-        if !classic && svc.in_group.is_none() {
+        if !classic && !needs_members {
             continue;
         }
         let (x, y) = node_xy.get(svc.id.as_str()).copied().unwrap_or((0.0, 0.0));
         let icon_bounds = bounds_from_rect(x, y, icon_size_px, icon_size_px);
         if let Some(bounds) = classic_bounds.as_deref_mut() {
             extend_bounds(bounds, icon_bounds.clone());
+        }
+        if !needs_members {
+            continue;
         }
         let parent = svc.in_group.as_deref();
         let bounds = if parent.is_none() {
@@ -183,34 +194,56 @@ fn architecture_cytoscape_geometry<'a>(
         if let Some(bounds) = classic_bounds.as_deref_mut() {
             extend_bounds(bounds, b.clone());
         }
-        members.push((junction.in_group.as_deref(), b));
+        if needs_members {
+            members.push((junction.in_group.as_deref(), b));
+        }
     }
 
-    let groups = model
-        .groups
-        .iter()
-        .map(|group| (group.id.as_str(), group.in_group.as_deref()));
-    let frames = architecture_group_frames(groups, members.into_iter(), icon_size_px, padding_px)?;
+    let fallback_frames;
+    let frames = if let Some(cached) = cached_frames {
+        cached
+    } else {
+        fallback_frames = architecture_group_frames(
+            model
+                .groups
+                .iter()
+                .map(|group| (group.id.as_str(), group.in_group.as_deref())),
+            members.into_iter(),
+            icon_size_px,
+            padding_px,
+            |units| Ok(work_meter.charge_emit_work(units)?),
+        )?;
+        &fallback_frames.bounds
+    };
+    if frames.len() != model.groups.len() {
+        return Err(Error::InvalidModel {
+            message: "prepared Architecture group frame count does not match the model".into(),
+        });
+    }
 
     let mut group_rects = Vec::new();
     group_rects
         .try_reserve_exact(model.groups.len())
         .map_err(allocation_failed)?;
     for g in &model.groups {
-        if let Some(b) = frames.get(g.id.as_str()) {
-            group_rects.push(GroupRect {
-                id: g.id.as_str(),
-                parent: g.in_group.as_deref(),
-                x: b.min_x,
-                y: b.min_y,
-                w: (b.max_x - b.min_x).max(1.0),
-                h: (b.max_y - b.min_y).max(1.0),
-                icon: g.icon.as_deref(),
-                title: g.title.as_deref(),
-            });
-            if let Some(bounds) = classic_bounds.as_deref_mut() {
-                extend_bounds(bounds, b.clone());
-            }
+        work_meter.charge_emit_work(g.id.len())?;
+        let b = frames
+            .get(g.id.as_str())
+            .ok_or_else(|| Error::InvalidModel {
+                message: "prepared Architecture group frame is missing from the model".into(),
+            })?;
+        group_rects.push(GroupRect {
+            id: g.id.as_str(),
+            parent: g.in_group.as_deref(),
+            x: b.min_x,
+            y: b.min_y,
+            w: (b.max_x - b.min_x).max(1.0),
+            h: (b.max_y - b.min_y).max(1.0),
+            icon: g.icon.as_deref(),
+            title: g.title.as_deref(),
+        });
+        if let Some(bounds) = classic_bounds.as_deref_mut() {
+            extend_bounds(bounds, b.clone());
         }
     }
     Ok(ArchitectureDrawingGeometry {
@@ -312,12 +345,13 @@ pub fn render_architecture_diagram_svg_typed_with_config(
             .work_meter
             .charge_emit_work(model.nodes.len().saturating_add(model.groups.len()))?;
         architecture_cytoscape_geometry(
-            layout,
+            artifact,
             model,
             &node_xy,
             &settings,
             text_measurer,
             viewport.classic_bounds(),
+            options.work_meter,
         )
     };
     #[cfg(feature = "layout-shoal")]

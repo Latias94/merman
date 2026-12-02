@@ -111,6 +111,11 @@ impl CardGridOptions {
         ]
     }
 
+    fn limit_columns(&mut self, limit: usize) {
+        self.card_columns = Some(self.card_columns.unwrap_or(limit).min(limit));
+        self.boundary_columns = Some(self.boundary_columns.unwrap_or(limit).min(limit));
+    }
+
     /// Allows automatic natural rows to flank a single leaf boundary when it saves space.
     pub fn compact_mixed_scopes(mut self, compact: bool) -> Self {
         self.compact_mixed_scopes = compact;
@@ -142,19 +147,29 @@ pub fn layout_with_hints(
     hints: CardGridOptions,
     control: &mut impl WorkControl,
 ) -> Result<LayoutGeometry, LayoutError> {
-    let CardGridLayout::Placed(geometry) = layout(graph, options, hints, false, control)? else {
+    let CardGridLayout::Placed(candidate) = layout(graph, options, hints, false, control)? else {
         unreachable!("port span checks are disabled")
     };
-    Ok(geometry)
+    Ok(candidate.geometry)
+}
+
+#[doc(hidden)]
+pub struct CardGridCandidate {
+    pub geometry: LayoutGeometry,
+    pub painted_width: f64,
 }
 
 /// Result of laying out renderer-owned card contours.
 #[doc(hidden)]
 pub enum CardGridLayout {
-    Placed(LayoutGeometry),
+    Placed(CardGridCandidate),
     /// The owner must remeasure these cards before routing. Width is the usable top/bottom
     /// port span, and height is the usable left/right port span.
-    NeedsPortSpan(Vec<(NodeId, Size)>),
+    NeedsPortSpan {
+        spans: Vec<(NodeId, Size)>,
+        retry: CardGridOptions,
+        wider: Option<CardGridCandidate>,
+    },
 }
 
 /// Lays out cards, returning any missing port spans to the contour owner before routing.
@@ -200,7 +215,7 @@ fn layout(
     let mut edges = reserve_batch(projections.len(), &mut work)?;
     let mut retry = CongestionRetry::default();
     let max_width = fit_width_target(options);
-    let mut best: Option<(f64, LayoutOutput)> = None;
+    let mut best: Option<CardGridCandidate> = None;
     let mut last_unroutable: Option<LayoutError> = None;
     loop {
         let place::Placement {
@@ -274,13 +289,19 @@ fn layout(
                     };
                     if width <= max_width {
                         work.finish()?;
-                        return Ok(CardGridLayout::Placed(drawing.into()));
+                        return Ok(CardGridLayout::Placed(CardGridCandidate {
+                            geometry: drawing.into(),
+                            painted_width: width,
+                        }));
                     }
                     if best
                         .as_ref()
-                        .is_none_or(|(narrowest, _)| width < *narrowest)
+                        .is_none_or(|candidate| width < candidate.painted_width)
                     {
-                        best = Some((width, drawing));
+                        best = Some(CardGridCandidate {
+                            geometry: drawing.into(),
+                            painted_width: width,
+                        });
                     }
                 }
                 Err(error) => {
@@ -307,22 +328,27 @@ fn layout(
                     }
                 }
             }
-        } else if best.is_none() {
+        } else {
+            if best.is_some() {
+                hints.limit_columns(columns);
+            }
             work.finish()?;
-            return Ok(CardGridLayout::NeedsPortSpan(needs));
+            return Ok(CardGridLayout::NeedsPortSpan {
+                spans: needs,
+                retry: hints,
+                wider: best,
+            });
         }
         if columns <= 1 {
-            let Some((_, drawing)) = best else {
+            let Some(candidate) = best else {
                 return Err(last_unroutable.expect(
                     "narrowing ended with neither a routed layout nor an unroutable error",
                 ));
             };
             work.finish()?;
-            return Ok(CardGridLayout::Placed(drawing.into()));
+            return Ok(CardGridLayout::Placed(candidate));
         }
-        let limit = columns - 1;
-        hints.card_columns = Some(hints.card_columns.unwrap_or(limit).min(limit));
-        hints.boundary_columns = Some(hints.boundary_columns.unwrap_or(limit).min(limit));
+        hints.limit_columns(columns - 1);
         retry.reset(&mut work)?;
     }
 }

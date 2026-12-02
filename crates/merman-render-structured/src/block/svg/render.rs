@@ -1,4 +1,4 @@
-use std::{borrow::Cow, fmt::Write as _};
+use std::{borrow::Cow, collections::HashSet, fmt::Write as _};
 
 use base64::Engine as _;
 use kurbo::Rect;
@@ -28,7 +28,7 @@ use merman_render_core::{
     svg_output::{BoundedSvgOutput, SvgOutput, XmlTextOutput},
     text::{literal_label::flowchart_non_markdown_svg_plain_text, svg_label as label},
     theme_svg::viewport::ViewportSolver,
-    xml::{escape_attr, escape_attr_into},
+    xml::{escape_attr, escape_attr_into, is_xml_1_0_char},
 };
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::{
@@ -69,6 +69,30 @@ fn union_block_bounds(bounds: &mut (f64, f64, f64, f64), candidate: (f64, f64, f
     bounds.1 = bounds.1.min(candidate.1);
     bounds.2 = bounds.2.max(candidate.2);
     bounds.3 = bounds.3.max(candidate.3);
+}
+
+fn charge_polygon(
+    shape: &BlockShapeGeometry,
+    passes: usize,
+    meter: &OperationWorkMeter,
+) -> Result<()> {
+    if let BlockShapeBoundary::Polygon { points, .. } = &shape.boundary {
+        meter.charge_emit_work(points.len().saturating_mul(passes))?;
+    }
+    Ok(())
+}
+
+fn serialized_local_id(id: &str) -> Result<Cow<'_, str>> {
+    let Some((start, _)) = id.char_indices().find(|&(_, ch)| !is_xml_1_0_char(ch)) else {
+        return Ok(Cow::Borrowed(id));
+    };
+    let mut normalized = String::new();
+    normalized
+        .try_reserve_exact(id.len())
+        .map_err(super::super::allocation_failed)?;
+    normalized.push_str(&id[..start]);
+    normalized.extend(id[start..].chars().filter(|&ch| is_xml_1_0_char(ch)));
+    Ok(Cow::Owned(normalized))
 }
 
 enum BlockViewport<'a> {
@@ -552,28 +576,25 @@ pub fn render_block_diagram_svg_model_with_route_paint(
     // Mermaid derives Block's root viewport from the rendered node group (`getBBox()`), not the
     // grid slots used during layout.  Use the shared shape geometry so circles, arrows, and
     // slanted shapes that extend beyond their slots remain inside the root viewBox.
-    let legacy_rendered_bounds = || {
+    let legacy_rendered_bounds = || -> Result<_> {
         layout
             .shape_geometries
             .iter()
-            .map(BlockShapeGeometry::rendered_extents)
-            .fold(None, |bounds: Option<(f64, f64, f64, f64)>, extents| {
-                Some(match bounds {
-                    None => extents,
-                    Some((min_x, min_y, max_x, max_y)) => (
-                        min_x.min(extents.0),
-                        min_y.min(extents.1),
-                        max_x.max(extents.2),
-                        max_y.max(extents.3),
-                    ),
-                })
+            .try_fold(None, |bounds: Option<_>, geometry| -> Result<_> {
+                charge_polygon(geometry, 1, options.work_meter)?;
+                let extents = geometry.rendered_extents();
+                let mut bounds = bounds.unwrap_or(extents);
+                union_block_bounds(&mut bounds, extents);
+                Ok(Some(bounds))
             })
-            .unwrap_or((
-                layout_bounds.min_x,
-                layout_bounds.min_y,
-                layout_bounds.max_x,
-                layout_bounds.max_y,
-            ))
+            .map(|bounds| {
+                bounds.unwrap_or((
+                    layout_bounds.min_x,
+                    layout_bounds.min_y,
+                    layout_bounds.max_x,
+                    layout_bounds.max_y,
+                ))
+            })
     };
 
     let mut out = BoundedSvgOutput::new(options.work_meter);
@@ -612,6 +633,27 @@ pub fn render_block_diagram_svg_model_with_route_paint(
                 .map(|(&index, edge)| (edge.id.as_str(), index)),
         );
     }
+    let mut used_local_ids = HashSet::<Cow<'_, str>>::new();
+    used_local_ids
+        .try_reserve(layout.nodes.len().saturating_add(layout.edges.len()))
+        .map_err(super::super::allocation_failed)?;
+    let depth_style = native
+        .filter(|style| !matches!(style.elevation, merman_theme_contract::v2::Elevation::Flat));
+    let is_definition_id = |id: &str| {
+        node_theme
+            .look_defs
+            .as_ref()
+            .is_some_and(|defs| defs.defines_local_id(id, true))
+            || (depth_style.is_some()
+                && id
+                    .strip_prefix("block-depth-")
+                    .and_then(|id| id.split_once("-merman-depth-"))
+                    .is_some_and(|(node, layer)| {
+                        node.parse::<usize>()
+                            .is_ok_and(|node| node < layout.nodes.len())
+                            && layer.parse::<usize>().is_ok()
+                    }))
+    };
     options.checkpoint_emit()?;
     out.push_str("<style>");
     out.checkpoint()?;
@@ -651,7 +693,7 @@ pub fn render_block_diagram_svg_model_with_route_paint(
     let mut viewport = if native_paint {
         BlockViewport::Paint(ViewportSolver::new(options.work_meter))
     } else {
-        BlockViewport::Compatibility(legacy_rendered_bounds())
+        BlockViewport::Compatibility(legacy_rendered_bounds()?)
     };
     let mut legacy_marker_bounds: Option<(f64, f64, f64, f64)> = None;
     let mut has_rough_path = false;
@@ -659,12 +701,11 @@ pub fn render_block_diagram_svg_model_with_route_paint(
     let css_stroke_width = node_theme.edge_stroke_width_px.map(f64::abs).unwrap_or(1.0);
     let default_node_stroke_width = typography_theme.default_node_stroke_width();
 
-    if let Some(style) = native
-        && !matches!(style.elevation, merman_theme_contract::v2::Elevation::Flat)
-    {
+    if let Some(style) = depth_style {
         let mut depth_filters = merman_render_core::theme_svg::elevation::DepthFilters::default();
         for (index, geometry) in layout.shape_geometries.iter().enumerate() {
             options.checkpoint_emit()?;
+            charge_polygon(geometry, 2, options.work_meter)?;
             let id = format!("{diagram_id}-block-depth-{index}");
             if let Some(bounds) = super::native::write_node_depth(
                 &mut out,
@@ -739,20 +780,28 @@ pub fn render_block_diagram_svg_model_with_route_paint(
                 .map_err(|_| Error::LayoutAllocationFailed { backend: "block" })?;
             surface_layers.push(surface);
         }
-        let disambiguated = if !options.shoal
+        options.work_meter.charge_emit_work(n.id.len())?;
+        let node_id = if options.shoal {
+            Cow::Borrowed(n.id.as_str())
+        } else {
+            serialized_local_id(&n.id)?
+        };
+        let rename = !options.shoal
             && (!std::ptr::eq(shape_geometries_by_id[n.id.as_str()], geometry)
-                || node_theme
-                    .look_defs
-                    .as_ref()
-                    .is_some_and(|defs| defs.defines_local_id(&n.id, true)))
-        {
-            Some(available_local_svg_id(
+                || is_definition_id(&node_id)
+                || used_local_ids.contains(node_id.as_ref()));
+        let local_id = if options.shoal {
+            Cow::Owned(format!("block-node-{node_index}"))
+        } else if rename {
+            Cow::Owned(available_local_svg_id(
                 format!("block-node-{node_index}"),
                 shape_geometries_by_id
                     .len()
                     .saturating_add(layout.edges.len()),
                 |id| {
-                    shape_geometries_by_id.contains_key(id)
+                    used_local_ids.contains(id)
+                        || is_definition_id(id)
+                        || shape_geometries_by_id.contains_key(id)
                         || id
                             .strip_prefix(diagram_id.semantic_str())
                             .and_then(|suffix| suffix.strip_prefix('-'))
@@ -761,15 +810,11 @@ pub fn render_block_diagram_svg_model_with_route_paint(
                 options.work_meter,
             )?)
         } else {
-            None
+            node_id
         };
-        let mut id_attr = if options.shoal {
-            format!(r#" id="{diagram_id}-block-node-{node_index}""#)
-        } else {
-            let id = disambiguated.as_deref().unwrap_or(&n.id);
-            format!(r#" id="{}""#, escape_attr(&dom_id(diagram_id, id)))
-        };
-        if options.shoal || disambiguated.is_some() {
+        let mut id_attr = format!(r#" id="{}""#, escape_attr(&dom_id(diagram_id, &local_id)));
+        used_local_ids.insert(local_id);
+        if options.shoal || rename {
             let _ = write!(
                 id_attr,
                 r#" data-et="node" data-id="{}""#,
@@ -800,11 +845,13 @@ pub fn render_block_diagram_svg_model_with_route_paint(
         out.push('>');
 
         let sketch = if hand_drawn_shapes {
+            charge_polygon(geometry, 2, options.work_meter)?;
             super::native::hand_drawn_shape_path(geometry, &hand_drawn_seed, options)?
         } else {
             None
         };
         if native_paint {
+            charge_polygon(geometry, 1, options.work_meter)?;
             let (x0, y0, x1, y1) = geometry.rendered_extents();
             let body = Rect::new(x0, y0, x1, y1);
             let body = if let Some(rough) = &sketch {
@@ -1001,9 +1048,10 @@ pub fn render_block_diagram_svg_model_with_route_paint(
             ) => {
                 let odd_shape =
                     !native_paint && matches!(node.block_type, "odd" | "rect_left_inv_arrow");
+                charge_polygon(geometry, 1 + usize::from(odd_shape), options.work_meter)?;
                 let rough_emitted = if odd_shape {
-                    let points_as_tuples: Vec<(f64, f64)> =
-                        points.iter().map(|point| (point.x, point.y)).collect();
+                    let mut points_as_tuples = super::super::try_vec(points.len())?;
+                    points_as_tuples.extend(points.iter().map(|point| (point.x, point.y)));
                     let path_data = closed_path_d_from_points(&points_as_tuples);
                     emit_rough_paths(
                         &mut out,
@@ -1369,17 +1417,33 @@ pub fn render_block_diagram_svg_model_with_route_paint(
             base64::engine::general_purpose::STANDARD.encode(json_stringify_points(points));
         let thickness = e.thickness.as_str();
         let pattern = e.pattern.as_str();
-        let (path_id, data_id) =
-            if options.shoal || edge_ids.get(e.id.as_str()) != Some(&edge_index) {
-                (
-                    format!("{diagram_id}-block-edge-{edge_index}"),
-                    Cow::Borrowed(e.id.as_str()),
-                )
-            } else {
-                let data_id = dom_id(diagram_id, &e.id);
-                let path_id = dom_id(diagram_id, &data_id);
-                (path_id, Cow::Owned(data_id))
-            };
+        let classic_id = if !options.shoal && edge_ids.get(e.id.as_str()) == Some(&edge_index) {
+            options
+                .work_meter
+                .charge_emit_work(e.id.len().saturating_add(diagram_id.semantic_str().len()))?;
+            Some(dom_id(diagram_id, &serialized_local_id(&e.id)?))
+        } else {
+            None
+        };
+        let is_occupied = |id: &str| used_local_ids.contains(id) || is_definition_id(id);
+        let local_id = if let Some(id) = &classic_id {
+            (!is_occupied(id))
+                .then(|| super::super::try_string(id))
+                .transpose()?
+        } else {
+            None
+        };
+        let local_id = match local_id {
+            Some(id) => id,
+            None => available_local_svg_id(
+                format!("block-edge-{edge_index}"),
+                used_local_ids.len(),
+                is_occupied,
+                options.work_meter,
+            )?,
+        };
+        let path_id = dom_id(diagram_id, &local_id);
+        let data_id = classic_id.map_or(Cow::Borrowed(e.id.as_str()), Cow::Owned);
         #[cfg(feature = "layout-shoal")]
         let (cutout_id, shaft_markers, separate_markers) = {
             let mut shaft_markers = marker_references;
@@ -1410,7 +1474,13 @@ pub fn render_block_diagram_svg_model_with_route_paint(
                 if holes.is_empty() {
                     None
                 } else {
-                    let id = format!("{path_id}-label-cutout");
+                    let cutout_name = available_local_svg_id(
+                        format!("{local_id}-label-cutout"),
+                        used_local_ids.len(),
+                        |id| used_local_ids.contains(id) || is_definition_id(id),
+                        options.work_meter,
+                    )?;
+                    let id = dom_id(diagram_id, &cutout_name);
                     cutout::write_defs(
                         &mut out,
                         &id,
@@ -1419,6 +1489,10 @@ pub fn render_block_diagram_svg_model_with_route_paint(
                         &holes,
                         options.work_meter,
                     )?;
+                    used_local_ids
+                        .try_reserve(2)
+                        .map_err(super::super::allocation_failed)?;
+                    used_local_ids.insert(Cow::Owned(cutout_name));
                     Some(id)
                 }
             } else {
@@ -1428,6 +1502,7 @@ pub fn render_block_diagram_svg_model_with_route_paint(
         };
         #[cfg(not(feature = "layout-shoal"))]
         let shaft_markers = marker_references;
+        used_local_ids.insert(Cow::Owned(local_id));
         if let Some(color) = shaft_outline {
             options.work_meter.charge_emit_work(d.len().div_ceil(16))?;
             let _ = write!(

@@ -4,6 +4,7 @@ use super::{
     RouteClearance, SIDES, Terminal, WallSearch, across_coordinate, contact_work, intersects,
     knot_point, label_box, label_clears_markers, normal,
 };
+use merman_render_structured::block::{block_frame_inset, resolve_block_root};
 
 pub(super) struct Ancestry {
     ranges: Vec<[usize; 2]>,
@@ -88,18 +89,9 @@ pub(super) fn ancestry(
     let mut ranges = work.try_filled(body_count, [0; 2])?;
     let mut parent = work.try_filled(body_count, None)?;
     let mut depth = work.try_filled(body_count, 0u32)?;
-    let Some(root) = model.root.or_else(|| {
-        model
-            .blocks_flat
-            .iter()
-            .position(|block| block.id == "root" && block.block_type == "composite")
-    }) else {
-        return Ok(Ancestry {
-            ranges,
-            parent,
-            depth,
-        });
-    };
+    let root = resolve_block_root(model).ok_or_else(|| crate::Error::InvalidModel {
+        message: "missing block root composite".into(),
+    })?;
     enum Frame {
         Enter(usize),
         Exit(Option<usize>),
@@ -120,7 +112,11 @@ pub(super) fn ancestry(
             }
             Frame::Exit(None) => {}
             Frame::Enter(index) => {
-                let block = &model.blocks_flat[index];
+                let block = model
+                    .block(index)
+                    .ok_or_else(|| crate::Error::InvalidModel {
+                        message: format!("invalid Block ancestry record {index}"),
+                    })?;
                 let additional = work.checked_add(1, block.children.len())?;
                 work.charge_adapter(additional)?;
                 let body = record_bodies[index].map(|body| body as usize);
@@ -165,7 +161,7 @@ pub(super) fn frame(shape: &BlockShapeGeometry, rect: Rect, margin: f64) -> Rect
     };
     // Inset the routing rectangle into the rounded corners. The flat outer
     // contact and its lead connect this rectangle to the painted boundary.
-    let inset = (1.0 - std::f64::consts::FRAC_1_SQRT_2) * radius + margin;
+    let inset = block_frame_inset(radius, margin);
     rect.inflate(-inset, -inset)
 }
 

@@ -25,6 +25,15 @@ pub struct BlockDiagramLayout {
     pub bounds: Option<Bounds>,
 }
 
+#[doc(hidden)]
+pub fn resolve_block_root(model: &BlockDiagramRenderModel) -> Option<usize> {
+    let is_root = |block: &super::BlockNode| block.id == "root" && block.block_type == "composite";
+    model
+        .root
+        .filter(|&index| model.block(index).is_some_and(is_root))
+        .or_else(|| model.blocks_flat.iter().position(is_root))
+}
+
 pub(super) fn preparation_signature(
     model: &BlockDiagramRenderModel,
     layout: &BlockDiagramLayout,
@@ -120,6 +129,9 @@ pub(super) fn preparation_signature(
             .hash(&mut signature);
         node.label_width.map(f64::to_bits).hash(&mut signature);
         node.label_height.map(f64::to_bits).hash(&mut signature);
+        if let super::BlockShapeBoundary::Polygon { points, .. } = &shape.boundary {
+            work.charge_work(points.len(), phase)?;
+        }
         let (left, top, right, bottom) = shape.rendered_extents();
         [left, top, right, bottom]
             .map(f64::to_bits)

@@ -107,6 +107,37 @@ fn render_source(source: &str) -> String {
         .to_owned()
 }
 
+#[test]
+fn architecture_fcose_bottom_loop_viewport_includes_later_bold_ink() {
+    let svg = render_source(
+        "%%{init: {\"architecture\": {\"padding\": 0, \"numIter\": 1}}}%%\n\
+         architecture-beta\nservice api(server)\napi:B -[first<br/>**last**]-> B:api\n",
+    );
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let label = document
+        .descendants()
+        .find(|node| node.has_tag_name("tspan") && node.attribute("font-weight") == Some("bold"))
+        .unwrap();
+    assert_eq!(label.text(), Some("last"));
+    let transform: svgtypes::Transform = label
+        .ancestors()
+        .find_map(|node| node.attribute("transform"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let view: svgtypes::ViewBox = document
+        .root_element()
+        .attribute("viewBox")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let ink_bottom = transform.f + 16.0 * 1.1 - 12.0 + 48.0;
+    assert!(
+        view.y + view.h >= ink_bottom - 1e-6,
+        "{view:?} clips {ink_bottom}"
+    );
+}
+
 fn assert_service_title_viewport(
     title: &str,
     expected_rows: &[&[(&str, &str, &str)]],

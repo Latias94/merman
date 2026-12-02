@@ -446,6 +446,78 @@ UpdateElementStyle(inner, $bgColor="#445566")
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn c4_shoal_transparent_theme_canvas_matches_an_explicit_override() {
+    use merman_render::theme::Color;
+
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br#"{"schema_version":2,"extends":"studio","roles":{"canvas":"transparent"}}"#,
+            None,
+        )
+        .unwrap();
+    let source = r#"---
+config:
+  layout: shoal
+  c4:
+    c4ShapePadding: 0
+    c4ShapeMargin: 0
+    width: 22
+    systemFontSize: 3
+---
+C4Context
+System(a, "A")
+System(b, "B")
+BiRel(a, b, "")
+BiRel(b, a, "")
+Rel(b, b, "")
+"#;
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let render = |explicit| {
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+            .unwrap();
+        let session = if explicit {
+            session.with_canvas_background(Color::TRANSPARENT)
+        } else {
+            session
+        };
+        let artifact = family::prepare(
+            parsed.presentation(),
+            &LayoutOptions::headless_svg_defaults(),
+            session,
+        )
+        .unwrap();
+        let layout = artifact.layout_json().unwrap()["layout"]["C4Diagram"].clone();
+        let svg = artifact
+            .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+            .unwrap();
+        let document = roxmltree::Document::parse(svg.svg()).unwrap();
+        let viewport = document
+            .root_element()
+            .attribute("viewBox")
+            .unwrap()
+            .to_owned();
+        let paths = document
+            .descendants()
+            .filter(|node| node.attribute("data-et") == Some("edge"))
+            .map(|edge| edge.attribute("d").unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(paths.len(), 3);
+        assert!(
+            document
+                .descendants()
+                .any(|node| node.attribute("class") == Some("c4-relation-outline"))
+        );
+        (layout, viewport, paths)
+    };
+    assert_eq!(render(false), render(true));
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn c4_transparent_shoal_relations_keep_contrast_and_authored_paint() {
     use kurbo::{Point, Rect, Vec2};
     use merman_render::text::{DeterministicTextMeasurer, TextMeasurer};
@@ -1578,6 +1650,42 @@ UpdateRelStyle(computer, gradient, $lineColor="#1144AA")
                 .count(),
             5
         );
+    }
+}
+
+#[test]
+fn c4_forward_parent_aliases_cannot_capture_internal_boundary_records() {
+    let source = "C4Context\n\
+                  System(app, \"App\")\n\
+                  UpdateElementStyle(app, $parentBoundary=\"\u{0}1\")\n\
+                  Boundary(decoy, \"Decoy\") {\n\
+                  System(bystander, \"Bystander\")\n\
+                  }\n";
+    for prefix in c4_layout_prefixes() {
+        let missing = format!("{prefix}{source}");
+        assert!(matches!(
+            try_render_c4_svg_with_resource_policy(
+                &missing,
+                RenderResourcePolicy::unbounded_for_trusted_input()
+            ),
+            Err(merman_render::Error::InvalidModel { message })
+                if message.contains("missing parent boundary for shape record 0")
+        ));
+
+        let declared = format!(
+            "{missing}Boundary(\"\u{0}1\", \"Actual parent\") {{\nSystem(anchor, \"Anchor\")\n}}\n"
+        );
+        let layout = layout_c4_with_options(&declared, &LayoutOptions::headless_svg_defaults());
+        let [_, decoy, owner] = layout.boundaries.as_slice() else {
+            panic!("expected two explicit boundaries");
+        };
+        assert_eq!(decoy.alias, "decoy");
+        assert_eq!(owner.alias, "\u{0}1");
+        let shape = &layout.shapes[0];
+        assert_eq!(shape.parent_boundary, "\u{0}2");
+        assert!(shape.x >= owner.x && shape.y >= owner.y);
+        assert!(shape.x + shape.width <= owner.x + owner.width + 1e-6);
+        assert!(shape.y + shape.height <= owner.y + owner.height + 1e-6);
     }
 }
 
@@ -3899,6 +4007,69 @@ fn c4_svg_preserves_db_accessibility_text() {
 }
 
 #[test]
+fn c4_default_boundary_titles_choose_one_ink_for_both_transparent_canvas_hosts() {
+    use merman_render::theme::Color;
+
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br#"{"schema_version":2,"extends":"paper","roles":{"canvas":"transparent"}}"#,
+            None,
+        )
+        .unwrap();
+    let body = r##"C4Context
+Boundary(outer, "Outer") {
+  Boundary(inner, "Inner") {
+    System(app, "App")
+  }
+}
+UpdateElementStyle(outer, $bgColor="SURFACE")
+UpdateElementStyle(inner, $bgColor="transparent")
+"##;
+    for prefix in c4_layout_prefixes() {
+        for (surface, needs_plate) in [("#000000ee", false), ("transparent", true)] {
+            let source = format!("{prefix}{}", body.replace("SURFACE", surface));
+            let parsed = MermaidEngine::new()
+                .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+                .unwrap()
+                .unwrap();
+            let session = RenderEnvironment::deterministic()
+                .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+                .unwrap();
+            let svg = family::prepare(
+                parsed.presentation(),
+                &LayoutOptions::headless_svg_defaults(),
+                session,
+            )
+            .unwrap()
+            .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+            .unwrap();
+            let document = roxmltree::Document::parse(svg.svg()).unwrap();
+            let inner = document
+                .descendants()
+                .find(|node| node.has_tag_name("text") && svg_text_content(*node) == "Inner")
+                .unwrap();
+            let ink = Color::parse(inner.attribute("fill").unwrap()).unwrap();
+            let plate = inner
+                .parent_element()
+                .unwrap()
+                .children()
+                .find(|node| node.attribute("class") == Some("c4-boundary-title-background"));
+            assert_eq!(plate.is_some(), needs_plate, "{prefix}{surface}");
+            if !needs_plate {
+                assert_eq!(ink, Color::rgb(255, 255, 255));
+            }
+            for host in [Color::rgb(0, 0, 0), Color::rgb(255, 255, 255)] {
+                let backdrop = plate.map_or_else(
+                    || Color::parse(surface).unwrap().composite(host, 1.0),
+                    |plate| Color::parse(plate.attribute("fill").unwrap()).unwrap(),
+                );
+                assert!(ink.contrast(backdrop) >= 4.5, "{prefix}{surface} on {host}");
+            }
+        }
+    }
+}
+
+#[test]
 fn c4_nested_boundary_text_uses_all_ancestors_unless_ink_is_authored() {
     use merman_render::theme::Color;
 
@@ -3983,6 +4154,102 @@ UpdateElementStyle(explicit, $bgColor="none", $fontColor="#f59e0b")
             }
             assert_eq!(ink("Authored Title"), "#f59e0b");
         }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+const C4_TINY_FIT_WIDTH_CARDS: &str = r#"---
+config:
+  layout: shoal
+  c4:
+    diagramMarginX: 0
+    c4ShapePadding: 0
+    width: 20
+    systemFontSize: 2
+---
+C4Context
+UpdateLayoutConfig($c4ShapeInRow="2")
+System(a, "A")
+System(b, "B")
+BiRel(a, b, "")
+BiRel(b, a, "")
+Rel(b, b, "")
+"#;
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn c4_shoal_fit_width_retries_a_narrower_card_grid_that_needs_port_growth() {
+    let natural = layout_c4_with_options(
+        C4_TINY_FIT_WIDTH_CARDS,
+        &LayoutOptions::headless_svg_defaults(),
+    );
+    let natural_width = natural.width;
+    assert_eq!(natural.shapes[0].y, natural.shapes[1].y);
+    assert!(natural_width > 120.0, "natural width was {natural_width}");
+
+    let options = LayoutOptions::headless_svg_defaults()
+        .with_adaptation(merman_render::LayoutAdaptation::FitWidth)
+        .with_container_size(120.0, 600.0);
+    let layout = layout_c4_with_options(C4_TINY_FIT_WIDTH_CARDS, &options);
+    let [first, second] = layout.shapes.as_slice() else {
+        panic!("expected two cards");
+    };
+    assert!(first.y + first.height < second.y, "{layout:?}");
+    assert!(first.width > natural.shapes[0].width);
+    assert!(second.width > natural.shapes[1].width);
+    assert!(layout.width <= 120.0, "layout width was {}", layout.width);
+    assert_eq!(layout.rels.len(), 3);
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn c4_shoal_fit_width_restores_the_wider_candidate_when_port_growth_cannot_fit() {
+    use merman_model::{
+        OperationControl,
+        presentation::{PresentationContext, PresentationDiagram, RenderSemanticModel},
+        resources::InputResourcePolicy,
+    };
+
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(C4_TINY_FIT_WIDTH_CARDS, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let presentation = parsed.presentation();
+    let RenderSemanticModel::C4(model) = presentation.model() else {
+        panic!("expected a C4 model");
+    };
+    let mut model = model.clone();
+    let relation = model.rels[0].clone();
+    model.rels.extend(std::iter::repeat_n(relation, 14));
+    let prepare = |model, options: &LayoutOptions| {
+        let input = PresentationDiagram::try_from_frozen(
+            presentation.metadata().clone(),
+            RenderSemanticModel::C4(model),
+            PresentationContext::None,
+            &InputResourcePolicy::default(),
+            &OperationControl::new(),
+        )
+        .unwrap()
+        .unwrap();
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let artifact = family::prepare(&input, options, session).unwrap();
+        artifact.layout_json().unwrap()["layout"]["C4Diagram"].clone()
+    };
+    let fit = |width| {
+        LayoutOptions::headless_svg_defaults()
+            .with_adaptation(merman_render::LayoutAdaptation::FitWidth)
+            .with_container_size(width, 600.0)
+    };
+    let wide = prepare(model.clone(), &fit(150.0));
+    let fallback = prepare(model.clone(), &fit(120.0));
+    model.layout.c4_shape_in_row = 1.0;
+    let narrow = prepare(model, &fit(120.0));
+
+    let wide_width = wide["width"].as_f64().unwrap();
+    assert!(wide_width > 120.0);
+    assert!(narrow["width"].as_f64().unwrap() > wide_width);
+    for field in ["width", "shapes", "rels"] {
+        assert_eq!(fallback[field], wide[field], "{field}");
     }
 }
 

@@ -5,7 +5,9 @@ use super::{
     prepare_c4_legacy_text,
 };
 use super::{
-    C4BoundaryLayout, C4DiagramLayout, C4ImageLayout, C4RelLayout, C4ShapeLayout, C4TextBlockLayout,
+    C4BoundaryLayout, C4DiagramLayout, C4ImageLayout, C4RelLayout, C4ShapeLayout,
+    C4TextBlockLayout,
+    boundary_tree::{allocation_error, try_vec_with_capacity},
 };
 use euclid::{
     default::{Point2D, Size2D},
@@ -148,6 +150,31 @@ struct C4LayoutState {
     shapes: Vec<Option<C4ShapeLayout>>,
     global_max_x: f64,
     global_max_y: f64,
+}
+
+impl C4LayoutState {
+    fn new(boundary_count: usize, shape_count: usize, conf: &C4Conf) -> Result<Self> {
+        let mut boundaries = try_vec_with_capacity(boundary_count)?;
+        boundaries.resize_with(boundary_count, || None);
+        let mut shapes = try_vec_with_capacity(shape_count)?;
+        shapes.resize_with(shape_count, || None);
+        Ok(Self {
+            boundaries,
+            shapes,
+            global_max_x: conf.diagram_margin_x,
+            global_max_y: conf.diagram_margin_y,
+        })
+    }
+}
+
+fn placed_records<T>(slots: Vec<Option<T>>, kind: &str) -> Result<Vec<T>> {
+    let mut records = try_vec_with_capacity(slots.len())?;
+    for slot in slots {
+        records.push(slot.ok_or_else(|| Error::InvalidModel {
+            message: format!("c4: missing {kind} layout"),
+        })?);
+    }
+    Ok(records)
 }
 
 fn has_sprite(v: &Option<Value>) -> bool {
@@ -688,9 +715,21 @@ fn layout_c4_shape_array(
     shape_indices: &[usize],
     ctx: &C4LayoutContext<'_>,
     state: &mut C4LayoutState,
-) {
+) -> Result<()> {
     for &idx in shape_indices {
-        let mut shape = measure_c4_shape(&ctx.model.shapes[idx], &ctx.measure);
+        let source = &ctx.model.shapes[idx];
+        let text_bytes = [
+            source.alias.len(),
+            source.parent_boundary.len(),
+            source.type_c4_shape.as_str().len(),
+            source.label.as_str().len(),
+            source.techn.as_ref().map_or(0, |text| text.as_str().len()),
+            source.descr.as_ref().map_or(0, |text| text.as_str().len()),
+        ]
+        .into_iter()
+        .fold(0usize, usize::saturating_add);
+        ctx.measure.work.charge(text_bytes)?;
+        let mut shape = measure_c4_shape(source, &ctx.measure);
         let mut rect = Rect {
             origin: point2(0.0, 0.0),
             size: Size2D::new(shape.width, shape.height),
@@ -703,6 +742,7 @@ fn layout_c4_shape_array(
     }
 
     current_bounds.bump_last_margin(ctx.measure.conf.c4_shape_margin);
+    Ok(())
 }
 
 struct C4BoundaryFrame<'a> {
@@ -869,11 +909,12 @@ fn layout_inside_boundary(
     ctx: &C4LayoutContext<'_>,
     state: &mut C4LayoutState,
 ) -> Result<()> {
-    let mut stack = vec![C4BoundaryFrame::new(
+    let mut stack = try_vec_with_capacity(1)?;
+    stack.push(C4BoundaryFrame::new(
         boundary_indices,
         parent_bounds.clone(),
         ctx,
-    )];
+    ));
 
     while let Some(frame) = stack.last_mut() {
         if let Some(pending) = frame.pending.take() {
@@ -941,13 +982,14 @@ fn layout_inside_boundary(
 
         let shape_indices = &ctx.tree.shapes[idx];
         if !shape_indices.is_empty() {
-            layout_c4_shape_array(&mut frame.current_bounds, shape_indices, ctx, state);
+            layout_c4_shape_array(&mut frame.current_bounds, shape_indices, ctx, state)?;
         }
 
         let next_boundaries = &ctx.tree.boundaries[idx];
         if !next_boundaries.is_empty() {
             frame.pending = Some((idx, pending));
             let child_parent_bounds = frame.current_bounds.clone();
+            stack.try_reserve(1).map_err(allocation_error)?;
             stack.push(C4BoundaryFrame::new(
                 next_boundaries,
                 child_parent_bounds,
@@ -1059,12 +1101,7 @@ pub(super) fn layout_c4_diagram_typed(
     let c4_shape_in_row = model.layout.c4_shape_in_row.max(1.0);
     let c4_boundary_in_row = model.layout.c4_boundary_in_row.max(1.0);
 
-    let mut state = C4LayoutState {
-        boundaries: vec![None; model.boundaries.len()],
-        shapes: vec![None; model.shapes.len()],
-        global_max_x: conf.diagram_margin_x,
-        global_max_y: conf.diagram_margin_y,
-    };
+    let mut state = C4LayoutState::new(model.boundaries.len(), model.shapes.len(), &conf)?;
 
     let mut screen_bounds = BoundsState::default();
     screen_bounds.set_data(
@@ -1108,22 +1145,42 @@ pub(super) fn layout_c4_diagram_typed(
         max_y: box_stopy,
     });
 
-    let boundaries = state
-        .boundaries
-        .into_iter()
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| Error::InvalidModel {
-            message: "c4: missing boundary layout".into(),
-        })?;
-    let shapes = state
-        .shapes
-        .into_iter()
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| Error::InvalidModel {
-            message: "c4: missing shape layout".into(),
-        })?;
+    let boundaries = placed_records(state.boundaries, "boundary")?;
+    let shapes = placed_records(state.shapes, "shape")?;
+    let rels_out = layout_c4_relations(&ctx, &shapes, &boundaries)?;
+
+    Ok(C4DiagramLayout {
+        bounds,
+        width,
+        height,
+        container_width: container.width,
+        container_height: container.height,
+        screen_available_width,
+        c4_type: model.c4_type.clone(),
+        title: model.title.clone(),
+        use_max_width: conf.use_max_width,
+        boundaries,
+        shapes,
+        rels: rels_out,
+    })
+}
+
+fn layout_c4_relations(
+    ctx: &C4LayoutContext<'_>,
+    shapes: &[C4ShapeLayout],
+    boundaries: &[C4BoundaryLayout],
+) -> Result<Vec<C4RelLayout>> {
+    let model = ctx.model;
+    if model.rels.is_empty() {
+        return Ok(Vec::new());
+    }
+    let work = ctx.measure.work;
     let mut endpoint_rects: HashMap<&str, (Rect, Option<C4NodeShape>)> = HashMap::new();
-    for (shape, placed) in model.shapes.iter().zip(&shapes) {
+    endpoint_rects
+        .try_reserve(shapes.len().saturating_add(boundaries.len()))
+        .map_err(allocation_error)?;
+    for (shape, placed) in model.shapes.iter().zip(shapes) {
+        work.charge(shape.alias.len())?;
         endpoint_rects
             .entry(shape.alias.as_str())
             .or_insert_with(|| {
@@ -1139,7 +1196,8 @@ pub(super) fn layout_c4_diagram_typed(
     }
 
     // Mermaid's getC4Shape resolves a shape first, then falls back to a boundary.
-    for layout in &boundaries {
+    for layout in boundaries {
+        work.charge(layout.alias.len())?;
         endpoint_rects
             .entry(layout.alias.as_str())
             .or_insert_with(|| {
@@ -1154,8 +1212,9 @@ pub(super) fn layout_c4_diagram_typed(
             });
     }
 
-    let mut rels_out: Vec<C4RelLayout> = Vec::new();
+    let mut rels_out = try_vec_with_capacity(model.rels.len())?;
     for (i, rel) in model.rels.iter().enumerate() {
+        work.charge(rel.from_alias.len().saturating_add(rel.to_alias.len()))?;
         let mut measured = measure_c4_relation(rel, i, &model.c4_type, &ctx.measure, false)?;
         let (from, from_shape) =
             endpoint_rects
@@ -1198,18 +1257,22 @@ pub(super) fn layout_c4_diagram_typed(
         rels_out.push(measured);
     }
 
-    Ok(C4DiagramLayout {
-        bounds,
-        width,
-        height,
-        container_width: container.width,
-        container_height: container.height,
-        screen_available_width,
-        c4_type: model.c4_type.clone(),
-        title: model.title.clone(),
-        use_max_width: conf.use_max_width,
-        boundaries,
-        shapes,
-        rels: rels_out,
-    })
+    Ok(rels_out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn c4_grid_record_tables_report_capacity_overflow() {
+        let config = serde_json::json!({});
+        let conf = C4ConfigView::new(&config).layout_settings();
+        for (boundaries, shapes) in [(usize::MAX, 0), (0, usize::MAX)] {
+            assert!(matches!(
+                C4LayoutState::new(boundaries, shapes, &conf),
+                Err(Error::LayoutAllocationFailed { backend: "c4" })
+            ));
+        }
+    }
 }

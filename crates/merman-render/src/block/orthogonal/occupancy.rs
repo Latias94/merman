@@ -1,7 +1,9 @@
+use merman_layout_shoal::geom::BoundsIndex;
+
 use super::{
     BlockOrthogonalRoute, EdgeLayoutUpdate, EdgePlacement, LayoutLabel, LayoutPoint,
-    OperationLayoutWorkControl, Rect, Reservations, Result, SolvedRequest, fallback::GridEdge,
-    knot_point, layout_point, loops::LoopPlan, to_point,
+    OperationLayoutWorkControl, Point, Rect, Reservations, Result, SolvedRequest,
+    fallback::GridEdge, knot_point, layout_point, loops::LoopPlan, rect_bounds, to_point,
 };
 
 pub(super) enum Candidate<'a> {
@@ -14,23 +16,19 @@ pub(super) struct RouteOccupancy {
     pub(super) draft: Reservations,
     routes: Vec<Option<BlockOrthogonalRoute>>,
     updates: Vec<EdgeLayoutUpdate>,
-    markers: Vec<Vec<Rect>>,
+    markers: BoundsIndex,
 }
 
 impl RouteOccupancy {
-    pub(super) fn new(
-        occurrences: usize,
-        bodies: usize,
-        work: &mut OperationLayoutWorkControl,
-    ) -> Result<Self> {
-        work.charge_adapter(work.checked_add(occurrences, bodies)?)?;
+    pub(super) fn new(occurrences: usize, work: &mut OperationLayoutWorkControl) -> Result<Self> {
+        work.charge_adapter(occurrences)?;
         let mut routes = work.try_vec_with_capacity(occurrences)?;
         routes.resize_with(occurrences, || None);
         Ok(Self {
             draft: Reservations::default(),
             routes,
             updates: work.try_vec_with_capacity(occurrences)?,
-            markers: work.try_filled(bodies, Vec::new())?,
+            markers: BoundsIndex::default(),
         })
     }
 
@@ -87,28 +85,31 @@ impl RouteOccupancy {
             return Ok(false);
         }
 
-        let claims = std::array::from_fn(|slot| {
-            markers[slot].map(|wall| (placement.bodies[slot] as usize, wall.rect))
-        });
-        for &(body, marker) in claims.iter().flatten() {
-            let occupied = &self.markers[body];
-            work.charge_adapter(occupied.len())?;
-            if !marker.is_finite() || occupied.iter().any(|&other| ink_overlap(marker, other)) {
+        let claims = markers.map(|wall| wall.map(|wall| wall.rect));
+        if claims.iter().flatten().any(|rect| !rect.is_finite()) {
+            return Ok(false);
+        }
+        let claims = claims.map(|rect| rect.map(marker_occupancy));
+        for &marker in claims.iter().flatten() {
+            if self
+                .markers
+                .any_overlap(rect_bounds(marker), work)
+                .map_err(|error| work.map_shoal_error(error))?
+            {
                 return Ok(false);
             }
         }
-        if let [Some((_, first)), Some((_, second))] = claims
-            && ink_overlap(first, second)
+        if let [Some(first), Some(second)] = claims
+            && first.intersect(second).area() > 0.0
         {
             return Ok(false);
         }
-        for &(body, _) in claims.iter().flatten() {
-            work.try_reserve_vec(&mut self.markers[body], 2)?;
-        }
         work.try_reserve_vec(&mut self.updates, 1)?;
 
-        for (body, marker) in claims.into_iter().flatten() {
-            self.markers[body].push(marker);
+        for marker in claims.into_iter().flatten() {
+            self.markers
+                .insert(rect_bounds(marker), work)
+                .map_err(|error| work.map_shoal_error(error))?;
         }
         self.routes[placement.occurrence] = painted;
         self.updates.push((placement.index, points, caption));
@@ -120,9 +121,25 @@ impl RouteOccupancy {
     }
 }
 
-fn ink_overlap(first: Rect, second: Rect) -> bool {
-    first.x0.max(second.x0).next_up() < first.x1.min(second.x1)
-        && first.y0.max(second.y0).next_up() < first.y1.min(second.y1)
+fn marker_occupancy(rect: Rect) -> Rect {
+    Rect::new(
+        rect.x0.next_up().min(rect.x1),
+        rect.y0.next_up().min(rect.y1),
+        rect.x1,
+        rect.y1,
+    )
+}
+
+fn contains_closed(frame: Rect, point: Point) -> bool {
+    let scale = [frame.x0, frame.y0, frame.x1, frame.y1, point.x, point.y]
+        .into_iter()
+        .map(f64::abs)
+        .fold(1.0_f64, f64::max);
+    let tolerance = 1e-6_f64.max(16.0 * f64::EPSILON * scale);
+    frame.x0 - tolerance <= point.x
+        && point.x <= frame.x1 + tolerance
+        && frame.y0 - tolerance <= point.y
+        && point.y <= frame.y1 + tolerance
 }
 
 fn paint_is_valid(route: &BlockOrthogonalRoute, frame: Option<Rect>) -> bool {
@@ -136,16 +153,63 @@ fn paint_is_valid(route: &BlockOrthogonalRoute, frame: Option<Rect>) -> bool {
             .iter()
             .all(|point| to_point(point).is_finite())
         && frame.is_none_or(|frame| {
-            let frame = frame.inflate(1e-6, 1e-6);
-            frame.contains(bounds.origin()) && bounds.x1 <= frame.x1 && bounds.y1 <= frame.y1
+            contains_closed(frame, bounds.origin())
+                && contains_closed(frame, Point::new(bounds.x1, bounds.y1))
         })
 }
 
 fn contains_route(frame: Option<Rect>, points: &[LayoutPoint]) -> bool {
-    let frame = frame.map(|rect| rect.inflate(1e-6, 1e-6));
     points.len() >= 2
         && points.iter().all(|point| {
             let point = to_point(point);
-            point.is_finite() && frame.is_none_or(|frame| frame.contains(point))
+            point.is_finite() && frame.is_none_or(|frame| contains_closed(frame, point))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merman_render_core::Bounds;
+
+    #[test]
+    fn block_occupancy_accepts_large_coordinate_frame_contacts_but_not_escapes() {
+        let frame = Rect::new(40_000_000_000.0, -80.0, 40_000_000_120.0, 80.0);
+        assert_eq!(frame.x1 + 1e-6, frame.x1);
+        let points = [
+            LayoutPoint {
+                x: frame.x0 + 10.0,
+                y: frame.y1,
+            },
+            LayoutPoint {
+                x: frame.x1,
+                y: frame.y1,
+            },
+        ];
+        let mut route = BlockOrthogonalRoute {
+            path: "M40000000010,80 L40000000120,80".into(),
+            bounds: Bounds {
+                min_x: points[0].x,
+                min_y: frame.y1,
+                max_x: frame.x1,
+                max_y: frame.y1,
+            },
+            marker_refs: points.clone(),
+            markers: Default::default(),
+        };
+        assert!(contains_route(Some(frame), &points));
+        assert!(paint_is_valid(&route, Some(frame)));
+
+        route.bounds.max_x = frame.x1.next_up();
+        assert!(paint_is_valid(&route, Some(frame)));
+        route.bounds.max_x = frame.x1 + 0.25;
+        let escaped = [
+            points[0].clone(),
+            LayoutPoint {
+                x: route.bounds.max_x,
+                y: frame.y1,
+            },
+        ];
+        assert!(!contains_route(Some(frame), &escaped));
+        assert!(!paint_is_valid(&route, Some(frame)));
+    }
 }

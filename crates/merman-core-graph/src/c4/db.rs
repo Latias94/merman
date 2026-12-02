@@ -8,6 +8,7 @@ use merman_model::families::c4::{
     C4Shape, C4Text, parse_integer_prefix,
 };
 use serde_json::{Map, Value, json};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Default)]
@@ -470,25 +471,105 @@ impl C4Db {
             }
         }
         root.parent_boundary.clear();
-        let parent_keys = boundary_parent_keys(&self.boundaries);
-        let root_alias = root.alias.clone();
-        let parent = |parent| match parent {
-            BoundaryParent::Root => root_alias.clone(),
-            BoundaryParent::Record(index) => parent_keys[index].clone(),
-            BoundaryParent::Named(name) => name,
+        let boundary_count = self.boundaries.len() + 1;
+        let allocation_error = |_| C4Diagnostic::fallback("could not allocate C4 model projection");
+        let mut by_alias = HashMap::new();
+        by_alias
+            .try_reserve(self.boundaries.len())
+            .map_err(allocation_error)?;
+        for (index, boundary) in self.boundaries.iter().enumerate() {
+            by_alias
+                .entry(boundary.value.alias.as_str())
+                .or_insert(index + 1);
+        }
+        let parent_index = |parent: &BoundaryParent| match parent {
+            BoundaryParent::Root => Some(0),
+            BoundaryParent::Record(index) => Some(index + 1),
+            BoundaryParent::Named(name) => by_alias
+                .get(name.as_str())
+                .copied()
+                .or_else(|| (name == &root.alias).then_some(0)),
         };
-        let shapes = self
-            .shapes
-            .into_iter()
-            .map(|mut shape| {
-                shape.value.parent_boundary = parent(shape.parent);
-                shape.value
-            })
-            .collect();
-        let mut boundaries = Vec::with_capacity(self.boundaries.len().saturating_add(1));
+        let mut references: Vec<usize> = Vec::new();
+        references
+            .try_reserve_exact(boundary_count)
+            .map_err(allocation_error)?;
+        references.resize(boundary_count, 0);
+        for parent in self
+            .boundaries
+            .iter()
+            .map(|boundary| &boundary.parent)
+            .chain(self.shapes.iter().map(|shape| &shape.parent))
+        {
+            if let Some(index) = parent_index(parent) {
+                references[index] += 1;
+            }
+        }
+        let mut parent_keys = Vec::new();
+        parent_keys
+            .try_reserve_exact(boundary_count)
+            .map_err(allocation_error)?;
+        for (index, alias) in std::iter::once(root.alias.as_str())
+            .chain(
+                self.boundaries
+                    .iter()
+                    .map(|boundary| boundary.value.alias.as_str()),
+            )
+            .enumerate()
+        {
+            const MAX_REPEATED_ALIAS_BYTES: usize = 128;
+            let duplicate = index != 0 && by_alias.get(alias) != Some(&index);
+            let repeated_long_alias =
+                references[index] > 1 && alias.len() > MAX_REPEATED_ALIAS_BYTES;
+            let key = if duplicate
+                || repeated_long_alias
+                || alias.is_empty()
+                || alias.starts_with('\0')
+            {
+                Cow::Owned(format!("\0{index}"))
+            } else {
+                Cow::Borrowed(alias)
+            };
+            parent_keys.push(key);
+        }
+        let project_parent = |parent: &BoundaryParent| {
+            if let Some(index) = parent_index(parent) {
+                parent_keys[index].as_ref().to_owned()
+            } else {
+                let name = parent
+                    .named()
+                    .expect("only named C4 parents may be unresolved");
+                if name.is_empty() || name.starts_with('\0') {
+                    format!("\0{name}")
+                } else {
+                    name.to_owned()
+                }
+            }
+        };
+        let mut shapes = Vec::new();
+        shapes
+            .try_reserve_exact(self.shapes.len())
+            .map_err(allocation_error)?;
+        for mut shape in self.shapes {
+            shape.value.parent_boundary = project_parent(&shape.parent);
+            shapes.push(shape.value);
+        }
+        let mut boundary_parents = Vec::new();
+        boundary_parents
+            .try_reserve_exact(self.boundaries.len())
+            .map_err(allocation_error)?;
+        boundary_parents.extend(
+            self.boundaries
+                .iter()
+                .map(|boundary| project_parent(&boundary.parent)),
+        );
+        let mut boundaries = Vec::new();
+        boundaries
+            .try_reserve_exact(boundary_count)
+            .map_err(allocation_error)?;
         boundaries.push(root);
-        for mut boundary in self.boundaries {
-            boundary.value.parent_boundary = parent(boundary.parent);
+        for (mut boundary, parent) in self.boundaries.into_iter().zip(boundary_parents) {
+            boundary.value.parent_boundary = parent;
             boundaries.push(boundary.value);
         }
         Ok(C4DiagramModel {
@@ -506,27 +587,6 @@ impl C4Db {
             rels,
         })
     }
-}
-
-/// Keep legacy parent aliases when they identify the right record. A NUL-prefixed model
-/// index disambiguates later occurrences without changing their user-facing aliases.
-fn boundary_parent_keys(boundaries: &[Scoped<C4Boundary>]) -> Vec<String> {
-    let mut first_by_alias = HashMap::new();
-    boundaries
-        .iter()
-        .enumerate()
-        .map(|(index, boundary)| {
-            let alias = &boundary.value.alias;
-            if alias.is_empty()
-                || alias.starts_with('\0')
-                || *first_by_alias.entry(alias.as_str()).or_insert(index) != index
-            {
-                format!("\0{}", index + 1)
-            } else {
-                alias.clone()
-            }
-        })
-        .collect()
 }
 
 // C4 permits named attributes to rewrite fields outside their positional slots.
@@ -847,5 +907,55 @@ fn c4_relation_offset(value: Value) -> Option<C4RelationOffset> {
         Value::Number(number) => number.as_f64().map(C4RelationOffset::Number),
         Value::String(text) => Some(C4RelationOffset::String(text)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn c4_boundary_rename_does_not_amplify_projected_parent_bytes() {
+        let mut db = C4Db::new(&MermaidConfig::empty_object());
+        let scope = db
+            .add_person_or_system_boundary(&[C4Arg::Text("team".into())], None)
+            .unwrap();
+        let short_scope = db
+            .add_person_or_system_boundary(&[C4Arg::Text("other".into())], None)
+            .unwrap();
+        for index in 0..128 {
+            for (prefix, parent) in [("team", &scope), ("other", &short_scope)] {
+                db.add_person_or_system(
+                    "system",
+                    &[C4Arg::Text(format!("{prefix}-{index}"))],
+                    Some(parent),
+                )
+                .unwrap();
+            }
+        }
+        let renamed = "r".repeat(100 * 1024);
+        db.update_el_style(&[
+            C4Arg::Text("team-0".into()),
+            C4Arg::Named {
+                key: "parentBoundary".into(),
+                value: renamed.clone(),
+            },
+        ])
+        .unwrap();
+        db.update_el_style(&[
+            C4Arg::Text("team".into()),
+            C4Arg::Named {
+                key: "alias".into(),
+                value: renamed.clone(),
+            },
+        ])
+        .unwrap();
+
+        let model = db.into_model().unwrap();
+        assert_eq!(model.boundaries[1].alias, renamed);
+        for pair in model.shapes.as_chunks::<2>().0 {
+            assert_eq!(pair[0].parent_boundary, "\u{0}1");
+            assert_eq!(pair[1].parent_boundary, "other");
+        }
     }
 }

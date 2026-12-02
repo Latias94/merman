@@ -315,13 +315,15 @@ fn prepare_with_shafts_in_scope(
             placement.enclosing_slot = ancestry
                 .enclosing_slot(placement.bodies)
                 .filter(|&slot| is_composite_body(placement.bodies[slot]));
-            if placement.enclosing_slot.is_none() && !placement.is_loop() {
+            if placement.enclosing_slot.is_none() {
                 placement.shared_enclosure =
                     ancestry.shared_enclosure(placement.bodies, is_composite_body, work)?;
-                placement.exterior_composites = placement
-                    .bodies
-                    .map(|body| is_composite_body(body).then_some(body));
-                placement.exterior_composites.sort_unstable();
+                if !placement.is_loop() {
+                    placement.exterior_composites = placement
+                        .bodies
+                        .map(|body| is_composite_body(body).then_some(body));
+                    placement.exterior_composites.sort_unstable();
+                }
             }
         }
     }
@@ -391,7 +393,7 @@ fn prepare_with_shafts_in_scope(
     let mut captions = work.try_filled(model.edges.len(), None)?;
     let mut solved = work.try_vec_with_capacity(model.edges.len())?;
     solved.resize_with(model.edges.len(), || None);
-    let mut occupancy = RouteOccupancy::new(model.edges.len(), bounds.len(), work)?;
+    let mut occupancy = RouteOccupancy::new(model.edges.len(), work)?;
     let reserved = &mut occupancy.draft;
     facing::place(
         &placements,
@@ -447,7 +449,7 @@ fn prepare_with_shafts_in_scope(
         &placements,
         model,
         layout,
-        &bounds,
+        (&bounds, &frames),
         &walls,
         (clearance, route_style),
         work,
@@ -855,7 +857,7 @@ fn prepare_with_shafts_in_scope(
         if !occupancy.admit(
             placement,
             Candidate::Loop(plan),
-            None,
+            placement.shared_enclosure.map(|body| frames[body as usize]),
             placement.marker_count(model),
             work,
         )? {

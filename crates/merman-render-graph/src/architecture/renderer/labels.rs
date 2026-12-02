@@ -1,7 +1,7 @@
 use super::metrics::{ARCHITECTURE_CREATE_TEXT_DEFAULT_WRAP_WIDTH_PX, extend_bounds};
 use merman_render_core::Bounds;
 use merman_render_core::entities::decode_mermaid_entities_for_render_text;
-use merman_render_core::text::{TextMeasurer, TextStyle, WrapMode, try_measure_wrapped_text};
+use merman_render_core::text::{TextMeasurer, TextStyle, try_split_grapheme_chunks_to_width};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SvgWordType {
@@ -265,27 +265,25 @@ pub fn wrap_svg_words_to_lines<E>(
                 continue;
             }
             charge(word.content.len())?;
-            let mut measure = |candidate: &str, style: &TextStyle| {
-                charge(candidate.len())?;
-                Ok(measurer.measure_svg_text_computed_length_px(candidate, style))
-            };
-            let mut chunks = try_measure_wrapped_text(
-                &word.content,
-                &word_style,
-                Some(max_width_px),
-                WrapMode::SvgLike,
-                0.0,
-                &mut measure,
-            )?
-            .lines;
-            let tail = chunks.pop();
-            let chunk = |content| SvgWord {
-                content,
+            let chunk = |content: &str| SvgWord {
+                content: content.to_string(),
                 word_type: word.word_type,
             };
-            out.extend(chunks.into_iter().map(|part| vec![chunk(part)]));
-            if let Some(tail) = tail.filter(|tail| !tail.is_empty()) {
-                width = measure(&tail, &word_style)?;
+            let tail = try_split_grapheme_chunks_to_width(
+                &word.content,
+                max_width_px,
+                |candidate| {
+                    charge(candidate.len())?;
+                    Ok(measurer.measure_svg_text_computed_length_px(candidate, &word_style))
+                },
+                |part| {
+                    out.push(vec![chunk(part)]);
+                    Ok(())
+                },
+            )?;
+            if !tail.is_empty() {
+                charge(tail.len())?;
+                width = measurer.measure_svg_text_computed_length_px(tail, &word_style);
                 if width <= max_width_px {
                     current.push(chunk(tail));
                 } else {

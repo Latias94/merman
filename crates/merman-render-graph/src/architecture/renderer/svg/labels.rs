@@ -235,6 +235,24 @@ mod tests {
     }
 
     #[test]
+    fn architecture_overwide_atomic_word_preserves_internal_whitespace() {
+        let measurer = ScannedBytes::default();
+        let title = "<abbr title=\"e\u{301}  👩‍💻\t words\">";
+        let lines = wrap_svg_words_to_lines(title, 8.0, &measurer, &text_style());
+        let chunks: Vec<_> = lines
+            .iter()
+            .map(|line| {
+                assert_eq!(line.len(), 1);
+                assert_eq!(line[0].word_type, SvgWordType::Normal);
+                line[0].content.as_str()
+            })
+            .collect();
+        assert_eq!(chunks.concat(), title);
+        assert!(chunks.iter().any(|chunk| chunk.contains("e\u{301}")));
+        assert!(chunks.contains(&"👩‍💻"));
+    }
+
+    #[test]
     fn styled_svg_wrap_uses_computed_length_with_inner_run_styles() {
         let measurer = ExactPrimitiveProbe::default();
         let lines = wrap_svg_words_to_lines("a **b** *c*", 80.0, &measurer, &text_style());
