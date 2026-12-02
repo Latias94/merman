@@ -106,6 +106,24 @@ pub struct SvgLayoutOutput {
 
 #[cfg(feature = "svg")]
 impl SvgLayoutOutput {
+    /// Writes the projected layout with an encoded-byte budget and cooperative cancellation.
+    pub fn write_json_controlled(
+        &self,
+        writer: impl std::io::Write,
+        pretty: bool,
+        resources: merman_render::resources::RenderResourcePolicy,
+        control: &OperationControl,
+    ) -> Result<(), RenderError> {
+        merman_render::model::write_layout_snapshot_json(
+            &self.layout,
+            writer,
+            pretty,
+            resources,
+            control,
+        )?;
+        Ok(())
+    }
+
     fn new(
         layout: merman_model::ManagedJson,
         gantt_time_axis: Option<merman_render::family::GanttTimeAxisDiagnostics>,
@@ -1197,8 +1215,8 @@ impl Renderer {
     ///
     /// Returns `Ok(false)` for an input with no diagram, or `Ok(true)` after writing the value.
     /// The writer receives no trailing newline and is left for the caller to flush. Admission,
-    /// layout and the final cancellation check precede emission. Writer failures can leave
-    /// partial output.
+    /// layout, and bounded serialization precede publication. A cancellation after publication
+    /// begins does not interrupt the write. Only a writer failure can leave partial output.
     #[cfg(feature = "svg")]
     pub fn write_layout_json(
         &self,

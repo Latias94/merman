@@ -1202,6 +1202,8 @@ enum FlowchartLayoutProjection<'a> {
     #[cfg(feature = "layout-shoal")]
     Projected {
         nodes: &'a [LayoutNode],
+        #[serde(rename = "shapeGeometries", skip_serializing_if = "<[_]>::is_empty")]
+        shape_geometries: &'a [merman_render_flow::shape_geometry::FlowchartShapeGeometry],
         edges: Vec<LayoutEdge>,
         clusters: &'a [LayoutCluster],
         bounds: &'a Option<Bounds>,
@@ -1225,6 +1227,7 @@ fn project_flowchart_layout<'a>(
         );
         return Ok(FlowchartLayoutProjection::Projected {
             nodes: &layout.nodes,
+            shape_geometries: &layout.shape_geometries,
             edges: crate::flowchart::shoal::materialize_edges(
                 model,
                 &layout.edge_owners,
@@ -2295,20 +2298,22 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
 
     /// Writes the versioned geometry of this prepared layout as one JSON value.
     ///
-    /// The final emission checkpoint commits the write. Writer failures can leave partial output.
+    /// Output admission and cancellation remain active during serialization. No bytes are
+    /// published until the complete document is ready. Only an I/O failure during publication
+    /// can leave partial output in the caller's writer.
     pub fn write_layout_geometry_json(
         &self,
-        writer: impl std::io::Write,
+        mut writer: impl std::io::Write,
         pretty: bool,
     ) -> Result<()> {
         let projection = self.layout_geometry_projection()?;
         self.context.session().checkpoint(OperationPhase::Emit)?;
-        if pretty {
-            serde_json::to_writer_pretty(writer, &projection)?;
-        } else {
-            serde_json::to_writer(writer, &projection)?;
-        }
-        Ok(())
+        crate::model::write_layout_projection_json(
+            &projection,
+            &mut writer,
+            self.context.session().work_meter(),
+            pretty,
+        )
     }
 
     fn layout_geometry_projection(&self) -> Result<LayoutGeometryProjection<'_>> {

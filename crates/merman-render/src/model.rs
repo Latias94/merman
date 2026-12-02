@@ -65,9 +65,10 @@ impl EdgePaintGeometryOutput {
     ) -> crate::Result<()> {
         let meter =
             crate::resources::OperationWorkMeter::new_with_control(resources, control.clone());
-        let mut output = GeometryJsonWriter {
+        let mut output = BoundedJsonWriter {
             writer,
             meter: &meter,
+            target: JsonOutput::EdgeGeometry,
             written: 0,
             terminal: None,
         };
@@ -81,22 +82,95 @@ impl EdgePaintGeometryOutput {
     }
 }
 
-struct GeometryJsonWriter<'a, W> {
+/// Writes a full layout snapshot on the managed, nonrecursive JSON path.
+#[doc(hidden)]
+pub fn write_layout_snapshot_json(
+    snapshot: &merman_model::ManagedJson,
+    writer: impl std::io::Write,
+    pretty: bool,
+    resources: crate::resources::RenderResourcePolicy,
+    control: &merman_model::OperationControl,
+) -> crate::Result<()> {
+    let control = control.for_phase(merman_model::OperationPhase::Emit);
+    let meter = crate::resources::OperationWorkMeter::new_with_control(resources, control.clone());
+    write_bounded_layout_json(writer, &meter, |output| {
+        if pretty {
+            snapshot.write_json_pretty_controlled(output, &control)??;
+        } else {
+            snapshot.write_json_controlled(output, &control)??;
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn write_layout_projection_json(
+    layout: &impl Serialize,
+    writer: impl std::io::Write,
+    meter: &crate::resources::OperationWorkMeter,
+    pretty: bool,
+) -> crate::Result<()> {
+    write_bounded_layout_json(writer, meter, |output| {
+        if pretty {
+            serde_json::to_writer_pretty(output, layout)?;
+        } else {
+            serde_json::to_writer(output, layout)?;
+        }
+        Ok(())
+    })
+}
+
+fn write_bounded_layout_json(
+    mut writer: impl std::io::Write,
+    meter: &crate::resources::OperationWorkMeter,
+    serialize: impl FnOnce(&mut BoundedJsonWriter<'_, Vec<u8>>) -> crate::Result<()>,
+) -> crate::Result<()> {
+    let phase = merman_model::OperationPhase::Emit;
+    meter.checkpoint(phase)?;
+    let mut bytes = Vec::new();
+    let mut output = BoundedJsonWriter {
+        writer: &mut bytes,
+        meter,
+        target: JsonOutput::Layout,
+        written: 0,
+        terminal: None,
+    };
+    let result = serialize(&mut output);
+    if let Some(error) = output.terminal {
+        return Err(error.into());
+    }
+    result?;
+    meter.checkpoint(phase)?;
+    writer.write_all(&bytes).map_err(serde_json::Error::io)?;
+    Ok(())
+}
+
+enum JsonOutput {
+    EdgeGeometry,
+    Layout,
+}
+
+struct BoundedJsonWriter<'a, W> {
     writer: &'a mut W,
     meter: &'a crate::resources::OperationWorkMeter,
+    target: JsonOutput,
     written: usize,
     terminal: Option<crate::resources::OperationWorkError>,
 }
 
-impl<W: std::io::Write> std::io::Write for GeometryJsonWriter<'_, W> {
+impl<W: std::io::Write> std::io::Write for BoundedJsonWriter<'_, W> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         for chunk in bytes.chunks(1024) {
-            if let Err(error) = self
-                .meter
-                .preflight_geometry_json_bytes(self.written, chunk.len())
-            {
+            let admitted = match self.target {
+                JsonOutput::Layout => self
+                    .meter
+                    .preflight_layout_json_bytes(self.written, chunk.len()),
+                JsonOutput::EdgeGeometry => self
+                    .meter
+                    .preflight_geometry_json_bytes(self.written, chunk.len()),
+            };
+            if let Err(error) = admitted {
                 self.terminal = Some(error);
-                return Err(std::io::Error::other("edge geometry output terminated"));
+                return Err(std::io::Error::other("JSON output terminated"));
             }
             self.writer.write_all(chunk)?;
             self.written += chunk.len();
@@ -162,6 +236,12 @@ pub use merman_render_charts::quadrantchart::{
 ))]
 pub struct FlowchartLayout {
     pub nodes: Vec<LayoutNode>,
+    #[serde(
+        default,
+        rename = "shapeGeometries",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub shape_geometries: Vec<merman_render_flow::shape_geometry::FlowchartShapeGeometry>,
     pub edges: Vec<LayoutEdge>,
     /// Render-only occurrence ownership for `edges`.
     ///
@@ -320,3 +400,79 @@ pub use merman_render_graph::c4::{
 };
 
 pub use merman_render_core::error_diagram::ErrorDiagramLayout;
+
+#[cfg(test)]
+mod layout_json_tests {
+    use super::write_layout_snapshot_json;
+    use crate::resources::{RenderResourcePolicy, ResourceLimitId};
+    use merman_model::{
+        CancelReason, ManagedJson, OperationCancelled, OperationControl, OperationPhase,
+    };
+    use serde_json::Value;
+
+    #[test]
+    fn layout_json_observes_cancellation_during_managed_serialization() {
+        let snapshot = ManagedJson::from_value(
+            (0..160).fold(Value::Null, |child, _| Value::Array(vec![child])),
+        );
+        for pretty in [false, true] {
+            let control = OperationControl::new();
+            control.cancel_after_checkpoints(16);
+            let mut bytes = Vec::new();
+            let error = write_layout_snapshot_json(
+                &snapshot,
+                &mut bytes,
+                pretty,
+                RenderResourcePolicy::unbounded_for_trusted_input(),
+                &control,
+            )
+            .unwrap_err();
+            assert!(matches!(
+                error,
+                crate::Error::Cancelled(OperationCancelled {
+                    phase: OperationPhase::Emit,
+                    reason: CancelReason::Requested,
+                })
+            ));
+            assert!(bytes.is_empty());
+        }
+    }
+
+    #[test]
+    fn layout_snapshot_json_admits_only_complete_documents_in_the_selected_format() {
+        let snapshot = ManagedJson::from_value(serde_json::json!({"nodes": ["A", "B"]}));
+        for pretty in [false, true] {
+            let expected = if pretty {
+                serde_json::to_vec_pretty(&*snapshot)
+            } else {
+                serde_json::to_vec(&*snapshot)
+            }
+            .unwrap();
+            for limit in [expected.len() - 1, expected.len()] {
+                let resources = RenderResourcePolicy::default()
+                    .with_limit(ResourceLimitId::MaxLayoutJsonBytes, limit)
+                    .unwrap();
+                let mut bytes = Vec::new();
+                let result = write_layout_snapshot_json(
+                    &snapshot,
+                    &mut bytes,
+                    pretty,
+                    resources,
+                    &OperationControl::new(),
+                );
+                if limit == expected.len() {
+                    result.unwrap();
+                    assert_eq!(bytes, expected);
+                } else {
+                    let crate::Error::ResourceLimitExceeded(details) = result.unwrap_err() else {
+                        panic!("expected a layout JSON resource error");
+                    };
+                    assert_eq!(details.limit, "max_layout_json_bytes");
+                    assert_eq!(details.actual, expected.len());
+                    assert_eq!(details.max, limit);
+                    assert!(bytes.is_empty());
+                }
+            }
+        }
+    }
+}

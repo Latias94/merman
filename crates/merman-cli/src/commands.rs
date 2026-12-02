@@ -278,12 +278,77 @@ fn run_layout(args: ResolvedLayout, context: &mut RunContext) -> Result<(), CliE
     let merman::RenderOutput::LayoutJson(Some(layout_json)) = output else {
         return Err(CliError::NoDiagram);
     };
-    crate::diagnostics::write_semantic_json_stdout_controlled(
-        layout_json.layout(),
+    crate::diagnostics::write_layout_snapshot_stdout(
+        &layout_json,
         args.pretty,
         &context.stdout,
+        args.resources.render_policy(),
         &operation_control,
     )
+}
+
+#[cfg(all(
+    test,
+    feature = "svg",
+    feature = "diagram-flowchart",
+    feature = "layout-dagre"
+))]
+mod layout_tests {
+    use super::*;
+    use clap::Parser;
+    use std::io::{Cursor, Write};
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn layout_snapshot_rejects_byte_limit_without_publishing_json() {
+        struct Capture(Arc<Mutex<Vec<u8>>>);
+
+        impl Write for Capture {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().write(bytes)
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let cli = crate::cli::Cli::try_parse_from([
+            "merman-cli",
+            "layout",
+            "--snapshot",
+            "--resource-limit",
+            "max_layout_json_bytes=1",
+            "-",
+        ])
+        .unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let facts = crate::invocation::InvocationFacts {
+            cwd: Some(cwd.clone()),
+            stdin_is_terminal: false,
+            stdout_is_terminal: false,
+            color: Default::default(),
+        };
+        let invocation = crate::invocation::resolve(cli, &facts).unwrap();
+        let stdout = Arc::new(Mutex::new(Vec::new()));
+        let mut context = RunContext::for_test(
+            Box::new(Cursor::new(b"flowchart TD\nA --> B")),
+            SharedWriter::new(Capture(Arc::clone(&stdout))),
+            SharedWriter::new(std::io::sink()),
+        );
+        context.begin_operation(&invocation).unwrap();
+        let preflight = crate::output::preflight(invocation, &cwd, &context).unwrap();
+        let error = run(preflight, &mut context).unwrap_err();
+        context.finish_operation();
+        let CliError::GraphicalResourceLimit { source, .. } = error else {
+            panic!("expected structured render resource error, got {error:?}");
+        };
+        assert_eq!(source.id, "max_layout_json_bytes");
+        assert_eq!(source.phase, "geometry_output");
+        assert_eq!(source.maximum, 1);
+        assert!(source.actual > source.maximum);
+        assert!(stdout.lock().unwrap().is_empty());
+    }
 }
 
 #[cfg(feature = "analysis")]

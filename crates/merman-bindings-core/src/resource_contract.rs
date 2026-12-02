@@ -331,7 +331,11 @@ impl BindingResourceScope {
         let input = merman::model::resources::InputResourceLimitId::from_stable_id(stable_id);
         let analysis_document = is_analysis_document_limit(stable_id);
         let ascii = is_ascii_limit(stable_id);
-        let render = is_render_limit(stable_id) && stable_id != "max_geometry_json_bytes";
+        let render = is_render_limit(stable_id)
+            && !matches!(
+                stable_id,
+                "max_geometry_json_bytes" | "max_layout_json_bytes"
+            );
         let export_outputs = export_limit_output_ids(stable_id);
 
         match self {
@@ -345,7 +349,10 @@ impl BindingResourceScope {
             Self::Model => input.is_some(),
             Self::ThemeAuthoring => false,
             Self::Ascii => input.is_some() || ascii,
-            Self::Layout => input.is_some() || stable_id == "max_layout_work_units",
+            Self::Layout => {
+                input.is_some()
+                    || matches!(stable_id, "max_layout_work_units" | "max_layout_json_bytes")
+            }
             Self::EdgeGeometry => {
                 input.is_some()
                     || matches!(

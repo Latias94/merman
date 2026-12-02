@@ -455,26 +455,43 @@ impl OperationWorkMeter {
         current: usize,
         additional: usize,
     ) -> Result<(), OperationWorkError> {
+        self.preflight_json_bytes(
+            RenderResourceLimitId::MaxGeometryJsonBytes,
+            current,
+            additional,
+        )
+    }
+
+    pub fn preflight_layout_json_bytes(
+        &self,
+        current: usize,
+        additional: usize,
+    ) -> Result<(), OperationWorkError> {
+        self.preflight_json_bytes(
+            RenderResourceLimitId::MaxLayoutJsonBytes,
+            current,
+            additional,
+        )
+    }
+
+    fn preflight_json_bytes(
+        &self,
+        id: RenderResourceLimitId,
+        current: usize,
+        additional: usize,
+    ) -> Result<(), OperationWorkError> {
         let phase = OperationPhase::Emit;
         self.resource_checkpoint(phase)?;
         let Some(actual) = current.checked_add(additional) else {
             return Err(self.terminate_resource_error(
-                accumulation_overflow(
-                    self.policy,
-                    ResourceLimitPhase::GeometryOutput,
-                    RenderResourceLimitId::MaxGeometryJsonBytes,
-                ),
+                accumulation_overflow(self.policy, ResourceLimitPhase::GeometryOutput, id),
                 phase,
                 current,
                 additional,
             ));
         };
         self.policy
-            .check_render_limit(
-                ResourceLimitPhase::GeometryOutput,
-                RenderResourceLimitId::MaxGeometryJsonBytes,
-                actual,
-            )
+            .check_render_limit(ResourceLimitPhase::GeometryOutput, id, actual)
             .map_err(|error| self.terminate_resource_error(error, phase, current, additional))
     }
 

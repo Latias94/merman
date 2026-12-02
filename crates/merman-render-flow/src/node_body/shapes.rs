@@ -4,8 +4,10 @@ use merman_render_core::{svg_output::SvgOutput, text::TextMetrics};
 
 #[cfg(feature = "canonical-edge-paint")]
 pub(super) use organic::organic_silhouette;
-#[cfg(feature = "canonical-edge-paint")]
-pub(super) use person::PersonGeometry;
+pub(crate) use paper_tape::{PAPER_TAPE_POINT_COUNT, paper_tape_points};
+pub(crate) use person::PersonGeometry;
+pub(crate) use stacked_rectangle::StackedRectangleGeometry;
+pub(crate) use tag_rect::tag_rect_points;
 
 use super::{
     NodeBodyGeometry, NodeBodySvg, RectangleWithDivider, advance_datastore, advance_hourglass,
@@ -85,12 +87,9 @@ impl LayoutNodeBody<'_> {
                 center_label,
             } => {
                 let outline = organic::organic_geometry(cloud, label_size, padding);
-                if center_label {
-                    *label_dx = (outline.rendered_min_x() + outline.rendered_max_x()) / 2.0;
-                    *label_dy = (outline.rendered_min_y() + outline.rendered_max_y()) / 2.0;
-                } else if !html_labels {
-                    *label_dx = -label_size.width / 2.0;
-                }
+                let offset = outline.label_offset(label_size.width, center_label, html_labels);
+                *label_dx = offset.0;
+                *label_dy = offset.1;
                 organic::render_organic_shape(out, svg, &outline);
             }
             Self::StackedRectangle { neo } => {

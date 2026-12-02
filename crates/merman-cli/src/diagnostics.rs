@@ -64,17 +64,28 @@ fn write_semantic_json_to(
 }
 
 #[cfg(feature = "svg")]
-pub(crate) fn write_semantic_json_stdout_controlled(
-    value: &merman::model::ManagedJson,
+pub(crate) fn write_layout_snapshot_stdout(
+    value: &merman::render::SvgLayoutOutput,
     pretty: bool,
     stdout: &SharedWriter,
+    resources: merman::svg::RenderResourcePolicy,
     control: &merman::OperationControl,
 ) -> Result<(), CliError> {
     stdout.with_writer(|writer| {
-        // Direct JSON serialization avoids a second complete buffer. Treat the final
-        // checkpoint as the stdout commit point and finish serialization once it succeeds.
-        crate::operation::checkpoint(control, merman::OperationPhase::Emit)?;
-        write_semantic_json_to(writer, value, pretty)
+        value
+            .write_json_controlled(&mut *writer, pretty, resources, control)
+            .map_err(|error| match error {
+                merman::RenderError::Svg(merman::svg::RenderError::Json(error))
+                    if error.is_io() =>
+                {
+                    CliError::json_output(error)
+                }
+                error => error.into(),
+            })?;
+        writer
+            .write_all(b"\n")
+            .and_then(|()| writer.flush())
+            .map_err(|source| CliError::stream("stdout", source))
     })
 }
 

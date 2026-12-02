@@ -19,6 +19,9 @@ use super::{
     compiled::{FlowchartCompiledStyles, FlowchartNodeClassStyles},
     flowchart_split_mermaid_style_decls,
 };
+use crate::node_body::RectangleStyle;
+#[cfg(feature = "layout-shoal")]
+use crate::theme::FlowchartPreparedTheme;
 use crate::{
     bpmn::BpmnShape,
     class_style::{FlowchartClassDefinitions, FlowchartStructuralLabelTypography},
@@ -27,8 +30,6 @@ use crate::{
     svg_label::FlowchartNodeSourceTypography,
     theme::{FlowchartCompatibilityBinding, FlowchartNativeStyle},
 };
-#[cfg(feature = "layout-shoal")]
-use crate::{node_body::RectangleStyle, theme::FlowchartPreparedTheme};
 
 #[cfg(feature = "canonical-edge-paint")]
 pub(crate) mod stroke;
@@ -375,6 +376,44 @@ pub(crate) fn prepare_shoal_rectangle_radii(
 }
 
 impl PreparedNodeSelection {
+    fn local_radii(
+        &self,
+        shape: Option<FlowchartShape>,
+        compatibility: &FlowchartCompatibilityBinding,
+    ) -> Option<[f64; 2]> {
+        let style = RectangleStyle {
+            source_radii: self.source_radii,
+            native_radius: self.native_radius.map(f64::from),
+            configured_radius: self.configured_radius,
+            effect_filter_style: "",
+        };
+        let fallback = match shape {
+            Some(FlowchartShape::Process) => style.process_radius(),
+            Some(FlowchartShape::RoundedRectangle) => {
+                let radius = style.rounded_radius(compatibility).or_else(|| {
+                    mermaid_style::parse_svg_number_or_px(
+                        compatibility.rounded_rect_radius.as_str()?,
+                    )
+                });
+                if radius.is_none()
+                    && compatibility.rounded_rect_radius_truthy
+                    && self.source_radii.iter().any(Option::is_none)
+                {
+                    return None;
+                }
+                radius
+            }
+            _ => return Some([0.0; 2]),
+        };
+        let [rx, ry] = style.radii_with_fallback(fallback);
+        let rx = rx.or(ry).unwrap_or_default();
+        let radii = [rx, ry.unwrap_or(rx)];
+        radii
+            .into_iter()
+            .all(|radius| radius.is_finite() && radius >= 0.0)
+            .then_some(radii)
+    }
+
     fn prepare(ctx: &NodeSelectionInputs<'_>, source: &FlowchartCompiledStyles) -> Self {
         let compatibility = ctx.compatibility;
         let width = source.admitted_stroke_width_value().or_else(|| {
@@ -470,11 +509,11 @@ impl PreparedNodeTerminal {
         (classes, inline_styles, include_default_class): (&[String], &[String], bool),
         terminal_shape: Option<&str>,
         structural: &FlowchartStructuralLabelTypography,
-        source_text_style: Option<Arc<FlowchartNodeSourceTypography>>,
+        (source_text_style, prepare_radii): (Option<Arc<FlowchartNodeSourceTypography>>, bool),
         ordinal: Option<usize>,
         inputs: &NodeSelectionInputs<'_>,
         work: &OperationWorkMeter,
-    ) -> Result<Option<Self>> {
+    ) -> Result<(Option<Self>, Option<[f64; 2]>)> {
         let authored_shape = terminal_shape.and_then(FlowchartShape::resolve);
         let shape = authored_shape.filter(|_| inputs.native.is_some());
         let terminal_sources = NodeSourcePaint::prepare_shape(
@@ -485,13 +524,22 @@ impl PreparedNodeTerminal {
             inputs.compatibility.look.is_hand_drawn(),
             work,
         )?;
-        // Geometry queries admit structural style work before returning their layout. The
-        // assigned and inline style compilation below supplies only SVG paint.
-        let Some(source_text_style) = source_text_style else {
-            return Ok(None);
-        };
+        if source_text_style.is_none() && !prepare_radii {
+            return Ok((None, None));
+        }
         let source = node_classes.compile(classes, inline_styles, include_default_class);
         let mut selection = PreparedNodeSelection::prepare(inputs, &source);
+        if let Some(native) = inputs.native {
+            selection.native_radius = native_rectangle_radius(
+                shape,
+                source.has_source_radius() || terminal_sources.radius,
+                native.form.radius,
+            );
+        }
+        let radii = selection.local_radii(authored_shape, inputs.compatibility);
+        let Some(source_text_style) = source_text_style else {
+            return Ok((None, radii));
+        };
         if let Some(native) = inputs.native {
             if inputs.agentflow_palette_border
                 && source.stroke.is_none()
@@ -510,11 +558,6 @@ impl PreparedNodeTerminal {
                     selection.native_label_color = Some(node_paint_color(text)?);
                 }
             }
-            selection.native_radius = native_rectangle_radius(
-                shape,
-                source.has_source_radius() || terminal_sources.radius,
-                native.form.radius,
-            );
             if source.stroke_width.is_none() && !terminal_sources.stroke_width {
                 selection.stroke_width = native.form.stroke_width as f32;
             }
@@ -534,14 +577,17 @@ impl PreparedNodeTerminal {
         } else {
             String::new()
         };
-        Ok(Some(Self {
-            source_text_style,
-            source,
-            has_structural_label_foreground: structural.foreground.is_some(),
-            has_structural_fill: terminal_sources.fill,
-            rough_group_style,
-            selection,
-        }))
+        Ok((
+            Some(Self {
+                source_text_style,
+                source,
+                has_structural_label_foreground: structural.foreground.is_some(),
+                has_structural_fill: terminal_sources.fill,
+                rough_group_style,
+                selection,
+            }),
+            radii,
+        ))
     }
 
     pub(crate) fn authored_fill_label_ink(&self, default_ink: &str) -> Option<&'static str> {

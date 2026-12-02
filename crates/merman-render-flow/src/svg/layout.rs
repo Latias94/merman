@@ -22,6 +22,7 @@ type AxisRoutes = std::convert::Infallible;
 #[derive(Clone, Copy)]
 pub struct FlowchartSvgLayout<'a> {
     pub nodes: &'a [LayoutNode],
+    pub shape_geometries: &'a [crate::shape_geometry::FlowchartShapeGeometry],
     pub edges: &'a [LayoutEdge],
     pub edge_owners: &'a FlowchartEdgeOwners,
     pub clusters: &'a [LayoutCluster],

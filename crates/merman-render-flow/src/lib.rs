@@ -188,6 +188,13 @@ pub mod projection;
 ))]
 #[doc(hidden)]
 pub mod shapes;
+
+#[cfg(any(
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane",
+    feature = "diagram-agentflow"
+))]
+pub mod shape_geometry;
 #[cfg(feature = "layout-swimlane")]
 #[doc(hidden)]
 pub mod swimlane;

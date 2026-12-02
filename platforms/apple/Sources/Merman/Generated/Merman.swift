@@ -4176,6 +4176,7 @@ public enum MermanResourceOverrideId: Equatable, Hashable {
     case maxAsciiNestingDepth
     case maxPreparedTextRetainedBytes
     case maxGeometryJsonBytes
+    case maxLayoutJsonBytes
 
 
 
@@ -4244,6 +4245,8 @@ public struct FfiConverterTypeMermanResourceOverrideId: FfiConverterRustBuffer {
         case 23: return .maxPreparedTextRetainedBytes
 
         case 24: return .maxGeometryJsonBytes
+
+        case 25: return .maxLayoutJsonBytes
 
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -4347,6 +4350,10 @@ public struct FfiConverterTypeMermanResourceOverrideId: FfiConverterRustBuffer {
 
         case .maxGeometryJsonBytes:
             writeInt(&buf, Int32(24))
+
+
+        case .maxLayoutJsonBytes:
+            writeInt(&buf, Int32(25))
 
         }
     }

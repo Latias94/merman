@@ -12,7 +12,7 @@ use merman_render_core::{
     Error, LayoutCluster, LayoutNode, Result, SwimlaneDirection, SwimlaneLaneLayout,
     SwimlaneNodeLayout,
     resources::{OperationWorkMeter, PreparedTextRetainedReservation},
-    text::{TextStyle, WrapMode},
+    text::{TextMeasurer, TextStyle, WrapMode},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -28,6 +28,8 @@ use crate::{
     },
     layout_config::{FlowchartBaseTypographyPlan, FlowchartConfigView, FlowchartRenderConfig},
     projection::{FlowchartEdgeOwners, FlowchartRenderModelRef, flowchart_helper_node_ids},
+    shape_geometry::{FlowchartShapeGeometry, LocalShapeInput},
+    shapes::FlowchartShape,
     style::{
         compiled::{
             FlowchartCompiledStyles, FlowchartNodeClassStyles, FlowchartPreparedClassStyles,
@@ -323,6 +325,7 @@ pub struct FlowchartPreparedNodes {
     terminals: FxHashMap<String, PreparedNodeTerminal>,
     cluster_ids: Vec<String>,
     clusters: FxHashMap<String, FlowchartPreparedCluster>,
+    pub(super) shape_geometries: Vec<FlowchartShapeGeometry>,
     _cluster_retained_reservation: PreparedTextRetainedReservation,
 }
 
@@ -361,6 +364,35 @@ impl FlowchartPreparedNodes {
         render_config: &FlowchartRenderConfig,
         work: &std::sync::Arc<OperationWorkMeter>,
         prepare_paint: bool,
+    ) -> Result<Self> {
+        Self::prepare_with_geometry(
+            model,
+            render_context,
+            class_defs,
+            layout,
+            svg_labels,
+            config,
+            prepared_theme,
+            render_config,
+            work,
+            prepare_paint,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn prepare_with_geometry(
+        model: &FlowchartModel,
+        render_context: &FlowchartRenderContext,
+        class_defs: &FlowchartClassDefinitions<'_>,
+        layout: FlowchartNodeLayoutView<'_>,
+        svg_labels: &FlowchartSvgLabelSidecar,
+        config: &PresentationConfig,
+        prepared_theme: &FlowchartPreparedTheme,
+        render_config: &FlowchartRenderConfig,
+        work: &std::sync::Arc<OperationWorkMeter>,
+        prepare_paint: bool,
+        shape_measurer: Option<&dyn TextMeasurer>,
     ) -> Result<Self> {
         let swimlane = layout.is_swimlane();
         let typography = svg_labels.base_typography().map_or_else(
@@ -420,6 +452,7 @@ impl FlowchartPreparedNodes {
         let mut node_classes = FlowchartNodeClassStyles::new(class_defs.source());
         let mut terminals = FxHashMap::default();
         let mut admitted_nodes = FxHashSet::default();
+        let mut shape_geometries = Vec::new();
         // Any typography missing from the label sidecar still reserves retained bytes.
         // Hold those reservations through cluster admission on both paths.
         let mut layout_typography = Vec::new();
@@ -516,6 +549,36 @@ impl FlowchartPreparedNodes {
                     ))
                 }
             };
+            let geometry = shape_measurer.and_then(|measurer| {
+                let NodeGeometry::Flowchart(node) = input.layout_nodes_by_id[id.as_str()] else {
+                    return None;
+                };
+                if input.layout_clusters_by_id.contains_key(id.as_str())
+                    || render_context.collapsed_replacement(id).is_some()
+                {
+                    return None;
+                }
+                let authored = input.nodes_by_id.get(id.as_str()).copied().flatten();
+                let shape = FlowchartShape::resolve(terminal_shape?)?;
+                if authored.is_some_and(|node| node.is_subgraph_anchor())
+                    && !input.subgraphs_by_id.contains_key(id.as_str())
+                {
+                    return None;
+                }
+                Some((node, authored, shape, measurer))
+            });
+            let bbox_y_offset = if let Some((_, _, shape, measurer)) = geometry
+                && !render_config.node_html_labels
+                && crate::preparation::shape_uses_label_bbox_y(shape, label_source)
+            {
+                work.charge(1 + label_source.0.len().div_ceil(64))?;
+                measurer.measure_svg_create_text_bbox_y_offset_px(
+                    label_source.0,
+                    source_text_style.as_ref().as_ref(),
+                )
+            } else {
+                0.0
+            };
             let source_text_style = if prepare_paint {
                 Some(source_text_style.into_owned())
             } else {
@@ -530,19 +593,73 @@ impl FlowchartPreparedNodes {
                 } else {
                     selection_inputs
                 };
-            let terminal = PreparedNodeTerminal::prepare(
+            let (terminal, radii) = PreparedNodeTerminal::prepare(
                 class_defs,
                 &mut node_classes,
                 (classes, styles, include_default_class),
                 terminal_shape,
                 &structural,
-                source_text_style,
+                (
+                    source_text_style,
+                    geometry.is_some_and(|(_, _, shape, _)| {
+                        matches!(
+                            shape,
+                            FlowchartShape::Process | FlowchartShape::RoundedRectangle
+                        )
+                    }),
+                ),
                 ordinals
                     .as_ref()
                     .and_then(|ordinals| ordinals.get(id.as_str()).copied()),
                 &occurrence_inputs,
                 work,
             )?;
+            if let Some((node, authored, shape, _)) = geometry {
+                let label = crate::preparation::retained_shape_label(
+                    node,
+                    authored,
+                    label_source.0,
+                    config,
+                    canonical,
+                );
+                let icon = authored
+                    .and_then(|node| node.icon.as_deref())
+                    .is_some_and(|name| !name.trim().is_empty());
+                let rectangle = crate::node_geometry::FlowchartRectangleGeometry::from_sidecar(
+                    svg_labels, id, false,
+                )
+                .unwrap_or_else(|| {
+                    crate::node_geometry::FlowchartRectangleGeometry::from_layout_node(node)
+                });
+                let local = LocalShapeInput {
+                    shape,
+                    node,
+                    label,
+                    radii,
+                    rectangle: rectangle.shape,
+                    bbox_y_offset,
+                    canonical,
+                    padding: render_config.node_padding,
+                    neo: prepared_theme.compatibility.look.is_neo(),
+                    html_labels: render_config.node_html_labels,
+                    icon_size: authored.map(|node| {
+                        crate::shape_geometry::details::asset_icon_size(
+                            node.asset_width,
+                            node.asset_height,
+                        )
+                    }),
+                    asset_present: icon,
+                    asset_label_on_top: authored.and_then(|node| node.pos.as_deref()) == Some("t"),
+                    image: crate::node_geometry::flowchart_image_square_geometry(
+                        svg_labels, id, false,
+                    ),
+                    agentflow: model.keyword == "agentflow-beta",
+                };
+                if let Some(geometry) = crate::preparation::prepare_local_shape(local, work)? {
+                    crate::shape_geometry::reserve_geometry(&mut shape_geometries, 1)?;
+                    shape_geometries.push(geometry);
+                }
+            }
             let duplicate = if let Some(terminal) = terminal {
                 #[cfg(all(feature = "test-support", feature = "diagram-flowchart"))]
                 PAINT_TABLE_ENTRIES_BUILT.set(PAINT_TABLE_ENTRIES_BUILT.get() + 1);
@@ -692,6 +809,7 @@ impl FlowchartPreparedNodes {
             terminals,
             cluster_ids,
             clusters,
+            shape_geometries,
             _cluster_retained_reservation: work
                 .reserve_prepared_text_retained_bytes(cluster_retained_bytes)?,
         })

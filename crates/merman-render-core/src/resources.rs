@@ -63,7 +63,7 @@ pub const SVG_BACKEND_COORDINATE_MAGNITUDE_HARD_CAP_ID: &str = "svg_backend_coor
 pub const MAX_RESVG_TREE_DEPTH: usize = WASM_RESVG_TREE_DEPTH_HARD_CAP;
 
 pub const RESOURCE_PROFILE_COUNT: usize = merman_model::resources::RESOURCE_PROFILE_COUNT;
-const RENDER_RESOURCE_LIMIT_COUNT: usize = 7;
+const RENDER_RESOURCE_LIMIT_COUNT: usize = 8;
 pub const RESOURCE_LIMIT_COUNT: usize =
     merman_model::resources::INPUT_RESOURCE_LIMIT_COUNT + RENDER_RESOURCE_LIMIT_COUNT;
 
@@ -145,6 +145,7 @@ pub enum RenderResourceLimitId {
     SvgBackendTreeNodes,
     SvgBackendTreeDepth,
     MaxGeometryJsonBytes,
+    MaxLayoutJsonBytes,
 }
 
 impl RenderResourceLimitId {
@@ -156,6 +157,7 @@ impl RenderResourceLimitId {
         Self::SvgBackendTreeNodes,
         Self::SvgBackendTreeDepth,
         Self::MaxGeometryJsonBytes,
+        Self::MaxLayoutJsonBytes,
     ];
 
     const fn index(self) -> usize {
@@ -177,6 +179,7 @@ impl ResourceLimitId {
     pub const MaxModelNestingDepth: Self = Self::Input(InputResourceLimitId::MaxModelNestingDepth);
     pub const MaxGeometryJsonBytes: Self =
         Self::Render(RenderResourceLimitId::MaxGeometryJsonBytes);
+    pub const MaxLayoutJsonBytes: Self = Self::Render(RenderResourceLimitId::MaxLayoutJsonBytes);
     pub const MaxSvgBytes: Self = Self::Render(RenderResourceLimitId::MaxSvgBytes);
     pub const MaxSvgElements: Self = Self::Render(RenderResourceLimitId::MaxSvgElements);
     pub const MaxLayoutWorkUnits: Self = Self::Render(RenderResourceLimitId::MaxLayoutWorkUnits);
@@ -197,6 +200,7 @@ impl ResourceLimitId {
         Self::SvgBackendTreeNodes,
         Self::SvgBackendTreeDepth,
         Self::MaxGeometryJsonBytes,
+        Self::MaxLayoutJsonBytes,
     ];
 
     pub fn from_stable_id(id: &str) -> Option<Self> {
@@ -314,6 +318,15 @@ const RENDER_RESOURCE_LIMIT_DESCRIPTORS: [ResourceLimitDescriptor; RENDER_RESOUR
         hard_cap: false,
         minimum_value: 1,
     },
+    ResourceLimitDescriptor {
+        id: ResourceLimitId::MaxLayoutJsonBytes,
+        stable_id: "max_layout_json_bytes",
+        phase: ResourceLimitPhase::GeometryOutput,
+        description: "Maximum encoded layout JSON bytes",
+        overridable: true,
+        hard_cap: false,
+        minimum_value: 1,
+    },
 ];
 
 pub static RESOURCE_LIMIT_DESCRIPTORS: [ResourceLimitDescriptor; RESOURCE_LIMIT_COUNT] = [
@@ -328,6 +341,7 @@ pub static RESOURCE_LIMIT_DESCRIPTORS: [ResourceLimitDescriptor; RESOURCE_LIMIT_
     RENDER_RESOURCE_LIMIT_DESCRIPTORS[4],
     RENDER_RESOURCE_LIMIT_DESCRIPTORS[5],
     RENDER_RESOURCE_LIMIT_DESCRIPTORS[6],
+    RENDER_RESOURCE_LIMIT_DESCRIPTORS[7],
 ];
 
 const RENDER_PROFILE_VALUES: [[Option<usize>; RESOURCE_PROFILE_COUNT];
@@ -343,6 +357,7 @@ const RENDER_PROFILE_VALUES: [[Option<usize>; RESOURCE_PROFILE_COUNT];
     [Some(24 * MIB), Some(12 * MIB), Some(128 * MIB), None],
     [Some(MAX_RESVG_TREE_NODES); RESOURCE_PROFILE_COUNT],
     [Some(MAX_RESVG_TREE_DEPTH); RESOURCE_PROFILE_COUNT],
+    [Some(24 * MIB), Some(12 * MIB), Some(128 * MIB), None],
     [Some(24 * MIB), Some(12 * MIB), Some(128 * MIB), None],
 ];
 

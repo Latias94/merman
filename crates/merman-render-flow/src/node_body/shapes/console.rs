@@ -2,6 +2,7 @@
 
 use super::super::{NodeBodyGeometry, NodeBodySvg, escape_attr, prepare_node_path};
 use super::rounded_rect_points;
+use crate::shape_geometry::details::{BandFrame, CONSOLE_FONT_SIZE, CONSOLE_PROMPT};
 use merman_render_core::{
     number_format::canonical_number as fmt,
     rough_svg::{closed_path_d_from_points as path_from_points, paths::RoughGeometryTarget},
@@ -17,8 +18,8 @@ pub(super) fn render_console(
     padding: f64,
     accent: &str,
 ) -> f64 {
-    let (glyph_band, radius, w, h, top, body_path) =
-        prepare_console_geometry(&svg.geometry, metrics, padding);
+    let (frame, body_path) = prepare_console_geometry(&svg.geometry, metrics, padding);
+    let bounds = frame.bounds;
     if svg.geometry.hand_drawn {
         let _ = write!(
             out,
@@ -43,45 +44,51 @@ pub(super) fn render_console(
         let _ = write!(
             out,
             r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{}" ry="{}" style="{}"/>"#,
-            fmt(-w / 2.0),
-            fmt(top),
-            fmt(w),
-            fmt(h),
-            fmt(radius),
-            fmt(radius),
+            fmt(bounds.x0),
+            fmt(bounds.y0),
+            fmt(bounds.width()),
+            fmt(bounds.height()),
+            fmt(frame.radius),
+            fmt(frame.radius),
             escape_attr(svg.style),
         );
     }
 
+    let [x, y] = frame.prompt();
     let _ = write!(
         out,
-        r#"<text x="{}" y="{}" class="console-glyph" style="font-family:monospace;font-weight:bold;font-size:14px;fill:{}">{}</text>"#,
-        fmt(-w / 2.0 + 12.0),
-        fmt(top + 16.0),
+        r#"<text x="{}" y="{}" class="console-glyph" style="font-family:monospace;font-weight:bold;font-size:{}px;fill:{}">{}</text>"#,
+        fmt(x),
+        fmt(y),
+        fmt(CONSOLE_FONT_SIZE),
         escape_attr(accent),
-        escape_xml_display(">_"),
+        escape_xml_display(CONSOLE_PROMPT),
     );
     out.push_str("</g>");
 
-    top + glyph_band + (h - glyph_band) / 2.0
+    frame.label_y()
 }
 
 fn prepare_console_geometry(
     geometry: &NodeBodyGeometry<'_>,
     metrics: TextMetrics,
     padding: f64,
-) -> (f64, f64, f64, f64, f64, String) {
-    let p = padding.max(0.0);
-    let glyph_band = 20.0;
-    let radius = 12.0;
-    let w = (metrics.width + 2.0 * p)
-        .max(geometry.width.max(0.0))
-        .max(90.0);
-    let h = (metrics.height + 2.0 * p + glyph_band).max(geometry.height.max(0.0));
-    let top = -h / 2.0;
-    let body_path = path_from_points(&rounded_rect_points(-w / 2.0, top, w, h, radius));
-
-    (glyph_band, radius, w, h, top, body_path)
+) -> (BandFrame, String) {
+    let frame = BandFrame::new(
+        (geometry.width, geometry.height).into(),
+        (metrics.width, metrics.height).into(),
+        padding,
+        false,
+    );
+    let bounds = frame.bounds;
+    let body_path = path_from_points(&rounded_rect_points(
+        bounds.x0,
+        bounds.y0,
+        bounds.width(),
+        bounds.height(),
+        frame.radius,
+    ));
+    (frame, body_path)
 }
 
 pub(super) fn advance_rough_geometry(
@@ -89,7 +96,7 @@ pub(super) fn advance_rough_geometry(
     metrics: TextMetrics,
     padding: f64,
 ) {
-    let (_, _, _, _, _, body_path) = prepare_console_geometry(&geometry, metrics, padding);
+    let (_, body_path) = prepare_console_geometry(&geometry, metrics, padding);
     let target = RoughGeometryTarget::Query;
     let _ = prepare_node_path(&geometry, &body_path, target);
 }

@@ -14,6 +14,7 @@ use merman_render_core::{
 #[cfg(feature = "canonical-edge-paint")]
 use super::NodeBodyGeometry;
 use super::NodeBodySvg;
+use crate::shape_geometry::FlowchartShapeCommand as Command;
 
 #[cfg(feature = "canonical-edge-paint")]
 const RIM_ROUGHNESS: f32 = 0.5;
@@ -43,45 +44,50 @@ impl CylinderBody {
         node_padding / 1.5
     }
 
-    #[cfg(all(
-        feature = "native-compact",
-        feature = "diagram-flowchart",
-        any(
-            feature = "layout-dagre",
-            feature = "layout-elk",
-            feature = "layout-shoal"
-        )
-    ))]
-    pub(crate) fn vertical_scene_path(
-        &self,
-        position: kurbo::Point,
-    ) -> (
-        kurbo::Rect,
-        [merman_render_core::paint_scene::ScenePathCommand; 6],
-    ) {
-        use merman_render_core::paint_scene::ScenePathCommand;
-
-        let left = position.x - self.rx;
-        let right = position.x + self.rx;
-        let top = position.y - self.h / 2.0;
-        let bottom = position.y + self.h / 2.0;
-        let rim = |end| ScenePathCommand::ArcTo {
-            radii: [self.rx, self.ry],
-            large_arc: false,
-            clockwise: false,
-            end,
-        };
-        let commands = [
-            ScenePathCommand::MoveTo([left, top]),
-            rim([right, top]),
-            rim([left, top]),
-            ScenePathCommand::LineTo([left, bottom]),
-            rim([right, bottom]),
-            ScenePathCommand::LineTo([right, top]),
-        ];
+    pub(crate) fn commands(&self) -> ([Command; 5], [[Command; 2]; 2], usize) {
+        let (left, dy) = self.translation();
+        let right = left + self.w;
+        let arc = |sweep, x, y| Command::arc(self.rx, self.ry, sweep, [x, y]);
+        if matches!(self.shape, CylinderShape::Horizontal) {
+            let top = dy - self.h;
+            return (
+                [
+                    Command::moveto(left, dy),
+                    arc(true, left, top),
+                    Command::line(right, top),
+                    arc(true, right, dy),
+                    Command::Close,
+                ],
+                [
+                    [Command::moveto(right, top), arc(false, right, dy)],
+                    [Command::Close; 2],
+                ],
+                1,
+            );
+        }
+        let top = dy + self.ry;
+        let bottom = top + self.h;
+        let lower_rim = dy + (self.ry + self.h * 0.1);
         (
-            kurbo::Rect::new(left, top - self.ry, right, bottom + self.ry),
-            commands,
+            [
+                Command::moveto(left, top),
+                arc(true, right, top),
+                Command::line(right, bottom),
+                arc(true, left, bottom),
+                Command::Close,
+            ],
+            [
+                [Command::moveto(left, top), arc(false, right, top)],
+                [
+                    Command::moveto(left, lower_rim),
+                    arc(false, right, lower_rim),
+                ],
+            ],
+            if matches!(self.shape, CylinderShape::Lined) {
+                2
+            } else {
+                1
+            },
         )
     }
 

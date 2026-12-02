@@ -24,7 +24,7 @@ use super::{
     circle_outline, escape_attr, fmt, write_raw_filled_stroked_path,
 };
 
-const SMALL_CIRCLE_DIAMETER: f64 = 14.0;
+pub(crate) const SMALL_CIRCLE_DIAMETER: f64 = 14.0;
 
 // stateStart.ts/stateEnd.ts apply the small filter independently of the general node filter.
 fn write_small_state_shadow_attr(
@@ -281,11 +281,16 @@ pub fn try_write_no_label(
 }
 
 fn bolt_geometry(geometry: &NodeBodyGeometry<'_>) -> (f64, f64, String) {
-    let width = geometry.width.max(35.0);
-    let height = (geometry.height / 2.0).max(35.0);
+    let (points, (width, height)) = bolt_points(geometry.width, geometry.height);
+    (width, height, path_from_points(&points))
+}
+
+pub(crate) fn bolt_points(width: f64, height: f64) -> ([(f64, f64); 6], (f64, f64)) {
+    let width = width.max(35.0);
+    let height = (height / 2.0).max(35.0);
     let gap = 7.0;
 
-    let points: Vec<(f64, f64)> = vec![
+    let points = [
         (width, 0.0),
         (0.0, height + gap / 2.0),
         (width - 2.0 * gap, height + gap / 2.0),
@@ -293,18 +298,11 @@ fn bolt_geometry(geometry: &NodeBodyGeometry<'_>) -> (f64, f64, String) {
         (width, height - gap / 2.0),
         (2.0 * gap, height - gap / 2.0),
     ];
-    let path_data = path_from_points(&points);
-    (width, height, path_data)
+    (points, (width, height))
 }
 
 fn crossed_circle_line_path(radius: f64) -> String {
-    // Port of Mermaid `createLine(r)` in `crossedCircle.ts`.
-    let x_axis_45 = (std::f64::consts::PI / 4.0).cos();
-    let y_axis_45 = (std::f64::consts::PI / 4.0).sin();
-    let point_q1 = (radius * x_axis_45, radius * y_axis_45);
-    let point_q2 = (-radius * x_axis_45, radius * y_axis_45);
-    let point_q3 = (-radius * x_axis_45, -radius * y_axis_45);
-    let point_q4 = (radius * x_axis_45, -radius * y_axis_45);
+    let [[point_q2, point_q4], [point_q1, point_q3]] = crossed_circle_lines(radius);
     format!(
         "M {},{} L {},{} M {},{} L {},{}",
         point_q2.0,
@@ -316,6 +314,12 @@ fn crossed_circle_line_path(radius: f64) -> String {
         point_q3.0,
         point_q3.1
     )
+}
+
+pub(crate) fn crossed_circle_lines(radius: f64) -> [[(f64, f64); 2]; 2] {
+    let x = radius * (std::f64::consts::PI / 4.0).cos();
+    let y = radius * (std::f64::consts::PI / 4.0).sin();
+    [[(-x, y), (x, -y)], [(x, y), (-x, -y)]]
 }
 
 /// Advances the same RoughJS stream for layout/math queries without an SVG sink or scope.

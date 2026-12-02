@@ -84,10 +84,7 @@ impl<'a> ProjectionOrder<'a> {
             };
             meter.checkpoint(OperationPhase::Emit)?;
             let placement = frame.placement;
-            if ctx.subgraphs_by_id.contains_key(id) {
-                if ctx.is_subgraph_collapsed(id) {
-                    return Err(unsupported(meter, "flowchart-collapsed-cluster"));
-                }
+            if ctx.subgraphs_by_id.contains_key(id) && !ctx.is_subgraph_collapsed(id) {
                 if !flat_dom && !ctx.subgraph_has_children(id) {
                     return Err(unsupported(meter, "flowchart-empty-cluster"));
                 }

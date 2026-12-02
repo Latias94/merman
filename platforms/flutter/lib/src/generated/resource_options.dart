@@ -89,6 +89,12 @@ final class MermanResourceLimitId {
     true,
     1,
   );
+  static const maxLayoutJsonBytes = MermanResourceLimitId._known(
+    'max_layout_json_bytes',
+    'geometry_output',
+    true,
+    1,
+  );
   static const maxDocumentDiagrams = MermanResourceLimitId._known(
     'max_document_diagrams',
     'document_scan',
@@ -226,6 +232,7 @@ final class MermanResourceLimitId {
     svgBackendTreeNodes,
     svgBackendTreeDepth,
     maxGeometryJsonBytes,
+    maxLayoutJsonBytes,
     maxDocumentDiagrams,
     maxAsciiGridCells,
     maxAsciiLayoutWorkUnits,
@@ -304,6 +311,7 @@ enum MermanResourceOverrideId {
   maxSvgBytes('max_svg_bytes', 1),
   maxSvgElements('max_svg_elements', 1),
   maxGeometryJsonBytes('max_geometry_json_bytes', 1),
+  maxLayoutJsonBytes('max_layout_json_bytes', 1),
   maxDocumentDiagrams('max_document_diagrams', 0),
   maxAsciiGridCells('max_ascii_grid_cells', 1),
   maxAsciiLayoutWorkUnits('max_ascii_layout_work_units', 1),

@@ -70,45 +70,60 @@ fn prepare_stacked_rectangle_geometry(
     label_dx: &mut f64,
     label_dy: &mut f64,
 ) -> (String, String) {
-    let rect_offset = if neo { 10.0 } else { 5.0 };
-    let total_w = geometry.width.max(1.0);
-    let total_h = geometry.height.max(1.0);
-    let w = (total_w - 2.0 * rect_offset).max(1.0);
-    let h = (total_h - 2.0 * rect_offset).max(1.0);
-    let x = -w / 2.0;
-    let y = -h / 2.0;
+    let stack = StackedRectangleGeometry::new(geometry.width, geometry.height, neo);
+    (*label_dx, *label_dy) = stack.label_offset;
+    (
+        path_from_points(&stack.back),
+        path_from_points(&stack.front),
+    )
+}
 
-    *label_dx = -rect_offset;
-    *label_dy = rect_offset;
+pub(crate) struct StackedRectangleGeometry {
+    pub(crate) back: [(f64, f64); 12],
+    pub(crate) front: [(f64, f64); 6],
+    pub(crate) label_offset: (f64, f64),
+}
 
-    let outer_points = vec![
-        (x - rect_offset, y + rect_offset),
-        (x - rect_offset, y + h + rect_offset),
-        (x + w - rect_offset, y + h + rect_offset),
-        (x + w - rect_offset, y + h),
-        (x + w, y + h),
-        (x + w, y + h - rect_offset),
-        (x + w + rect_offset, y + h - rect_offset),
-        (x + w + rect_offset, y - rect_offset),
-        (x + rect_offset, y - rect_offset),
-        (x + rect_offset, y),
-        (x, y),
-        (x, y + rect_offset),
-    ];
+impl StackedRectangleGeometry {
+    pub(crate) fn new(width: f64, height: f64, neo: bool) -> Self {
+        let rect_offset = if neo { 10.0 } else { 5.0 };
+        let total_w = width.max(1.0);
+        let total_h = height.max(1.0);
+        let w = (total_w - 2.0 * rect_offset).max(1.0);
+        let h = (total_h - 2.0 * rect_offset).max(1.0);
+        let x = -w / 2.0;
+        let y = -h / 2.0;
 
-    let inner_points = vec![
-        (x, y + rect_offset),
-        (x + w - rect_offset, y + rect_offset),
-        (x + w - rect_offset, y + h),
-        (x + w, y + h),
-        (x + w, y),
-        (x, y),
-    ];
+        let outer_points = [
+            (x - rect_offset, y + rect_offset),
+            (x - rect_offset, y + h + rect_offset),
+            (x + w - rect_offset, y + h + rect_offset),
+            (x + w - rect_offset, y + h),
+            (x + w, y + h),
+            (x + w, y + h - rect_offset),
+            (x + w + rect_offset, y + h - rect_offset),
+            (x + w + rect_offset, y - rect_offset),
+            (x + rect_offset, y - rect_offset),
+            (x + rect_offset, y),
+            (x, y),
+            (x, y + rect_offset),
+        ];
 
-    let outer_path = path_from_points(&outer_points);
-    let inner_path = path_from_points(&inner_points);
+        let inner_points = [
+            (x, y + rect_offset),
+            (x + w - rect_offset, y + rect_offset),
+            (x + w - rect_offset, y + h),
+            (x + w, y + h),
+            (x + w, y),
+            (x, y),
+        ];
 
-    (outer_path, inner_path)
+        Self {
+            back: outer_points,
+            front: inner_points,
+            label_offset: (-rect_offset, rect_offset),
+        }
+    }
 }
 
 pub(super) fn advance_rough_geometry(

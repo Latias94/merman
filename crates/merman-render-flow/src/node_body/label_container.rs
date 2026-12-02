@@ -31,7 +31,7 @@ pub fn write_notched_rectangle(out: &mut impl SvgOutput, width: f64, height: f64
     );
 }
 
-fn notched_rectangle_geometry(width: f64, height: f64) -> ([(f64, f64); 5], (f64, f64)) {
+pub(crate) fn notched_rectangle_geometry(width: f64, height: f64) -> ([(f64, f64); 5], (f64, f64)) {
     let w = width.max(1.0);
     let h = height.max(1.0);
     let notch = 12.0;
@@ -53,10 +53,17 @@ pub(super) fn notched_rectangle_body(geometry: &NodeBodyGeometry<'_>) -> OuterPa
 }
 
 fn hourglass_body(geometry: &NodeBodyGeometry<'_>) -> OuterPathBody {
-    let w = geometry.width.max(30.0);
-    let h = geometry.height.max(30.0);
-    let pts: Vec<(f64, f64)> = vec![(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)];
-    OuterPathBody::from_points(&pts, OuterPathTranslation::Xy(-w / 2.0, -h / 2.0))
+    let (points, (tx, ty)) = hourglass_geometry(geometry.width, geometry.height);
+    OuterPathBody::from_points(&points, OuterPathTranslation::Xy(tx, ty))
+}
+
+pub(crate) fn hourglass_geometry(width: f64, height: f64) -> ([(f64, f64); 4], (f64, f64)) {
+    let width = width.max(30.0);
+    let height = height.max(30.0);
+    (
+        [(0.0, 0.0), (width, 0.0), (0.0, height), (width, height)],
+        (-width / 2.0, -height / 2.0),
+    )
 }
 
 pub fn advance_hourglass(geometry: NodeBodyGeometry<'_>) {

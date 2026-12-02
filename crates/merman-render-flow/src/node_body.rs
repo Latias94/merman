@@ -23,16 +23,16 @@ mod cylinders;
 mod datastore;
 mod depth;
 pub mod document_shapes;
-mod label_container;
+pub(crate) mod label_container;
 mod lean_trapezoids;
-mod no_label;
+pub(crate) mod no_label;
 mod outer_path;
 mod path_layers;
 mod rectangle;
 mod rectangle_with_divider;
 mod rough_paint;
-mod shapes;
-mod subroutine;
+pub(crate) mod shapes;
+pub(crate) mod subroutine;
 
 pub use basic::{
     advance_basic_rough_geometry, advance_hexagon_rough_geometry, advance_odd_rough_geometry,

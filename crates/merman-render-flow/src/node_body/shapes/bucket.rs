@@ -1,6 +1,7 @@
 //! Flowchart v2 bucket shape.
 
 use super::super::{NodeBodyGeometry, NodeBodySvg, escape_attr, prepare_node_path};
+use crate::shape_geometry::details::BucketGeometry;
 use merman_render_core::{
     number_format::canonical_number as fmt,
     rough_svg::{closed_path_d_from_points as path_from_points, paths::RoughGeometryTarget},
@@ -37,9 +38,14 @@ pub(super) fn render_bucket(
     padding: f64,
     accent: &str,
 ) -> f64 {
-    let (w, rim_ry, top_y, bottom_y, hand_drawn_body) =
-        prepare_bucket_geometry(&svg.geometry, metrics, padding);
-    let bottom_w = w * 0.72;
+    let (frame, hand_drawn_body) = prepare_bucket_geometry(&svg.geometry, metrics, padding);
+    let BucketGeometry {
+        width: w,
+        ry: rim_ry,
+        top: top_y,
+        bottom: bottom_y,
+    } = frame;
+    let bottom_w = frame.bottom_width();
     let mut body = String::new();
     let _ = write!(
         &mut body,
@@ -98,27 +104,27 @@ pub(super) fn render_bucket(
     );
     out.push_str("</g>");
 
-    top_y + (bottom_y - top_y) / 2.0
+    frame.label_y()
 }
 
 fn prepare_bucket_geometry(
     geometry: &NodeBodyGeometry<'_>,
     metrics: TextMetrics,
     padding: f64,
-) -> (f64, f64, f64, f64, String) {
-    let p = padding.max(0.0);
-    let w = (metrics.width + 2.0 * p)
-        .max(geometry.width.max(0.0))
-        .max(80.0);
-    let rim_ry = (w * 0.08).clamp(5.0, 12.0);
-    let total_height = (metrics.height + 2.0 * p + rim_ry).max(geometry.height.max(0.0));
-    let top_y = -total_height / 2.0 + rim_ry;
-    let bottom_y = total_height / 2.0;
-    let bottom_w = w * 0.72;
-
-    let hand_drawn_body = path_from_points(&bucket_points(w, top_y, bottom_y, bottom_w, rim_ry));
-
-    (w, rim_ry, top_y, bottom_y, hand_drawn_body)
+) -> (BucketGeometry, String) {
+    let frame = BucketGeometry::new(
+        (geometry.width, geometry.height).into(),
+        (metrics.width, metrics.height).into(),
+        padding,
+    );
+    let hand_drawn_body = path_from_points(&bucket_points(
+        frame.width,
+        frame.top,
+        frame.bottom,
+        frame.bottom_width(),
+        frame.ry,
+    ));
+    (frame, hand_drawn_body)
 }
 
 pub(super) fn advance_rough_geometry(
@@ -126,7 +132,7 @@ pub(super) fn advance_rough_geometry(
     metrics: TextMetrics,
     padding: f64,
 ) {
-    let (_, _, _, _, hand_drawn_body) = prepare_bucket_geometry(&geometry, metrics, padding);
+    let (_, hand_drawn_body) = prepare_bucket_geometry(&geometry, metrics, padding);
     let target = RoughGeometryTarget::Query;
     let _ = prepare_node_path(&geometry, &hand_drawn_body, target);
 }
