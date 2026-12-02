@@ -391,6 +391,24 @@ fn operation_resource_limit_details(
 
 pub type Result<T> = std::result::Result<T, ExportError>;
 
+pub const MAX_ENCODED_OUTPUT_BYTES_RESOURCE_LIMIT_ID: &str = "max_encoded_output_bytes";
+
+pub(super) fn check_encoded_output_bytes(bytes: &[u8], max: Option<u64>) -> Result<()> {
+    let Some(max) = max else {
+        return Ok(());
+    };
+    let actual = bytes.len() as u64;
+    if actual > max {
+        return Err(ExportError::ResourceLimitTerminal {
+            limit_id: MAX_ENCODED_OUTPUT_BYTES_RESOURCE_LIMIT_ID,
+            phase: "encoded_output",
+            actual,
+            max,
+        });
+    }
+    Ok(())
+}
+
 pub(super) fn export_checkpoint(control: &OperationControl) -> Result<()> {
     control
         .terminal_checkpoint_at(OperationPhase::Export)

@@ -77,17 +77,42 @@ defaults are newer than the published alpha.7 release.
 For PNG/JPEG/PDF, the scheduler reserves a shared semantic/SVG prefix plus the larger of the
 layout and encoding phase weights. Layout artifacts are consumed before encoding starts, so their
 transient weights are not added together. The encoding phase's actual-weight check still includes
-the shared prefix. Raw-SVG imports have no Mermaid layout phase; their accounting is unchanged.
+the shared prefix. Raw-SVG imports use the same encoding and output accounting without a
+Mermaid layout phase.
 
 The layout coefficient remains 64 scheduling bytes per allowed work unit in the admission
 envelope. The scheduler starts with a smaller source-sized parse reservation. It then adjusts
 the reservation using parsed model complexity and, for encoded output, the prepared encoding
-plan. Small diagrams can render concurrently without raising the 2 GiB trusted-native pool.
-The interactive and constrained pools remain 1 GiB and 576 MiB, respectively.
+plan. Other workers can run concurrently in the space left after guaranteeing one worker its
+full phase envelope. A worker waiting to grow keeps its existing charge. The worker with
+guaranteed headroom can finish without waiting for another worker's phase to advance. Completed
+artifacts may still occupy some capacity during writes, but those writes do not need to acquire
+another permit.
+
+For PNG, JPEG, and PDF, the CLI also uses `max_scheduling_weight_bytes` as a ceiling on the
+length of a single encoded artifact, including standalone exports. The codecs check the length
+after encoding into a `Vec<u8>`. The scheduler then charges the actual buffer capacity against
+the shared pool until the bytes are written. If that capacity cannot fit alongside other live
+work, the export fails without waiting or publishing the oversized buffer. Neither check caps
+transient allocations inside a codec.
 
 When `parallel-markdown` is enabled, `--jobs` caps the worker count for `batch` and both Rustdoc
-commands. The shared admission budget can still reduce effective concurrency. Neither the
-scheduling weights nor the deterministic layout work units are measurements of resident memory.
+commands. Chart tasks run on dedicated threads, so backend work stealing cannot start another
+chart on a thread that already holds a permit. The shared admission budget can still reduce
+effective concurrency. Neither the scheduling weights nor the deterministic layout work units
+are measurements of resident memory.
+
+`max_staged_bytes` is separate. It caps the total new bytes staged for a Markdown or Rustdoc
+transaction, including the generated artifacts and its publication metadata. The same ceiling
+independently caps the total prior bytes retained for rollback, including files removed as stale.
+Merman checks those lengths before staging and checks for cancellation between backup chunks.
+Rustdoc also applies that ceiling independently to the combined lengths of cached light and dark
+SVGs before fragment assembly. Workers charge each SVG before retaining it in the cache and
+stop taking new work after a cache-limit error. Already running renders may finish.
+
+Once publishing starts, commit and recovery run to completion without cooperative cancellation.
+New targets are installed without replacing a file that appeared concurrently. A conflict leaves
+that file untouched and retains transaction evidence for recovery.
 
 ## ASCII Planning Work And Operation Deadlines
 
