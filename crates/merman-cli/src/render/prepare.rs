@@ -592,7 +592,9 @@ pub(crate) fn prepare_graphical_output(
             None
         };
     let pipeline = svg_output_pipeline(pipeline_kind, output_background.as_deref(), css.as_deref());
-    let pipeline = if !mmdc_compat && !raw_svg && !matches!(&output, PreparedGraphicalOutput::Svg) {
+    let pipeline = if mmdc_compat && !raw_svg {
+        pipeline.with_generation(merman::svg::SvgGeneration::Full)
+    } else if !raw_svg && !matches!(&output, PreparedGraphicalOutput::Svg) {
         pipeline.with_generation(merman::svg::SvgGeneration::Static)
     } else {
         pipeline
