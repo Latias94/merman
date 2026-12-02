@@ -689,8 +689,6 @@ pub enum Texture {
 }
 
 #[cfg(feature = "compile")]
-#[derive(Deserialize)]
-#[serde(variant_identifier, rename_all = "snake_case")]
 enum TextureKind {
     None,
     Grid,
@@ -700,6 +698,17 @@ enum TextureKind {
     Scanlines,
     RadialWash,
 }
+
+#[cfg(feature = "compile")]
+deserialize_string_enum!(TextureKind {
+    None => "none",
+    Grid => "grid",
+    Dots => "dots",
+    Ruled => "ruled",
+    Fibers => "fibers",
+    Scanlines => "scanlines",
+    RadialWash => "radial_wash",
+});
 
 #[cfg(feature = "compile")]
 tagged_fields!(TextureFields {
@@ -859,12 +868,16 @@ pub(super) enum ElevationEffect {
 }
 
 #[cfg(feature = "compile")]
-#[derive(Deserialize)]
-#[serde(variant_identifier, rename_all = "snake_case")]
 enum ElevationEffectKind {
     LayeredStack,
     Glow,
 }
+
+#[cfg(feature = "compile")]
+deserialize_string_enum!(ElevationEffectKind {
+    LayeredStack => "layered_stack",
+    Glow => "glow",
+});
 
 #[cfg(feature = "compile")]
 tagged_fields!(ElevationFields {

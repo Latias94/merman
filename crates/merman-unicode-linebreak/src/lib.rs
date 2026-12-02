@@ -205,16 +205,49 @@ pub fn linebreaks_iter<I: Iterator<Item = (usize, char)>>(chars: I, len: usize) 
 /// assert!(linebreaks(safe).eq(linebreaks(s).filter_map(|(i, x)| i.checked_sub(n).map(|i| (i, x)))));
 /// ```
 pub fn split_at_safe(s: &str) -> (&str, &str) {
-    let mut chars = s.char_indices().rev().scan(None, |state, (i, c)| {
-        let cls = break_property(c as u32);
-        let is_safe_pair = state
-            .replace(cls)
-            .is_some_and(|prev| is_safe_pair(cls, prev)); // Reversed since iterating backwards
-        Some((i, is_safe_pair))
-    });
-    chars.find(|&(_, is_safe_pair)| is_safe_pair);
-    // Include preceding char for `linebreaks` to pick up break before match (disallowed after sot)
-    s.split_at(chars.next().map_or(0, |(i, _)| i))
+    let mut chars = s.char_indices().rev();
+    let Some((mut cur_idx, mut cur_char)) = chars.next() else {
+        return ("", "");
+    };
+    let mut cur_cls = break_property(cur_char as u32);
+    for (prev_idx, prev_char) in chars {
+        let prev_cls = break_property(prev_char as u32);
+        if is_safe_split_boundary(prev_cls, cur_cls, cur_char) {
+            return s.split_at(cur_idx);
+        }
+        cur_idx = prev_idx;
+        cur_char = prev_char;
+        cur_cls = prev_cls;
+    }
+    s.split_at(0)
+}
+
+fn is_safe_split_boundary(prev: BreakClass, cur: BreakClass, cur_char: char) -> bool {
+    // Never start a split at stateful continuation classes (combining marks, joiners, regional
+    // indicators) or between CR and LF.
+    if matches!(cur, CM | ZWJ | RI) || (prev == CR && cur == LF) {
+        return false;
+    }
+    // `is_safe_pair(prev, cur)` guarantees that the transition `(prev, cur)` is independent of all
+    // context preceding `prev` and matches starting from `sot` at `prev`.
+    if !is_safe_pair(prev, cur) {
+        return false;
+    }
+    let state_mask = !(ALLOWED_BREAK_BIT | MANDATORY_BREAK_BIT);
+    let prev_state = PAIR_TABLE[sot as usize][prev as usize] & state_mask;
+    let val = PAIR_TABLE[prev_state as usize][cur as usize];
+    let is_mandatory = val & MANDATORY_BREAK_BIT != 0;
+    let is_break = (prev != ZWJ || is_mandatory)
+        && (val & ALLOWED_BREAK_BIT != 0
+            || (cur == OP && allows_lb30_break_before_op(prev_state, cur_char as u32)));
+    // Starting `linebreaks(safe)` at `cur` suppresses any break before index 0 (LB2: `sot ×`), so
+    // the split is only valid when there is no break between `prev` and `cur`.
+    if is_break {
+        return false;
+    }
+    let next_state = val & state_mask;
+    let sot_state = PAIR_TABLE[sot as usize][cur as usize] & state_mask;
+    next_state == sot_state
 }
 
 #[cfg(test)]
@@ -274,5 +307,178 @@ mod tests {
         let mut breaks = linebreaks(text);
         assert_eq!(breaks.next(), Some((2, BreakOpportunity::Allowed)));
         assert!(breaks.clone().eq(breaks));
+    }
+
+    fn assert_split_at_safe_invariant(s: &str) {
+        let (prev, safe) = split_at_safe(s);
+        let n = prev.len();
+        assert_eq!(
+            prev.len() + safe.len(),
+            s.len(),
+            "split lost bytes for {s:?}"
+        );
+        assert_eq!(&s[..n], prev, "prev mismatch for {s:?}");
+        assert_eq!(&s[n..], safe, "safe mismatch for {s:?}");
+        if n > 0 {
+            assert!(
+                n < s.len(),
+                "split must not return trivial eot index for {s:?}"
+            );
+            let first = safe.chars().next().expect("non-empty safe suffix");
+            let first_cls = break_property(first as u32);
+            assert!(
+                !matches!(first_cls, CM | ZWJ | RI),
+                "split_at_safe({s:?}) started safe suffix {safe:?} at stateful class {first_cls:?}"
+            );
+        }
+        let expected = linebreaks(s).filter_map(|(i, x)| i.checked_sub(n).map(|i| (i, x)));
+        assert!(
+            linebreaks(safe).eq(expected),
+            "suffix invariance violated for {s:?}: prev={prev:?}, safe={safe:?}"
+        );
+    }
+
+    #[test]
+    fn split_at_safe_preserves_suffix_invariance_on_counterexamples_and_edges() {
+        for sample in [
+            "",
+            "a",
+            "\u{0301}",
+            "🇦",
+            "\u{00a0}\u{0301}クa",
+            "$\u{0301}（ク",
+            "🇦🇧🇨a",
+            "🇦🇧🇨🇩🇪a",
+            "Not allowed to break within em dashes: — —",
+            "a bcd",
+            "a b c",
+            "a\u{0301}b",
+            "a\r\nb",
+            "\r\n",
+            "א-a",
+            "א\u{0301}-a",
+            "foo(bar)",
+            "foo（bar）",
+            "👩\u{200d}👩\u{200d}👧a",
+            "\" (\u{0301}a) \"",
+            "123,456.789",
+        ] {
+            assert_split_at_safe_invariant(sample);
+            // Repeated backward traversal must remain sound and terminate.
+            let mut cursor = sample;
+            while !cursor.is_empty() {
+                let (prev, _) = split_at_safe(cursor);
+                assert_split_at_safe_invariant(cursor);
+                if prev.is_empty() {
+                    break;
+                }
+                assert!(prev.len() < cursor.len());
+                cursor = prev;
+            }
+        }
+
+        // Verify the 3 audit counterexamples do not produce spurious or missing breaks.
+        assert_eq!(
+            split_at_safe("\u{00a0}\u{0301}クa"),
+            ("", "\u{00a0}\u{0301}クa")
+        );
+        assert_eq!(split_at_safe("$\u{0301}（ク"), ("$\u{0301}（", "ク"));
+        assert_eq!(split_at_safe("$\u{0301}（"), ("", "$\u{0301}（"));
+        assert_eq!(split_at_safe("🇦🇧🇨a"), ("", "🇦🇧🇨a"));
+    }
+
+    #[test]
+    fn split_at_safe_preserves_suffix_invariance_across_combinatorial_and_random_inputs() {
+        // Representative scalars covering GL, PR, OP (narrow + East Asian wide), CM, ZWJ, RI,
+        // CL, CP, QU, HY, IS, NU, AL, ID, SP, HL, B2, BA, CR, LF.
+        const ALPHABET: &[char] = &[
+            '\u{00a0}', // GL
+            '$',        // PR
+            '(',        // OP (narrow)
+            '（',       // OP (East Asian fullwidth)
+            '\u{0301}', // CM
+            '\u{200d}', // ZWJ
+            '🇦',        // RI
+            '}',        // CL
+            ')',        // CP
+            '"',        // QU
+            '-',        // HY
+            ',',        // IS
+            '0',        // NU
+            'a',        // AL
+            'ク',       // ID
+            ' ',        // SP
+            'א',        // HL
+            '—',        // B2
+            '\t',       // BA
+            '\r',       // CR
+            '\n',       // LF
+        ];
+
+        // Exhaustive length 2..=3 combinations over the full 21-class representative alphabet
+        // (21^2 + 21^3 = 9,702 strings).
+        let mut buf = [0u8; 64];
+        for &c0 in ALPHABET {
+            let l0 = c0.encode_utf8(&mut buf[0..]).len();
+            for &c1 in ALPHABET {
+                let l1 = l0 + c1.encode_utf8(&mut buf[l0..]).len();
+                let s2 = core::str::from_utf8(&buf[..l1]).unwrap();
+                assert_split_at_safe_invariant(s2);
+                for &c2 in ALPHABET {
+                    let l2 = l1 + c2.encode_utf8(&mut buf[l1..]).len();
+                    let s3 = core::str::from_utf8(&buf[..l2]).unwrap();
+                    assert_split_at_safe_invariant(s3);
+                }
+            }
+        }
+
+        // Exhaustive length-4 combinations over the high-risk contextual subset (12^4 = 20,736).
+        const CONTEXT_SUBSET: &[char] = &[
+            '\u{00a0}', // GL
+            '$',        // PR
+            '（',       // OP (wide)
+            '(',        // OP (narrow)
+            '\u{0301}', // CM
+            '\u{200d}', // ZWJ
+            '🇦',        // RI
+            'א',        // HL
+            '-',        // HY
+            'a',        // AL
+            'ク',       // ID
+            ' ',        // SP
+        ];
+        for &c0 in CONTEXT_SUBSET {
+            let l0 = c0.encode_utf8(&mut buf[0..]).len();
+            for &c1 in CONTEXT_SUBSET {
+                let l1 = l0 + c1.encode_utf8(&mut buf[l0..]).len();
+                for &c2 in CONTEXT_SUBSET {
+                    let l2 = l1 + c2.encode_utf8(&mut buf[l1..]).len();
+                    for &c3 in CONTEXT_SUBSET {
+                        let l3 = l2 + c3.encode_utf8(&mut buf[l2..]).len();
+                        let s4 = core::str::from_utf8(&buf[..l3]).unwrap();
+                        assert_split_at_safe_invariant(s4);
+                    }
+                }
+            }
+        }
+
+        // Deterministic xorshift64 fuzz over longer sequences (lengths 4..=15).
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next_u64 = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..4_000 {
+            let len_chars = 4 + (next_u64() as usize % 12);
+            let mut offset = 0;
+            for _ in 0..len_chars {
+                let ch = ALPHABET[next_u64() as usize % ALPHABET.len()];
+                offset += ch.encode_utf8(&mut buf[offset..]).len();
+            }
+            let s = core::str::from_utf8(&buf[..offset]).unwrap();
+            assert_split_at_safe_invariant(s);
+        }
     }
 }
