@@ -4,7 +4,7 @@ mod place;
 #[cfg(test)]
 mod tests;
 
-use crate::grid::{Hierarchy, Metrics, Projection, rect, route};
+use crate::grid::{Hierarchy, Metrics, Projection, rect, reserve_batch, route};
 use crate::validate;
 use crate::work::{Work, filled, reserved};
 use crate::{
@@ -93,6 +93,14 @@ impl CardGridOptions {
         self
     }
 
+    fn column_preferences(self) -> [bool; 2] {
+        let [cards, boundaries] = self.preferred;
+        [
+            cards && self.card_columns.is_some(),
+            boundaries && self.boundary_columns.is_some(),
+        ]
+    }
+
     /// Allows automatic natural rows to flank a single leaf boundary when it saves space.
     pub fn compact_mixed_scopes(mut self, compact: bool) -> Self {
         self.compact_mixed_scopes = compact;
@@ -171,6 +179,7 @@ fn layout(
     place::group_items(&mut hierarchy, &mut work)?;
     let mut metrics = Metrics::new(options);
     let projections = hierarchy.edges(graph, &mut metrics, &mut work)?;
+    let borders = route::BorderPlan::new(&hierarchy, &projections, options, &mut work)?;
     let demands = place::caption_demands(
         graph,
         &hierarchy,
@@ -180,7 +189,7 @@ fn layout(
         hints,
         &mut work,
     )?;
-    let mut edges = reserved(projections.len())?;
+    let mut edges = reserve_batch(projections.len(), &mut work)?;
     let mut expansion = Vec::new();
     let mut edge_order = Vec::new();
     let mut order_attempt: u8 = 0;
@@ -234,6 +243,7 @@ fn layout(
             graph,
             &hierarchy,
             &edges,
+            &borders,
             metrics,
             options,
             &mut drawing,
@@ -259,9 +269,14 @@ fn layout(
                 }
                 let lane = track_spacing(options);
                 let capacity = lane * routes as f64;
+                if !capacity.is_finite() {
+                    return Err(LayoutError::Precision(
+                        "card-grid gutter capacity exceeds finite precision",
+                    ));
+                }
                 let current = &mut expansion[scope];
-                if !capacity.is_finite() || *current >= capacity {
-                    if capacity.is_finite() && order_attempt < 3 && projections.len() > 1 {
+                if *current >= capacity {
+                    if order_attempt < 3 && projections.len() > 1 {
                         // A gutter cannot free a face already blocked by a turn. Reassign
                         // automatic ports and route with deterministic canonical orders
                         // (ascending unordered endpoints, descending unordered endpoints,
@@ -323,7 +338,11 @@ fn layout(
                 }
                 // Start with one extra lane and double the reserve up to one lane
                 // per routed span. Parents get the updated bounds through placement.
-                *current = (*current + current.max(lane)).min(capacity);
+                *current = crate::grid::checked_gap(
+                    *current,
+                    (*current + current.max(lane)).min(capacity),
+                    lane,
+                )?;
             }
         }
     }

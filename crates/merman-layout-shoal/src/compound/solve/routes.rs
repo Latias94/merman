@@ -293,7 +293,7 @@ fn stub(
     if room < marker
         && marker - room > f64::EPSILON * (1.0 + port.at.x.abs() + port.at.y.abs()) * 4.0
     {
-        return Err(LayoutError::InvalidInput(
+        return Err(LayoutError::Unroutable(
             "compound port has no room for its marker shaft",
         ));
     }
@@ -571,7 +571,7 @@ fn connect(
     };
     match run(strict, work) {
         Ok(path) if strict.clear(&path, work)? => Ok(path),
-        Ok(_) | Err(LayoutError::InvalidInput(_)) => Ok(base),
+        Ok(_) | Err(LayoutError::Unroutable(_)) => Ok(base),
         Err(e) => Err(e),
     }
 }

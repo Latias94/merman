@@ -217,7 +217,7 @@ fn end_label(
                 size,
                 port.side,
                 limit,
-                |owner| own_shaft || owner != Owner::Stroke(id),
+                |owner| own_shaft || owner.stroke_id() != Some(id),
                 work,
             )? && best.is_none_or(|(_, old)| d < old)
             {
@@ -525,7 +525,7 @@ impl BoundaryRoutes {
                     .add(Owner::LaneMarker(id, port.side), port.marker(marker)?, work)?;
             }
         }
-        self.0.add_stroke(id, edge, work)
+        self.0.add_lane_stroke(id, edge, spec.shaft_width, work)
     }
 
     pub(crate) fn reserve_lead(
@@ -552,6 +552,20 @@ impl BoundaryRoutes {
     ) -> LayoutResult<()> {
         self.0
             .blocked_contacts(id, contact, lead_metrics(marker), blocked, work)
+    }
+
+    pub(crate) fn blocked_bypass_contacts(
+        &self,
+        id: u32,
+        contact: (Point, Side),
+        marker: MarkerMetrics,
+        stroke: (f64, f64),
+        blocked: &mut Vec<(f64, f64)>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        self.blocked_contacts(id, contact, marker, blocked, work)?;
+        self.0
+            .block_parallel_contacts(id, contact, lead_metrics(marker), stroke, blocked, work)
     }
 
     pub(crate) fn block_foreign_contacts(
@@ -611,6 +625,7 @@ impl BoundaryRoutes {
     ) -> LayoutResult<EdgeGeometry> {
         let pair = contacts.map(|(at, side)| Port { at, side });
         let gap = options.spacing.edge.max(1.0);
+        let strict_bypass = options.strict_lane_routing && foreign_lanes.len() > 0;
         let mut blockers = self.0.for_route(id, pair, work)?;
         let ordinary_walls = blockers.0.len();
         work.charge(foreign_lanes.len())?;
@@ -634,7 +649,7 @@ impl BoundaryRoutes {
             }
             let ink = port.marker(marker)?;
             if !self.0.clear_lane_marker(id, port.side, ink, work)? {
-                return Err(LayoutError::InvalidInput(
+                return Err(LayoutError::Unroutable(
                     "swimlane marker overlaps an obstacle",
                 ));
             }
@@ -681,6 +696,16 @@ impl BoundaryRoutes {
             options.caps.max_ortho_grid_nodes,
             work,
         )?;
+        if strict_bypass {
+            self.0.separate_boundary_strokes(
+                (id, &mut edge),
+                pair,
+                spec,
+                options,
+                &blockers,
+                work,
+            )?;
+        }
         if !foreign_walls.is_empty()
             && let Some(size) = spec.label
         {
@@ -735,7 +760,15 @@ impl BoundaryRoutes {
             self.0
                 .add(Owner::End, centered_bounds(center, size)?, work)?;
         }
-        self.0.add_stroke(id, &edge, work)?;
+        if strict_bypass {
+            for (port, marker) in pair.into_iter().zip(markers) {
+                if marker.length > 0.0 && marker.width > 0.0 {
+                    self.0
+                        .add(Owner::LaneMarker(id, port.side), port.marker(marker)?, work)?;
+                }
+            }
+        }
+        self.0.add_lane_stroke(id, &edge, spec.shaft_width, work)?;
         place_edge_end_labels(id, &mut edge, spec, None, options, &mut self.0, work)?;
         Ok(edge)
     }

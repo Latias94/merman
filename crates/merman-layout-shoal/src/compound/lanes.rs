@@ -1,6 +1,7 @@
 //! FitWidth-native swimlane layout with in-root `(plain, margins)` convergence.
 
 mod apron;
+mod bypass;
 mod compact;
 mod route;
 mod scene;
@@ -11,8 +12,8 @@ use super::Pass;
 use super::hierarchy::LaneMembership;
 use super::sides::flow_sides;
 use super::solve::{
-    Contact, End, Frame, SIDES, TITLE_CLEAR, Wire, across, adj_sides, centered, cross, depth, face,
-    finite, fit_title, named, point, routes, towards, translated,
+    Contact, End, Frame, FrameView, SIDES, TITLE_CLEAR, Wire, across, adj_sides, centered, cross,
+    depth, face, finite, fit_title, named, point, routes, towards, translated,
 };
 use crate::flat::{
     self, BoundaryRoutes, Expanded,
@@ -23,7 +24,7 @@ use crate::{
     Axis, Direction, Graph, GroupSpec, LayoutError, LayoutOutput, MarkerMetrics, Options, Point,
     PortSideHint, Rect, Side, Size, WidthPolicy,
 };
-use std::rc::Rc;
+use std::cmp::{Ordering, Reverse};
 
 pub(super) struct PendingLanes {
     pub(super) width_floor: f64,
@@ -53,7 +54,8 @@ pub(super) struct PendingLanes {
 pub(super) struct PendingBox(Vec<PendingLanes>);
 
 impl PendingBox {
-    fn try_new(value: PendingLanes) -> LayoutResult<Self> {
+    fn try_new(value: PendingLanes, work: &mut Work<'_>) -> LayoutResult<Self> {
+        work.charge(1)?;
         let mut slot = reserved(1)?;
         slot.push(value);
         Ok(Self(slot))
@@ -100,7 +102,7 @@ impl std::fmt::Debug for PendingLanes {
 const ROTATED_TITLE_MARGIN: f64 = 12.0;
 const MAX_CONVERGE_ROUNDS: usize = 4;
 pub(crate) const NO_LANE_EXIT: LayoutError =
-    LayoutError::InvalidInput("no clear exit for a swimlane edge separated by a closed lane");
+    LayoutError::Unroutable("no clear exit for a swimlane edge separated by a closed lane");
 
 #[derive(Clone, Copy)]
 struct Axes {
@@ -480,25 +482,19 @@ fn movable_span(
 fn reserve_shell_leads(
     wires: &mut [Wire],
     nodes: &[Rect],
-    (lanes, closed): (&route::Lanes<'_>, &route::ClosedLanes),
+    (shells, deferred): (&[(Rect, Option<Point>)], &[bool]),
     graph: &Graph,
     options: &Options,
     router: &mut BoundaryRoutes,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
-    let shells = &lanes.rects;
     let mut blocked = Vec::new();
     for fixed in [true, false] {
         for (id, wire) in wires.iter_mut().enumerate() {
             work.visit(1)?;
-            if wire.flat() {
+            if wire.flat() || deferred[id] {
                 continue;
             }
-            let foreign = if options.strict_lane_routing {
-                closed.for_wire(wire, lanes.owners)
-            } else {
-                &[]
-            };
             for (end, marker) in [wire.spec.start_marker, wire.spec.end_marker]
                 .into_iter()
                 .enumerate()
@@ -524,17 +520,6 @@ fn reserve_shell_leads(
                     let preferred = Some(public.side);
                     let opposite = Some(routes::opposite(public.side));
                     let sides = match term {
-                        End::Lane {
-                            index,
-                            hint: PortSideHint::Auto,
-                            inward: false,
-                            ..
-                        } if !foreign.is_empty() => [
-                            preferred,
-                            opposite,
-                            (index == 0).then_some(lanes.axes.cross[0]),
-                            (index + 1 == shells.len()).then_some(lanes.axes.cross[1]),
-                        ],
                         End::Item {
                             child: None,
                             hint: PortSideHint::Auto,
@@ -565,16 +550,6 @@ fn reserve_shell_leads(
                             &mut blocked,
                             work,
                         )?;
-                        let ordinary = blocked.len();
-                        BoundaryRoutes::block_foreign_contacts(
-                            (at, stem),
-                            marker,
-                            wire.spec.shaft_width,
-                            foreign.iter().map(|&lane| shells[lane].0),
-                            options,
-                            &mut blocked,
-                            work,
-                        )?;
                         work.visit(blocked.len())?;
                         let chosen = if blocked.iter().any(|&(lo, hi)| lo < desired && desired < hi)
                         {
@@ -594,9 +569,6 @@ fn reserve_shell_leads(
                             };
                         } else if marker.length > 0.0
                             && marker.width > 0.0
-                            && blocked[ordinary..]
-                                .iter()
-                                .all(|&(lo, hi)| desired <= lo || desired >= hi)
                             && router.marker_clear(id as u32, (at, stem), marker, work)?
                         {
                             contact = Contact { at, side: stem };
@@ -687,6 +659,52 @@ struct Attempt {
     all_deferred_kept: bool,
 }
 
+#[derive(Clone, Copy)]
+struct ConvergenceScore {
+    admissible: bool,
+    exit_cost: (usize, usize),
+    handoffs: usize,
+    bounds: Size,
+    round: usize,
+}
+
+impl ConvergenceScore {
+    fn cmp(self, other: Self, fit_width: bool) -> Ordering {
+        let width = || self.bounds.width.total_cmp(&other.bounds.width);
+        let handoffs = || other.handoffs.cmp(&self.handoffs);
+        let height = || self.bounds.height.total_cmp(&other.bounds.height);
+        (Reverse(self.admissible), self.exit_cost)
+            .cmp(&(Reverse(other.admissible), other.exit_cost))
+            .then_with(|| {
+                if fit_width {
+                    width().then_with(handoffs).then_with(height)
+                } else {
+                    handoffs().then_with(height).then_with(width)
+                }
+            })
+            // Keep the later round when it has the same measured score, as Classic did.
+            .then_with(|| other.round.cmp(&self.round))
+    }
+}
+
+impl Attempt {
+    fn score(
+        &self,
+        round: usize,
+        uses_margins: bool,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<ConvergenceScore> {
+        work.visit(self.accepted.len())?;
+        Ok(ConvergenceScore {
+            admissible: self.all_deferred_kept && uses_margins,
+            exit_cost: self.exit_cost,
+            handoffs: self.accepted.iter().filter(|&&ok| ok).count(),
+            bounds: self.frame.bounds,
+            round,
+        })
+    }
+}
+
 enum Openings<'a> {
     Expanded(&'a Expanded),
     Saved(Vec<compact::Gap>),
@@ -706,7 +724,7 @@ fn finish_attempt(
     ctx: &Pass<'_>,
     graph: &Graph,
     mut drawing: LayoutOutput,
-    (mut lane_geometry, lane_shells, frames): (route::Lanes<'_>, &[Shell], &[Option<Rc<Frame>>]),
+    (mut lane_geometry, lane_shells, frames): (route::Lanes<'_>, &[Shell], FrameView<'_>),
     inputs: AttemptInputs<'_>,
     work: &mut Work<'_>,
 ) -> LayoutResult<Attempt> {
@@ -819,39 +837,26 @@ fn finish_attempt(
         reserve_shell_leads(
             &mut wires,
             &drawing.nodes,
-            (&lane_geometry, closed),
+            (shells, deferred),
             graph,
             options,
             &mut router,
             work,
         )?;
     }
+    let mut bypass = bypass::Bypass::new(graph, &drawing.nodes, shells, options);
     for (id, w) in wires.iter_mut().enumerate() {
         work.visit(1)?;
         let boundary_exit = required_exits && deferred[id] && route::items(w, graph).is_none();
         if w.route.is_none() || boundary_exit {
-            let contacts = [travel(w, 0), travel(w, 1)].map(|p| (p.at, p.side));
-            let foreign = if boundary_exit {
-                closed.for_wire(w, lane_geometry.owners)
+            let id = u32::try_from(id).map_err(|_| crate::WorkError::ArithmeticOverflow)?;
+            let mut edge = if boundary_exit {
+                let foreign = closed.for_wire(w, lane_geometry.owners);
+                bypass.draw(id, w, foreign, &mut router, work)?
             } else {
-                &[]
+                let contacts = [travel(w, 0), travel(w, 1)].map(|p| (p.at, p.side));
+                router.draw(id, &w.spec, contacts, std::iter::empty(), options, work)?
             };
-            let mut edge = router
-                .draw(
-                    id as u32,
-                    &w.spec,
-                    contacts,
-                    foreign.iter().map(|&lane| shells[lane].0),
-                    options,
-                    work,
-                )
-                .map_err(|error| {
-                    if boundary_exit && error == flat::NO_CORRIDOR {
-                        NO_LANE_EXIT
-                    } else {
-                        error
-                    }
-                })?;
             edge.reversed_for_ranking = w.route.as_ref().is_some_and(|r| r.reversed_for_ranking);
             let [s, t] = w.contacts.map(|c| c.expect("resolved root contact").side);
             edge.ports = (s, t);
@@ -1110,7 +1115,7 @@ impl LaneRun<'_> {
             work,
         ) {
             Ok(res) => res,
-            Err(flat::NO_CORRIDOR) if retained.is_some() => return Ok(None),
+            Err(LayoutError::Unroutable(_)) if retained.is_some() => return Ok(None),
             Err(err) => return Err(err),
         };
         let rects = shell_rects(&shells_copy, &placed, drawing.bounds, axes, work)?;
@@ -1125,7 +1130,7 @@ impl LaneRun<'_> {
 
     fn run_once(
         &self,
-        frames: &[Option<Rc<Frame>>],
+        frames: FrameView<'_>,
         expanded: &mut Expanded,
         (deferred, margins, can_retry): (&[bool], &[[f64; 2]], bool),
         retained: Option<&RetainedOrder>,
@@ -1160,7 +1165,7 @@ impl LaneRun<'_> {
             work,
         ) {
             Ok(attempt) => Ok(Some(attempt)),
-            Err(flat::NO_CORRIDOR) if retained.is_some() => Ok(None),
+            Err(LayoutError::Unroutable(_)) if retained.is_some() => Ok(None),
             Err(err) => Err(err),
         }
     }
@@ -1170,7 +1175,7 @@ impl LaneRun<'_> {
         mut best: Attempt,
         initial_deferred: &[bool],
         retained: Option<&RetainedOrder>,
-        frames: &[Option<Rc<Frame>>],
+        frames: FrameView<'_>,
         expanded: &mut Expanded,
         work: &mut Work<'_>,
     ) -> LayoutResult<Frame> {
@@ -1261,6 +1266,7 @@ impl LaneRun<'_> {
         };
         // Trials may batch blocked long returns. A failed route keeps its ranked
         // geometry unless every omitted chain can be replaced in the same pass.
+        let mut best_score = best.score(0, true, work)?;
         let mut next_plain = retire_set(&best, fit_width, work)?;
         let mut next_margins = std::mem::take(&mut best.next_margins);
         let max_extra = MAX_CONVERGE_ROUNDS.saturating_sub(1);
@@ -1282,16 +1288,10 @@ impl LaneRun<'_> {
             else {
                 break;
             };
-            let count = |a: &Attempt| a.accepted.iter().filter(|&&ok| ok).count();
-            work.visit(cand.accepted.len() + best.accepted.len() + 2 * margins.len())?;
-            let better = cand.exit_cost < best.exit_cost
-                || (cand.exit_cost == best.exit_cost
-                    && ((fit_width && cand.frame.bounds.width < best.frame.bounds.width)
-                        || count(&cand) > count(&best)
-                        || (count(&cand) == count(&best)
-                            && cand.frame.bounds.width <= best.frame.bounds.width
-                            && cand.frame.bounds.height <= best.frame.bounds.height)));
+            work.visit(margins.len())?;
+            let score = cand.score(round + 1, !grows(&margins, &cand.used_margins), work)?;
             next_margins = std::mem::take(&mut cand.next_margins);
+            work.visit(margins.len())?;
             next_plain = if !cand.all_deferred_kept && grows(&next_margins, &margins) {
                 work.charge(plain.len())?;
                 let mut keep = reserved(plain.len())?;
@@ -1300,8 +1300,9 @@ impl LaneRun<'_> {
             } else {
                 retire_set(&cand, false, work)?
             };
-            if cand.all_deferred_kept && better && !grows(&margins, &cand.used_margins) {
+            if score.admissible && score.cmp(best_score, fit_width).is_lt() {
                 best = cand;
+                best_score = score;
             }
         }
         Ok(best.frame)
@@ -1761,7 +1762,7 @@ fn min_width_floor(
 pub(super) fn finish_pending(
     pending: PendingLanes,
     ctx: &Pass<'_>,
-    frames: &[Option<Rc<Frame>>],
+    frames: FrameView<'_>,
     expanded: &mut Expanded,
     work: &mut Work<'_>,
 ) -> LayoutResult<Frame> {
@@ -1835,7 +1836,7 @@ pub(super) fn root(
     ctx: &Pass<'_>,
     membership: &LaneMembership,
     graph: Graph,
-    frames: &[Option<Rc<Frame>>],
+    frames: FrameView<'_>,
     mut wires: Vec<Wire>,
     expanded: &mut Expanded,
     work: &mut Work<'_>,
@@ -1929,7 +1930,7 @@ pub(super) fn root(
             required_exits,
         };
         run.run_flat(expanded, &deferred, &margins, None, None, work)?
-            .ok_or(LayoutError::InvalidInput("swimlane root did not resolve"))?
+            .expect("initial lane solve has no retained order")
     };
     let retained = if graph.edges.len() <= 256 {
         Some(RetainedOrder::capture(expanded, graph.nodes.len(), work)?)
@@ -1979,28 +1980,31 @@ pub(super) fn root(
                 work,
             )?;
             if width_floor > max_width {
-                return Ok(LaneRoot::Pending(PendingBox::try_new(PendingLanes {
-                    width_floor,
-                    options: *ctx.options,
-                    graph,
-                    wires,
-                    owners,
-                    axes,
-                    shells,
-                    columns,
-                    rank_order,
-                    rank_options,
-                    retained,
-                    drawing: step.drawing,
-                    rects: step.rects,
-                    shells_copy: step.shells_copy,
-                    feedback: step.feedback,
-                    trial_wires: step.trial_wires,
-                    deferred,
-                    required_exits,
-                    openings,
-                    editor_choice: false,
-                })?));
+                return Ok(LaneRoot::Pending(PendingBox::try_new(
+                    PendingLanes {
+                        width_floor,
+                        options: *ctx.options,
+                        graph,
+                        wires,
+                        owners,
+                        axes,
+                        shells,
+                        columns,
+                        rank_order,
+                        rank_options,
+                        retained,
+                        drawing: step.drawing,
+                        rects: step.rects,
+                        shells_copy: step.shells_copy,
+                        feedback: step.feedback,
+                        trial_wires: step.trial_wires,
+                        deferred,
+                        required_exits,
+                        openings,
+                        editor_choice: false,
+                    },
+                    work,
+                )?));
             }
             saved_openings = Some(openings);
         }

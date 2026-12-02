@@ -3,6 +3,9 @@ use crate::{GroupGeometry, Rect, WidthPolicy};
 use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
 
+mod align;
+use align::Declared;
+
 const SMALL_BLOCK: i64 = 64;
 const MAX_COORD: i64 = i32::MAX as i64;
 
@@ -56,7 +59,7 @@ impl Block {
     }
 
     fn checked(self) -> LayoutResult<Self> {
-        if (0..2).all(|a| self.at[a] >= -MAX_COORD && self.end(a) <= MAX_COORD) {
+        if (0..2).all(|a| self.at[a] >= -MAX_COORD && self.at[a] <= MAX_COORD - self.size[a]) {
             Ok(self)
         } else {
             Err(WorkError::ArithmeticOverflow.into())
@@ -105,12 +108,12 @@ impl Occupied {
         block: Block,
         blocks: &[Block],
         work: &mut Work<'_>,
-    ) -> LayoutResult<Option<Block>> {
+    ) -> LayoutResult<Option<usize>> {
         let scan = if block.small() {
             for cell in block.cells() {
                 work.visit(1)?;
                 if let Some(&item) = self.cells.get(&cell) {
-                    return Ok(Some(blocks[item]));
+                    return Ok(Some(item));
                 }
             }
             &self.large
@@ -120,7 +123,7 @@ impl Occupied {
         for &item in scan {
             work.visit(1)?;
             if block.overlaps(blocks[item]) {
-                return Ok(Some(blocks[item]));
+                return Ok(Some(item));
             }
         }
         Ok(None)
@@ -148,6 +151,7 @@ impl Occupied {
                 self.strides.insert(key, dist);
                 return Ok(dist);
             };
+            let hit = blocks[hit];
             dist = if sign > 0 {
                 hit.end(axis) - start.at[axis]
             } else {
@@ -540,14 +544,15 @@ impl Placement<'_> {
 
     fn follow(
         &mut self,
-        from: usize,
-        origin: usize,
-        links: &[Link],
+        (from, origin): (usize, usize),
+        scope: &Scope,
         fold: Fold,
         dag_dist: &[Vec<Option<i64>>; 2],
+        declared: &Declared,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
         work.visit(1)?;
+        let links = &scope.links;
         let link = links[origin];
         let a = usize::from(link.items[0] != from);
         let b = 1 - a;
@@ -608,23 +613,51 @@ impl Placement<'_> {
                 there.at[cross] -= target_sign;
             }
         }
+        let blocked =
+            |this: &mut Self, there: Block, axis: usize, sign: i64, work: &mut Work<'_>| {
+                let local = this.local_id[to];
+                if let Some(members) = declared.members(local) {
+                    let mut distance = 0;
+                    loop {
+                        work.visit(1)?;
+                        let mut at = there.at;
+                        at[axis] += distance * sign;
+                        let mut hit = None;
+                        for &member in members {
+                            work.visit(1)?;
+                            let block = declared.block_at(member, local, at).checked()?;
+                            if let Some(peer) = this.occupied.hit(block, &this.blocks, work)? {
+                                hit = Some((block, this.blocks[peer]));
+                                break;
+                            }
+                        }
+                        let Some((block, peer)) = hit else {
+                            return Ok(distance);
+                        };
+                        distance += if sign > 0 {
+                            peer.end(axis) - block.at[axis]
+                        } else {
+                            block.end(axis) - peer.at[axis]
+                        };
+                    }
+                } else {
+                    this.occupied.stride(there, axis, sign, &this.blocks, work)
+                }
+            };
         if !stacked && facing && link.edge.is_some() {
             there.at[cross] =
                 self.facing_alignment(to, (origin, there.at[cross]), cross, links, work)?;
-            let pos = self.occupied.stride(there, cross, 1, &self.blocks, work)?;
+            let pos = blocked(self, there, cross, 1, work)?;
             there.at[cross] += if pos == 0 {
                 0
             } else {
-                let neg = self.occupied.stride(there, cross, -1, &self.blocks, work)?;
+                let neg = blocked(self, there, cross, -1, work)?;
                 if pos <= neg { pos } else { -neg }
             };
         } else {
-            there.at[axis] += sign
-                * self
-                    .occupied
-                    .stride(there, axis, sign, &self.blocks, work)?;
+            there.at[axis] += sign * blocked(self, there, axis, sign, work)?;
         }
-        self.put(to, there, work)
+        self.put_declared(scope, declared, to, there, work)
     }
 
     fn facing_alignment(
@@ -693,6 +726,32 @@ impl Placement<'_> {
         self.occupied.put(item, block, work)
     }
 
+    fn put_declared(
+        &mut self,
+        scope: &Scope,
+        declared: &Declared,
+        item: usize,
+        block: Block,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        let local = self.local_id[item];
+        let Some(members) = declared.members(local) else {
+            return self.put(item, block, work);
+        };
+        self.put(item, block, work)?;
+        for &member in members {
+            work.visit(1)?;
+            if member != local {
+                self.put(
+                    scope.items[member],
+                    declared.block_at(member, local, block.at),
+                    work,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     fn priority(&self, link: Link, fold: Fold) -> Priority {
         if link.edge.is_none() {
             return Priority::Declared;
@@ -718,10 +777,11 @@ impl Placement<'_> {
         seed: usize,
         fold: Fold,
         dag_dist: &[Vec<Option<i64>>; 2],
+        declared: &Declared,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
         self.occupied = Occupied::default();
-        self.put(seed, self.blocks[seed], work)?;
+        self.put_declared(scope, declared, seed, self.blocks[seed], work)?;
         let mut queued = 0;
         let mut pending: [VecDeque<_>; 3] = Default::default();
         loop {
@@ -742,20 +802,11 @@ impl Placement<'_> {
             let Some((item, link)) = pending.iter_mut().find_map(VecDeque::pop_front) else {
                 return Ok(());
             };
-            self.follow(item, link, &scope.links, fold, dag_dist, work)?;
+            self.follow((item, link), scope, fold, dag_dist, declared, work)?;
         }
     }
 
-    fn scope(
-        &mut self,
-        id: usize,
-        limit: Option<i64>,
-        fold: Fold,
-        work: &mut Work<'_>,
-    ) -> LayoutResult<()> {
-        let scope = &self.hierarchy.scopes[id];
-        let mut parts = Vec::new();
-        let mut order = reserved(scope.items.len())?;
+    fn index_scope(&mut self, scope: &Scope, work: &mut Work<'_>) -> LayoutResult<()> {
         for (local, &item) in scope.items.iter().enumerate() {
             work.visit(1)?;
             self.local_id[item] = local;
@@ -770,6 +821,20 @@ impl Placement<'_> {
             work.visit(1)?;
             self.incidence[item].find_fans(item, &scope.links, work)?;
         }
+        Ok(())
+    }
+
+    fn scope(
+        &mut self,
+        id: usize,
+        limit: Option<i64>,
+        fold: Fold,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        let scope = &self.hierarchy.scopes[id];
+        let mut parts = Vec::new();
+        let mut order = reserved(scope.items.len())?;
+        let declared = Declared::new(scope, self, work)?;
         let dag_dist = self.dag_distances(scope, fold, work)?;
         for &seed in &scope.items {
             work.visit(1)?;
@@ -782,7 +847,7 @@ impl Placement<'_> {
                 push(&mut parts, (first, self.blocks[seed]))?;
                 continue;
             }
-            self.grow(scope, seed, fold, &dag_dist, work)?;
+            self.grow(scope, seed, fold, &dag_dist, &declared, work)?;
             self.center_fans(id, work)?;
             let (mut low, mut high) = ([0; 2], [0; 2]);
             for &item in &self.occupied.items {
@@ -959,6 +1024,38 @@ impl GridEnv<'_> {
         requested.max(3.0 * self.metrics.separation)
     }
 
+    fn group_width_minimum(&self, group: &GroupSpec, scope: &Scope) -> f64 {
+        let header = group.title.map_or(0.0, |title| {
+            let inset = self.metrics.title_inset();
+            let lane = if scope.has_border_route {
+                self.options
+                    .spacing
+                    .corner_clearance
+                    .max(self.metrics.separation)
+                    + self.metrics.separation
+            } else {
+                0.0
+            };
+            let side = inset.max(lane);
+            title.width
+                + side
+                + if matches!(
+                    group.title_position,
+                    TitlePosition::TopCenter | TitlePosition::BottomCenter
+                ) {
+                    side
+                } else {
+                    inset
+                }
+        });
+        group
+            .min_size
+            .width
+            .max(scope.port_minimum.width)
+            .max(header)
+            .max(scope.caption.width + 2.0 * self.metrics.separation)
+    }
+
     fn tracks(
         &self,
         axis: usize,
@@ -1015,7 +1112,8 @@ impl GridEnv<'_> {
             base.push(base.last().copied().unwrap_or_default() + t.size() + gap);
         }
         let mut insets = filled(self.graph.groups.len(), [0.0_f64; 2])?;
-        let margin = self.metrics.margin();
+        let margin =
+            self.metrics.margin() + self.hierarchy.scopes[self.hierarchy.root()].loop_reserve;
         let h = self.hierarchy;
         for &id in h.order[1..].iter().rev() {
             work.visit(1)?;
@@ -1085,41 +1183,11 @@ impl GridEnv<'_> {
                     cur[1] += loop_stack + margin;
                 }
             }
-            let header = if axis == 0
-                && let Some(title) = group.title
-            {
-                let inset = self.metrics.title_inset();
-                let lane = if scope.has_border_route {
-                    self.options
-                        .spacing
-                        .corner_clearance
-                        .max(self.metrics.separation)
-                        + self.metrics.separation
-                } else {
-                    0.0
-                };
-                let side = inset.max(lane);
-                title.width
-                    + side
-                    + if matches!(
-                        group.title_position,
-                        TitlePosition::TopCenter | TitlePosition::BottomCenter
-                    ) {
-                        side
-                    } else {
-                        inset
-                    }
+            let min = if axis == 0 {
+                self.group_width_minimum(group, scope)
             } else {
-                0.0
+                group.min_size.height.max(scope.port_minimum.height)
             };
-            let min = size_on(group.min_size, axis)
-                .max(size_on(scope.port_minimum, axis))
-                .max(header)
-                .max(if axis == 0 {
-                    scope.caption.width + 2.0 * self.metrics.separation
-                } else {
-                    0.0
-                });
             cur[1] += (min - (base[last + 1] - base[first] - gap) - cur[0] - cur[1]).max(0.0);
             if !cur.into_iter().all(f64::is_finite) {
                 return Err(PRECISION);
@@ -1236,9 +1304,7 @@ impl GridEnv<'_> {
                 } else {
                     (prev.end() + prev.after, start - t.before)
                 };
-                if gap > 0.0 && next <= end {
-                    return Err(PRECISION);
-                }
+                checked_gap(end, next, gap)?;
                 gutters.push(end.midpoint(next));
             }
             tracks[index].start = start;
@@ -1311,32 +1377,62 @@ impl GridEnv<'_> {
         } else {
             Vec::new()
         };
-        let fit_limit = if !fits.is_empty()
-            && let WidthPolicy::FitWidth { max_width, .. } = self.options.width_policy
-        {
-            let mut max_node = 0.0_f64;
-            for node in &self.graph.nodes {
-                work.visit(1)?;
-                max_node = max_node.max(node.size.width);
-            }
-            Some((max_width, max_node, self.gap_on(0)))
-        } else {
-            None
+        let root_width = match self.options.width_policy {
+            WidthPolicy::FitWidth { max_width, .. } if !fits.is_empty() => Some(max_width),
+            _ => None,
         };
+        let mut group_column_widths = if root_width.is_some() {
+            work.charge(h.root())?;
+            filled(h.root(), 0.0_f64)?
+        } else {
+            Vec::new()
+        };
+        let gap = self.gap_on(0);
+        let mut reflowed = false;
         for &scope in h.order.iter().rev() {
             work.visit(1)?;
+            let local = &h.scopes[scope];
+            placement.index_scope(local, work)?;
+            if reflowed {
+                continue;
+            }
             let fit = fits.get(scope).copied().flatten();
-            let limit = fit_limit.and_then(|(root_w, max_node, gap)| {
-                let w = fit
-                    .map(|f| f.width)
-                    .or_else(|| (scope == h.root()).then_some(root_w))?;
-                Some(((w + gap) / (max_node + gap)).floor() as i64)
-            });
+            let mut local_column_width = 0.0_f64;
+            let limit = if let Some(root_width) = root_width {
+                for &item in &local.items {
+                    work.visit(1)?;
+                    let width = self.graph.nodes.get(item).map_or_else(
+                        || group_column_widths[item - h.node_count],
+                        |node| node.size.width,
+                    );
+                    local_column_width = local_column_width.max(width);
+                }
+                fit.map(|f| f.width)
+                    .or_else(|| (scope == h.root()).then_some(root_width))
+                    .map(|width| ((width + gap) / (local_column_width + gap)).floor() as i64)
+            } else {
+                None
+            };
             let fold = fit.map_or(Fold::None, |f| f.fold);
             if let Some(folded) = folded_rows.get_mut(scope) {
                 *folded = fold == Fold::Rows;
             }
-            placement.scope(scope, limit, fold, work)?;
+            match placement.scope(scope, limit, fold, work) {
+                Err(align::CONFLICT) if h.root() != 0 && fits.is_empty() => {
+                    placement.blocks = align::reflow(h, work)?;
+                    reflowed = true;
+                }
+                result => result?,
+            }
+            if let Some(column_width) = group_column_widths.get_mut(scope) {
+                let group = &self.graph.groups[scope];
+                let span = placement.blocks[h.node_count + scope].size[0] as f64;
+                let pad = architecture_group_padding(group, local, self.metrics);
+                let padded = local_column_width + pad.left / span + pad.right / span;
+                let minimum =
+                    self.group_width_minimum(group, local) / span - gap * (1.0 - 1.0 / span);
+                *column_width = padded.max(minimum);
+            }
         }
         let [col_captions, row_captions] = placement.caption_gaps(self, compact, work)?;
         let mut blocks = placement.blocks;
@@ -1361,6 +1457,17 @@ impl GridEnv<'_> {
                     *at += orig;
                 }
                 blocks[item].checked()?;
+            }
+        }
+        for scope in &h.scopes {
+            work.visit(1)?;
+            for link in scope.links.iter().take_while(|link| link.edge.is_none()) {
+                work.visit(1)?;
+                let axis = normal(link.sides[0]).0;
+                let [a, b] = link.ends.map(|end| blocks[end].at);
+                if a[1 - axis] != b[1 - axis] || a[axis] >= b[axis] {
+                    return Err(align::CONFLICT);
+                }
             }
         }
         let xs = self.tracks(0, compact, &col_captions, &blocks, work)?;
@@ -1491,7 +1598,14 @@ pub(super) fn fit(
             work,
         );
     }
-    let mut original = env.measure(&junctions, &[], false, work)?;
+    let mut original = match env.measure(&junctions, &[], false, work) {
+        Err(align::CONFLICT) => {
+            return Err(LayoutError::InvalidInput(
+                "conflicting Architecture grid alignments",
+            ));
+        }
+        result => result?,
+    };
     let WidthPolicy::FitWidth { max_width, .. } = options.width_policy else {
         return draw(&mut original, work);
     };
@@ -1500,7 +1614,7 @@ pub(super) fn fit(
      -> LayoutResult<Result<GroupPortLayout, LayoutError>> {
         match draw(placed, work) {
             Ok(drawing) => Ok(Ok(drawing)),
-            Err(error @ LayoutError::InvalidInput(_)) => {
+            Err(error @ LayoutError::Unroutable(_)) => {
                 work.finish()?;
                 Ok(Err(error))
             }
@@ -1513,17 +1627,21 @@ pub(super) fn fit(
             return Ok(raw);
         };
         let geometry = &drawing.geometry;
-        work.charge(
-            geometry
-                .nodes
-                .len()
-                .checked_add(geometry.groups.len())
-                .ok_or(WorkError::ArithmeticOverflow)?,
-        )?;
+        let mut units = geometry
+            .nodes
+            .len()
+            .checked_add(geometry.groups.len())
+            .and_then(|n| n.checked_add(geometry.edges.len()))
+            .ok_or(WorkError::ArithmeticOverflow)?;
         for edge in &geometry.edges {
-            work.visit(edge.points.len().saturating_add(1))?;
+            work.visit(1)?;
+            units = units
+                .checked_add(edge.points.len())
+                .ok_or(WorkError::ArithmeticOverflow)?;
         }
+        work.charge(units)?;
         let painted = painted_width(geometry);
+        work.check()?;
         if !painted.is_finite() || painted < raw {
             return Err(PRECISION);
         }
@@ -1562,7 +1680,7 @@ pub(super) fn fit(
             }
             Some(compact.xs)
         }
-        Err(LayoutError::InvalidInput(_)) => None,
+        Err(LayoutError::Unroutable(_)) => None,
         Err(error) => return Err(error),
     };
     let mut prev_rows_fits: Option<Vec<Option<ScopeFit>>> = None;
@@ -1590,7 +1708,7 @@ pub(super) fn fit(
                 }
                 continue;
             }
-            Err(LayoutError::InvalidInput(_)) => continue,
+            Err(LayoutError::Unroutable(_)) => continue,
             Err(error) => return Err(error),
         };
         if compact {
@@ -1655,7 +1773,7 @@ pub(super) fn fit(
                         }
                     }
                 }
-                Ok(_) | Err(LayoutError::InvalidInput(_)) => {}
+                Ok(_) | Err(LayoutError::Unroutable(_)) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -1704,7 +1822,7 @@ pub(super) fn materialize(
     )?;
     drawing.nodes = reserved(graph.nodes.len())?;
     drawing.groups = reserved(graph.groups.len())?;
-    let margin = metrics.margin();
+    let margin = metrics.margin() + hierarchy.scopes[hierarchy.root()].loop_reserve;
     for (item, ([x, right], [y, bottom])) in
         placed.xs.ranges.iter().copied().zip(ys.ranges).enumerate()
     {

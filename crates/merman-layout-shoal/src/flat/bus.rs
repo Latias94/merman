@@ -14,7 +14,7 @@ use crate::{
 use std::ops::ControlFlow::{self, Break, Continue};
 
 const MAX_SHAFTS: usize = 3;
-const INVALID_BOUNDS: LayoutError = LayoutError::InvalidInput("invalid bus clearance bounds");
+const PRECISION: LayoutError = LayoutError::Precision("invalid bus clearance bounds");
 
 #[derive(Clone, Copy, PartialEq)]
 struct Contact {
@@ -68,7 +68,7 @@ impl Face {
 
 fn add_wall(walls: &mut Vec<Wall>, bounds: Bounds, owner: WallOwner) -> LayoutResult<()> {
     if !bounds.finite() {
-        return Err(INVALID_BOUNDS);
+        return Err(PRECISION);
     }
     if bounds.has_area() {
         push(
@@ -141,7 +141,7 @@ impl Scene {
                     .into_iter()
                     .all(f64::is_finite)
                 {
-                    return Err(INVALID_BOUNDS);
+                    return Err(PRECISION);
                 }
                 faces[tip.node as usize][tip.side as usize].include(tip, runway);
                 if let Some(bounds) = tip.marker_box() {
@@ -321,7 +321,7 @@ impl Obstacles<'_> {
         mut hit: impl FnMut(Bounds) -> LayoutResult<ControlFlow<()>>,
     ) -> LayoutResult<ControlFlow<()>> {
         if !query.finite() {
-            return Err(INVALID_BOUNDS);
+            return Err(PRECISION);
         }
         self.scene.walls.visit(|entry| {
             work.visit(1)?;
@@ -509,6 +509,7 @@ fn plan(
     let outgoing = Csr::new(count, c.links.iter().map(|e| e.from).chain(loops()), work)?;
     let mut scene = None;
     let mut edited = filled(c.links.len(), false)?;
+    let mut leaf_seen = Vec::new();
     let mut edits = Vec::new();
     for hub in 0..count as u32 {
         work.visit(1)?;
@@ -546,6 +547,10 @@ fn plan(
         } else {
             None
         };
+        if leaf_seen.is_empty() {
+            work.charge(count)?;
+            leaf_seen = filled(count, u32::MAX)?;
+        }
         let mut eligible = true;
         for &id in ids {
             work.visit(1)?;
@@ -554,13 +559,21 @@ fn plan(
             let spec = &graph.edges[*id as usize];
             let link = c.links[i];
             let leaf = if end == 0 { link.to } else { link.from };
-            eligible &= same_lane(leaf)
+            // Each comb branch needs its own leaf. A shared shaft and shelf would
+            // otherwise replace parallel occurrences at one contact with one path.
+            if !(same_lane(leaf)
                 && c.nodes[leaf as usize].allows_local_routing()
                 && !edited[i]
                 && !edge.reversed_for_ranking
                 && spec.label.is_none()
                 && spec.start_label.is_none()
-                && spec.end_label.is_none();
+                && spec.end_label.is_none())
+                || leaf_seen[leaf as usize] == hub
+            {
+                eligible = false;
+                break;
+            }
+            leaf_seen[leaf as usize] = hub;
         }
         if !eligible {
             continue;
@@ -693,9 +706,7 @@ pub(super) fn bundle(
     }
     let edits = match work.compare(|trial| plan(drawing, c, graph, options, lanes, trial)) {
         Ok(Some(edits)) => edits,
-        Ok(None) | Err(LayoutError::AllocationLimit | LayoutError::InvalidInput(_)) => {
-            return Ok(false);
-        }
+        Ok(None) | Err(LayoutError::AllocationLimit) => return Ok(false),
         Err(error) => return Err(error),
     };
     let shared = !edits.is_empty();

@@ -177,7 +177,6 @@ pub struct Options {
     /// A turned candidate also uses this as a lower bound for its component spacing.
     pub turned_vertical_rank_spacing: Option<f64>,
     pub caps: BudgetCaps,
-    pub grid_quantum: Option<f64>,
     /// Include each node's local layered rank in the result for editor sessions.
     pub capture_node_ranks: bool,
 }
@@ -203,7 +202,6 @@ impl Default for Options {
             preserve_group_padding_in_fit_width: false,
             turned_vertical_rank_spacing: None,
             caps: BudgetCaps::default(),
-            grid_quantum: None,
             capture_node_ranks: false,
         }
     }

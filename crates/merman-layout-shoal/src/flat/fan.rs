@@ -8,11 +8,12 @@ use crate::geom::Bounds;
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
     Axis, Direction, EdgeGeometry, EdgeSpec, Endpoint, Graph, LayoutError, MIN_MARKER_LEAD,
-    MarkerMetrics, NodeId, NodeSpec, Options, Point, PortSideHint, Rect, RoutePoint, Side, Size,
-    WorkError,
+    MarkerMetrics, NodeId, NodeSpec, Options, Point, PortSideHint, Rect, RoutePoint, RoutingStyle,
+    Side, Size, WorkError,
 };
 
-const PRECISION: LayoutError = LayoutError::InvalidInput("folded fan exceeds coordinate precision");
+const PRECISION: LayoutError = LayoutError::Precision("folded fan exceeds coordinate precision");
+const NO_GUIDE: LayoutError = LayoutError::Unroutable("folded fan has no facing guide");
 
 #[derive(Clone, Copy)]
 struct FanLayout {
@@ -45,8 +46,11 @@ struct Leaf {
     hub: Hub,
     edge: u32,
     offset: f64,
-    marker: MarkerMetrics,
+    width: f64,
+    runway: f64,
     hub_marker: MarkerMetrics,
+    hub_runway: f64,
+    shaft_width: f64,
     caption: Option<Size>,
     span: u32,
 }
@@ -54,7 +58,6 @@ struct Leaf {
 impl Leaf {
     fn overhang(self, size: Size) -> (f64, f64) {
         let width = self
-            .marker
             .width
             .max(self.caption.map_or(0.0, |label| label.width));
         let extra = (width - size.width) * 0.5;
@@ -65,9 +68,9 @@ impl Leaf {
     }
 
     fn caption_clearance(self, lane: f64) -> f64 {
-        let lead = self.marker.length.max(MIN_MARKER_LEAD);
-        self.caption
-            .map_or(self.marker.length, |label| lead + label.height + 2.0 * lane)
+        self.caption.map_or(self.runway, |label| {
+            self.runway.max(MIN_MARKER_LEAD) + label.height + 2.0 * lane
+        })
     }
 }
 
@@ -176,11 +179,9 @@ fn leaves(
             } else {
                 [Side::Top, Side::Bottom]
             };
-            let [marker, hub_marker] = if incoming {
-                [spec.start_marker, spec.end_marker]
-            } else {
-                [spec.end_marker, spec.start_marker]
-            };
+            let leaf_end = usize::from(!incoming);
+            let hub_end = 1 - leaf_end;
+            let runways = spec.marker_runways();
             Some(Leaf {
                 hub: Hub {
                     vertex: hub,
@@ -189,8 +190,11 @@ fn leaves(
                 },
                 edge: link.edge,
                 offset: facing_offset(graph.direction, leaf_hint, leaf_face)?.unwrap_or(0.0),
-                marker,
-                hub_marker,
+                width: spec.port_widths()[leaf_end],
+                runway: runways[leaf_end],
+                hub_marker: [spec.start_marker, spec.end_marker][hub_end],
+                hub_runway: runways[hub_end],
+                shaft_width: spec.shaft_width,
                 caption: spec.label,
                 span: link.span,
             })
@@ -204,6 +208,7 @@ struct Run<'a> {
     vertices: &'a [u32],
     open: f64,
     minimum: f64,
+    lane: f64,
 }
 
 struct Seat {
@@ -234,7 +239,7 @@ impl Fan {
     ) -> LayoutResult<Option<Self>> {
         work.charge(run.vertices.len())?;
         let mut members = reserved(run.vertices.len())?;
-        let lane = layout.lane;
+        let lane = run.lane;
         let incoming = leaves[run.vertices[0] as usize]
             .expect("run of eligible leaves")
             .hub
@@ -325,6 +330,7 @@ impl Fan {
         &self,
         spec: &mut EdgeSpec,
         direction: Direction,
+        routing: RoutingStyle,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
         let incoming = self.representative().leaf.hub.incoming;
@@ -334,12 +340,21 @@ impl Fan {
             offset: self.lane - self.size.width * 0.5,
         };
         let mut marker = MarkerMetrics::default();
+        let mut runway = 0.0_f64;
         for seat in &self.members {
             work.visit(1)?;
             marker.width = marker.width.max(seat.leaf.hub_marker.width);
             marker.length = marker.length.max(seat.leaf.hub_marker.length);
+            runway = runway.max(seat.leaf.hub_runway);
+            spec.shaft_width = spec.shaft_width.max(seat.leaf.shaft_width);
             spec.min_rank_span = spec.min_rank_span.max(seat.leaf.span);
         }
+        // The proxy guide's non-curved rank guard reserves its marker length.
+        if routing != RoutingStyle::Curved {
+            marker.length = runway;
+        }
+        let mut runways = [0.0; 2];
+        runways[usize::from(incoming)] = runway;
         if incoming {
             spec.source_port = port;
             spec.start_marker = MarkerMetrics::default();
@@ -350,7 +365,7 @@ impl Fan {
             spec.start_marker = marker;
         }
         spec.label = None;
-        spec.set_marker_runways([0.0; 2]);
+        spec.set_marker_runways(runways);
         Ok(())
     }
 
@@ -362,7 +377,7 @@ impl Fan {
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
         if guide.reversed_for_ranking || guide.ports != (Side::Bottom, Side::Top) {
-            return Err(LayoutError::InvalidInput("folded fan has no facing guide"));
+            return Err(NO_GUIDE);
         }
         let incoming = self.representative().leaf.hub.incoming;
         let dock = if incoming {
@@ -432,6 +447,13 @@ impl Fan {
                 points.extend_from_slice(&guide.points);
                 points.extend_from_slice(branch);
             }
+            let (start, end) = if incoming {
+                (seat.leaf.runway, seat.leaf.hub_runway)
+            } else {
+                (seat.leaf.hub_runway, seat.leaf.runway)
+            };
+            check_runway(points.iter(), 1.0, start, work)?;
+            check_runway(points.iter().rev(), -1.0, end, work)?;
             drawing.edges.push((
                 seat.leaf.edge,
                 EdgeGeometry {
@@ -441,7 +463,7 @@ impl Fan {
                         x: tip_x,
                         y: tip_y
                             + toward_hub.signum()
-                                * (seat.leaf.marker.length.max(MIN_MARKER_LEAD)
+                                * (seat.leaf.runway.max(MIN_MARKER_LEAD)
                                     + self.lane
                                     + label.height * 0.5),
                     }),
@@ -455,6 +477,33 @@ impl Fan {
         }
         Ok(())
     }
+}
+
+fn check_runway<'a>(
+    mut points: impl Iterator<Item = &'a RoutePoint>,
+    direction: f64,
+    required: f64,
+    work: &mut Work<'_>,
+) -> LayoutResult<()> {
+    if required == 0.0 {
+        return Ok(());
+    }
+    let tip = points.next().ok_or(PRECISION)?;
+    let mut previous = 0.0;
+    for knot in points {
+        work.visit(1)?;
+        let depth = (knot.y - tip.y) * direction;
+        if knot.x != tip.x || depth < previous {
+            break;
+        }
+        if depth >= required {
+            return Ok(());
+        }
+        previous = depth;
+    }
+    Err(LayoutError::Unroutable(
+        "folded fan has no room for its marker runway",
+    ))
 }
 
 fn runs<'a>(
@@ -477,6 +526,7 @@ fn runs<'a>(
         let mut count = 0;
         let mut open = 0.0;
         let mut minimum = 0.0_f64;
+        let mut shaft_lane = lane;
         for &vertex in rest {
             work.visit(1)?;
             let Some(candidate) = leaf(vertex).filter(|candidate| candidate.hub == first.hub)
@@ -486,9 +536,11 @@ fn runs<'a>(
             let size = c.nodes[vertex as usize].size;
             let (before, after) = candidate.overhang(size);
             open += size.width + if count == 0 { 0.0 } else { gap };
-            minimum = minimum.max(size.width + before + after + 4.0 * lane);
+            minimum = minimum.max(size.width + before + after);
+            shaft_lane = shaft_lane.max(candidate.shaft_width * 0.5);
             count += 1;
         }
+        minimum += 4.0 * shaft_lane;
         if count > 1 && minimum < open {
             push(
                 out,
@@ -496,6 +548,7 @@ fn runs<'a>(
                     vertices: &rest[..count],
                     open,
                     minimum,
+                    lane: shaft_lane,
                 },
             )?;
         }
@@ -569,12 +622,8 @@ fn fit_runs(
         let mut half_marker = 0.0_f64;
         for &leaf in run.vertices {
             work.visit(1)?;
-            let marker = leaves[leaf as usize]
-                .expect("run of eligible leaves")
-                .hub_marker;
-            if marker.length > 0.0 {
-                half_marker = half_marker.max(marker.width * 0.5);
-            }
+            let leaf = leaves[leaf as usize].expect("run of eligible leaves");
+            half_marker = half_marker.max(leaf.hub_marker.width.max(leaf.shaft_width) * 0.5);
         }
         let half_hub = c.nodes[vertex].size.width * 0.5;
         let offset = hub.offset.unwrap_or_default();
@@ -582,7 +631,7 @@ fn fit_runs(
         let right = (half_hub - offset + c.margin_right[vertex]).max(half_marker);
         let unavoidable_overflow = (left + right - limit).max(0.0);
         // The footprint already includes two side lanes outside the seats and spine.
-        (left - 2.0 * layout.lane - unavoidable_overflow).max(0.0)
+        (left - 2.0 * run.lane - unavoidable_overflow).max(0.0)
     } else {
         0.0
     };
@@ -644,12 +693,7 @@ fn plans(
             let mut alternate = Vec::new();
             runs(&grouped, leaves, c, gap, lane, &mut alternate, work)?;
             let end = block.len();
-            let grouped_saving =
-                match fit_runs(&alternate, leaves, c, layout, budget, &mut block, work) {
-                    Ok(saved) => saved,
-                    Err(LayoutError::InvalidInput(_)) => 0.0,
-                    Err(error) => return Err(error),
-                };
+            let grouped_saving = fit_runs(&alternate, leaves, c, layout, budget, &mut block, work)?;
             work.visit(block.len() - start)?;
             if grouped_saving > saved {
                 drop(block.drain(start..end));
@@ -697,7 +741,10 @@ impl Folded {
                 return Err(PRECISION);
             };
             work.visit(route.points.len())?;
-            include(route_scene::path_bounds(&route.points))?;
+            let mut shaft = route_scene::path_bounds(&route.points);
+            let half_width = spec.shaft_width * 0.5;
+            shaft.x = [shaft.x[0] - half_width, shaft.x[1] + half_width];
+            include(shaft)?;
             work.visit(5)?; // Up to three labels and two marker footprints.
             if !route_scene::visit_edge_labels(route, spec, graph.direction, &mut include)? {
                 return Err(PRECISION);
@@ -756,7 +803,7 @@ pub(super) fn fold(
                     return Ok(None);
                 };
                 let improves = folded.width(graph, work)? < baseline_width
-                    && crossings::pairs(&folded.drawing.edges, true, work)? == 0;
+                    && crossings::pairs_up_to(&folded.drawing.edges, 1, work)? == 0;
                 Ok(improves.then_some(folded))
             })
         });
@@ -765,7 +812,7 @@ pub(super) fn fold(
                 work.editor_choice |= editor_choice;
                 return Ok(Some(folded));
             }
-            Ok(_) | Err(LayoutError::InvalidInput(_)) => {}
+            Ok(_) | Err(LayoutError::Unroutable(_)) => {}
             Err(error) => return Err(error),
         }
     }
@@ -833,7 +880,7 @@ fn draw_fans(
         spec.target = remap[to as usize].into();
         let origin = match owner[from as usize].or(owner[to as usize]) {
             Some(id) if fans[id].representative().leaf.edge == edge => {
-                fans[id].guide(&mut spec, graph.direction, work)?;
+                fans[id].guide(&mut spec, graph.direction, options.routing, work)?;
                 EdgeOrigin::Fan(id)
             }
             Some(_) => continue,
@@ -860,13 +907,15 @@ fn draw_fans(
         work.visit(1)?;
         result.nodes[vertex] = rect;
     }
-    for (edge, geometry) in guides.edges {
+    for (edge, mut geometry) in guides.edges {
         work.visit(1)?;
         reversed += usize::from(geometry.reversed_for_ranking);
         let direct = g.direct.get(edge as usize).copied().unwrap_or(false);
         match edges[edge as usize] {
             EdgeOrigin::Ordinary(edge) => {
                 fallbacks += usize::from(direct);
+                // The guide scene contains proxies in place of the final leaves and captions.
+                geometry.corridor_clearance = 0.0;
                 result.edges.push((edge, geometry));
             }
             EdgeOrigin::Fan(id) => {
@@ -1009,6 +1058,104 @@ mod tests {
     }
 
     #[test]
+    fn folded_fan_keeps_the_measured_runways_at_the_hub_and_each_leaf() {
+        for incoming in [false, true] {
+            for routing in [RoutingStyle::Curved, RoutingStyle::Orthogonal] {
+                let mut graph = labelled_fan(incoming);
+                let marker = MarkerMetrics {
+                    length: 8.0,
+                    width: 6.0,
+                };
+                for (i, edge) in graph.edges.iter_mut().enumerate() {
+                    edge.start_marker = marker;
+                    edge.end_marker = marker;
+                    edge.shaft_width = if i == 4 { 18.0 } else { 2.0 };
+                    edge.set_marker_runways([35.0 + 6.0 * i as f64, 67.0 - 4.0 * i as f64]);
+                }
+                let options = Options {
+                    routing,
+                    ..fit(135.0)
+                };
+                let mut control = NoopWorkControl;
+                let mut work = Work::new(&mut control);
+                let (c, mut expanded) = prepare(&graph, &options, &mut work);
+                let folded = fold(&mut expanded, &c, &graph, &options, 135.0, &mut work)
+                    .unwrap()
+                    .expect("a wide fan should fold");
+                assert_eq!(folded.drawing.edges.len(), graph.edges.len());
+                for (id, edge) in folded.drawing.edges {
+                    assert!(edge.shared_bus);
+                    let lead = |tip: RoutePoint, from: &[RoutePoint]| {
+                        from.iter()
+                            .take_while(|p| p.x == tip.x)
+                            .map(|p| (p.y - tip.y).abs())
+                            .fold(0.0, f64::max)
+                    };
+                    let points = edge.points;
+                    let start = lead(points[0], &points);
+                    let end = points
+                        .iter()
+                        .rev()
+                        .take_while(|p| p.x == points.last().unwrap().x)
+                        .map(|p| (p.y - points.last().unwrap().y).abs())
+                        .fold(0.0, f64::max);
+                    let [source, target] = graph.edges[id as usize].marker_runways();
+                    assert!(
+                        start + 1e-6 >= source,
+                        "incoming={incoming}, {routing:?}, edge {id}"
+                    );
+                    assert!(
+                        end + 1e-6 >= target,
+                        "incoming={incoming}, {routing:?}, edge {id}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn expansion_clears_the_certificate_on_an_ordinary_edge() {
+        let mut graph = labelled_fan(false);
+        graph.nodes.push(NodeSpec::new(
+            Size {
+                width: 48.0,
+                height: 24.0,
+            },
+            7,
+        ));
+        graph.nodes.push(NodeSpec::new(
+            Size {
+                width: 48.0,
+                height: 24.0,
+            },
+            8,
+        ));
+        for (from, to) in [(7, 0), (8, 7)] {
+            graph
+                .edges
+                .push(EdgeSpec::new(NodeId(from).into(), NodeId(to).into()));
+        }
+        let options = fit(135.0);
+        let natural = layout(&graph, &Options::default()).unwrap();
+        assert!(natural.edges[7].corridor_clearance > 0.0);
+
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let (c, mut expanded) = prepare(&graph, &options, &mut work);
+        let folded = fold(&mut expanded, &c, &graph, &options, 135.0, &mut work)
+            .unwrap()
+            .expect("the component should fold");
+        let (_, stem) = folded
+            .drawing
+            .edges
+            .iter()
+            .find(|(id, _)| *id == 7)
+            .unwrap();
+        assert!(!stem.shared_bus);
+        assert_eq!(stem.corridor_clearance, 0.0);
+    }
+
+    #[test]
     fn fit_width_regroups_s102_leaves_across_through_nodes_without_crossings() {
         // S102 has sixteen service branches, three onward to the sink, and two feedback edges.
         let nodes = (0..=17)
@@ -1078,10 +1225,6 @@ mod tests {
             .unwrap()
             .unwrap();
         let baseline_width = baseline.width(&graph, &mut work).unwrap();
-        eprintln!(
-            "S102 model width {baseline_width:.2} -> {:.2} with {} routed crossings",
-            out.bounds.width, out.stats.routed_crossings
-        );
         assert!(
             out.bounds.width < baseline_width,
             "{:.2} >= {baseline_width:.2}",

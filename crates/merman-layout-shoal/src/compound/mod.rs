@@ -7,8 +7,8 @@ mod lanes;
 mod sides;
 mod solve;
 
-pub(crate) use crossings::crossings;
-pub(super) use hierarchy::authored_directions;
+pub(crate) use crossings::count_crossings;
+pub(super) use hierarchy::{authored_directions, validate_lane_order};
 pub(super) use lanes::NO_LANE_EXIT;
 pub(crate) use lanes::longitudinal_width_floor as swimlane_longitudinal_width_floor;
 #[cfg(test)]
@@ -21,7 +21,7 @@ use crate::{
     PortSideHint, RankConstraint, RankPolicy, RoutingStyle, Side, Solved, WidthPolicy, WorkError,
 };
 use hierarchy::{Hierarchy, Terminal};
-use solve::{Frame, LevelMemo};
+use solve::{FrameArena, FrameId, LevelMemo};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -81,6 +81,7 @@ enum PreparedState {
     Completed(Drawing),
     PendingLanes {
         pending: lanes::PendingBox,
+        frames: LaneFrames,
         editor_choice: bool,
     },
 }
@@ -104,7 +105,13 @@ struct Drawing {
 }
 
 struct Frames {
-    levels: Vec<Option<Rc<Frame>>>,
+    // Completed drawings only need the identities for their next refinement.
+    levels: Vec<Option<FrameId>>,
+}
+
+struct LaneFrames {
+    arena: FrameArena,
+    levels: Vec<Option<FrameId>>,
 }
 
 impl Frames {
@@ -114,9 +121,10 @@ impl Frames {
         Ok(Self { levels })
     }
 
-    fn clone_from(&self) -> LayoutResult<Self> {
+    fn clone_from(&self, work: &mut Work<'_>) -> LayoutResult<Self> {
+        work.charge(self.levels.len())?;
         let mut levels = reserved(self.levels.len())?;
-        levels.extend(self.levels.iter().cloned());
+        levels.extend_from_slice(&self.levels);
         Ok(Self { levels })
     }
 
@@ -127,9 +135,37 @@ impl Frames {
         scoring: Option<(u64, f64)>,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<PreparedState>> {
-        let mut remaining = ctx.options.caps.max_dummies;
+        let mut shared = ctx.memo.map(RefCell::borrow_mut);
+        let mut local = LevelMemo::default();
+        let memo = shared.as_deref_mut().unwrap_or(&mut local);
+        // Admit both initialization and the cleanup scan, which must also run on interruption.
+        work.charge(
+            self.levels
+                .len()
+                .checked_mul(1 + usize::from(ctx.memo.is_some()))
+                .ok_or(WorkError::ArithmeticOverflow)?,
+        )?;
         let mut next = reserved(self.levels.len())?;
         next.resize_with(self.levels.len(), || None);
+        let result = self.draw_pass(ctx, expanded, (memo, &mut next), scoring, work);
+        if ctx.memo.is_some() {
+            memo.arena.release_transient(&next);
+        }
+        if matches!(result, Ok(Some(PreparedState::Completed(_)))) {
+            self.levels = next;
+        }
+        result
+    }
+
+    fn draw_pass(
+        &self,
+        ctx: &Pass<'_>,
+        expanded: &mut Expanded,
+        (memo, next): (&mut LevelMemo, &mut Vec<Option<FrameId>>),
+        scoring: Option<(u64, f64)>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<PreparedState>> {
+        let mut remaining = ctx.options.caps.max_dummies;
         let root_id = ctx.graph.groups.len();
         let (mut editor_choice, mut changed) = (ctx.ordered_by_editor, false);
         for &id in ctx.hierarchy.order.iter().rev() {
@@ -148,33 +184,36 @@ impl Frames {
                 ..*ctx
             };
             let frame = if id == root_id && ctx.hierarchy.lanes.is_some() {
-                match solve::lane_root(&pass, &next, expanded, work)? {
-                    lanes::LaneRoot::Completed(frame) => Rc::new(frame),
+                match solve::lane_root(&pass, memo.arena.view(next), expanded, work)? {
+                    lanes::LaneRoot::Completed(frame) => memo.arena.insert(frame, work)?,
                     lanes::LaneRoot::Pending(pending) => {
+                        debug_assert!(ctx.memo.is_none());
                         editor_choice |= pending.editor_choice;
-                        self.levels = next;
                         return Ok(Some(PreparedState::PendingLanes {
                             pending,
+                            frames: LaneFrames {
+                                arena: std::mem::take(&mut memo.arena),
+                                levels: std::mem::take(next),
+                            },
                             editor_choice,
                         }));
                     }
                 }
             } else {
-                solve::level(id, &pass, &next, expanded, work)?
+                solve::level(id, &pass, next, memo, expanded, work)?
             };
-            changed |= self.levels[id]
-                .as_ref()
-                .is_none_or(|old| !Rc::ptr_eq(old, &frame));
+            changed |= ctx.memo.is_none() || self.levels[id] != Some(frame);
+            next[id] = Some(frame);
+            let frame = memo.arena.get(frame);
             editor_choice |= frame.editor_choice;
             remaining = remaining
                 .checked_sub(frame.stats.dummy_nodes)
                 .ok_or(WorkError::ArithmeticOverflow)?;
-            next[id] = Some(frame);
         }
         if !changed {
             return Ok(None);
         }
-        let mut output = assemble::drawing(ctx, &next, work)?;
+        let mut output = assemble::drawing(ctx, memo.arena.view(next), work)?;
         let scoring = scoring.or_else(|| editor_choice.then_some((u64::MAX, f64::INFINITY)));
         let mut exact_crossings = false;
         let width = if ctx.options.width_policy == WidthPolicy::Natural {
@@ -187,7 +226,6 @@ impl Frames {
                 crossings::count_crossings(ctx.graph, &output, ctx.options.routing, limit, work)?;
             exact_crossings = limit == u64::MAX || output.stats.routed_crossings < limit;
         }
-        self.levels = next;
         Ok(Some(PreparedState::Completed(Drawing {
             output,
             width,
@@ -651,9 +689,7 @@ fn compute_flat_order(
                     let Some(p) = proxy_node[idx] else { continue };
                     let mean = across[p.0 as usize];
                     if !mean.is_finite() {
-                        return Err(LayoutError::InvalidInput(
-                            "non-finite leaf order coordinate",
-                        ));
+                        return Err(LayoutError::Precision("non-finite leaf order coordinate"));
                     }
                     keys[idx] = Some(mean);
                     let r = ranks[p.0 as usize];
@@ -811,7 +847,7 @@ fn port_turn_hints(
                 let (s_idx, stitch) = (by_border[pos], stitches[by_border[pos]]);
                 let pts = &output.edges[rec.edge].points;
                 let Some(&sp) = pts.get(stitch.point) else {
-                    return Err(LayoutError::InvalidInput("missing compound port seam"));
+                    return Err(LayoutError::Precision("missing compound port seam"));
                 };
                 let cross_of = |p: crate::RoutePoint| {
                     if face_side.axis() == Axis::Vertical {
@@ -935,6 +971,7 @@ impl Topology {
         let hierarchy = hierarchy::build(graph, options, work)?;
         let (sides, root_returns) = sides::assign(graph, &hierarchy, options, work)?;
         let levels = hierarchy.levels.len();
+        work.charge(levels)?;
         Ok(Self {
             hierarchy,
             sides,
@@ -1270,7 +1307,7 @@ impl Prepared {
                                 serial_spanning_corridor(id, graph, options, topology, work)?;
                             Some(solve::finite(body + corridor)?)
                         }
-                        Ok(None) | Err(LayoutError::InvalidInput(_)) => None,
+                        Ok(None) | Err(LayoutError::Unroutable(_)) => None,
                         Err(err) => return Err(err),
                     };
                     work.finish()?;
@@ -1311,6 +1348,7 @@ impl Prepared {
     ) -> LayoutResult<Self> {
         let started = work.completed();
         topology.leaf_orders.borrow_mut().shared_work = 0;
+        work.charge(topology.hierarchy.levels.len())?;
         let mut frames = Frames::new(topology.hierarchy.levels.len())?;
         let (proxy, independent) = order.passes(graph, options, topology);
         let first = if order.independent_first {
@@ -1321,8 +1359,7 @@ impl Prepared {
         let scoring = (options.routing == RoutingStyle::Orthogonal && options.global_orthogonal)
             .then_some((u64::MAX, f64::INFINITY));
         let state = match frames.draw(first, expanded, scoring, work) {
-            Err(LayoutError::InvalidInput(_)) if order.independent_first => {
-                frames.levels.fill_with(|| None);
+            Err(LayoutError::Unroutable(_)) if order.independent_first => {
                 order.independent_first = false;
                 order.ordered = topology.order(graph, options, expanded, work)?;
                 let (proxy, _) = order.passes(graph, options, topology);
@@ -1363,7 +1400,7 @@ impl Prepared {
     ) -> LayoutResult<Self> {
         let Self {
             state,
-            mut frames,
+            frames,
             order,
             solve_work,
         } = self;
@@ -1371,21 +1408,22 @@ impl Prepared {
             PreparedState::Completed(drawing) => drawing,
             PreparedState::PendingLanes {
                 pending,
+                frames: mut lane_frames,
                 mut editor_choice,
             } => {
                 let (first, _) = order.passes(graph, options, topology);
-                solve::finish_pending_lane_root(
+                let frame = solve::finish_pending_lane_root(
                     pending.into_inner(),
                     &first,
-                    &mut frames.levels,
+                    lane_frames.arena.view(&lane_frames.levels),
                     expanded,
                     work,
                 )?;
-                let root_choice = frames.levels[graph.groups.len()]
-                    .as_ref()
-                    .is_some_and(|f| f.editor_choice);
-                editor_choice |= root_choice;
-                let output = assemble::drawing(&first, &frames.levels, work)?;
+                editor_choice |= frame.editor_choice;
+                lane_frames.levels[graph.groups.len()] =
+                    Some(lane_frames.arena.insert(frame, work)?);
+                let output =
+                    assemble::drawing(&first, lane_frames.arena.view(&lane_frames.levels), work)?;
                 let width = if options.width_policy == WidthPolicy::Natural {
                     output.bounds.width
                 } else {
@@ -1453,13 +1491,14 @@ impl Prepared {
                  -> LayoutResult<bool> {
                     let started = trial.completed();
                     let best_c = drawing.output.stats.routed_crossings;
-                    let mut cand_frames = frames.clone_from()?;
+                    let mut cand_frames = frames.clone_from(trial)?;
                     let Some(PreparedState::Completed(cand)) =
                         cand_frames.draw(pass, expanded, Some((best_c, width_limit)), trial)?
                     else {
                         return Ok(false);
                     };
                     if accepts_refinement(drawing, &cand, width_limit, trial)? {
+                        trial.charge(0)?;
                         *drawing = cand;
                         frames = cand_frames;
                         trial.retain_trial_room_after_progress(started);
@@ -1563,7 +1602,7 @@ impl Prepared {
                 work.compare_with_limit(Some(solve_work), |t| refine(&mut drawing, t))
             };
             match trial {
-                Ok(_) | Err(LayoutError::AllocationLimit | LayoutError::InvalidInput(_)) => {}
+                Ok(_) | Err(LayoutError::AllocationLimit | LayoutError::Unroutable(_)) => {}
                 Err(error) => return Err(error),
             }
         }

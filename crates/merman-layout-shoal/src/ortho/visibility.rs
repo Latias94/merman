@@ -152,15 +152,15 @@ impl Obstacles {
             b = b.union(root);
         }
         let outer = b.pad(margin);
+        let expand = |[lo, hi]: [f64; 2], [padded_lo, padded_hi]: [f64; 2]| {
+            [
+                padded_lo.min(lo.next_down()).max(-f64::MAX),
+                padded_hi.max(hi.next_up()).min(f64::MAX),
+            ]
+        };
         let bounds = Bounds {
-            x: [
-                outer.x[0].min(b.x[0].next_down()),
-                outer.x[1].max(b.x[1].next_up()),
-            ],
-            y: [
-                outer.y[0].min(b.y[0].next_down()),
-                outer.y[1].max(b.y[1].next_up()),
-            ],
+            x: expand(b.x, outer.x),
+            y: expand(b.y, outer.y),
         };
         bounds.finite().then_some(bounds)
     }

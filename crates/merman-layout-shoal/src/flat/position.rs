@@ -114,7 +114,7 @@ fn finite(x: f64) -> LayoutResult<f64> {
     if x.is_finite() {
         Ok(x)
     } else {
-        Err(LayoutError::InvalidInput(
+        Err(LayoutError::Precision(
             "horizontal coordinates exceed finite precision",
         ))
     }
@@ -1074,7 +1074,7 @@ fn assign_with_scratch(
         let delta = &bounds[lanes.map_or(0, |owners| owners[v])];
         let candidates = std::array::from_fn(|k| layouts[k][v] + delta[k].0);
         if !candidates.iter().all(|x| x.is_finite()) {
-            return Err(LayoutError::InvalidInput(
+            return Err(LayoutError::Precision(
                 "horizontal balance exceeds finite precision",
             ));
         }

@@ -47,6 +47,37 @@ fn orthogonal() -> Options {
     }
 }
 
+#[test]
+fn convergence_scores_have_a_strict_total_order_in_both_width_policies() {
+    let score = |round, width, height, handoffs, exit_cost, admissible| ConvergenceScore {
+        admissible,
+        exit_cost,
+        handoffs,
+        bounds: Size { width, height },
+        round,
+    };
+    let scores = [
+        score(0, 50.0, 100.0, 2, (0, 0), true),
+        score(1, 60.0, 85.0, 3, (0, 0), true),
+        score(2, 50.0, 80.0, 2, (0, 0), true),
+        score(3, 50.0, 80.0, 2, (0, 0), true),
+        score(4, 40.0, 70.0, 4, (0, 1), true),
+        score(5, 30.0, 60.0, 5, (1, 0), true),
+        score(6, 10.0, 40.0, 6, (0, 0), false),
+        score(7, 45.0, 120.0, 2, (0, 0), true),
+    ];
+    for (fit_width, expected) in [
+        (false, [1, 3, 2, 0, 7, 4, 5, 6]),
+        (true, [7, 3, 2, 0, 1, 4, 5, 6]),
+    ] {
+        for (i, &a) in expected.iter().enumerate() {
+            for (j, &b) in expected.iter().enumerate() {
+                assert_eq!(scores[a].cmp(scores[b], fit_width), i.cmp(&j));
+            }
+        }
+    }
+}
+
 fn clear_nodes(route: &EdgeGeometry, drawing: &LayoutOutput) {
     for points in route.points.windows(2) {
         let [a, b] = [point(points[0]), point(points[1])];
@@ -860,6 +891,89 @@ fn strict_lane_frame_endpoint_clears_the_intermediate_titled_lane() {
     );
 }
 
+fn strict_proxy_bypass(occurrences: usize) -> (Graph, Options) {
+    let mut graph = swimlane(&[0, 1, 2], &[]);
+    let mut nested = GroupSpec::new(3);
+    nested.parent = Some(GroupId(0));
+    graph.groups.push(nested);
+    graph.nodes[0].parent = Some(GroupId(3));
+    graph.nodes[0].size.width = 120.0;
+    graph.groups[1].title = Some(Size {
+        width: 28.0,
+        height: 14.0,
+    });
+    graph.nodes[2].size.width = 44.0;
+    graph.edges = vec![EdgeSpec::new(GroupId(3).into(), NodeId(2).into()); occurrences];
+    let mut options = Options {
+        strict_lane_routing: true,
+        routing: RoutingStyle::Polyline,
+        ..orthogonal()
+    };
+    options.spacing.node = 0.0;
+    (graph, options)
+}
+
+#[test]
+fn strict_proxy_reselects_a_free_face_for_a_thick_shaft() {
+    let (mut graph, options) = strict_proxy_bypass(1);
+    graph.edges[0].shaft_width = 50.0;
+    graph.nodes[2].port_span = Some(4.0);
+    graph.nodes[2].anchor_y = Some(24.0);
+    let drawing = layout(&graph, &options).unwrap();
+    let route = &drawing.edges[0];
+    let target = drawing.nodes[2];
+    let middle = drawing.groups[1].rect;
+    assert!(target.center().x - (middle.x + middle.width) < 25.0);
+    assert_eq!(route.ports.1, Side::Right);
+    assert_eq!(
+        point(*route.points.last().unwrap()),
+        face(target, Side::Right, target.y + 24.0)
+    );
+    assert!(rect_clearance(route, middle) >= 25.0 - 1e-9, "{route:?}");
+}
+
+#[test]
+fn parallel_strict_proxies_keep_distinct_contacts_and_shafts() {
+    let (mut graph, options) = strict_proxy_bypass(2);
+    for edge in &mut graph.edges {
+        edge.shaft_width = 3.0;
+    }
+    let drawing = layout(&graph, &options).unwrap();
+    let [first, second] = drawing.edges.as_slice() else {
+        panic!("both proxy occurrences must survive");
+    };
+    let [a, b] = [point(first.points[0]), point(second.points[0])];
+    assert!((a.x - b.x).hypot(a.y - b.y) > 3.0, "{a:?} {b:?}");
+    assert_ne!(
+        point(*first.points.last().unwrap()),
+        point(*second.points.last().unwrap())
+    );
+    for route in [first, second] {
+        assert!(
+            rect_clearance(route, drawing.groups[1].rect) > 0.0,
+            "{route:?}"
+        );
+    }
+    let runs = |route: &EdgeGeometry| {
+        route
+            .points
+            .windows(2)
+            .filter_map(|p| crate::ortho::OrthoSegment::between(p[0], p[1]))
+            .collect::<Vec<_>>()
+    };
+    for a in runs(first) {
+        assert!(
+            runs(second).into_iter().all(|b| {
+                a.axis != b.axis
+                    || (a.fixed - b.fixed).abs() >= 3.0 + options.spacing.edge
+                    || a.max.min(b.max) <= a.min.max(b.min)
+            }),
+            "parallel proxy did not leave enough ink clearance: {first:?}\n{second:?}"
+        );
+    }
+    assert_eq!(layout(&graph, &options).unwrap(), drawing);
+}
+
 #[test]
 fn strict_lane_apron_connects_fixed_ports_on_opposite_end_walls() {
     let mut graph = swimlane(&[0, 1, 2], &[(0, 2)]);
@@ -1470,6 +1584,52 @@ fn apron_exit_slots_clear_earlier_label_ink_in_each_flow_direction() {
 }
 
 #[test]
+fn lane_scene_checks_thick_parallel_clearance_against_ranked_and_live_shafts() {
+    use super::scene::{LaneScene, Paint};
+    use crate::geom::Bounds;
+
+    let mut graph = swimlane(&[0, 1], &[(0, 1), (0, 1)]);
+    for edge in &mut graph.edges {
+        edge.shaft_width = 50.0;
+    }
+    let spacing = crate::Spacing::default();
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let shaft = |y| [Point { x: 10.0, y }, Point { x: 100.0, y }];
+    let [start, end] = shaft(0.0);
+    let mut scene =
+        LaneScene::for_test(&graph, &[], &spacing, 2, &[(0, start, end)], &mut work).unwrap();
+    let probe = |scene: &LaneScene<'_>, y, work: &mut Work<'_>| {
+        let [a, b] = shaft(y);
+        scene
+            .segment_clearance(a, b, 1, [usize::MAX; 2], [None; 2], work)
+            .unwrap()
+    };
+    let assert_clearance = |scene: &LaneScene<'_>, y, work: &mut Work<'_>| {
+        assert_eq!(probe(scene, y + 8.0, work), None);
+        assert_eq!(probe(scene, y + 56.0, work), None);
+        assert_eq!(probe(scene, y + 57.0, work), Some(0));
+    };
+    assert_clearance(&scene, 0.0, &mut work);
+    let [start, end] = shaft(200.0);
+    let occupied = (
+        Bounds::between(start, end),
+        Paint::segment(start, end, [None; 2], 25.0),
+    );
+    let _ = scene.replace_wire(0, [occupied], &mut work).unwrap();
+    assert_eq!(probe(&scene, 8.0, &mut work), Some(0));
+    assert_clearance(&scene, 200.0, &mut work);
+    let axes = Axes::new(Direction::Right);
+    let tracks = scene
+        .free_shaft_tracks(axes, ([100.0, 300.0], [10.0, 100.0]), 1, [0, 1], &mut work)
+        .unwrap();
+    assert_eq!(
+        tracks,
+        [[100.0, 143.0_f64.next_down()], [257.0_f64.next_up(), 300.0]]
+    );
+}
+
+#[test]
 fn apron_gate_table_preserves_declarative_priority_and_classifications() {
     use super::apron::{APRON_GATES, GateKind, GatePass, GateSide};
 
@@ -1591,6 +1751,7 @@ fn lane_scene_incremental_replace_and_rollback_handles_chunked_live_bvh() {
                         y: moved_y,
                     },
                     [None, None],
+                    0.0,
                 ),
             )],
             &mut work,
@@ -1608,7 +1769,10 @@ fn lane_scene_incremental_replace_and_rollback_handles_chunked_live_bvh() {
         let y = chunk_y + i as f64 * 20.0;
         let a = Point { x: 20.0, y };
         let b = Point { x: 220.0, y };
-        (Bounds::between(a, b), Paint::segment(a, b, [None, None]))
+        (
+            Bounds::between(a, b),
+            Paint::segment(a, b, [None, None], 0.0),
+        )
     });
     let snap1 = scene.replace_wire(1, many_fps, &mut work).unwrap();
     assert!(!probe(&scene, chunk_y, &mut work));
@@ -1637,6 +1801,7 @@ fn lane_scene_incremental_replace_and_rollback_handles_chunked_live_bvh() {
                         y: chunk_y,
                     },
                     [None, None],
+                    0.0,
                 ),
             ),
             2,
@@ -1714,7 +1879,10 @@ fn lane_scene_replace_wire_is_atomic_on_error_and_scales_logarithmically() {
             x: 200.0,
             y: i as f64 * 20.0,
         };
-        Some((Bounds::between(a, b), Paint::segment(a, b, [None, None])))
+        Some((
+            Bounds::between(a, b),
+            Paint::segment(a, b, [None, None], 0.0),
+        ))
     });
     let mut tight = Meter {
         used: 0,
@@ -1741,7 +1909,10 @@ fn lane_scene_replace_wire_is_atomic_on_error_and_scales_logarithmically() {
             x: 200.0,
             y: i as f64 * 20.0,
         };
-        (Bounds::between(a, b), Paint::segment(a, b, [None, None]))
+        (
+            Bounds::between(a, b),
+            Paint::segment(a, b, [None, None], 0.0),
+        )
     });
     let mut tight2 = Meter {
         used: 0,
@@ -1768,7 +1939,10 @@ fn lane_scene_replace_wire_is_atomic_on_error_and_scales_logarithmically() {
             let y = 100.0 + (wire_id * 16 + k) as f64 * 20.0;
             let a = Point { x: 100.0, y };
             let b = Point { x: 200.0, y };
-            (Bounds::between(a, b), Paint::segment(a, b, [None, None]))
+            (
+                Bounds::between(a, b),
+                Paint::segment(a, b, [None, None], 0.0),
+            )
         });
         let snap = scene.replace_wire(wire_id, fps, &mut setup_work).unwrap();
         snapshots.push(snap);

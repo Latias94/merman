@@ -19,17 +19,26 @@ pub(super) enum Blockage {
 }
 
 impl Runways {
-    pub(super) fn new(parts: &[Part], sites: &[Site], work: &mut Work<'_>) -> LayoutResult<Self> {
+    pub(super) fn new(
+        parts: &[Part],
+        sites: &[Site],
+        native: bool,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Self> {
         let mut runways = Vec::new();
         if parts.len() > 1 {
             for part in parts {
                 work.visit(1)?;
                 for end in [part.from, part.to] {
                     let s = sites[end.site];
-                    if s.marker.length > 0.0 && s.marker.width > 0.0 {
+                    if (s.marker.length > 0.0 || s.runway > 0.0) && s.marker.width > 0.0 {
                         let side = if end.inner { opposite(s.side) } else { s.side };
                         let marker = MarkerMetrics {
-                            length: s.marker.length + MIN_MARKER_LEAD,
+                            length: if native && s.runway > 0.0 {
+                                s.runway
+                            } else {
+                                s.runway.max(s.marker.length + MIN_MARKER_LEAD)
+                            },
                             ..s.marker
                         };
                         push(

@@ -412,6 +412,37 @@ fn card_and_boundary_columns_have_separate_limits() {
 }
 
 #[test]
+fn clearing_preferred_column_limits_restores_the_natural_rows() {
+    let mut boundaries = Graph::default();
+    boundaries.groups.extend((0..4).map(|seq| {
+        let mut group = GroupSpec::new(seq);
+        group.min_size = Size {
+            width: 300.0,
+            height: 80.0,
+        };
+        group
+    }));
+    let options = Options {
+        capture_node_ranks: true,
+        ..Options::default()
+    };
+    for (graph, cards) in [(cards(4), true), (boundaries, false)] {
+        let solve =
+            |hints| layout_with_hints(&graph, &options, hints, &mut NoopWorkControl).unwrap();
+        let natural = solve(CardGridOptions::default());
+        let mut preferred =
+            CardGridOptions::with_column_limits(Some(4), Some(4)).prefer_columns(cards, !cards);
+        assert_ne!(solve(preferred), natural);
+        if cards {
+            preferred.card_columns = None;
+        } else {
+            preferred.boundary_columns = None;
+        }
+        assert_eq!(solve(preferred), natural);
+    }
+}
+
+#[test]
 fn mixed_scopes_use_requested_columns_for_each_item_kind() {
     let mut graph = cards(12);
     graph.groups.extend((0..2).map(|seq| {
@@ -444,8 +475,7 @@ fn mixed_scopes_use_requested_columns_for_each_item_kind() {
     assert!(narrow.groups[1].rect.y > narrow.groups[0].rect.y + narrow.groups[0].rect.height);
 }
 
-#[test]
-fn natural_mixed_scope_packs_a_card_column_beside_a_dominant_boundary() {
+fn dominant_boundary() -> Graph {
     let mut graph = cards(7);
     let mut group = GroupSpec::new(0);
     group.min_size = Size {
@@ -468,6 +498,12 @@ fn natural_mixed_scope_packs_a_card_column_beside_a_dominant_boundary() {
         });
         graph.edges.push(relation);
     }
+    graph
+}
+
+#[test]
+fn natural_mixed_scope_packs_a_card_column_beside_a_dominant_boundary() {
+    let graph = dominant_boundary();
     let options = Options {
         capture_node_ranks: true,
         ..Options::default()
@@ -519,6 +555,73 @@ fn natural_mixed_scope_packs_a_card_column_beside_a_dominant_boundary() {
         layout(&fit, hints),
         layout(&fit, hints.compact_mixed_scopes(true))
     );
+}
+
+#[test]
+fn clearing_a_preferred_limit_reenables_mixed_scope_compaction() {
+    let graph = dominant_boundary();
+    let options = Options::default();
+    let solve = |hints| layout_with_hints(&graph, &options, hints, &mut NoopWorkControl).unwrap();
+    let natural = solve(CardGridOptions::default().compact_mixed_scopes(true));
+    for (card, boundary) in [(Some(2), None), (None, Some(1))] {
+        let mut preferred = CardGridOptions::with_column_limits(card, boundary)
+            .prefer_columns(true, true)
+            .compact_mixed_scopes(true);
+        assert_ne!(solve(preferred), natural);
+        preferred.card_columns = None;
+        preferred.boundary_columns = None;
+        assert_eq!(solve(preferred), natural);
+    }
+}
+
+#[test]
+fn positive_row_and_column_gaps_must_survive_card_grid_rounding() {
+    const LARGE: f64 = (1_u64 << 60) as f64;
+    for profile in [
+        CardGridGeometryProfile::Classic,
+        CardGridGeometryProfile::Native,
+    ] {
+        for (columns, first) in [
+            (
+                1,
+                Size {
+                    width: 1024.0,
+                    height: LARGE,
+                },
+            ),
+            (
+                2,
+                Size {
+                    width: LARGE,
+                    height: 1024.0,
+                },
+            ),
+        ] {
+            let graph = Graph {
+                nodes: vec![
+                    NodeSpec::new(first, 0),
+                    NodeSpec::new(
+                        Size {
+                            width: 1024.0,
+                            height: 1024.0,
+                        },
+                        1,
+                    ),
+                ],
+                ..Default::default()
+            };
+            let hints = CardGridOptions::with_column_limits(Some(columns), None)
+                .prefer_columns(true, false)
+                .with_geometry_profile(profile);
+            assert!(
+                matches!(
+                    layout_with_hints(&graph, &Options::default(), hints, &mut NoopWorkControl),
+                    Err(LayoutError::Precision(_)),
+                ),
+                "{profile:?}, {columns} columns"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1032,6 +1135,41 @@ fn same_row_person_cards_keep_direct_neighbor_straight_and_avoid_crossing() {
         detour.iter().all(|p| p.y <= direct_y + 1e-6),
         "detouring edge must stay above the direct neighbor: {detour:?}"
     );
+}
+
+#[test]
+fn fit_width_keeps_two_cards_within_the_unframed_root_budget() {
+    let mut graph = cards(2);
+    for card in &mut graph.nodes {
+        card.size.width = 100.0;
+    }
+    let options = Options {
+        capture_node_ranks: true,
+        ..Default::default()
+    };
+    let natural = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    assert_eq!(natural.bounds.width, 244.0);
+    assert_eq!(natural.node_ranks, [0, 0]);
+
+    let options = Options {
+        width_policy: WidthPolicy::FitWidth {
+            max_width: 250.0,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: true,
+        },
+        ..options
+    };
+    let fitted = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    assert_eq!(fitted, natural);
+
+    graph.groups.push(GroupSpec::new(0));
+    for card in &mut graph.nodes {
+        card.parent = Some(GroupId(0));
+    }
+    let enclosed = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    assert!(enclosed.bounds.width <= 250.0);
+    assert_eq!(enclosed.node_ranks, [0, 1]);
 }
 
 #[test]

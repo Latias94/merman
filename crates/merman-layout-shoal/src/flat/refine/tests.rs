@@ -881,6 +881,63 @@ fn near_vertical_dummies_snap_to_the_attachment_with_clearance_and_keep_held_geo
 }
 
 #[test]
+fn de_jitter_uses_both_edge_end_slots_around_a_held_contact() {
+    let mut case = Case::new(
+        5,
+        &[&[0], &[3, 5, 2, 4], &[1]],
+        &[&[0, 5, 1], &[2, 1], &[3, 1], &[0, 4]],
+    );
+    case.options.spacing.port_pitch = 0.5;
+    case.options.spacing.min_port_pitch = 0.5;
+    case.graph.edges[1].target_port = PortSideHint::FixedOffset {
+        side: Side::Top,
+        offset: 0.0,
+    };
+    case.g.target_offset[1] = 0.75;
+    case.g.target_offset[3] = -4.0;
+    case.g.source_offset[4] = 8.0;
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let mut scratch = GeometryScratch::default();
+    let x = [-0.75, 0.0, 60.0, -60.0, 100.0, 0.0];
+    let mut geometry = case.geom(&x, &mut scratch, &mut work);
+    let mut ports = PortRuns::default();
+    port_runs(
+        &geometry,
+        case.c.nodes.len(),
+        &case.options,
+        &mut ports,
+        &mut Vec::new(),
+        &mut work,
+    )
+    .unwrap();
+
+    for (segment, side, vertex) in [(0, BOTTOM, 0), (1, TOP, 1)] {
+        let slot = ports.slots[segment][side];
+        let run = &ports.runs[slot.run];
+        assert_eq!((run.v, run.side), (vertex, side));
+        assert_eq!(ports.edges[run.edges.start + slot.index], segment);
+        assert_eq!(ports.slots[segment][1 - side].run, PortSlot::UNASSIGNED.run);
+    }
+    assert_eq!(ports.slots[2][TOP].run, PortSlot::UNASSIGNED.run);
+    assert!(!port_accepts(&geometry, &ports, 1, TOP, 1, -0.75));
+    assert!(port_accepts(&geometry, &ports, 0, BOTTOM, 0, 0.75));
+
+    de_jitter(
+        &mut geometry,
+        &case.options,
+        &ports,
+        &mut Vec::new(),
+        &mut work,
+    )
+    .unwrap();
+    // Both ends are within micro drift. The target's split run prevents the
+    // source alignment from crossing the held contact, so the dummy uses the target.
+    assert_eq!(geometry.data.x[5], 0.75);
+    assert_eq!(&geometry.data.x[..5], &x[..5]);
+}
+
+#[test]
 fn late_cancellation_does_not_publish_coordinates_offsets_or_waypoint_flags() {
     struct Meter {
         checks: usize,
@@ -1050,6 +1107,10 @@ fn port_accepts_finds_free_edges_in_every_split_run_around_a_held_port() {
     assert!(
         !port_accepts(&s, &ports, 0, BOTTOM, 2, -25.0),
         "second split run must reject crossing across the held port"
+    );
+    assert!(
+        !port_accepts(&s, &ports, 0, BOTTOM, 1, 0.0),
+        "a held port has no movable slot even when its neighbors do"
     );
     assert!(
         !port_accepts(&s, &PortRuns::default(), 0, BOTTOM, 1, 0.0),

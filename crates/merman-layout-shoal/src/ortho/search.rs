@@ -296,8 +296,9 @@ impl Search {
             let incoming = AXES[state % 2];
             let current = grid.expand(node, work)?;
             let from = current.at;
+            let parent = best.parent.map(|parent| parent / 2);
             for (direction, next) in current.neighbors() {
-                if next == source {
+                if next == source || parent == Some(next) {
                     continue;
                 }
                 let axis = AXES[direction / 2];
@@ -405,8 +406,7 @@ impl Search {
             let (prev, p, next) = (triple[2], triple[1], triple[0]);
             let inc = OrthoSegment::from_points(prev, p).expect("path uses adjacent vertices");
             let out = OrthoSegment::from_points(p, next).expect("path uses adjacent vertices");
-            let reversal = inc.min.max(out.min) < inc.max.min(out.max);
-            if inc.axis != out.axis || reversal {
+            if inc.axis != out.axis {
                 push(&mut points, RoutePoint::new(p.x, p.y, inc.axis))?;
             }
         }

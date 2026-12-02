@@ -68,6 +68,27 @@ fn grid_admission_rejects_layered_rank_constraints() {
 }
 
 #[test]
+fn grid_admits_edge_projections_before_validating_the_batch() {
+    let graph = Graph {
+        nodes: vec![node(0, None)],
+        edges: vec![edge(0, 1, Side::Right, Side::Left)],
+        ..Default::default()
+    };
+    let mut hierarchy = Hierarchy::new(&graph, &mut Work::new(&mut NoopWorkControl)).unwrap();
+    let mut metrics = Metrics::new(&Options::default());
+    let mut control = Limit(0);
+    let mut work = Work::new(&mut control);
+    assert!(matches!(
+        hierarchy.edges(&graph, &mut metrics, &mut work),
+        Err(LayoutError::Work(WorkError::Interrupted)),
+    ));
+    assert!(matches!(
+        reserve_batch::<Projection>(usize::MAX, &mut work),
+        Err(LayoutError::Work(WorkError::ArithmeticOverflow)),
+    ));
+}
+
+#[test]
 fn four_faces_form_a_grid_and_keep_straight_routes() {
     let graph = Graph {
         direction: Direction::Right,
@@ -363,6 +384,117 @@ fn declared_rows_and_columns_take_precedence_over_conflicting_wires() {
     assert_eq!(solved.edges[0].ports, (Side::Bottom, Side::Top));
 }
 
+#[test]
+fn transitive_alignments_keep_both_axes_across_unequal_group_spans() {
+    let authored = [
+        (1, 5, Axis::Horizontal),
+        (6, 4, Axis::Vertical),
+        (0, 1, Axis::Horizontal),
+        (0, 3, Axis::Vertical),
+        (0, 2, Axis::Horizontal),
+        (3, 4, Axis::Horizontal),
+        (2, 4, Axis::Vertical),
+    ];
+    for transpose in [false, true] {
+        let graph = Graph {
+            nodes: [None, Some(0), None, None, Some(1), Some(0), Some(1)]
+                .into_iter()
+                .enumerate()
+                .map(|(seq, parent)| node(seq as u32, parent))
+                .collect(),
+            groups: vec![group(0, None), group(1, None)],
+            ..Default::default()
+        };
+        let alignments = authored.map(|(first, next, axis)| Alignment {
+            first: NodeId(first),
+            next: NodeId(next),
+            axis: if transpose {
+                match axis {
+                    Axis::Horizontal => Axis::Vertical,
+                    Axis::Vertical => Axis::Horizontal,
+                }
+            } else {
+                axis
+            },
+        });
+        let output = solve(&graph, &alignments);
+        for alignment in &alignments {
+            let (a, b) = (
+                output.nodes[alignment.first.0 as usize].center(),
+                output.nodes[alignment.next.0 as usize].center(),
+            );
+            match alignment.axis {
+                Axis::Horizontal => {
+                    assert_eq!(a.y, b.y, "{alignment:?}");
+                    assert!(a.x < b.x);
+                }
+                Axis::Vertical => {
+                    assert_eq!(a.x, b.x, "{alignment:?}");
+                    assert!(a.y < b.y);
+                }
+            }
+        }
+        for &outer in &[output.groups[0].rect, output.groups[1].rect] {
+            for &id in &[0, 2, 3] {
+                assert!(!Bounds::of(outer).overlaps_strictly(Bounds::of(output.nodes[id])));
+            }
+        }
+        assert_eq!(output, solve(&graph, &alignments));
+    }
+}
+
+#[test]
+fn cross_group_alignments_reflow_independently_packed_child_tracks() {
+    let graph = Graph {
+        nodes: (0..7)
+            .map(|seq| node(seq, Some(u32::from(seq >= 3))))
+            .collect(),
+        groups: vec![group(0, None), group(1, None)],
+        ..Default::default()
+    };
+    let natural = solve(&graph, &[]);
+    assert_eq!(natural.nodes[0].center().y, natural.nodes[1].center().y);
+    assert!(natural.nodes[3].center().y < natural.nodes[6].center().y);
+    let alignments = [(0, 3), (1, 6)].map(|(first, next)| Alignment {
+        first: NodeId(first),
+        next: NodeId(next),
+        axis: Axis::Horizontal,
+    });
+    let aligned = solve(&graph, &alignments);
+    for Alignment { first, next, .. } in alignments {
+        let a = aligned.nodes[first.0 as usize].center();
+        let b = aligned.nodes[next.0 as usize].center();
+        assert_eq!(a.y, b.y);
+        assert!(a.x < b.x);
+    }
+    assert!(
+        !Bounds::of(aligned.groups[0].rect).overlaps_strictly(Bounds::of(aligned.groups[1].rect))
+    );
+    assert_eq!(aligned, solve(&graph, &alignments));
+}
+
+#[test]
+fn contradictory_alignment_order_is_diagnosed_before_routing() {
+    let graph = Graph {
+        nodes: vec![node(0, None), node(1, None)],
+        ..Default::default()
+    };
+    let alignments = [(0, 1), (1, 0)].map(|(first, next)| Alignment {
+        first: NodeId(first),
+        next: NodeId(next),
+        axis: Axis::Horizontal,
+    });
+    assert!(matches!(
+        layout_with_control(
+            &graph,
+            &alignments,
+            &Options::default(),
+            &mut NoopWorkControl
+        ),
+        Err(LayoutError::InvalidInput(_))
+    ));
+}
+
 fn contains(outer: Rect, inner: Rect) -> bool {
     let (a, b) = (Bounds::of(outer), Bounds::of(inner));
     a.x[0] <= b.x[0] && a.x[1] >= b.x[1] && a.y[0] <= b.y[0] && a.y[1] >= b.y[1]
@@ -529,6 +661,82 @@ fn fit_width_stacks_linked_groups_and_preserves_local_rows_and_ports() {
     let locked = solve_at(420.0, &locked);
     assert!(locked.nodes[1].x < locked.nodes[2].x);
     assert_eq!(locked.nodes[1].center().y, locked.nodes[2].center().y);
+}
+
+#[test]
+fn fit_width_wraps_group_columns_using_local_node_widths() {
+    let mut wide = node(0, None);
+    wide.size.width = 108.0;
+    let graph = Graph {
+        nodes: std::iter::once(wide)
+            .chain((1..=6).map(|seq| node(seq, Some(0))))
+            .collect(),
+        groups: vec![group(0, None)],
+        ..Default::default()
+    };
+    let alignments = [Alignment {
+        first: NodeId(1),
+        next: NodeId(2),
+        axis: Axis::Vertical,
+    }];
+    let max_width = 250.0;
+    let natural = solve(&graph, &alignments);
+    assert!(natural.groups[0].rect.width > max_width);
+
+    let options = Options {
+        routing: RoutingStyle::Orthogonal,
+        width_policy: crate::WidthPolicy::FitWidth {
+            max_width,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: true,
+        },
+        ..Default::default()
+    };
+    let fitted = layout_with_control(&graph, &alignments, &options, &mut NoopWorkControl).unwrap();
+    assert!(fitted.bounds.width <= max_width, "{:?}", fitted.bounds);
+    let [first, below, beside, wrapped] = std::array::from_fn(|i| fitted.nodes[i + 1].center());
+    assert_eq!(first.x, below.x);
+    assert!(first.y < below.y && below.y < wrapped.y);
+    assert_eq!(first.y, beside.y);
+    assert!(first.x < beside.x);
+}
+
+#[test]
+fn fit_width_wraps_a_scope_using_child_boundary_widths() {
+    let child = |seq| {
+        let mut group = GroupSpec::new(seq);
+        group.parent = Some(GroupId(0));
+        group.min_size = Size {
+            width: 100.0,
+            height: 40.0,
+        };
+        group
+    };
+    let graph = Graph {
+        groups: vec![GroupSpec::new(0), child(1), child(2)],
+        ..Default::default()
+    };
+    let max_width = 190.0;
+    let natural = solve(&graph, &[]);
+    assert!(natural.bounds.width > max_width);
+    assert!(natural.groups[1].rect.x < natural.groups[2].rect.x);
+
+    let options = Options {
+        routing: RoutingStyle::Orthogonal,
+        width_policy: crate::WidthPolicy::FitWidth {
+            max_width,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: true,
+        },
+        ..Default::default()
+    };
+    let fitted = layout_with_control(&graph, &[], &options, &mut NoopWorkControl).unwrap();
+    assert!(fitted.bounds.width <= max_width, "{:?}", fitted.bounds);
+    let (upper, lower) = (fitted.groups[1].rect, fitted.groups[2].rect);
+    assert_eq!(upper.x, lower.x);
+    assert!(upper.y + upper.height < lower.y);
 }
 
 #[test]
@@ -716,6 +924,101 @@ fn fit_width_counts_the_routed_overhang_and_discards_unused_margins() {
     assert!(fitted.bounds.width <= max_width, "{:?}", fitted.bounds);
     assert_eq!(fitted.nodes[0].x, fitted.nodes[1].x);
     assert_eq!(fitted.edges[1].ports, (Side::Right, Side::Right));
+}
+
+fn painted_width_fixture() -> (Graph, Options) {
+    let graph = Graph {
+        direction: Direction::Right,
+        nodes: vec![node(0, Some(0)), node(1, Some(0))],
+        groups: vec![group(0, None)],
+        edges: vec![edge(0, 1, Side::Right, Side::Left)],
+        ..Default::default()
+    };
+    let options = Options {
+        routing: RoutingStyle::Orthogonal,
+        bus_routing: false,
+        width_policy: crate::WidthPolicy::FitWidth {
+            max_width: 10_000.0,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: false,
+        },
+        ..Default::default()
+    };
+    (graph, options)
+}
+
+#[test]
+fn painted_width_admits_nodes_groups_and_route_points_before_the_callback() {
+    let (graph, options) = painted_width_fixture();
+    let mut baseline = Limit(100_000);
+    let raw = layout_with_control(&graph, &[], &options, &mut baseline).unwrap();
+    let required = 100_000 - baseline.0;
+    let visits = raw.nodes.len()
+        + raw.groups.len()
+        + 2 * raw.edges.len() // Count the preflight and the callback's edge traversal.
+        + raw.edges.iter().map(|edge| edge.points.len()).sum::<usize>();
+    let called = std::cell::Cell::new(false);
+    let solve = |budget| {
+        layout_with_painted_width(
+            &graph,
+            PlacementHints::default(),
+            &[],
+            &options,
+            true,
+            |drawing| {
+                called.set(true);
+                drawing.bounds.width
+            },
+            &mut Limit(budget),
+        )
+    };
+    assert!(matches!(
+        solve(required + visits - 1),
+        Err(LayoutError::Work(WorkError::Interrupted)),
+    ));
+    assert!(!called.get());
+    assert_eq!(solve(required + visits).unwrap().geometry, raw);
+    assert!(called.get());
+}
+
+#[test]
+fn painted_width_cancellation_cannot_publish_a_drawing() {
+    use std::cell::Cell;
+
+    struct Cancelled<'a>(&'a Cell<bool>);
+    impl WorkControl for Cancelled<'_> {
+        fn check(&mut self) -> Result<(), WorkError> {
+            if self.0.get() {
+                return Err(WorkError::Interrupted);
+            }
+            Ok(())
+        }
+
+        fn charge(&mut self, _: usize) -> Result<(), WorkError> {
+            Ok(())
+        }
+    }
+
+    let (graph, options) = painted_width_fixture();
+    let cancelled = Cell::new(false);
+    let result = layout_with_painted_width(
+        &graph,
+        PlacementHints::default(),
+        &[],
+        &options,
+        true,
+        |drawing| {
+            cancelled.set(true);
+            drawing.bounds.width
+        },
+        &mut Cancelled(&cancelled),
+    );
+    assert!(cancelled.get());
+    assert!(matches!(
+        result,
+        Err(LayoutError::Work(WorkError::Interrupted))
+    ));
 }
 
 #[test]
@@ -1281,6 +1584,126 @@ fn opposite_boundary_leads_can_meet_at_one_point() {
 }
 
 #[test]
+fn grid_uses_measured_runways_and_shaft_width_at_both_ends() {
+    use crate::card_grid::{CardGridGeometryProfile, CardGridOptions, layout_with_hints};
+
+    let mut service = node(0, None);
+    service.size.height = 120.0;
+    let mut wire = edge(0, 0, Side::Right, Side::Right);
+    wire.start_marker = crate::MarkerMetrics {
+        length: 4.0,
+        width: 5.0,
+    };
+    wire.end_marker = wire.start_marker;
+    wire.set_marker_runways([80.0, 104.0]);
+    wire.shaft_width = 48.0;
+    let graph = Graph {
+        nodes: vec![service],
+        edges: vec![wire],
+        ..Default::default()
+    };
+    let options = Options {
+        routing: RoutingStyle::Orthogonal,
+        ..Default::default()
+    };
+    let runway = |points: &[crate::RoutePoint], at_end: bool| {
+        let tip = points[if at_end { points.len() - 1 } else { 0 }];
+        let straight = |p: &&crate::RoutePoint| p.y == tip.y;
+        let first_bend = if at_end {
+            points.iter().rev().take_while(straight).last()
+        } else {
+            points.iter().take_while(straight).last()
+        }
+        .unwrap();
+        first_bend.x - tip.x
+    };
+    for layout in [
+        solve(&graph, &[]),
+        layout_with_hints(
+            &graph,
+            &options,
+            CardGridOptions::default().with_geometry_profile(CardGridGeometryProfile::Native),
+            &mut NoopWorkControl,
+        )
+        .unwrap(),
+        layout_with_hints(
+            &graph,
+            &options,
+            CardGridOptions::default().with_geometry_profile(CardGridGeometryProfile::Classic),
+            &mut NoopWorkControl,
+        )
+        .unwrap(),
+    ] {
+        let points = &layout.edges[0].points;
+        assert_eq!((points[0].y - points.last().unwrap().y).abs(), 48.0);
+        assert!(runway(points, false) >= 80.0, "{points:?}");
+        assert!(runway(points, true) >= 104.0, "{points:?}");
+    }
+}
+
+#[test]
+fn fixed_center_self_loops_take_distinct_outward_tiers() {
+    use crate::card_grid::{CardGridGeometryProfile, CardGridOptions, layout_with_hints};
+
+    let options = Options {
+        routing: RoutingStyle::Orthogonal,
+        ..Default::default()
+    };
+    for side in [Side::Top, Side::Right, Side::Bottom, Side::Left] {
+        for fixed in [false, true] {
+            let mut service = node(0, Some(0));
+            service.port_span = Some(0.0);
+            let mut wire = edge(0, 0, side, side);
+            if fixed {
+                wire.source_port = PortSideHint::FixedOffset { side, offset: 0.0 };
+                wire.target_port = wire.source_port;
+            }
+            let graph = Graph {
+                nodes: vec![service],
+                groups: vec![GroupSpec::new(0)],
+                edges: vec![wire; 3],
+                ..Default::default()
+            };
+            let (axis, sign) = normal(side);
+            let outward = |p: crate::RoutePoint| [p.x, p.y][axis] * sign as f64;
+            for drawing in [
+                solve(&graph, &[]),
+                layout_with_hints(
+                    &graph,
+                    &options,
+                    CardGridOptions::default()
+                        .with_geometry_profile(CardGridGeometryProfile::Native),
+                    &mut NoopWorkControl,
+                )
+                .unwrap(),
+            ] {
+                let mut previous = 0.0;
+                let anchor = at(drawing.edges[0].points[0]);
+                assert!(face(anchor, drawing.nodes[0], side));
+                for route in &drawing.edges {
+                    let points = &route.points;
+                    assert_eq!(at(points[0]), anchor);
+                    assert_eq!(at(*points.last().unwrap()), anchor);
+                    let depth = points
+                        .iter()
+                        .copied()
+                        .map(outward)
+                        .fold(f64::NEG_INFINITY, f64::max)
+                        - outward(points[0]);
+                    assert!(depth > previous, "{side:?} {fixed} {points:?}");
+                    assert!(
+                        points
+                            .windows(2)
+                            .all(|pair| pair[0].x == pair[1].x || pair[0].y == pair[1].y)
+                    );
+                    previous = depth;
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn facing_fan_uses_distinct_tracks_within_its_work_budget() {
     use crate::ortho::OrthoSegment;
 
@@ -1577,6 +2000,10 @@ impl WorkControl for Limit {
     fn charge(&mut self, units: usize) -> Result<(), WorkError> {
         self.0 = self.0.checked_sub(units).ok_or(WorkError::Interrupted)?;
         Ok(())
+    }
+
+    fn try_charge_optional(&mut self, _: usize, _: usize) -> Result<bool, WorkError> {
+        Ok(false)
     }
 }
 

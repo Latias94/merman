@@ -20,6 +20,7 @@ pub(super) enum Owner {
 pub(super) struct Shaft {
     axis: Axis,
     ends: [Option<(usize, usize)>; 2],
+    half_width: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -29,6 +30,8 @@ pub(super) enum Paint {
     Shaft(Shaft),
     Marker { end: (usize, usize), at: Point },
 }
+
+pub(super) type Footprint = (Bounds, Paint);
 
 #[derive(Clone, Copy)]
 struct Occupied {
@@ -44,7 +47,7 @@ struct LiveEntry {
 }
 
 impl Paint {
-    pub(super) fn segment(a: Point, b: Point, nodes: [Option<usize>; 2]) -> Self {
+    pub(super) fn segment(a: Point, b: Point, nodes: [Option<usize>; 2], half_width: f64) -> Self {
         let (axis, fwd) = if a.y == b.y && a.x != b.x {
             (Axis::Horizontal, a.x < b.x)
         } else if a.x == b.x && a.y != b.y {
@@ -56,11 +59,40 @@ impl Paint {
         if !fwd {
             ends.swap(0, 1);
         }
-        Self::Shaft(Shaft { axis, ends })
+        Self::Shaft(Shaft {
+            axis,
+            ends,
+            half_width,
+        })
+    }
+
+    pub(super) fn footprint(self, mut b: Bounds) -> Bounds {
+        if let Self::Shaft(s) = self
+            && s.half_width > 0.0
+        {
+            let across = if s.axis == Axis::Horizontal {
+                &mut b.y
+            } else {
+                &mut b.x
+            };
+            across[0] -= s.half_width;
+            across[1] += s.half_width;
+        }
+        b
+    }
+}
+
+impl Occupied {
+    fn footprint(&self) -> Bounds {
+        self.paint.footprint(self.bounds)
     }
 }
 
 impl Shaft {
+    fn edge_clearance(self, _other_half: f64, gap: f64) -> f64 {
+        gap * 0.5
+    }
+
     fn coords(self, b: Bounds) -> ([f64; 2], f64) {
         if self.axis == Axis::Horizontal {
             (b.x, b.y[0])
@@ -72,17 +104,21 @@ impl Shaft {
     fn parallel_clear(self, b: Bounds, other: Self, ob: Bounds, gap: f64) -> bool {
         let ([lo, hi], line) = self.coords(b);
         let ([a, c], oline) = other.coords(ob);
+        let widths = self.half_width + other.half_width;
         if line != oline {
-            return (line - oline).abs() >= gap || hi <= a || c <= lo;
+            return (line - oline).abs() >= widths + self.edge_clearance(other.half_width, gap)
+                || hi <= a
+                || c <= lo;
         }
         hi < a
             || c < lo
-            || [(lo, a), (hi, c)]
-                .into_iter()
-                .enumerate()
-                .any(|(i, (x, y))| {
-                    x == y && self.ends[i].is_some() && self.ends[i] == other.ends[i]
-                })
+            || (widths == 0.0
+                && [(lo, a), (hi, c)]
+                    .into_iter()
+                    .enumerate()
+                    .any(|(i, (x, y))| {
+                        x == y && self.ends[i].is_some() && self.ends[i] == other.ends[i]
+                    }))
     }
 
     fn leaves_marker(self, b: Bounds, end: (usize, usize), at: Point) -> bool {
@@ -166,41 +202,51 @@ pub(super) fn build_knots(
 }
 
 fn add_fp(out: &mut Vec<Occupied>, owner: Owner, bounds: Bounds, paint: Paint) -> LayoutResult<()> {
-    if !bounds.finite() {
+    let item = Occupied {
+        owner,
+        bounds,
+        paint,
+    };
+    if !item.footprint().finite() {
         return Err(WorkError::ArithmeticOverflow.into());
     }
-    push(
-        out,
-        Occupied {
-            owner,
-            bounds,
-            paint,
-        },
-    )
+    push(out, item)
 }
 
 fn wire_clearance((ink, paint): (Bounds, Paint), item: &Occupied, gap: f64) -> Option<usize> {
     let mut crossings = 0;
     let clear = match (paint, item.paint) {
         (Paint::Shaft(s), Paint::Shaft(o)) if s.axis == o.axis => {
-            s.parallel_clear(ink, o, item.bounds, gap * 0.5)
+            s.parallel_clear(ink, o, item.bounds, gap)
         }
         (Paint::Shaft(_), Paint::Shaft(_)) if ink.overlaps_strictly(item.bounds) => {
             crossings = 1;
             true
         }
         (Paint::Shaft(s), Paint::Marker { end, at }) => {
-            !ink.overlaps(item.bounds) || s.leaves_marker(ink, end, at)
+            !paint.footprint(ink).overlaps(item.bounds) || s.leaves_marker(ink, end, at)
         }
         (Paint::Marker { end, at }, Paint::Shaft(s)) => {
-            !ink.overlaps(item.bounds) || s.leaves_marker(item.bounds, end, at)
+            !ink.overlaps(item.footprint()) || s.leaves_marker(item.bounds, end, at)
         }
         (Paint::Marker { end, at }, Paint::Marker { end: oe, at: oa }) => {
             !ink.overlaps(item.bounds) || (end == oe && at == oa && ink == item.bounds)
         }
-        _ => !ink.overlaps(item.bounds),
+        _ => !paint.footprint(ink).overlaps(item.footprint()),
     };
     clear.then_some(crossings)
+}
+
+pub(super) fn strict_separation(first: Footprint, second: Footprint, gap: f64) -> bool {
+    let ((a, paint), (b, other)) = (first, second);
+    match (paint, other) {
+        (Paint::Shaft(s), Paint::Shaft(t))
+            if s.axis == t.axis && (s.half_width > 0.0 || t.half_width > 0.0) =>
+        {
+            s.parallel_clear(a, t, b, gap)
+        }
+        _ => !paint.footprint(a).overlaps(other.footprint(b)),
+    }
 }
 
 fn clear_bvh(
@@ -214,7 +260,7 @@ fn clear_bvh(
             work.visit(1)?;
             Ok(match e {
                 BvhEntry::Node(n) => ControlFlow::Continue(bounds.overlaps(n)),
-                BvhEntry::Item(it) if bounds.overlaps(it.bounds) && !ignore(it) => {
+                BvhEntry::Item(it) if bounds.overlaps(it.footprint()) && !ignore(it) => {
                     ControlFlow::Break(())
                 }
                 BvhEntry::Item(_) => ControlFlow::Continue(true),
@@ -306,6 +352,7 @@ pub(super) struct Proposal {
     pub(super) points: Vec<crate::RoutePoint>,
     pub(super) label: Option<Point>,
     pub(super) ink: [Option<Bounds>; 3],
+    pub(super) half_width: f64,
     pub(super) crossings: usize,
     pub(super) outer: Option<OuterRail>,
     pub(super) side_margins: [Option<(usize, usize, f64)>; 2],
@@ -323,7 +370,10 @@ impl Proposal {
                     (i == 0).then_some(self.slots[0]),
                     (i + 2 == len).then_some(self.slots[1]),
                 ];
-                (Bounds::between(a, b), Paint::segment(a, b, ends))
+                (
+                    Bounds::between(a, b),
+                    Paint::segment(a, b, ends, self.half_width),
+                )
             })
             .chain(
                 self.ink
@@ -419,7 +469,7 @@ pub(super) struct LaneScene<'a> {
     pub(super) nodes: &'a [Rect],
     pub(super) spacing: &'a Spacing,
     base: Bvh<Occupied>,
-    wire_pairs: Vec<Option<[usize; 2]>>,
+    wires: Vec<WireInfo>,
     wire_gen: Vec<u32>,
     next_gen: u32,
     live: Vec<LiveEntry>,
@@ -428,29 +478,38 @@ pub(super) struct LaneScene<'a> {
     live_indexed: usize,
 }
 
+#[derive(Clone, Copy, Default)]
+struct WireInfo {
+    pair: Option<[usize; 2]>,
+    half_width: f64,
+}
+
 impl<'a> LaneScene<'a> {
     pub(super) fn build(
         ctx: &Pass<'a>,
         graph: &'a Graph,
         nodes: &'a [Rect],
         lanes: &Lanes<'_>,
-        frames: &[Option<Rc<Frame>>],
+        frames: FrameView<'_>,
         (wires, deferred): (&[Wire], &[bool]),
         work: &mut Work<'_>,
     ) -> LayoutResult<Self> {
         work.charge(wires.len())?;
         let base = build_base_bvh(ctx, graph, nodes, lanes, frames, (wires, deferred), work)?;
-        let mut wire_pairs = reserved(wires.len())?;
+        let mut info = reserved(wires.len())?;
         for wire in wires {
             work.visit(1)?;
-            wire_pairs.push(super::route::items(wire, graph).map(|[a, b]| [a.min(b), a.max(b)]));
+            info.push(WireInfo {
+                pair: super::route::items(wire, graph).map(|[a, b]| [a.min(b), a.max(b)]),
+                half_width: wire.spec.shaft_width * 0.5,
+            });
         }
         Ok(Self {
             graph,
             nodes,
             spacing: &ctx.options.spacing,
             base,
-            wire_pairs,
+            wires: info,
             wire_gen: filled(wires.len(), 0)?,
             next_gen: 0,
             live: Vec::new(),
@@ -525,7 +584,12 @@ impl<'a> LaneScene<'a> {
                 self.live.truncate(prev_live_len);
                 return Err(err);
             }
-            if !bounds.finite() {
+            let item = Occupied {
+                owner: Owner::Wire(id),
+                bounds,
+                paint,
+            };
+            if !item.footprint().finite() {
                 self.live.truncate(prev_live_len);
                 return Err(WorkError::ArithmeticOverflow.into());
             }
@@ -533,11 +597,7 @@ impl<'a> LaneScene<'a> {
                 &mut self.live,
                 LiveEntry {
                     generation: next_gen,
-                    item: Occupied {
-                        owner: Owner::Wire(id),
-                        bounds,
-                        paint,
-                    },
+                    item,
                 },
             ) {
                 self.live.truncate(prev_live_len);
@@ -640,7 +700,7 @@ impl<'a> LaneScene<'a> {
             work.charge(span)?;
             let mut chunk_items = reserved(span)?;
             chunk_items.extend_from_slice(&self.live[cursor..end]);
-            let chunk = Bvh::build_with_work(chunk_items, |e| e.item.bounds, work)?;
+            let chunk = Bvh::build_with_work(chunk_items, |e| e.item.footprint(), work)?;
             built.push((lvl as u8, chunk));
             cursor = end;
         }
@@ -704,7 +764,7 @@ impl<'a> LaneScene<'a> {
                     BvhEntry::Node(n) => ControlFlow::Continue(query.overlaps(n)),
                     BvhEntry::Item(entry)
                         if entry.generation > min_gen
-                            && query.overlaps(entry.item.bounds)
+                            && query.overlaps(entry.item.footprint())
                             && self.is_live_entry_active(entry) =>
                     {
                         match f(&entry.item) {
@@ -722,7 +782,7 @@ impl<'a> LaneScene<'a> {
         for entry in &self.live[self.live_indexed..] {
             work.visit(1)?;
             if entry.generation > min_gen
-                && query.overlaps(entry.item.bounds)
+                && query.overlaps(entry.item.footprint())
                 && self.is_live_entry_active(entry)
                 && f(&entry.item).is_break()
             {
@@ -773,12 +833,13 @@ impl<'a> LaneScene<'a> {
         let (range, sweep) = profile;
         let world = axes.start.axis();
         let gap = self.spacing.edge;
+        let half_width = self.wire_info(id).half_width;
         let query = inflate(
             Bounds::between(
                 axes.physical(range[0], sweep[0]),
                 axes.physical(range[1], sweep[1]),
             ),
-            gap,
+            gap + half_width,
         );
         let mut blocked = Vec::new();
         let mut project = |item: &Occupied| -> LayoutResult<()> {
@@ -788,7 +849,10 @@ impl<'a> LaneScene<'a> {
                 Owner::Wire(other) if other == id => return Ok(()),
                 _ => match item.paint {
                     Paint::Shaft(shaft) if shaft.axis != world => return Ok(()),
-                    Paint::Shaft(_) => inflate(item.bounds, gap * 0.5),
+                    Paint::Shaft(shaft) => {
+                        let clearance = shaft.edge_clearance(half_width, gap) + half_width;
+                        inflate(item.footprint(), clearance)
+                    }
                     _ => item.bounds,
                 },
             };
@@ -810,7 +874,7 @@ impl<'a> LaneScene<'a> {
             Ok(ControlFlow::Continue(match entry {
                 BvhEntry::Node(bounds) => query.overlaps(bounds),
                 BvhEntry::Item(item) => {
-                    if query.overlaps(item.bounds)
+                    if query.overlaps(item.footprint())
                         && !matches!(item.owner, Owner::Wire(wire) if self.is_wire_live(wire))
                     {
                         project(item)?;
@@ -911,16 +975,16 @@ impl<'a> LaneScene<'a> {
         if a == b || bounds.has_area() {
             return Ok(None);
         }
-        let paint = Paint::segment(a, b, ends);
-        let pair = self.wire_pairs.get(wire_id).copied().flatten();
+        let WireInfo { pair, half_width } = self.wire_info(wire_id);
+        let paint = Paint::segment(a, b, ends, half_width);
         self.route_clearance(
-            bounds,
+            paint.footprint(bounds),
             &terminals,
             |o| o == Owner::Wire(wire_id),
             |it| {
                 if let Owner::Wire(other) = it.owner
                     && pair.is_some()
-                    && self.wire_pairs[other] == pair
+                    && self.wire_info(other).pair == pair
                     && let (Paint::Shaft(s), Paint::Shaft(o)) = (paint, it.paint)
                     && s.axis != o.axis
                     && bounds.overlaps(it.bounds)
@@ -937,6 +1001,10 @@ impl<'a> LaneScene<'a> {
             },
             work,
         )
+    }
+
+    fn wire_info(&self, wire: usize) -> WireInfo {
+        self.wires.get(wire).copied().unwrap_or_default()
     }
 
     /// Validates a terminal marker footprint, returning `Ok(Some(footprint))` when clear or
@@ -987,7 +1055,7 @@ impl<'a> LaneScene<'a> {
             return Ok(false);
         }
         let gap = self.spacing.edge;
-        let guarded = inflate(ink, gap);
+        let guarded = inflate(paint.footprint(ink), gap);
         self.visit_live(
             guarded,
             mark.0,
@@ -1013,12 +1081,25 @@ impl<'a> LaneScene<'a> {
         ignore: impl Fn(Owner) -> bool,
         work: &mut Work<'_>,
     ) -> LayoutResult<bool> {
+        self.strict_footprint_clear((ink, Paint::Box), terminals, ignore, work)
+    }
+
+    pub(super) fn strict_footprint_clear(
+        &self,
+        (bounds, paint): Footprint,
+        terminals: &[usize],
+        ignore: impl Fn(Owner) -> bool,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
         Ok(self
             .route_clearance(
-                ink,
+                paint.footprint(bounds),
                 terminals,
                 ignore,
-                |it| (!ink.overlaps(it.bounds)).then_some(0),
+                |it| {
+                    strict_separation((bounds, paint), (it.bounds, it.paint), self.spacing.edge)
+                        .then_some(0)
+                },
                 work,
             )?
             .is_some())
@@ -1047,7 +1128,7 @@ impl<'a> LaneScene<'a> {
                 Owner::Wire(wid) => {
                     wire_ignored(wid)
                         || self.is_wire_live(wid)
-                        || !body_ink.overlaps_strictly(it.bounds)
+                        || !body_ink.overlaps_strictly(it.footprint())
                 }
             },
             work,
@@ -1060,7 +1141,7 @@ impl<'a> LaneScene<'a> {
             0,
             |it| {
                 if matches!(it.owner, Owner::Wire(wid) if wire_ignored(wid))
-                    || !body_ink.overlaps_strictly(it.bounds)
+                    || !body_ink.overlaps_strictly(it.footprint())
                 {
                     ControlFlow::Continue(())
                 } else {
@@ -1101,7 +1182,7 @@ impl<'a> LaneScene<'a> {
             title,
             0,
             |it| {
-                if it.owner == Owner::Wire(wire_id) || !title.overlaps(it.bounds) {
+                if it.owner == Owner::Wire(wire_id) {
                     ControlFlow::Continue(())
                 } else {
                     ControlFlow::Break(())
@@ -1276,6 +1357,7 @@ impl<'a> LaneScene<'a> {
             points: knots,
             label,
             ink,
+            half_width: wire.spec.shaft_width * 0.5,
             crossings,
             outer: None,
             side_margins: [None; 2],
@@ -1299,20 +1381,29 @@ impl<'a> LaneScene<'a> {
             }
         }
         for &(wire_id, a, b) in base_wires {
+            let half_width = graph
+                .edges
+                .get(wire_id)
+                .map_or(0.0, |edge| edge.shaft_width * 0.5);
             add_fp(
                 &mut occ,
                 Owner::Wire(wire_id),
                 Bounds::between(a, b),
-                Paint::segment(a, b, [None, None]),
+                Paint::segment(a, b, [None, None], half_width),
             )?;
         }
-        let base = Bvh::build_with_work(occ, |it| it.bounds, work)?;
+        let base = Bvh::build_with_work(occ, Occupied::footprint, work)?;
+        let mut wires = reserved(graph.edges.len())?;
+        wires.extend(graph.edges.iter().map(|edge| WireInfo {
+            pair: None,
+            half_width: edge.shaft_width * 0.5,
+        }));
         Ok(Self {
             graph,
             nodes,
             spacing,
             base,
-            wire_pairs: Vec::new(),
+            wires,
             wire_gen: filled(wire_count, 0)?,
             next_gen: 0,
             live: Vec::new(),
@@ -1328,7 +1419,7 @@ fn build_base_bvh(
     graph: &Graph,
     nodes: &[Rect],
     lanes: &Lanes<'_>,
-    frames: &[Option<Rc<Frame>>],
+    frames: FrameView<'_>,
     (wires, deferred): (&[Wire], &[bool]),
     work: &mut Work<'_>,
 ) -> LayoutResult<Bvh<Occupied>> {
@@ -1338,7 +1429,7 @@ fn build_base_bvh(
         work.visit(1)?;
         let b = Bounds::of(rect);
         if let crate::Endpoint::Group(id) = item {
-            let child = frames[id.0 as usize].as_ref().expect("solved lane group");
+            let child = frames.get(id.0 as usize).expect("solved lane group");
             if let (Some(t), Some(sz)) = (&child.title, ctx.graph.groups[id.0 as usize].title) {
                 add_fp(
                     &mut occ,
@@ -1403,7 +1494,7 @@ fn build_base_bvh(
                     &mut occ,
                     owner,
                     Bounds::between(a, b),
-                    Paint::segment(a, b, ends),
+                    Paint::segment(a, b, ends, w.spec.shaft_width * 0.5),
                 )?;
                 a = b;
             }
@@ -1423,7 +1514,7 @@ fn build_base_bvh(
             }
         }
     }
-    Bvh::build_with_work(occ, |it| it.bounds, work)
+    Bvh::build_with_work(occ, Occupied::footprint, work)
 }
 
 /// Mutual-clearance spatial index for greedy acceptance of node-alignment plans.
@@ -1442,7 +1533,7 @@ impl AlignmentConflictBuilder {
         plan_index: usize,
         body: Rect,
         straight: &Proposal,
-        tail_boxes: &[Option<Bounds>],
+        tail: &[Option<Footprint>],
     ) -> LayoutResult<()> {
         add_fp(
             &mut self.items,
@@ -1453,15 +1544,15 @@ impl AlignmentConflictBuilder {
         for (b, p) in straight.footprints() {
             add_fp(&mut self.items, Owner::Wire(plan_index), b, p)?;
         }
-        for &b in tail_boxes.iter().flatten() {
-            add_fp(&mut self.items, Owner::Wire(plan_index), b, Paint::Box)?;
+        for &(b, paint) in tail.iter().flatten() {
+            add_fp(&mut self.items, Owner::Wire(plan_index), b, paint)?;
         }
         Ok(())
     }
 
     pub(super) fn build(self, work: &mut Work<'_>) -> LayoutResult<AlignmentConflictIndex> {
         Ok(AlignmentConflictIndex {
-            bvh: Bvh::build_with_work(self.items, |it| it.bounds, work)?,
+            bvh: Bvh::build_with_work(self.items, Occupied::footprint, work)?,
         })
     }
 }
@@ -1471,7 +1562,7 @@ impl AlignmentConflictIndex {
         &self,
         body_rect: Rect,
         straight: &Proposal,
-        tail_boxes: &[Option<Bounds>],
+        tail: &[Option<Footprint>],
         spacing: &Spacing,
         accepted: &[bool],
         work: &mut Work<'_>,
@@ -1491,36 +1582,24 @@ impl AlignmentConflictIndex {
                     Owner::Body(_) => body_nodes,
                     _ => body_ink,
                 };
-                inactive(it.owner) || !guard.overlaps_strictly(it.bounds)
+                inactive(it.owner) || !guard.overlaps_strictly(it.footprint())
             },
             work,
         )?;
         if !body_ok {
             return Ok(false);
         }
-        for fp in straight.footprints() {
+        for (bounds, paint) in straight.footprints().chain(tail.iter().flatten().copied()) {
             if check_bvh(
                 &self.bvh,
-                fp.0,
+                paint.footprint(bounds),
                 spacing.edge,
                 &[],
                 inactive,
-                |it| (!fp.0.overlaps(it.bounds)).then_some(0),
-                work,
-            )?
-            .is_none()
-            {
-                return Ok(false);
-            }
-        }
-        for &b in tail_boxes.iter().flatten() {
-            if check_bvh(
-                &self.bvh,
-                b,
-                spacing.edge,
-                &[],
-                inactive,
-                |it| (!b.overlaps(it.bounds)).then_some(0),
+                |it| {
+                    strict_separation((bounds, paint), (it.bounds, it.paint), spacing.edge)
+                        .then_some(0)
+                },
                 work,
             )?
             .is_none()

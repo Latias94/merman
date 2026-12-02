@@ -29,7 +29,7 @@ const MAX_SWEEP_GAPS: usize = 12;
 const MAX_SWEEP_PEERS: usize = 32;
 const MAX_SWEEP_TRIALS: usize = 3;
 const SWEEP_INVERSE_STEPS: usize = 12;
-const PRECISION: LayoutError = LayoutError::InvalidInput("route exceeds coordinate precision");
+const PRECISION: LayoutError = LayoutError::Precision("route exceeds coordinate precision");
 
 fn finite(value: f64) -> LayoutResult<f64> {
     if value.is_finite() {
@@ -48,6 +48,13 @@ fn advance(start: f64, distance: f64) -> LayoutResult<f64> {
         finite(end.next_up())
     } else {
         Ok(end)
+    }
+}
+
+fn advance_zero_spacing_track(start: f64, distance: f64) -> LayoutResult<f64> {
+    match advance(start, distance) {
+        Err(PRECISION) => finite(start.next_up()),
+        result => result,
     }
 }
 
@@ -228,15 +235,21 @@ struct Gap {
     minimum: f64,
     height: f64,
     tracks: usize,
+    zero_edge_pitch: Option<f64>,
 }
 
-fn track_metrics(style: RoutingStyle, edge_sep: f64) -> (f64, f64, f64) {
-    match style {
-        RoutingStyle::Orthogonal => (18.0, edge_sep, edge_sep),
-        // Distinct curved shelves still need room to separate at zero edge spacing.
-        RoutingStyle::Curved if edge_sep == 0.0 => (SHELF_MARGIN, LEVEL_TOUCH, LEVEL_TOUCH),
-        _ => (SHELF_MARGIN, edge_sep, edge_sep),
-    }
+fn track_metrics(style: RoutingStyle, edge_sep: f64) -> (f64, f64) {
+    let margin = match style {
+        RoutingStyle::Orthogonal => 18.0,
+        _ => SHELF_MARGIN,
+    };
+    // Distinct shelves need a positive pitch even when the caller requests no edge clearance.
+    let pitch = if edge_sep == 0.0 && style != RoutingStyle::Polyline {
+        LEVEL_TOUCH
+    } else {
+        edge_sep
+    };
+    (margin, pitch)
 }
 
 #[derive(Debug, Default)]
@@ -1076,7 +1089,7 @@ fn curved_tracks(
     let mut roles = levels.iter();
     ids.retain(|_| roles.next().is_some_and(|&level| level != CurveLevel::Free));
     levels.retain(|&role| role != CurveLevel::Free);
-    let (margin, pitch, _) = track_metrics(RoutingStyle::Curved, edge_sep);
+    let (margin, pitch) = track_metrics(RoutingStyle::Curved, edge_sep);
     let mut max_tracks = 0;
     let mut max_height = 0.0_f64;
     let mut first = 0;
@@ -1426,13 +1439,46 @@ impl Gap {
             self.tracks = 0;
         }
         if self.tracks > 0 {
-            let (margin, pitch, _) = track_metrics(options.routing, options.spacing.edge);
+            let (margin, pitch) = track_metrics(options.routing, options.spacing.edge);
             self.minimum = self.minimum.max(finite(
                 guard + 2.0 * margin + (self.tracks - 1) as f64 * pitch,
             )?);
         }
         self.height = self.height.max(self.minimum);
         Ok(())
+    }
+
+    fn place_after(
+        &mut self,
+        bottom: f64,
+        options: &Options,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<f64> {
+        if options.routing != RoutingStyle::Orthogonal
+            || options.spacing.edge != 0.0
+            || self.tracks < 2
+        {
+            return advance(bottom, self.height);
+        }
+
+        let mut top = advance_zero_spacing_track(bottom, self.height)?;
+        let (margin, pitch) = track_metrics(options.routing, options.spacing.edge);
+        let start = advance_zero_spacing_track(bottom, self.upper_guard)?;
+        loop {
+            work.visit(1)?;
+            // Two representable steps cover rounding on both sides of a track interval.
+            let pitch = pitch.max(2.0 * (top - top.next_down()));
+            let margin = margin.max(pitch);
+            let room = finite(2.0 * margin + (self.tracks - 1) as f64 * pitch)?;
+            let after_tracks = advance_zero_spacing_track(start, room)?;
+            let required = advance_zero_spacing_track(after_tracks, self.lower_guard)?;
+            if required <= top {
+                self.zero_edge_pitch = Some(pitch);
+                return Ok(top);
+            }
+            // Check the new coordinate again if the larger gap crosses a power of two.
+            top = required;
+        }
     }
 }
 
@@ -1466,8 +1512,8 @@ fn place_bands(
         work.visit(1)?;
         band.top = top;
         band.bottom = advance(top, band.height)?;
-        if let Some(gap) = gaps.get(row) {
-            top = advance(band.bottom, gap.height)?;
+        if let Some(gap) = gaps.get_mut(row) {
+            top = gap.place_after(band.bottom, options, work)?;
         }
     }
     Ok(())
@@ -1709,17 +1755,24 @@ fn draw_piece(
             guides[1] = guides[1].min(piece.leads[1]);
         }
     }
-    let mut start = advance(upper.bottom, guides[0])?;
-    let mut end = -advance(-lower.top, guides[1])?;
+    let advance_guide = |start, distance| {
+        if gap.zero_edge_pitch.is_some() {
+            advance_zero_spacing_track(start, distance)
+        } else {
+            advance(start, distance)
+        }
+    };
+    let mut start = advance_guide(upper.bottom, guides[0])?;
+    let mut end = -advance_guide(-lower.top, guides[1])?;
     let midpoint = start.midpoint(end);
     let shelf = match piece.track {
         Some(Track::Row(track)) => {
-            let (margin, _, spread) = track_metrics(options.routing, options.spacing.edge);
+            let (margin, pitch) = track_metrics(options.routing, options.spacing.edge);
             let steps = (gap.tracks - 1) as f64;
-            let pitch = if steps > 0.0 {
-                spread.min((end - start - 2.0 * margin) / steps)
-            } else {
-                0.0
+            let pitch = match gap.zero_edge_pitch {
+                Some(pitch) => pitch,
+                None if steps > 0.0 => pitch.min((end - start - 2.0 * margin) / steps),
+                None => 0.0,
             };
             let level = |track: usize| midpoint + (track as f64 - steps * 0.5) * pitch;
             let shelf = finite(level(track))?;

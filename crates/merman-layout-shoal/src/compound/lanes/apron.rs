@@ -704,6 +704,7 @@ fn try_pair(
         points: knots,
         label,
         ink,
+        half_width: wire.spec.shaft_width * 0.5,
         crossings,
         outer: None,
         side_margins: [sg.side_req, tg.side_req],

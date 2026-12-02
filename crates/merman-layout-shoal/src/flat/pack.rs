@@ -9,7 +9,7 @@ use crate::{
 };
 use std::collections::VecDeque;
 
-const PRECISION: LayoutError = LayoutError::InvalidInput("layout exceeds coordinate precision");
+const PRECISION: LayoutError = LayoutError::Precision("layout exceeds coordinate precision");
 const WIDTH_SCALES: [f64; 4] = [0.75, 1.0, 1.25, 1.5];
 const SPAN_VISITS_PER_TILE: usize = 32;
 const MAX_SPAN_VISITS: usize = 131_072;

@@ -1194,10 +1194,7 @@ fn coordinate_overflow_and_unrepresentable_marker_geometry_report_errors() {
     );
     opt.spacing.rank = 0.0;
     g.edges[0].start_marker.length = f64::MAX;
-    assert!(matches!(
-        layout(&g, &opt),
-        Err(LayoutError::InvalidInput(_))
-    ));
+    assert!(matches!(layout(&g, &opt), Err(LayoutError::Precision(_))));
 }
 
 #[test]
@@ -1224,7 +1221,7 @@ fn coarse_float_coordinates_preserve_marker_room_or_reject_collapsed_geometry() 
             check_geometry(&packed, &opt, &d);
             assert!(distinct_polylines(&d.edges[0], &d.edges[1]));
         }
-        Err(LayoutError::InvalidInput(_)) => {}
+        Err(LayoutError::Precision(_)) => {}
         Err(other) => panic!("unexpected precision error: {other:?}"),
     }
     packed.nodes.truncate(1);
@@ -1620,7 +1617,7 @@ fn normalization_preserves_representable_marker_shafts_or_reports_precision_loss
                 let tip = normal(route.ports.0, position(&route.points[0]));
                 assert!(tip + g.edges[0].start_marker.length > tip);
             }
-            Err(LayoutError::InvalidInput(_)) => {}
+            Err(LayoutError::Precision(_)) => {}
             Err(other) => panic!("unexpected normalization error: {other:?}"),
         }
     }

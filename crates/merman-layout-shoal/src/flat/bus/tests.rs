@@ -192,6 +192,42 @@ fn default_layout_bundles_six_unlabelled_orthogonal_branches() {
 }
 
 #[test]
+fn a_bus_keeps_parallel_occurrences_with_the_same_leaf_contact_separate() {
+    for incoming in [false, true] {
+        let (mut graph, _, mut drawing) = fixture(incoming, None);
+        graph.edges.push(graph.edges[0]);
+        let mut parallel = drawing.edges[0].1.clone();
+        let hub = if incoming {
+            parallel.points.len() - 1
+        } else {
+            0
+        };
+        parallel.points[hub].x += 2.0;
+        let knee = if incoming { hub - 1 } else { 1 };
+        parallel.points[knee].x += 2.0;
+        drawing.edges.push((FAN_SIZE as u32, parallel));
+        let options = Options {
+            routing: RoutingStyle::Orthogonal,
+            ..Options::default()
+        };
+        let component = super::super::validate::collect(
+            &graph,
+            &options,
+            true,
+            &mut Work::new(&mut NoopWorkControl),
+        )
+        .unwrap()
+        .pop()
+        .unwrap();
+        let before = drawing.edges.clone();
+
+        assert!(!apply(&mut drawing, &component, &graph, &options));
+        assert_eq!(drawing.edges, before);
+        assert_ne!(drawing.edges[0].1.points, drawing.edges[FAN_SIZE].1.points);
+    }
+}
+
+#[test]
 fn a_compound_hub_bundles_branches_with_an_opposite_local_stem() {
     let (mut graph, _, _) = fixture(false, None);
     let parent = crate::GroupId(0);

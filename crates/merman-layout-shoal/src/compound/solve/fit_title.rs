@@ -605,13 +605,15 @@ impl Fit {
                     after_title = after_title.max(needed);
                 }
                 inset[idx] = inset[idx].max(markers[0].length + markers[1].length + 2.0 * sp.edge);
-                let projected = face(body, side, cross(side, inner.at));
                 let mut blocked = inner.side != side;
-                for &wall in &walls {
-                    work.visit(1)?;
-                    if blocks(wall, inner.at, projected) {
-                        blocked = true;
-                        break;
+                if !blocked {
+                    let projected = face(body, side, cross(side, inner.at));
+                    for &wall in &walls {
+                        work.visit(1)?;
+                        if blocks(wall, inner.at, projected) {
+                            blocked = true;
+                            break;
+                        }
                     }
                 }
                 if blocked {
@@ -1351,4 +1353,61 @@ pub(super) fn solve_shell(
         }
     }
     Ok((fit, ports, title))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::NoopWorkControl;
+
+    #[test]
+    fn mismatched_group_port_faces_do_not_scan_member_walls() {
+        let members: [Rect; 64] = std::array::from_fn(|index| Rect {
+            x: 0.0,
+            y: index as f64 * 20.0,
+            width: 16.0,
+            height: 16.0,
+        });
+        let wires: [Wire; 8] = std::array::from_fn(|slot| Wire {
+            ends: [
+                End::Item {
+                    slot: 0,
+                    hint: PortSideHint::Side(Side::Left),
+                    child: None,
+                },
+                End::Border {
+                    slot,
+                    side: Side::Top,
+                    flat: None,
+                    hint: PortSideHint::Auto,
+                },
+            ],
+            spec: EdgeSpec::new(NodeId(0).into(), GroupId(0).into()),
+            route: None,
+            contacts: [
+                Some(Contact {
+                    at: Point { x: 0.0, y: 8.0 },
+                    side: Side::Left,
+                }),
+                None,
+            ],
+        });
+        let options = Options::default();
+        let content = Size {
+            width: 16.0,
+            height: 1280.0,
+        };
+        let fit_work = |members: &[Rect]| {
+            let mut control = NoopWorkControl;
+            let mut work = Work::new(&mut control);
+            let fit = Fit::new(None, content, members, &wires, 0.0, &options, &mut work).unwrap();
+            work.finish().unwrap();
+            assert!(fit.corridor[Side::Top as usize] > 0.0);
+            work.completed()
+        };
+        assert_eq!(
+            fit_work(&members) - fit_work(&members[..1]),
+            members.len() - 1
+        );
+    }
 }

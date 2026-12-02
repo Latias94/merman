@@ -992,7 +992,7 @@ fn layout_architecture_shoal_with_work(
         junction_wires,
     } = match output {
         Ok(output) => output,
-        Err(LayoutError::InvalidInput(_)) if trial != GridTrial::Fold => return Ok(None),
+        Err(LayoutError::Unroutable(_)) if trial != GridTrial::Fold => return Ok(None),
         Err(error) => return Err(work.map_shoal_error(error)),
     };
     // The grid already uses this painted width to select the final best-effort fold.

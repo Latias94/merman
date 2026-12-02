@@ -492,6 +492,15 @@ impl OperationLayoutWorkControl {
             LayoutError::AllocationLimit => self
                 .take_shoal_rejection()
                 .unwrap_or(Error::LayoutAllocationFailed { backend: "shoal" }),
+            LayoutError::Precision(detail) => Error::InvalidModel {
+                message: format!("Shoal geometry exceeds precision: {detail}"),
+            },
+            LayoutError::Unroutable(detail) => Error::InvalidModel {
+                message: format!("Shoal could not route the graph: {detail}"),
+            },
+            error => Error::InvalidModel {
+                message: format!("Shoal layout failed: {error}"),
+            },
         }
     }
 
@@ -703,6 +712,29 @@ mod shoal_tests {
     use merman_layout_shoal::{LayoutError, WorkControl, WorkError};
     use merman_model::{CancelReason, OperationCancelled, OperationControl, OperationPhase};
     use std::sync::Arc;
+
+    #[test]
+    fn shoal_geometry_failures_preserve_their_diagnostic() {
+        let meter = Arc::new(OperationWorkMeter::new_with_control(
+            RenderResourcePolicy::constrained(),
+            OperationControl::new(),
+        ));
+        let work = OperationLayoutWorkControl::new(meter);
+        for (error, expected) in [
+            (
+                LayoutError::Precision("collapsed gap"),
+                "Shoal geometry exceeds precision: collapsed gap",
+            ),
+            (
+                LayoutError::Unroutable("blocked exit"),
+                "Shoal could not route the graph: blocked exit",
+            ),
+        ] {
+            assert!(
+                matches!(work.map_shoal_error(error), Error::InvalidModel { message } if message == expected)
+            );
+        }
+    }
 
     #[test]
     fn optional_shoal_work_declines_without_latching_a_ceiling() {

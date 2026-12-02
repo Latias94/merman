@@ -118,7 +118,8 @@ pub fn layout_unfolded_with_group_port_anchors(
 
 /// Fits the painted width of an Architecture grid, including any ink beyond its routed geometry.
 /// The measurement must return a finite width at least as large as the geometry's width and
-/// visit at most its node and group counts. The width policy excludes any fixed viewport padding.
+/// may visit each node, group, edge and route point once. This work is admitted before calling
+/// the measurement. The width policy excludes any fixed viewport padding.
 #[doc(hidden)]
 pub fn layout_with_painted_width(
     graph: &Graph,
@@ -160,6 +161,7 @@ fn layout_grid(
     let mut hierarchy = Hierarchy::new(graph, &mut work)?;
     let mut metrics = Metrics::new(options);
     let projections = hierarchy.edges(graph, &mut metrics, &mut work)?;
+    let borders = route::BorderPlan::new(&hierarchy, &projections, options, &mut work)?;
     if !group_ports.is_empty() && group_ports.len() != graph.edges.len() {
         return Err(LayoutError::InvalidInput(
             "grid group port count does not match edges",
@@ -177,7 +179,7 @@ fn layout_grid(
             }
         }
     }
-    let mut edges = reserved(graph.edges.len())?;
+    let mut edges = reserve_batch(graph.edges.len(), &mut work)?;
     work.charge(hints.alignments.len())?;
     for &Alignment { first, next, axis } in hints.alignments {
         work.visit(1)?;
@@ -250,19 +252,19 @@ fn layout_grid(
             graph,
             &hierarchy,
             folded.as_deref().unwrap_or(&edges),
+            &borders,
             metrics,
             options,
             &mut drawing,
             route::Gutters::Architecture(&tracks, group_ports),
             work,
         )?;
-        work.finish()?;
         Ok(GroupPortLayout {
             geometry: drawing.into(),
             junction_wires,
         })
     };
-    place::fit(
+    let layout = place::fit(
         graph,
         &hierarchy,
         hints.junctions,
@@ -272,7 +274,9 @@ fn layout_grid(
         painted_width,
         draw,
         &mut work,
-    )
+    )?;
+    work.finish()?;
+    Ok(layout)
 }
 
 type ProjectedPorts = (Projection, [Side; 2]);
@@ -357,8 +361,7 @@ fn folded_junction_ports(
         let copy = match &mut routed {
             Some(c) => c,
             None => {
-                work.charge(edges.len())?;
-                let mut c = reserved(edges.len())?;
+                let mut c = reserve_batch(edges.len(), work)?;
                 c.extend_from_slice(edges);
                 routed.insert(c)
             }
@@ -370,8 +373,13 @@ fn folded_junction_ports(
 
 const BAD_ENDPOINT: LayoutError =
     LayoutError::InvalidInput("grid endpoint is outside its input array");
-const PRECISION: LayoutError =
-    LayoutError::InvalidInput("grid coordinates exceed finite precision");
+const PRECISION: LayoutError = LayoutError::Precision("grid coordinates exceed finite precision");
+
+pub(crate) fn reserve_batch<T>(len: usize, work: &mut Work<'_>) -> LayoutResult<Vec<T>> {
+    std::alloc::Layout::array::<T>(len).map_err(|_| WorkError::ArithmeticOverflow)?;
+    work.charge(len)?;
+    reserved(len)
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Metrics {
@@ -379,6 +387,7 @@ pub(crate) struct Metrics {
     marker: f64,
     label_clearance: f64,
     loop_gap: f64,
+    loop_step: f64,
 }
 
 impl Metrics {
@@ -388,6 +397,9 @@ impl Metrics {
             marker: 0.0,
             label_clearance: options.spacing.end_label_across,
             loop_gap: options.spacing.loop_gap,
+            loop_step: (2.0 * options.spacing.edge.max(1.0))
+                .max(options.spacing.loop_gap)
+                .max(crate::card_grid::track_spacing(options)),
         }
     }
 
@@ -397,6 +409,10 @@ impl Metrics {
 
     pub(crate) fn label_clearance(self) -> f64 {
         self.label_clearance
+    }
+
+    pub(crate) fn terminal_lead(self, marker_length: f64, runway: f64) -> f64 {
+        (marker_length + self.separation).max(runway)
     }
 
     fn title_inset(self) -> f64 {
@@ -437,6 +453,7 @@ pub(crate) struct Scope {
     depth: usize,
     pub(crate) caption: Size,
     pub(crate) port_minimum: Size,
+    pub(crate) loop_reserve: f64,
     port_padding: [f64; 4],
     has_border_route: bool,
 }
@@ -475,7 +492,7 @@ impl Hierarchy {
                     }
                     let (count, width) = &mut demand[id.0 as usize][side];
                     *count = count.checked_add(1).ok_or(WorkError::ArithmeticOverflow)?;
-                    *width = width.max([edge.start_marker, edge.end_marker][end].width);
+                    *width = width.max(edge.port_widths()[end]);
                 }
             }
         }
@@ -512,7 +529,7 @@ impl Hierarchy {
                 };
                 let extent = span + extra;
                 if !extent.is_finite() {
-                    return Err(WorkError::ArithmeticOverflow.into());
+                    return Err(PRECISION);
                 }
                 *min = min.max(extent);
             }
@@ -528,8 +545,11 @@ impl Hierarchy {
         metrics: Metrics,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
-        let markers = [edge.start_marker.length, edge.end_marker.length];
-        let aisle = 2.0 * metrics.separation;
+        let [start, end] = measured_runways(edge);
+        let leads = [
+            metrics.terminal_lead(edge.start_marker.length, start),
+            metrics.terminal_lead(edge.end_marker.length, end),
+        ];
         // A local same-side edge or self-loop turns inside its owning scope's perimeter.
         let local_turn =
             projection.scope != self.root() && (sides[0] == sides[1] || edge.source == edge.target);
@@ -538,28 +558,28 @@ impl Hierarchy {
                 let scope = &mut self.scopes[projection.scope];
                 scope.has_border_route = true;
                 let child = if sides[0] == sides[1] {
-                    markers[1 - end]
+                    leads[1 - end]
                 } else {
-                    0.0
+                    metrics.separation
                 };
                 let pad = &mut scope.port_padding[side as usize];
-                *pad = pad.max(aisle + markers[end] + child);
+                *pad = pad.max(leads[end] + child);
                 continue;
             }
             // Only the immediate border aisle has to accommodate this terminal's marker.
-            let mut reach = markers[end];
+            let mut lead = leads[end];
             let mut owner = self.parent[item];
             while owner != projection.scope || local_turn {
                 work.visit(1)?;
                 let scope = &mut self.scopes[owner];
                 scope.has_border_route |= owner != projection.scope;
                 let pad = &mut scope.port_padding[side as usize];
-                *pad = pad.max(aisle + reach);
+                *pad = pad.max(lead + metrics.separation);
                 if owner == projection.scope {
                     break;
                 }
                 owner = self.parent[self.node_count + owner];
-                reach = 0.0;
+                lead = metrics.separation;
             }
         }
         Ok(())
@@ -758,8 +778,8 @@ impl Hierarchy {
         metrics: &mut Metrics,
         work: &mut Work<'_>,
     ) -> LayoutResult<Vec<Projection>> {
-        let mut edges = reserved(graph.edges.len())?;
-        work.charge(graph.edges.len())?;
+        let mut edges = reserve_batch(graph.edges.len(), work)?;
+        let mut loops = Vec::new();
         let clearance = metrics.label_clearance * 2.0;
         for edge in &graph.edges {
             work.visit(1)?;
@@ -779,6 +799,9 @@ impl Hierarchy {
                 }
             }
             let proj = self.project(ends, work)?;
+            if ends[0] == ends[1] {
+                push(&mut loops, (proj.ends[0], proj.scope))?;
+            }
             let cap = &mut self.scopes[proj.scope].caption;
             for s in [edge.label, edge.start_label, edge.end_label]
                 .into_iter()
@@ -787,11 +810,36 @@ impl Hierarchy {
                 cap.width = cap.width.max(s.width + clearance);
                 cap.height = cap.height.max(s.height + clearance);
             }
-            metrics.marker = metrics
-                .marker
-                .max(edge.start_marker.length)
-                .max(edge.end_marker.length);
+            for (marker, runway) in [edge.start_marker, edge.end_marker]
+                .into_iter()
+                .zip(measured_runways(edge))
+            {
+                if !metrics.terminal_lead(marker.length, runway).is_finite() {
+                    return Err(PRECISION);
+                }
+                metrics.marker = metrics
+                    .marker
+                    .max(marker.length)
+                    .max(runway - metrics.separation);
+            }
             edges.push(proj);
+        }
+        if loops.len() > 1 {
+            work.charge_sort(loops.len())?;
+            loops.sort_unstable();
+            work.visit(loops.len())?;
+            for cluster in loops
+                .chunk_by(|a, b| a == b)
+                .filter(|cluster| cluster.len() > 1)
+            {
+                let extra = metrics.loop_step * (cluster.len() - 1) as f64
+                    + metrics.separation.min(crate::MIN_MARKER_LEAD);
+                if !extra.is_finite() {
+                    return Err(PRECISION);
+                }
+                let reserve = &mut self.scopes[cluster[0].1].loop_reserve;
+                *reserve = reserve.max(extra);
+            }
         }
         Ok(edges)
     }
@@ -817,6 +865,20 @@ impl Hierarchy {
         }
         Ok(())
     }
+}
+
+// Unmeasured grid terminals keep the clearance imposed by their own routing profile.
+pub(crate) fn measured_runways(edge: &crate::EdgeSpec) -> [f64; 2] {
+    let resolved = edge.marker_runways();
+    let raw = edge.raw_marker_runways();
+    let markers = [edge.start_marker, edge.end_marker];
+    std::array::from_fn(|i| {
+        if raw[i] >= markers[i].length.max(crate::MIN_MARKER_LEAD) {
+            resolved[i]
+        } else {
+            0.0
+        }
+    })
 }
 
 fn port_side(hint: PortSideHint, fallback: Side) -> Side {
@@ -874,6 +936,13 @@ fn architecture_group_padding(group: &GroupSpec, scope: &Scope, metrics: Metrics
         right: group.padding.right.max(right).max(min),
         bottom: group.padding.bottom.max(bottom).max(min),
     };
+    if scope.loop_reserve > 0.0 {
+        let outer = metrics.margin() + scope.loop_reserve;
+        pad.top = pad.top.max(outer);
+        pad.right = pad.right.max(outer);
+        pad.bottom = pad.bottom.max(outer);
+        pad.left = pad.left.max(outer);
+    }
     if let Some(title) = group.title {
         if top > 0.0 || bottom > 0.0 {
             // A title can displace an entry from the top or bottom face into a side aisle.
@@ -930,4 +999,11 @@ pub(crate) fn checked_rect(rect: Rect) -> LayoutResult<Rect> {
         return Err(PRECISION);
     }
     Ok(rect)
+}
+
+pub(crate) fn checked_gap(end: f64, next: f64, gap: f64) -> LayoutResult<f64> {
+    if !next.is_finite() || (gap > 0.0 && next <= end) {
+        return Err(PRECISION);
+    }
+    Ok(next)
 }

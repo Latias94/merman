@@ -31,10 +31,14 @@ pub trait WorkControl {
 
     /// Attempts to charge optional work while leaving `headroom` units for required work.
     /// Declining with `Ok(false)` leaves the operation active and consumes no units.
-    /// The default checks for cancellation and declines.
-    fn try_charge_optional(&mut self, _units: usize, _headroom: usize) -> Result<bool, WorkError> {
+    /// The default admits and charges work. A control with a budget can override this method
+    /// to preserve headroom for the rest of the solve.
+    fn try_charge_optional(&mut self, units: usize, _headroom: usize) -> Result<bool, WorkError> {
         self.check()?;
-        Ok(false)
+        if units != 0 {
+            self.charge(units)?;
+        }
+        Ok(true)
     }
 
     /// Polls cancellation before trying optional work, including when the charge is declined.
@@ -59,14 +63,16 @@ impl WorkControl for NoopWorkControl {
     fn charge(&mut self, _units: usize) -> Result<(), WorkError> {
         Ok(())
     }
-    fn try_charge_optional(&mut self, _units: usize, _headroom: usize) -> Result<bool, WorkError> {
-        Ok(true)
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum LayoutError {
     InvalidInput(&'static str),
+    /// Finite input or intermediate geometry cannot be represented at the required spacing.
+    Precision(&'static str),
+    /// The current placement or routing constraints admit no usable route.
+    Unroutable(&'static str),
     Unsupported(&'static str),
     AllocationLimit,
     Work(WorkError),
@@ -75,7 +81,9 @@ pub enum LayoutError {
 impl fmt::Display for LayoutError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidInput(reason) => f.write_str(reason),
+            Self::InvalidInput(reason) | Self::Precision(reason) | Self::Unroutable(reason) => {
+                f.write_str(reason)
+            }
             Self::Unsupported(construct) => write!(f, "Shoal does not support {construct}"),
             Self::AllocationLimit => f.write_str("Shoal could not allocate layout storage"),
             Self::Work(error) => error.fmt(f),
@@ -332,6 +340,33 @@ pub(crate) fn sort_indices(values: &mut [usize], cmp: &dyn Fn(&usize, &usize) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn observer_only_control_admits_and_charges_the_same_trials_as_noop() {
+        #[derive(Default)]
+        struct Observer(usize);
+        impl WorkControl for Observer {
+            fn check(&mut self) -> Result<(), WorkError> {
+                Ok(())
+            }
+            fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+                self.0 += units;
+                Ok(())
+            }
+        }
+        let solve = |control: &mut dyn WorkControl| {
+            let mut work = Work::new(control);
+            work.charge(100).unwrap();
+            work.compare(|trial| {
+                trial.visit(47)?;
+                Ok(42)
+            })
+            .unwrap()
+        };
+        let mut observer = Observer::default();
+        assert_eq!(solve(&mut observer), solve(&mut NoopWorkControl));
+        assert_eq!(observer.0, 147);
+    }
 
     #[test]
     fn optional_comparison_distinguishes_its_bound_from_interruption() {

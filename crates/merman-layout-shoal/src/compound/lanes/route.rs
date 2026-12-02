@@ -2,8 +2,8 @@
 
 use super::apron::{ApronState, ApronTracks, apron_padding, route_apron};
 use super::scene::{
-    AlignmentConflictBuilder, Handoffs, LaneScene, OuterRail, Owner, Proposal, doubles_back,
-    fits_runway, inflate, marker_fp,
+    AlignmentConflictBuilder, Footprint, Handoffs, LaneScene, OuterRail, Owner, Paint, Proposal,
+    doubles_back, fits_runway, inflate, marker_fp, strict_separation,
 };
 use super::*;
 use crate::flat::lanes::LanePlacement;
@@ -158,7 +158,7 @@ pub(super) fn feedback_preferences(
     Ok(preferences)
 }
 
-fn prefer_route(best: &mut Option<Proposal>, next: Option<Proposal>) {
+fn prefer_route(best: &mut Option<Proposal>, next: Option<Proposal>) -> bool {
     if let Some(next) = next
         && best.as_ref().is_none_or(|old| {
             next.crossings
@@ -168,7 +168,44 @@ fn prefer_route(best: &mut Option<Proposal>, next: Option<Proposal>) {
         })
     {
         *best = Some(next);
+        return true;
     }
+    false
+}
+
+#[test]
+fn exterior_route_can_replace_a_longer_interior_route_without_fewer_crossings() {
+    let proposal = |length, crossings| {
+        let source = Point { x: 0.0, y: 0.0 };
+        let target = Point { x: length, y: 0.0 };
+        Proposal {
+            id: 0,
+            slots: [0, 1],
+            contacts: [
+                Contact {
+                    at: source,
+                    side: Side::Right,
+                },
+                Contact {
+                    at: target,
+                    side: Side::Left,
+                },
+            ],
+            points: [source, target]
+                .map(|at| crate::RoutePoint::new(at.x, at.y, Axis::Horizontal))
+                .to_vec(),
+            label: None,
+            ink: [None; 3],
+            half_width: 0.0,
+            crossings,
+            outer: None,
+            side_margins: [None; 2],
+        }
+    };
+    let mut interior = Some(proposal(250.0, 0));
+    assert!(prefer_route(&mut interior, Some(proposal(80.0, 0))));
+    assert!(!prefer_route(&mut interior, Some(proposal(60.0, 1))));
+    assert_eq!(interior.unwrap().length(), 80.0);
 }
 
 fn route_handoff(
@@ -405,7 +442,7 @@ pub(super) fn improve(
     graph: &Graph,
     nodes: &[Rect],
     lanes: &mut Lanes<'_>,
-    frames: &[Option<Rc<Frame>>],
+    frames: FrameView<'_>,
     attempt: RouteAttempt<'_>,
     work: &mut Work<'_>,
 ) -> LayoutResult<Handoffs> {
@@ -540,13 +577,8 @@ pub(super) fn improve(
                     },
                     work,
                 )?;
-                if apron.as_ref().is_some_and(|apron| {
-                    interior
-                        .as_ref()
-                        .is_none_or(|p| apron.crossings < p.crossings)
-                }) {
+                if prefer_route(&mut interior, apron) {
                     selected_tracks = trial_tracks;
-                    interior = apron;
                 }
             }
             interior
@@ -580,8 +612,9 @@ pub(super) fn improve(
             }
         }
         if titles.iter().any(Option::is_some) {
-            for (ink, _) in prop.footprints() {
+            for (bounds, paint) in prop.footprints() {
                 work.visit(1)?;
+                let ink = paint.footprint(bounds);
                 if titles.iter().flatten().any(|t| ink.overlaps(*t)) {
                     continue 'candidates;
                 }
@@ -626,7 +659,7 @@ struct AlignTail {
     end: usize,
     contact: Contact,
     elbow: Option<(usize, Point)>,
-    ink: [Option<Bounds>; 3],
+    ink: [Option<Footprint>; 3],
 }
 
 struct Alignment {
@@ -766,8 +799,17 @@ fn move_tail(
             return Ok(None);
         }
     }
+    let half_width = wire.spec.shaft_width * 0.5;
+    let ink = [
+        Some((
+            first,
+            Paint::segment(contact.at, new_near, [None; 2], half_width),
+        )),
+        added.map(|arm| (arm, Paint::segment(near, new_near, [None; 2], half_width))),
+        near_marker.map(|fp| (fp, Paint::Box)),
+    ];
     for &fp in ink.iter().flatten() {
-        if !scene.strict_clear(
+        if !scene.strict_footprint_clear(
             fp,
             peer_slot.as_slice(),
             |o| o == Owner::Wire(edge) || o == Owner::Body(slot),
@@ -791,7 +833,7 @@ pub(super) fn align(
     ctx: &Pass<'_>,
     graph: &Graph,
     nodes: &mut [Rect],
-    (lanes, shells, frames): (&Lanes<'_>, &[Shell], &[Option<Rc<Frame>>]),
+    (lanes, shells, frames): (&Lanes<'_>, &[Shell], FrameView<'_>),
     wires: &mut [Wire],
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
@@ -929,10 +971,12 @@ pub(super) fn align(
                 else {
                     continue;
                 };
-                if straight
-                    .footprints()
-                    .any(|(b, _)| t.ink.iter().flatten().any(|&p| b.overlaps(p)))
-                {
+                if straight.footprints().any(|b| {
+                    t.ink
+                        .iter()
+                        .flatten()
+                        .any(|&p| !strict_separation(b, p, scene.spacing.edge))
+                }) {
                     continue;
                 }
                 Some(t)

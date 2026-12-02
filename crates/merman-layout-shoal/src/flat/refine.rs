@@ -755,16 +755,33 @@ struct PortRun {
     bounds: Interval,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct PortSlot {
+    run: usize,
+    index: usize,
+}
+
+impl PortSlot {
+    const UNASSIGNED: Self = Self {
+        run: usize::MAX,
+        index: 0,
+    };
+}
+
 #[derive(Debug, Default)]
 struct PortRuns {
     runs: Vec<PortRun>,
     edges: Vec<usize>,
     gaps: Vec<f64>,
+    slots: Vec<[PortSlot; 2]>,
 }
 
 impl PortRuns {
     fn retained_bytes(&self) -> usize {
-        capacity_bytes(&self.runs) + capacity_bytes(&self.edges) + capacity_bytes(&self.gaps)
+        capacity_bytes(&self.runs)
+            + capacity_bytes(&self.edges)
+            + capacity_bytes(&self.gaps)
+            + capacity_bytes(&self.slots)
     }
 
     fn slot_bounds(&self, f: &PortRun, i: usize, dx: &[f64]) -> (f64, f64) {
@@ -792,6 +809,7 @@ fn port_runs(
         runs,
         edges: run_edges,
         gaps,
+        slots,
     }: &mut PortRuns,
     edges: &mut Vec<usize>,
     work: &mut Work<'_>,
@@ -799,8 +817,10 @@ fn port_runs(
     runs.clear();
     run_edges.clear();
     gaps.clear();
+    slots.clear();
     let spacing = options.spacing;
     for v in 0..real {
+        work.visit(1)?;
         for side in [TOP, BOTTOM] {
             let ids = incident(s.g, v, side);
             let free = s.data.free[v][side];
@@ -820,11 +840,23 @@ fn port_runs(
             let half = s.data.span[v] * 0.5;
             let mut start = 0;
             for end in 0..=edges.len() {
+                work.visit(1)?;
                 if end < edges.len() && s.data.role[side][edges[end]] != Role::Held {
                     continue;
                 }
                 if start < end {
                     let free = &edges[start..end];
+                    if slots.is_empty() {
+                        work.charge(s.g.from.len())?;
+                        fill(slots, s.g.from.len(), [PortSlot::UNASSIGNED; 2])?;
+                    }
+                    work.visit(free.len())?;
+                    for (index, &edge) in free.iter().enumerate() {
+                        slots[edge][side] = PortSlot {
+                            run: runs.len(),
+                            index,
+                        };
+                    }
                     let left = start.checked_sub(1).map(|i| s.data.dx[side][edges[i]]);
                     let right = edges.get(end).map(|&e| s.data.dx[side][e]);
                     let offset = run_edges.len();
@@ -1326,26 +1358,16 @@ fn port_accepts(
     x: f64,
 ) -> bool {
     let want = x - s.data.x[v];
-    let first = ports.runs.partition_point(|r| (r.v, r.side) < (v, side));
-    let matching = &ports.runs[first..];
-    let matching_len = matching
-        .iter()
-        .take_while(|r| r.v == v && r.side == side)
-        .count();
-    if matching_len == 0 {
+    let Some((run, index)) = ports.slots.get(edge).and_then(|ends| {
+        let slot = ends[side];
+        ports.runs.get(slot.run).map(|run| (run, slot.index))
+    }) else {
         return s.data.role[side][edge] != Role::Held
             && s.data.free[v][side] >= 2
             && want.abs() <= s.data.span[v] * 0.5;
-    }
-    let Some((f, i)) = matching[..matching_len].iter().find_map(|f| {
-        ports.edges[f.edges.clone()]
-            .iter()
-            .position(|&e| e == edge)
-            .map(|i| (f, i))
-    }) else {
-        return false;
     };
-    let (lo, hi) = ports.slot_bounds(f, i, &s.data.dx[side]);
+    debug_assert_eq!((run.v, run.side), (v, side));
+    let (lo, hi) = ports.slot_bounds(run, index, &s.data.dx[side]);
     lo <= want && want <= hi
 }
 
@@ -1359,6 +1381,7 @@ fn de_jitter(
     let g = s.g;
     let node_slack = ((options.spacing.node - options.spacing.edge) * 0.5).clamp(0., MICRO_DRIFT);
     for chain in &g.chains {
+        work.visit(1)?;
         let mut first = 1;
         while first + 1 < chain.len() {
             work.visit(1)?;

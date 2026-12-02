@@ -13,6 +13,40 @@ const DIRECTIONS: [Direction; 4] = [
     Direction::Left,
 ];
 
+struct CappedMeter {
+    units: usize,
+    limit: usize,
+}
+
+impl WorkControl for CappedMeter {
+    fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        let total = self
+            .units
+            .checked_add(units)
+            .ok_or(WorkError::ArithmeticOverflow)?;
+        if total > self.limit {
+            return Err(WorkError::Interrupted);
+        }
+        self.units = total;
+        Ok(())
+    }
+
+    fn check(&mut self) -> Result<(), WorkError> {
+        Ok(())
+    }
+
+    fn try_charge_optional(&mut self, units: usize, headroom: usize) -> Result<bool, WorkError> {
+        let Some(available) = (self.limit - self.units).checked_sub(headroom) else {
+            return Ok(false);
+        };
+        if units > available {
+            return Ok(false);
+        }
+        self.charge(units)?;
+        Ok(true)
+    }
+}
+
 fn size(width: f64, height: f64) -> Size {
     Size { width, height }
 }
@@ -524,7 +558,7 @@ fn an_automatic_contact_can_change_faces_when_a_label_blocks_the_narrow_face() {
     };
     assert!(matches!(
         layout(&graph, &options),
-        Err(LayoutError::InvalidInput(_))
+        Err(LayoutError::Unroutable(_))
     ));
 }
 
@@ -758,25 +792,6 @@ fn s43_fit_width_swimlane_turns_within_980px_with_zero_foreign_lane_crossings() 
         fold_wide_ranks: true,
     };
 
-    #[derive(Default)]
-    struct CappedMeter {
-        units: usize,
-        limit: usize,
-    }
-    impl WorkControl for CappedMeter {
-        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
-            self.units += units;
-            if self.units > self.limit {
-                Err(WorkError::Interrupted)
-            } else {
-                Ok(())
-            }
-        }
-        fn check(&mut self) -> Result<(), WorkError> {
-            Ok(())
-        }
-    }
-
     let mut meter = CappedMeter {
         units: 0,
         limit: 125_000,
@@ -937,25 +952,6 @@ fn vertical_swimlane_converge_retirement_fits_without_tightening_spacing() {
 
 #[test]
 fn stress_swimlanes_s65b_s71_s96_stay_within_constrained_work_budget() {
-    #[derive(Default)]
-    struct CappedMeter {
-        units: usize,
-        limit: usize,
-    }
-    impl WorkControl for CappedMeter {
-        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
-            self.units += units;
-            if self.units > self.limit {
-                Err(WorkError::Interrupted)
-            } else {
-                Ok(())
-            }
-        }
-        fn check(&mut self) -> Result<(), WorkError> {
-            Ok(())
-        }
-    }
-
     let make_lane = |seq: u32, parent: Option<u32>, title: Size| {
         let mut g = GroupSpec::new(seq);
         g.parent = parent.map(GroupId);

@@ -1,7 +1,7 @@
 use super::{CardGridGeometryProfile, CardGridOptions, TITLE_INSET};
 use crate::grid::{
-    Hierarchy, Metrics, Projection, Scope, checked_rect, group_title_center, is_top_title,
-    item_rect_mut, rect,
+    Hierarchy, Metrics, Projection, Scope, checked_gap, checked_rect, group_title_center,
+    is_top_title, item_rect_mut, measured_runways, rect,
 };
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
@@ -10,7 +10,7 @@ use crate::{
 };
 
 const PRECISION: LayoutError =
-    LayoutError::InvalidInput("card-grid coordinates exceed finite precision");
+    LayoutError::Precision("card-grid coordinates exceed finite precision");
 const TITLE_CONTENT_GAP: f64 = 10.0;
 
 type Gutters = [Vec<f64>; 2];
@@ -250,10 +250,12 @@ pub(super) fn caption_demands(
         }
         if size != Size::default() {
             let (runway, lane_room, fixed_faces) = if hints.geometry_profile().is_native() {
-                let start = edge.start_marker.length;
-                let end = edge.end_marker.length;
+                let [start, end] = measured_runways(edge);
+                let sep = options.spacing.edge.max(1.0);
+                let start = metrics.terminal_lead(edge.start_marker.length, start) - sep;
+                let end = metrics.terminal_lead(edge.end_marker.length, end) - sep;
                 (
-                    start + end + 2.0 * options.spacing.edge.max(1.0),
+                    start + end + 2.0 * sep,
                     // Both halves must fit the caption beside the longer terminal lead.
                     size.width + (start - end).abs(),
                     [edge.source_port, edge.target_port].map(fixed_face),
@@ -580,8 +582,10 @@ struct Placer<'a> {
 
 impl Placer<'_> {
     fn scope_insets(&self, scope: usize) -> BoundaryInsets {
-        self.insets
-            .expanded(self.scope_expansion.get(scope).copied().unwrap_or_default())
+        self.insets.expanded(
+            self.scope_expansion.get(scope).copied().unwrap_or_default()
+                + self.hierarchy.scopes[scope].loop_reserve,
+        )
     }
 
     fn ensure_projection_index(&mut self, work: &mut Work<'_>) -> LayoutResult<()> {
@@ -842,7 +846,12 @@ impl Placer<'_> {
             if slot != 0 {
                 columns[slot] = (left - self.gap.width).midpoint(card.x);
             }
-            left = card.x + card.width + self.gap.width;
+            let end = card.x + card.width;
+            left = if slot + 1 < cards.len() {
+                checked_gap(end, end + self.gap.width, self.gap.width)?
+            } else {
+                end
+            };
         }
         item_rect_mut(self.drawing, boundary).x += extra[0];
         Ok(width)
@@ -912,7 +921,7 @@ impl Placer<'_> {
         let native = self.insets.profile.is_native();
         let natural = if (native && count <= 3 && count <= limit)
             || hints
-                .preferred
+                .column_preferences()
                 .into_iter()
                 .zip(present)
                 .any(|(p, q)| p && q)
@@ -970,8 +979,9 @@ impl Placer<'_> {
         let mut x = 0.0;
         for (&col, &gap) in columns.iter().zip(&gaps[0]) {
             work.visit(1)?;
-            gutters[0].push(x + col + gap / 2.0);
-            x += col + gap;
+            let end = x + col;
+            gutters[0].push(end + gap / 2.0);
+            x = checked_gap(end, x + (col + gap), gap)?;
         }
         let mut y = 0.0;
         for (row, chunk) in items.chunks(cols).enumerate() {
@@ -986,7 +996,7 @@ impl Placer<'_> {
             if row > 0 {
                 let g = gaps[1][row - 1];
                 gutters[1].push(y + g / 2.0);
-                y += g;
+                y = checked_gap(y, y + g, g)?;
             }
             let mut x = 0.0;
             for (index, (&item, &col)) in chunk.iter().zip(&columns).enumerate() {
@@ -1034,7 +1044,7 @@ impl Placer<'_> {
         let (cards, boundaries) = items.split_at(split);
         let native = self.insets.profile.is_native();
         let automatic_mixed = hints.compact_mixed_scopes
-            && hints.preferred == [false; 2]
+            && hints.column_preferences() == [false; 2]
             && available.is_infinite()
             && cards.len() > 1
             && boundaries.len() == 1;
@@ -1094,7 +1104,11 @@ impl Placer<'_> {
                 work,
             )?;
         }
-        let offset = cards_size.height + separation;
+        let offset = checked_gap(
+            cards_size.height,
+            cards_size.height + separation,
+            separation,
+        )?;
         let mut stacked = Size {
             width: cards_size.width.max(boundary_size.width),
             height: offset + boundary_size.height,
@@ -1281,14 +1295,15 @@ impl Placer<'_> {
                         let (col, left_rows) = place_side(self, 0, 0.0, work)?;
                         final_height = final_height.max(col.height);
                         columns.push(col.width + left_gap / 2.0);
-                        cursor_x = col.width + left_gap;
+                        cursor_x = checked_gap(col.width, col.width + left_gap, left_gap)?;
                         extend_side_tracks(&mut rows, &left_rows, work)?;
                     }
                     item_rect_mut(self.drawing, boundary_item).x += cursor_x;
                     cursor_x += boundary_size.width;
                     if !right_slots.is_empty() {
                         columns.push(cursor_x + right_gap / 2.0);
-                        let (col, right_rows) = place_side(self, 1, cursor_x + right_gap, work)?;
+                        let start = checked_gap(cursor_x, cursor_x + right_gap, right_gap)?;
+                        let (col, right_rows) = place_side(self, 1, start, work)?;
                         final_height = final_height.max(col.height);
                         extend_side_tracks(&mut rows, &right_rows, work)?;
                     }
@@ -1436,20 +1451,19 @@ pub(super) fn place(
     let mut gutters = reserved(scope_count)?;
     gutters.resize_with(scope_count, Gutters::default);
     let expansion = |scope| scope_expansion.get(scope).copied().unwrap_or_default();
-    let scope_insets = |scope| insets.expanded(expansion(scope));
+    let scope_insets =
+        |scope: usize| insets.expanded(expansion(scope) + hierarchy.scopes[scope].loop_reserve);
     for &id in &hierarchy.order {
         work.visit(1)?;
         let extra = expansion(id);
         if !extra.is_finite() || extra < 0.0 {
             return Err(PRECISION);
         }
-        let outer = if id == root {
-            max_width
-        } else {
-            available[hierarchy.parent[hierarchy.node_count + id]]
-        };
-        let pad = scope_insets(id).padding(graph.groups.get(id));
-        available[id] = (outer - pad.left - pad.right).max(0.0);
+        if id != root {
+            let outer = available[hierarchy.parent[hierarchy.node_count + id]];
+            let pad = scope_insets(id).padding(graph.groups.get(id));
+            available[id] = (outer - pad.left - pad.right).max(0.0);
+        }
     }
     let mut contacts = Vec::new();
     loop {

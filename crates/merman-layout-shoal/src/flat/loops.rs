@@ -3,17 +3,21 @@
 
 use super::corridor::{
     NO_CORRIDOR, Obstacles, Owner, RouteWalls, advance, centered_bounds, corridor_path, finite,
-    norm_bits, on_normal_line, projection, redraw, route_point, write_route,
+    norm_bits, on_normal_line, projection, route_point, write_route,
 };
-use super::ports::{Port, face_anchor_offset, measured_face_span, on_face, resolve};
+use super::ports::{Port, PortRunway, face_anchor_offset, measured_face_span, on_face, resolve};
 use super::route_scene::{along_side, point};
 use super::{Component, Drawing, Loop, canonical_size, to_canonical_port};
 use crate::geom::Bounds;
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
-    Axis, Direction, EdgeGeometry, EdgeSpec, Graph, LayoutError, MarkerMetrics, NodeSpec, Options,
-    Point, PortSideHint, Rect, Side, Size, Spacing, WorkError,
+    Axis, Direction, EdgeGeometry, EdgeSpec, Graph, LayoutError, NodeSpec, Options, Point,
+    PortSideHint, Rect, Side, Size, Spacing, WorkError,
 };
+
+const MIN_ARM_SPAN: f64 = 10.0;
+const PRECISION: LayoutError =
+    LayoutError::Precision("self-loop clearance exceeds finite coordinates");
 
 #[derive(Clone, Copy, Default)]
 struct LoopFace {
@@ -37,6 +41,7 @@ struct FaceLoopSpan {
     anchor_offset: f64,
     span: f64,
     safe: f64,
+    arm_room: f64,
 }
 
 impl FaceLoopSpan {
@@ -50,11 +55,17 @@ impl FaceLoopSpan {
     ) -> Self {
         let anchor_offset = face_anchor_offset(node, side, direction).unwrap_or(0.0);
         let extent = (face_len * 0.5 - anchor_offset.abs()).max(0.0);
-        let span = measured_face_span(node, side.axis())
-            .unwrap_or(face_len)
-            .min(2.0 * extent);
+        let measured = measured_face_span(node, side.axis());
+        let span = measured.unwrap_or(face_len).min(2.0 * extent);
         let inset = corner_clearance.min(face_len * 0.25);
         let safe = (extent - marker_half_width - inset).max(0.0);
+        // A measured span already excludes the contour corners. The minimum arm
+        // spread may use that span while keeping the ink inside the box extent.
+        let arm_room = if measured.is_some() {
+            (extent - marker_half_width.max(inset)).max(0.0)
+        } else {
+            safe
+        };
         Self {
             anchor_offset: if anchor_offset == 0.0 {
                 0.0
@@ -63,6 +74,7 @@ impl FaceLoopSpan {
             },
             span,
             safe,
+            arm_room: arm_room.min(span * 0.5),
         }
     }
 
@@ -78,7 +90,8 @@ impl FaceLoopSpan {
 
     fn contact_offset(self, nth: usize, side_total: usize) -> f64 {
         if side_total <= 1 {
-            (self.span * 0.25).min(self.safe)
+            let nominal = (self.span * 0.25).min(self.safe);
+            nominal.max(self.arm_room.min(MIN_ARM_SPAN * 0.5))
         } else {
             (self.span * 0.5).min(self.safe) * (2 * nth + 1) as f64 / (2 * side_total - 1) as f64
         }
@@ -106,6 +119,7 @@ impl CoincidentMetrics {
             .loop_gap
             .max(spacing.edge)
             .max(spacing.port_pitch / 2.0)
+            .max(MIN_ARM_SPAN * 0.5)
             .max(if stacked { 8.0 } else { depth / 4.0 });
         Self {
             step,
@@ -122,8 +136,8 @@ impl CoincidentMetrics {
         }
     }
 
-    fn lead_gap(self, marker_length: f64, radius: f64, spacing: &Spacing) -> f64 {
-        if marker_length == 0.0 && spacing.edge == 0.0 {
+    fn lead_gap(self, runway: f64, radius: f64, spacing: &Spacing) -> f64 {
+        if runway == 0.0 && spacing.edge == 0.0 {
             radius
         } else {
             spacing.edge
@@ -299,10 +313,8 @@ pub(super) fn reserve_margins(
         bank.count += 1;
         let face = &mut bank.faces[default_side as usize];
         face.count += 1;
-        face.width = face
-            .width
-            .max(spec.start_marker.width)
-            .max(spec.end_marker.width);
+        let [start, end] = spec.port_widths();
+        face.width = face.width.max(start).max(end);
     }
 
     work.charge(pending_loops.len())?;
@@ -421,18 +433,18 @@ pub(super) fn reserve_margins(
         bank.count += 1;
         let face = &mut bank.faces[side as usize];
         face.count += 1;
-        face.width = face
-            .width
-            .max(spec.start_marker.width)
-            .max(spec.end_marker.width);
+        let [start, end] = spec.port_widths();
+        face.width = face.width.max(start).max(end);
         let label = canonical_size(graph.direction, spec.label.unwrap_or_default());
         let label_span = match side.axis() {
             Axis::Horizontal => label.width,
             Axis::Vertical => label.height,
         };
-        let runway = spec.start_marker.length.max(spec.end_marker.length);
-        let turn_room = s.port_pitch.max(8.0);
-        let depth = s.port_pitch.max(s.edge).max(runway + turn_room);
+        let [start, end] = spec.marker_runways();
+        let marker_depth = spec.start_marker.length.max(spec.end_marker.length);
+        let depth = (marker_depth + s.port_pitch.max(8.0))
+            .max(s.edge)
+            .max(start.max(end) + MIN_ARM_SPAN * 0.5);
         face.reach += depth + label_span + s.loop_gap;
         let reach = face.reach;
         match side {
@@ -442,9 +454,7 @@ pub(super) fn reserve_margins(
             Side::Bottom => c.margin_bottom[from as usize] = reach,
         }
         if !reach.is_finite() {
-            return Err(LayoutError::InvalidInput(
-                "self-loop clearance exceeds finite coordinates",
-            ));
+            return Err(PRECISION);
         }
         push(
             &mut c.loops,
@@ -544,7 +554,7 @@ pub(super) fn reserve_margins(
                 (bank.count, bank.width),
                 canonical,
                 &s,
-            ) || (face_span.usable() == 0.0
+            ) || (face_span.contact_offset(0, bank.count) == 0.0
                 && !matches!(canonical[0], PortSideHint::FixedOffset { .. })
                 && !matches!(canonical[1], PortSideHint::FixedOffset { .. }))
             {
@@ -583,7 +593,8 @@ pub(super) fn reserve_margins(
                 work.visit(1)?;
                 let l = &c.loops[k];
                 let spec = &graph.edges[l.edge as usize];
-                let runway = spec.start_marker.length.max(spec.end_marker.length);
+                let [start, end] = spec.marker_runways();
+                let runway = start.max(end);
                 let mut label_along = 0.0;
                 if let Some(label) = spec.label {
                     let label = canonical_size(graph.direction, label);
@@ -597,15 +608,11 @@ pub(super) fn reserve_margins(
                 }
                 let depth = (l.reach - label_along - s.loop_gap).max(0.0);
                 let metrics = CoincidentMetrics::new(count, depth, &s);
-                let radius = metrics.radius(nth).map_err(|_| {
-                    LayoutError::InvalidInput("self-loop clearance exceeds finite coordinates")
-                })?;
+                let radius = metrics.radius(nth).map_err(|_| PRECISION)?;
                 max_radius = max_radius.max(radius);
                 let front = metrics
                     .slot_outer_front(nth, count, runway, depth, &s)
-                    .map_err(|_| {
-                        LayoutError::InvalidInput("self-loop clearance exceeds finite coordinates")
-                    })?;
+                    .map_err(|_| PRECISION)?;
                 outer_front = outer_front.max(front);
             }
             let total_reach = outer_front
@@ -631,9 +638,7 @@ pub(super) fn reserve_margins(
             let neg_pad = pad(neg_bulge);
             let pos_pad = pad(pos_bulge);
             if !total_reach.is_finite() || !neg_pad.is_finite() || !pos_pad.is_finite() {
-                return Err(LayoutError::InvalidInput(
-                    "self-loop clearance exceeds finite coordinates",
-                ));
+                return Err(PRECISION);
             }
             match side {
                 Side::Right => c.margin_right[v] = c.margin_right[v].max(total_reach),
@@ -691,9 +696,8 @@ pub(super) fn seed_loops(
         let (count, width) = &mut totals[l.node as usize][l.side as usize];
         let edge = &graph.edges[l.edge as usize];
         *count += 1;
-        *width = width
-            .max(edge.start_marker.width)
-            .max(edge.end_marker.width);
+        let [start, end] = edge.port_widths();
+        *width = width.max(start).max(end);
     }
     let mut counts = filled(c.nodes.len(), [0usize; 4])?;
     let mut has_end_labels = false;
@@ -936,14 +940,11 @@ pub(super) fn draw_slotted_loop(
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
     let [a, b] = ports;
+    let [start_runway, end_runway] = PortRunway::for_edge(spec);
     if a == b {
-        let marker = MarkerMetrics {
-            length: spec.start_marker.length.max(spec.end_marker.length),
-            width: 0.0,
-        };
         let path = coincident_loop_path(
             a,
-            marker,
+            start_runway.shared(end_runway),
             depth,
             slot,
             spacing,
@@ -953,6 +954,13 @@ pub(super) fn draw_slotted_loop(
         )?;
         return write_route(edge, ports, &path, work);
     }
+    let gap = spacing.edge;
+    let lead_gap = |runway: PortRunway| (depth - runway.preferred).clamp(0.0, gap);
+    let start = start_runway.stub(a, lead_gap(start_runway), walls, work)?;
+    let end = end_runway.stub(b, lead_gap(end_runway), walls, work)?;
+    let depth = depth
+        .max(projection(start, a.side) - projection(a.at, a.side))
+        .max(projection(end, b.side) - projection(b.at, b.side));
     let mut via = [advance(a.at, a.side, depth)?, advance(b.at, b.side, depth)?];
     for p in &mut via {
         let (mut blocked, mut far) = (false, projection(*p, a.side));
@@ -962,25 +970,17 @@ pub(super) fn draw_slotted_loop(
             far = far.max(along_side(wall, a.side).1);
         }
         if blocked {
-            *p = on_normal_line(*p, a.side, finite(far + spacing.edge)?);
+            *p = on_normal_line(*p, a.side, finite(far + gap)?);
         }
     }
-    redraw(
-        edge,
-        ports,
-        spec,
-        &via,
-        spacing.edge,
-        walls,
-        max_ortho_grid_nodes,
-        work,
-    )
+    let path = corridor_path(start, end, &via, walls, gap, max_ortho_grid_nodes, work)?;
+    write_route(edge, ports, &path, work)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn coincident_loop_path(
     port: Port,
-    marker: MarkerMetrics,
+    runway: PortRunway,
     depth: f64,
     (nth, side_total): (usize, usize),
     spacing: &Spacing,
@@ -995,8 +995,8 @@ fn coincident_loop_path(
     };
     let metrics = CoincidentMetrics::new(side_total, depth, spacing);
     let radius = metrics.radius(nth)?;
-    let gap = metrics.lead_gap(marker.length, radius, spacing);
-    let lead = port.stub(marker, gap, walls, work)?;
+    let gap = metrics.lead_gap(runway.preferred, radius, spacing);
+    let lead = runway.stub(port, gap, walls, work)?;
     let (fork, outer) = if metrics.stacked {
         let fork_inset = metrics.fork_inset(nth, side_total)?;
         let fork = if fork_inset > 0.0 {
@@ -1210,7 +1210,7 @@ pub(super) fn place_coincident_loop_label_at_front(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{NodeId, NoopWorkControl, ShapeContourHint};
+    use crate::{MarkerMetrics, NodeId, NoopWorkControl, ShapeContourHint};
 
     fn size(width: f64, height: f64) -> Size {
         Size { width, height }

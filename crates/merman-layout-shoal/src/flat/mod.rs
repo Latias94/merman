@@ -10,7 +10,7 @@ mod extras;
 mod fan;
 mod hub;
 pub(crate) mod lanes;
-pub(crate) use corridor::{NO_CORRIDOR, route_corridor as corridor};
+pub(crate) use corridor::route_corridor as corridor;
 pub(crate) use extras::BoundaryRoutes;
 mod label_place;
 mod loops;
@@ -857,13 +857,12 @@ pub(crate) fn run_with_order(
     .map(|(drawing, _)| drawing)
 }
 
-pub(crate) fn routed_crossings(output: &LayoutOutput, work: &mut Work<'_>) -> LayoutResult<u64> {
-    if output.edges.len() < 2 {
-        return Ok(0);
-    }
-    work.visit(output.edges.len())?;
-    let compress_shared = output.edges.iter().any(|edge| edge.shared_bus);
-    crossings::pairs_output(&output.edges, compress_shared, work)
+pub(crate) fn routed_crossings(
+    output: &LayoutOutput,
+    limit: u64,
+    work: &mut Work<'_>,
+) -> LayoutResult<u64> {
+    crossings::pairs_output(&output.edges, limit, work)
 }
 
 pub(crate) fn longitudinal_width_floor(
@@ -876,11 +875,9 @@ pub(crate) fn longitudinal_width_floor(
         return Ok(0.0);
     }
     work.visit(graph.nodes.len())?;
-    let aligned_width = |mut node: NodeSpec| {
-        node.align_flow(graph.direction);
-        node.size.width
-    };
-    if graph.nodes.iter().copied().map(aligned_width).sum::<f64>() <= target {
+    // Flat placement takes the measured boxes as supplied. Only a turned candidate
+    // transposes a flow-relative box, so the natural lower bound uses these same boxes.
+    if graph.nodes.iter().map(|node| node.size.width).sum::<f64>() <= target {
         return Ok(0.0);
     }
     let (components, _) = validate::partition(graph, options, false, work)?;
@@ -910,7 +907,7 @@ pub(crate) fn longitudinal_width_floor(
         for vertex in orientation.topo {
             work.visit(1)?;
             let i = vertex as usize;
-            let width = aligned_width(nodes[i]);
+            let width = nodes[i].size.width;
             let end = (depth[i] + width).next_down().max(width);
             floor = floor.max(end);
             for &edge in outgoing.at(vertex) {
@@ -1430,8 +1427,9 @@ fn solve_component(
         if !folded_component {
             hub::spread_with_scratch(&mut drawing, c, graph, options, &mut g.hub_scratch, work)?;
         }
-        let compress_shared =
-            folded_component || bus::bundle(&mut drawing, c, graph, options, None, work)?;
+        if !folded_component {
+            bus::bundle(&mut drawing, c, graph, options, None, work)?;
+        }
         if !label_gaps.is_empty() {
             let placement = label_place::place(
                 &mut drawing,
@@ -1478,7 +1476,7 @@ fn solve_component(
             reversed_edges: reversed,
             topological_crossings: crossings,
             routed_crossings: if mode.measure_crossings {
-                crossings::pairs(&drawing.edges, compress_shared, work)?
+                crossings::pairs(&drawing.edges, work)?
             } else {
                 0
             },

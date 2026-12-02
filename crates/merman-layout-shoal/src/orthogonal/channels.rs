@@ -113,21 +113,40 @@ impl Scene<'_> {
             common = [common[0].max(lane.room[0]), common[1].min(lane.room[1])];
             lanes.push(lane);
         }
-        let intervals = (lanes.len() - 1) as f64;
-        let pitch = self.spacing.min((common[1] - common[0]) / intervals);
-        if !pitch.is_finite() || pitch <= 0.0 {
-            return Ok(0);
-        }
         let Some(order) = order(&lanes, work)? else {
             return Ok(0);
         };
-        let width = pitch * intervals;
+        let shaft = |lane: usize| self.graph.edges[lanes[lane].leg.edge].shaft_width;
+        let gaps = |pair: &[usize]| shaft(pair[0]) * 0.5 + shaft(pair[1]) * 0.5;
+        work.visit(order.len())?;
+        let ink_width: f64 = order.windows(2).map(gaps).sum();
+        let intervals = (lanes.len() - 1) as f64;
+        let room = common[1] - common[0];
+        let pitch = if ink_width > 0.0 {
+            // A smaller shift would separate the centerlines while leaving overlapping ink.
+            if self.spacing * intervals + ink_width > room {
+                return Ok(0);
+            }
+            self.spacing
+        } else {
+            self.spacing.min(room / intervals)
+        };
+        if !pitch.is_finite() || pitch <= 0.0 {
+            return Ok(0);
+        }
+        let width = pitch * intervals + ink_width;
         let start = (legs[0].line.fixed - width * 0.5)
             .max(common[0])
             .min((common[1] - width).max(common[0]));
         let (mut last, mut proposed) = (f64::NEG_INFINITY, reserved(lanes.len())?);
-        for (rank, lane) in order.into_iter().map(|i| &lanes[i]).enumerate() {
-            let target = (rank as f64).mul_add(pitch, start).min(common[1]);
+        let mut offset = 0.0;
+        for (rank, &id) in order.iter().enumerate() {
+            work.visit(1)?;
+            if rank > 0 {
+                offset += gaps(&order[rank - 1..=rank]);
+            }
+            let lane = &lanes[id];
+            let target = (rank as f64).mul_add(pitch, start + offset).min(common[1]);
             if target <= last {
                 return Ok(0);
             }
@@ -173,11 +192,12 @@ impl Scene<'_> {
             return Ok(None);
         };
         let spec = &self.graph.edges[leg.edge];
-        let first = (leg.at == 1).then_some(spec.start_marker);
-        let last = (leg.at + 3 == route.len()).then_some(spec.end_marker);
+        let [start, end] = spec.marker_runways();
+        let first = (leg.at == 1).then_some(start);
+        let last = (leg.at + 3 == route.len()).then_some(end);
         for (joint, terminal) in [(before, first), (after, last)] {
             let at = across(leg.line.axis, joint);
-            let lead = terminal.map_or(0.0, |m| m.length.max(MIN_MARKER_LEAD));
+            let lead = terminal.map_or(0.0, |runway| runway.max(MIN_MARKER_LEAD));
             if at < leg.line.fixed {
                 room[0] = room[0].max((at + lead).max(at.next_up()));
             } else {

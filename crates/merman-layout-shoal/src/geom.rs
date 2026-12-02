@@ -1,9 +1,13 @@
 mod bvh;
+mod crossings;
 
 pub use bvh::{BoundsIndex, Bvh, BvhEntry};
+pub(crate) use crossings::{
+    CrossingLeg, CrossingSegment, count_crossing_pairs, push_crossing_segment,
+};
 
-use crate::work::{LayoutResult, Work, filled};
-use crate::{MarkerMetrics, Point, Rect, Side, Size, WorkError};
+use crate::{MarkerMetrics, Point, Rect, Side, Size};
+use std::cmp::Ordering;
 
 /// Measure the union of the layout extent and the candidate's individual node paint extents.
 pub fn width_with_node_outsets(width: f64, nodes: &[Rect], outsets: &[[f64; 2]]) -> f64 {
@@ -16,120 +20,9 @@ pub fn width_with_node_outsets(width: f64, nodes: &[Rect], outsets: &[[f64; 2]])
     right - left
 }
 
-/// Deterministic open-addressed set for canonical `(a, b)` edge pairs with `a < b`.
-pub(crate) struct PairSet {
-    slots: Vec<u64>,
-    len: usize,
-}
-
-impl PairSet {
-    pub(crate) fn new() -> Self {
-        Self {
-            slots: Vec::new(),
-            len: 0,
-        }
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.len
-    }
-
-    #[inline]
-    fn encode((a, b): (u32, u32)) -> u64 {
-        debug_assert!(a < b);
-        (u64::from(a) << 32) | u64::from(b)
-    }
-
-    #[inline]
-    fn hash(mut key: u64) -> usize {
-        key ^= key >> 30;
-        key = key.wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        key ^= key >> 27;
-        key = key.wrapping_mul(0x94d0_49bb_1331_11eb);
-        (key ^ (key >> 31)) as usize
-    }
-
-    #[inline]
-    fn find_slot(slots: &[u64], key: u64, work: &mut Work<'_>) -> LayoutResult<usize> {
-        let mask = slots.len() - 1;
-        let mut index = Self::hash(key) & mask;
-        let mut probes = 0;
-        loop {
-            let slot = slots[index];
-            probes += 1;
-            if slot == 0 || slot == key {
-                work.visit(probes)?;
-                return Ok(index);
-            }
-            if probes == 8 {
-                work.visit(probes)?;
-                probes = 0;
-            }
-            index = (index + 1) & mask;
-        }
-    }
-
-    pub(crate) fn insert(&mut self, pair: (u32, u32), work: &mut Work<'_>) -> LayoutResult<bool> {
-        let key = Self::encode(pair);
-        let cap = self.slots.len();
-        if cap != 0 {
-            let index = Self::find_slot(&self.slots, key, work)?;
-            if self.slots[index] == key {
-                return Ok(false);
-            }
-            // 68.75% of power-of-two capacity.
-            if self.len < (cap >> 1) + (cap >> 3) + (cap >> 4) {
-                self.slots[index] = key;
-                self.len += 1;
-                return Ok(true);
-            }
-        }
-        let new_cap = if cap == 0 {
-            64
-        } else {
-            cap.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?
-        };
-        work.charge(new_cap)?;
-        let mut next = filled(new_cap, 0_u64)?;
-        for &old in &self.slots {
-            work.visit(1)?;
-            if old != 0 {
-                let idx = Self::find_slot(&next, old, work)?;
-                next[idx] = old;
-            }
-        }
-        self.slots = next;
-        let index = Self::find_slot(&self.slots, key, work)?;
-        self.slots[index] = key;
-        self.len += 1;
-        Ok(true)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn contains(&self, pair: (u32, u32), work: &mut Work<'_>) -> LayoutResult<bool> {
-        if self.slots.is_empty() {
-            return Ok(false);
-        }
-        let key = Self::encode(pair);
-        Ok(self.slots[Self::find_slot(&self.slots, key, work)?] == key)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn to_btree_set(&self) -> std::collections::BTreeSet<(u32, u32)> {
-        self.slots
-            .iter()
-            .copied()
-            .filter(|&k| k != 0)
-            .map(|k| ((k >> 32) as u32, k as u32))
-            .collect()
-    }
-}
-
 /// Compares finite ray directions in counterclockwise order using only IEEE arithmetic.
 /// The negative horizontal axis closes the interval and a zero ray points right.
-pub fn compare_rays(a: Point, b: Point) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-
+pub fn compare_rays(a: Point, b: Point) -> Ordering {
     let normalize = |ray: Point| {
         let scale = ray.x.abs().max(ray.y.abs());
         if scale == 0.0 {
@@ -265,7 +158,7 @@ impl Bounds {
     pub(crate) fn intersects_segment(self, from: Point, to: Point, strict: bool) -> bool {
         let seg = Self::between(from, to);
         if strict {
-            if !self.overlaps_strictly(seg) {
+            if !self.has_area() || !self.overlaps_strictly(seg) {
                 return false;
             }
         } else if !self.overlaps(seg) {
@@ -274,14 +167,82 @@ impl Bounds {
         if from.x == to.x || from.y == to.y {
             return true;
         }
-        let slab = |range: [f64; 2], a: f64, b: f64| {
-            let [t0, t1] = range.map(|limit| (limit - a) / (b - a));
-            [t0.min(t1), t0.max(t1)]
-        };
-        let [x0, x1] = slab(self.x, from.x, to.x);
-        let [y0, y1] = slab(self.y, from.y, to.y);
-        let lo = x0.max(y0).max(0.0);
-        let hi = x1.min(y1).min(1.0);
-        if strict { lo < hi } else { lo <= hi }
+        if !self.finite() || ![from.x, from.y, to.x, to.y].into_iter().all(f64::is_finite) {
+            return true;
+        }
+        self.straddles_line(from, to, strict)
     }
+
+    /// The segment interval already overlaps both slab intervals. If the line
+    /// hits the box, the slabs also overlap one another and thus all three meet.
+    /// A corner exactly on the line does not count as entering the open box.
+    fn straddles_line(self, from: Point, to: Point, strict: bool) -> bool {
+        let [min_y, max_y] = if from.x < to.x {
+            self.y
+        } else {
+            [self.y[1], self.y[0]]
+        };
+        let [min_x, max_x] = if from.y < to.y {
+            [self.x[1], self.x[0]]
+        } else {
+            self.x
+        };
+        let min = line_side(from, to, Point { x: min_x, y: min_y });
+        if min.is_gt() || (strict && min.is_eq()) {
+            return false;
+        }
+        let max = line_side(from, to, Point { x: max_x, y: max_y });
+        max.is_gt() || (!strict && max.is_eq())
+    }
+}
+
+/// The floating-point determinant is decisive only outside the error bound
+/// for the differences, products and subtraction, including subnormal rounding.
+fn line_side(from: Point, to: Point, corner: Point) -> Ordering {
+    let left = (to.x - from.x) * (corner.y - from.y);
+    let right = (to.y - from.y) * (corner.x - from.x);
+    let det = left - right;
+    let scale = left.abs().max(right.abs()).max(f64::MIN_POSITIVE);
+    if det.abs() > scale * (8.0 * f64::EPSILON) {
+        det.total_cmp(&0.0)
+    } else {
+        exact_line_side(from, to, corner)
+    }
+}
+
+/// Sum the six signed products of the determinant as exact dyadic integers.
+/// Each product has at most 106 significand bits and a power of two from -2148
+/// to 1942. The fixed accumulator covers that entire range plus carries.
+fn exact_line_side(from: Point, to: Point, corner: Point) -> Ordering {
+    fn factor(value: f64) -> (bool, u64, i32) {
+        let bits = value.to_bits();
+        let exp = ((bits >> 52) & 0x7ff) as i32;
+        let significand = (bits & ((1 << 52) - 1)) | (u64::from(exp != 0) << 52);
+        (bits >> 63 != 0, significand, exp.max(1) - 1075)
+    }
+
+    let mut words = [0_i128; 66];
+    for (first, second) in [(from, to), (to, corner), (corner, from)] {
+        for (subtract, lhs, rhs) in [(false, first.x, second.y), (true, first.y, second.x)] {
+            let (neg_lhs, sig_lhs, exp_lhs) = factor(lhs);
+            let (neg_rhs, sig_rhs, exp_rhs) = factor(rhs);
+            let product = u128::from(sig_lhs) * u128::from(sig_rhs);
+            let sign = if subtract ^ neg_lhs ^ neg_rhs { -1 } else { 1 };
+            let bit = (exp_lhs + exp_rhs + 2148) as usize;
+            let (index, shift) = (bit / 64, bit % 64);
+            let shifted = product << shift;
+            words[index] += sign * i128::from(shifted as u64);
+            words[index + 1] += sign * i128::from((shifted >> 64) as u64);
+            if shift > 0 {
+                words[index + 2] += sign * i128::from((product >> (128 - shift)) as u64);
+            }
+        }
+    }
+    let (mut carry, mut nonzero) = (0, false);
+    for word in words {
+        let sum = word + carry;
+        nonzero |= sum as u64 != 0;
+        carry = sum >> 64;
+    }
+    carry.cmp(&0).then(nonzero.cmp(&false))
 }

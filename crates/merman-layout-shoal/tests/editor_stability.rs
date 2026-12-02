@@ -487,6 +487,10 @@ impl WorkControl for PrimaryOnly<'_> {
     fn charge(&mut self, units: usize) -> Result<(), WorkError> {
         self.0.charge(units)
     }
+
+    fn try_charge_optional(&mut self, _: usize, _: usize) -> Result<bool, WorkError> {
+        Ok(false)
+    }
 }
 
 #[test]

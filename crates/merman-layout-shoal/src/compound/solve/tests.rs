@@ -122,7 +122,7 @@ fn measured_parallel_ports_enter_flat_as_boundary_ranks_and_perpendicular_ports_
         leaf_orders: None,
         memo: None,
     };
-    let (local, wires) = measure(0, &pass, &[], &mut work).unwrap();
+    let (local, wires) = measure(0, &pass, FrameArena::default().view(&[]), &mut work).unwrap();
     assert_eq!(local.direction, Direction::Right);
     assert_eq!(
         (local.nodes.len(), local.edges.len(), wires.len()),
@@ -190,7 +190,7 @@ fn a_proxy_cross_key_does_not_change_the_feedback_edge_in_a_local_cycle() {
         leaf_orders: None,
         memo: None,
     };
-    let (local, _) = measure(0, &pass, &[], &mut work).unwrap();
+    let (local, _) = measure(0, &pass, FrameArena::default().view(&[]), &mut work).unwrap();
     let layout = layout(&local, &options).unwrap();
     let [a, b, c]: [_; 3] = layout.nodes.try_into().unwrap();
     assert!(a.y < b.y && b.y < c.y);
@@ -235,20 +235,23 @@ fn parent_and_child_legs_use_the_same_resolved_contacts_in_all_directions() {
             leaf_orders: None,
             memo: None,
         };
-        let mut frames: Vec<Option<Rc<Frame>>> = (0..3).map(|_| None).collect();
+        let mut levels = [None; 3];
+        let mut arena = LevelMemo::default();
         let mut expanded = Expanded::default();
         for &id in hierarchy.order.iter().rev() {
-            frames[id] = Some(level(id, &pass, &frames, &mut expanded, &mut work).unwrap());
+            let frame = level(id, &pass, &levels, &mut arena, &mut expanded, &mut work).unwrap();
+            levels[id] = Some(frame);
         }
+        let frames = arena.arena.view(&levels);
         for (id, local) in hierarchy.levels.iter().enumerate() {
-            let frame = frames[id].as_ref().unwrap();
+            let frame = frames.get(id).unwrap();
             for (leg, route) in local.legs.iter().zip(&frame.legs) {
                 for (end, terminal) in [leg.source, leg.target].into_iter().enumerate() {
                     let expected = match terminal {
                         Terminal::Boundary(border) => frame.ports[hierarchy.borders[border].slot],
                         Terminal::Item(item, Some(border)) => {
                             let record = hierarchy.borders[border];
-                            let port = frames[record.level].as_ref().unwrap().ports[record.slot];
+                            let port = frames.get(record.level).unwrap().ports[record.slot];
                             let rect = frame.items[hierarchy.item_slot(item)];
                             translated(
                                 port,
@@ -270,7 +273,7 @@ fn parent_and_child_legs_use_the_same_resolved_contacts_in_all_directions() {
         }
         let path = &hierarchy.paths[0];
         for (step, &(id, leg)) in path.iter().enumerate() {
-            let edge = &frames[id].as_ref().unwrap().legs[leg];
+            let edge = &frames.get(id).unwrap().legs[leg];
             assert_eq!(edge.start_label_center.is_some(), step == 0);
             assert_eq!(edge.end_label_center.is_some(), step + 1 == path.len());
             assert_eq!(
@@ -430,7 +433,7 @@ fn a_caption_on_an_ancestor_boundary_does_not_replace_the_nested_member_route() 
         leaf_orders: None,
         memo: None,
     };
-    let (inner, wires) = measure(1, &pass, &[], &mut work).unwrap();
+    let (inner, wires) = measure(1, &pass, FrameArena::default().view(&[]), &mut work).unwrap();
     assert_eq!(inner.edges.len(), 2);
     assert!(wires.iter().all(Wire::flat));
     assert!(inner.edges.iter().all(|edge| edge.label.is_none()));
@@ -1527,7 +1530,7 @@ fn compound_auto_ports_try_other_faces_when_a_sibling_blocks_the_shaft() {
         } else {
             assert_eq!(
                 routes,
-                Err(LayoutError::InvalidInput(
+                Err(LayoutError::Unroutable(
                     "compound port has no room for its marker shaft"
                 ))
             );
