@@ -3,12 +3,13 @@
   "version": "0.11.0",
   "description": "Browser SVG renderer with Cytoscape and ELK layouts.",
   "type": "module",
+  "sideEffects": false,
   "main": "./dist/package-entries/render.js",
   "types": "./dist/package-entries/render.d.ts",
   "exports": {
     ".": {
-      "import": "./dist/package-entries/render.js",
-      "types": "./dist/package-entries/render.d.ts"
+      "types": "./dist/package-entries/render.d.ts",
+      "import": "./dist/package-entries/render.js"
     },
     "./wasm": "./artifacts/wasm/merman_wasm_bg.wasm"
   },

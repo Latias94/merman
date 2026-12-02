@@ -7,6 +7,7 @@ export interface BindingErrorPayload {
   readonly code: number;
   readonly code_name: string;
   readonly kind: string;
+  readonly details?: unknown;
   readonly capability_id: string | null;
   readonly message: string;
   readonly ok: false;
@@ -34,6 +35,7 @@ function projectErrorValue(error: unknown): ErrorProjection {
   if (projected) return projected;
 
   if (isBindingErrorPayload(error)) {
+    const details = readProperty(error, "details");
     return {
       summary: boundedSummary(nonEmpty(error.message, error.code_name)),
       detail: serializeDetail({
@@ -42,6 +44,7 @@ function projectErrorValue(error: unknown): ErrorProjection {
         code_name: error.code_name,
         kind: error.kind,
         capability_id: error.capability_id,
+        ...(details === undefined ? {} : { details }),
         message: error.message,
       }),
     };

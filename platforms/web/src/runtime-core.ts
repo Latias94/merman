@@ -1,3 +1,4 @@
+import { callWasm, normalizeBindingError } from "./binding-error.js";
 import { encodeJsonInput } from "./json-input.js";
 import {
   createMermanRuntimeState,
@@ -42,6 +43,7 @@ import type {
 } from "./public-catalog.js";
 import type {
   CommonBindingOptions,
+  AnalysisBindingOptions,
   AsciiBindingOptions,
   SvgBindingOptions,
   MermanInitInput,
@@ -119,7 +121,7 @@ export function initMerman(init?: MermanInitInput): Promise<MermanWasmModule> {
   }
   state.initPromise = doInit(state, init).catch((error) => {
     state.initPromise = null;
-    throw error;
+    throw normalizeBindingError(error);
   });
   return state.initPromise;
 }
@@ -173,20 +175,19 @@ export const UNAVAILABLE_DIAGRAM_DETECTION: UnavailableDiagramDetectionFacts = O
 
 export function runtimeCatalog(): RuntimeCatalog {
   const state = currentRuntimeState();
-  state.runtimeCatalogCache ??= normalizeRuntimeCatalog(getMerman().runtimeCatalog());
+  state.runtimeCatalogCache ??= normalizeRuntimeCatalog(callWasm(() => getMerman().runtimeCatalog()));
   return structuredCloneValue(state.runtimeCatalogCache);
 }
 
 export function themeCatalog(): ThemeCatalog {
   const state = currentRuntimeState();
-  state.themeCatalogCache ??= normalizeThemeCatalog(getMerman().themeCatalog());
+  state.themeCatalogCache ??= normalizeThemeCatalog(callWasm(() => getMerman().themeCatalog()));
   return structuredCloneValue(state.themeCatalogCache);
 }
 
 export function supportedDiagrams(): DiagramType[] {
   const state = currentRuntimeState();
-  state.supportedDiagramsCache ??= getMerman()
-    .supportedDiagrams()
+  state.supportedDiagramsCache ??= callWasm(() => getMerman().supportedDiagrams())
     .map((diagram) =>
       tryAsKnownDiagramType(assertStringField(diagram, "diagram type"))
     )
@@ -200,15 +201,14 @@ export function diagramFamilyCapabilities(): DiagramFamilyCapability[] {
 
 function cachedDiagramFamilyCapabilities(): readonly DiagramFamilyCapability[] {
   const state = currentRuntimeState();
-  state.diagramFamilyCapabilitiesCache ??= getMerman()
-    .diagramFamilyCapabilities()
+  state.diagramFamilyCapabilitiesCache ??= callWasm(() => getMerman().diagramFamilyCapabilities())
     .map(normalizeDiagramFamilyCapability);
   return state.diagramFamilyCapabilitiesCache;
 }
 
 export function supportedThemes(): ThemeName[] {
   const state = currentRuntimeState();
-  state.supportedThemesCache ??= getMerman().supportedThemes().map(assertThemeName);
+  state.supportedThemesCache ??= callWasm(() => getMerman().supportedThemes()).map(assertThemeName);
   return [...state.supportedThemesCache];
 }
 
@@ -220,7 +220,7 @@ export { WEB_TRANSPORT_API_VERSION };
 
 function assertWebTransportApiVersion(module: MermanWasmModule): number {
   const version = assertSafeIntegerField(
-    module.transportApiVersion(),
+    callWasm(() => module.transportApiVersion()),
     "Web transport API version",
     1
   );
@@ -233,11 +233,11 @@ function assertWebTransportApiVersion(module: MermanWasmModule): number {
 }
 
 export function packageVersion(): string {
-  return getMerman().packageVersion();
+  return callWasm(() => getMerman().packageVersion());
 }
 
 export function encodeOptions(
-  options?: AsciiBindingOptions | SvgBindingOptions | string
+  options?: AnalysisBindingOptions | CommonBindingOptions | AsciiBindingOptions | SvgBindingOptions | string
 ): string | undefined {
   if (options === undefined) {
     return undefined;

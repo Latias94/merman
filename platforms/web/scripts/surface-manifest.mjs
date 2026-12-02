@@ -154,6 +154,7 @@ export const resourceContractValueExportNames = [
 ];
 
 export const packageStableValueExportNames = [
+  "MermanBindingError",
   "MERMAN_TEXT_MEASUREMENT_PROTOCOL_VERSION",
   "UNAVAILABLE_DIAGRAM_DETECTION",
   "SUPPORTED_THEMES",
@@ -249,11 +250,19 @@ export const surfaceModules = defineSurfaceModules([
     owner: "shared",
     valueExportNames: packageStableValueExportNames.filter(
       (name) =>
+        name !== "MermanBindingError" &&
         name !== "MERMAN_TEXT_MEASUREMENT_PROTOCOL_VERSION" &&
         name !== "UNAVAILABLE_DIAGRAM_DETECTION" &&
         name !== "encodeOptions" &&
         !resourceContractValueExportNames.includes(name),
     ),
+  },
+  {
+    specifier: "../binding-error.js",
+    owner: "shared",
+    valueExportNames: ["MermanBindingError"],
+    internalValueExportNames: ["callWasm", "normalizeBindingError"],
+    exactValueExports: true,
   },
   {
     specifier: "../generated/text-measurement-abi.js",

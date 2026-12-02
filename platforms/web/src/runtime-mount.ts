@@ -157,9 +157,12 @@ class DiagramMount implements MountedDiagram {
       this.schedule(this.invalidate());
     };
     this.fontListener = fontsChanged;
-    document.fonts?.addEventListener("loadingdone", fontsChanged);
-    document.fonts?.addEventListener("loadingerror", fontsChanged);
-    void document.fonts?.ready.then(fontsChanged);
+    const fonts = document.fonts;
+    if (fonts) {
+      fonts.addEventListener("loadingdone", fontsChanged);
+      fonts.addEventListener("loadingerror", fontsChanged);
+      if (fonts.status !== "loaded") void fonts.ready.then(fontsChanged);
+    }
   }
 
   private releaseDocument(): void {

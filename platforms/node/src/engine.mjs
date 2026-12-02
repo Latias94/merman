@@ -271,7 +271,7 @@ export class MermanEngine {
 
   async renderSvg(source, options = {}) {
     return this.#execute(
-      { operationId: "svg", source, optionsJson: options.optionsJson },
+      { operationId: "svg", source, optionsJson: encodeRequestOptions(options) },
       { signal: options.signal, timeoutMs: options.timeoutMs },
       false,
       options.diagramId,
@@ -279,17 +279,19 @@ export class MermanEngine {
   }
 
   renderSvgSync(source, options = {}) {
+    this.#executor.assertSyncAvailable("renderSvgSync");
     return this.#executeSync(
-      { operationId: "svg", source, optionsJson: options.optionsJson },
+      { operationId: "svg", source, optionsJson: encodeRequestOptions(options) },
       { timeoutMs: options.timeoutMs },
       false,
       options.diagramId,
+      "renderSvgSync",
     );
   }
 
   async svgPlanJson(source, options = {}) {
     return this.#execute(
-      { operationId: "svg-plan-json", source, optionsJson: options.optionsJson },
+      { operationId: "svg-plan-json", source, optionsJson: encodeRequestOptions(options) },
       { signal: options.signal, timeoutMs: options.timeoutMs },
       false,
       options.diagramId,
@@ -297,11 +299,13 @@ export class MermanEngine {
   }
 
   svgPlanJsonSync(source, options = {}) {
+    this.#executor.assertSyncAvailable("svgPlanJsonSync");
     return this.#executeSync(
-      { operationId: "svg-plan-json", source, optionsJson: options.optionsJson },
+      { operationId: "svg-plan-json", source, optionsJson: encodeRequestOptions(options) },
       { timeoutMs: options.timeoutMs },
       false,
       options.diagramId,
+      "svgPlanJsonSync",
     );
   }
 
@@ -422,11 +426,11 @@ export class MermanEngine {
   }
 
   executeOperationSync(request, options = {}) {
-    return this.#executeSync(request, options, true);
+    this.#executor.assertSyncAvailable("executeOperationSync");
+    return this.#executeSync(request, options, true, undefined, "executeOperationSync");
   }
 
-  #executeSync(request, { timeoutMs } = {}, includeMetadata, diagramId) {
-    this.#executor.assertSyncAvailable();
+  #executeSync(request, { timeoutMs } = {}, includeMetadata, diagramId, syncMethod = "executeOperationSync") {
     const directSvg = this.#usesDirectSvg(request, includeMetadata);
     const prepared = prepareOperationRequest(request, { timeoutMs, directSvg });
     const useTypedId = diagramId !== undefined && prepareSvgDiagramId(
@@ -436,6 +440,7 @@ export class MermanEngine {
     if (!useTypedId) {
       payload = directSvg ? prepareDirectSvgOptions(prepared, timeoutMs) : operationRequestJson(prepared, includeMetadata);
     }
+    this.#executor.assertSyncAvailable(syncMethod);
     const wasmSvgResponse = this.#executeWasmSvgResponseSync !== undefined &&
       !includeMetadata && prepared.expectation.operation_id === "svg";
     let response;
@@ -488,9 +493,27 @@ export class MermanEngine {
     return this.#disposePromise;
   }
 
+  [Symbol.dispose]() {
+    // Synchronous resource management starts disposal without awaiting in-flight work.
+    // dispose() and async disposal still expose the same promise and its result.
+    void this.dispose().catch(() => {});
+  }
+
   [Symbol.asyncDispose]() {
     return this.dispose();
   }
+}
+
+function encodeRequestOptions({ options, optionsJson, diagramId }) {
+  if (options === undefined) return optionsJson;
+  if (optionsJson !== undefined) {
+    throw new TypeError("options and optionsJson cannot be used together.");
+  }
+  if (diagramId !== undefined) {
+    throw new TypeError("Use options.svg.diagram_id when supplying options with an SVG ID.");
+  }
+  if (!isPlainObject(options)) throw new TypeError("options must be a plain object.");
+  return encodeTransportJson(options, "operation request options", NODE_TRANSPORT_LIMITS.binding_options);
 }
 
 function invocationCancellationReasons(signal, timeoutMs) {

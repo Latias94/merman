@@ -32,6 +32,8 @@ import {
 import { useExportWorkbench } from "@/src/components/ExportDialog";
 import { useAsciiSupport } from "@/src/lib/ascii-capabilities";
 import {
+  asciiRenderOverrides,
+  effectiveAsciiPresentation,
   asciiSupportDescription,
   asciiSupportLabelKey,
 } from "@/src/lib/ascii-support";
@@ -40,10 +42,11 @@ import {
   createMarkdownImageLink,
   createMermaidLiveEditorUrl,
 } from "@/src/lib/mermaid-live";
-import { copyWorkspaceShareUrl } from "@/src/lib/share";
+import { copyWorkspaceShareUrl, ShareUrlSizeError } from "@/src/lib/share";
 import { copyIssueShareUrl } from "@/src/lib/share-view";
 import { resolveThemeSelection } from "@/src/lib/theme-appearance";
 import { currentWorkspaceRender } from "@/src/runtime/render-coordinator";
+import { projectError } from "@/src/runtime/error-projection";
 import { executeArtifactAction } from "@/src/runtime/artifact-actions-browser";
 import { isMermanSvgPipeline, MERMAN_SVG_PIPELINES } from "@/src/runtime/merman-core";
 import { isAsciiExportAvailable } from "@/src/components/toolbar-artifact-availability";
@@ -76,7 +79,9 @@ export function useToolbarArtifactActions() {
   const currentMerman =
     currentBatch?.merman.status === "success" ? currentBatch.merman : null;
   const artifactActionsEnabled = currentMerman !== null;
-  const asciiAvailable = isAsciiExportAvailable(asciiSupported, currentBatch);
+  const asciiPresentation = useAppStore((state) => state.asciiPresentation);
+  const asciiOptions = asciiRenderOverrides(effectiveAsciiPresentation(asciiPresentation, asciiCapability));
+  const asciiAvailable = isAsciiExportAvailable(asciiSupported, currentBatch, asciiOptions !== undefined);
 
   const handleOpenExport = useCallback((restoreFocus?: HTMLElement | null) => {
     if (!currentBatch) return;
@@ -89,12 +94,13 @@ export function useToolbarArtifactActions() {
       await executeArtifactAction({
         action: "download-ascii",
         publicationId: currentBatch.snapshot.publicationId,
+        asciiOptions,
       });
       toast.success(t("export.asciiSuccess"));
-    } catch {
-      toast.error(t("export.asciiNotSupported"));
+    } catch (error) {
+      toast.error(t("export.failed"), { description: projectError(error).summary });
     }
-  }, [currentBatch, t]);
+  }, [asciiOptions, currentBatch, t]);
 
   const handleCopyCode = useCallback(async () => {
     if (!code.trim()) {
@@ -147,8 +153,8 @@ export function useToolbarArtifactActions() {
     try {
       await copyWorkspaceShareUrl(snapshot);
       toast.success(t("share.copied"));
-    } catch {
-      toast.error(t("share.copyFailed"));
+    } catch (error) {
+      toast.error(t(error instanceof ShareUrlSizeError ? "share.urlTooLarge" : "share.copyFailed"));
     }
   }, [t]);
 
@@ -168,8 +174,8 @@ export function useToolbarArtifactActions() {
         svgPresentationMode: state.svgPresentationMode,
       });
       toast.success(t("share.copied"));
-    } catch {
-      toast.error(t("share.copyFailed"));
+    } catch (error) {
+      toast.error(t(error instanceof ShareUrlSizeError ? "share.urlTooLarge" : "share.copyFailed"));
     }
   }, [t]);
 

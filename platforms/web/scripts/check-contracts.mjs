@@ -67,6 +67,7 @@ const runtimeWrapperOnlyExports = new Set([
 ]);
 const canonicalOperationFacades = new Set(["svgPlanJson"]);
 const stableWrapperOnlyExports = new Set([
+  "MermanBindingError",
   "createBrowserTextMeasurementSession",
   "encodeOptions",
   "isAsciiDiagramType",

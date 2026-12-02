@@ -1,3 +1,4 @@
+import { callWasm } from "./binding-error.js";
 import { currentRuntimeState, encodeOptions, getMerman } from "./runtime-core.js";
 import { isAsciiDiagramType } from "./public-catalog.js";
 import type {
@@ -26,7 +27,7 @@ export function renderAscii(
   source: string,
   options?: AsciiBindingOptions | string
 ): string {
-  return getMerman().renderAscii(source, encodeOptions(options));
+  return callWasm(() => getMerman().renderAscii(source, encodeOptions(options)));
 }
 
 /** Returns the text and canonical metadata from the same render operation. */
@@ -34,21 +35,19 @@ export function renderAsciiResult(
   source: string,
   options?: AsciiBindingOptions | string
 ): AsciiRenderResult {
-  return getMerman().renderAsciiResult(source, encodeOptions(options));
+  return callWasm(() => getMerman().renderAsciiResult(source, encodeOptions(options)));
 }
 
 export function asciiSupportedDiagrams(): AsciiDiagramType[] {
   const cache = currentAsciiRuntimeCache();
-  cache.supportedDiagrams ??= getMerman()
-    .asciiSupportedDiagrams()
+  cache.supportedDiagrams ??= callWasm(() => getMerman().asciiSupportedDiagrams())
     .map(assertAsciiDiagramType);
   return [...cache.supportedDiagrams];
 }
 
 export function asciiCapabilities(): AsciiCapability[] {
   const cache = currentAsciiRuntimeCache();
-  cache.capabilities ??= getMerman()
-    .asciiCapabilities()
+  cache.capabilities ??= callWasm(() => getMerman().asciiCapabilities())
     .map(normalizeAsciiCapability);
   return cache.capabilities.map((capability) => ({
     ...capability,

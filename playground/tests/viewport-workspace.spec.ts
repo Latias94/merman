@@ -129,6 +129,12 @@ test("touch pan, pinch zoom, keyboard controls, and artifact auto-fit remain coh
   await dispatchPointer(viewport, "pointerdown", 51, 80, 80);
   await dispatchPointer(viewport, "pointermove", 51, 160, 150);
   await dispatchPointer(viewport, "pointerup", 51, 160, 150);
+  await waitForTwoFrames(page);
+  const pannedTransform = await positionLayer.evaluate(
+    (element) => (element as HTMLElement).style.transform,
+  );
+  expect(pannedTransform).not.toMatch(/translate\(0px, 0px\)/u);
+
   await replaceEditorSource(
     page,
     "flowchart LR\n  FreshArtifactWithLongName --> B --> C",
@@ -136,6 +142,20 @@ test("touch pan, pinch zoom, keyboard controls, and artifact auto-fit remain coh
   await expect
     .poll(() => previewSvgText(page))
     .toContain("FreshArtifactWithLongName");
+  await waitForTwoFrames(page);
+  expect(
+    await positionLayer.evaluate(
+      (element) => (element as HTMLElement).style.transform,
+    ),
+  ).toBe(pannedTransform);
+
+  await page.getByRole("button", { name: "Examples", exact: true }).click();
+  const gallery = page.getByRole("dialog", { name: "Example Gallery" });
+  await gallery.locator('[data-example-id="sequence-interaction"]').click();
+  await expect(gallery).toBeHidden();
+  await expect
+    .poll(() => previewSvgText(page))
+    .not.toContain("FreshArtifactWithLongName");
   await expect(positionLayer).toHaveAttribute(
     "style",
     /translate\(0px, 0px\)/u,

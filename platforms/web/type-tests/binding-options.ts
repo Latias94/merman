@@ -1,10 +1,17 @@
 import { withResourceOptions } from "../src/runtime-core.js";
+import {
+  analyze, analyzeJson, analysisFacts, detectDiagramFacts,
+  analyzeDocument, analyzeDocumentFacts, validate,
+} from "../src/runtime-analysis.js";
 import { renderAscii, renderAsciiResult } from "../src/runtime-ascii.js";
+import { createEditorSession, editorDiagnostics } from "../src/runtime-editor.js";
 import { createRenderSession } from "../src/runtime-render-session.js";
 import {
   createBrowserTextMeasurementSession,
   exportThemePreset,
   layoutJsonWithTextMeasurer,
+  parseJson,
+  parseObject,
   prepareSource,
   resolveTheme,
   renderSvgWithTextMeasurer,
@@ -77,6 +84,35 @@ const themeDocument: ThemeDocumentV2 = {
 };
 const exportedPreset: ThemeDocumentV2 = exportThemePreset(preset.id);
 const source = "flowchart LR\nA --> B";
+const documentUri = "file:///diagram.mmd";
+for (const analyzeSource of [analyze, analyzeJson, analysisFacts, detectDiagramFacts, validate]) {
+  analyzeSource(source, { site_config: { layout: "dagre" } });
+  analyzeSource(source, "{}");
+  // @ts-expect-error Analysis does not change visual appearance.
+  analyzeSource(source, { theme: "studio" });
+  // @ts-expect-error Analysis reports parsing failures.
+  analyzeSource(source, { parse: { suppress_errors: true } });
+}
+for (const analyzeSource of [analyzeDocument, analyzeDocumentFacts]) {
+  analyzeSource(source, documentUri, { fixed_today: "2026-08-12" });
+  // @ts-expect-error Analysis does not accept renderer layout options.
+  analyzeSource(source, documentUri, { layout: { container_width: 640 } });
+}
+createEditorSession(source, 1, documentUri, { site_config: { layout: "dagre" } });
+editorDiagnostics(source, documentUri, "{}");
+// @ts-expect-error Editor sessions do not accept renderer environment options.
+createEditorSession(source, 1, documentUri, { environment: { math_renderer: "none" } });
+// @ts-expect-error Editor diagnostics do not accept SVG output options.
+editorDiagnostics(source, documentUri, { svg: { diagram_id: "preview" } });
+parseJson(source, { parse: { suppress_errors: true } });
+parseObject(source, "{}");
+// @ts-expect-error Semantic parsing does not accept a canvas background.
+parseObject(source, { background: "transparent" });
+for (const default_direction of ["LR", "lr", "TD", "td", "TB", "tb", "TOP-DOWN", "left_right", "leftRight"] as const) {
+  renderAscii(source, { ascii: { default_direction } });
+}
+const asciiTheme: ThemeOutcome | undefined = renderAsciiResult(source).metadata.theme_outcome;
+void asciiTheme;
 {
   using measurement = createBrowserTextMeasurementSession();
   using prepared = prepareSource(source);

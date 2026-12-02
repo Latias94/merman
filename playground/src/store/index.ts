@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { DEFAULT_ASCII_PRESENTATION, type AsciiPresentation } from "../lib/ascii-support.ts";
 import type { MermaidThemeSelection } from "../lib/mermaid-theme-name.ts";
 import type { DiagramFont } from "../lib/diagram-font.ts";
 import type {
@@ -87,6 +88,8 @@ export interface AppState {
   setWorkspacePane: (pane: WorkspacePane) => void;
   previewMode: PreviewMode;
   setPreviewMode: (mode: PreviewMode) => void;
+  asciiPresentation: AsciiPresentation;
+  setAsciiPresentation: (options: Partial<AsciiPresentation>) => void;
   shoalPreviewWidth: number | null;
   setShoalPreviewWidth: (width: number | null) => void;
   svgPresentationMode: SvgPresentationMode;
@@ -255,6 +258,8 @@ export const useAppStore = create<AppState>((set, get) => {
     setWorkspacePane: (workspacePane) => set({ workspacePane }),
     previewMode: "svg",
     setPreviewMode: (previewMode) => set({ previewMode }),
+    asciiPresentation: DEFAULT_ASCII_PRESENTATION,
+    setAsciiPresentation: (options) => set((state) => ({ asciiPresentation: { ...state.asciiPresentation, ...options } })),
     shoalPreviewWidth: null,
     setShoalPreviewWidth: (shoalPreviewWidth) => {
       if ((shoalPreviewWidth === null || isPositiveCssWidth(shoalPreviewWidth)) &&

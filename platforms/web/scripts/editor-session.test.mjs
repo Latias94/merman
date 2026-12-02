@@ -99,11 +99,38 @@ await webApi.initMerman({
     transportApiVersion: () => WEB_TRANSPORT_API_VERSION,
     runtimeCatalog: runtimeCatalogFixture,
     EditorSession: FakeNativeEditorSession,
+    analyze() {
+      throw parseFailure;
+    },
     editorSearchDocumentSymbols(source, query, uri, optionsJson) {
       return [{ name: query, source, uri, optionsJson }];
     },
   }),
 });
+
+const parseFailure = {
+  version: 1,
+  ok: false,
+  code: 5,
+  code_name: "MERMAN_PARSE_ERROR",
+  kind: "generic",
+  capability_id: null,
+  message: "invalid diagram",
+};
+
+test("public analysis and editor sessions wrap thrown transport payloads", () => {
+  const session = webApi.createEditorSession("flowchart TD", 1);
+  nativeSessions.at(-1).diagnostics = () => { throw parseFailure; };
+  for (const call of [() => webApi.analyze("invalid"), () => session.diagnostics()]) {
+    assert.throws(call, (error) => {
+      assert.ok(error instanceof webApi.MermanBindingError);
+      assert.deepEqual({ ...error }, parseFailure);
+      return true;
+    });
+  }
+  session.dispose();
+});
+
 test("a native free failure still seals the browser editor session", () => {
   const session = webApi.createEditorSession("flowchart TD", 1);
   const native = nativeSessions.at(-1);

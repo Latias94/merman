@@ -3,12 +3,13 @@
   "version": "0.11.0",
   "description": "Browser-only Merman WebAssembly SDK with the complete admitted browser capability set.",
   "type": "module",
+  "sideEffects": false,
   "main": "./dist/package-entries/full.js",
   "types": "./dist/package-entries/full.d.ts",
   "exports": {
     ".": {
-      "import": "./dist/package-entries/full.js",
-      "types": "./dist/package-entries/full.d.ts"
+      "types": "./dist/package-entries/full.d.ts",
+      "import": "./dist/package-entries/full.js"
     },
     "./wasm": "./artifacts/wasm/merman_wasm_bg.wasm"
   },

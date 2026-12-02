@@ -1,3 +1,4 @@
+import { callWasm } from "./binding-error.js";
 import {
   encodeOptions,
   getMerman,
@@ -38,7 +39,7 @@ export function createEditorSession(
     "createEditorSession",
     getMerman().EditorSession
   );
-  const native = new EditorSession(source, version, uri, encodeOptions(options));
+  const native = callWasm(() => new EditorSession(source, version, uri, encodeOptions(options)));
   return new BrowserEditorSessionImpl(native, runtimeState);
 }
 
@@ -131,7 +132,7 @@ class BrowserEditorSessionImpl implements BrowserEditorSession {
     const native = this.native;
     if (!native) return;
     this.native = null;
-    withMermanRuntimeState(this.runtimeState, () => native.free());
+    withMermanRuntimeState(this.runtimeState, () => callWasm(() => native.free()));
   }
 
   private withNative<T>(run: (native: WasmEditorSessionBinding) => T): T {
@@ -139,7 +140,7 @@ class BrowserEditorSessionImpl implements BrowserEditorSession {
     if (!native) {
       throw new Error("Merman editor session is disposed.");
     }
-    return withMermanRuntimeState(this.runtimeState, () => run(native));
+    return withMermanRuntimeState(this.runtimeState, () => callWasm(() => run(native)));
   }
 }
 
@@ -157,7 +158,7 @@ export function editorDiagnostics(
   uri?: string
 ): EditorDiagnosticsResult {
   const diagnostics = requireEditorLanguage("editorDiagnostics", getMerman().editorDiagnostics);
-  return diagnostics(source, encodeOptions(options), uri);
+  return callWasm(() => diagnostics(source, encodeOptions(options), uri));
 }
 
 export function editorDiagramDetection(
@@ -169,7 +170,7 @@ export function editorDiagramDetection(
     "editorDiagramDetection",
     getMerman().editorDiagramDetection
   );
-  return validateEditorDiagramDetection(detection(source, encodeOptions(options), uri));
+  return validateEditorDiagramDetection(callWasm(() => detection(source, encodeOptions(options), uri)));
 }
 
 export function editorCodeActions(
@@ -178,7 +179,7 @@ export function editorCodeActions(
   uri?: string
 ): EditorCodeAction[] {
   const codeActions = requireEditorLanguage("editorCodeActions", getMerman().editorCodeActions);
-  return codeActions(source, encodeOptions(options), uri);
+  return callWasm(() => codeActions(source, encodeOptions(options), uri));
 }
 
 export function editorCompletions(
@@ -188,7 +189,7 @@ export function editorCompletions(
   options?: EditorBindingOptions | string
 ): EditorCompletionList {
   const completions = requireEditorLanguage("editorCompletions", getMerman().editorCompletions);
-  return completions(source, position.line, position.character, uri, encodeOptions(options));
+  return callWasm(() => completions(source, position.line, position.character, uri, encodeOptions(options)));
 }
 
 export function editorHover(
@@ -198,7 +199,7 @@ export function editorHover(
   options?: EditorBindingOptions | string
 ): EditorHover | null {
   const hover = requireEditorLanguage("editorHover", getMerman().editorHover);
-  return hover(source, position.line, position.character, uri, encodeOptions(options));
+  return callWasm(() => hover(source, position.line, position.character, uri, encodeOptions(options)));
 }
 
 export function editorDocumentSymbols(
@@ -210,7 +211,7 @@ export function editorDocumentSymbols(
     "editorDocumentSymbols",
     getMerman().editorDocumentSymbols
   );
-  return documentSymbols(source, uri, encodeOptions(options));
+  return callWasm(() => documentSymbols(source, uri, encodeOptions(options)));
 }
 
 export function editorSearchDocumentSymbols(
@@ -223,7 +224,7 @@ export function editorSearchDocumentSymbols(
     "editorSearchDocumentSymbols",
     getMerman().editorSearchDocumentSymbols
   );
-  return searchDocumentSymbols(source, query, uri, encodeOptions(options));
+  return callWasm(() => searchDocumentSymbols(source, query, uri, encodeOptions(options)));
 }
 
 export function editorDefinition(
@@ -233,7 +234,7 @@ export function editorDefinition(
   options?: EditorBindingOptions | string
 ): EditorLocation | null {
   const definition = requireEditorLanguage("editorDefinition", getMerman().editorDefinition);
-  return definition(source, position.line, position.character, uri, encodeOptions(options));
+  return callWasm(() => definition(source, position.line, position.character, uri, encodeOptions(options)));
 }
 
 export function editorReferences(
@@ -244,7 +245,7 @@ export function editorReferences(
   options?: EditorBindingOptions | string
 ): EditorLocation[] {
   const refs = requireEditorLanguage("editorReferences", getMerman().editorReferences);
-  return refs(source, position.line, position.character, includeDeclaration, uri, encodeOptions(options));
+  return callWasm(() => refs(source, position.line, position.character, includeDeclaration, uri, encodeOptions(options)));
 }
 
 export function editorPrepareRename(
@@ -254,7 +255,7 @@ export function editorPrepareRename(
   options?: EditorBindingOptions | string
 ): EditorPrepareRename | null {
   const prepare = requireEditorLanguage("editorPrepareRename", getMerman().editorPrepareRename);
-  return prepare(source, position.line, position.character, uri, encodeOptions(options));
+  return callWasm(() => prepare(source, position.line, position.character, uri, encodeOptions(options)));
 }
 
 export function editorRename(
@@ -265,14 +266,15 @@ export function editorRename(
   options?: EditorBindingOptions | string
 ): EditorWorkspaceEdit | null {
   const rename = requireEditorLanguage("editorRename", getMerman().editorRename);
-  return rename(source, position.line, position.character, newName, uri, encodeOptions(options));
+  return callWasm(() => rename(source, position.line, position.character, newName, uri, encodeOptions(options)));
 }
 
 export function editorCompletionTriggerCharacters(): string[] {
-  const triggers = requireEditorLanguage(
+  const binding = requireEditorLanguage(
     "editorCompletionTriggerCharacters",
     getMerman().editorCompletionTriggerCharacters
-  )();
+  );
+  const triggers = callWasm(binding);
   if (
     !Array.isArray(triggers) ||
     triggers.length === 0 ||

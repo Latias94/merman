@@ -36,7 +36,11 @@ export function wrapCandidateEngine(
     dispose: () => {
       const disposing = ownedEngine;
       ownedEngine = null;
-      return disposing?.dispose?.();
+      try {
+        return disposing?.dispose?.();
+      } finally {
+        disposing?.free?.();
+      }
     },
   };
   // wasm-bindgen installs the optional method directly on the engine's prototype.

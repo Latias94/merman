@@ -99,10 +99,10 @@ const initializeBrowserPackage = () =>
   });
 assert.throws(initializeBrowserPackage, /browser main-thread or Web Worker realm/);
 assert.equal(customLoaderCalled, false, "Node must not invoke a custom browser-package loader");
-await withNodeDomShim(() => {
-  assert.throws(initializeBrowserPackage, /browser main-thread or Web Worker realm/);
+await withNodeDomShim(async () => {
+  await assertNoDeprecatedWasmBindgenInitWarning(initializeBrowserPackage);
 });
-assert.equal(customLoaderCalled, false, "Node DOM shims must not invoke a browser-package loader");
+assert.equal(customLoaderCalled, true, "DOM-shim test environments must be allowed to invoke the browser-package loader");
 await assertNoDeprecatedWasmBindgenInitWarning(() =>
   api.initMerman({ loader: async () => exportedWasmModule, wasm: wasmBinary })
 );
