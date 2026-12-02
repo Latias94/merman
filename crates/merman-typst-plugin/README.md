@@ -39,7 +39,7 @@ compiler's default linker exports. No other function, memory, table, or global e
 
 `capabilities_json` reports the flat runtime catalog schema 1 for the `typst-wasm` artifact. `render_svg_json`, `analyze_json`, `theme_operation_json`, and `theme_catalog_json` use result envelope schema 1. A successful render returns `data.svg` and `metadata.theme_outcome`. Analysis returns `data.analysis`, and a theme call returns `data.result`. Transport errors include a machine-readable error kind and an optional capability ID.
 
-`theme_catalog_json` returns shared catalog schema 2 and appears as `theme-catalog` in `metadata_ids`. `theme_operation_json` accepts `export-theme-preset` with raw UTF-8 preset ID bytes and `resolve-theme` with a JSON object containing `document` and optional `appearance`, `auto_fix_contrast`, and `expand`. Pass empty `options_json` bytes for both operations.
+`theme_catalog_json` returns shared catalog schema 2 and appears as `theme-catalog` in `metadata_ids`. `theme_operation_json` accepts `export-theme-preset` with a preset ID of 1 to 128 UTF-8 bytes without control characters and `resolve-theme` with a JSON object containing `document` and optional `appearance`, `auto_fix_contrast`, and `expand`. Pass empty `options_json` bytes for both operations.
 
 SVG rendering defaults to static `resvg-safe` when `svg.pipeline` is omitted or null. Explicit pipeline choices such as `"parity"` and `"readable"` are preserved.
 
