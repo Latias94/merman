@@ -8,7 +8,8 @@ use crate::conversion::{
     plan_svg_conversion, validate_embedded_image_limit,
 };
 use crate::operation::{
-    RECURSIVE_SVG_BACKEND_STACK_BYTES, export_checkpoint, run_recursive_svg_backend,
+    RECURSIVE_SVG_BACKEND_STACK_BYTES, check_encoded_output_bytes, export_checkpoint,
+    run_recursive_svg_backend,
 };
 use crate::resource_metadata::DEFAULT_MAX_PDF_FILTER_IMAGE_PIXELS;
 use crate::viewport::{parse_root_svg_metadata, svg_usvg_options};
@@ -264,11 +265,21 @@ pub struct PreparedPdf {
     page_paint: Option<ExportRgbaColor>,
     report: PdfExportReport,
     control: OperationControl,
+    encoded_output_limit: Option<u64>,
     #[cfg(feature = "native-fonts")]
     font_context: Option<NativeFontContext>,
 }
 
 impl PreparedPdf {
+    /// Limits the length of the encoded PDF returned by this export.
+    ///
+    /// The check runs after the encoder has materialized the bytes. It does not bound
+    /// working allocations or the total size of multiple exports.
+    pub fn with_encoded_output_limit(mut self, max_bytes: Option<u64>) -> Self {
+        self.encoded_output_limit = max_bytes;
+        self
+    }
+
     /// Returns the complete report frozen before PDF encoding.
     pub const fn report(&self) -> PdfExportReport {
         self.report
@@ -321,6 +332,8 @@ impl PreparedPdf {
                 self.title,
                 control,
             )?;
+            export_checkpoint(control)?;
+            check_encoded_output_bytes(&bytes, self.encoded_output_limit)?;
             #[cfg(feature = "native-fonts")]
             if let Some(context) = &font_context {
                 context.check()?;
@@ -451,6 +464,7 @@ fn prepare_pdf_on_backend_stack(
     let (title, _) = merman_render::svg::extract_svg_root_metadata(source);
     export_checkpoint(control)?;
     Ok(PreparedPdf {
+        encoded_output_limit: None,
         tree,
         title,
         layout,

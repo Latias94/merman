@@ -73,6 +73,12 @@ pub struct PreparedPngExport<'a> {
 
 #[cfg(feature = "png")]
 impl PreparedPngExport<'_> {
+    /// Rejects encoded PNG bytes over the given length after encoding.
+    pub fn with_encoded_output_limit(mut self, max_bytes: Option<u64>) -> Self {
+        self.inner.export = self.inner.export.with_encoded_output_limit(max_bytes);
+        self
+    }
+
     pub const fn export_report(&self) -> merman_export::RasterExportReport {
         self.inner.report
     }
@@ -100,6 +106,12 @@ pub struct PreparedJpegExport<'a> {
 
 #[cfg(feature = "jpeg")]
 impl PreparedJpegExport<'_> {
+    /// Rejects encoded JPEG bytes over the given length after encoding.
+    pub fn with_encoded_output_limit(mut self, max_bytes: Option<u64>) -> Self {
+        self.inner.export = self.inner.export.with_encoded_output_limit(max_bytes);
+        self
+    }
+
     pub const fn export_report(&self) -> merman_export::RasterExportReport {
         self.inner.report
     }
@@ -129,6 +141,12 @@ pub struct PreparedPdfExport<'a> {
 
 #[cfg(feature = "pdf")]
 impl PreparedPdfExport<'_> {
+    /// Rejects encoded PDF bytes over the given length after encoding.
+    pub fn with_encoded_output_limit(mut self, max_bytes: Option<u64>) -> Self {
+        self.export = self.export.with_encoded_output_limit(max_bytes);
+        self
+    }
+
     pub const fn export_report(&self) -> merman_export::PdfExportReport {
         self.report
     }

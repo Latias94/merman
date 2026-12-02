@@ -8,7 +8,8 @@ use crate::conversion::{
     plan_embedded_images, plan_svg_conversion,
 };
 use crate::operation::{
-    RECURSIVE_SVG_BACKEND_STACK_BYTES, export_checkpoint, run_recursive_svg_backend,
+    RECURSIVE_SVG_BACKEND_STACK_BYTES, check_encoded_output_bytes, export_checkpoint,
+    run_recursive_svg_backend,
 };
 use crate::viewport::{
     RasterFitBox, RasterGeometry, RasterSizeLimit, parse_root_svg_metadata,
@@ -199,11 +200,21 @@ pub struct PreparedRaster {
     #[cfg(feature = "jpeg")]
     jpeg_quality: u8,
     control: OperationControl,
+    encoded_output_limit: Option<u64>,
     #[cfg(feature = "native-fonts")]
     font_context: Option<NativeFontContext>,
 }
 
 impl PreparedRaster {
+    /// Limits the length of the encoded PNG or JPEG returned by this export.
+    ///
+    /// The check runs after the encoder has materialized the bytes. It does not bound
+    /// working allocations or the total size of multiple exports.
+    pub fn with_encoded_output_limit(mut self, max_bytes: Option<u64>) -> Self {
+        self.encoded_output_limit = max_bytes;
+        self
+    }
+
     /// Returns the allocation plan computed before any output pixmap is created.
     pub const fn plan(&self) -> RasterPlan {
         self.report.raster
@@ -284,6 +295,7 @@ impl PreparedRaster {
             export_checkpoint(control)?;
             let matte = self.matte;
             let report = self.report_for_output(RasterOutputKind::Png);
+            let limit = self.encoded_output_limit;
             let pixmap = self.into_pixmap(matte, control)?;
             export_checkpoint(control)?;
             let bytes = pixmap.encode_png().map_err(|error| {
@@ -291,6 +303,7 @@ impl PreparedRaster {
             });
             export_checkpoint(control)?;
             let bytes = bytes?;
+            check_encoded_output_bytes(&bytes, limit)?;
             #[cfg(feature = "native-fonts")]
             if let Some(context) = &font_context {
                 context.check()?;
@@ -328,6 +341,7 @@ impl PreparedRaster {
 
             let report = self.report_for_output(RasterOutputKind::Jpeg);
             let quality = self.jpeg_quality;
+            let limit = self.encoded_output_limit;
             let pixmap = self.into_pixmap(Some(matte), control)?;
             export_checkpoint(control)?;
             let (w, h) = (pixmap.width(), pixmap.height());
@@ -351,6 +365,7 @@ impl PreparedRaster {
                 });
             export_checkpoint(control)?;
             encoded?;
+            check_encoded_output_bytes(&out, limit)?;
             #[cfg(feature = "native-fonts")]
             if let Some(context) = &font_context {
                 context.check()?;
@@ -507,6 +522,7 @@ fn prepare_raster_on_backend_stack(
     export_checkpoint(control)?;
 
     Ok(PreparedRaster {
+        encoded_output_limit: None,
         tree,
         geometry,
         translate_min_to_origin,
