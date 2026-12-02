@@ -229,7 +229,7 @@ impl From<merman_render::Error> for RenderError {
 /// Target adapters retain their richer policy types internally. Hosts can classify every
 /// source, layout, output, ASCII-grid, and export quota through this stable descriptor without
 /// matching backend-specific errors.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Eq, thiserror::Error)]
 #[error(
     "resource limit `{id}` exceeded during {phase}: actual={actual} maximum={maximum} cause={cause}{hint}",
     hint = self.recovery_hint()
@@ -243,6 +243,17 @@ pub struct ResourceLimitExceeded {
     pub cause: ResourceLimitCause,
     pub provenance: Option<OperationResourceProvenance>,
     pub(crate) detail_resource: Option<&'static str>,
+}
+
+impl PartialEq for ResourceLimitExceeded {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.phase == other.phase
+            && self.actual == other.actual
+            && self.maximum == other.maximum
+            && self.cause == other.cause
+            && self.provenance == other.provenance
+    }
 }
 
 /// Stable facade-level reason for a resource rejection.

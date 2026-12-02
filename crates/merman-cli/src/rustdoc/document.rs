@@ -576,9 +576,15 @@ impl GenerationState<'_> {
         fragments: &[PlannedFragment],
         results: &[Result<String, Arc<CliError>>],
     ) -> Result<Vec<CliError>, CliError> {
+        struct UniqueFailureSummary {
+            entries: Vec<(Arc<str>, Arc<str>, Arc<CliError>)>,
+        }
+
         let mut errors = Vec::new();
-        let mut unique_summaries: Vec<Option<(bool, String)>> =
-            vec![None; self.unique_sources.len()];
+        let mut unique_summaries: Vec<Option<UniqueFailureSummary>> =
+            std::iter::repeat_with(|| None)
+                .take(self.unique_sources.len())
+                .collect();
         let mut index = 0;
         for fragment in fragments {
             crate::operation::checkpoint(self.control, merman::OperationPhase::Emit)?;
@@ -597,27 +603,27 @@ impl GenerationState<'_> {
                 if light.is_none() && dark.is_none() {
                     continue;
                 }
-                let (same_error, preview) = unique_summaries[diagram.unique_index]
-                    .get_or_insert_with(|| {
-                        let same_error = light.zip(dark).is_some_and(|(light, dark)| {
-                            light.exit_code() == dark.exit_code()
-                                && light.to_string() == dark.to_string()
+                let summary = unique_summaries[diagram.unique_index].get_or_insert_with(|| {
+                    let light_rendered: Option<Arc<str>> =
+                        light.map(|error| Arc::from(error.to_string()));
+                    let dark_rendered: Option<Arc<str>> =
+                        dark.map(|error| Arc::from(error.to_string()));
+                    let same_error = light
+                        .zip(dark)
+                        .zip(light_rendered.as_deref().zip(dark_rendered.as_deref()))
+                        .is_some_and(|((light, dark), (light_text, dark_text))| {
+                            light.exit_code() == dark.exit_code() && light_text == dark_text
                         });
-                        let preview =
-                            source_preview(&self.unique_sources[diagram.unique_index].source);
-                        (same_error, preview)
-                    });
-                let same_error = *same_error;
-                for (theme, error) in [("light", light), ("dark", dark)] {
-                    if let Some(error) = error
-                        && !(same_error && theme == "dark")
-                    {
-                        errors.push(CliError::RustdocChart {
-                            path: source_path.to_path_buf(),
-                            index,
-                            line: diagram.location.line,
-                            column: diagram.location.column,
-                            context: format!(
+                    let preview = source_preview(&self.unique_sources[diagram.unique_index].source);
+                    let mut entries = Vec::with_capacity(2);
+                    for (theme, error, rendered) in [
+                        ("light", light, light_rendered),
+                        ("dark", dark, dark_rendered),
+                    ] {
+                        if let (Some(error), Some(rendered)) = (error, rendered)
+                            && !(same_error && theme == "dark")
+                        {
+                            let context: Arc<str> = Arc::from(format!(
                                 "failed to render Mermaid source{} near {:?}",
                                 if same_error {
                                     String::new()
@@ -625,10 +631,22 @@ impl GenerationState<'_> {
                                     format!(" ({theme} theme)")
                                 },
                                 preview,
-                            ),
-                            source: Arc::clone(error),
-                        });
+                            ));
+                            entries.push((context, rendered, Arc::clone(error)));
+                        }
                     }
+                    UniqueFailureSummary { entries }
+                });
+                for (context, rendered_source, error) in &summary.entries {
+                    errors.push(CliError::RustdocChart {
+                        path: source_path.to_path_buf(),
+                        index,
+                        line: diagram.location.line,
+                        column: diagram.location.column,
+                        context: Arc::clone(context),
+                        rendered_source: Arc::clone(rendered_source),
+                        source: Arc::clone(error),
+                    });
                 }
             }
         }
@@ -1105,17 +1123,36 @@ fn stable_base_id(logical_path: &str, source_hash: &str, occurrence: u64) -> Str
 }
 
 fn source_preview(source: &str) -> String {
-    let preview = source
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("<empty>");
-    let mut chars = preview.chars();
-    let truncated: String = chars.by_ref().take(80).collect();
-    if chars.next().is_some() {
-        format!("{truncated}...")
+    const MAX_SCAN_BYTES: usize = 1024;
+    const MAX_PREVIEW_CHARS: usize = 80;
+
+    let mut prefix_end = source.len().min(MAX_SCAN_BYTES);
+    while prefix_end > 0 && !source.is_char_boundary(prefix_end) {
+        prefix_end -= 1;
+    }
+    let prefix = &source[..prefix_end];
+    let Some(start) = prefix.find(|character: char| !character.is_whitespace()) else {
+        return if source.len() > prefix_end {
+            "...".to_string()
+        } else {
+            "<empty>".to_string()
+        };
+    };
+
+    let rest = &prefix[start..];
+    let line_end = rest.find(['\r', '\n']);
+    let line = match line_end {
+        Some(end) => &rest[..end],
+        None => rest,
+    };
+    let mut chars = line.chars();
+    let truncated: String = chars.by_ref().take(MAX_PREVIEW_CHARS).collect();
+    let has_more_in_line =
+        chars.next().is_some() || (line_end.is_none() && source.len() > prefix_end);
+    if has_more_in_line {
+        format!("{}...", truncated.trim_end())
     } else {
-        truncated
+        truncated.trim_end().to_string()
     }
 }
 

@@ -2264,15 +2264,29 @@ fn export_native_font_discovery_limit_projects_to_structured_resource_limit() {
         actual: 2,
         limit: 1,
     });
+    let other_export_error = ExportError::from(NativeFontError::Limit {
+        resource: "system-cmap-bytes",
+        actual: 2,
+        limit: 1,
+    });
     let render_error = RenderError::from(export_error);
-    match render_error {
-        RenderError::ResourceLimitExceeded(details) => {
+    let other_render_error = RenderError::from(other_export_error);
+    match (render_error, other_render_error) {
+        (
+            RenderError::ResourceLimitExceeded(details),
+            RenderError::ResourceLimitExceeded(other_details),
+        ) => {
             assert_eq!(details.id, "native_font_resources");
             assert_eq!(details.phase, "native-font-export");
             assert_eq!(details.actual, 2);
             assert_eq!(details.maximum, 1);
             assert!(details.provenance.is_some());
             assert_eq!(details.detail_resource(), Some("font-faces"));
+            assert_eq!(other_details.detail_resource(), Some("system-cmap-bytes"));
+            assert_eq!(
+                details, other_details,
+                "public ResourceLimitExceeded equality must depend only on public fields"
+            );
         }
         other => panic!("expected RenderError::ResourceLimitExceeded, got {other:?}"),
     }

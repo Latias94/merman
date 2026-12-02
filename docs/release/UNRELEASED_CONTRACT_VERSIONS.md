@@ -20,6 +20,7 @@ Node transport `2`, Native C ABI `3`, UniFFI API `8`, ASCII output schema `4`):
 | Typst plugin ABI (wrapper `0.7.0`) | `3` (wrapper `0.6.0`) | `4` | Theme v2 selection and authoring with the same export signatures as `0.6.0`. |
 | UniFFI API (Python / Swift) | `8` | `8` | Continues generic operation dispatch; update wrappers, native libraries, and Options JSON schema `4` together. |
 | Android JNI | `2` | `2` | Continues generic operation dispatch; upgrade the AAR and Options JSON schema `4` together. |
+| Rust `ExportError` (`merman-export` / `merman::svg::export`) | Unit variants (`SvgParse`, `PngEncode`, `JpegEncode`, `PdfConvert`) | Tuple variants carrying sanitized cause `String` (`SvgParse(String)`, `PngEncode(String)`, `JpegEncode(String)`, `PdfConvert(String)`) | Preserves underlying SVG/PNG/JPEG/PDF backend diagnostic causes instead of discarding them. Pattern-matching callers migrate `ExportError::SvgParse` -> `ExportError::SvgParse(_)` (and likewise for `PngEncode`, `JpegEncode`, `PdfConvert`). |
 
 Deploy generated wrappers with native or WASM artifacts built from the same revision.
 See the [Theme v2 guide](../rendering/custom-diagram-themes.md) and

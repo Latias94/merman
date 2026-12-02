@@ -336,22 +336,23 @@ pub(crate) enum CliError {
     #[error("Rustdoc output is stale at {path:?}: {reason}")]
     RustdocStale { path: PathBuf, reason: String },
     #[cfg(feature = "rustdoc")]
-    #[error("{}\nhelp: run 'merman-cli rustdoc build'", join_diagnostics(.0))]
+    #[error("{}\nhelp: run 'merman-cli rustdoc build'", JoinedDiagnostics(.0))]
     RustdocStaleBundle(Vec<CliError>),
     #[cfg(feature = "rustdoc")]
     #[error(
-        "Rustdoc chart {index} in {path:?} at line {line}, column {column}: {context}: {source}"
+        "Rustdoc chart {index} in {path:?} at line {line}, column {column}: {context}: {rendered_source}"
     )]
     RustdocChart {
         path: PathBuf,
         index: usize,
         line: usize,
         column: usize,
-        context: String,
+        context: std::sync::Arc<str>,
+        rendered_source: std::sync::Arc<str>,
         source: std::sync::Arc<CliError>,
     },
     #[cfg(feature = "markdown")]
-    #[error("{}", join_diagnostics(.0))]
+    #[error("{}", JoinedDiagnostics(.0))]
     ChartFailures(Vec<CliError>),
     #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
     #[error("{0}")]
@@ -374,12 +375,19 @@ pub(crate) enum CliError {
 }
 
 #[cfg(feature = "markdown")]
-fn join_diagnostics(errors: &[CliError]) -> String {
-    errors
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("\n")
+struct JoinedDiagnostics<'a>(&'a [CliError]);
+
+#[cfg(feature = "markdown")]
+impl std::fmt::Display for JoinedDiagnostics<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (index, error) in self.0.iter().enumerate() {
+            if index > 0 {
+                formatter.write_str("\n")?;
+            }
+            write!(formatter, "{error}")?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(any(test, feature = "svg", feature = "ascii"))]
