@@ -206,7 +206,7 @@ pub(super) fn spread_face_terminals(
                     bounds,
                     walls.with_exterior(placement, bounds_by_node),
                     [end.node, placement.bodies[1 - end.slot]],
-                    clearance,
+                    clearance.for_stroke(placement.stroke_width),
                     parallel_spacing(margin),
                     work,
                 )? {

@@ -28,7 +28,11 @@ pub(crate) fn c4_shape(
             0.0,
         ),
         C4NodeShape::Framed => (
-            ShapePortProfile::rectangle(width, height),
+            ShapePortProfile::new(
+                Outline::rect(width, height, 0.0, 0.0),
+                width - 2.0 * C4_FRAMED_FRAME_WIDTH,
+                height - 2.0 * C4_FRAMED_FRAME_WIDTH,
+            ),
             width,
             height,
             -C4_FRAMED_FRAME_WIDTH,
@@ -98,7 +102,7 @@ pub(crate) fn c4_shape_for_ports(
     let (width, height) = match kind {
         C4NodeShape::Rounded | C4NodeShape::Framed => {
             let inset = if kind == C4NodeShape::Framed && !look.is_hand_drawn() {
-                0.0
+                C4_FRAMED_FRAME_WIDTH
             } else {
                 radius
             };

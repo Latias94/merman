@@ -724,6 +724,7 @@ impl Grid {
                 return Ok(EdgeChannels {
                     bands,
                     diagonal: None,
+                    exterior_row: false,
                 });
             }
         };
@@ -732,6 +733,11 @@ impl Grid {
         let primary = self.channel(ends, ordered, records, work)?;
         let mut bands = try_vec(usize::from(primary.is_some()))?;
         bands.extend(primary);
+        let [first, last] = ordered.map(|index| self.cells[index]);
+        let exterior_row = primary.is_none()
+            && first.row == last.row
+            && first.columns[1] <= last.columns[0]
+            && last.body_index - first.body_index > 1;
         let [a, b] = [a, b].map(|index| self.cells[index]);
         let overlap = a.columns[0] < b.columns[1] && b.columns[0] < a.columns[1];
         let diagonal = (!overlap && a.row.abs_diff(b.row) >= 2).then_some(DiagonalChannel {
@@ -792,7 +798,11 @@ impl Grid {
                 node = self.cells[node].parent;
             }
         }
-        Ok(EdgeChannels { bands, diagonal })
+        Ok(EdgeChannels {
+            exterior_row: exterior_row && bands.is_empty(),
+            bands,
+            diagonal,
+        })
     }
 
     fn horizontal_run(
@@ -986,6 +996,7 @@ struct Channel {
 struct EdgeChannels {
     bands: Vec<Channel>,
     diagonal: Option<DiagonalChannel>,
+    exterior_row: bool,
 }
 
 struct DiagonalChannel {
@@ -1065,6 +1076,13 @@ struct LoopDemand {
     exterior: [f64; 2],
 }
 
+#[derive(Default)]
+struct ExteriorPortDemand {
+    count: usize,
+    marker_width: f64,
+    node_outset: f64,
+}
+
 fn reserve(
     gaps: &mut GridMap<Gap, f64>,
     gap: Gap,
@@ -1127,6 +1145,7 @@ fn place_grid(
     let mut reservations = GapReservations::default();
     let mut channels = GridMap::<[usize; 2], EdgeChannels>::default();
     let mut loops = GridMap::<usize, LoopDemand>::default();
+    let mut exterior_ports = GridMap::<usize, ExteriorPortDemand>::default();
     let mut grows_ports = false;
     for edge in measured {
         work.charge(1)?;
@@ -1187,7 +1206,11 @@ fn place_grid(
             .any(|node| records[node].block_type == "composite");
         let marker_gap = BlockEdgeMarkerGeometry::straight_gap(markers);
         channels.try_reserve(1).map_err(allocation_failed)?;
-        let EdgeChannels { bands, diagonal } = match channels.entry(pair) {
+        let EdgeChannels {
+            bands,
+            diagonal,
+            exterior_row,
+        } = match channels.entry(pair) {
             indexmap::map::Entry::Occupied(entry) => entry.into_mut(),
             indexmap::map::Entry::Vacant(entry) => {
                 entry.insert(grid.channels(pair, records, work)?)
@@ -1205,6 +1228,15 @@ fn place_grid(
         // its gutter while clearing the wall on either side with its painted stroke.
         let node_outset =
             spacing.margin.max(SHOAL_MIN_NODE_CLEARANCE + stroke / 2.0) + sketch_outset;
+        if *exterior_row {
+            for (node, marker) in edge.endpoints.into_iter().zip(markers) {
+                exterior_ports.try_reserve(1).map_err(allocation_failed)?;
+                let ports = exterior_ports.entry(node).or_default();
+                ports.count += 1;
+                ports.marker_width = ports.marker_width.max(marker.width);
+                ports.node_outset = ports.node_outset.max(node_outset);
+            }
+        }
         let gutter_outset = node_outset + SHOAL_LONG_TRACK_CLEARANCE;
         let mut demand = EdgeDemand {
             caption: edge.caption,
@@ -1318,6 +1350,20 @@ fn place_grid(
         growth: mut gaps,
         uses,
     } = reservations;
+    work.charge(exterior_ports.len())?;
+    for (node, ports) in exterior_ports {
+        // An exterior row bypass has unlimited track depth, but still needs
+        // enough room on the endpoint faces to reach those tracks.
+        let pitch = spacing.pitch.max(ports.marker_width + spacing.margin);
+        let inset = (ports.marker_width / 2.0 + spacing.margin)
+            .max(ports.node_outset)
+            .max(pitch / 2.0);
+        let span = 2.0 * inset + (ports.count - 1) as f64 * pitch;
+        let growth = (span - records[node].width).max(0.0);
+        let current = &mut grid.cells[node].port_growth[Axis::Column as usize];
+        *current = current.max(growth);
+        grows_ports |= growth > 0.0;
+    }
     for (gap, mut uses) in uses {
         reserve(
             &mut gaps,

@@ -205,17 +205,23 @@ fn layout_impl(
         });
         match comparison {
             Ok(Some(Some(reference)))
-                if improves_crossings(&reference.output.stats, &solved.output.stats)
-                    && match options.width_policy {
-                        WidthPolicy::Natural => true,
-                        WidthPolicy::FitWidth { max_width, .. } => {
-                            reference.output.bounds.width
-                                <= max_width.max(solved.output.bounds.width)
-                        }
-                    } =>
+                if improves_crossings(&reference.output.stats, &solved.output.stats) =>
             {
-                keep_components = false;
-                solved = reference;
+                let fits = match options.width_policy {
+                    WidthPolicy::Natural => true,
+                    WidthPolicy::FitWidth { max_width, .. } => {
+                        adaptive::painted_width(graph, &reference.output, &mut work)?
+                            <= max_width.max(adaptive::painted_width(
+                                graph,
+                                &solved.output,
+                                &mut work,
+                            )?)
+                    }
+                };
+                if fits {
+                    keep_components = false;
+                    solved = reference;
+                }
             }
             Ok(_) | Err(LayoutError::InvalidInput(_)) => {}
             Err(error) => return Err(error),

@@ -5,6 +5,17 @@ pub use bvh::{BoundsIndex, Bvh, BvhEntry};
 use crate::work::{LayoutResult, Work, filled};
 use crate::{MarkerMetrics, Point, Rect, Side, Size, WorkError};
 
+/// Measure the union of the layout extent and the candidate's individual node paint extents.
+pub fn width_with_node_outsets(width: f64, nodes: &[Rect], outsets: &[[f64; 2]]) -> f64 {
+    let mut left = 0.0_f64;
+    let mut right = width;
+    for (rect, &[before, after]) in nodes.iter().zip(outsets) {
+        left = left.min(rect.x - before);
+        right = right.max(rect.x + rect.width + after);
+    }
+    right - left
+}
+
 /// Deterministic open-addressed set for canonical `(a, b)` edge pairs with `a < b`.
 pub(crate) struct PairSet {
     slots: Vec<u64>,

@@ -480,12 +480,13 @@ fn movable_span(
 fn reserve_shell_leads(
     wires: &mut [Wire],
     nodes: &[Rect],
-    shells: &[(Rect, Option<Point>)],
+    (lanes, closed): (&route::Lanes<'_>, &route::ClosedLanes),
     graph: &Graph,
     options: &Options,
     router: &mut BoundaryRoutes,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
+    let shells = &lanes.rects;
     let mut blocked = Vec::new();
     for fixed in [true, false] {
         for (id, wire) in wires.iter_mut().enumerate() {
@@ -493,6 +494,11 @@ fn reserve_shell_leads(
             if wire.flat() {
                 continue;
             }
+            let foreign = if options.strict_lane_routing {
+                closed.for_wire(wire, lanes.owners)
+            } else {
+                &[]
+            };
             for (end, marker) in [wire.spec.start_marker, wire.spec.end_marker]
                 .into_iter()
                 .enumerate()
@@ -515,21 +521,31 @@ fn reserve_shell_leads(
                 }
                 if !fixed {
                     let term = wire.ends[end];
-                    let lat = adj_sides(public.side);
-                    let len = if matches!(
-                        term,
+                    let preferred = Some(public.side);
+                    let opposite = Some(routes::opposite(public.side));
+                    let sides = match term {
+                        End::Lane {
+                            index,
+                            hint: PortSideHint::Auto,
+                            inward: false,
+                            ..
+                        } if !foreign.is_empty() => [
+                            preferred,
+                            opposite,
+                            (index == 0).then_some(lanes.axes.cross[0]),
+                            (index + 1 == shells.len()).then_some(lanes.axes.cross[1]),
+                        ],
                         End::Item {
                             child: None,
                             hint: PortSideHint::Auto,
                             ..
+                        } => {
+                            let [before, after] = adj_sides(public.side);
+                            [preferred, Some(before), Some(after), opposite]
                         }
-                    ) {
-                        4
-                    } else {
-                        1
+                        _ => [preferred, None, None, None],
                     };
-                    let sides = [public.side, lat[0], lat[1], routes::opposite(public.side)];
-                    for &side in &sides[..len] {
+                    for side in sides.into_iter().flatten() {
                         let Some((rect, span)) =
                             movable_span(term, side, marker, nodes, shells, graph, options)
                         else {
@@ -546,6 +562,16 @@ fn reserve_shell_leads(
                             id as u32,
                             (at, stem),
                             marker,
+                            &mut blocked,
+                            work,
+                        )?;
+                        let ordinary = blocked.len();
+                        BoundaryRoutes::block_foreign_contacts(
+                            (at, stem),
+                            marker,
+                            wire.spec.shaft_width,
+                            foreign.iter().map(|&lane| shells[lane].0),
+                            options,
                             &mut blocked,
                             work,
                         )?;
@@ -568,6 +594,9 @@ fn reserve_shell_leads(
                             };
                         } else if marker.length > 0.0
                             && marker.width > 0.0
+                            && blocked[ordinary..]
+                                .iter()
+                                .all(|&(lo, hi)| desired <= lo || desired >= hi)
                             && router.marker_clear(id as u32, (at, stem), marker, work)?
                         {
                             contact = Contact { at, side: stem };
@@ -790,7 +819,7 @@ fn finish_attempt(
         reserve_shell_leads(
             &mut wires,
             &drawing.nodes,
-            shells,
+            (&lane_geometry, closed),
             graph,
             options,
             &mut router,
@@ -923,9 +952,10 @@ fn finish_attempt(
         if required_exits
             && deferred[id]
             && !route::clears_closed_lanes(
-                &edge.points,
+                edge.points.iter().copied().map(point),
                 closed.for_wire(&w, lane_geometry.owners),
-                &lane_geometry,
+                &lane_geometry.rects,
+                w.spec.shaft_width * 0.5,
                 work,
             )?
         {

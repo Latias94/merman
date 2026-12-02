@@ -1,6 +1,6 @@
 //! Declarative end-wall apron routing and lateral margin planning for cross-lane edges.
 
-use super::route::{Lanes, runway};
+use super::route::{Lanes, clears_closed_lanes, runway};
 use super::scene::{LaneScene, Proposal, build_knots, fits_runway};
 use super::*;
 use crate::Spacing;
@@ -243,7 +243,7 @@ pub(super) struct ApronState<'a> {
     pub(super) current: &'a [[f64; 2]],
     pub(super) side_used: &'a [[usize; 2]],
     pub(super) can_retry: bool,
-    pub(super) required: bool,
+    pub(super) foreign: &'a [usize],
 }
 
 #[derive(Clone, Copy)]
@@ -566,8 +566,10 @@ struct Search<'a, 'scene> {
     slots: [usize; 2],
     axes: Axes,
     guards: [f64; 2],
-    half_cap: f64,
-    required: bool,
+    half_rail_ink: f64,
+    lateral_step: f64,
+    foreign: &'a [usize],
+    lanes: &'a Lanes<'a>,
 }
 
 fn try_pair(
@@ -584,8 +586,10 @@ fn try_pair(
         slots,
         axes,
         guards,
-        half_cap,
-        required,
+        half_rail_ink,
+        foreign,
+        lanes,
+        ..
     } = search;
     let (a, b) = (sg.rail_pt, tg.rail_pt);
     let (end_walls, corners) = match connection {
@@ -668,6 +672,15 @@ fn try_pair(
     }
     raw[count] = tg.contact.at;
     let points = &raw[..count + 1];
+    if !clears_closed_lanes(
+        points.iter().copied(),
+        foreign,
+        &lanes.rects,
+        wire.spec.shaft_width * 0.5,
+        work,
+    )? {
+        return Ok(());
+    }
     let mut ink = [sg.marker_fp, tg.marker_fp, None];
     let mut label = None;
     if let Some(sz) = wire.spec.label {
@@ -701,8 +714,8 @@ fn try_pair(
             break;
         }
         let sign = wall_sign(wall.side(axes));
-        let mut extent = sign * axes.along(at) + half_cap;
-        if required {
+        let mut extent = sign * axes.along(at) + half_rail_ink;
+        if !foreign.is_empty() {
             for bounds in ink.into_iter().flatten() {
                 let along = if axes.start.axis() == Axis::Vertical {
                     bounds.y
@@ -741,6 +754,7 @@ fn flexible_gates(
         slots,
         axes,
         guards,
+        lateral_step: edge,
         ..
     } = search;
     let slot = slots[end];
@@ -748,7 +762,6 @@ fn flexible_gates(
     let lane = lanes.owners[slot];
     let shell = lanes.rects[lane].0;
     let marker = [wire.spec.start_marker, wire.spec.end_marker][end];
-    let edge = scene.spacing.edge.max(1.0);
     let pitch = scene.spacing.port_pitch.max(edge);
     let mut result = Vec::new();
     for (side, kind) in [
@@ -886,12 +899,7 @@ fn search_outer_tracks(
 ) -> LayoutResult<()> {
     for wall in ApronWall::ALL {
         let side = wall.side(lanes.axes);
-        let pitch = search
-            .scene
-            .spacing
-            .port_pitch
-            .max(search.scene.spacing.edge)
-            .max(1.0);
+        let pitch = search.scene.spacing.port_pitch.max(search.lateral_step);
         for extra in [0.0, pitch] {
             let rail = finite(rails[wall.index()] + wall_sign(side) * extra)?;
             let source = flexible_gates(search, (lanes, options), (0, side, rail), work)?;
@@ -927,7 +935,7 @@ fn search_perimeter(
 ) -> LayoutResult<()> {
     let axes = lanes.axes;
     let spacing = search.scene.spacing;
-    let pitch = spacing.port_pitch.max(spacing.edge).max(1.0);
+    let pitch = spacing.port_pitch.max(search.lateral_step);
     let bank_sides = [lanes.rects[0].0, lanes.rects[lanes.rects.len() - 1].0];
     let sides = axes.cross.map(wall_sign);
     let outer_track = |side: usize| {
@@ -998,16 +1006,25 @@ pub(super) fn route_apron(
         current: current_margins,
         side_used,
         can_retry,
-        required,
+        foreign,
     } = state;
+    let required = !foreign.is_empty();
     let axes = lanes.axes;
     let rects = slots.map(|s| scene.nodes[s]);
     let shells = slots.map(|s| lanes.rects[lanes.owners[s]].0);
-    let edge_step = scene.spacing.edge.max(1.0);
-    let half_cap = wire
+    let edge_gap = scene.spacing.edge.max(1.0);
+    // Standard shafts already fit within the lane edge gap. A wider shaft needs
+    // the additional half-width at each exterior rail and more inset on side tracks.
+    let edge_step = if required {
+        edge_gap.max(wire.spec.shaft_width)
+    } else {
+        edge_gap
+    };
+    let half_rail_ink = wire
         .spec
         .label
-        .map_or(0.0, |sz| depth(axes.start, sz) * 0.5);
+        .map_or(0.0, |sz| depth(axes.start, sz) * 0.5)
+        .max((edge_step - edge_gap) * 0.5);
     let runways = wire.spec.marker_runways();
     let guards = [
         runway(runways[0], scene.spacing)?,
@@ -1024,8 +1041,10 @@ pub(super) fn route_apron(
         slots,
         axes,
         guards,
-        half_cap,
-        required,
+        half_rail_ink,
+        lateral_step: edge_step,
+        foreign,
+        lanes,
     };
     let mut cached_gates: [[[Option<ValidatedGate>; APRON_GATES.len()]; 2]; 2] =
         [[[None; APRON_GATES.len()]; 2]; 2];
@@ -1046,10 +1065,11 @@ pub(super) fn route_apron(
         let apron_side = wall.side(axes);
         let sign = wall_sign(apron_side);
         let wall_coord = axes.along(face(shells[0], apron_side, 0.0));
-        let base = finite(wall_coord + sign * (edge_step + half_cap).max(lead + 1.0))?;
+        let rail_pitch = edge_gap + half_rail_ink;
+        let base = finite(wall_coord + sign * rail_pitch.max(lead + 1.0))?;
         let rail = match tracks.ends[wall_idx] {
             Some(prev) => {
-                let shifted = finite(prev + sign * (edge_step + half_cap))?;
+                let shifted = finite(prev + sign * rail_pitch)?;
                 if sign < 0.0 {
                     shifted.min(base)
                 } else {

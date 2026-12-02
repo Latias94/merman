@@ -945,6 +945,145 @@ Rel(a,c,"")
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn c4_shoal_grows_a_framed_card_to_seat_nine_relations() {
+    use std::fmt::Write as _;
+
+    let mut source = String::from(
+        r#"---
+config:
+  layout: shoal
+  look: classic
+  c4:
+    width: 1
+    c4ShapePadding: 0
+    systemFontSize: 7
+---
+C4Context
+UpdateLayoutConfig($c4ShapeInRow="24")
+"#,
+    );
+    for card in "abcdjefghi".chars() {
+        let shape = if card == 'j' {
+            r#", $shape="component""#
+        } else {
+            ""
+        };
+        writeln!(source, "System({card}, \"{card}\"{shape})").unwrap();
+    }
+    for target in 'a'..='i' {
+        writeln!(source, "Rel(j,{target},\"\")").unwrap();
+    }
+    let (layout, svg) = studio_shoal_c4(&source);
+    assert_eq!(layout.rels.len(), 9);
+    for (index, rel) in layout.rels.iter().enumerate() {
+        assert_eq!(rel.from, "j");
+        assert!(layout.rels[..index].iter().all(|earlier| {
+            (rel.start_point.x - earlier.start_point.x)
+                .hypot(rel.start_point.y - earlier.start_point.y)
+                >= 8.0 - 1e-6
+        }));
+    }
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    assert_eq!(
+        doc.descendants()
+            .filter(
+                |e| e.attribute("data-et") == Some("edge") && e.attribute("marker-end").is_some()
+            )
+            .count(),
+        9
+    );
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn c4_shoal_separates_dense_short_card_routes_in_both_declaration_orders() {
+    use kurbo::{BezPath, PathSeg};
+    use std::fmt::Write as _;
+
+    let prefix = r#"---
+config:
+  layout: shoal
+  look: classic
+  c4:
+    c4ShapePadding: 0
+    systemFontSize: 8
+---
+C4Context
+UpdateLayoutConfig($c4ShapeInRow="4")
+System(a, "a")
+System(b, "b")
+System(c, "c")
+System(d, "d")
+"#;
+    let mut edges = [
+        ('a', 'c'),
+        ('a', 'b'),
+        ('c', 'b'),
+        ('a', 'd'),
+        ('b', 'a'),
+        ('b', 'd'),
+        ('d', 'a'),
+        ('c', 'a'),
+        ('b', 'c'),
+    ];
+    for _ in 0..2 {
+        let mut source = prefix.to_owned();
+        for (a, b) in edges {
+            writeln!(source, "BiRel({a},{b},\"\")").unwrap();
+        }
+        let (layout, svg) = studio_shoal_c4(&source);
+        assert_eq!(layout.rels.len(), edges.len());
+        for (rel, (a, b)) in layout.rels.iter().zip(edges) {
+            assert_eq!((&rel.from, &rel.to), (&a.to_string(), &b.to_string()));
+        }
+        let row_y = layout.shapes[0].y;
+        assert!(
+            layout
+                .shapes
+                .iter()
+                .all(|card| (card.y - row_y).abs() < 1e-6)
+        );
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let mut occupied = Vec::<(usize, f64, f64, f64)>::new();
+        let paths: Vec<_> = doc
+            .descendants()
+            .filter(|node| node.attribute("data-et") == Some("edge"))
+            .collect();
+        assert_eq!(paths.len(), edges.len());
+        for path in paths {
+            assert!(path.attribute("marker-start").is_some());
+            assert!(path.attribute("marker-end").is_some());
+            let path = BezPath::from_svg(path.attribute("d").unwrap()).unwrap();
+            let mut runs = Vec::new();
+            for segment in path.segments() {
+                let PathSeg::Line(line) = segment else {
+                    continue;
+                };
+                let (axis, fixed, a, b) = if line.p0.y == line.p1.y {
+                    (0, line.p0.y, line.p0.x, line.p1.x)
+                } else {
+                    assert_eq!(line.p0.x, line.p1.x, "diagonal shaft run");
+                    (1, line.p0.x, line.p0.y, line.p1.y)
+                };
+                let (lo, hi) = (a.min(b), a.max(b));
+                for &(other_axis, other_fixed, other_lo, other_hi) in &occupied {
+                    if axis == other_axis {
+                        let overlap = hi.min(other_hi) - lo.max(other_lo);
+                        let gap = (fixed - other_fixed).abs();
+                        assert!(overlap < 12.0 || gap >= 8.0 - 1e-6, "parallel gap {gap}");
+                        assert!(overlap <= 1e-6 || gap > 1e-6, "shared shaft segment");
+                    }
+                }
+                runs.push((axis, fixed, lo, hi));
+            }
+            occupied.extend(runs);
+        }
+        edges.reverse();
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn c4_shoal_grows_an_intrinsic_card_to_seat_twelve_marked_relations() {
     use std::fmt::Write as _;
 

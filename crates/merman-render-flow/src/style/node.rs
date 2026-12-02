@@ -30,6 +30,42 @@ use crate::{
 #[cfg(feature = "layout-shoal")]
 use crate::{node_body::RectangleStyle, theme::FlowchartPreparedTheme};
 
+#[cfg(feature = "canonical-edge-paint")]
+pub(crate) mod stroke;
+
+pub(crate) fn node_wrapper_class_base(shape: &str) -> &'static str {
+    if shape == "imageSquare" {
+        "image-shape default"
+    } else if shape.starts_with("icon") {
+        "icon-shape default"
+    } else {
+        "node default"
+    }
+}
+
+pub(crate) fn node_wrapper_class_for_look(base: &str, hand_drawn: bool) -> &str {
+    if hand_drawn {
+        match base {
+            "node default" => "rough-node default",
+            "node" => "rough-node",
+            _ => base,
+        }
+    } else {
+        base
+    }
+}
+
+pub(crate) fn node_wrapper_assigned_classes<'a>(
+    shape: &str,
+    classes: &'a [String],
+) -> &'a [String] {
+    // The start/stop writers consume their source style separately from the wrapper.
+    match shape {
+        "sm-circ" | "small-circle" | "start" | "fr-circ" | "framed-circle" | "stop" => &[],
+        _ => classes,
+    }
+}
+
 #[derive(Debug)]
 pub struct PreparedNodeTerminal {
     pub source_text_style: Arc<FlowchartNodeSourceTypography>,
@@ -228,74 +264,6 @@ fn native_rectangle_radius(
         Some(FlowchartShape::Process | FlowchartShape::RoundedRectangle)
     ) && !source_owns_radius)
         .then_some(native_radius as f32)
-}
-
-#[cfg(feature = "layout-shoal")]
-#[derive(Default)]
-pub(crate) struct NodeStrokeSources {
-    width: Option<(Option<f64>, bool)>,
-    hidden: Option<(bool, bool)>,
-    join: Option<(kurbo::Join, bool)>,
-    miter_limit: Option<(f64, bool)>,
-}
-
-#[cfg(feature = "layout-shoal")]
-impl NodeStrokeSources {
-    pub(crate) fn observe(&mut self, declaration: &mermaid_style::ParsedStyleDeclaration<'_>) {
-        fn set<T>(slot: &mut Option<(T, bool)>, value: T, important: bool) {
-            if slot
-                .as_ref()
-                .is_none_or(|(_, previous)| style_priority_can_replace(*previous, || important))
-            {
-                *slot = Some((value, important));
-            }
-        }
-
-        let important = declaration.important();
-        let value = declaration.value();
-        match declaration.property() {
-            "stroke-width" => set(
-                &mut self.width,
-                declaration.analysis().absolute_length_or_number_px(),
-                important,
-            ),
-            "stroke" => set(
-                &mut self.hidden,
-                value.eq_ignore_ascii_case("none"),
-                important,
-            ),
-            "stroke-linejoin" => set(
-                &mut self.join,
-                match value {
-                    "round" => kurbo::Join::Round,
-                    "bevel" => kurbo::Join::Bevel,
-                    _ => kurbo::Join::Miter,
-                },
-                important,
-            ),
-            "stroke-miterlimit" => {
-                if let Some(limit) = declaration.svg_number_or_px().filter(|limit| *limit >= 1.0) {
-                    set(&mut self.miter_limit, limit, important);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    pub(crate) fn pen(self) -> Option<kurbo::Stroke> {
-        let width = self.width?.0?;
-        if width == 0.0
-            || width > f64::from(f32::MAX)
-            || self.hidden.is_some_and(|(hidden, _)| hidden)
-        {
-            return None;
-        }
-        Some(
-            kurbo::Stroke::new(width)
-                .with_join(self.join.map_or(kurbo::Join::Miter, |(join, _)| join))
-                .with_miter_limit(self.miter_limit.map_or(4.0, |(limit, _)| limit)),
-        )
-    }
 }
 
 #[cfg(feature = "layout-shoal")]

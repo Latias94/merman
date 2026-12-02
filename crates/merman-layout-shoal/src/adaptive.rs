@@ -10,6 +10,24 @@ use crate::{
 };
 use std::rc::Rc;
 
+pub(crate) fn painted_width(
+    graph: &Graph,
+    drawing: &LayoutOutput,
+    work: &mut Work<'_>,
+) -> LayoutResult<f64> {
+    let outsets = &graph.fit_width_node_outsets;
+    if outsets.is_empty() {
+        return Ok(drawing.bounds.width);
+    }
+    work.charge(outsets.len())?;
+    let width = crate::geom::width_with_node_outsets(drawing.bounds.width, &drawing.nodes, outsets);
+    if width.is_finite() {
+        Ok(width)
+    } else {
+        Err(LayoutError::InvalidInput("non-finite painted layout width"))
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct WidthTrial {
     options: Options,
@@ -72,7 +90,7 @@ struct WidthSolution {
 }
 
 enum WidthDrawing {
-    Flat(LayoutOutput),
+    Flat(LayoutOutput, f64),
     Compound {
         drawing: compound::Prepared,
         topology: Rc<Topology>,
@@ -81,9 +99,14 @@ enum WidthDrawing {
 }
 
 impl WidthDrawing {
+    fn flat(drawing: LayoutOutput, graph: &Graph, work: &mut Work<'_>) -> LayoutResult<Self> {
+        let width = painted_width(graph, &drawing, work)?;
+        Ok(Self::Flat(drawing, width))
+    }
+
     fn width(&self) -> CandidateWidth {
         match self {
-            Self::Flat(drawing) => CandidateWidth::Actual(drawing.bounds.width),
+            Self::Flat(_, width) => CandidateWidth::Actual(*width),
             Self::Compound { drawing, .. } => drawing.width(),
         }
     }
@@ -103,7 +126,7 @@ impl WidthDrawing {
         work: &mut Work<'_>,
     ) -> LayoutResult<Self> {
         match self {
-            Self::Flat(drawing) => Ok(Self::Flat(drawing)),
+            Self::Flat(..) => Ok(self),
             Self::Compound {
                 drawing,
                 topology,
@@ -284,7 +307,7 @@ pub(crate) fn run(
         ..
     } = candidates(graph, options, expanded, work)?;
     let drawing = match drawing {
-        WidthDrawing::Flat(drawing) => Solved::flat_with_crossings(drawing, false),
+        WidthDrawing::Flat(drawing, _) => Solved::flat_with_crossings(drawing, false),
         WidthDrawing::Compound {
             drawing,
             topology,
@@ -317,6 +340,18 @@ fn candidates(
         unreachable!()
     };
     validate::options(options)?;
+    let outsets = &graph.fit_width_node_outsets;
+    if !outsets.is_empty() {
+        work.charge(outsets.len())?;
+        if outsets.len() != graph.nodes.len()
+            || !outsets
+                .iter()
+                .flatten()
+                .all(|&value| value.is_finite() && value >= 0.0)
+        {
+            return Err(LayoutError::InvalidInput("invalid FitWidth node outsets"));
+        }
+    }
     let mut wrapped = *options;
     wrapped.packing = PackingPolicy::FitWidth { max_width };
     let original = WidthTrial {
@@ -355,10 +390,10 @@ fn candidates(
                     order,
                     work,
                 )
-                .map(WidthDrawing::Flat)
+                .and_then(|drawing| WidthDrawing::flat(drawing, graph, work))
             } else {
                 flat::run_with_detail(graph, options, expanded, LayoutDetail::Geometry, work)
-                    .map(WidthDrawing::Flat)
+                    .and_then(|drawing| WidthDrawing::flat(drawing, graph, work))
             }
         })
     };
@@ -847,21 +882,23 @@ fn try_fold(
         )
     });
     match candidate {
-        Ok((Some(drawing), editor_choice))
+        Ok((Some(drawing), editor_choice)) => {
+            let width = painted_width(graph, &drawing, work)?;
             if best
                 .drawing
                 .actual_width()
-                .is_none_or(|best_w| drawing.bounds.width < best_w) =>
-        {
-            *best = WidthSolution {
-                drawing: WidthDrawing::Flat(drawing),
-                trial: WidthTrial {
-                    fold_at: Some(max_width),
-                    ..trial
-                },
-                editor_choice,
-                priority: best.priority,
-            };
+                .is_none_or(|best_w| width < best_w)
+            {
+                *best = WidthSolution {
+                    drawing: WidthDrawing::Flat(drawing, width),
+                    trial: WidthTrial {
+                        fold_at: Some(max_width),
+                        ..trial
+                    },
+                    editor_choice,
+                    priority: best.priority,
+                };
+            }
         }
         Ok(_) | Err(LayoutError::InvalidInput(_)) => {}
         Err(error) => return Err(error),
@@ -996,6 +1033,7 @@ pub(super) fn copy_graph(graph: &Graph, work: &mut Work<'_>) -> LayoutResult<Gra
             copy(&graph.rank_constraints, work)?
         },
         lane_order: copy(&graph.lane_order, work)?,
+        fit_width_node_outsets: copy(&graph.fit_width_node_outsets, work)?,
     })
 }
 

@@ -876,6 +876,13 @@ struct CaptionGap {
     minimum: f64,
 }
 
+#[derive(Clone, Copy)]
+struct TrackGap {
+    from: usize,
+    minimum: f64,
+    insets: [f64; 2],
+}
+
 fn size_on(size: Size, axis: usize) -> f64 {
     [size.width, size.height][axis]
 }
@@ -1025,9 +1032,9 @@ impl GridEnv<'_> {
             if axis == 1 && !scope.caption_edges.is_empty() {
                 let content = [base[first], base[last + 1] - gap];
                 let frame_height = content[1] - content[0] + cur[0] + cur[1];
-                let bottom_inset = cur[1];
                 let clearance = self.metrics.label_clearance();
                 let mut title_band = [0.0; 2];
+                let mut loop_stack = 0.0;
                 if let Some(title) = group.title {
                     title_band[usize::from(!is_top_title(group.title_position))] =
                         self.metrics.title_inset() + title.height;
@@ -1036,9 +1043,8 @@ impl GridEnv<'_> {
                     work.visit(1)?;
                     let half = caption.height / 2.0 + clearance;
                     if caption.ends[0] == caption.ends[1] && 2.0 * half > frame_height {
-                        // An oversized loop caption can use the detached seat near the bottom
-                        // of its scope. Leave a full caption band below the existing content.
-                        cur[1] = cur[1].max(bottom_inset + caption.height + clearance + margin);
+                        // The detached seats for oversized loop captions share the bottom band.
+                        loop_stack += caption.height + clearance;
                         continue;
                     }
                     // A horizontal run can seat its caption inline at the row baseline.
@@ -1063,6 +1069,9 @@ impl GridEnv<'_> {
                         cur[0] = cur[0].max(content[0] - y + half + title_band[0]);
                         cur[1] = cur[1].max(y - content[1] + half + title_band[1]);
                     }
+                }
+                if loop_stack > 0.0 {
+                    cur[1] += loop_stack + margin;
                 }
             }
             let header = if axis == 0
@@ -1126,7 +1135,7 @@ impl GridEnv<'_> {
         }
         let mut incoming = if compact || !captions.is_empty() {
             work.charge(tracks.len())?;
-            filled(tracks.len(), Vec::<(usize, f64)>::new())?
+            filled(tracks.len(), Vec::<TrackGap>::new())?
         } else {
             Vec::new()
         };
@@ -1139,9 +1148,14 @@ impl GridEnv<'_> {
             let [near, far] = req.neighbors;
             let (end, start) = (covered[near][1], covered[far][0]);
             if end < start {
+                let insets = [inset(near, 1), inset(far, 0)];
                 push(
                     &mut incoming[start],
-                    (end, req.minimum + inset(near, 1) + inset(far, 0)),
+                    TrackGap {
+                        from: end,
+                        minimum: req.minimum + insets[0] + insets[1],
+                        insets,
+                    },
                 )?;
             }
         }
@@ -1161,12 +1175,14 @@ impl GridEnv<'_> {
                         if left < nodes && right < nodes {
                             return Ok(());
                         }
+                        let insets = [inset(left, 1), inset(right, 0)];
                         push(
                             &mut incoming[covered[right][0]],
-                            (
-                                covered[left][1],
-                                gap.max(group_gap + inset(left, 1) + inset(right, 0)),
-                            ),
+                            TrackGap {
+                                from: covered[left][1],
+                                minimum: gap.max(group_gap + insets[0] + insets[1]),
+                                insets,
+                            },
                         )
                     },
                     work,
@@ -1191,20 +1207,28 @@ impl GridEnv<'_> {
             });
             if let Some(sources) = incoming.get(index) {
                 work.visit(sources.len())?;
-                for &(src, clear) in sources {
-                    start = start.max(tracks[src].end() + clear);
+                for req in sources {
+                    start = start.max(tracks[req.from].end() + req.minimum);
+                }
+                // Caption requests exceed a spacing minimum, and compact group neighbors
+                // require group_gap > 0. Their insets can round that clearance away.
+                work.visit(sources.len())?;
+                for req in sources {
+                    if start - req.insets[1] <= tracks[req.from].end() + req.insets[0] {
+                        return Err(PRECISION);
+                    }
                 }
             }
             if let Some(prev) = previous {
-                if gap > 0.0 && start <= prev.end() {
+                let (end, next) = if compact {
+                    (prev.end(), start)
+                } else {
+                    (prev.end() + prev.after, start - t.before)
+                };
+                if gap > 0.0 && next <= end {
                     return Err(PRECISION);
                 }
-                let gutter = if compact {
-                    prev.end().midpoint(start)
-                } else {
-                    (prev.end() + prev.after).midpoint(start - t.before)
-                };
-                gutters.push(gutter);
+                gutters.push(end.midpoint(next));
             }
             tracks[index].start = start;
             cursor = tracks[index].end() + gap;
@@ -1485,6 +1509,9 @@ pub(super) fn fit(
                 .checked_add(geometry.groups.len())
                 .ok_or(WorkError::ArithmeticOverflow)?,
         )?;
+        for edge in &geometry.edges {
+            work.visit(edge.points.len().saturating_add(1))?;
+        }
         let painted = painted_width(geometry);
         if !painted.is_finite() || painted < raw {
             return Err(PRECISION);

@@ -96,26 +96,33 @@ impl ClosedLanes {
 }
 
 pub(super) fn clears_closed_lanes(
-    points: &[crate::RoutePoint],
+    points: impl IntoIterator<Item = Point>,
     foreign: &[usize],
-    lanes: &Lanes<'_>,
+    shells: &[(Rect, Option<Point>)],
+    half_stroke: f64,
     work: &mut Work<'_>,
 ) -> LayoutResult<bool> {
     let (Some(&first), Some(&last)) = (foreign.first(), foreign.last()) else {
         return Ok(true);
     };
-    let bank = Bounds::of(lanes.rects[first].0).union(Bounds::of(lanes.rects[last].0));
-    for pair in points.windows(2) {
+    let bank = Bounds::of(shells[first].0).union(Bounds::of(shells[last].0));
+    let mut points = points.into_iter();
+    let Some(mut from) = points.next() else {
+        return Ok(true);
+    };
+    for to in points {
         work.visit(1)?;
-        let [a, b] = [point(pair[0]), point(pair[1])];
-        if Bounds::between(a, b).overlaps_strictly(bank) {
+        let ink = inflate(Bounds::between(from, to), half_stroke);
+        if ink.overlaps_strictly(bank) {
             for &lane in foreign {
                 work.visit(1)?;
-                if fit_title::blocks(lanes.rects[lane].0, a, b) {
+                let bounds = Bounds::of(shells[lane].0);
+                if bounds.has_area() && ink.overlaps_strictly(bounds) {
                     return Ok(false);
                 }
             }
         }
+        from = to;
     }
     Ok(true)
 }
@@ -525,7 +532,11 @@ pub(super) fn improve(
                         current: current_margins,
                         side_used: &side_used,
                         can_retry: can_retry && interior.is_none(),
-                        required: required_exits && needs_exit,
+                        foreign: if required_exits && needs_exit {
+                            closed.for_wire(wire, lanes.owners)
+                        } else {
+                            &[]
+                        },
                     },
                     work,
                 )?;

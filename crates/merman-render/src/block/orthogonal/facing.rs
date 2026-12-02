@@ -53,6 +53,7 @@ pub(super) fn place(
         facing.push(lane);
     }
     for (&placement, facing) in placements.iter().zip(facing) {
+        let clearance = clearance.for_stroke(placement.stroke_width);
         let occurrence = placement.occurrence;
         let edge = &model.edges[occurrence];
         let label = layout.edges[placement.index].label.as_ref();

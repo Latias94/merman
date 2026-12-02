@@ -76,6 +76,19 @@ pub struct BlockTypographyThemePlan {
 
 impl BlockTypographyThemePlan {
     #[doc(hidden)]
+    pub fn default_node_stroke_width(&self) -> f64 {
+        self.native.as_ref().map_or_else(
+            || {
+                self.css_binding
+                    .edge_stroke_width_px
+                    .map(f64::abs)
+                    .unwrap_or(1.0)
+            },
+            |style| style.form.stroke_width,
+        )
+    }
+
+    #[doc(hidden)]
     pub fn edge_marker_theme(&self) -> BlockEdgeMarkerTheme {
         self.native
             .as_ref()

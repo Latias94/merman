@@ -97,19 +97,19 @@ fn include_paint(bounds: DiagramBounds, paint: Option<Bounds>) -> DiagramBounds 
     )
 }
 
-/// Horizontal viewport allowance for native Shoal geometry, measured outside its layout bounds.
+/// Horizontal viewport allowances for native Shoal geometry outside its layout bounds.
 ///
-/// `stroke_outset` includes the furthest authored node or connector stroke.
+/// The connector allowance is shared. Authored node strokes are accounted for at their
+/// positions in each candidate.
 #[cfg(feature = "layout-shoal")]
 #[doc(hidden)]
-pub fn shoal_viewport_x_outset(
+pub fn shoal_viewport_x_insets(
     theme: &crate::theme::FlowchartPreparedTheme,
-    canvas_padding: f64,
     diagram_padding: f64,
     stroke_outset: f64,
-) -> f64 {
+) -> [f64; 2] {
     let Some(native) = theme.native.as_ref() else {
-        return 0.0;
+        return [0.0; 2];
     };
     let depth =
         merman_render_core::theme_svg::elevation::bounds(&native.elevation, kurbo::Rect::ZERO);
@@ -125,7 +125,7 @@ pub fn shoal_viewport_x_outset(
             (diagram_padding + depth).max(stroke)
         }
     };
-    canvas_padding + side(-depth.x0).midpoint(side(depth.x1))
+    [side(-depth.x0), side(depth.x1)]
 }
 
 fn flowchart_root_bounds(

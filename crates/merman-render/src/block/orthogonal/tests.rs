@@ -747,58 +747,91 @@ fn assert_enclosing_terminals(
 
 #[test]
 fn cramped_grid_edges_keep_original_points_and_displace_colliding_captions() {
+    let grid = "block-beta\n  columns 4\n  B1 B2 B3 B4\n  B5 A B6 B7\n  B8 B9 B10 B11\n";
+    let adjacent =
+        format!("---\nconfig: {{layout: shoal}}\n---\n{grid}  A -- \"long cross label\" --> B6\n");
+    let (model, mut layout, typography, meter) = placed(&adjacent);
+    let original_label = layout.edges[0].label.clone().unwrap();
+    let original_points = serde_json::to_value(&layout.edges[0].points).unwrap();
+    let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+    assert!(matches!(routes.as_slice(), [None]));
+    assert_eq!(
+        serde_json::to_value(&layout.edges[0].points).unwrap(),
+        original_points,
+    );
+    let displaced = layout.edges[0].label.as_ref().unwrap();
+    assert_ne!(displaced.y, original_label.y);
+    assert_eq!(
+        (displaced.width, displaced.height),
+        (original_label.width, original_label.height),
+    );
+    assert!(
+        layout
+            .shape_geometries
+            .iter()
+            .all(|shape| { !intersects(label_box(displaced), shape_box(shape)) })
+    );
+
     let studio = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, Some(Appearance::Dark))
         .unwrap();
-    for (config, edge, theme, labeled) in [
-        ("", "A -- \"long cross label\" --> B7", None, true),
+    for (config, edge, theme) in [
+        ("", "A -- \"long cross label\" --> B7", None),
         (
             "  block: {padding: 4}\n",
             "A --> B7",
             Some(studio.family("block")),
-            false,
         ),
         (
             "  block: {padding: 0}\n",
             "A --> B7",
             Some(studio.family("block")),
-            false,
         ),
     ] {
-        let source = format!(
-            "---\nconfig:\n  layout: shoal\n{config}---\nblock-beta\n  columns 4\n  B1 B2 B3 B4\n  B5 A B6 B7\n  B8 B9 B10 B11\n  {edge}\n"
-        );
-        let (model, mut layout, typography, meter) = placed_with_theme(&source, theme);
-        let original_edges = layout.edges.clone();
-        let original = serde_json::to_value(&layout.edges).unwrap();
+        let source = format!("---\nconfig:\n  layout: shoal\n{config}---\n{grid}  {edge}\n");
+        // The skipped card blocks the grid path. The normal Shoal placement
+        // reserves a row gutter wide enough for an obstacle-clear detour.
+        let (model, mut layout, typography, meter) = placed_with_spacing(&source, theme, true);
+        let original = layout.edges[0].label.clone();
         let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
-        assert!(matches!(routes.as_slice(), [None]));
-        assert_eq!(
-            serde_json::to_value(&layout.edges[0].points).unwrap(),
-            serde_json::to_value(&original_edges[0].points).unwrap(),
-        );
-        if labeled {
+        let route = routes[0].as_ref().expect("blocked edge needs a detour");
+        let clearance = 4.0 + edge_stroke_width(&model.edges[0], &typography) / 2.0;
+        for shape in layout
+            .shape_geometries
+            .iter()
+            .filter(|shape| shape.id != "A" && shape.id != "B7")
+        {
+            assert_shaft_clears_body(&route.path, shape_box(shape), clearance);
+        }
+        if let Some(original_label) = original {
             let displaced = layout.edges[0]
                 .label
                 .as_ref()
-                .expect("fallback edge preserves its caption");
-            let original_label = original_edges[0].label.as_ref().unwrap();
+                .expect("detour keeps its caption");
             assert_eq!(
                 (displaced.width, displaced.height),
                 (original_label.width, original_label.height),
             );
-            let caption = label_box(displaced);
-            for shape in &layout.shape_geometries {
-                let body = shape_box(shape);
-                assert!(
-                    !intersects(caption, body),
-                    "displaced fallback caption {caption:?} still overlaps node {} {body:?}",
-                    shape.id
-                );
-            }
-        } else {
-            assert_eq!(serde_json::to_value(&layout.edges).unwrap(), original);
+            assert!(
+                layout
+                    .shape_geometries
+                    .iter()
+                    .all(|shape| { !intersects(label_box(displaced), shape_box(shape)) })
+            );
         }
+    }
+}
+
+fn assert_shaft_clears_body(path: &str, body: Rect, clearance: f64) {
+    let halo = body.inflate(clearance, clearance);
+    let shaft = BezPath::from_svg(path).unwrap();
+    let mut segments = shaft.segments().peekable();
+    assert!(segments.peek().is_some(), "empty shaft");
+    for segment in segments {
+        assert!(
+            !intersects(segment.bounding_box(), halo),
+            "shaft {path} enters required clearance {halo:?}",
+        );
     }
 }
 
@@ -2760,9 +2793,14 @@ block-beta
         for label in edge_labels {
             source.push_str(&format!("  A -- \"{label}\" --> B\n"));
         }
-        for elastic in [true, false] {
-            let (model, mut layout, typography, meter) =
-                placed_with_spacing(&source, None, elastic);
+        // A fixed grid can have the same collapsed seams, provided the authored
+        // face spans already have room for the incoming markers.
+        let fixed = source.replace(
+            "  A X B\n",
+            "  A[\"Starting block\"] X B[\"Finishing block\"]\n",
+        );
+        for (source, elastic) in [(source.as_str(), true), (fixed.as_str(), false)] {
+            let (model, mut layout, typography, meter) = placed_with_spacing(source, None, elastic);
             let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
             assert_eq!(routes.len(), edge_labels.len());
             assert_eq!(layout.edges.len(), edge_labels.len());
@@ -2771,8 +2809,17 @@ block-beta
                 .iter()
                 .map(|shape| (shape.id.as_str(), shape_box(shape)))
                 .collect();
+            let middle = node_boxes.iter().find(|&&(id, _)| id == "X").unwrap().1;
             let mut caption_boxes = Vec::new();
+            let mut painted_routes = HashSet::default();
             for (index, edge) in layout.edges.iter().enumerate() {
+                let route = routes[index].as_ref().expect("each edge needs a detour");
+                assert!(
+                    painted_routes.insert(route.path.as_str()),
+                    "duplicate shaft"
+                );
+                let clearance = 4.0;
+                assert_shaft_clears_body(&route.path, middle, clearance);
                 let label = edge.label.as_ref().expect("every edge keeps its label");
                 let caption = label_box(label);
                 for &(node_id, body) in &node_boxes {
@@ -2798,7 +2845,7 @@ block-beta
             // caption at its obstacle-free coordinates.
             if elastic && edge_labels.len() == 5 {
                 let presentation = MermaidEngine::new()
-                    .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+                    .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
                     .unwrap()
                     .unwrap()
                     .into_presentation();
@@ -2819,9 +2866,18 @@ block-beta
                     )
                     .unwrap();
                 let svg = rendered.svg();
-                assert_eq!(svg.matches(r#"data-edge="true""#).count(), 5);
                 assert_eq!(svg.matches(r#"<g class="edgeLabel""#).count(), 5);
-                let middle = node_boxes.iter().find(|&&(id, _)| id == "X").unwrap().1;
+                let document = roxmltree::Document::parse(svg).unwrap();
+                let shafts: Vec<_> = document
+                    .descendants()
+                    .filter(|node| {
+                        node.has_tag_name("path") && node.attribute("data-edge") == Some("true")
+                    })
+                    .collect();
+                assert_eq!(shafts.len(), 5);
+                for shaft in shafts {
+                    assert_shaft_clears_body(shaft.attribute("d").unwrap(), middle, 4.0);
+                }
                 for label in layout.edges.iter().map(|edge| edge.label.as_ref().unwrap()) {
                     let translate = format!(
                         r#"<g class="edgeLabel" transform="translate({}, {})">"#,

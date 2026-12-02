@@ -29,6 +29,7 @@ pub struct Constraints<'a> {
     pub edge_ports: &'a [(shoal::PortSideHint, shoal::PortSideHint)],
     /// Shaft footprints in measured edge order, when the family reserves them at ports.
     pub edge_shaft_widths: &'a [f64],
+    pub fit_width_node_outsets: &'a [[f64; 2]],
     /// Rank-only relations in the measured graph's node and group index space.
     pub rank_constraints: &'a [shoal::RankConstraint],
     pub group_packing: &'a [GroupPackingHint],
@@ -118,6 +119,10 @@ pub fn project_input(
         }
         Ok(spec)
     })?;
+    let outsets = placement.constraints.fit_width_node_outsets;
+    if !outsets.is_empty() {
+        graph.fit_width_node_outsets = project_rows(outsets.iter().copied(), work, Ok)?;
+    }
     work.charge_adapter(placement.constraints.flow_relative_nodes.len())?;
     for &(index, axis) in placement.constraints.flow_relative_nodes {
         let node = graph

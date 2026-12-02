@@ -522,6 +522,178 @@ fn shoal_fit_width_reserves_authored_node_strokes_at_381px() {
 
 #[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
 #[test]
+fn shoal_fit_width_contains_strokes_from_the_nodes_selector() {
+    use merman_render::{LayoutAdaptation, theme::NativeTheme};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
+
+    let parsed = parse(
+        "---\nconfig: {layout: shoal, look: neo, htmlLabels: false}\n---\n\
+         flowchart TB\nA[Alpha]\nB[Beta]\nC[Gamma]\nclassDef nodes stroke-width:48px\n",
+    );
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let options = LayoutOptions::headless_svg_defaults()
+        .with_adaptation(LayoutAdaptation::FitWidth)
+        .with_container_size(381.0, 600.0);
+    let artifact = family::prepare(&parsed, &options, session).unwrap();
+    let observation = artifact.layout_adaptation().unwrap();
+    let svg = artifact
+        .render_svg(&Default::default(), &Default::default())
+        .unwrap();
+    assert!(
+        svg.svg()
+            .contains(".nodes rect{stroke-width:48px!important;}")
+    );
+    let doc = roxmltree::Document::parse(svg.svg()).unwrap();
+    let viewport = doc
+        .root_element()
+        .attribute("viewBox")
+        .unwrap()
+        .parse::<svgtypes::ViewBox>()
+        .unwrap();
+    assert!(
+        viewport.w <= 381.0 && !observation.overflowed(),
+        "{observation:?}"
+    );
+    assert!(viewport.w <= observation.actual_width() + 1e-6);
+
+    let mut bodies = 0;
+    for node in doc
+        .descendants()
+        .filter(|node| node.attribute("data-et") == Some("node"))
+    {
+        let translate = node
+            .attribute("transform")
+            .unwrap()
+            .parse::<svgtypes::Transform>()
+            .unwrap();
+        let body = node
+            .children()
+            .find(|child| child.has_tag_name("rect"))
+            .unwrap();
+        let dimension = |name| body.attribute(name).unwrap().parse::<f64>().unwrap();
+        let left = translate.e + dimension("x") - 24.0;
+        let right = translate.e + dimension("x") + dimension("width") + 24.0;
+        assert!(
+            viewport.x <= left + 1e-6,
+            "left stroke is clipped at {left}"
+        );
+        assert!(
+            viewport.x + viewport.w + 1e-6 >= right,
+            "right stroke is clipped at {right}"
+        );
+        bodies += 1;
+    }
+    assert_eq!(bodies, 3);
+}
+
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
+#[test]
+fn shoal_fit_width_keeps_a_horizontal_chain_with_a_thick_interior_stroke() {
+    use merman_render::{LayoutAdaptation, model::FlowchartLayout, theme::NativeTheme};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
+
+    let parsed = parse(
+        "---\nconfig: {layout: shoal, htmlLabels: false}\n---\n\
+         flowchart LR\nA --> B[Beta] --> C[Gamma]\nstyle B stroke-width:80px\n",
+    );
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    let natural = LayoutOptions::headless_svg_defaults();
+    let fitted = LayoutOptions::headless_svg_defaults()
+        .with_adaptation(LayoutAdaptation::FitWidth)
+        .with_container_size(340.0, 600.0);
+    let widths = [&natural, &fitted].map(|options| {
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+            .unwrap();
+        let artifact = family::prepare(&parsed, options, session).unwrap();
+        let layout: FlowchartLayout = serde_json::from_value(
+            artifact.layout_geometry_json().unwrap()["layout"]["FlowchartV2"].clone(),
+        )
+        .unwrap();
+        let center = |id| layout.nodes.iter().find(|node| node.id == id).unwrap();
+        let (a, b, c) = (center("A"), center("B"), center("C"));
+        assert!(a.x < b.x && b.x < c.x, "chain turned into a column");
+        assert!((a.y - b.y).abs() < 1e-6 && (c.y - b.y).abs() < 1e-6);
+        let observation = artifact.layout_adaptation();
+        let svg = artifact
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let doc = roxmltree::Document::parse(svg.svg()).unwrap();
+        let viewport = doc
+            .root_element()
+            .attribute("viewBox")
+            .unwrap()
+            .parse::<svgtypes::ViewBox>()
+            .unwrap();
+        assert!(viewport.w <= 340.0, "{viewport:?}");
+        if let Some(observation) = observation {
+            assert!(!observation.overflowed(), "{observation:?}");
+            assert!(viewport.w <= observation.actual_width() + 1e-6);
+        }
+        viewport.w
+    });
+    assert!((widths[0] - widths[1]).abs() < 1e-6);
+}
+
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
+#[test]
+fn shoal_reserves_parallel_shaft_widths_at_subgraph_endpoints() {
+    use kurbo::{BezPath, Shape};
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
+
+    let parsed = parse(
+        "---\nconfig: {layout: shoal, look: neo, htmlLabels: false}\n---\n\
+         flowchart TB\nsubgraph G[Subsystem]\nA[Alpha]\nend\n\
+         G --- B[Beta]\nG --- B\nlinkStyle 0,1 stroke-width:24px\n",
+    );
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let artifact =
+        family::prepare(&parsed, &LayoutOptions::headless_svg_defaults(), session).unwrap();
+    let svg = artifact
+        .render_svg(&Default::default(), &Default::default())
+        .unwrap();
+    let doc = roxmltree::Document::parse(svg.svg()).unwrap();
+    let mut shafts = Vec::new();
+    for edge in doc
+        .descendants()
+        .filter(|node| node.attribute("data-edge") == Some("true"))
+    {
+        assert!(
+            edge.attribute("style")
+                .unwrap()
+                .contains("stroke-width:24px")
+        );
+        let bounds = BezPath::from_svg(edge.attribute("d").unwrap())
+            .unwrap()
+            .bounding_box();
+        assert!(
+            (bounds.x1 - bounds.x0).abs() < 1e-6 && bounds.height() > 0.0,
+            "{bounds:?}"
+        );
+        shafts.push(bounds.x0);
+    }
+    assert_eq!(shafts.len(), 2);
+    assert!(
+        (shafts[0] - shafts[1]).abs() >= 24.0 + 4.0 - 1e-6,
+        "{shafts:?}"
+    );
+}
+
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
+#[test]
 fn shoal_fit_width_keeps_authored_flowchart_gaps_through_a_turn() {
     use merman_render::{LayoutAdaptation, model::FlowchartLayout, theme::NativeTheme};
     use merman_theme_contract::v2::ThemeCompiler;

@@ -58,7 +58,9 @@ use crate::{
 #[cfg(feature = "layout-shoal")]
 use crate::{
     node_geometry::PreparedFlowchartNodeGeometry,
-    style::node::{NodeStrokeSources, RectangleRadiusSources, prepare_shoal_rectangle_radii},
+    style::node::{
+        RectangleRadiusSources, prepare_shoal_rectangle_radii, stroke::NodeStrokeClassStyles,
+    },
 };
 use crate::{
     node_inventory::flowchart_node_theme_ordinals,
@@ -89,6 +91,7 @@ pub struct MeasuredNode {
 pub struct ShoalMeasuredNode {
     pub node: MeasuredNode,
     pub rectangle_radii: Option<(f64, f64)>,
+    /// The effective authored stroke on the measured body used by native FitWidth.
     pub authored_stroke: Option<kurbo::Stroke>,
 }
 
@@ -108,6 +111,10 @@ pub struct FlowchartMeasurement<'a> {
     math_renderer: Option<&'a (dyn MathRenderer + Send + Sync)>,
     svg_label_sidecar: Option<&'a FlowchartSvgLabelSidecarBuilder>,
     edge_style_plan: &'a FlowchartEdgeStylePlan,
+    #[cfg(feature = "layout-shoal")]
+    shoal_stroke_classes: std::cell::RefCell<NodeStrokeClassStyles<'a>>,
+    #[cfg(feature = "layout-shoal")]
+    shoal_local_styles: std::cell::RefCell<FlowchartNodeClassStyles<'a>>,
     shoal_svg_node_wrapping: bool,
     math_theme_ordinals: std::cell::OnceCell<rustc_hash::FxHashMap<&'a str, usize>>,
     pub settings: FlowchartLayoutSettings,
@@ -139,6 +146,14 @@ impl<'a> FlowchartMeasurement<'a> {
             math_renderer,
             svg_label_sidecar,
             edge_style_plan,
+            #[cfg(feature = "layout-shoal")]
+            shoal_stroke_classes: std::cell::RefCell::new(NodeStrokeClassStyles::new(
+                class_defs.source(),
+            )),
+            #[cfg(feature = "layout-shoal")]
+            shoal_local_styles: std::cell::RefCell::new(FlowchartNodeClassStyles::new(
+                class_defs.source(),
+            )),
             shoal_svg_node_wrapping: false,
             math_theme_ordinals: Default::default(),
             settings,
@@ -426,7 +441,6 @@ impl<'a> FlowchartMeasurement<'a> {
         let agentflow = self.model.keyword == "agentflow-beta";
         let minimum = LabelMinimum::shoal_flowchart(self.effective_config, native, agentflow);
         let mut radii = RectangleRadiusSources::default();
-        let mut stroke = NodeStrokeSources::default();
         let mut measured = self.node_with_style_observer(
             node,
             owner,
@@ -437,11 +451,13 @@ impl<'a> FlowchartMeasurement<'a> {
                 if rectangle {
                     radii.observe(declaration);
                 }
-                if native && fit_width {
-                    stroke.observe(declaration);
-                }
             },
         )?;
+        let authored_stroke = if native && fit_width {
+            self.shoal_node_stroke(node, shape, &theme.compatibility, &mut charge)?
+        } else {
+            None
+        };
         let rectangle_radii = if rectangle {
             prepare_shoal_rectangle_radii(shape, radii, theme, &self.root, self.class_defs, charge)?
         } else {
@@ -470,8 +486,35 @@ impl<'a> FlowchartMeasurement<'a> {
         Ok(ShoalMeasuredNode {
             node: measured,
             rectangle_radii,
-            authored_stroke: stroke.pen(),
+            authored_stroke,
         })
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    fn shoal_node_stroke(
+        &self,
+        node: &FlowNode,
+        shape: FlowchartShape,
+        compatibility: &crate::theme::FlowchartCompatibilityBinding,
+        mut charge: impl FnMut(usize) -> Result<()>,
+    ) -> Result<Option<kurbo::Stroke>> {
+        let defs = self.class_defs.source();
+        if defs.is_empty() && node.styles.is_empty() {
+            return Ok(None);
+        }
+        let assigned = flowchart_effective_node_class_names(defs, &node.classes)
+            .filter_map(|class| defs.get(class))
+            .flatten();
+        for style in assigned.chain(&node.styles) {
+            charge(style.len().div_ceil(16).max(1))?;
+        }
+        let local = self
+            .shoal_local_styles
+            .borrow_mut()
+            .compile(&node.classes, &node.styles, true);
+        self.shoal_stroke_classes
+            .borrow_mut()
+            .shoal_pen(node, shape, &local, compatibility, charge)
     }
 
     fn node_with_style_observer(

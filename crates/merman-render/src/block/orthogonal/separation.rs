@@ -851,7 +851,6 @@ fn slide_terminal(
     spacing: (f64, f64),
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Option<Vec<ParallelOverlap>>> {
-    let clearance = selector.clearance;
     for overlap in overlaps
         .iter()
         .filter(|overlap| overlap.edges.contains(&occurrence))
@@ -870,6 +869,7 @@ fn slide_terminal(
         };
         let route = solved[occurrence].as_ref().expect("indexed parallel shaft");
         let placement = route.request.placement;
+        let clearance = selector.clearance.for_stroke(placement.stroke_width);
         let pad =
             pair_min_clearance(placement.stroke_width, other_stroke, spacing.0).max(spacing.1);
         let walls = walls.with_exterior(placement, selector.bounds);

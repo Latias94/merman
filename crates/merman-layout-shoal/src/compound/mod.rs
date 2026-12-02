@@ -98,6 +98,7 @@ impl PreparedState {
 #[derive(Debug, PartialEq)]
 struct Drawing {
     output: LayoutOutput,
+    width: f64,
     editor_choice: bool,
     exact_crossings: bool,
 }
@@ -176,7 +177,12 @@ impl Frames {
         let mut output = assemble::drawing(ctx, &next, work)?;
         let scoring = scoring.or_else(|| editor_choice.then_some((u64::MAX, f64::INFINITY)));
         let mut exact_crossings = false;
-        if let Some((limit, _)) = scoring.filter(|&(_, w)| output.bounds.width <= w) {
+        let width = if ctx.options.width_policy == WidthPolicy::Natural {
+            output.bounds.width
+        } else {
+            crate::adaptive::painted_width(ctx.graph, &output, work)?
+        };
+        if let Some((limit, _)) = scoring.filter(|&(_, w)| width <= w) {
             output.stats.routed_crossings =
                 crossings::count_crossings(ctx.graph, &output, ctx.options.routing, limit, work)?;
             exact_crossings = limit == u64::MAX || output.stats.routed_crossings < limit;
@@ -184,6 +190,7 @@ impl Frames {
         self.levels = next;
         Ok(Some(PreparedState::Completed(Drawing {
             output,
+            width,
             editor_choice,
             exact_crossings,
         })))
@@ -1155,20 +1162,21 @@ fn serial_spanning_corridor(
 }
 
 fn accepts_refinement(
-    current: &LayoutOutput,
-    candidate: &LayoutOutput,
+    current: &Drawing,
+    candidate: &Drawing,
     width_limit: f64,
     work: &mut Work<'_>,
 ) -> LayoutResult<bool> {
-    work.visit(current.groups.len())?;
+    work.visit(current.output.groups.len())?;
     let titles_ok = current
+        .output
         .groups
         .iter()
-        .zip(&candidate.groups)
+        .zip(&candidate.output.groups)
         .all(|(a, b)| a.title_struck || !b.title_struck);
     Ok(titles_ok
-        && candidate.bounds.width <= width_limit
-        && candidate.stats.routed_crossings < current.stats.routed_crossings)
+        && candidate.width <= width_limit
+        && candidate.output.stats.routed_crossings < current.output.stats.routed_crossings)
 }
 
 impl Prepared {
@@ -1338,9 +1346,7 @@ impl Prepared {
 
     pub(super) fn width(&self) -> CandidateWidth {
         match &self.state {
-            PreparedState::Completed(drawing) => {
-                CandidateWidth::Actual(drawing.output.bounds.width)
-            }
+            PreparedState::Completed(drawing) => CandidateWidth::Actual(drawing.width),
             PreparedState::PendingLanes { pending, .. } => {
                 CandidateWidth::LowerBound(pending.width_floor)
             }
@@ -1380,7 +1386,13 @@ impl Prepared {
                     .is_some_and(|f| f.editor_choice);
                 editor_choice |= root_choice;
                 let output = assemble::drawing(&first, &frames.levels, work)?;
+                let width = if options.width_policy == WidthPolicy::Natural {
+                    output.bounds.width
+                } else {
+                    crate::adaptive::painted_width(graph, &output, work)?
+                };
                 Drawing {
+                    width,
                     output,
                     editor_choice,
                     exact_crossings: false,
@@ -1416,7 +1428,7 @@ impl Prepared {
         let PreparedState::Completed(mut drawing) = state else {
             unreachable!("resolve_lanes produces a completed drawing")
         };
-        let refine_frames = order.refine_ports && drawing.output.bounds.width <= width_limit;
+        let refine_frames = order.refine_ports && drawing.width <= width_limit;
         let measure_optional = !drawing.exact_crossings && refine_frames;
         let try_refine = |d: &Drawing| refine_frames && d.output.stats.routed_crossings != 0;
         if measure_optional || try_refine(&drawing) {
@@ -1447,7 +1459,7 @@ impl Prepared {
                     else {
                         return Ok(false);
                     };
-                    if accepts_refinement(&drawing.output, &cand.output, width_limit, trial)? {
+                    if accepts_refinement(drawing, &cand, width_limit, trial)? {
                         *drawing = cand;
                         frames = cand_frames;
                         trial.retain_trial_room_after_progress(started);
@@ -1465,9 +1477,7 @@ impl Prepared {
                 }
                 let mut port_hints: Option<Vec<Option<f64>>> = None;
                 for _ in 0..topology.hierarchy.depth.min(2) {
-                    if drawing.output.stats.routed_crossings == 0
-                        || drawing.output.bounds.width > width_limit
-                    {
+                    if drawing.output.stats.routed_crossings == 0 || drawing.width > width_limit {
                         break;
                     }
                     let mut updated = None;

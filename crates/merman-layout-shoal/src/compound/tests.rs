@@ -1261,25 +1261,30 @@ fn weighted_single_node_group_dotted_cycle_keeps_consistent_sides_and_zero_overl
 fn compound_refinement_uniformly_preserves_previously_clear_titles() {
     use crate::{Direction, GroupGeometry, LayoutStats, Rect};
 
-    let make = |crossings: u64, struck: [bool; 2], width: f64| LayoutOutput {
-        groups: struck
-            .map(|title_struck| GroupGeometry {
-                effective_direction: Direction::Down,
-                parent: None,
-                rect: Rect::default(),
-                title_center: None,
-                title_struck,
-            })
-            .into(),
-        bounds: Size {
-            width,
-            height: 200.0,
+    let make = |crossings: u64, struck: [bool; 2], width: f64| Drawing {
+        output: LayoutOutput {
+            groups: struck
+                .map(|title_struck| GroupGeometry {
+                    effective_direction: Direction::Down,
+                    parent: None,
+                    rect: Rect::default(),
+                    title_center: None,
+                    title_struck,
+                })
+                .into(),
+            bounds: Size {
+                width: 300.0,
+                height: 200.0,
+            },
+            stats: LayoutStats {
+                routed_crossings: crossings,
+                ..LayoutStats::default()
+            },
+            ..LayoutOutput::default()
         },
-        stats: LayoutStats {
-            routed_crossings: crossings,
-            ..LayoutStats::default()
-        },
-        ..LayoutOutput::default()
+        width,
+        editor_choice: false,
+        exact_crossings: true,
     };
     let mut control = crate::NoopWorkControl;
     let mut work = Work::new(&mut control);

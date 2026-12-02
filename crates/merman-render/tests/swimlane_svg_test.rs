@@ -423,52 +423,144 @@ fn swimlane_measurement_with_width(
 }
 
 #[cfg(feature = "layout-shoal")]
-#[test]
-fn shoal_studio_paints_the_outer_frame_bypass_clear_of_the_middle_lane() {
-    use kurbo::{BezPath, ParamCurveExtrema, Rect};
+fn render_studio_frame_bypass(edge: &str) -> String {
     use merman_render::theme::NativeTheme;
     use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 
-    let source = "---\nconfig:\n  layout: shoal\n  htmlLabels: false\n  flowchart: {curve: linear}\n---\n\
+    let source = format!(
+        "---\nconfig:\n  layout: shoal\n  htmlLabels: false\n  flowchart: {{curve: linear}}\n---\n\
         swimlane-beta TB\nsubgraph LaneA[First]\nA[Source]\nend\n\
         subgraph LaneB[Middle]\nB[Unrelated]\nend\n\
-        subgraph LaneC[Last]\nC[Target]\nend\nLaneA --> C\n";
+        subgraph LaneC[Last]\nC[Target]\nend\n{edge}\n"
+    );
     let theme = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, None)
         .unwrap();
     let session = RenderEnvironment::deterministic()
         .begin_session_with_native_theme(NativeTheme::new(theme))
         .unwrap();
-    let (svg, _, _, _) = render_swimlane_session(
-        source,
+    let (svg, layout, _, _) = render_swimlane_session(
+        &source,
         "frame-bypass",
         &LayoutOptions::headless_svg_defaults(),
         session,
     )
-    .unwrap();
-    let doc = roxmltree::Document::parse(&svg).unwrap();
-    let body = semantic_element(&doc, "LaneB", "cluster")
+    .unwrap_or_else(|error| panic!("{edge}: {error}"));
+    assert_eq!(layout.edges.len(), 1);
+    svg
+}
+
+#[cfg(feature = "layout-shoal")]
+fn frame_bypass_geometry<'a>(
+    doc: &'a roxmltree::Document<'a>,
+) -> (roxmltree::Node<'a, 'a>, kurbo::BezPath, kurbo::Rect) {
+    let interior = semantic_element(doc, "LaneB", "cluster")
         .children()
-        .find(|node| has_class(*node, "swimlane-body"))
-        .unwrap();
-    let attr = |name| body.attribute(name).unwrap().parse::<f64>().unwrap();
-    let interior = Rect::from_origin_size((attr("x"), attr("y")), (attr("width"), attr("height")))
+        .filter(|node| has_class(*node, "swimlane-body") || has_class(*node, "swimlane-title"))
+        .map(|rect| {
+            let attr = |name| rect.attribute(name).unwrap().parse::<f64>().unwrap();
+            kurbo::Rect::from_origin_size((attr("x"), attr("y")), (attr("width"), attr("height")))
+        })
+        .reduce(|body, header| body.union(header))
+        .unwrap()
         .inflate(-1e-7, -1e-7);
     let shaft = doc
         .descendants()
         .find(|node| node.has_tag_name("path") && has_class(*node, "flowchart-link"))
         .unwrap();
-    let path = BezPath::from_svg(shaft.attribute("d").unwrap()).unwrap();
+    let path = kurbo::BezPath::from_svg(shaft.attribute("d").unwrap()).unwrap();
     assert!(path.segments().count() >= 3);
+    (shaft, path, interior)
+}
+
+#[cfg(feature = "layout-shoal")]
+fn assert_frame_bypass_shaft_clear(path: &kurbo::BezPath, lane: kurbo::Rect, half_stroke: f64) {
+    use kurbo::ParamCurveExtrema;
+
     for segment in path.segments() {
-        let bounds = segment.bounding_box();
+        let ink = segment.bounding_box().inflate(half_stroke, half_stroke);
         assert!(
-            !(bounds.x0 < interior.x1
-                && interior.x0 < bounds.x1
-                && bounds.y0 < interior.y1
-                && interior.y0 < bounds.y1),
-            "{segment:?} enters {interior:?}",
+            !(ink.x0 < lane.x1 && lane.x0 < ink.x1 && ink.y0 < lane.y1 && lane.y0 < ink.y1),
+            "{segment:?} with a {half_stroke}px stroke outset enters {lane:?}",
         );
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_studio_paints_the_outer_frame_bypass_clear_of_the_middle_lane() {
+    let svg = render_studio_frame_bypass("LaneA --> C");
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let (_, path, lane) = frame_bypass_geometry(&doc);
+    assert_frame_bypass_shaft_clear(&path, lane, 0.0);
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_studio_routes_arrowheads_into_outer_frames_clear_of_the_middle_lane() {
+    use kurbo::{ParamCurve, Point, Rect, Vec2};
+
+    for (edge, double_headed) in [
+        ("C --> LaneA", false),
+        ("LaneA --> LaneC", false),
+        ("LaneA <--> LaneC", true),
+    ] {
+        let svg = render_studio_frame_bypass(edge);
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let (shaft, path, lane) = frame_bypass_geometry(&doc);
+        assert_frame_bypass_shaft_clear(&path, lane, 0.0);
+
+        let path_end = path.segments().last().unwrap();
+        let path_start = path.segments().next().unwrap().reverse();
+        for (attribute, segment) in [("marker-end", path_end), ("marker-start", path_start)] {
+            if attribute == "marker-start" && !double_headed {
+                continue;
+            }
+            let id = shaft
+                .attribute(attribute)
+                .unwrap()
+                .strip_prefix("url(#")
+                .unwrap()
+                .strip_suffix(')')
+                .unwrap();
+            let marker = element_by_id(&doc, id);
+            assert_eq!(marker.attribute("markerUnits"), Some("userSpaceOnUse"));
+            let attr = |name| marker.attribute(name).unwrap().parse::<f64>().unwrap();
+            let mut view = marker.attribute("viewBox").unwrap().split_whitespace();
+            let [x, y, w, h] =
+                std::array::from_fn(|_| view.next().unwrap().parse::<f64>().unwrap());
+            let scale = (attr("markerWidth") / w).min(attr("markerHeight") / h);
+            let reference = Point::new(attr("refX"), attr("refY"));
+            let tip = segment.end();
+            let along = (tip - segment.start()).normalize();
+            let across = Vec2::new(-along.y, along.x);
+            let mut footprint = Rect::from_points(tip, tip);
+            for x in [x, x + w] {
+                for y in [y, y + h] {
+                    let offset = (Point::new(x, y) - reference) * scale;
+                    footprint = footprint.union_pt(tip + along * offset.x + across * offset.y);
+                }
+            }
+            assert_eq!(footprint.intersect(lane).area(), 0.0, "{edge} {attribute}");
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_studio_reserves_thick_bypass_strokes_outside_the_middle_lane() {
+    for edge in ["LaneA --- C", "A --- C"] {
+        let svg = render_studio_frame_bypass(&format!("{edge}\nlinkStyle 0 stroke-width:50px"));
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let (shaft, path, lane) = frame_bypass_geometry(&doc);
+        assert!(
+            shaft
+                .attribute("style")
+                .unwrap()
+                .contains("stroke-width:50px")
+        );
+        assert!(shaft.attribute("marker-end").is_none());
+        assert_frame_bypass_shaft_clear(&path, lane, 25.0);
     }
 }
 

@@ -200,6 +200,47 @@ fn positive_track_gap_must_survive_grid_coordinate_rounding() {
 }
 
 #[test]
+fn positive_sibling_group_gap_must_survive_padding_rounding() {
+    let padding = (1_u64 << 60) as f64;
+    let graph = Graph {
+        direction: Direction::Right,
+        nodes: (0..2)
+            .map(|i| {
+                let mut service = NodeSpec::new(
+                    Size {
+                        width: 1024.0,
+                        height: 1024.0,
+                    },
+                    i,
+                );
+                service.parent = Some(GroupId(i));
+                service
+            })
+            .collect(),
+        groups: (0..2)
+            .map(|i| {
+                let mut group = GroupSpec::new(i);
+                group.padding = crate::Insets {
+                    left: padding,
+                    right: padding,
+                    top: padding,
+                    bottom: padding,
+                };
+                group
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let mut options = Options::default();
+    options.spacing.rank = 0.0;
+    options.spacing.edge = 8.5;
+    assert_eq!(
+        layout_with_control(&graph, &[], &options, &mut NoopWorkControl),
+        Err(PRECISION),
+    );
+}
+
+#[test]
 fn automatic_top_title_keeps_the_center_entry_straight_between_two_fans() {
     let mut title = group(0, None);
     title.title = Some(Size {

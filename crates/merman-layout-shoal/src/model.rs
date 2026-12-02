@@ -627,6 +627,10 @@ pub struct Graph {
     /// Nested groups use their usual direction, title placement and intermediate border contacts.
     /// Edges to a lane shell are routed against its final box and do not rank lane contents.
     pub lane_order: Vec<GroupId>,
+    /// Additional painted outsets `[left, right]` in node order for FitWidth scoring.
+    /// The caller subtracts any viewport padding already reserved at each side. Empty means
+    /// the measured boxes suffice. This does not change node geometry or port spacing.
+    pub fit_width_node_outsets: Vec<[f64; 2]>,
 }
 
 #[non_exhaustive]

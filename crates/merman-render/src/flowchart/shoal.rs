@@ -57,6 +57,7 @@ struct BundleDemand {
     widest: [f64; 2],
     shaft_sum: f64,
     shaft_pair_widths: [f64; 2],
+    widest_shaft: f64,
 }
 
 impl Default for BundleDemand {
@@ -69,6 +70,7 @@ impl Default for BundleDemand {
             widest: [0.0; 2],
             shaft_sum: 0.0,
             shaft_pair_widths: [0.0; 2],
+            widest_shaft: 0.0,
         }
     }
 }
@@ -76,6 +78,7 @@ impl Default for BundleDemand {
 impl BundleDemand {
     fn add(&mut self, markers: [f64; 2], native: Option<NativePortWidths>, minimum: f64) {
         let widths = native.map_or(markers, |widths| {
+            self.widest_shaft = self.widest_shaft.max(widths.shaft);
             if self.count < 2 {
                 self.shaft_sum += widths.shaft;
                 for (sum, marker) in self.shaft_pair_widths.iter_mut().zip(markers) {
@@ -103,8 +106,12 @@ impl BundleDemand {
         self.count += 1;
     }
 
-    fn reserves_shaft_pair(&self, port_pitch: f64) -> bool {
-        self.count == 2 && self.shaft_sum / 2.0 + PORT_INK_GAP > port_pitch
+    fn reserves_shafts(&self, port_pitch: f64) -> bool {
+        match self.count {
+            0 | 1 => false,
+            2 => self.shaft_sum / 2.0 + PORT_INK_GAP > port_pitch,
+            _ => !self.can_grow_faces && self.widest_shaft + PORT_INK_GAP > port_pitch,
+        }
     }
 
     fn reserves_bundle_faces(&self) -> bool {
@@ -181,7 +188,7 @@ pub(crate) fn layout(
         if prepared_theme.native.is_some() {
             edge_styles.bind_shoal_path_sources(&prepared_theme.compatibility, work)?;
         }
-        let (mut graph, bindings) = measure(
+        let (mut graph, mut bindings) = measure(
             view,
             &measurement,
             config,
@@ -196,12 +203,23 @@ pub(crate) fn layout(
                 .session()
                 .native_theme()
                 .map_or(0.0, |theme| theme.resolved().canvas().padding_px);
-            merman_render_flow::document::shoal_viewport_x_outset(
+            let insets = merman_render_flow::document::shoal_viewport_x_insets(
                 prepared_theme,
-                canvas_padding,
                 config_view.render_diagram_padding(),
-                bindings.stroke_outset,
-            )
+                bindings.edge_stroke_outset,
+            );
+            work.charge_adapter(bindings.node_stroke_outsets.len())?;
+            let mut has_outset = false;
+            for stroke in &mut bindings.node_stroke_outsets {
+                for (side, inset) in stroke.iter_mut().zip(insets) {
+                    *side = (*side - inset).max(0.0);
+                    has_outset |= *side > 0.0;
+                }
+            }
+            if !has_outset {
+                bindings.node_stroke_outsets.clear();
+            }
+            canvas_padding + insets[0].midpoint(insets[1])
         } else {
             0.0
         };
@@ -220,6 +238,7 @@ pub(crate) fn layout(
                     edge_shaft_widths: &bindings.edge_shaft_widths,
                     allow_turn: true,
                     viewport_x_outset,
+                    fit_width_node_outsets: &bindings.node_stroke_outsets,
                     ..Default::default()
                 },
                 work,
@@ -247,7 +266,8 @@ struct FlowchartBindings {
     rank_constraints: Vec<RankConstraint>,
     flow_relative_nodes: Vec<(usize, Axis)>,
     edge_shaft_widths: Vec<f64>,
-    stroke_outset: f64,
+    edge_stroke_outset: f64,
+    node_stroke_outsets: Vec<[f64; 2]>,
 }
 
 fn direction(value: &str) -> Result<Direction> {
@@ -337,7 +357,8 @@ fn measure(
         rank_constraints: Vec::new(),
         flow_relative_nodes: Vec::new(),
         edge_shaft_widths: Vec::new(),
-        stroke_outset: 0.0,
+        edge_stroke_outset: 0.0,
+        node_stroke_outsets: Vec::new(),
     };
     let mut parallel_faces = work.try_vec_with_capacity(view.nodes.len())?;
     for (ordinal, node) in view.nodes.iter().enumerate() {
@@ -393,11 +414,18 @@ fn measure(
             )?
         };
         if let Some(pen) = &measured.authored_stroke {
-            let outset =
-                flow_contour::horizontal_stroke_outset(profile.outline(), pen, &mut |units| {
-                    work.charge_adapter(units)
-                })?;
-            bindings.stroke_outset = bindings.stroke_outset.max(outset);
+            if bindings.node_stroke_outsets.is_empty() {
+                let count = work.checked_add(view.nodes.len(), groups.collapsed.len())?;
+                work.charge_adapter(count)?;
+                bindings.node_stroke_outsets = work.try_filled(count, [0.0; 2])?;
+            }
+            bindings.node_stroke_outsets[graph.nodes.len()] =
+                flow_contour::horizontal_stroke_outsets(
+                    profile.outline(),
+                    pen,
+                    layout_node.width,
+                    &mut |units| work.charge_adapter(units),
+                )?;
         }
         if shape == super::FlowchartShape::ForkJoin {
             let axis = match dir {
@@ -506,7 +534,7 @@ fn measure(
             edge_styles.themed_marker_metrics_for(key, edge, look_is_neo, marker_style)?;
         if native_port_widths.is_some() || (fit_width && native.is_some()) {
             let shaft_outset = edge_styles.stroke_outset_for(key)?.unwrap_or_default();
-            bindings.stroke_outset = bindings.stroke_outset.max(shaft_outset);
+            bindings.edge_stroke_outset = bindings.edge_stroke_outset.max(shaft_outset);
             if let Some(widths) = &mut native_port_widths {
                 let shaft = 2.0 * shaft_outset;
                 has_wide_shaft |= shaft + PORT_INK_GAP > port_pitch;
@@ -538,6 +566,7 @@ fn measure(
         });
         bindings.edge_keys.push(key);
     }
+    bindings.node_stroke_outsets.truncate(graph.nodes.len());
     bindings.reserve_node_faces(
         &mut graph,
         &parallel_faces,
@@ -575,6 +604,11 @@ impl FlowchartBindings {
             .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
         let mut has_bundle = false;
         let mut stadium_ports = Vec::new();
+        let node_count = graph.nodes.len();
+        let endpoint_index = |endpoint| match endpoint {
+            Endpoint::Node(id) => id as usize,
+            Endpoint::Group(id) => node_count + id as usize,
+        };
         for (ordinal, edge) in graph.edges.iter().enumerate() {
             if edge.source != edge.target {
                 for (role, (endpoint, marker)) in [
@@ -600,18 +634,20 @@ impl FlowchartBindings {
                     }
                 }
             }
-            let (Endpoint::Node(a), Endpoint::Node(b)) = (edge.source, edge.target) else {
-                continue;
+            let mut ids = [edge.source, edge.target].map(endpoint_index);
+            let can_grow_faces = match ids {
+                [a, b] if a < node_count && b < node_count => {
+                    graph.nodes[a].parent == graph.nodes[b].parent
+                        && [a, b].into_iter().any(|i| faces[i].is_some())
+                }
+                _ => false,
             };
-            let mut ids = [a as usize, b as usize];
-            let can_grow_faces = graph.nodes[ids[0]].parent == graph.nodes[ids[1]].parent
-                && ids.iter().any(|&i| faces[i].is_some());
-            if a == b || (!can_grow_faces && !has_wide_shaft) {
+            if edge.source == edge.target || (!can_grow_faces && !has_wide_shaft) {
                 continue;
             }
             let mut markers = [edge.start_marker.width, edge.end_marker.width];
             let mut widths = native_port_widths.map(|widths| widths[ordinal]);
-            if a > b {
+            if ids[0] > ids[1] {
                 ids.swap(0, 1);
                 markers.swap(0, 1);
                 if let Some(widths) = &mut widths {
@@ -624,7 +660,7 @@ impl FlowchartBindings {
             });
             demand.add(markers, widths, spacing.min_port_pitch);
             has_bundle |=
-                demand.reserves_bundle_faces() || demand.reserves_shaft_pair(spacing.port_pitch);
+                demand.reserves_bundle_faces() || demand.reserves_shafts(spacing.port_pitch);
         }
         if !has_bundle {
             return Ok(());
@@ -640,10 +676,9 @@ impl FlowchartBindings {
             // Preserve the longer Neo shaft clearance and the existing fan-out corridors.
             work.charge_adapter(graph.edges.len())?;
             for (ordinal, (edge, &widths)) in graph.edges.iter_mut().zip(port_widths).enumerate() {
-                if let (Endpoint::Node(a), Endpoint::Node(b)) = (edge.source, edge.target)
-                    && let Some(demand) = pairs.get(&[a.min(b) as usize, a.max(b) as usize])
-                {
-                    if demand.reserves_shaft_pair(spacing.port_pitch) {
+                let [a, b] = [edge.source, edge.target].map(endpoint_index);
+                if let Some(demand) = pairs.get(&[a.min(b), a.max(b)]) {
+                    if demand.reserves_shafts(spacing.port_pitch) {
                         if self.edge_shaft_widths.is_empty() {
                             work.charge_adapter(port_widths.len())?;
                             self.edge_shaft_widths = work.try_filled(port_widths.len(), 0.0)?;
@@ -661,7 +696,7 @@ impl FlowchartBindings {
             if !bundle.can_grow_faces {
                 continue;
             }
-            let spans = if bundle.reserves_shaft_pair(spacing.port_pitch) {
+            let spans = if bundle.reserves_shafts(spacing.port_pitch) {
                 bundle.shaft_pair_widths.map(|sum| sum / 2.0 + PORT_INK_GAP)
             } else if bundle.count >= 3 {
                 bundle.span(native_port_widths.is_some())

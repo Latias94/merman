@@ -182,6 +182,7 @@ fn layout(
     )?;
     let mut edges = reserved(projections.len())?;
     let mut expansion = Vec::new();
+    let mut edge_order = Vec::new();
     loop {
         let (mut drawing, gutters) = place::place(
             graph,
@@ -217,6 +218,7 @@ fn layout(
                 graph,
                 &drawing,
                 &mut edges,
+                &edge_order,
                 options,
                 check_port_capacity,
                 &mut work,
@@ -237,6 +239,7 @@ fn layout(
             route::Gutters::CardGrid {
                 tracks: &gutters,
                 profile: hints.profile,
+                edge_order: &edge_order,
                 congested: &mut congested,
             },
             &mut work,
@@ -257,6 +260,25 @@ fn layout(
                 let capacity = lane * routes as f64;
                 let current = &mut expansion[scope];
                 if !capacity.is_finite() || *current >= capacity {
+                    if capacity.is_finite() && edge_order.is_empty() && projections.len() > 1 {
+                        // A gutter cannot free a face already blocked by a turn. Reassign
+                        // automatic ports and route with a stable endpoint order.
+                        work.charge(projections.len())?;
+                        edge_order = reserved(projections.len())?;
+                        edge_order.extend(0..projections.len());
+                        work.sort(&mut edge_order, |&a, &b| {
+                            projections[a]
+                                .ends
+                                .cmp(&projections[b].ends)
+                                .then(a.cmp(&b))
+                        })?;
+                        if edge_order.iter().copied().eq(0..projections.len()) {
+                            return Err(error);
+                        }
+                        work.charge(expansion.len())?;
+                        expansion.fill(0.0);
+                        continue;
+                    }
                     return Err(error);
                 }
                 // Start with one extra lane and double the reserve up to one lane

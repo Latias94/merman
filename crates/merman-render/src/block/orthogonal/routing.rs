@@ -27,7 +27,7 @@ impl RouteClearance {
         let rough = if rough_shaft { ROUGH_SHAFT_OUTSET } else { 0.0 };
         Self {
             margin,
-            node: Self::foreign_node_outset(margin, rough, 0.0),
+            node: margin.max(MIN_NODE_CLEARANCE) + rough,
             rough,
             stroked_search: false,
         }
@@ -39,7 +39,7 @@ impl RouteClearance {
     }
 
     pub(super) fn node_outset(self, half_stroke: f64) -> f64 {
-        Self::foreign_node_outset(self.margin, self.rough, half_stroke)
+        self.margin.max(MIN_NODE_CLEARANCE + half_stroke) + self.rough
     }
 
     pub(super) fn search_node_outset(self, half_stroke: f64) -> f64 {
@@ -50,8 +50,11 @@ impl RouteClearance {
         }
     }
 
-    fn foreign_node_outset(margin: f64, rough: f64, half_stroke: f64) -> f64 {
-        margin.max(MIN_NODE_CLEARANCE + half_stroke) + rough
+    pub(super) fn for_stroke(self, width: f64) -> Self {
+        Self {
+            node: self.search_node_outset(width / 2.0),
+            ..self
+        }
     }
 
     pub(super) fn paint_guard(

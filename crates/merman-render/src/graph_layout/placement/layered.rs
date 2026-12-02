@@ -31,6 +31,7 @@ pub(crate) struct Constraints<'a> {
     pub(crate) capture_ranks: bool,
     pub(crate) allow_turn: bool,
     pub(crate) viewport_x_outset: f64,
+    pub(crate) fit_width_node_outsets: &'a [[f64; 2]],
     /// Family default when the candidate flows vertically and rank spacing is implicit.
     pub(crate) default_vertical_rank_spacing: Option<f64>,
     /// Family-owned compatibility resolution of authored node and rank spacing.
@@ -140,6 +141,7 @@ pub(crate) fn solve<'id>(
         flow_relative_nodes: constraints.flow_relative_nodes,
         edge_ports: constraints.edge_ports,
         edge_shaft_widths: constraints.edge_shaft_widths,
+        fit_width_node_outsets: constraints.fit_width_node_outsets,
         rank_constraints: constraints.rank_constraints,
         fixed_group_padding: constraints.fixed_group_padding,
         lane_order: constraints.lane_order,
@@ -173,13 +175,23 @@ pub(crate) fn solve<'id>(
     let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
     let viewport_outset = 2.0 * constraints.viewport_x_outset;
     let max_width = (execution.container_width - viewport_outset).max(1.0);
-    let observe = |solved: &SolvedGraph| {
-        fit_width.then(|| {
-            LayoutAdaptationObservation::fit_width(
-                execution.container_width,
-                solved.bounds.width + viewport_outset,
-            )
-        })
+    let observe = |solved: &SolvedGraph, work: &mut OperationLayoutWorkControl| {
+        if !fit_width {
+            return Ok(None);
+        }
+        let outsets = constraints.fit_width_node_outsets;
+        if !outsets.is_empty() {
+            work.charge_adapter(outsets.len())?;
+        }
+        let width = merman_layout_shoal::geom::width_with_node_outsets(
+            solved.bounds.width,
+            &solved.nodes,
+            outsets,
+        );
+        Ok::<_, Error>(Some(LayoutAdaptationObservation::fit_width(
+            execution.container_width,
+            width + viewport_outset,
+        )))
     };
     let width = if fit_width {
         WidthPolicy::FitWidth {
@@ -262,7 +274,7 @@ pub(crate) fn solve<'id>(
             )
         })?;
         let placement = GraphPlacement {
-            adaptation: observe(&solved),
+            adaptation: observe(&solved, work)?,
             frame: None,
         };
         return Ok((solved, placement));
@@ -281,7 +293,7 @@ pub(crate) fn solve<'id>(
         work,
     )?;
     let placement = GraphPlacement {
-        adaptation: observe(&solved),
+        adaptation: observe(&solved, work)?,
         frame: if capture {
             let mut frame = frame(graph, &solved, node_ids, group_ids, family, anchors, work)?;
             if scratch.retained_bytes() != 0 {

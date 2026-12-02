@@ -393,6 +393,7 @@ pub(crate) fn layout_architecture_shoal(
                 GridWidth {
                     painted: width,
                     outer_stroke,
+                    routed_edge_stroke: 0.0,
                     group_outsets: [0.0; 2],
                     service_ink: native.service_horizontal_ink(sizing.icon),
                     iconless_only: false,
@@ -430,7 +431,13 @@ pub(crate) fn layout_architecture_shoal(
         attempt(
             base,
             fit_width.map(|painted| {
-                GridWidth::legacy(painted, base.icon, binding.group_stroke_outset(), config)
+                GridWidth::legacy(
+                    painted,
+                    base.icon,
+                    binding.group_stroke_outset(),
+                    binding.edge_stroke_outset(),
+                    config,
+                )
             }),
             GridTrial::Fold,
         )
@@ -442,13 +449,20 @@ pub(crate) fn layout_architecture_shoal(
 struct GridWidth {
     painted: f64,
     outer_stroke: f64,
+    routed_edge_stroke: f64,
     group_outsets: [f64; 2],
     service_ink: [f64; 2],
     iconless_only: bool,
 }
 
 impl GridWidth {
-    fn legacy(painted: f64, icon: f64, group_stroke: f64, config: &PresentationConfig) -> Self {
+    fn legacy(
+        painted: f64,
+        icon: f64,
+        group_stroke: f64,
+        edge_stroke: f64,
+        config: &PresentationConfig,
+    ) -> Self {
         let neo = config.get_str("look") == Some("neo")
             || (!config.explicit_config_owns_path("look")
                 && matches!(config.get_str("theme"), Some("neo" | "neo-dark")));
@@ -471,6 +485,7 @@ impl GridWidth {
         Self {
             painted,
             outer_stroke: 0.0,
+            routed_edge_stroke: edge_stroke,
             group_outsets,
             service_ink,
             iconless_only: !neo,
@@ -488,6 +503,11 @@ impl GridWidth {
             return Ok(false);
         }
         work.charge_adapter(work.checked_add(model.nodes.len(), model.groups.len())?)?;
+        if self.routed_edge_stroke > 0.0 {
+            for edge in &geometry.edges {
+                work.charge_adapter(work.checked_add(edge.points.len(), 1)?)?;
+            }
+        }
         Ok(self.painted_width(model, geometry, icon) <= self.painted)
     }
 
@@ -499,6 +519,12 @@ impl GridWidth {
     ) -> f64 {
         let mut left = -self.outer_stroke;
         let mut right = geometry.bounds.width + self.outer_stroke;
+        if self.routed_edge_stroke > 0.0 {
+            for point in geometry.edges.iter().flat_map(|edge| &edge.points) {
+                left = left.min(point.x - self.routed_edge_stroke);
+                right = right.max(point.x + self.routed_edge_stroke);
+            }
+        }
         if self.group_outsets != [0.0; 2] {
             for group in &geometry.groups {
                 let rect = group.rect;

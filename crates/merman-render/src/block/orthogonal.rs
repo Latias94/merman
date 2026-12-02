@@ -769,6 +769,38 @@ fn prepare_with_shafts_in_scope(
             }
         }
     }
+    work.charge_adapter(placements.len())?;
+    for &placement in &placements {
+        let occurrence = placement.occurrence;
+        if solved[occurrence].is_some()
+            || placement.is_loop()
+            || !grid.get(occurrence, work)?.requires_detour
+        {
+            continue;
+        }
+        // A missing route normally authorizes the SVG grid fallback. Recover a
+        // blocked shaft before publishing that result, including after paint declines.
+        let walls = active_walls.collect(&solved, &captions, &mut grid, true, work)?;
+        let shaft = recorded
+            .as_deref_mut()
+            .map(|shafts| &mut shafts[occurrence]);
+        let route = grid
+            .detour(
+                &selector,
+                placement,
+                &walls,
+                &mut solved,
+                (route_style, &mut scratch, shaft),
+                work,
+            )?
+            .ok_or_else(|| crate::Error::InvalidModel {
+                message: format!(
+                    "no clear Shoal Block route for `{}`",
+                    model.edges[occurrence].id
+                ),
+            })?;
+        routes[occurrence] = Some(route);
+    }
     drop(grid);
     work.charge_adapter(work.checked_add(solved.len(), placements.len())?)?;
     for (solved, painted) in solved.into_iter().zip(&mut routes) {

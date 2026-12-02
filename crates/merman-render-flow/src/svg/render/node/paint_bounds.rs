@@ -1,5 +1,7 @@
 //! Paint extents from the shape fragment just written by the Shoal node renderer.
 
+use std::borrow::Cow;
+
 use kurbo::{BezPath, Cap, Join, Rect, Shape, Stroke, StrokeOpts, Vec2};
 use merman_model::OperationPhase;
 use merman_render_core::{
@@ -14,29 +16,40 @@ use merman_render_core::{
     theme_svg::NEO_SHADOW_OFFSET_PX,
 };
 
-use crate::svg::types::FlowchartRenderCtx;
+use crate::{
+    style::node::stroke::{NodeStrokeClassStyles, NodeStrokeScope, NodeStrokeSources},
+    svg::types::FlowchartRenderCtx,
+};
 
-pub(in crate::svg) struct NodePaintBounds {
+pub(in crate::svg) struct NodePaintBounds<'a> {
     bounds: Option<Rect>,
     css_shadow_offset: f64,
     stroke_width: f64,
     small_shadow: String,
     shadow: String,
+    class_styles: NodeStrokeClassStyles<'a>,
+    root_scope: NodeStrokeScope,
     frames: Vec<PaintFrame>,
 }
 
-impl NodePaintBounds {
-    pub(in crate::svg) fn new(ctx: &FlowchartRenderCtx<'_>) -> Self {
+impl<'a> NodePaintBounds<'a> {
+    pub(in crate::svg) fn new(ctx: &FlowchartRenderCtx<'a>) -> Result<Self> {
         let scope = ctx.document_ids().scope();
-        Self {
+        let mut class_styles = NodeStrokeClassStyles::new(ctx.class_defs);
+        let root_scope = class_styles.root(ctx.compatibility, |units| {
+            ctx.work_meter.charge_emit_work(units).map_err(Into::into)
+        })?;
+        Ok(Self {
             bounds: None,
             css_shadow_offset: builtin_shadow_offset(&ctx.compatibility.drop_shadow),
             stroke_width: number(&ctx.compatibility.stroke_width)
                 .unwrap_or(f64::from(ctx.node_stroke_width)),
             small_shadow: format!("url(#{})", scope.drop_shadow_small()),
             shadow: format!("url(#{})", scope.drop_shadow()),
+            class_styles,
+            root_scope,
             frames: Vec::new(),
-        }
+        })
     }
 
     pub(in crate::svg) fn include(&mut self, bounds: Rect) {
@@ -59,16 +72,27 @@ impl NodePaintBounds {
         at: Vec2,
         style: &str,
         suppress_look_filter: bool,
+        wrapper: super::helpers::NodeWrapperClasses<'_>,
     ) -> Result<()> {
         ctx.work_meter
             .charge_emit_work(1 + style.len().div_ceil(32))?;
         let [x, y, width, height] =
             [rect.x0, rect.y0, rect.width(), rect.height()].map(canonicalize_number);
         if width > 0.0 || height > 0.0 {
-            let (pen, shadow) =
-                shape_effects(style, self.stroke_width, self.css_shadow_offset, |value| {
-                    self.filter_offset(value)
-                });
+            let (inline, shadow) = shape_effects(style, self.css_shadow_offset, |value| {
+                self.filter_offset(value)
+            });
+            let parent = self.class_styles.child(
+                self.root_scope,
+                wrapper.names(),
+                NodeStrokeSources::default(),
+                ctx.compatibility,
+                |units| ctx.work_meter.charge_emit_work(units).map_err(Into::into),
+            )?;
+            let mut sources = parent.terminal("rect", ctx.compatibility.html_labels);
+            sources.compatibility(&ctx.compatibility.node_border, self.stroke_width);
+            sources.merge(inline);
+            let pen = sources.resolve(parent).pen(self.stroke_width);
             let radius = pen.width / 2.0;
             let rect = Rect::new(x, y, x + width, y + height).inflate(radius, radius);
             self.include(with_shadow(
@@ -93,6 +117,7 @@ impl NodePaintBounds {
         let mut tags = SvgTagScanner::new(svg);
         self.frames.push(PaintFrame {
             translate: root,
+            stroke_scope: self.root_scope,
             ..PaintFrame::default()
         });
         while let Some(tag) = tags.next_with_checkpoints(&mut checkpoint)? {
@@ -109,7 +134,7 @@ impl NodePaintBounds {
                 }
                 continue;
             };
-            let class = attr(raw, "class").unwrap_or_default();
+            let class = decoded_attr(raw, "class");
             let has_class = |class_name| class.split_ascii_whitespace().any(|c| c == class_name);
             if is_non_rendering_container(name)
                 || matches!(name, "text" | "foreignObject" | "svg")
@@ -128,6 +153,7 @@ impl NodePaintBounds {
 
             let parent = *self.frames.last().unwrap();
             let styled_node = parent.styled_node || has_class("node");
+            let anchor = parent.anchor || has_class("anchor");
             let neo_node =
                 parent.neo_node || (has_class("node") && attr(raw, "data-look") == Some("neo"));
             let translate = parent.translate + translation(attr(raw, "transform"));
@@ -143,31 +169,58 @@ impl NodePaintBounds {
             let shadow_offset = attr(raw, "filter")
                 .filter(|_| default_shadow == 0.0)
                 .map_or(default_shadow, |value| self.filter_offset(value));
-            let stroke_width = if parent.styled_node && !matches!(name, "line" | "polyline") {
-                self.stroke_width
-            } else if attr(raw, "stroke").is_some_and(|stroke| stroke != "none") {
-                attr(raw, "stroke-width").and_then(number).unwrap_or(1.0)
-            } else {
-                0.0
-            };
-            let (pen, shadow_offset) = shape_effects(
-                attr(raw, "style").unwrap_or_default(),
-                stroke_width,
-                shadow_offset,
-                |value| self.filter_offset(value),
-            );
+            let style = decoded_attr(raw, "style");
+            let (inline, shadow_offset) =
+                shape_effects(&style, shadow_offset, |value| self.filter_offset(value));
             if matches!(name, "g" | "a") {
                 if !tag.is_self_closing() {
+                    let stroke_scope = self.class_styles.child(
+                        parent.stroke_scope,
+                        class.split_ascii_whitespace(),
+                        inline,
+                        ctx.compatibility,
+                        |units| work.charge_emit_work(units).map_err(Into::into),
+                    )?;
                     self.frames.push(PaintFrame {
                         translate,
                         styled_node,
                         neo_node,
+                        anchor,
+                        stroke_scope,
                         shadow_offset,
                         bounds: None,
                     });
                 }
                 continue;
             }
+            let mut sources = parent
+                .stroke_scope
+                .terminal(name, ctx.compatibility.html_labels);
+            sources.presentation(
+                attr(raw, "stroke"),
+                attr(raw, "stroke-width").and_then(number),
+            );
+            if parent.anchor && name == "path" && !parent.neo_node {
+                sources.compatibility(&ctx.compatibility.line_color, 0.0);
+            } else if parent.styled_node && has_class("collapsed-separator") {
+                sources.compatibility(&ctx.compatibility.cluster_border, 0.75);
+            } else if parent.styled_node
+                && matches!(name, "rect" | "circle" | "ellipse" | "polygon" | "path")
+            {
+                let width = if name == "rect" && has_class("text") {
+                    0.0
+                } else {
+                    self.stroke_width
+                };
+                let stroke = if has_class("collapsed-indicator") {
+                    "none"
+                } else {
+                    &ctx.compatibility.node_border
+                };
+                sources.compatibility(stroke, width);
+            }
+            sources.merge(inline);
+            let pen = sources.resolve(parent.stroke_scope).pen(self.stroke_width);
             if let Some(bounds) = shape_bounds(ctx, name, raw, &pen)? {
                 include(
                     &mut self.frames.last_mut().unwrap().bounds,
@@ -196,41 +249,17 @@ impl NodePaintBounds {
 
 fn shape_effects(
     style: &str,
-    stroke_width: f64,
     mut shadow: f64,
     filter_offset: impl Fn(&str) -> f64,
-) -> (Stroke, f64) {
-    let mut pen = Stroke::new(stroke_width)
-        .with_join(Join::Miter)
-        .with_miter_limit(4.0);
-    let mut stroke = true;
+) -> (NodeStrokeSources, f64) {
+    let mut stroke = NodeStrokeSources::default();
     visit_parsed_style_declarations(style, |declaration| {
-        let value = declaration.value();
-        match declaration.property() {
-            "filter" => shadow = filter_offset(value),
-            "stroke" => stroke = !value.eq_ignore_ascii_case("none"),
-            "stroke-width" => {
-                if let Some(width) = declaration.analysis().absolute_length_or_number_px() {
-                    pen.width = width;
-                }
-            }
-            "stroke-linejoin" => {
-                pen.join = match value {
-                    "round" => Join::Round,
-                    "bevel" => Join::Bevel,
-                    _ => Join::Miter,
-                };
-            }
-            "stroke-miterlimit" => {
-                if let Some(limit) = number(value).filter(|limit| *limit >= 1.0) {
-                    pen.miter_limit = limit;
-                }
-            }
-            _ => {}
+        if declaration.property() == "filter" {
+            shadow = filter_offset(declaration.value());
         }
+        stroke.observe_inline(declaration);
     });
-    pen.width = if stroke { pen.width.max(0.0) } else { 0.0 };
-    (pen, shadow)
+    (stroke, shadow)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -238,8 +267,15 @@ struct PaintFrame {
     translate: Vec2,
     styled_node: bool,
     neo_node: bool,
+    anchor: bool,
+    stroke_scope: NodeStrokeScope,
     shadow_offset: f64,
     bounds: Option<Rect>,
+}
+
+fn decoded_attr<'a>(tag: &'a str, name: &str) -> Cow<'a, str> {
+    let raw = attr(tag, name).unwrap_or_default();
+    quick_xml::escape::unescape(raw).unwrap_or(Cow::Borrowed(raw))
 }
 
 fn shape_bounds(

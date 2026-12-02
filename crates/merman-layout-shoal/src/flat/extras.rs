@@ -18,9 +18,7 @@ use super::loops::{
 #[cfg(test)]
 use super::ports::resolve;
 use super::ports::{Port, old_ports, ports_for, spread_side_ports};
-#[cfg(test)]
-use super::route_scene::along_side;
-use super::route_scene::point;
+use super::route_scene::{along_side, point};
 use super::{Component, Drawing, Expanded, canonical_size};
 use crate::geom::Bounds;
 #[cfg(test)]
@@ -457,6 +455,41 @@ pub(super) fn finish(
 /// Route explicit shell endpoints in the final coordinate frame.
 pub(crate) struct BoundaryRoutes(Obstacles);
 
+#[derive(Clone, Copy)]
+struct ForeignLane {
+    shaft: Bounds,
+    marker: Bounds,
+}
+
+impl ForeignLane {
+    fn new(lane: Rect, gap: f64, shaft_width: f64) -> LayoutResult<Self> {
+        let wall = |margin: f64| {
+            rect_bounds(Rect {
+                x: lane.x - margin,
+                y: lane.y - margin,
+                width: lane.width + 2.0 * margin,
+                height: lane.height + 2.0 * margin,
+            })
+        };
+        let marker = wall(gap * 0.5)?;
+        let shaft = if shaft_width > gap {
+            wall(shaft_width * 0.5)?
+        } else {
+            marker
+        };
+        Ok(Self { shaft, marker })
+    }
+
+    fn leads(self, marker: MarkerMetrics) -> impl Iterator<Item = (Bounds, MarkerMetrics)> {
+        let shaft = MarkerMetrics {
+            width: 0.0,
+            ..lead_metrics(marker)
+        };
+        std::iter::once((self.shaft, shaft))
+            .chain((marker.length > 0.0 && marker.width > 0.0).then_some((self.marker, marker)))
+    }
+}
+
 impl BoundaryRoutes {
     pub(crate) fn new() -> Self {
         Self(Obstacles::new())
@@ -521,6 +554,41 @@ impl BoundaryRoutes {
             .blocked_contacts(id, contact, lead_metrics(marker), blocked, work)
     }
 
+    pub(crate) fn block_foreign_contacts(
+        (at, side): (Point, Side),
+        marker: MarkerMetrics,
+        shaft_width: f64,
+        lanes: impl Iterator<Item = Rect>,
+        options: &Options,
+        blocked: &mut Vec<(f64, f64)>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        let port = Port { at, side };
+        let gap = options.spacing.edge.max(1.0);
+        for rect in lanes {
+            let lane = ForeignLane::new(rect, gap, shaft_width)?;
+            for (wall, lead) in lane.leads(marker) {
+                work.visit(1)?;
+                let (start, end) = along_side(port.marker(lead)?, side);
+                let (wall_start, wall_end) = along_side(wall, side);
+                if wall_start < end && start < wall_end {
+                    let [lo, hi] = if side.axis() == Axis::Vertical {
+                        wall.x
+                    } else {
+                        wall.y
+                    };
+                    let half = lead.width * 0.5;
+                    work.charge(1)?;
+                    push(
+                        blocked,
+                        (finite(lo - half)?.next_down(), finite(hi + half)?.next_up()),
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn marker_clear(
         &self,
         id: u32,
@@ -546,29 +614,25 @@ impl BoundaryRoutes {
         let mut blockers = self.0.for_route(id, pair, work)?;
         let ordinary_walls = blockers.0.len();
         work.charge(foreign_lanes.len())?;
-        for lane in foreign_lanes {
-            let margin = gap / 2.0;
-            let bounds = rect_bounds(Rect {
-                x: lane.x - margin,
-                y: lane.y - margin,
-                width: lane.width + gap,
-                height: lane.height + gap,
-            })?;
-            push(&mut blockers.0, bounds)?;
+        let markers = [spec.start_marker, spec.end_marker];
+        for rect in foreign_lanes {
+            let lane = ForeignLane::new(rect, gap, spec.shaft_width)?;
+            for (port, marker) in pair.into_iter().zip(markers) {
+                for (wall, lead) in lane.leads(marker) {
+                    work.visit(1)?;
+                    if wall.overlaps_strictly(port.marker(lead)?) {
+                        return Err(NO_CORRIDOR);
+                    }
+                }
+            }
+            push(&mut blockers.0, lane.shaft)?;
         }
         let foreign_walls = &blockers.0[ordinary_walls..];
-        for (port, marker) in pair.into_iter().zip([spec.start_marker, spec.end_marker]) {
+        for (port, marker) in pair.into_iter().zip(markers) {
             if marker.length <= 0.0 || marker.width <= 0.0 {
                 continue;
             }
             let ink = port.marker(marker)?;
-            work.visit(foreign_walls.len())?;
-            if foreign_walls
-                .iter()
-                .any(|&wall| intersects_label(wall, ink))
-            {
-                return Err(NO_CORRIDOR);
-            }
             if !self.0.clear_lane_marker(id, port.side, ink, work)? {
                 return Err(LayoutError::InvalidInput(
                     "swimlane marker overlaps an obstacle",

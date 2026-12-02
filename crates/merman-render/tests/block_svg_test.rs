@@ -1129,6 +1129,106 @@ fn shoal_block_treats_negative_padding_as_zero() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn shoal_block_routes_past_the_middle_card_in_a_single_row() {
+    use kurbo::Rect;
+    use merman_theme_contract::v2::BuiltinPreset;
+
+    let source = "---\nconfig: {layout: shoal, htmlLabels: false, block: {padding: 12}}\n---\n\
+                  block\ncolumns 3\nA B C\nA --> C\n";
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    let form = theme.family("block").form;
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let output = family::prepare(parsed.presentation(), &LayoutOptions::default(), session)
+        .unwrap()
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap();
+    let document = roxmltree::Document::parse(output.svg()).unwrap();
+    let obstacle = shoal_block_shape(&document, "B");
+    let (x, y) = translated_center(obstacle.parent_element().unwrap());
+    let x0 = x + numeric_attribute(obstacle, "x");
+    let y0 = y + numeric_attribute(obstacle, "y");
+    let body = Rect::new(
+        x0,
+        y0,
+        x0 + numeric_attribute(obstacle, "width"),
+        y0 + numeric_attribute(obstacle, "height"),
+    );
+    let clearance = 4.0 + form.connector_width / 2.0;
+    assert_shoal_block_shaft_clears(&document, body.inflate(clearance, clearance));
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_block_classic_hand_drawn_shaft_stays_in_its_corridor() {
+    use kurbo::{BezPath, Rect, Shape as _};
+
+    let svg = render_block_svg_from_text(
+        "---\nconfig: {layout: shoal, htmlLabels: false, look: handDrawn, handDrawnSeed: 7, block: {padding: 4}}\n---\n\
+         block\ncolumns 502\nspace:250 B space:251\nA space:500 C\nA --> C\n",
+    );
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let shaft = block_crossing_shaft(&document);
+    let obstacle = shoal_block_shape(&document, "B");
+    let (x0, y0, x1, y1) = global_path_geometry_bounds(obstacle);
+    // Classic uses a one-pixel stroke for both this node and the connector.
+    let clearance = 4.0 + 0.5 + 0.5;
+    assert_shoal_block_shaft_clears(
+        &document,
+        Rect::new(x0, y0, x1, y1).inflate(clearance, clearance),
+    );
+    let centerline = BezPath::from_svg(shaft.attribute("data-merman-centerline").unwrap())
+        .unwrap()
+        .bounding_box();
+    let d = shaft.attribute("d").unwrap();
+    assert!(d.contains('C'));
+    let sketch = BezPath::from_svg(d).unwrap().bounding_box();
+    assert!(sketch.y0 >= centerline.y0 - 1.0 && sketch.y1 <= centerline.y1 + 1.0);
+}
+
+#[cfg(feature = "layout-shoal")]
+fn shoal_block_shape<'a, 'input>(
+    document: &'a roxmltree::Document<'input>,
+    id: &str,
+) -> roxmltree::Node<'a, 'input> {
+    document
+        .descendants()
+        .find(|node| node.attribute("data-id") == Some(id))
+        .unwrap()
+        .first_element_child()
+        .unwrap()
+}
+
+#[cfg(feature = "layout-shoal")]
+fn assert_shoal_block_shaft_clears(document: &roxmltree::Document<'_>, clearance: kurbo::Rect) {
+    use kurbo::{BezPath, Shape as _};
+
+    let shaft = block_crossing_shaft(document);
+    assert!(shaft.has_attribute("marker-end"));
+    let path = BezPath::from_svg(shaft.attribute("d").unwrap()).unwrap();
+    let mut segments = path.segments().peekable();
+    assert!(segments.peek().is_some(), "missing painted shaft");
+    for segment in segments {
+        let bounds = segment.bounding_box();
+        assert!(
+            bounds.x1 <= clearance.x0
+                || bounds.x0 >= clearance.x1
+                || bounds.y1 <= clearance.y0
+                || bounds.y0 >= clearance.y1,
+            "painted shaft {bounds:?} enters required obstacle clearance {clearance:?}"
+        );
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn shoal_block_containment_edges_fit_between_the_child_and_the_frame() {
     use kurbo::Rect;
 

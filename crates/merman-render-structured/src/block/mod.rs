@@ -71,7 +71,7 @@ pub const SHOAL_MIN_NODE_CLEARANCE: f64 = 4.0;
 #[doc(hidden)]
 pub const SHOAL_LONG_TRACK_CLEARANCE: f64 = 6.0;
 
-/// Maximum centerline wobble reserved for native Shoal Block edges.
+/// Maximum centerline wobble reserved for Shoal Block edges.
 #[doc(hidden)]
 pub const SHOAL_ROUGH_SHAFT_OUTSET: f64 = 1.0;
 

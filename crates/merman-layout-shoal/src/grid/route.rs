@@ -219,6 +219,7 @@ pub(crate) fn spread_card_ports(
     graph: &Graph,
     drawing: &LayoutOutput,
     edges: &mut [(Projection, [Side; 2])],
+    edge_order: &[usize],
     options: &Options,
     check_capacity: bool,
     work: &mut Work<'_>,
@@ -255,7 +256,10 @@ pub(crate) fn spread_card_ports(
         if reserve_markers && !check_capacity {
             return Ok(Vec::new());
         }
-        for (edge, (projection, sides)) in graph.edges.iter().zip(edges.iter_mut()).rev() {
+        for i in (0..edges.len()).rev() {
+            let index = edge_order.get(i).copied().unwrap_or(i);
+            let edge = &graph.edges[index];
+            let (projection, sides) = &mut edges[index];
             let widths = [edge.start_marker, edge.end_marker].map(terminal_width);
             for (end, (side, hint)) in sides
                 .iter_mut()
@@ -369,7 +373,7 @@ impl Plan {
         Ok(Self {
             sites: Vec::new(),
             scopes: filled(scopes, Vec::new())?,
-            paths: reserved(edges)?,
+            paths: filled(edges, Vec::new())?,
             junction_wires: Vec::new(),
             truncated: Vec::new(),
             border_ports_left: ctx.options.caps.max_border_ports,
@@ -637,7 +641,7 @@ impl Plan {
             },
         )?);
         steps[incoming..].reverse();
-        self.paths.push(steps);
+        self.paths[edge] = steps;
         Ok(())
     }
 
@@ -1785,6 +1789,7 @@ pub(crate) enum Gutters<'a> {
     CardGrid {
         tracks: &'a [[Vec<f64>; 2]],
         profile: Option<CardGridGeometryProfile>,
+        edge_order: &'a [usize],
         congested: &'a mut Option<(usize, usize)>,
     },
 }
@@ -1923,9 +1928,13 @@ pub(crate) fn draw(
     mut gutters: Gutters<'_>,
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<JunctionWires>> {
-    let card_profile = match &gutters {
-        Gutters::CardGrid { profile, .. } => *profile,
-        Gutters::Architecture(..) => None,
+    let (card_profile, edge_order) = match &gutters {
+        Gutters::CardGrid {
+            profile,
+            edge_order,
+            ..
+        } => (*profile, *edge_order),
+        Gutters::Architecture(..) => (None, &[][..]),
     };
     let card_grid = matches!(gutters, Gutters::CardGrid { .. });
     let compact_cards = card_grid && card_profile != Some(CardGridGeometryProfile::Classic);
@@ -1942,9 +1951,15 @@ pub(crate) fn draw(
             card_profile,
         };
         let mut plan = Plan::new(&ctx, work)?;
-        for (index, &(projection, sides)) in edges.iter().enumerate() {
+        for i in 0..edges.len() {
             work.visit(1)?;
+            let index = edge_order.get(i).copied().unwrap_or(i);
+            let (projection, sides) = edges[index];
             plan.edge(&ctx, projection, sides, index, &gutters, work)?;
+        }
+        if !edge_order.is_empty() {
+            work.charge_sort(plan.truncated.len())?;
+            plan.truncated.sort_unstable_by_key(|route| route.edge.0);
         }
         if compact_cards {
             plan.order_card_skip_ports(work)?;

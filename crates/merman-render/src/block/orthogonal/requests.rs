@@ -189,6 +189,7 @@ impl Request {
     ) -> Result<bool> {
         let [a, b] = &self.ends;
         let [from, to] = self.placement.bodies;
+        let clearance = clearance.for_stroke(self.placement.stroke_width);
         let margin = clearance.margin;
         let pitch = parallel_spacing(margin);
         if !clear_pair(a, b, margin)
@@ -398,6 +399,7 @@ impl RequestSelector<'_> {
             clearance,
             policy,
         } = *self;
+        let clearance = clearance.for_stroke(placement.stroke_width);
         let margin = clearance.margin;
         let native = policy.prefers_row_ports();
         let (reserved, retry, repairing) = match search {

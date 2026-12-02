@@ -64,6 +64,11 @@ impl FlowchartStyleDeclaration {
         self.analysis.svg_number_or_px()
     }
 
+    #[cfg(feature = "canonical-edge-paint")]
+    pub(crate) fn analysis(&self) -> &CssValueAnalysis {
+        &self.analysis
+    }
+
     #[cfg(any(
         feature = "diagram-flowchart",
         feature = "diagram-swimlane",

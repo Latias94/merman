@@ -663,8 +663,7 @@ pub fn render_block_diagram_svg_model_with_route_paint(
     let mut has_rough_path = false;
     let mut has_rendered_edge = false;
     let css_stroke_width = node_theme.edge_stroke_width_px.map(f64::abs).unwrap_or(1.0);
-    let default_node_stroke_width =
-        native.map_or(css_stroke_width, |style| style.form.stroke_width);
+    let default_node_stroke_width = typography_theme.default_node_stroke_width();
 
     if let Some(style) = native
         && !matches!(style.elevation, merman_theme_contract::v2::Elevation::Flat)
@@ -1243,19 +1242,17 @@ pub fn render_block_diagram_svg_model_with_route_paint(
                 )
             });
             let randomness = element.as_ref().unwrap_or(&hand_drawn_seed);
-            Some(
-                if cfg!(feature = "layout-shoal") && options.shoal && native.is_some() {
-                    constrained_rough_edge_path_in_corridor(
-                        d,
-                        markers,
-                        options.work_meter,
-                        randomness,
-                        SHOAL_ROUGH_SHAFT_OUTSET,
-                    )?
-                } else {
-                    constrained_rough_edge_path(d, markers, options.work_meter, randomness)?
-                },
-            )
+            Some(if cfg!(feature = "layout-shoal") && options.shoal {
+                constrained_rough_edge_path_in_corridor(
+                    d,
+                    markers,
+                    options.work_meter,
+                    randomness,
+                    SHOAL_ROUGH_SHAFT_OUTSET,
+                )?
+            } else {
+                constrained_rough_edge_path(d, markers, options.work_meter, randomness)?
+            })
         } else {
             None
         };
