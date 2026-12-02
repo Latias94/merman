@@ -184,6 +184,41 @@ const SVG_URL_REFERENCE_ATTRIBUTES = new Set([
   "mask",
   "stroke",
 ]);
+const FORBIDDEN_CSS_RESOURCE_FUNCTIONS = new Set([
+  "image-set",
+  "-webkit-image-set",
+  "image",
+  "src",
+  "cross-fade",
+  "-webkit-cross-fade",
+  "element",
+  "-moz-element",
+]);
+const ALLOWED_STATIC_POSITION_KEYWORDS = new Set([
+  "static",
+  "relative",
+  "initial",
+  "inherit",
+  "unset",
+  "revert",
+  "revert-layer",
+]);
+const VIEWPORT_OFFSET_CSS_PROPERTIES = new Set([
+  "inset",
+  "inset-area",
+  "inset-block",
+  "inset-block-start",
+  "inset-block-end",
+  "inset-inline",
+  "inset-inline-start",
+  "inset-inline-end",
+  "position-area",
+  "top",
+  "right",
+  "bottom",
+  "left",
+]);
+const MAX_COMMENT_BRIDGED_KEYWORD_LENGTH = 24;
 
 interface SvgTag {
   kind: "start" | "end";
@@ -396,6 +431,8 @@ class SvgSafetyScanner {
   private embeddedImageBytes = 0;
   private embeddedImagePixels = 0;
   private hasFragmentReferences = false;
+  private sawAbsolutePositionCss = false;
+  private sawViewportOffsetCss = false;
   private readonly elementStack: string[] = [];
   private readonly stepElements: StepElement[] = [];
   private readonly stepStack: StepElement[] = [];
@@ -456,8 +493,9 @@ class SvgSafetyScanner {
       }
       if (
         this.canSkipCdata &&
-        (inForeignObject || SVG_HTML_INTEGRATION_POINTS.has(parentName ?? "") ||
-          (tag.selfClosing && SVG_HTML_INTEGRATION_POINTS.has(tagName)))
+        (inForeignObject ||
+          SVG_HTML_INTEGRATION_POINTS.has(localName(parentName ?? "")) ||
+          (tag.selfClosing && SVG_HTML_INTEGRATION_POINTS.has(elementName)))
       ) {
         // HTML can keep label elements open beyond the scanner's matching end tags.
         this.canSkipCdata = false;
@@ -507,24 +545,33 @@ class SvgSafetyScanner {
         this.foreignObjectDepth += 1;
       }
 
-      if (elementName === "style" && !tag.selfClosing) {
-        const styleEnd = this.source.indexOf("<", tag.end);
-        if (styleEnd < 0) {
-          throw this.error("malformed SVG output.");
+      if (elementName === "style") {
+        if (tag.selfClosing) {
+          if (!this.canSkipCdata) {
+            // Outside direct SVG foreign content (HTML integration points or after
+            // self-closing HTML descendants), HTML5 ignores `/` on `<style/>` and
+            // enters RAWTEXT mode, executing following markup as unvalidated CSS.
+            throw this.error("SVG style must contain text only.");
+          }
+        } else {
+          const styleEnd = this.source.indexOf("<", tag.end);
+          if (styleEnd < 0) {
+            throw this.error("malformed SVG output.");
+          }
+          // Qualified names must match as written. Unprefixed HTML names ignore ASCII case.
+          const closingPrefix = `</${tag.name}`;
+          const matchesClosingPrefix = tag.name.includes(":")
+            ? this.source.startsWith(closingPrefix, styleEnd)
+            : matchesAsciiCaseInsensitive(this.source, styleEnd, closingPrefix.toLowerCase());
+          if (
+            !matchesClosingPrefix ||
+            this.source[skipWhitespace(this.source, styleEnd + closingPrefix.length)] !== ">"
+          ) {
+            throw this.error("SVG style must contain text only.");
+          }
+          this.assertSafeCss(this.source.slice(tag.end, styleEnd), "style-element");
+          this.cursor = styleEnd;
         }
-        // Qualified names must match as written. Unprefixed HTML names ignore ASCII case.
-        const closingPrefix = `</${tag.name}`;
-        const matchesClosingPrefix = tag.name.includes(":")
-          ? this.source.startsWith(closingPrefix, styleEnd)
-          : matchesAsciiCaseInsensitive(this.source, styleEnd, closingPrefix.toLowerCase());
-        if (
-          !matchesClosingPrefix ||
-          this.source[skipWhitespace(this.source, styleEnd + closingPrefix.length)] !== ">"
-        ) {
-          throw this.error("SVG style must contain text only.");
-        }
-        this.assertSafeCss(this.source.slice(tag.end, styleEnd));
-        this.cursor = styleEnd;
       }
     }
 
@@ -708,7 +755,7 @@ class SvgSafetyScanner {
         this.assertSafeUrlReferences(value, nameWithoutNamespace);
       }
       if (nameWithoutNamespace === "style") {
-        this.assertSafeCss(value);
+        this.assertSafeCss(value, "style-attribute");
       }
       if (
         inForeignObject &&
@@ -826,7 +873,7 @@ class SvgSafetyScanner {
     // disguise the scheme or turn a relative URL into an ambient navigation.
     if (
       decodedValue !== normalized ||
-      containsCharacterReference(rawValue.replace(/&amp;/gi, "")) ||
+      containsCharacterReference(rawValue.replace(/&(?:amp|AMP);/g, "")) ||
       normalized !== normalized.trim() ||
       compact !== normalized.toLowerCase()
     ) {
@@ -921,93 +968,503 @@ class SvgSafetyScanner {
     throw this.error("SVG with srcset resource references.");
   }
 
-  private assertSafeCss(css: string): void {
-    const normalized = decodeCssEscapes(decodeXmlEntities(css));
-    const withoutComments = stripCssComments(normalized);
-    const lower = withoutComments.toLowerCase();
-    if (containsCharacterReference(withoutComments)) {
-      throw this.error("SVG with unsafe CSS character references.");
+  private assertSafeCss(
+    css: string,
+    sourceKind: "style-element" | "style-attribute",
+  ): void {
+    if (sourceKind === "style-element") {
+      const decoded = decodeXmlEntities(css);
+      this.assertSafeCssStream(decoded, "style-element", true);
+      if (decoded !== css) {
+        // HTML parses <style> as raw text while XML decodes character references.
+        // Inspect the raw text too so entities cannot hide live CSS inside a
+        // synthesized string or comment under XML while executing under HTML.
+        this.assertSafeCssStream(css, "style-element", false);
+      }
+      return;
     }
-    if (lower.includes("@import")) {
-      throw this.error("SVG with external CSS resource references.");
-    }
-    if (containsShadowScopingSelector(lower)) {
-      throw this.error("SVG with unsafe shadow CSS selectors.");
-    }
-    if (
-      containsCssFunction(lower, "image-set") ||
-      containsCssFunction(lower, "-webkit-image-set")
-    ) {
-      throw this.error("SVG with external CSS resource references.");
-    }
-    if (containsViewportEscapingCssDeclaration(lower)) {
-      throw this.error("SVG with viewport-escaping CSS.");
+    this.assertSafeCssStream(css, "style-attribute", true);
+  }
+
+  private assertSafeCssStream(
+    rawSource: string,
+    mode: "style-element" | "style-attribute",
+    checkCharacterReferences: boolean,
+  ): void {
+    const onMalformed = (): never => {
+      throw this.error("malformed SVG CSS.");
+    };
+    const onBadUrl = (prefix: string): never => {
+      const compact = removeAsciiWhitespaceAndControl(prefix).toLowerCase();
+      if (URL_SCHEME.test(compact)) {
+        this.assertSafeUrl(prefix, "css");
+      }
+      return onMalformed();
+    };
+    const source = preprocessCssInput(rawSource);
+    const tokenized = tokenizeCss(source, onMalformed, onBadUrl);
+
+    if (checkCharacterReferences) {
+      this.assertNoCssCharacterReferences(source, tokenized);
     }
 
-    let cursor = 0;
-    while (cursor < lower.length) {
-      const urlIndex = lower.indexOf("url", cursor);
-      if (urlIndex < 0) {
-        return;
+    this.inspectCssTokenHazards(source, tokenized.tokens, onMalformed);
+    this.inspectCssBlocksAndDeclarations(tokenized.tokens, mode, onMalformed);
+  }
+
+  private assertNoCssCharacterReferences(
+    source: string,
+    tokenized: TokenizedCss,
+  ): void {
+    // Scan the entire decoded CSS string — including comment bodies — so HTML5
+    // entities such as `&ast;` cannot break out of CSS comments at parse time.
+    if (containsCharacterReference(source)) {
+      throw this.error("SVG with unsafe CSS character references.");
+    }
+    for (const value of tokenized.escapedValues) {
+      if (containsCharacterReference(value)) {
+        throw this.error("SVG with unsafe CSS character references.");
       }
-      cursor = urlIndex + "url".length;
-      cursor = skipWhitespace(lower, cursor);
-      if (lower[cursor] !== "(") {
+    }
+  }
+
+  private inspectCssTokenHazards(
+    source: string,
+    tokens: readonly CssToken[],
+    onMalformed: () => never,
+  ): void {
+    for (let index = 0; index < tokens.length; index += 1) {
+      const token = tokens[index];
+      if (!token) continue;
+
+      if (token.type === "at-keyword") {
+        const single = toAsciiLowerCase(token.value);
+        const bridged = readCommentBridgedIdent(tokens, index).name;
+        if (single === "import" || bridged === "import") {
+          throw this.error("SVG with external CSS resource references.");
+        }
         continue;
       }
-      const valueStart = cursor + 1;
-      const valueEnd = lower.indexOf(")", valueStart);
-      if (valueEnd < 0) {
-        throw this.error("malformed SVG CSS.");
+
+      if (token.type === "other" && token.value === "@" && tokens[index + 1]?.type === "comment") {
+        const next = tokens[index + 2];
+        if (next && next.type === "ident") {
+          const bridged = readCommentBridgedIdent(tokens, index + 2).name;
+          if (bridged === "import") {
+            throw this.error("SVG with external CSS resource references.");
+          }
+        }
+        continue;
       }
-      const rawValue = withoutComments.slice(valueStart, valueEnd).trim();
-      const unquoted =
-        (rawValue.startsWith('"') && rawValue.endsWith('"')) ||
-        (rawValue.startsWith("'") && rawValue.endsWith("'"))
-          ? rawValue.slice(1, -1)
-          : rawValue;
-      this.assertSafeUrl(unquoted, "css");
-      cursor = valueEnd + 1;
+
+      if (token.type === "colon") {
+        this.assertNoShadowScopingAtColon(tokens, index);
+        continue;
+      }
+
+      if (token.type === "url") {
+        this.assertSafeUrl(token.value, "css");
+        continue;
+      }
+
+      if (token.type === "function") {
+        const name = toAsciiLowerCase(token.value);
+        if (name === "url") {
+          this.inspectQuotedUrlFunction(tokens, index, onMalformed);
+        } else if (FORBIDDEN_CSS_RESOURCE_FUNCTIONS.has(name)) {
+          throw this.error("SVG with external CSS resource references.");
+        }
+        continue;
+      }
+
+      if (token.type === "ident" && tokens[index + 1]?.type === "comment") {
+        const bridged = readCommentBridgedIdent(tokens, index);
+        if (bridged.isCall) {
+          if (bridged.name === "url") {
+            this.inspectCommentBridgedUrlCall(source, tokens, bridged.openIndex, onMalformed);
+          } else if (FORBIDDEN_CSS_RESOURCE_FUNCTIONS.has(bridged.name)) {
+            throw this.error("SVG with external CSS resource references.");
+          }
+        }
+      }
+    }
+  }
+
+  private assertNoShadowScopingAtColon(tokens: readonly CssToken[], colonIndex: number): void {
+    let cursor = colonIndex + 1;
+    if (tokens[cursor]?.type === "comment") {
+      cursor += 1;
+    }
+    const afterFirst = tokens[cursor];
+    if (!afterFirst) return;
+
+    if (afterFirst.type === "ident" || afterFirst.type === "function") {
+      const single = toAsciiLowerCase(afterFirst.value);
+      const bridged = readCommentBridgedIdent(tokens, cursor).name;
+      if (
+        single === "host" ||
+        single === "host-context" ||
+        single === "slotted" ||
+        bridged === "host" ||
+        bridged === "host-context" ||
+        bridged === "slotted"
+      ) {
+        throw this.error("SVG with unsafe shadow CSS selectors.");
+      }
+      return;
+    }
+
+    if (afterFirst.type === "colon") {
+      let secondCursor = cursor + 1;
+      if (tokens[secondCursor]?.type === "comment") {
+        secondCursor += 1;
+      }
+      const afterSecond = tokens[secondCursor];
+      if (afterSecond && (afterSecond.type === "ident" || afterSecond.type === "function")) {
+        const single = toAsciiLowerCase(afterSecond.value);
+        const bridged = readCommentBridgedIdent(tokens, secondCursor).name;
+        if (single === "slotted" || bridged === "slotted") {
+          throw this.error("SVG with unsafe shadow CSS selectors.");
+        }
+      }
+    }
+  }
+
+  private inspectQuotedUrlFunction(
+    tokens: readonly CssToken[],
+    openIndex: number,
+    onMalformed: () => never,
+  ): void {
+    const argIndex = skipCssTrivia(tokens, openIndex + 1);
+    const arg = tokens[argIndex];
+    if (!arg || arg.type !== "string") {
+      onMalformed();
+    }
+    this.assertSafeUrl(arg.value, "css");
+    const closeIndex = skipCssTrivia(tokens, argIndex + 1);
+    if (tokens[closeIndex]?.type !== "rparen") {
+      onMalformed();
+    }
+  }
+
+  private inspectCommentBridgedUrlCall(
+    source: string,
+    tokens: readonly CssToken[],
+    openIndex: number,
+    onMalformed: () => never,
+  ): void {
+    const openToken = tokens[openIndex];
+    if (!openToken || (openToken.type !== "function" && openToken.type !== "lparen")) {
+      onMalformed();
+    }
+    let depth = 1;
+    let closeIndex = -1;
+    let sawNestedParen = false;
+    let nonTriviaCount = 0;
+    let singleString: string | null = null;
+    for (let cursor = openIndex + 1; cursor < tokens.length; cursor += 1) {
+      const current = tokens[cursor];
+      if (!current) break;
+      if (current.type === "function" || current.type === "lparen") {
+        depth += 1;
+        sawNestedParen = true;
+      } else if (current.type === "rparen") {
+        depth -= 1;
+        if (depth === 0) {
+          closeIndex = cursor;
+          break;
+        }
+      } else if (current.type !== "whitespace" && current.type !== "comment") {
+        nonTriviaCount += 1;
+        if (nonTriviaCount === 1 && current.type === "string" && depth === 1) {
+          singleString = current.value;
+        } else {
+          singleString = null;
+        }
+      }
+    }
+    if (closeIndex < 0) {
+      onMalformed();
+    }
+    const closeToken = tokens[closeIndex];
+    if (!closeToken || closeToken.type !== "rparen") {
+      onMalformed();
+    }
+    if (singleString !== null && nonTriviaCount === 1) {
+      this.assertSafeUrl(singleString, "css");
+      return;
+    }
+    const rawArg = source.slice(openToken.rawEnd, closeToken.rawStart).trim();
+    this.assertSafeUrl(rawArg, "css");
+    if (sawNestedParen) {
+      onMalformed();
+    }
+  }
+
+  private inspectCssBlocksAndDeclarations(
+    tokens: readonly CssToken[],
+    mode: "style-element" | "style-attribute",
+    onMalformed: () => never,
+  ): void {
+    const rootFrame: CssBlockFrame = {
+      kind: "root",
+      canContainDeclarations: mode === "style-attribute",
+      ownerDeclFrame: null,
+      stmtTokens: [],
+    };
+    const stack: CssBlockFrame[] = [rootFrame];
+
+    for (let index = 0; index < tokens.length; index += 1) {
+      const token = tokens[index];
+      if (!token) continue;
+      const frame = stack[stack.length - 1];
+      if (!frame) {
+        onMalformed();
+      }
+
+      if (token.type === "lbrace") {
+        // Any tokens accumulated before `{` in a declaration-capable frame are a
+        // rule prelude (e.g. nested selector or `@media` header), not a declaration.
+        if (frame.canContainDeclarations) {
+          frame.stmtTokens.length = 0;
+        }
+        stack.push({
+          kind: "brace",
+          canContainDeclarations: true,
+          ownerDeclFrame: null,
+          stmtTokens: [],
+        });
+        continue;
+      }
+
+      if (token.type === "rbrace") {
+        if (frame.kind !== "brace") {
+          onMalformed();
+        }
+        if (frame.stmtTokens.length > 0) {
+          this.inspectCssDeclaration(frame.stmtTokens);
+        }
+        stack.pop();
+        continue;
+      }
+
+      if (token.type === "function" || token.type === "lparen") {
+        const declOwner = frame.canContainDeclarations ? frame : frame.ownerDeclFrame;
+        if (declOwner) {
+          declOwner.stmtTokens.push(token);
+        }
+        stack.push({
+          kind: "paren",
+          canContainDeclarations: false,
+          ownerDeclFrame: declOwner,
+          stmtTokens: [],
+        });
+        continue;
+      }
+
+      if (token.type === "rparen") {
+        if (frame.kind !== "paren") {
+          onMalformed();
+        }
+        if (frame.ownerDeclFrame) {
+          frame.ownerDeclFrame.stmtTokens.push(token);
+        }
+        stack.pop();
+        continue;
+      }
+
+      if (token.type === "lbracket") {
+        const declOwner = frame.canContainDeclarations ? frame : frame.ownerDeclFrame;
+        if (declOwner) {
+          declOwner.stmtTokens.push(token);
+        }
+        stack.push({
+          kind: "bracket",
+          canContainDeclarations: false,
+          ownerDeclFrame: declOwner,
+          stmtTokens: [],
+        });
+        continue;
+      }
+
+      if (token.type === "rbracket") {
+        if (frame.kind !== "bracket") {
+          onMalformed();
+        }
+        if (frame.ownerDeclFrame) {
+          frame.ownerDeclFrame.stmtTokens.push(token);
+        }
+        stack.pop();
+        continue;
+      }
+
+      if (token.type === "semicolon") {
+        if (frame.canContainDeclarations) {
+          if (frame.stmtTokens.length > 0) {
+            this.inspectCssDeclaration(frame.stmtTokens);
+            frame.stmtTokens.length = 0;
+          }
+        } else if (frame.ownerDeclFrame) {
+          frame.ownerDeclFrame.stmtTokens.push(token);
+        }
+        continue;
+      }
+
+      const declOwner = frame.canContainDeclarations ? frame : frame.ownerDeclFrame;
+      if (declOwner) {
+        declOwner.stmtTokens.push(token);
+      }
+    }
+
+    // Inspect any pending declarations on open frames before failing closed on
+    // unclosed delimiters so viewport-escaping declarations still report specifically.
+    for (let index = stack.length - 1; index >= 0; index -= 1) {
+      const frame = stack[index];
+      if (frame && frame.canContainDeclarations && frame.stmtTokens.length > 0) {
+        this.inspectCssDeclaration(frame.stmtTokens);
+      }
+    }
+
+    if (stack.length !== 1) {
+      onMalformed();
+    }
+  }
+
+  private inspectCssDeclaration(tokens: readonly CssToken[]): void {
+    const startIndex = skipCssTrivia(tokens, 0);
+    const first = tokens[startIndex];
+    if (!first || first.type !== "ident") {
+      return;
+    }
+
+    const propBridge = readCommentBridgedIdent(tokens, startIndex);
+    const propName = propBridge.name;
+    // Custom properties (`--*`) must not be confused with standard layout properties.
+    if (propName.startsWith("--")) {
+      return;
+    }
+
+    const colonIndex = skipCssTrivia(tokens, propBridge.endIndex + 1);
+    if (tokens[colonIndex]?.type !== "colon") {
+      return;
+    }
+
+    const valueStart = skipCssTrivia(tokens, colonIndex + 1);
+    if (valueStart >= tokens.length) {
+      return;
+    }
+
+    if (propName === "position") {
+      // Enforce a strict safe-keyword allowlist for `position` so custom functions
+      // (`@function --p()`), vendor keywords (`-webkit-sticky`), deferred value
+      // functions (`var()`, `env()`, `attr()`, `if()`, `first-valid()`, `toggle()`),
+      // and extra value tokens fail closed.
+      const valueToken = tokens[valueStart];
+      if (!valueToken || valueToken.type !== "ident") {
+        throw this.error("SVG with viewport-escaping CSS.");
+      }
+      const valueBridge = readCommentBridgedIdent(tokens, valueStart);
+      const singleValue = toAsciiLowerCase(valueToken.value);
+      if (valueBridge.isCall || singleValue !== valueBridge.name) {
+        throw this.error("SVG with viewport-escaping CSS.");
+      }
+      if (singleValue === "absolute") {
+        this.sawAbsolutePositionCss = true;
+      } else if (!ALLOWED_STATIC_POSITION_KEYWORDS.has(singleValue)) {
+        throw this.error("SVG with viewport-escaping CSS.");
+      }
+      let tail = skipCssTrivia(tokens, valueBridge.endIndex + 1);
+      if (tail < tokens.length) {
+        const bang = tokens[tail];
+        if (!bang || bang.type !== "other" || bang.value !== "!") {
+          throw this.error("SVG with viewport-escaping CSS.");
+        }
+        tail = skipCssTrivia(tokens, tail + 1);
+        const important = tokens[tail];
+        if (!important || important.type !== "ident") {
+          throw this.error("SVG with viewport-escaping CSS.");
+        }
+        const importantBridge = readCommentBridgedIdent(tokens, tail);
+        if (
+          importantBridge.isCall ||
+          toAsciiLowerCase(important.value) !== "important" ||
+          importantBridge.name !== "important"
+        ) {
+          throw this.error("SVG with viewport-escaping CSS.");
+        }
+        tail = skipCssTrivia(tokens, importantBridge.endIndex + 1);
+        if (tail < tokens.length) {
+          throw this.error("SVG with viewport-escaping CSS.");
+        }
+      }
+    } else if (VIEWPORT_OFFSET_CSS_PROPERTIES.has(propName)) {
+      this.sawViewportOffsetCss = true;
+    }
+
+    if (this.sawAbsolutePositionCss && this.sawViewportOffsetCss) {
+      throw this.error("SVG with viewport-escaping CSS.");
     }
   }
 
   private assertSafeUrlReferences(value: string, attributeName: string): void {
-    const normalized = decodeCssEscapes(decodeXmlEntities(value));
-    const lower = normalized.toLowerCase();
-    let cursor = 0;
-    let sawUrlReference = false;
-
-    while (cursor < lower.length) {
-      const urlIndex = lower.indexOf("url", cursor);
-      if (urlIndex < 0) {
-        break;
+    const onMalformed = (): never => {
+      throw this.error("malformed SVG URL references.");
+    };
+    const onBadUrl = (prefix: string): never => {
+      const compact = removeAsciiWhitespaceAndControl(prefix).toLowerCase();
+      if (URL_SCHEME.test(compact)) {
+        this.assertSafeUrl(prefix, "css");
       }
-      cursor = urlIndex + "url".length;
-      cursor = skipWhitespace(lower, cursor);
-      if (lower[cursor] !== "(") {
+      return onMalformed();
+    };
+    const source = preprocessCssInput(value);
+    const tokenized = tokenizeCss(source, onMalformed, onBadUrl);
+    this.assertNoCssCharacterReferences(source, tokenized);
+    const tokens = tokenized.tokens;
+
+    assertBalancedCssDelimiters(tokens, onMalformed);
+
+    let sawUrlReference = false;
+    for (let index = 0; index < tokens.length; index += 1) {
+      const token = tokens[index];
+      if (!token) continue;
+
+      if (token.type === "url") {
+        sawUrlReference = true;
+        this.assertSafeUrl(token.value, "css");
         continue;
       }
-      sawUrlReference = true;
-      const valueStart = cursor + 1;
-      const valueEnd = lower.indexOf(")", valueStart);
-      if (valueEnd < 0) {
-        throw this.error("malformed SVG URL references.");
+
+      if (token.type === "function") {
+        const name = toAsciiLowerCase(token.value);
+        if (name === "url") {
+          sawUrlReference = true;
+          this.inspectQuotedUrlFunction(tokens, index, onMalformed);
+        } else if (FORBIDDEN_CSS_RESOURCE_FUNCTIONS.has(name)) {
+          throw this.error("SVG with external CSS resource references.");
+        }
+        continue;
       }
-      const rawValue = normalized.slice(valueStart, valueEnd).trim();
-      const unquoted =
-        (rawValue.startsWith('"') && rawValue.endsWith('"')) ||
-        (rawValue.startsWith("'") && rawValue.endsWith("'"))
-          ? rawValue.slice(1, -1)
-          : rawValue;
-      this.assertSafeUrl(unquoted, "css");
-      cursor = valueEnd + 1;
+
+      if (token.type === "ident" && tokens[index + 1]?.type === "comment") {
+        const bridged = readCommentBridgedIdent(tokens, index);
+        if (bridged.isCall) {
+          if (bridged.name === "url") {
+            sawUrlReference = true;
+            this.inspectCommentBridgedUrlCall(source, tokens, bridged.openIndex, onMalformed);
+          } else if (FORBIDDEN_CSS_RESOURCE_FUNCTIONS.has(bridged.name)) {
+            throw this.error("SVG with external CSS resource references.");
+          }
+        }
+      }
     }
 
     if (sawUrlReference) {
       return;
     }
 
-    const compact = removeAsciiWhitespaceAndControl(normalized).toLowerCase();
+    const reconstructed = reconstructNonCommentCssText(tokens);
+    const compact = removeAsciiWhitespaceAndControl(reconstructed).toLowerCase();
     if (!compact || compact === "none") {
       return;
     }
@@ -1022,7 +1479,7 @@ class SvgSafetyScanner {
       return;
     }
     if (compact.startsWith("//") || compact.startsWith("/") || URL_SCHEME.test(compact)) {
-      this.assertSafeUrl(normalized, "css");
+      this.assertSafeUrl(reconstructed, "css");
     }
   }
 
@@ -1816,121 +2273,833 @@ function asciiSlice(bytes: Uint8Array, offset: number, length: number): string |
   return value;
 }
 
-function stripCssComments(css: string): string {
+type CssToken =
+  | { readonly type: "whitespace" }
+  | { readonly type: "comment" }
+  | {
+      readonly type: "ident";
+      readonly value: string;
+      readonly rawStart: number;
+      readonly rawEnd: number;
+    }
+  | {
+      readonly type: "function";
+      readonly value: string;
+      readonly rawStart: number;
+      readonly rawEnd: number;
+    }
+  | {
+      readonly type: "at-keyword";
+      readonly value: string;
+      readonly rawStart: number;
+      readonly rawEnd: number;
+    }
+  | {
+      readonly type: "hash";
+      readonly value: string;
+      readonly rawStart: number;
+      readonly rawEnd: number;
+    }
+  | {
+      readonly type: "string";
+      readonly value: string;
+      readonly rawStart: number;
+      readonly rawEnd: number;
+    }
+  | {
+      readonly type: "url";
+      readonly value: string;
+      readonly rawStart: number;
+      readonly rawEnd: number;
+    }
+  | { readonly type: "colon"; readonly rawStart: number; readonly rawEnd: number }
+  | { readonly type: "semicolon"; readonly rawStart: number; readonly rawEnd: number }
+  | { readonly type: "comma"; readonly rawStart: number; readonly rawEnd: number }
+  | { readonly type: "lbrace"; readonly rawStart: number; readonly rawEnd: number }
+  | { readonly type: "rbrace"; readonly rawStart: number; readonly rawEnd: number }
+  | { readonly type: "lparen"; readonly rawStart: number; readonly rawEnd: number }
+  | { readonly type: "rparen"; readonly rawStart: number; readonly rawEnd: number }
+  | { readonly type: "lbracket"; readonly rawStart: number; readonly rawEnd: number }
+  | { readonly type: "rbracket"; readonly rawStart: number; readonly rawEnd: number }
+  | {
+      readonly type: "other";
+      readonly value: string;
+      readonly rawStart: number;
+      readonly rawEnd: number;
+    };
+
+interface TokenizedCss {
+  readonly tokens: CssToken[];
+  readonly escapedValues: string[];
+}
+
+interface CssBlockFrame {
+  readonly kind: "root" | "brace" | "paren" | "bracket";
+  readonly canContainDeclarations: boolean;
+  readonly ownerDeclFrame: CssBlockFrame | null;
+  readonly stmtTokens: CssToken[];
+}
+
+interface CommentBridgedIdent {
+  readonly name: string;
+  readonly endIndex: number;
+  readonly isCall: boolean;
+  readonly openIndex: number;
+}
+
+function preprocessCssInput(css: string): string {
+  let needsNormalization = false;
+  for (let index = 0; index < css.length; index += 1) {
+    const code = css.charCodeAt(index);
+    if (code === 0x00 || code === 0x0c || code === 0x0d) {
+      needsNormalization = true;
+      break;
+    }
+  }
+  if (!needsNormalization) {
+    return css;
+  }
   let output = "";
-  let cursor = 0;
-  while (cursor < css.length) {
-    const commentStart = css.indexOf("/*", cursor);
-    if (commentStart < 0) {
-      output += css.slice(cursor);
-      break;
+  let chunkStart = 0;
+  for (let index = 0; index < css.length; index += 1) {
+    const code = css.charCodeAt(index);
+    if (code === 0x0d) {
+      output += css.slice(chunkStart, index) + "\n";
+      if (css.charCodeAt(index + 1) === 0x0a) {
+        index += 1;
+      }
+      chunkStart = index + 1;
+    } else if (code === 0x0c) {
+      output += css.slice(chunkStart, index) + "\n";
+      chunkStart = index + 1;
+    } else if (code === 0x00) {
+      output += css.slice(chunkStart, index) + "\uFFFD";
+      chunkStart = index + 1;
     }
-    output += css.slice(cursor, commentStart);
-    const commentEnd = css.indexOf("*/", commentStart + 2);
-    if (commentEnd < 0) {
-      break;
-    }
-    cursor = commentEnd + 2;
+  }
+  if (chunkStart < css.length) {
+    output += css.slice(chunkStart);
   }
   return output;
 }
 
-function containsCssFunction(css: string, name: string): boolean {
+function tokenizeCss(
+  source: string,
+  onMalformed: () => never,
+  onBadUrl: (prefix: string) => never,
+): TokenizedCss {
+  const tokens: CssToken[] = [];
+  const escapedValues: string[] = [];
   let cursor = 0;
-  while (cursor < css.length) {
-    const index = css.indexOf(name, cursor);
-    if (index < 0) {
+
+  while (cursor < source.length) {
+    const code = source.charCodeAt(cursor);
+
+    // CSS comments (CSS Syntax Level 3 §4.3.2), handled lexically before escapes.
+    if (code === 0x2f && source.charCodeAt(cursor + 1) === 0x2a) {
+      const commentEnd = source.indexOf("*/", cursor + 2);
+      if (commentEnd < 0) {
+        onMalformed();
+      }
+      cursor = commentEnd + 2;
+      // Coalesce immediately adjacent comments (`/*a*//*b*/`) into one comment token.
+      if (tokens[tokens.length - 1]?.type !== "comment") {
+        tokens.push({ type: "comment" });
+      }
+      continue;
+    }
+
+    // Whitespace (CSS Syntax Level 3 §4.3.1).
+    if (isCssWhitespaceCode(code)) {
+      cursor += 1;
+      while (cursor < source.length && isCssWhitespaceCode(source.charCodeAt(cursor))) {
+        cursor += 1;
+      }
+      tokens.push({ type: "whitespace" });
+      continue;
+    }
+
+    // String tokens `"..."` / `'...'` (CSS Syntax Level 3 §4.3.5).
+    if (code === 0x22 || code === 0x27) {
+      const tokenStart = cursor;
+      const parsed = consumeCssString(source, cursor, onMalformed);
+      if (parsed.hasEscapes) {
+        escapedValues.push(parsed.value);
+      }
+      tokens.push({
+        type: "string",
+        value: parsed.value,
+        rawStart: tokenStart,
+        rawEnd: parsed.next,
+      });
+      cursor = parsed.next;
+      continue;
+    }
+
+    // Hash token `#<ident>` (CSS Syntax Level 3 §4.3.1).
+    if (code === 0x23) {
+      const tokenStart = cursor;
+      const nextIndex = cursor + 1;
+      if (
+        nextIndex < source.length &&
+        (isCssIdentCode(source.charCodeAt(nextIndex)) ||
+          startsWithValidCssEscape(source, nextIndex))
+      ) {
+        const parsed = consumeCssIdentSequence(source, nextIndex, onMalformed);
+        if (parsed.hasEscapes) {
+          escapedValues.push(parsed.value);
+        }
+        tokens.push({
+          type: "hash",
+          value: parsed.value,
+          rawStart: tokenStart,
+          rawEnd: parsed.next,
+        });
+        cursor = parsed.next;
+      } else {
+        cursor += 1;
+        tokens.push({ type: "other", value: "#", rawStart: tokenStart, rawEnd: cursor });
+      }
+      continue;
+    }
+
+    // At-keyword token `@<ident>` (CSS Syntax Level 3 §4.3.1).
+    if (code === 0x40) {
+      const tokenStart = cursor;
+      if (wouldStartCssIdent(source, cursor + 1)) {
+        const parsed = consumeCssIdentSequence(source, cursor + 1, onMalformed);
+        if (parsed.hasEscapes) {
+          escapedValues.push(parsed.value);
+        }
+        tokens.push({
+          type: "at-keyword",
+          value: parsed.value,
+          rawStart: tokenStart,
+          rawEnd: parsed.next,
+        });
+        cursor = parsed.next;
+      } else {
+        cursor += 1;
+        tokens.push({ type: "other", value: "@", rawStart: tokenStart, rawEnd: cursor });
+      }
+      continue;
+    }
+
+    // Single-character structural punctuation.
+    if (code === 0x3a) {
+      tokens.push({ type: "colon", rawStart: cursor, rawEnd: cursor + 1 });
+      cursor += 1;
+      continue;
+    }
+    if (code === 0x3b) {
+      tokens.push({ type: "semicolon", rawStart: cursor, rawEnd: cursor + 1 });
+      cursor += 1;
+      continue;
+    }
+    if (code === 0x2c) {
+      tokens.push({ type: "comma", rawStart: cursor, rawEnd: cursor + 1 });
+      cursor += 1;
+      continue;
+    }
+    if (code === 0x7b) {
+      tokens.push({ type: "lbrace", rawStart: cursor, rawEnd: cursor + 1 });
+      cursor += 1;
+      continue;
+    }
+    if (code === 0x7d) {
+      tokens.push({ type: "rbrace", rawStart: cursor, rawEnd: cursor + 1 });
+      cursor += 1;
+      continue;
+    }
+    if (code === 0x28) {
+      tokens.push({ type: "lparen", rawStart: cursor, rawEnd: cursor + 1 });
+      cursor += 1;
+      continue;
+    }
+    if (code === 0x29) {
+      tokens.push({ type: "rparen", rawStart: cursor, rawEnd: cursor + 1 });
+      cursor += 1;
+      continue;
+    }
+    if (code === 0x5b) {
+      tokens.push({ type: "lbracket", rawStart: cursor, rawEnd: cursor + 1 });
+      cursor += 1;
+      continue;
+    }
+    if (code === 0x5d) {
+      tokens.push({ type: "rbracket", rawStart: cursor, rawEnd: cursor + 1 });
+      cursor += 1;
+      continue;
+    }
+
+    // CDC token `-->` before `-` numeric/ident checks (CSS Syntax Level 3 §4.3.1).
+    if (code === 0x2d && source.startsWith("-->", cursor)) {
+      tokens.push({ type: "other", value: "-->", rawStart: cursor, rawEnd: cursor + 3 });
+      cursor += 3;
+      continue;
+    }
+
+    // Numeric / percentage / dimension tokens (CSS Syntax Level 3 §4.3.3).
+    if (wouldStartCssNumber(source, cursor)) {
+      const tokenStart = cursor;
+      cursor = consumeCssNumber(source, cursor);
+      let value = source.slice(tokenStart, cursor);
+      if (wouldStartCssIdent(source, cursor)) {
+        const unit = consumeCssIdentSequence(source, cursor, onMalformed);
+        if (unit.hasEscapes) {
+          escapedValues.push(unit.value);
+        }
+        value += unit.value;
+        cursor = unit.next;
+      } else if (cursor < source.length && source.charCodeAt(cursor) === 0x25) {
+        value += "%";
+        cursor += 1;
+      }
+      tokens.push({ type: "other", value, rawStart: tokenStart, rawEnd: cursor });
+      continue;
+    }
+
+    // Ident-like tokens: `<ident-token>`, `<function-token>`, `<url-token>` (§4.3.4 / §4.3.6).
+    if (wouldStartCssIdent(source, cursor)) {
+      const tokenStart = cursor;
+      const ident = consumeCssIdentSequence(source, cursor, onMalformed);
+      if (ident.hasEscapes) {
+        escapedValues.push(ident.value);
+      }
+      cursor = ident.next;
+      if (cursor < source.length && source.charCodeAt(cursor) === 0x28) {
+        cursor += 1;
+        if (toAsciiLowerCase(ident.value) === "url") {
+          let peek = cursor;
+          while (peek < source.length && isCssWhitespaceCode(source.charCodeAt(peek))) {
+            peek += 1;
+          }
+          const nextCode = peek < source.length ? source.charCodeAt(peek) : -1;
+          if (nextCode === 0x22 || nextCode === 0x27) {
+            tokens.push({
+              type: "function",
+              value: ident.value,
+              rawStart: tokenStart,
+              rawEnd: cursor,
+            });
+          } else {
+            const url = consumeCssUnquotedUrl(source, peek, onMalformed, onBadUrl);
+            if (url.hasEscapes) {
+              escapedValues.push(url.value);
+            }
+            tokens.push({
+              type: "url",
+              value: url.value,
+              rawStart: tokenStart,
+              rawEnd: url.next,
+            });
+            cursor = url.next;
+          }
+        } else {
+          tokens.push({
+            type: "function",
+            value: ident.value,
+            rawStart: tokenStart,
+            rawEnd: cursor,
+          });
+        }
+      } else {
+        tokens.push({
+          type: "ident",
+          value: ident.value,
+          rawStart: tokenStart,
+          rawEnd: cursor,
+        });
+      }
+      continue;
+    }
+
+    // Stray invalid backslash (followed by newline or EOF) is a CSS parse error; fail closed.
+    if (code === 0x5c) {
+      onMalformed();
+    }
+
+    tokens.push({
+      type: "other",
+      value: source[cursor] ?? "",
+      rawStart: cursor,
+      rawEnd: cursor + 1,
+    });
+    cursor += 1;
+  }
+
+  return { tokens, escapedValues };
+}
+
+function consumeCssEscape(
+  source: string,
+  backslashIndex: number,
+  onMalformed: () => never,
+): { value: string; next: number } {
+  let cursor = backslashIndex + 1;
+  if (cursor >= source.length || source.charCodeAt(cursor) === 0x0a) {
+    onMalformed();
+  }
+  if (isCssHexCode(source.charCodeAt(cursor))) {
+    const hexStart = cursor;
+    let hexValue = 0;
+    while (
+      cursor < source.length &&
+      cursor - hexStart < 6 &&
+      isCssHexCode(source.charCodeAt(cursor))
+    ) {
+      const code = source.charCodeAt(cursor);
+      hexValue =
+        hexValue * 16 +
+        (code <= 0x39 ? code - 0x30 : code <= 0x46 ? code - 0x37 : code - 0x57);
+      cursor += 1;
+    }
+    if (cursor < source.length && isCssWhitespaceCode(source.charCodeAt(cursor))) {
+      cursor += 1;
+    }
+    const decoded =
+      hexValue === 0 ||
+      hexValue > 0x10ffff ||
+      (hexValue >= 0xd800 && hexValue <= 0xdfff)
+        ? "\uFFFD"
+        : String.fromCodePoint(hexValue);
+    return { value: decoded, next: cursor };
+  }
+  const code = source.charCodeAt(cursor);
+  if (code >= 0xd800 && code <= 0xdbff && cursor + 1 < source.length) {
+    const low = source.charCodeAt(cursor + 1);
+    if (low >= 0xdc00 && low <= 0xdfff) {
+      return { value: source.slice(cursor, cursor + 2), next: cursor + 2 };
+    }
+  }
+  return { value: source[cursor] ?? "", next: cursor + 1 };
+}
+
+function consumeCssIdentSequence(
+  source: string,
+  start: number,
+  onMalformed: () => never,
+): { value: string; next: number; hasEscapes: boolean } {
+  let cursor = start;
+  let value = "";
+  let chunkStart = start;
+  let hasEscapes = false;
+  while (cursor < source.length) {
+    const code = source.charCodeAt(cursor);
+    if (isCssIdentCode(code)) {
+      cursor += 1;
+      continue;
+    }
+    if (code === 0x5c) {
+      if (!startsWithValidCssEscape(source, cursor)) {
+        onMalformed();
+      }
+      hasEscapes = true;
+      value += source.slice(chunkStart, cursor);
+      const escaped = consumeCssEscape(source, cursor, onMalformed);
+      value += escaped.value;
+      cursor = escaped.next;
+      chunkStart = cursor;
+      continue;
+    }
+    break;
+  }
+  if (!hasEscapes) {
+    return { value: source.slice(start, cursor), next: cursor, hasEscapes: false };
+  }
+  if (chunkStart < cursor) {
+    value += source.slice(chunkStart, cursor);
+  }
+  return { value, next: cursor, hasEscapes: true };
+}
+
+function consumeCssString(
+  source: string,
+  start: number,
+  onMalformed: () => never,
+): { value: string; next: number; hasEscapes: boolean } {
+  const quote = source.charCodeAt(start);
+  let cursor = start + 1;
+  let value = "";
+  let chunkStart = cursor;
+  let hasEscapes = false;
+  while (cursor < source.length) {
+    const code = source.charCodeAt(cursor);
+    if (code === quote) {
+      const finalValue = hasEscapes
+        ? value + source.slice(chunkStart, cursor)
+        : source.slice(start + 1, cursor);
+      return { value: finalValue, next: cursor + 1, hasEscapes };
+    }
+    if (code === 0x0a) {
+      onMalformed();
+    }
+    if (code === 0x5c) {
+      if (cursor + 1 >= source.length) {
+        onMalformed();
+      }
+      hasEscapes = true;
+      value += source.slice(chunkStart, cursor);
+      if (source.charCodeAt(cursor + 1) === 0x0a) {
+        cursor += 2;
+      } else {
+        const escaped = consumeCssEscape(source, cursor, onMalformed);
+        value += escaped.value;
+        cursor = escaped.next;
+      }
+      chunkStart = cursor;
+      continue;
+    }
+    cursor += 1;
+  }
+  onMalformed();
+}
+
+function consumeCssUnquotedUrl(
+  source: string,
+  contentStart: number,
+  onMalformed: () => never,
+  onBadUrl: (prefix: string) => never,
+): { value: string; next: number; hasEscapes: boolean } {
+  let cursor = contentStart;
+  let value = "";
+  let chunkStart = cursor;
+  let hasEscapes = false;
+  const currentPrefix = (end: number): string =>
+    hasEscapes ? value + source.slice(chunkStart, end) : source.slice(contentStart, end);
+
+  while (cursor < source.length) {
+    const code = source.charCodeAt(cursor);
+    if (code === 0x29) {
+      return { value: currentPrefix(cursor), next: cursor + 1, hasEscapes };
+    }
+    if (isCssWhitespaceCode(code)) {
+      const valueEnd = cursor;
+      while (cursor < source.length && isCssWhitespaceCode(source.charCodeAt(cursor))) {
+        cursor += 1;
+      }
+      if (cursor < source.length && source.charCodeAt(cursor) === 0x29) {
+        return { value: currentPrefix(valueEnd), next: cursor + 1, hasEscapes };
+      }
+      onBadUrl(currentPrefix(valueEnd));
+    }
+    if (
+      code === 0x22 ||
+      code === 0x27 ||
+      code === 0x28 ||
+      isCssNonPrintableCode(code)
+    ) {
+      onBadUrl(currentPrefix(cursor));
+    }
+    if (code === 0x5c) {
+      if (!startsWithValidCssEscape(source, cursor)) {
+        onBadUrl(currentPrefix(cursor));
+      }
+      hasEscapes = true;
+      value += source.slice(chunkStart, cursor);
+      const escaped = consumeCssEscape(source, cursor, onMalformed);
+      value += escaped.value;
+      cursor = escaped.next;
+      chunkStart = cursor;
+      continue;
+    }
+    cursor += 1;
+  }
+  onMalformed();
+}
+
+function consumeCssNumber(source: string, start: number): number {
+  let cursor = start;
+  const first = source.charCodeAt(cursor);
+  if (first === 0x2b || first === 0x2d) {
+    cursor += 1;
+  }
+  while (cursor < source.length && isCssDigitCode(source.charCodeAt(cursor))) {
+    cursor += 1;
+  }
+  if (
+    cursor + 1 < source.length &&
+    source.charCodeAt(cursor) === 0x2e &&
+    isCssDigitCode(source.charCodeAt(cursor + 1))
+  ) {
+    cursor += 2;
+    while (cursor < source.length && isCssDigitCode(source.charCodeAt(cursor))) {
+      cursor += 1;
+    }
+  }
+  if (cursor < source.length) {
+    const exp = source.charCodeAt(cursor);
+    if (exp === 0x45 || exp === 0x65) {
+      let expCursor = cursor + 1;
+      if (
+        expCursor < source.length &&
+        (source.charCodeAt(expCursor) === 0x2b || source.charCodeAt(expCursor) === 0x2d)
+      ) {
+        expCursor += 1;
+      }
+      if (expCursor < source.length && isCssDigitCode(source.charCodeAt(expCursor))) {
+        cursor = expCursor + 1;
+        while (cursor < source.length && isCssDigitCode(source.charCodeAt(cursor))) {
+          cursor += 1;
+        }
+      }
+    }
+  }
+  return cursor;
+}
+
+function skipCssTrivia(tokens: readonly CssToken[], start: number): number {
+  let cursor = start;
+  while (cursor < tokens.length) {
+    const type = tokens[cursor]?.type;
+    if (type !== "whitespace" && type !== "comment") {
+      break;
+    }
+    cursor += 1;
+  }
+  return cursor;
+}
+
+function readCommentBridgedIdent(
+  tokens: readonly CssToken[],
+  startIndex: number,
+): CommentBridgedIdent {
+  const first = tokens[startIndex];
+  if (
+    !first ||
+    (first.type !== "ident" && first.type !== "at-keyword" && first.type !== "function")
+  ) {
+    return { name: "", endIndex: startIndex, isCall: false, openIndex: -1 };
+  }
+  let name = toAsciiLowerCase(first.value);
+  if (first.type === "function") {
+    return { name, endIndex: startIndex, isCall: true, openIndex: startIndex };
+  }
+  let endIndex = startIndex;
+  let cursor = startIndex;
+  while (cursor + 2 < tokens.length && name.length <= MAX_COMMENT_BRIDGED_KEYWORD_LENGTH) {
+    if (tokens[cursor + 1]?.type !== "comment") {
+      break;
+    }
+    const next = tokens[cursor + 2];
+    if (!next) {
+      break;
+    }
+    if (next.type === "ident") {
+      name += toAsciiLowerCase(next.value);
+      cursor += 2;
+      endIndex = cursor;
+      continue;
+    }
+    if (next.type === "function" && first.type === "ident") {
+      name += toAsciiLowerCase(next.value);
+      return { name, endIndex: cursor + 2, isCall: true, openIndex: cursor + 2 };
+    }
+    if (next.type === "lparen" && first.type === "ident") {
+      return { name, endIndex: cursor + 2, isCall: true, openIndex: cursor + 2 };
+    }
+    break;
+  }
+  return { name, endIndex, isCall: false, openIndex: -1 };
+}
+
+function assertBalancedCssDelimiters(
+  tokens: readonly CssToken[],
+  onMalformed: () => never,
+): void {
+  const stack: Array<"brace" | "paren" | "bracket"> = [];
+  for (const token of tokens) {
+    if (token.type === "lbrace") {
+      stack.push("brace");
+    } else if (token.type === "rbrace") {
+      if (stack.pop() !== "brace") onMalformed();
+    } else if (token.type === "function" || token.type === "lparen") {
+      stack.push("paren");
+    } else if (token.type === "rparen") {
+      if (stack.pop() !== "paren") onMalformed();
+    } else if (token.type === "lbracket") {
+      stack.push("bracket");
+    } else if (token.type === "rbracket") {
+      if (stack.pop() !== "bracket") onMalformed();
+    }
+  }
+  if (stack.length !== 0) {
+    onMalformed();
+  }
+}
+
+function reconstructNonCommentCssText(tokens: readonly CssToken[]): string {
+  let output = "";
+  for (const token of tokens) {
+    switch (token.type) {
+      case "whitespace":
+      case "comment":
+        break;
+      case "ident":
+      case "string":
+      case "other":
+        output += token.value;
+        break;
+      case "function":
+        output += `${token.value}(`;
+        break;
+      case "at-keyword":
+        output += `@${token.value}`;
+        break;
+      case "hash":
+        output += `#${token.value}`;
+        break;
+      case "url":
+        output += `url(${token.value})`;
+        break;
+      case "colon":
+        output += ":";
+        break;
+      case "semicolon":
+        output += ";";
+        break;
+      case "comma":
+        output += ",";
+        break;
+      case "lbrace":
+        output += "{";
+        break;
+      case "rbrace":
+        output += "}";
+        break;
+      case "lparen":
+        output += "(";
+        break;
+      case "rparen":
+        output += ")";
+        break;
+      case "lbracket":
+        output += "[";
+        break;
+      case "rbracket":
+        output += "]";
+        break;
+    }
+  }
+  return output;
+}
+
+function toAsciiLowerCase(value: string): string {
+  let output = "";
+  let chunkStart = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code >= 0x41 && code <= 0x5a) {
+      output += value.slice(chunkStart, index) + String.fromCharCode(code + 0x20);
+      chunkStart = index + 1;
+    }
+  }
+  if (chunkStart === 0) {
+    return value;
+  }
+  return output + value.slice(chunkStart);
+}
+
+function isCssWhitespaceCode(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0a;
+}
+
+function isCssNonPrintableCode(code: number): boolean {
+  return (
+    code <= 0x08 ||
+    code === 0x0b ||
+    (code >= 0x0e && code <= 0x1f) ||
+    code === 0x7f
+  );
+}
+
+function isCssIdentStartCode(code: number): boolean {
+  return (
+    (code >= 0x41 && code <= 0x5a) ||
+    (code >= 0x61 && code <= 0x7a) ||
+    code === 0x5f ||
+    code >= 0x80
+  );
+}
+
+function isCssIdentCode(code: number): boolean {
+  return (
+    isCssIdentStartCode(code) ||
+    (code >= 0x30 && code <= 0x39) ||
+    code === 0x2d
+  );
+}
+
+function isCssHexCode(code: number): boolean {
+  return (
+    (code >= 0x30 && code <= 0x39) ||
+    (code >= 0x41 && code <= 0x46) ||
+    (code >= 0x61 && code <= 0x66)
+  );
+}
+
+function isCssDigitCode(code: number): boolean {
+  return code >= 0x30 && code <= 0x39;
+}
+
+function startsWithValidCssEscape(source: string, index: number): boolean {
+  return (
+    index + 1 < source.length &&
+    source.charCodeAt(index) === 0x5c &&
+    source.charCodeAt(index + 1) !== 0x0a
+  );
+}
+
+function wouldStartCssIdent(source: string, index: number): boolean {
+  if (index >= source.length) {
+    return false;
+  }
+  const first = source.charCodeAt(index);
+  if (first === 0x2d) {
+    if (index + 1 >= source.length) {
       return false;
     }
-    cursor = index + name.length;
-    const before = index === 0 ? "" : css[index - 1] ?? "";
-    const after = css[cursor] ?? "";
-    if (
-      !isCssIdentifierChar(before) &&
-      !isCssIdentifierChar(after) &&
-      css[skipWhitespace(css, cursor)] === "("
-    ) {
-      return true;
-    }
+    const second = source.charCodeAt(index + 1);
+    return (
+      isCssIdentStartCode(second) ||
+      second === 0x2d ||
+      startsWithValidCssEscape(source, index + 1)
+    );
+  }
+  if (isCssIdentStartCode(first)) {
+    return true;
+  }
+  if (first === 0x5c) {
+    return startsWithValidCssEscape(source, index);
   }
   return false;
 }
 
-function containsShadowScopingSelector(css: string): boolean {
-  return css.includes(":host") || css.includes("::slotted");
-}
-
-function containsViewportEscapingCssDeclaration(css: string): boolean {
-  return cssDeclarationBlocks(css).some((block) => {
-    if (/(?:^|[;{\s])position\s*:\s*(?:fixed|sticky)\b/.test(block)) {
+function wouldStartCssNumber(source: string, index: number): boolean {
+  if (index >= source.length) {
+    return false;
+  }
+  const first = source.charCodeAt(index);
+  if (isCssDigitCode(first)) {
+    return true;
+  }
+  if (first === 0x2b || first === 0x2d) {
+    if (index + 1 >= source.length) {
+      return false;
+    }
+    const second = source.charCodeAt(index + 1);
+    if (isCssDigitCode(second)) {
       return true;
     }
-    return (
-      /(?:^|[;{\s])position\s*:\s*absolute\b/.test(block) &&
-      /(?:^|[;{\s])(?:inset(?:-(?:block|inline)(?:-(?:start|end))?)?|top|right|bottom|left)\s*:/.test(
-        block,
-      )
-    );
-  });
-}
-
-function cssDeclarationBlocks(css: string): string[] {
-  const blocks: string[] = [];
-  let cursor = 0;
-  while (cursor < css.length) {
-    const open = css.indexOf("{", cursor);
-    if (open < 0) {
-      break;
+    if (second === 0x2e) {
+      return index + 2 < source.length && isCssDigitCode(source.charCodeAt(index + 2));
     }
-    const close = css.indexOf("}", open + 1);
-    if (close < 0) {
-      break;
-    }
-    blocks.push(css.slice(open + 1, close));
-    cursor = close + 1;
+    return false;
   }
-  return blocks.length > 0 ? blocks : [css];
-}
-
-function decodeCssEscapes(value: string): string {
-  let output = "";
-  for (let cursor = 0; cursor < value.length; cursor += 1) {
-    const char = value[cursor];
-    if (char !== "\\") {
-      output += char;
-      continue;
-    }
-
-    const next = value[cursor + 1];
-    if (next === undefined) {
-      continue;
-    }
-    if (next === "\n" || next === "\r" || next === "\f") {
-      cursor += next === "\r" && value[cursor + 2] === "\n" ? 2 : 1;
-      continue;
-    }
-
-    let hex = "";
-    let hexCursor = cursor + 1;
-    while (hexCursor < value.length && hex.length < 6 && isHexDigit(value[hexCursor] ?? "")) {
-      hex += value[hexCursor];
-      hexCursor += 1;
-    }
-    if (hex.length > 0) {
-      output += codePointToString(Number.parseInt(hex, 16), "");
-      if (value[hexCursor] === "\r" && value[hexCursor + 1] === "\n") {
-        hexCursor += 2;
-      } else if (isWhitespace(value[hexCursor] ?? "")) {
-        hexCursor += 1;
-      }
-      cursor = hexCursor - 1;
-      continue;
-    }
-
-    output += next;
-    cursor += 1;
+  if (first === 0x2e) {
+    return index + 1 < source.length && isCssDigitCode(source.charCodeAt(index + 1));
   }
-  return output;
+  return false;
 }
 
 function decodeXmlEntities(value: string): string {
@@ -2002,16 +3171,20 @@ function decodeNumericCharacterReference(
 
 const NAMED_CHARACTER_REFERENCES = new Map<string, string>([
   ["amp", "&"],
+  ["AMP", "&"],
   ["lt", "<"],
+  ["LT", "<"],
   ["gt", ">"],
+  ["GT", ">"],
   ["quot", '"'],
+  ["QUOT", '"'],
   ["apos", "'"],
   ["colon", ":"],
   ["sol", "/"],
   ["lpar", "("],
   ["rpar", ")"],
-  ["newline", "\n"],
-  ["tab", "\t"],
+  ["NewLine", "\n"],
+  ["Tab", "\t"],
 ]);
 
 function decodeNamedCharacterReference(
@@ -2027,7 +3200,7 @@ function decodeNamedCharacterReference(
   }
 
   const replacement = NAMED_CHARACTER_REFERENCES.get(
-    value.slice(ampersand + 1, cursor).toLowerCase(),
+    value.slice(ampersand + 1, cursor),
   );
   if (replacement === undefined) {
     return null;
@@ -2041,8 +3214,13 @@ function containsCharacterReference(value: string): boolean {
 }
 
 function codePointToString(codePoint: number, fallback: string): string {
-  if (!Number.isFinite(codePoint)) {
-    return fallback;
+  if (
+    !Number.isFinite(codePoint) ||
+    codePoint === 0 ||
+    codePoint > 0x10ffff ||
+    (codePoint >= 0xd800 && codePoint <= 0xdfff)
+  ) {
+    return "\uFFFD";
   }
   try {
     return String.fromCodePoint(codePoint);
@@ -2067,7 +3245,9 @@ function removeAsciiWhitespaceAndControl(value: string): string {
   let output = "";
   for (const char of value) {
     const codePoint = char.codePointAt(0) ?? 0;
-    if (codePoint > 0x20) {
+    if (codePoint === 0) {
+      output += "\uFFFD";
+    } else if (codePoint > 0x20) {
       output += char;
     }
   }
@@ -2148,16 +3328,6 @@ function isHexDigit(char: string): boolean {
     (char >= "0" && char <= "9") ||
     (char >= "a" && char <= "f") ||
     (char >= "A" && char <= "F")
-  );
-}
-
-function isCssIdentifierChar(char: string): boolean {
-  return (
-    (char >= "a" && char <= "z") ||
-    (char >= "A" && char <= "Z") ||
-    (char >= "0" && char <= "9") ||
-    char === "_" ||
-    char === "-"
   );
 }
 
