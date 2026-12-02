@@ -12,9 +12,13 @@ pub use merman_render_core::resources::{
     WASM_RESVG_TREE_DEPTH_HARD_CAP, resource_limit_descriptors, resource_profile_descriptors,
 };
 
+pub(crate) use merman_render_core::resources::OperationWorkError;
+#[cfg(not(feature = "native-compact"))]
+pub(crate) use merman_render_core::resources::OperationWorkMeter;
+#[cfg(feature = "native-compact")]
+pub use merman_render_core::resources::OperationWorkMeter;
 #[cfg(all(feature = "diagram-architecture", feature = "layout-shoal"))]
 pub(crate) use merman_render_core::resources::PreparedTextRetainedReservation;
-pub(crate) use merman_render_core::resources::{OperationWorkError, OperationWorkMeter};
 
 #[cfg(feature = "diagram-class")]
 pub use merman_model::resources::ClassComplexity;

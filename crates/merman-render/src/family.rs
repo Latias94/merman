@@ -2418,6 +2418,44 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
         Ok(geometry)
     }
 
+    /// Exports the compact scene for this prepared family using the session's operation meter.
+    #[cfg(feature = "native-compact")]
+    pub fn render_draw_list(
+        &self,
+        options: &SvgRenderOptions,
+    ) -> Result<crate::draw_list::DrawList> {
+        let session = self.context.session();
+        session.checkpoint(OperationPhase::Emit)?;
+        if session.portability_requirement() == ThemePortabilityRequirement::RequirePortable {
+            return Err(Error::PortabilityUnavailableForTarget {
+                target: "draw-list",
+            });
+        }
+        validate_svg_output_profile(
+            SvgOutputProfile::NativeCompact,
+            Some(self.family_id()),
+            None,
+        )?;
+        let options = crate::svg::normalize_svg_render_options(options, session)?;
+        let debug = SvgDebugOptions::default();
+        crate::svg::with_native_compact_family_scene(
+            &self.family,
+            self.paint_metadata(),
+            self.context.execution(),
+            &options,
+            &debug,
+            true,
+            |scene, layers, _| {
+                crate::draw_list::DrawList::from_paint_scene(
+                    self.family_id().as_str(),
+                    scene,
+                    layers,
+                    session.work_meter(),
+                )
+            },
+        )
+    }
+
     pub fn render_svg(
         self,
         options: &SvgRenderOptions,

@@ -55,6 +55,8 @@ pub use ergonomic::{LayoutBackend, RendererBuilder, RendererBuilderError};
 pub use evidence::NativeFontDiagnostics;
 #[cfg(feature = "svg")]
 pub use evidence::RenderEvidence;
+#[cfg(feature = "native-compact")]
+pub use merman_render::draw_list::{DRAW_LIST_SCHEMA_VERSION, DrawList};
 
 /// Identifies the canonical facade path that produced a completed render artifact.
 #[cfg(feature = "svg")]
@@ -763,6 +765,55 @@ impl SvgRequest {
     }
 }
 
+/// Layout and rendering inputs for a native DrawList render.
+///
+/// The compact family renderer determines viewport bounds and padding.
+#[cfg(feature = "native-compact")]
+#[derive(Debug, Clone)]
+pub struct DrawListRequest {
+    pub environment: SvgEnvironment,
+    pub layout: LayoutOptions,
+}
+
+#[cfg(feature = "native-compact")]
+impl Default for DrawListRequest {
+    fn default() -> Self {
+        SvgRequest::default().into()
+    }
+}
+
+#[cfg(feature = "native-compact")]
+impl From<SvgRequest> for DrawListRequest {
+    fn from(request: SvgRequest) -> Self {
+        Self {
+            environment: request.environment,
+            layout: request.layout,
+        }
+    }
+}
+
+#[cfg(feature = "native-compact")]
+impl DrawListRequest {
+    /// Selects a native theme for the drawing.
+    pub fn with_native_theme(mut self, theme: crate::theme::ThemeSelection) -> Self {
+        self.environment.native_theme = Some(theme);
+        self
+    }
+
+    /// Overrides the canvas background.
+    pub fn with_background(mut self, color: crate::theme::Color) -> Self {
+        self.environment.background = Some(color);
+        self
+    }
+
+    fn into_compact_request(self) -> SvgRequest {
+        let mut request = SvgRequest::for_environment(self.environment)
+            .with_output_profile(SvgOutputProfile::NativeCompact);
+        request.layout = self.layout;
+        request
+    }
+}
+
 #[cfg(feature = "ascii")]
 /// Target-local configuration for one ASCII render operation.
 ///
@@ -1209,6 +1260,119 @@ impl Renderer {
             unreachable!("SVG data request retains its target during admission");
         };
         render_svg_data_target(semantic, request).map(Some)
+    }
+
+    /// Renders an owned DrawList for an admitted Flowchart or Sequence diagram.
+    #[cfg(feature = "native-compact")]
+    pub fn render_draw_list(&self, source: &str) -> Result<DrawList, RenderError> {
+        self.render_draw_list_with(
+            source,
+            self.default_draw_list_request(),
+            OperationControl::new(),
+        )
+    }
+
+    /// Renders a DrawList with explicit layout, theme, resources, and cancellation.
+    #[cfg(feature = "native-compact")]
+    pub fn render_draw_list_with(
+        &self,
+        source: &str,
+        request: DrawListRequest,
+        control: OperationControl,
+    ) -> Result<DrawList, RenderError> {
+        self.with_draw_list(source, request, control, |draw_list, _| Ok(draw_list))
+    }
+
+    /// Renders compact DrawList JSON under the configured layout JSON byte ceiling.
+    #[cfg(feature = "native-compact")]
+    pub fn render_draw_list_json(&self, source: &str) -> Result<String, RenderError> {
+        self.render_draw_list_json_with(
+            source,
+            self.default_draw_list_request(),
+            OperationControl::new(),
+        )
+    }
+
+    #[cfg(feature = "native-compact")]
+    pub fn render_draw_list_json_with(
+        &self,
+        source: &str,
+        request: DrawListRequest,
+        control: OperationControl,
+    ) -> Result<String, RenderError> {
+        self.with_draw_list(source, request, control, |draw_list, meter| {
+            Ok(draw_list.to_json_bounded(meter)?)
+        })
+    }
+
+    /// Writes compact JSON after byte admission and cancellation checks. Once writing starts,
+    /// only a writer failure can interrupt publication. The writer is left unflushed.
+    #[cfg(feature = "native-compact")]
+    pub fn write_draw_list_json(
+        &self,
+        source: &str,
+        request: DrawListRequest,
+        control: OperationControl,
+        writer: impl std::io::Write,
+    ) -> Result<(), RenderError> {
+        self.with_draw_list(source, request, control, |draw_list, meter| {
+            Ok(draw_list.write_draw_list_json(writer, meter)?)
+        })
+    }
+
+    #[cfg(feature = "native-compact")]
+    fn with_draw_list<T>(
+        &self,
+        source: &str,
+        request: DrawListRequest,
+        control: OperationControl,
+        project: impl FnOnce(
+            DrawList,
+            &merman_render::resources::OperationWorkMeter,
+        ) -> Result<T, RenderError>,
+    ) -> Result<T, RenderError> {
+        let request = self.with_ergonomic_input_defaults(RenderRequest::svg(
+            source,
+            control,
+            request.into_compact_request(),
+        ));
+        let (semantic, target) = self.parse_presentation_request(request)?;
+        let semantic = semantic.ok_or(RenderError::NoDiagram)?;
+        let RenderTarget::Svg(request) = semantic.admit_target(target)? else {
+            unreachable!("a DrawList request retains its compact preparation options");
+        };
+        crate::operation_runner::checkpoint(semantic.control(), OperationPhase::Layout)?;
+        if request.environment.theme_portability_requirement()
+            == ThemePortabilityRequirement::RequirePortable
+        {
+            return Err(RenderError::PortabilityUnavailableForTarget {
+                target: "draw-list",
+            });
+        }
+        #[cfg(feature = "native-fonts")]
+        request.environment.check_native_fonts()?;
+        let (parsed, operation) = semantic.into_parts();
+        let session = request.environment.begin_session_in_context(
+            parsed.metadata(),
+            operation.context,
+            operation.control.clone(),
+        )?;
+        let resources = session.resource_policy();
+        let artifact = merman_render::family::prepare(parsed.parsed(), &request.layout, session);
+        #[cfg(feature = "native-fonts")]
+        request.environment.check_native_font_discovery()?;
+        let draw_list = artifact?.render_draw_list(&request.options);
+        #[cfg(feature = "native-fonts")]
+        request.environment.check_native_fonts()?;
+        let meter = merman_render::resources::OperationWorkMeter::new_with_control(
+            resources,
+            operation.control,
+        );
+        let draw_list = draw_list?;
+        meter
+            .checkpoint(OperationPhase::Emit)
+            .map_err(merman_render::Error::from)?;
+        project(draw_list, &meter)
     }
 
     /// Writes one [`RenderTarget::LayoutJson`] request as compact or pretty JSON.

@@ -38,8 +38,6 @@ pub use merman_render_core::svg_xml::extract_svg_root_metadata;
     any(feature = "layout-cytoscape", feature = "layout-shoal")
 ))]
 pub(crate) use parity::render_architecture_family_artifact;
-#[cfg(feature = "native-compact")]
-pub(crate) use parity::render_native_compact_family_artifact;
 #[cfg(any(feature = "diagram-radar", feature = "diagram-treemap"))]
 pub(crate) use parity::theme as render_theme;
 pub use parity::*;
@@ -50,6 +48,8 @@ pub use parity::*;
 ))]
 pub(crate) use parity::{FlowchartEdgeStylePlan, FlowchartNodeLayoutView};
 pub(crate) use parity::{edge_geometry_family_artifact, render_builtin_family_artifact};
+#[cfg(feature = "native-compact")]
+pub(crate) use parity::{render_native_compact_family_artifact, with_native_compact_family_scene};
 pub(crate) use pipeline::SvgPostprocessExecution;
 pub use pipeline::{
     CssOverridePolicy, CssOverridePostprocessor, ForeignObjectFallbackPostprocessor,

@@ -189,6 +189,8 @@ pub mod xychart;
 pub mod zenuml;
 
 pub use merman_model::family::DiagramFamilyId;
+#[cfg(feature = "native-compact")]
+pub use merman_render_core::paint_scene::draw_list;
 pub use merman_render_core::{Error, RenderCapability, RenderCapabilityPolicy, Result};
 
 /// Workspace-internal implementation seams with no compatibility promise.
