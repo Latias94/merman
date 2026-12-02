@@ -72,6 +72,10 @@ pub struct SvgEnvironment {
     #[cfg(feature = "native-fonts")]
     // Keep the original Arc identity for later measurement/painting compatibility checks.
     pub(super) selected_native_fonts: Option<merman_export::NativeFontContext>,
+    #[cfg(feature = "native-fonts")]
+    pub(super) allow_native_font_fallback: bool,
+    #[cfg(feature = "native-fonts")]
+    pub(super) native_font_fallback_reason: Option<String>,
     #[cfg(all(
         feature = "native-fonts",
         any(feature = "png", feature = "jpeg", feature = "pdf")
@@ -93,6 +97,10 @@ impl SvgEnvironment {
             native_fonts: None,
             #[cfg(feature = "native-fonts")]
             selected_native_fonts: None,
+            #[cfg(feature = "native-fonts")]
+            allow_native_font_fallback: false,
+            #[cfg(feature = "native-fonts")]
+            native_font_fallback_reason: None,
             #[cfg(all(
                 feature = "native-fonts",
                 any(feature = "png", feature = "jpeg", feature = "pdf")
@@ -127,6 +135,8 @@ impl SvgEnvironment {
         {
             self.native_fonts = None;
             self.selected_native_fonts = None;
+            self.allow_native_font_fallback = false;
+            self.native_font_fallback_reason = None;
             #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
             {
                 self.text_measurement_is_default = false;
@@ -160,6 +170,30 @@ impl SvgEnvironment {
         Ok(environment)
     }
 
+    /// Lets a host opt into deterministic measurement when automatic native measurement
+    /// encounters unsupported typography. The selected context still paints encoded output.
+    #[doc(hidden)]
+    #[cfg(feature = "native-fonts")]
+    pub fn with_automatic_native_font_measurement(mut self, post_layout_css: bool) -> Self {
+        self.allow_native_font_fallback = true;
+        if post_layout_css {
+            self.fall_back_to_deterministic_measurement(
+                "the CSS file applies styles after layout".to_owned(),
+            );
+        }
+        self
+    }
+
+    #[cfg(feature = "native-fonts")]
+    pub(super) fn fall_back_to_deterministic_measurement(&mut self, reason: String) {
+        self.backend = self
+            .backend
+            .clone()
+            .with_text_measurement_policy(TextMeasurementPolicy::deterministic());
+        self.native_render_config = None;
+        self.native_font_fallback_reason = Some(reason);
+    }
+
     #[cfg(feature = "native-fonts")]
     pub(super) fn with_active_native_font_context(
         mut self,
@@ -177,10 +211,10 @@ impl SvgEnvironment {
             std::sync::Arc::new(context.clone()),
             TextMeasurementPhase::ALL,
         );
-        let selected = self.selected_native_fonts.clone();
-        self = self.with_text_measurement_policy(policy);
+        if self.native_font_fallback_reason.is_none() {
+            self.backend = self.backend.with_text_measurement_policy(policy);
+        }
         self.native_fonts = Some(context);
-        self.selected_native_fonts = selected;
         self
     }
 
@@ -193,6 +227,17 @@ impl SvgEnvironment {
     pub(super) fn check_native_fonts(&self) -> Result<(), RenderError> {
         if let Some(context) = &self.native_fonts {
             context.check()?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "native-fonts")]
+    pub(super) fn check_native_font_discovery(&self) -> Result<(), RenderError> {
+        if let Some(context) = &self.native_fonts
+            && let Err(error) = context.check()
+            && error.kind() == merman_export::NativeFontErrorKind::DiscoveryLimit
+        {
+            return Err(error.into());
         }
         Ok(())
     }

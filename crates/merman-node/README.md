@@ -20,7 +20,7 @@ additive feature selection; `math` is advertised only when this crate selects it
 transport accepts a JavaScript text-measurement callback.
 
 `platforms/node/scripts/build-candidate.mjs` builds N-API with the `native-sdk` profile and
-Node-WASM with the `release` profile. It selects an explicit transport and verifies the root
+Node-WASM with the `wasm-size` profile. It selects an explicit transport and verifies the root
 `Cargo.lock` against that transport's target-specific dependency tree. A workspace build with no
 transport features exports no Node transport.
 

@@ -28,6 +28,10 @@ const EMPTY_DEFAULT_PACKAGES: &[&str] = &[
     "merman-analysis",
     "merman-android-jni",
     "merman-ascii",
+    "merman-ascii-core",
+    "merman-ascii-graph",
+    "merman-ascii-sequence",
+    "merman-ascii-structured",
     "merman-bindings-core",
     "merman-core",
     "merman-editor-core",
@@ -246,8 +250,7 @@ const LOCAL_FONT_FEATURE_CONTRACTS: &[(&str, &str, &str)] = &[
     ("merman-uniffi", "system-fonts", "svg"),
 ];
 const PRODUCT_FEATURE_CONTRACTS: usize = 3;
-const CLI_RELEASE_ONLY_FEATURES: &[&str] =
-    &["math", "network-icons", "platform-system-font-default"];
+const CLI_RELEASE_ONLY_FEATURES: &[&str] = &["math", "network-icons"];
 
 fn transport_packages() -> impl Iterator<Item = &'static str> {
     TRANSPORT_TARGETS.iter().map(|(package, _)| *package)
@@ -605,9 +608,26 @@ const DEPENDENCY_FEATURE_CONTRACTS: &[DependencyFeatureContract] = &[
     },
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MatrixShard {
+    index: usize,
+    total: usize,
+}
+
+impl MatrixShard {
+    const fn includes(self, position: usize) -> bool {
+        position % self.total == self.index - 1
+    }
+
+    const fn runs_isolated_consumers(self) -> bool {
+        self.index == 1
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 struct FeatureMatrixOptions {
     strict: bool,
+    shard: Option<MatrixShard>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -663,9 +683,31 @@ pub(crate) fn verify_feature_matrix(args: Vec<String>) -> Result<(), XtaskError>
     } else {
         (Vec::new(), Vec::new())
     };
-    run_isolated_diagram_consumers(&root, options.strict)?;
+    if options
+        .shard
+        .is_none_or(MatrixShard::runs_isolated_consumers)
+    {
+        run_isolated_diagram_consumers(&root, options.strict)?;
+    }
     let cases = graph.build_cases(options.strict, &wasm_artifacts)?;
+    if let Some(shard) = options.shard {
+        let selected_cases = cases
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| shard.includes(*index))
+            .count();
+        println!(
+            "feature-matrix shard {}/{} selected {}/{} build case(s)",
+            shard.index,
+            shard.total,
+            selected_cases,
+            cases.len()
+        );
+    }
     for (index, case) in cases.iter().enumerate() {
+        if options.shard.is_some_and(|shard| !shard.includes(index)) {
+            continue;
+        }
         println!(
             "feature-matrix build {}/{} package={} default_features={} features={} target={} reason={}",
             index + 1,
@@ -678,7 +720,10 @@ pub(crate) fn verify_feature_matrix(args: Vec<String>) -> Result<(), XtaskError>
         );
         run_build_case(&root, case)?;
     }
-    for profile in &host_artifacts {
+    for (index, profile) in host_artifacts.iter().enumerate() {
+        if options.shard.is_some_and(|shard| !shard.includes(index)) {
+            continue;
+        }
         println!(
             "feature-matrix artifact package={} profile={} target=host features={} diagram_families={}",
             profile.package,
@@ -688,7 +733,10 @@ pub(crate) fn verify_feature_matrix(args: Vec<String>) -> Result<(), XtaskError>
         );
         run_host_artifact_case(&root, profile)?;
     }
-    for profile in &wasm_artifacts {
+    for (index, profile) in wasm_artifacts.iter().enumerate() {
+        if options.shard.is_some_and(|shard| !shard.includes(index)) {
+            continue;
+        }
         println!(
             "feature-matrix artifact package={} profile={} target={} features={}",
             profile.package,
@@ -702,23 +750,53 @@ pub(crate) fn verify_feature_matrix(args: Vec<String>) -> Result<(), XtaskError>
     Ok(())
 }
 
+fn parse_shard(spec: &str) -> Result<MatrixShard, XtaskError> {
+    let Some((index_raw, total_raw)) = spec.split_once('/') else {
+        return Err(XtaskError::Usage);
+    };
+    let index = index_raw.parse::<usize>().map_err(|_| XtaskError::Usage)?;
+    let total = total_raw.parse::<usize>().map_err(|_| XtaskError::Usage)?;
+    if total == 0 || index == 0 || index > total {
+        return Err(XtaskError::Usage);
+    }
+    Ok(MatrixShard { index, total })
+}
+
 fn parse_options(args: Vec<String>) -> Result<FeatureMatrixOptions, XtaskError> {
     let mut options = FeatureMatrixOptions::default();
-    for arg in args {
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--strict" => options.strict = true,
+            "--shard" => {
+                let spec = iter.next().ok_or(XtaskError::Usage)?;
+                options.shard = Some(parse_shard(&spec)?);
+            }
             "--help" | "-h" => {
-                println!("usage: xtask verify-feature-matrix [--strict]");
+                println!("usage: xtask verify-feature-matrix [--strict] [--shard <N>/<M>]");
                 println!();
                 println!(
                     "Always validates Cargo feature implications and a curated set of product and transport builds."
                 );
-                println!("  --strict  build every public capability leaf and diagram singleton,");
-                println!("            and every exact host plus Web/Typst WASM artifact recipe");
-                println!("            finite native/release target sets remain with owner CI");
+                println!(
+                    "  --strict          build every public capability leaf and diagram singleton,"
+                );
+                println!(
+                    "                    and every exact host plus Web/Typst WASM artifact recipe"
+                );
+                println!(
+                    "                    finite native/release target sets remain with owner CI"
+                );
+                println!("  --shard <N>/<M>   run deterministic 1-based shard N of M build cases");
                 return Err(XtaskError::Usage);
             }
-            _ => return Err(XtaskError::Usage),
+            other => {
+                if let Some(spec) = other.strip_prefix("--shard=") {
+                    options.shard = Some(parse_shard(spec)?);
+                } else {
+                    return Err(XtaskError::Usage);
+                }
+            }
         }
     }
     Ok(options)
@@ -3156,7 +3234,10 @@ path = '../local crate'
         );
         assert_eq!(
             parse_options(vec!["--strict".to_string()]).unwrap(),
-            FeatureMatrixOptions { strict: true }
+            FeatureMatrixOptions {
+                strict: true,
+                shard: None,
+            }
         );
         assert!(parse_options(vec!["--unknown".to_string()]).is_err());
     }
@@ -3616,6 +3697,55 @@ path = '../local crate'
         }
         for selector in merman::model::family::diagram_family_selectors() {
             assert!(wasi.iter().any(|case| case.features == [selector.feature]));
+        }
+    }
+
+    #[test]
+    fn shard_option_parses_and_partitions_deterministically() {
+        let parsed = parse_options(vec![
+            "--strict".to_string(),
+            "--shard".to_string(),
+            "2/3".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(
+            parsed,
+            FeatureMatrixOptions {
+                strict: true,
+                shard: Some(MatrixShard { index: 2, total: 3 }),
+            }
+        );
+
+        let inline = parse_options(vec!["--shard=1/3".to_string()]).unwrap();
+        assert_eq!(
+            inline,
+            FeatureMatrixOptions {
+                strict: false,
+                shard: Some(MatrixShard { index: 1, total: 3 }),
+            }
+        );
+
+        for invalid in ["0/3", "4/3", "1/0", "abc", "1/2/3"] {
+            assert!(
+                parse_options(vec![format!("--shard={invalid}")]).is_err(),
+                "{invalid}"
+            );
+        }
+
+        let shards = [
+            MatrixShard { index: 1, total: 3 },
+            MatrixShard { index: 2, total: 3 },
+            MatrixShard { index: 3, total: 3 },
+        ];
+        assert!(shards[0].runs_isolated_consumers());
+        assert!(!shards[1].runs_isolated_consumers());
+        assert!(!shards[2].runs_isolated_consumers());
+        for position in 0..70 {
+            let owners = shards
+                .iter()
+                .filter(|shard| shard.includes(position))
+                .count();
+            assert_eq!(owners, 1, "position {position} must belong to one shard");
         }
     }
 }

@@ -196,6 +196,8 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/performance.yml").read_text(encoding="utf-8")
         paths = workflow.split("    paths:\n", 1)[1].split("  schedule:", 1)[0]
         for root in (
+            "merman-ascii", "merman-ascii-core", "merman-ascii-graph",
+            "merman-ascii-sequence", "merman-ascii-structured",
             "merman-core-flow", "merman-core-graph", "merman-core-sequence", "merman-core-structured",
             "merman-layout-shoal",
             "merman-model", "merman-markup",
@@ -363,14 +365,14 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         self.assertIn("id: shoal-stress", audit)
         self.assertEqual(audit.split("run: >-\n", 1)[1].split(), [
             "python3", "-B", "tools/audit/run_shoal_stress_matrix.py",
-            "--cli", "target/debug/merman-cli", "--out-dir", "target/shoal-stress",
+            "--cli", "target/debug/merman-cli", "--out-dir", '"$RUNNER_TEMP/shoal-stress"',
             "--font-measurement", "deterministic",
         ])
         self.assertNotIn("\n        if:", audit)
         upload = steps["Upload the Shoal stress report"]
         self.assertIn("!cancelled() && (steps.shoal-stress.outcome == 'success' || steps.shoal-stress.outcome == 'failure')", upload)
         self.assertIn("uses: actions/upload-artifact@", upload)
-        self.assertIn("path: target/shoal-stress/report.json", upload)
+        self.assertIn("path: ${{ runner.temp }}/shoal-stress/report.json", upload)
         self.assertIn("if-no-files-found: error", upload)
         self.assertLess(job.index(build), job.index(audit))
         self.assertLess(job.index(audit), job.index(upload))
@@ -571,7 +573,10 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         self.assertIn("STRICT_FEATURE_MATRIX: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.all_owners || false)) }}", feature)
         self.assertIn("rustup target add aarch64-linux-android wasm32-unknown-unknown wasm32-wasip1", feature)
         self.assertIn("rustup target add wasm32-unknown-unknown", feature)
-        self.assertIn("cargo run --locked -p xtask -- verify-feature-matrix --strict", feature)
+        self.assertIn('cargo run --locked -p xtask -- verify-feature-matrix --strict --shard "${FEATURE_MATRIX_SHARD}/3"', feature)
+        self.assertIn("FEATURE_MATRIX_SHARD: ${{ matrix.shard }}", feature)
+        self.assertIn("shard: [1, 2, 3]", feature)
+        self.assertIn("shared-key: ci-feature-contracts-shard-${{ matrix.shard }}", feature)
         self.assertNotIn("docker image prune", build_test)
         self.assertNotIn("docker image prune", feature)
 
@@ -623,6 +628,9 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", update_caches)
         self.assertIn("cache-targets: true", update_caches)
         self.assertIn("persist-credentials: false", update_caches)
+        self.assertNotIn("--all-features", update_caches)
+        self.assertIn("cargo test --no-run --locked", update_caches)
+        self.assertIn("cargo check --workspace --all-targets --locked", update_caches)
 
         grammar = (ROOT / ".github/workflows/tree-sitter-mermaid.yml").read_text(encoding="utf-8")
         self.assertIn("  linux:\n", grammar)

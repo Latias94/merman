@@ -228,11 +228,18 @@ fn run_preflight(
     error_output: ErrorOutputMode,
 ) -> ExitCode {
     let result = crate::commands::run(preflight, context);
-    context.finish_operation();
-    match result {
+    let exit_code = match result {
         Ok(exit_code) => exit_code_from_i32(exit_code),
-        Err(error) => report_error(error, &context.stderr, error_output),
-    }
+        Err(error) => report_error_with_control(
+            error,
+            &context.stderr,
+            error_output,
+            #[cfg(all(feature = "markdown", any(feature = "svg", feature = "ascii")))]
+            Some(context.operation_control()),
+        ),
+    };
+    context.finish_operation();
+    exit_code
 }
 
 fn error_output_mode(_args: &[OsString]) -> ErrorOutputMode {
@@ -717,10 +724,23 @@ fn print_clap_error(
     }
 }
 
-fn report_error(
+fn report_error(error: CliError, stderr: &SharedWriter, error_output: ErrorOutputMode) -> ExitCode {
+    report_error_with_control(
+        error,
+        stderr,
+        error_output,
+        #[cfg(all(feature = "markdown", any(feature = "svg", feature = "ascii")))]
+        None,
+    )
+}
+
+fn report_error_with_control(
     error: CliError,
     stderr: &SharedWriter,
     _error_output: ErrorOutputMode,
+    #[cfg(all(feature = "markdown", any(feature = "svg", feature = "ascii")))] control: Option<
+        &merman::OperationControl,
+    >,
 ) -> ExitCode {
     if error.is_broken_stdout_pipe() {
         return ExitCode::SUCCESS;
@@ -739,10 +759,65 @@ fn report_error(
         };
     }
 
+    #[cfg(feature = "markdown")]
+    match &error {
+        CliError::ChartFailures(errors) => {
+            return stream_error_bundle(
+                errors,
+                None,
+                exit_code,
+                stderr,
+                #[cfg(any(feature = "svg", feature = "ascii"))]
+                control,
+            );
+        }
+        #[cfg(feature = "rustdoc")]
+        CliError::RustdocStaleBundle(errors) => {
+            return stream_error_bundle(
+                errors,
+                Some("help: run 'merman-cli rustdoc build'"),
+                exit_code,
+                stderr,
+                #[cfg(any(feature = "svg", feature = "ascii"))]
+                control,
+            );
+        }
+        _ => {}
+    }
+
     match stderr.with_writer(|stderr| writeln!(stderr, "{error}")) {
         Ok(()) => exit_code,
         Err(source) => CliError::stream("stderr", source).exit_code(),
     }
+}
+
+#[cfg(feature = "markdown")]
+fn stream_error_bundle(
+    errors: &[CliError],
+    trailer: Option<&str>,
+    exit_code: ExitCode,
+    stderr: &SharedWriter,
+    #[cfg(any(feature = "svg", feature = "ascii"))] control: Option<&merman::OperationControl>,
+) -> ExitCode {
+    for item in errors {
+        #[cfg(any(feature = "svg", feature = "ascii"))]
+        if let Some(control) = control
+            && let Err(cancelled) =
+                crate::operation::checkpoint(control, merman::OperationPhase::Emit)
+        {
+            let _ = stderr.with_writer(|stderr| writeln!(stderr, "{cancelled}"));
+            return cancelled.exit_code();
+        }
+        if let Err(source) = stderr.with_writer(|stderr| writeln!(stderr, "{item}")) {
+            return CliError::stream("stderr", source).exit_code();
+        }
+    }
+    if let Some(trailer) = trailer
+        && let Err(source) = stderr.with_writer(|stderr| writeln!(stderr, "{trailer}"))
+    {
+        return CliError::stream("stderr", source).exit_code();
+    }
+    exit_code
 }
 
 fn exit_code_from_i32(exit_code: i32) -> ExitCode {

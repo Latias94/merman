@@ -646,7 +646,7 @@ jobs:
         id: shoal-stress
         run: >-
           python3 -B tools/audit/run_shoal_stress_matrix.py
-          --cli target/debug/merman-cli --out-dir target/shoal-stress
+          --cli target/debug/merman-cli --out-dir "$RUNNER_TEMP/shoal-stress"
           --font-measurement deterministic
 
       - name: Upload the Shoal stress report
@@ -654,7 +654,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: shoal-stress-report-${{ github.run_attempt }}
-          path: target/shoal-stress/report.json
+          path: ${{ runner.temp }}/shoal-stress/report.json
           if-no-files-found: error
           retention-days: 7
 
@@ -673,11 +673,15 @@ jobs:
           --cargo-quiet
 
   feature-contracts:
-    name: feature-contracts
+    name: feature-contracts (${{ matrix.shard }}/3)
     needs: ci-plan
     if: ${{ needs.ci-plan.outputs.feature_matrix == 'true' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 90
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -717,7 +721,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          shared-key: ci-feature-contracts
+          shared-key: ci-feature-contracts-shard-${{ matrix.shard }}
           cache-targets: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: false
@@ -730,14 +734,17 @@ jobs:
           sudo apt-get install --no-install-recommends --yes libfontconfig1-dev pkg-config fonts-dejavu-core fonts-noto-cjk
 
       - name: Verify Cargo feature matrix and isolated layout consumers
+        env:
+          FEATURE_MATRIX_SHARD: ${{ matrix.shard }}
         run: |
           if [[ "$STRICT_FEATURE_MATRIX" == "true" ]]; then
-            cargo run --locked -p xtask -- verify-feature-matrix --strict
+            cargo run --locked -p xtask -- verify-feature-matrix --strict --shard "${FEATURE_MATRIX_SHARD}/3"
           else
-            cargo run --locked -p xtask -- verify-feature-matrix
+            cargo run --locked -p xtask -- verify-feature-matrix --shard "${FEATURE_MATRIX_SHARD}/3"
           fi
 
       - name: Test standalone SVG producer profiles
+        if: matrix.shard == 1
         run: |
           cargo nextest run --locked -p merman --no-default-features \
             --features diagram-flowchart,diagram-sequence,layout-dagre,native-compact \
@@ -749,21 +756,25 @@ jobs:
           done
 
       - name: Test isolated consumers without diagram families
+        if: matrix.shard == 1
         run: |
           cargo nextest run --locked -p merman-core --no-default-features --test diagram_features --cargo-quiet
           cargo nextest run --locked -p merman-analysis --no-default-features --test diagram_features --cargo-quiet
           cargo nextest run --locked -p merman-editor-core --no-default-features --test diagram_features --cargo-quiet
 
       - name: Check committed Rustdoc fragments before documentation
+        if: matrix.shard == 1
         run: cargo run --locked -p merman-cli -- rustdoc check --config crates/merman/merman-rustdoc.toml --quiet
 
       - name: Test architecture compile-fail contracts
+        if: matrix.shard == 2
         run: |
           cargo test --locked -p merman-core --no-default-features --features diagram-flowchart,diagram-sequence,diagram-state --doc
           cargo test -p merman-render --doc --features all-diagrams
           cargo test -p merman --doc --no-default-features --features all-diagrams,layout-cytoscape,layout-dagre,layout-elk,math,svg,system-clock,system-random,system-timezone,system-timing
 
       - name: Test Rustdoc family subsets, math opt-in, and exact artifact recipe
+        if: matrix.shard == 3
         run: |
           cargo nextest run --locked -p merman-rustdoc --no-default-features \
             --features svg --cargo-quiet
@@ -791,6 +802,7 @@ jobs:
           cargo nextest run --locked -p merman-rustdoc --no-default-features --features "$features" --cargo-quiet
 
       - name: Test representative Cargo feature unification contract
+        if: matrix.shard == 2
         run: |
           cargo check --locked --no-default-features --lib \
             -p merman-core -p merman-core-flow -p merman-core-graph -p merman-core-sequence -p merman-core-structured \
@@ -815,21 +827,25 @@ jobs:
             -E 'test(rustdoc_layout_requests_follow_the_owner_features) | test(rustdoc_math_follows_the_owner_feature)'
 
       - name: Verify committed upstream alignment manifests
+        if: matrix.shard == 1
         run: cargo run --locked -p xtask -- check-alignment
 
       - name: Test system adapter feature contracts
+        if: matrix.shard == 2
         run: |
           cargo nextest run -p merman --no-default-features \
             --features all-diagrams,layout-cytoscape,layout-elk,math,svg,system-clock,system-random,system-timezone,system-timing \
             --test runtime_determinism --test render_timezone --cargo-quiet
 
       - name: Test C FFI artifact-profile contract
+        if: matrix.shard == 3
         run: |
           features="$(python3 scripts/artifact_profile_recipe.py c-abi-native)"
           cargo nextest run --locked -p merman-ffi --no-default-features \
             --features "$features" --cargo-quiet
 
       - name: Check public ASCII feature closure
+        if: matrix.shard == 3
         run: |
           cargo check -p merman-uniffi --no-default-features
           cargo check --locked --no-default-features --lib \
@@ -840,6 +856,7 @@ jobs:
             --no-default-features --features ascii
 
       - name: Test representative ASCII public contracts
+        if: matrix.shard == 3
         run: |
           cargo nextest run --locked -p merman --no-default-features --features all-diagrams,ascii \
             --test ascii_api -E 'test(renderer_renders_ascii_flowchart_from_mermaid_text)' \

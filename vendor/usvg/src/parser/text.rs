@@ -164,15 +164,21 @@ pub(crate) fn convert(
         cache.text_font_options.unwrap_or(state.opt),
         &mut cache.fonts,
         probe_end_anchor,
-        &mut parent.text_font_omissions.no_primary_face,
+        &mut parent.text_font_omissions,
     ) else {
         // A missing glyph may have no outline. Retain the final visible layout evidence
         // when the entire text node is dropped during conversion.
-        parent.text_font_omissions.dropped_notdef = parent.text_font_omissions.dropped_notdef
-            || text.layouted.iter().any(|span| {
-                span.has_visible_paint()
-                    && span.positioned_glyphs.iter().any(|glyph| glyph.id.0 == 0)
-            });
+        for span in text.layouted.iter().filter(|span| span.has_visible_paint()) {
+            for glyph in &span.positioned_glyphs {
+                if glyph.id.0 == 0 {
+                    parent.text_font_omissions.dropped_notdef = true;
+                    parent
+                        .text_font_omissions
+                        .samples_mut()
+                        .record_characters(&glyph.text);
+                }
+            }
+        }
         return;
     };
     if let Some(probe) = cache.text_anchor_probe.as_mut().filter(|_| report_anchor) {
@@ -385,7 +391,7 @@ fn collect_text_chunks_impl(
             length_adjust,
         };
         if span.visible {
-            omissions.merge(paint_omissions);
+            omissions.merge(&paint_omissions);
         }
 
         let mut is_new_span = true;

@@ -6,111 +6,6 @@ export type MermanResourceProfile =
   | "trusted-native"
   | "unbounded-for-trusted-input";
 
-export type MermanAsciiGraphPresentation = "strict" | "adaptive";
-export type MermanAsciiWidthProfile = "unicode" | "cjk";
-export type MermanAsciiDirection = "LR" | "TD" | "TB" | "left-right" | "top-down";
-export type MermanAsciiColorMode =
-  | "plain"
-  | "none"
-  | "ansi16"
-  | "ansi-16"
-  | "ansi_16"
-  | "ansi256"
-  | "ansi-256"
-  | "ansi_256"
-  | "truecolor"
-  | "true-color"
-  | "true_color"
-  | "html";
-
-export interface MermanAsciiThemeOptions {
-  foreground?: string;
-  fg?: string;
-  background?: string;
-  bg?: string;
-  line?: string;
-  accent?: string;
-  muted?: string;
-  surface?: string;
-  border?: string;
-}
-
-/** Options for the canonical `ascii` operation, also accepted through optionsJson. */
-export interface MermanAsciiRenderOptions {
-  /** Defaults to strict. Adaptive is Plain-only for Agentflow, Flowchart, Requirement, Swimlane, and State. */
-  graph_presentation?: MermanAsciiGraphPresentation;
-  graphPresentation?: MermanAsciiGraphPresentation;
-  /** Fixed routing space requires a flat Flowchart and strict presentation. */
-  graph_routing_space?: "expand" | "fixed";
-  graphRoutingSpace?: MermanAsciiRenderOptions["graph_routing_space"];
-  /** State supports Canonical only; Auto requires a maximum width. */
-  layout_profile?: "canonical" | "compact" | "auto";
-  layoutProfile?: "canonical" | "compact" | "auto";
-  charset?: "ascii" | "unicode";
-  max_width?: number;
-  maxWidth?: number;
-  overflow?: "allow" | "fallback" | "error";
-  trim_trailing_spaces?: boolean;
-  trimTrailingSpaces?: boolean;
-  width_profile?: MermanAsciiWidthProfile;
-  widthProfile?: MermanAsciiWidthProfile;
-  default_direction?: MermanAsciiDirection;
-  defaultDirection?: MermanAsciiDirection;
-  color_mode?: MermanAsciiColorMode;
-  colorMode?: MermanAsciiColorMode;
-  theme?: MermanAsciiThemeOptions;
-  sequence_mirror_actors?: boolean;
-  sequenceMirrorActors?: boolean;
-  /** Fallback node padding for both axes; defaults to 1. Zero is allowed. */
-  box_border_padding?: number;
-  boxBorderPadding?: number;
-  /** Horizontal graph node padding; overrides box_border_padding. */
-  node_padding_x?: number;
-  nodePaddingX?: number;
-  /** Vertical graph node padding; overrides box_border_padding. */
-  node_padding_y?: number;
-  nodePaddingY?: number;
-  /** Preferred graph column gap; required geometry can increase it. */
-  graph_padding_x?: number;
-  graphPaddingX?: number;
-  /** Preferred graph row gap; required geometry can increase it. */
-  graph_padding_y?: number;
-  graphPaddingY?: number;
-  flowchart_node_label_wrap_width?: number;
-  flowchartNodeLabelWrapWidth?: number;
-  sequence_participant_spacing?: number;
-  sequenceParticipantSpacing?: number;
-  sequence_message_spacing?: number;
-  sequenceMessageSpacing?: number;
-  sequence_self_message_width?: number;
-  sequenceSelfMessageWidth?: number;
-  xychart_vertical_plot_height?: number;
-  xychartVerticalPlotHeight?: number;
-  xychart_category_band_width?: number;
-  xychartCategoryBandWidth?: number;
-  xychart_horizontal_plot_width?: number;
-  xychartHorizontalPlotWidth?: number;
-  relation_summary_diagnostics?: boolean;
-  relationSummaryDiagnostics?: boolean;
-  [key: string]: unknown;
-}
-
-export interface MermanAsciiCapability {
-  readonly diagram_type: string;
-  readonly display_name: string;
-  readonly semantic_coverage: "full" | "partial" | "none" | string;
-  readonly primary_projection: "diagrammatic" | "structured_text" | "none" | string;
-  readonly structured_text_fallback: boolean;
-  readonly layout_profiles: readonly string[];
-  readonly graph_presentations: readonly string[];
-  readonly width_profiles: readonly string[];
-  readonly encodings: readonly string[];
-  readonly fallback_encodings: readonly string[];
-  readonly support_level: string;
-  readonly limits: readonly string[];
-  readonly [key: string]: unknown;
-}
-
 export interface MermanBindingOptions {
   version?: 4;
   runtime_policy?: "deterministic";
@@ -118,9 +13,33 @@ export interface MermanBindingOptions {
   /** Exact host-supplied Unix milliseconds; mutually exclusive with a non-null fixed_today. */
   fixed_unix_millis?: number | null;
   fixed_local_offset_minutes?: number | null;
+  site_config?: {
+    [key: string]: unknown;
+    themeCSS?: never;
+    theme_css?: never;
+    secure?: never;
+    securityLevel?: never;
+    security_level?: never;
+    dompurifyConfig?: never;
+    dompurify_config?: never;
+    maxEdges?: never;
+    max_edges?: never;
+    maxTextSize?: never;
+    max_text_size?: never;
+  };
+  parse?: { suppress_errors?: boolean };
+  layout?: {
+    adaptation?: "none" | "fit-width";
+    container_width?: number;
+    container_height?: number;
+    screen_available_width?: number;
+    fold_wide_ranks?: boolean;
+    capture_shoal_frame?: boolean;
+    previous_shoal_frame?: Readonly<Record<string, unknown>>;
+  };
   environment?: {
     text_measurement?: "deterministic" | null;
-    [key: string]: unknown;
+    math_renderer?: "none" | "ratex";
   };
   resources?: {
     profile?: MermanResourceProfile;
@@ -130,10 +49,14 @@ export interface MermanBindingOptions {
   theme?: DiagramThemeSelection | null;
   /** Overrides the SVG canvas base with a solid CSS color or `"transparent"`. */
   background?: string;
-  /** Opaque solid CSS color composited behind translucent canvas/fills during PNG, JPEG, or PDF export. */
-  export_matte?: string;
-  ascii?: MermanAsciiRenderOptions;
-  [key: string]: unknown;
+  svg?: {
+    diagram_id?: string;
+    pipeline?: "parity" | "static" | "readable" | "resvg-safe";
+    root_background_color?: string;
+    drop_native_duplicate_fallbacks?: boolean;
+    viewbox_padding?: number;
+    viewBoxPadding?: number;
+  };
 }
 
 // BEGIN Theme v2 declarations
@@ -450,9 +373,11 @@ export interface RenderSvgOptions {
    * operation. Values must be integers from 0 through 4,294,967,295.
    */
   timeoutMs?: number;
-  /** Request-local SVG ID. Use optionsJson when supplying other request overrides. */
+  /** Request-local SVG ID. When supplying request options, set `svg.diagram_id` there. */
   diagramId?: string;
-  /** Raw per-request options JSON merged by the shared binding contract. */
+  /** Per-request options merged over the engine baseline. Supply either `options` or `optionsJson`. */
+  options?: MermanBindingOptions;
+  /** Raw per-request Options JSON. Supply either `optionsJson` or `options`. */
   optionsJson?: string;
 }
 
@@ -462,11 +387,7 @@ export interface MermanOperationRequest {
   operationId: string;
   source: string;
   uri?: string | null;
-  /**
-   * Raw per-request options JSON merged over the reusable engine baseline.
-   * For ASCII, use operationId "ascii" and JSON.stringify({ ascii: { graph_presentation: "adaptive" } }
-   * satisfies MermanBindingOptions). Admission is advertised by metadataJson("ascii-capabilities").
-   */
+  /** Raw per-request Options JSON merged over the reusable engine baseline. */
   optionsJson?: string;
 }
 
@@ -646,6 +567,8 @@ export declare class MermanEngine {
     options?: Pick<RenderSvgOptions, "timeoutMs">,
   ): MermanOperationResult;
   dispose(): Promise<void>;
+  /** Starts disposal immediately. Use async disposal to await in-flight operations and cleanup. */
+  [Symbol.dispose](): void;
   [Symbol.asyncDispose](): Promise<void>;
 }
 
@@ -673,7 +596,9 @@ export interface MermanResourceErrorDetails {
 }
 
 export interface MermanDiagnosticSpan {
+  /** Inclusive start, in UTF-8 bytes from the start of the diagnosed input. */
   readonly start: number;
+  /** Exclusive end, in UTF-8 bytes from the start of the diagnosed input. */
   readonly end: number;
   readonly kind: "exact" | "insertion-point" | "fallback" | string;
 }

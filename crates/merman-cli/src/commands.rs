@@ -126,6 +126,7 @@ pub(crate) fn run(preflight: LocalPreflight, context: &mut RunContext) -> Result
         #[cfg(feature = "rustdoc")]
         ResolvedInvocation::Rustdoc(args) => {
             let action = args.action;
+            let jobs = args.jobs;
             let quiet = args.quiet;
             let resources = args.resources;
             let config = args.into_config()?;
@@ -138,6 +139,7 @@ pub(crate) fn run(preflight: LocalPreflight, context: &mut RunContext) -> Result
                         &operation_control,
                         &context.stderr,
                         quiet,
+                        jobs,
                     )?;
                     0
                 }
@@ -149,6 +151,7 @@ pub(crate) fn run(preflight: LocalPreflight, context: &mut RunContext) -> Result
                         &mut publications,
                         context,
                         quiet,
+                        jobs,
                     )?;
                     0
                 }

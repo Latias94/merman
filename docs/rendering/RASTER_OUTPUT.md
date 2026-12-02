@@ -130,11 +130,15 @@ them disables parser, layout, label, SVG-byte, or recursive-backend capability l
 
 ## CLI sizing behavior
 
-For PNG/JPEG previews, use `--raster-fit-width` and/or `--raster-fit-height`, then use `--scale` for
-device-pixel ratio. The default pixmap budget can be changed with `--raster-max-width`,
+For PNG/JPEG previews, use `--raster-fit-width` and/or `--raster-fit-height` to downscale without
+upscaling, then use `--scale` for device-pixel ratio. The default pixmap budget can be changed with `--raster-max-width`,
 `--raster-max-height`, and `--raster-max-pixels`, or disabled for trusted input with
 `--raster-unbounded`. When the CLI automatically constrains an output, it reports the requested
 and final pixel dimensions on stderr unless `--quiet` is set.
+
+Native `render` and `batch` use JPEG quality `90` by default. Set `--jpeg-quality` to a value
+from `1` to `100` to change it. Use PNG for transparent backgrounds or choose an opaque
+JPEG background such as `--background white`.
 
 The `mmdc` command's PDF export without `--pdfFit` uses a fixed 612-by-792-point Letter
 approximation. With `--pdfFit`, Merman uses `FitCssWidth`: `--width` supplies the CSS viewport
@@ -143,8 +147,12 @@ result is converted at 72/96 PDF points per CSS pixel. This matches the sizing u
 Chromium's CSS-to-PDF path; the resulting drawing is still produced by Merman's browserless
 vector backend.
 
-PDF filter sampling is controlled by `--pdf-filter-scale`, `--pdf-max-filter-pixels`, and
-`--pdf-filter-unbounded`. Embedded image decoding is controlled for both raster and PDF export by
+Native PDF export records `merman` as the document creator and uses the root SVG `<title>` when
+present. For an implicit SVG viewport, PDF uses the same inline pixel `max-width` fallback as
+raster export. `FitSvg` still uses one PDF point per intrinsic SVG unit.
+
+PDF filter sampling is controlled by `--pdf-filter-scale`, `--pdf-max-filter-image-pixels`, and
+`--pdf-filter-images-unbounded`. Embedded image decoding is controlled for both raster and PDF export by
 `--embedded-image-max-pixels`, `--embedded-image-max-total-pixels`, and
 `--embedded-images-unbounded`. Markdown batch work is admitted against the selected resource
 profile's aggregate scheduling-weight budget. Use

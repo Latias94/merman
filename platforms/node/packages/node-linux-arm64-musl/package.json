@@ -5,6 +5,7 @@
   "engines": {
     "node": ">=22.0.0"
   },
+  "sideEffects": false,
   "main": "./merman.node",
   "repository": {
     "type": "git",

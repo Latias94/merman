@@ -11,7 +11,7 @@ use crate::operation::{
     RECURSIVE_SVG_BACKEND_STACK_BYTES, export_checkpoint, run_recursive_svg_backend,
 };
 use crate::resource_metadata::DEFAULT_MAX_PDF_FILTER_IMAGE_PIXELS;
-use crate::viewport::parse_root_svg_metadata;
+use crate::viewport::{parse_root_svg_metadata, svg_usvg_options};
 use crate::{
     EmbeddedImageLimit, EmbeddedImagePlan, ExportError, ExportFontPlan, ExportRgbaColor,
     ParsedExportSvg, Result, SvgConversionLimits, SvgConversionPlan, SvgExportFonts,
@@ -258,6 +258,7 @@ impl PdfExportReport {
 /// Parsed vector PDF input shared by page planning, memory scheduling, and encoding.
 pub struct PreparedPdf {
     tree: usvg::Tree,
+    title: Option<String>,
     layout: PdfPageLayout,
     filter_scale: f32,
     page_paint: Option<ExportRgbaColor>,
@@ -317,6 +318,7 @@ impl PreparedPdf {
                 self.layout,
                 self.filter_scale,
                 self.page_paint,
+                self.title,
                 control,
             )?;
             #[cfg(feature = "native-fonts")]
@@ -405,14 +407,14 @@ fn prepare_pdf_on_backend_stack(
         options.embedded_image_limit,
         control,
     )?;
+    let metadata = parse_root_svg_metadata(source, control)?;
     let ParsedExportSvg {
         tree,
         font_plan,
         #[cfg(feature = "native-fonts")]
         font_context,
-    } = parse_svg_tree(source, usvg::Options::default(), fonts, control)?;
+    } = parse_svg_tree(source, svg_usvg_options(metadata), fonts, control)?;
     let fallback_css_residual = svg.finalization_report().fallback_css_residual();
-    let metadata = parse_root_svg_metadata(source, control)?;
     let implicit_viewport_clipping_residual = !metadata.has_view_box
         && !metadata.has_explicit_size
         && tree.root().abs_layer_bounding_box().is_some_and(|layer| {
@@ -446,8 +448,11 @@ fn prepare_pdf_on_backend_stack(
         page_paint,
     };
 
+    let (title, _) = merman_render::svg::extract_svg_root_metadata(source);
+    export_checkpoint(control)?;
     Ok(PreparedPdf {
         tree,
+        title,
         layout,
         filter_scale: filter_plan.effective_scale,
         page_paint,
@@ -522,6 +527,7 @@ fn svg_tree_to_pdf(
     layout: PdfPageLayout,
     filter_scale: f32,
     page_paint: Option<ExportRgbaColor>,
+    title: Option<String>,
     control: &OperationControl,
 ) -> Result<Vec<u8>> {
     use krilla_svg::SurfaceExt;
@@ -529,6 +535,11 @@ fn svg_tree_to_pdf(
     export_checkpoint(control)?;
 
     let mut document = krilla::Document::new();
+    let mut metadata = krilla::metadata::Metadata::new().creator("merman".to_owned());
+    if let Some(title) = title {
+        metadata = metadata.title(title);
+    }
+    document.set_metadata(metadata);
     let mut page = document.start_page_with(krilla::page::PageSettings::new(layout.page_size));
     let mut surface = page.surface();
     draw_pdf_page_paint(&mut surface, layout.page_size, page_paint);
@@ -557,7 +568,9 @@ fn svg_tree_to_pdf(
     page.finish();
 
     export_checkpoint(control)?;
-    let pdf = document.finish().map_err(|_| ExportError::PdfConvert);
+    let pdf = document
+        .finish()
+        .map_err(|error| ExportError::PdfConvert(crate::operation::sanitized_backend_cause(error)));
     export_checkpoint(control)?;
     pdf
 }

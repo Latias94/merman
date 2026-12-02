@@ -62,7 +62,9 @@ isolation.
 ## Layout Work And Backend Scheduling
 
 `trusted-native` allows 15,000,000 deterministic layout work units for offline files and
-batch jobs. Rustdoc selects the same profile. `interactive` allows 14,100,000 and `constrained`
+batch jobs. `rustdoc build` and `rustdoc check` default to the same profile and accept
+`--resource-profile` and repeatable `--resource-limit` overrides. `interactive` allows 14,100,000
+and `constrained`
 remains at 125,000; the general library and Web defaults remain interactive. These counts do not denote
 milliseconds, resident bytes, source lines, or a guaranteed number of nodes. The native calibration
 uses both light and dark themes, including nested Class namespaces under the Mermaid 12 ELK default. The
@@ -77,24 +79,15 @@ layout and encoding phase weights. Layout artifacts are consumed before encoding
 transient weights are not added together. The encoding phase's actual-weight check still includes
 the shared prefix. Raw-SVG imports have no Mermaid layout phase; their accounting is unchanged.
 
-The layout coefficient remains 64 scheduling bytes per allowed work unit and the native pool
-remains 2 GiB. With the default SVG and model limits, a 15,000,000-unit render reserves
-1,347,792,896 scheduling bytes, permitting one Mermaid graphical render at a time. `--jobs` remains an
-upper bound, not a promise of simultaneous rendering. This conservative tradeoff admits larger
-individual diagrams without raising the scheduler pool. It does not claim that small diagrams
-actually use that much memory. Avoid raising the pool solely to reproduce an older job count.
+The layout coefficient remains 64 scheduling bytes per allowed work unit in the admission
+envelope. The scheduler starts with a smaller source-sized parse reservation. It then adjusts
+the reservation using parsed model complexity and, for encoded output, the prepared encoding
+plan. Small diagrams can render concurrently without raising the 2 GiB trusted-native pool.
+The interactive and constrained pools remain 1 GiB and 576 MiB, respectively.
 
-The refreshed 14,100,000-unit interactive profile reserves 970,360,832 scheduling bytes for a
-default Mermaid graphical operation. Its CLI pool is 1 GiB so default SVG, PNG, JPEG, and PDF
-remain admissible; the constrained pool remains 576 MiB. This does not raise or remove any limit
-in a library host such as an editor, mobile app, or browser.
-
-A proposed input-item/text-only layout estimate was rejected: long-rank Dagre edges can create
-large intermediate graphs before a work-limit error, even with few input items. The existing
-64-byte allowance is retained, alongside phase-peak accounting. Work units mix derived geometry
-and cumulative computation; they are not measured bytes, but removing the reserve requires a
-replacement that covers derived storage and failed operations too. No concurrency improvement
-or operating-system memory guarantee is claimed.
+When `parallel-markdown` is enabled, `--jobs` caps the worker count for `batch` and both Rustdoc
+commands. The shared admission budget can still reduce effective concurrency. Neither the
+scheduling weights nor the deterministic layout work units are measurements of resident memory.
 
 ## ASCII Planning Work And Operation Deadlines
 

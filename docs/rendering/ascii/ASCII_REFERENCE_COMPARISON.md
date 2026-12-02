@@ -654,7 +654,7 @@ multi-message ordering, and XYChart multi-series value disclosure. These live un
 Mermaid-visible behavior rather than copied spacing.
 
 Runtime ASCII capability metadata mirrors this policy in
-`crates/merman-ascii/src/capability.rs`: each comparison source is tagged as a copied
+`crates/merman-ascii-core/src/capability.rs` (projected through `crates/merman-ascii/src/capability.rs`): each comparison source is tagged as a copied
 `mermaid-ascii` oracle, `beautiful-mermaid` prior art, a local semantic probe, a local advantage, or
 support/gap documentation. Public metadata points to tracked inventories, tests, and documentation,
 never to the ignored `repo-ref/` checkout. Prior-art references do not authorize byte-for-byte

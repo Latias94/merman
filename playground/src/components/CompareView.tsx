@@ -72,6 +72,7 @@ export function CompareView({
   canvasTone,
   editorTheme,
   showSvgBounds,
+  documentRevision,
   presentationMode,
   t,
 }: {
@@ -81,6 +82,7 @@ export function CompareView({
   canvasTone: MermaidCanvasTone;
   editorTheme: WorkbenchEditorThemeName;
   showSvgBounds: boolean;
+  documentRevision: number;
   presentationMode: SvgPresentationMode;
   t: (key: string) => string;
 }) {
@@ -100,6 +102,7 @@ export function CompareView({
             canvasTone={canvasTone}
             editorTheme={editorTheme}
             showSvgBounds={showSvgBounds}
+            documentRevision={documentRevision}
             presentationMode={presentationMode}
             t={t}
           />
@@ -115,6 +118,7 @@ function ComparePane({
   canvasTone,
   editorTheme,
   showSvgBounds,
+  documentRevision,
   presentationMode,
   t,
 }: {
@@ -123,6 +127,7 @@ function ComparePane({
   canvasTone: MermaidCanvasTone;
   editorTheme: WorkbenchEditorThemeName;
   showSvgBounds: boolean;
+  documentRevision: number;
   presentationMode: SvgPresentationMode;
   t: (key: string) => string;
 }) {
@@ -280,6 +285,7 @@ function ComparePane({
             actions.onRetry();
           }}
           showSvgBounds={showSvgBounds}
+            documentRevision={documentRevision}
           presentationMode={presentationMode}
           t={t}
         />
@@ -318,6 +324,7 @@ function ComparePaneBody({
   onPresentationReady,
   onRetry,
   showSvgBounds,
+  documentRevision,
   presentationMode,
   t,
 }: {
@@ -329,6 +336,7 @@ function ComparePaneBody({
   onPresentationReady(at: number): void;
   onRetry(): void;
   showSvgBounds: boolean;
+  documentRevision: number;
   presentationMode: SvgPresentationMode;
   t: (key: string) => string;
 }) {
@@ -365,10 +373,12 @@ function ComparePaneBody({
       artifact={artifact.svgArtifact}
       canvasTone={canvasTone}
       presentationKey={artifact.publicationId}
+      label={t("preview.svgViewport")}
       controller={controller}
       navigationEnabled={!artifact.loading && !artifact.stale}
       onPresentationReady={onPresentationReady}
       showSvgBounds={showSvgBounds}
+      documentRevision={documentRevision}
       presentationMode={presentationMode}
       renderMountError={(mountError) => (
         <CompareFailure

@@ -77,22 +77,25 @@ test("fit-width resize restores complete columns without reparsing or height-onl
 test("failed render requests retain the last good DOM and preserve typed errors", async ({ page }) => {
   const result = await page.evaluate(() => {
     const f = window.mountFixture; const target = document.body.appendChild(document.createElement("div"));
+    const snapshotError = (error: unknown) => error instanceof Error
+      ? { isError: true, name: error.name, message: error.message, ...(error as unknown as Record<string, unknown>) }
+      : error;
     const mount = f.api.mountDiagram(target, "flowchart LR\nA[Good]-->B");
     const good = target.firstChild; const errors = [];
     const deterministic = mount.result!.svg === f.api.renderSvg("flowchart LR\nA[Good]-->B", { svg: { diagram_id: target.querySelector("svg")!.id } });
-    mount.update("flowchart LR\nA -->"); errors.push(mount.error);
+    mount.update("flowchart LR\nA -->"); errors.push(snapshotError(mount.error));
     const parseRetained = target.firstChild === good;
-    mount.update("flowchart LR\nA[Good]-->B", { outputOptions: { layout: { adaptation: "fit-width" } } }); errors.push(mount.error);
+    mount.update("flowchart LR\nA[Good]-->B", { outputOptions: { layout: { adaptation: "fit-width" } } }); errors.push(snapshotError(mount.error));
     const layoutRetained = target.firstChild === good;
-    mount.update("flowchart LR\nA[Good]-->B", { outputOptions: { resources: { limits: { max_svg_bytes: 1 } } } }); errors.push(mount.error);
+    mount.update("flowchart LR\nA[Good]-->B", { outputOptions: { resources: { limits: { max_svg_bytes: 1 } } } }); errors.push(snapshotError(mount.error));
     const resourceRetained = target.firstChild === good;
-    mount.update("flowchart LR\nA[Good]-->B", { outputOptions: { timeout_ms: 0 } }); errors.push(mount.error);
-    mount.update("flowchart LR\nA[Good]-->B", { prepareOptions: { environment: { text_measurement: "deterministic" } }, textMeasurement: "browser" }); errors.push(mount.error);
+    mount.update("flowchart LR\nA[Good]-->B", { outputOptions: { timeout_ms: 0 } }); errors.push(snapshotError(mount.error));
+    mount.update("flowchart LR\nA[Good]-->B", { prepareOptions: { environment: { text_measurement: "deterministic" } }, textMeasurement: "browser" }); errors.push(snapshotError(mount.error));
     const failedStatus = mount.status;
     const unsafeSource = 'flowchart LR\nA[Unsafe]-->B\nclick A href "javascript:alert(1)"';
     const unsafeOptions = { site_config: { securityLevel: "loose" } };
     mount.update(unsafeSource, { prepareOptions: unsafeOptions });
-    const securityFailure = { status: mount.status, retained: target.firstChild === good, error: mount.error };
+    const securityFailure = { status: mount.status, retained: target.firstChild === good, error: snapshotError(mount.error) };
     mount.update("flowchart LR\nA[Recovered]-->B", {});
     const text = target.textContent; mount.destroy();
     return { deterministic, parseRetained, layoutRetained, resourceRetained, failedStatus, securityFailure, errors, text, freed: f.freed, prepared: f.prepared };
@@ -101,7 +104,8 @@ test("failed render requests retain the last good DOM and preserve typed errors"
   await test.info().attach("mount-failure-results.json", { body: JSON.stringify(result, null, 2), contentType: "application/json" });
   expect(result.failedStatus).toBe("failed");
   expect(result.securityFailure.status).toBe("failed"); expect(result.securityFailure.retained).toBe(true);
-  expect(result.securityFailure.error).toMatchObject({ code_name: "MERMAN_OPTIONS_JSON_ERROR", message: expect.stringContaining("site_config.securityLevel") });
+  expect(result.securityFailure.error).toMatchObject({ isError: true, name: "MermanBindingError", code_name: "MERMAN_OPTIONS_JSON_ERROR", message: expect.stringContaining("site_config.securityLevel") });
+  expect(result.errors.every(error => (error as { isError?: boolean; name?: string }).isError === true && (error as { name?: string }).name === "MermanBindingError")).toBe(true);
   expect(result.errors.map(error => (error as { code_name: string }).code_name)).toEqual(["MERMAN_PARSE_ERROR", "MERMAN_RENDER_ERROR", "MERMAN_RESOURCE_LIMIT_EXCEEDED", "MERMAN_CANCELLED", "MERMAN_INVALID_ARGUMENT"]);
   expect(result.text).toContain("Recovered"); expect(result.freed).toBe(result.prepared);
 });

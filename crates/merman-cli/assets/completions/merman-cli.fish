@@ -50,11 +50,23 @@ complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and not _
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and not __fish_seen_subcommand_from build check" -f -a "build" -d 'Build the complete managed Rustdoc fragment bundle'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and not __fish_seen_subcommand_from build check" -f -a "check" -d 'Check the managed Rustdoc fragment bundle without writing'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from build" -s c -l config -d 'Rustdoc fragment configuration file' -r -F
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from build" -s j -l jobs -d 'Maximum number of Rustdoc diagram variants rendered concurrently' -r
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from build" -l resource-profile -d 'Resource policy for input, semantic models, output, and CLI acquisition' -r -f -a "interactive\t'General interactive applications and public binding surfaces'
+constrained\t'Constrained rendering for untrusted or publicly submitted documents'
+trusted-native\t'Local CLI and controlled native batch rendering'
+unbounded-for-trusted-input\t'Explicitly disable policy budgets while retaining hard backend capabilities'"
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from build" -l resource-limit -d 'Override a resource budget as STABLE_ID=POSITIVE_U64. Can be repeated' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from build" -l operation-timeout-ms -d 'Cancel the complete command operation after this many milliseconds' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from build" -s q -l quiet -d 'Suppress non-error progress output'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from build" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from build" -s V -l version -d 'Print version'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from check" -s c -l config -d 'Rustdoc fragment configuration file' -r -F
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from check" -s j -l jobs -d 'Maximum number of Rustdoc diagram variants rendered concurrently' -r
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from check" -l resource-profile -d 'Resource policy for input, semantic models, output, and CLI acquisition' -r -f -a "interactive\t'General interactive applications and public binding surfaces'
+constrained\t'Constrained rendering for untrusted or publicly submitted documents'
+trusted-native\t'Local CLI and controlled native batch rendering'
+unbounded-for-trusted-input\t'Explicitly disable policy budgets while retaining hard backend capabilities'"
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from check" -l resource-limit -d 'Override a resource budget as STABLE_ID=POSITIVE_U64. Can be repeated' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from check" -l operation-timeout-ms -d 'Cancel the complete command operation after this many milliseconds' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from check" -s q -l quiet -d 'Suppress non-error progress output'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand rustdoc; and __fish_seen_subcommand_from check" -s h -l help -d 'Print help (see more with \'--help\')'
@@ -134,11 +146,12 @@ readable\t'Advanced text fallback for consumers that ignore HTML labels; browser
 resvg-safe\t'Converts HTML labels and cleans SVG for resvg/usvg consumers'"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -s C -l css-file -d 'CSS file injected into SVG output before export' -r -F
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -s s -l scale -d 'Raster output scale factor. Defaults to 1' -r
-complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l raster-fit-width -d 'Fit raster output to this CSS-pixel width before applying --scale' -r
-complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l raster-fit-height -d 'Fit raster output to this CSS-pixel height before applying --scale' -r
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l raster-fit-width -d 'Downscale to at most this CSS-pixel width before applying --scale' -r
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l raster-fit-height -d 'Downscale to at most this CSS-pixel height before applying --scale' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l raster-max-width -d 'Maximum raster output width after scale and fit. Defaults to 4096' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l raster-max-height -d 'Maximum raster output height after scale and fit. Defaults to 4096' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l raster-max-pixels -d 'Maximum raster output pixels after scale and fit. Defaults to 4096*4096' -r
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l jpeg-quality -d 'JPEG encoding quality (1-100). Defaults to 90' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l pdf-filter-scale -d 'Sampling scale for SVG filters that require localized PDF bitmaps. Defaults to 4' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l pdf-max-filter-image-pixels -l pdf-max-filter-pixels -d 'Maximum aggregate pixels retained as localized PDF filter images. Defaults to 33554432' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l embedded-image-max-bytes -d 'Maximum decoded data-URL bytes for one embedded image. Defaults to 16777216' -r
@@ -161,14 +174,15 @@ source\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -s b -l background -d 'Override the diagram canvas with a color or `transparent`' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l font-file -d 'Load a local font file and enable native Mermaid text measurement; repeatable, earlier sources take precedence' -r -F
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l font-dir -d 'Load fonts from a bounded directory scan and enable native Mermaid text measurement; repeatable' -r -f -a "(__fish_complete_directories)"
-complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l font-measurement -d 'Text measurement: SVG defaults to deterministic; PNG/JPEG/PDF use native fonts for shared layout and painting. Explicit deterministic keeps approximate layout' -r -f -a "deterministic\t''
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l font-measurement -d 'SVG defaults to deterministic measurement. PNG/JPEG/PDF default to native measurement and fall back to deterministic measurement for unsupported CSS' -r -f -a "deterministic\t''
 native\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l font-system -d 'Control system font discovery. Native encoded output enables it by default. The values on, bounded, and platform enable system fallback for explicit fonts.' -r -f -a "off\t''
 on\t'Enable the build\'s default system font provider'
 bounded\t'Use Merman\'s bounded system font discovery'
 platform\t'Query the platform\'s font catalog. Platform metadata access is outside Merman\'s scan limits'"
-complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l font-max-bytes -d 'Byte budget for the entire native font context, including explicit and selected system fonts (default 256 MiB, or 384 MiB on macOS with system fonts and a trusted input profile). Use a positive integer in bytes or with a KiB, MiB, or GiB suffix, such as 256MiB' -r -f
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l font-max-bytes -d 'Byte budget for the entire native font context, including explicit and selected system fonts (default 256 MiB, or 384 MiB on macOS with system fonts and a trusted input profile). Use bytes or a case-insensitive K/KB/KiB, M/MB/MiB, or G/GB/GiB suffix (powers of 1024), such as 256MiB' -r -f
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l font-max-measurements -d 'Maximum uncached native font shaping probes per diagram (default: 16384); independent of --resource-profile' -r -f
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l font-family -d 'Default Mermaid font family or CSS family list. Diagram configuration can override it' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l math-renderer -d 'Math renderer override. Unspecified uses the compiled default; `ratex` requires `math`' -r -f -a "none\t''
 ratex\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -s w -l width -d 'Available container width for size-sensitive layouts' -r
@@ -244,11 +258,12 @@ readable\t'Advanced text fallback for consumers that ignore HTML labels; browser
 resvg-safe\t'Converts HTML labels and cleans SVG for resvg/usvg consumers'"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -s C -l css-file -d 'CSS file injected into SVG output before export' -r -F
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -s s -l scale -d 'Raster output scale factor. Defaults to 1' -r
-complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l raster-fit-width -d 'Fit raster output to this CSS-pixel width before applying --scale' -r
-complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l raster-fit-height -d 'Fit raster output to this CSS-pixel height before applying --scale' -r
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l raster-fit-width -d 'Downscale to at most this CSS-pixel width before applying --scale' -r
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l raster-fit-height -d 'Downscale to at most this CSS-pixel height before applying --scale' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l raster-max-width -d 'Maximum raster output width after scale and fit. Defaults to 4096' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l raster-max-height -d 'Maximum raster output height after scale and fit. Defaults to 4096' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l raster-max-pixels -d 'Maximum raster output pixels after scale and fit. Defaults to 4096*4096' -r
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l jpeg-quality -d 'JPEG encoding quality (1-100). Defaults to 90' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l pdf-filter-scale -d 'Sampling scale for SVG filters that require localized PDF bitmaps. Defaults to 4' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l pdf-max-filter-image-pixels -l pdf-max-filter-pixels -d 'Maximum aggregate pixels retained as localized PDF filter images. Defaults to 33554432' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l embedded-image-max-bytes -d 'Maximum decoded data-URL bytes for one embedded image. Defaults to 16777216' -r
@@ -271,14 +286,15 @@ source\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -s b -l background -d 'Override the diagram canvas with a color or `transparent`' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l font-file -d 'Load a local font file and enable native Mermaid text measurement; repeatable, earlier sources take precedence' -r -F
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l font-dir -d 'Load fonts from a bounded directory scan and enable native Mermaid text measurement; repeatable' -r -f -a "(__fish_complete_directories)"
-complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l font-measurement -d 'Text measurement: SVG defaults to deterministic; PNG/JPEG/PDF use native fonts for shared layout and painting. Explicit deterministic keeps approximate layout' -r -f -a "deterministic\t''
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l font-measurement -d 'SVG defaults to deterministic measurement. PNG/JPEG/PDF default to native measurement and fall back to deterministic measurement for unsupported CSS' -r -f -a "deterministic\t''
 native\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l font-system -d 'Control system font discovery. Native encoded output enables it by default. The values on, bounded, and platform enable system fallback for explicit fonts.' -r -f -a "off\t''
 on\t'Enable the build\'s default system font provider'
 bounded\t'Use Merman\'s bounded system font discovery'
 platform\t'Query the platform\'s font catalog. Platform metadata access is outside Merman\'s scan limits'"
-complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l font-max-bytes -d 'Byte budget for the entire native font context, including explicit and selected system fonts (default 256 MiB, or 384 MiB on macOS with system fonts and a trusted input profile). Use a positive integer in bytes or with a KiB, MiB, or GiB suffix, such as 256MiB' -r -f
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l font-max-bytes -d 'Byte budget for the entire native font context, including explicit and selected system fonts (default 256 MiB, or 384 MiB on macOS with system fonts and a trusted input profile). Use bytes or a case-insensitive K/KB/KiB, M/MB/MiB, or G/GB/GiB suffix (powers of 1024), such as 256MiB' -r -f
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l font-max-measurements -d 'Maximum uncached native font shaping probes per diagram (default: 16384); independent of --resource-profile' -r -f
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l font-family -d 'Default Mermaid font family or CSS family list. Diagram configuration can override it' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l math-renderer -d 'Math renderer override. Unspecified uses the compiled default; `ratex` requires `math`' -r -f -a "none\t''
 ratex\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -s w -l width -d 'Available container width for size-sensitive layouts' -r
@@ -413,8 +429,8 @@ complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -s b -l back
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -s C -l cssFile -d 'CSS file injected into SVG output before export' -r -F
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -s p -l puppeteerConfigFile -d 'JSON Puppeteer configuration file. Accepted for mmdc compatibility' -r -F
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -s s -l scale -d 'Raster output scale factor. Defaults to 1' -r
-complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l raster-fit-width -d 'Fit raster output to this CSS-pixel width before applying --scale' -r
-complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l raster-fit-height -d 'Fit raster output to this CSS-pixel height before applying --scale' -r
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l raster-fit-width -d 'Downscale to at most this CSS-pixel width before applying --scale' -r
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l raster-fit-height -d 'Downscale to at most this CSS-pixel height before applying --scale' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l raster-max-width -d 'Maximum raster output width after scale and fit. Defaults to 4096' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l raster-max-height -d 'Maximum raster output height after scale and fit. Defaults to 4096' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l raster-max-pixels -d 'Maximum raster output pixels after scale and fit. Defaults to 4096*4096' -r
@@ -438,13 +454,13 @@ complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l fixed-uni
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l fixed-local-offset-minutes -d 'Override the local timezone offset in minutes for time-dependent diagrams' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l font-file -d 'Load a local font file and enable native Mermaid text measurement; repeatable, earlier sources take precedence' -r -F
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l font-dir -d 'Load fonts from a bounded directory scan and enable native Mermaid text measurement; repeatable' -r -f -a "(__fish_complete_directories)"
-complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l font-measurement -d 'Text measurement: SVG defaults to deterministic; PNG/JPEG/PDF use native fonts for shared layout and painting. Explicit deterministic keeps approximate layout' -r -f -a "deterministic\t''
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l font-measurement -d 'SVG defaults to deterministic measurement. PNG/JPEG/PDF default to native measurement and fall back to deterministic measurement for unsupported CSS' -r -f -a "deterministic\t''
 native\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l font-system -d 'Control system font discovery. Native encoded output enables it by default. The values on, bounded, and platform enable system fallback for explicit fonts.' -r -f -a "off\t''
 on\t'Enable the build\'s default system font provider'
 bounded\t'Use Merman\'s bounded system font discovery'
 platform\t'Query the platform\'s font catalog. Platform metadata access is outside Merman\'s scan limits'"
-complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l font-max-bytes -d 'Byte budget for the entire native font context, including explicit and selected system fonts (default 256 MiB, or 384 MiB on macOS with system fonts and a trusted input profile). Use a positive integer in bytes or with a KiB, MiB, or GiB suffix, such as 256MiB' -r -f
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l font-max-bytes -d 'Byte budget for the entire native font context, including explicit and selected system fonts (default 256 MiB, or 384 MiB on macOS with system fonts and a trusted input profile). Use bytes or a case-insensitive K/KB/KiB, M/MB/MiB, or G/GB/GiB suffix (powers of 1024), such as 256MiB' -r -f
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l font-max-measurements -d 'Maximum uncached native font shaping probes per diagram (default: 16384); independent of --resource-profile' -r -f
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l math-renderer -d 'Math renderer override. Unspecified uses the compiled default' -r -f -a "none\t''
 ratex\t''"

@@ -90,7 +90,7 @@ fn strict_scanner_preserves_the_pinned_regex_quirks() {
 }
 
 #[test]
-fn native_accepts_mdx_while_mmdc_keeps_case_sensitive_path_detection() {
+fn native_accepts_mdx_and_mmdc_accepts_uppercase_markdown() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let source = "```mermaid\nflowchart LR\nA-->B\n```\n";
     fs::write(tmp.path().join("input.mdx"), source).expect("write MDX");
@@ -109,12 +109,20 @@ fn native_accepts_mdx_while_mmdc_keeps_case_sensitive_path_detection() {
     assert_eq!(exit_code(native.status), 0, "{:?}", native.stderr);
     assert!(tmp.path().join("native-mdx/input-1.svg").exists());
 
-    for (input, output) in [("input.mdx", "mdx.svg"), ("input.MD", "uppercase.svg")] {
-        let strict = run(tmp.path(), &["mmdc", "-i", input, "-o", output, "--quiet"]);
-        assert_eq!(exit_code(strict.status), 1, "{input}: {:?}", strict.stderr);
-        assert!(!tmp.path().join(output).exists());
-        assert!(!tmp.path().join(output.replace(".svg", "-1.svg")).exists());
-    }
+    let mdx = run(
+        tmp.path(),
+        &["mmdc", "-i", "input.mdx", "-o", "mdx.svg", "--quiet"],
+    );
+    assert_eq!(exit_code(mdx.status), 1, "{:?}", mdx.stderr);
+    assert!(!tmp.path().join("mdx.svg").exists());
+    assert!(!tmp.path().join("mdx-1.svg").exists());
+
+    let uppercase = run(
+        tmp.path(),
+        &["mmdc", "-i", "input.MD", "-o", "uppercase.SVG", "--quiet"],
+    );
+    assert_eq!(exit_code(uppercase.status), 0, "{:?}", uppercase.stderr);
+    assert!(tmp.path().join("uppercase-1.svg").exists());
 }
 
 #[test]

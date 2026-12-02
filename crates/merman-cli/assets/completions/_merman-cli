@@ -59,6 +59,13 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '-c+[Rustdoc fragment configuration file]:PATH:_files' \
 '--config=[Rustdoc fragment configuration file]:PATH:_files' \
+'-j+[Maximum number of Rustdoc diagram variants rendered concurrently]:JOBS:_default' \
+'--jobs=[Maximum number of Rustdoc diagram variants rendered concurrently]:JOBS:_default' \
+'--resource-profile=[Resource policy for input, semantic models, output, and CLI acquisition]:PROFILE:((interactive\:"General interactive applications and public binding surfaces"
+constrained\:"Constrained rendering for untrusted or publicly submitted documents"
+trusted-native\:"Local CLI and controlled native batch rendering"
+unbounded-for-trusted-input\:"Explicitly disable policy budgets while retaining hard backend capabilities"))' \
+'*--resource-limit=[Override a resource budget as STABLE_ID=POSITIVE_U64. Can be repeated]:STABLE_ID=POSITIVE_U64:_default' \
 '--operation-timeout-ms=[Cancel the complete command operation after this many milliseconds]:MILLISECONDS:_default' \
 '-q[Suppress non-error progress output]' \
 '--quiet[Suppress non-error progress output]' \
@@ -72,6 +79,13 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '-c+[Rustdoc fragment configuration file]:PATH:_files' \
 '--config=[Rustdoc fragment configuration file]:PATH:_files' \
+'-j+[Maximum number of Rustdoc diagram variants rendered concurrently]:JOBS:_default' \
+'--jobs=[Maximum number of Rustdoc diagram variants rendered concurrently]:JOBS:_default' \
+'--resource-profile=[Resource policy for input, semantic models, output, and CLI acquisition]:PROFILE:((interactive\:"General interactive applications and public binding surfaces"
+constrained\:"Constrained rendering for untrusted or publicly submitted documents"
+trusted-native\:"Local CLI and controlled native batch rendering"
+unbounded-for-trusted-input\:"Explicitly disable policy budgets while retaining hard backend capabilities"))' \
+'*--resource-limit=[Override a resource budget as STABLE_ID=POSITIVE_U64. Can be repeated]:STABLE_ID=POSITIVE_U64:_default' \
 '--operation-timeout-ms=[Cancel the complete command operation after this many milliseconds]:MILLISECONDS:_default' \
 '-q[Suppress non-error progress output]' \
 '--quiet[Suppress non-error progress output]' \
@@ -206,11 +220,12 @@ resvg-safe\:"Converts HTML labels and cleans SVG for resvg/usvg consumers"))' \
 '--css-file=[CSS file injected into SVG output before export]:CSS_FILE:_files' \
 '-s+[Raster output scale factor. Defaults to 1]:SCALE:_default' \
 '--scale=[Raster output scale factor. Defaults to 1]:SCALE:_default' \
-'--raster-fit-width=[Fit raster output to this CSS-pixel width before applying --scale]:RASTER_FIT_WIDTH:_default' \
-'--raster-fit-height=[Fit raster output to this CSS-pixel height before applying --scale]:RASTER_FIT_HEIGHT:_default' \
+'--raster-fit-width=[Downscale to at most this CSS-pixel width before applying --scale]:RASTER_FIT_WIDTH:_default' \
+'--raster-fit-height=[Downscale to at most this CSS-pixel height before applying --scale]:RASTER_FIT_HEIGHT:_default' \
 '--raster-max-width=[Maximum raster output width after scale and fit. Defaults to 4096]:RASTER_MAX_WIDTH:_default' \
 '--raster-max-height=[Maximum raster output height after scale and fit. Defaults to 4096]:RASTER_MAX_HEIGHT:_default' \
 '--raster-max-pixels=[Maximum raster output pixels after scale and fit. Defaults to 4096*4096]:RASTER_MAX_PIXELS:_default' \
+'--jpeg-quality=[JPEG encoding quality (1-100). Defaults to 90]:1..=100:_default' \
 '--pdf-filter-scale=[Sampling scale for SVG filters that require localized PDF bitmaps. Defaults to 4]:FILTER_SCALE:_default' \
 '(--pdf-filter-images-unbounded)--pdf-max-filter-image-pixels=[Maximum aggregate pixels retained as localized PDF filter images. Defaults to 33554432]:MAX_FILTER_IMAGE_PIXELS:_default' \
 '(--pdf-filter-images-unbounded)--pdf-max-filter-pixels=[Maximum aggregate pixels retained as localized PDF filter images. Defaults to 33554432]:MAX_FILTER_IMAGE_PIXELS:_default' \
@@ -234,13 +249,14 @@ resvg-safe\:"Converts HTML labels and cleans SVG for resvg/usvg consumers"))' \
 '--background=[Override the diagram canvas with a color or \`transparent\`]:COLOR:_default' \
 '*--font-file=[Load a local font file and enable native Mermaid text measurement; repeatable, earlier sources take precedence]:PATH:_files' \
 '*--font-dir=[Load fonts from a bounded directory scan and enable native Mermaid text measurement; repeatable]:PATH:_files -/' \
-'--font-measurement=[Text measurement\: SVG defaults to deterministic; PNG/JPEG/PDF use native fonts for shared layout and painting. Explicit deterministic keeps approximate layout]:FONT_MEASUREMENT:(deterministic native)' \
+'--font-measurement=[SVG defaults to deterministic measurement. PNG/JPEG/PDF default to native measurement and fall back to deterministic measurement for unsupported CSS]:FONT_MEASUREMENT:(deterministic native)' \
 '--font-system=[Control system font discovery. Native encoded output enables it by default. The values on, bounded, and platform enable system fallback for explicit fonts.]:FONT_SYSTEM:((off\:""
 on\:"Enable the build'\''s default system font provider"
 bounded\:"Use Merman'\''s bounded system font discovery"
 platform\:"Query the platform'\''s font catalog. Platform metadata access is outside Merman'\''s scan limits"))' \
-'--font-max-bytes=[Byte budget for the entire native font context, including explicit and selected system fonts (default 256 MiB, or 384 MiB on macOS with system fonts and a trusted input profile). Use a positive integer in bytes or with a KiB, MiB, or GiB suffix, such as 256MiB]:SIZE:' \
+'--font-max-bytes=[Byte budget for the entire native font context, including explicit and selected system fonts (default 256 MiB, or 384 MiB on macOS with system fonts and a trusted input profile). Use bytes or a case-insensitive K/KB/KiB, M/MB/MiB, or G/GB/GiB suffix (powers of 1024), such as 256MiB]:SIZE:' \
 '--font-max-measurements=[Maximum uncached native font shaping probes per diagram (default\: 16384); independent of --resource-profile]:COUNT:' \
+'--font-family=[Default Mermaid font family or CSS family list. Diagram configuration can override it]:FAMILY:_default' \
 '--math-renderer=[Math renderer override. Unspecified uses the compiled default; \`ratex\` requires \`math\`]:MATH_RENDERER:(none ratex)' \
 '-w+[Available container width for size-sensitive layouts]:CONTAINER_WIDTH:_default' \
 '--width=[Available container width for size-sensitive layouts]:CONTAINER_WIDTH:_default' \
@@ -317,11 +333,12 @@ resvg-safe\:"Converts HTML labels and cleans SVG for resvg/usvg consumers"))' \
 '--css-file=[CSS file injected into SVG output before export]:CSS_FILE:_files' \
 '-s+[Raster output scale factor. Defaults to 1]:SCALE:_default' \
 '--scale=[Raster output scale factor. Defaults to 1]:SCALE:_default' \
-'--raster-fit-width=[Fit raster output to this CSS-pixel width before applying --scale]:RASTER_FIT_WIDTH:_default' \
-'--raster-fit-height=[Fit raster output to this CSS-pixel height before applying --scale]:RASTER_FIT_HEIGHT:_default' \
+'--raster-fit-width=[Downscale to at most this CSS-pixel width before applying --scale]:RASTER_FIT_WIDTH:_default' \
+'--raster-fit-height=[Downscale to at most this CSS-pixel height before applying --scale]:RASTER_FIT_HEIGHT:_default' \
 '--raster-max-width=[Maximum raster output width after scale and fit. Defaults to 4096]:RASTER_MAX_WIDTH:_default' \
 '--raster-max-height=[Maximum raster output height after scale and fit. Defaults to 4096]:RASTER_MAX_HEIGHT:_default' \
 '--raster-max-pixels=[Maximum raster output pixels after scale and fit. Defaults to 4096*4096]:RASTER_MAX_PIXELS:_default' \
+'--jpeg-quality=[JPEG encoding quality (1-100). Defaults to 90]:1..=100:_default' \
 '--pdf-filter-scale=[Sampling scale for SVG filters that require localized PDF bitmaps. Defaults to 4]:FILTER_SCALE:_default' \
 '(--pdf-filter-images-unbounded)--pdf-max-filter-image-pixels=[Maximum aggregate pixels retained as localized PDF filter images. Defaults to 33554432]:MAX_FILTER_IMAGE_PIXELS:_default' \
 '(--pdf-filter-images-unbounded)--pdf-max-filter-pixels=[Maximum aggregate pixels retained as localized PDF filter images. Defaults to 33554432]:MAX_FILTER_IMAGE_PIXELS:_default' \
@@ -345,13 +362,14 @@ resvg-safe\:"Converts HTML labels and cleans SVG for resvg/usvg consumers"))' \
 '--background=[Override the diagram canvas with a color or \`transparent\`]:COLOR:_default' \
 '*--font-file=[Load a local font file and enable native Mermaid text measurement; repeatable, earlier sources take precedence]:PATH:_files' \
 '*--font-dir=[Load fonts from a bounded directory scan and enable native Mermaid text measurement; repeatable]:PATH:_files -/' \
-'--font-measurement=[Text measurement\: SVG defaults to deterministic; PNG/JPEG/PDF use native fonts for shared layout and painting. Explicit deterministic keeps approximate layout]:FONT_MEASUREMENT:(deterministic native)' \
+'--font-measurement=[SVG defaults to deterministic measurement. PNG/JPEG/PDF default to native measurement and fall back to deterministic measurement for unsupported CSS]:FONT_MEASUREMENT:(deterministic native)' \
 '--font-system=[Control system font discovery. Native encoded output enables it by default. The values on, bounded, and platform enable system fallback for explicit fonts.]:FONT_SYSTEM:((off\:""
 on\:"Enable the build'\''s default system font provider"
 bounded\:"Use Merman'\''s bounded system font discovery"
 platform\:"Query the platform'\''s font catalog. Platform metadata access is outside Merman'\''s scan limits"))' \
-'--font-max-bytes=[Byte budget for the entire native font context, including explicit and selected system fonts (default 256 MiB, or 384 MiB on macOS with system fonts and a trusted input profile). Use a positive integer in bytes or with a KiB, MiB, or GiB suffix, such as 256MiB]:SIZE:' \
+'--font-max-bytes=[Byte budget for the entire native font context, including explicit and selected system fonts (default 256 MiB, or 384 MiB on macOS with system fonts and a trusted input profile). Use bytes or a case-insensitive K/KB/KiB, M/MB/MiB, or G/GB/GiB suffix (powers of 1024), such as 256MiB]:SIZE:' \
 '--font-max-measurements=[Maximum uncached native font shaping probes per diagram (default\: 16384); independent of --resource-profile]:COUNT:' \
+'--font-family=[Default Mermaid font family or CSS family list. Diagram configuration can override it]:FAMILY:_default' \
 '--math-renderer=[Math renderer override. Unspecified uses the compiled default; \`ratex\` requires \`math\`]:MATH_RENDERER:(none ratex)' \
 '-w+[Available container width for size-sensitive layouts]:CONTAINER_WIDTH:_default' \
 '--width=[Available container width for size-sensitive layouts]:CONTAINER_WIDTH:_default' \
@@ -526,8 +544,8 @@ resvg-safe\:"Converts HTML labels and cleans SVG for resvg/usvg consumers"))' \
 '--puppeteerConfigFile=[JSON Puppeteer configuration file. Accepted for mmdc compatibility]:PUPPETEER_CONFIG_FILE:_files' \
 '-s+[Raster output scale factor. Defaults to 1]:SCALE:_default' \
 '--scale=[Raster output scale factor. Defaults to 1]:SCALE:_default' \
-'--raster-fit-width=[Fit raster output to this CSS-pixel width before applying --scale]:RASTER_FIT_WIDTH:_default' \
-'--raster-fit-height=[Fit raster output to this CSS-pixel height before applying --scale]:RASTER_FIT_HEIGHT:_default' \
+'--raster-fit-width=[Downscale to at most this CSS-pixel width before applying --scale]:RASTER_FIT_WIDTH:_default' \
+'--raster-fit-height=[Downscale to at most this CSS-pixel height before applying --scale]:RASTER_FIT_HEIGHT:_default' \
 '--raster-max-width=[Maximum raster output width after scale and fit. Defaults to 4096]:RASTER_MAX_WIDTH:_default' \
 '--raster-max-height=[Maximum raster output height after scale and fit. Defaults to 4096]:RASTER_MAX_HEIGHT:_default' \
 '--raster-max-pixels=[Maximum raster output pixels after scale and fit. Defaults to 4096*4096]:RASTER_MAX_PIXELS:_default' \
@@ -550,12 +568,12 @@ resvg-safe\:"Converts HTML labels and cleans SVG for resvg/usvg consumers"))' \
 '--fixed-local-offset-minutes=[Override the local timezone offset in minutes for time-dependent diagrams]:FIXED_LOCAL_OFFSET_MINUTES:_default' \
 '*--font-file=[Load a local font file and enable native Mermaid text measurement; repeatable, earlier sources take precedence]:PATH:_files' \
 '*--font-dir=[Load fonts from a bounded directory scan and enable native Mermaid text measurement; repeatable]:PATH:_files -/' \
-'--font-measurement=[Text measurement\: SVG defaults to deterministic; PNG/JPEG/PDF use native fonts for shared layout and painting. Explicit deterministic keeps approximate layout]:FONT_MEASUREMENT:(deterministic native)' \
+'--font-measurement=[SVG defaults to deterministic measurement. PNG/JPEG/PDF default to native measurement and fall back to deterministic measurement for unsupported CSS]:FONT_MEASUREMENT:(deterministic native)' \
 '--font-system=[Control system font discovery. Native encoded output enables it by default. The values on, bounded, and platform enable system fallback for explicit fonts.]:FONT_SYSTEM:((off\:""
 on\:"Enable the build'\''s default system font provider"
 bounded\:"Use Merman'\''s bounded system font discovery"
 platform\:"Query the platform'\''s font catalog. Platform metadata access is outside Merman'\''s scan limits"))' \
-'--font-max-bytes=[Byte budget for the entire native font context, including explicit and selected system fonts (default 256 MiB, or 384 MiB on macOS with system fonts and a trusted input profile). Use a positive integer in bytes or with a KiB, MiB, or GiB suffix, such as 256MiB]:SIZE:' \
+'--font-max-bytes=[Byte budget for the entire native font context, including explicit and selected system fonts (default 256 MiB, or 384 MiB on macOS with system fonts and a trusted input profile). Use bytes or a case-insensitive K/KB/KiB, M/MB/MiB, or G/GB/GiB suffix (powers of 1024), such as 256MiB]:SIZE:' \
 '--font-max-measurements=[Maximum uncached native font shaping probes per diagram (default\: 16384); independent of --resource-profile]:COUNT:' \
 '--math-renderer=[Math renderer override. Unspecified uses the compiled default]:MATH_RENDERER:(none ratex)' \
 '-w+[Width of the page]:CONTAINER_WIDTH:_default' \

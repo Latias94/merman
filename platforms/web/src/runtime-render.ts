@@ -1,3 +1,4 @@
+import { callWasm } from "./binding-error.js";
 import { currentRuntimeState, encodeOptions, getMerman } from "./runtime-core.js";
 import { type MermanRuntimeState, withMermanRuntimeState } from "./runtime-state.js";
 import { encodeJsonInput } from "./json-input.js";
@@ -12,6 +13,7 @@ import type {
   HostTextMeasureResult,
   HostTextMetricsResult,
   HostTextMeasurer,
+  CommonBindingOptions,
   HostTextMeasurerSvgBindingOptions,
   SvgBindingOptions,
   SvgPlanResult,
@@ -28,7 +30,7 @@ export function prepareSource(source: string, options?: SvgBindingOptions | stri
   const state = currentRuntimeState();
   const PreparedSource = getMerman().PreparedSource;
   if (!PreparedSource) throw new Error("Merman prepareSource() is not available in this artifact.");
-  const native = new PreparedSource(source, encodeOptions(options));
+  const native = callWasm(() => new PreparedSource(source, encodeOptions(options)));
   return new BrowserPreparedSourceImpl(native, state);
 }
 
@@ -72,7 +74,7 @@ class BrowserPreparedSourceImpl implements BrowserPreparedSource {
     if (!native) return;
     this.native = null;
     if (this.activeCalls > 0) this.pendingFree = native;
-    else withMermanRuntimeState(this.runtimeState, () => native.free());
+    else withMermanRuntimeState(this.runtimeState, () => callWasm(() => native.free()));
   }
 
   private withNative<T>(run: (native: WasmPreparedSourceBinding) => T): T {
@@ -80,13 +82,13 @@ class BrowserPreparedSourceImpl implements BrowserPreparedSource {
     if (!native) throw new Error("Merman prepared source is disposed.");
     this.activeCalls++;
     try {
-      return withMermanRuntimeState(this.runtimeState, () => run(native));
+      return withMermanRuntimeState(this.runtimeState, () => callWasm(() => run(native)));
     } finally {
       this.activeCalls--;
       if (this.activeCalls === 0 && this.pendingFree) {
         const retired = this.pendingFree;
         this.pendingFree = null;
-        withMermanRuntimeState(this.runtimeState, () => retired.free());
+        withMermanRuntimeState(this.runtimeState, () => callWasm(() => retired.free()));
       }
     }
   }
@@ -101,12 +103,12 @@ if (disposeSymbol !== undefined) {
 }
 
 export function renderSvg(source: string, options?: SvgBindingOptions | string): string {
-  return getMerman().renderSvg(source, encodeOptions(options));
+  return callWasm(() => getMerman().renderSvg(source, encodeOptions(options)));
 }
 
 /** Render once and return the SVG and its theme outcome. */
 export function renderSvgResult(source: string, options?: SvgBindingOptions | string): SvgRenderResult {
-  return getMerman().renderSvgResult(source, encodeOptions(options));
+  return callWasm(() => getMerman().renderSvgResult(source, encodeOptions(options)));
 }
 
 export function renderSvgResultWithTextMeasurer(
@@ -118,23 +120,24 @@ export function renderSvgResultWithTextMeasurer(
   if (!render) {
     throw new Error("Merman WASM does not expose renderSvgResultWithTextMeasurer(). Rebuild @mermanjs/web.");
   }
-  return render(source, encodeOptions(options), measurer);
+  return callWasm(() => render(source, encodeOptions(options), measurer));
 }
 
 export function svgPlanJson(
   source: string,
   options?: SvgBindingOptions | string
 ): SvgPlanResult {
-  return getMerman().svgPlanJson(source, encodeOptions(options));
+  return callWasm(() => getMerman().svgPlanJson(source, encodeOptions(options)));
 }
 
 /** Return an editable document for a built-in Merman preset. */
 export function exportThemePreset(presetId: string): ThemeDocumentV2 {
   const wasm = getMerman();
-  if (!wasm.exportThemePreset) {
+  const binding = wasm.exportThemePreset;
+  if (!binding) {
     throw new Error("Merman WASM does not expose exportThemePreset().");
   }
-  return wasm.exportThemePreset(presetId);
+  return callWasm(() => binding.call(wasm, presetId));
 }
 
 /** Resolve theme settings and report diagnostics against the original JSON text. */
@@ -143,15 +146,16 @@ export function resolveTheme(
   options?: ThemeResolveOptions,
 ): ThemeResolution {
   const wasm = getMerman();
-  if (!wasm.resolveTheme) {
+  const binding = wasm.resolveTheme;
+  if (!binding) {
     throw new Error("Merman WASM does not expose resolveTheme().");
   }
   const request = encodeJsonInput({ ...options, document }, "theme resolution request");
-  return wasm.resolveTheme(request);
+  return callWasm(() => binding.call(wasm, request));
 }
 
 export function edgeGeometryJson(source: string, options?: SvgBindingOptions | string): string {
-  return getMerman().edgeGeometryJson(source, encodeOptions(options));
+  return callWasm(() => getMerman().edgeGeometryJson(source, encodeOptions(options)));
 }
 
 export function edgeGeometryObject<T = unknown>(
@@ -172,7 +176,7 @@ export function edgeGeometryJsonWithTextMeasurer(
       "Merman WASM does not expose edgeGeometryJsonWithTextMeasurer(). Rebuild @mermanjs/web."
     );
   }
-  return edgeGeometryWithMeasurer(source, encodeOptions(options), measurer);
+  return callWasm(() => edgeGeometryWithMeasurer(source, encodeOptions(options), measurer));
 }
 
 export function renderSvgWithTextMeasurer(
@@ -186,7 +190,7 @@ export function renderSvgWithTextMeasurer(
       "Merman WASM does not expose renderSvgWithTextMeasurer(). Rebuild @mermanjs/web."
     );
   }
-  return renderWithMeasurer(source, encodeOptions(options), measurer);
+  return callWasm(() => renderWithMeasurer(source, encodeOptions(options), measurer));
 }
 
 export function layoutJsonWithTextMeasurer(
@@ -200,7 +204,7 @@ export function layoutJsonWithTextMeasurer(
       "Merman WASM does not expose layoutJsonWithTextMeasurer(). Rebuild @mermanjs/web."
     );
   }
-  return layoutWithMeasurer(source, encodeOptions(options), measurer);
+  return callWasm(() => layoutWithMeasurer(source, encodeOptions(options), measurer));
 }
 
 export function createBrowserTextMeasurementSession(ownerDocument?: Document): BrowserTextMeasurementSession {
@@ -977,16 +981,16 @@ export function renderSvgToElement(
   return candidate.root;
 }
 
-export function parseJson(source: string, options?: SvgBindingOptions | string): string {
-  return getMerman().parseJson(source, encodeOptions(options));
+export function parseJson(source: string, options?: CommonBindingOptions | string): string {
+  return callWasm(() => getMerman().parseJson(source, encodeOptions(options)));
 }
 
-export function parseObject<T = unknown>(source: string, options?: SvgBindingOptions | string): T {
+export function parseObject<T = unknown>(source: string, options?: CommonBindingOptions | string): T {
   return JSON.parse(parseJson(source, options)) as T;
 }
 
 export function layoutJson(source: string, options?: SvgBindingOptions | string): string {
-  return getMerman().layoutJson(source, encodeOptions(options));
+  return callWasm(() => getMerman().layoutJson(source, encodeOptions(options)));
 }
 
 export function layoutObject<T = unknown>(source: string, options?: SvgBindingOptions | string): T {

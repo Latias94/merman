@@ -140,3 +140,14 @@ test("diagram handoff requires the current render and freezes its capture agains
   }
   assert.deepEqual(generateProjectHandoff(snapshot, { scope: "diagram", target: "web" }), original);
 });
+
+test("static SVG pipeline handoff emits SvgGeneration::Static instead of an invalid preset", () => {
+  const staticWorkspace = { ...workspace, svgPipeline: "static" as const };
+  const snapshot = capture(staticWorkspace);
+  const rust = generateProjectHandoff(snapshot, { scope: "diagram", target: "rust" });
+  assert.match(rust.code, /use merman::svg::\{SvgGeneration, SvgPipeline\};/);
+  assert.match(rust.code, /SvgPipeline::parity\(\)\.with_generation\(SvgGeneration::Static\)/);
+  assert.doesNotMatch(rust.code, /SvgPipelinePreset::Static/);
+  const cli = generateProjectHandoff(snapshot, { scope: "diagram", target: "cli" });
+  assert.match(cli.code, /--svg-pipeline static/);
+});

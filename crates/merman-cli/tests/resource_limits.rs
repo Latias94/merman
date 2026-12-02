@@ -17,6 +17,32 @@ use support::{exit_code, run_with_stdin, run_with_stdin_bytes, run_with_stdin_in
 
 const SOURCE: &str = "flowchart LR\nA-->B\n";
 
+#[cfg(not(feature = "network-icons"))]
+#[test]
+fn remote_icon_diagnostics_suggest_installation_or_the_matching_local_flag() {
+    for (mut args, source) in [
+        (vec!["render", "-"], "--icon-pack-source"),
+        (
+            vec!["mmdc", "-i", "-", "-o", "-"],
+            "--iconPacksNamesAndUrls",
+        ),
+    ] {
+        args.extend([source, "test#https://example.invalid/icons.json"]);
+        let output = run_with_stdin(&args, SOURCE);
+        let stderr = utf8(&output.stderr);
+        assert_eq!(exit_code(output.status), 2, "{stderr}");
+        assert!(
+            stderr.contains("cargo install merman-cli --locked --features network-icons"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("prebuilt release"), "{stderr}");
+        assert!(
+            stderr.contains(&format!("{source} prefix#icons.json")),
+            "{stderr}"
+        );
+    }
+}
+
 #[test]
 fn primary_stdin_accepts_exact_source_limit_and_rejects_one_more_byte() {
     let limit = SOURCE.len().to_string();
@@ -319,7 +345,28 @@ fn local_icon_bodies_enforce_individual_and_aggregate_limits() {
     assert_eq!(exit_code(aggregate.status), 2);
     let stderr = utf8(&aggregate.stderr);
     assert!(stderr.contains("max_aggregate_icon_bytes"), "{stderr}");
-    assert!(!stderr.contains("--resource-limit"), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "--resource-limit max_aggregate_icon_bytes={combined}"
+        )),
+        "{stderr}"
+    );
+    let retry = run_with_stdin(
+        &[
+            "render",
+            "-",
+            "--output",
+            "-",
+            "--icon-pack-source",
+            &exact_source,
+            "--icon-pack-source",
+            &second_source,
+            "--resource-limit",
+            &format!("max_aggregate_icon_bytes={combined}"),
+        ],
+        SOURCE,
+    );
+    assert!(retry.status.success(), "{retry:?}");
 }
 
 #[test]

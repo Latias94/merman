@@ -228,6 +228,7 @@ pub(crate) fn operation_terminal_error(error: OperationLedgerError) -> RenderErr
                 maximum: error.limit,
                 cause: ResourceLimitCause::Ceiling,
                 provenance: Some(error.provenance),
+                detail_resource: None,
             })
         }
         OperationLedgerError::ArithmeticOverflow {
@@ -244,6 +245,7 @@ pub(crate) fn operation_terminal_error(error: OperationLedgerError) -> RenderErr
             maximum,
             cause: ResourceLimitCause::ArithmeticOverflow,
             provenance: Some(provenance),
+            detail_resource: None,
         }),
     }
 }

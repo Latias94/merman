@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
+import { registerHooks } from "node:module";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -182,5 +183,39 @@ describe("browser package assembly", () => {
 
     assert.equal(loaded, module);
     assert.deepEqual(receivedInput, { module_or_path: wasmUrl });
+  });
+
+  it("retries a transient package loader rejection and shares the successful attempt", async (context) => {
+    const descriptor = webPackages.find(({ id }) => id === "analysis");
+    const entry = new URL("../dist/package-entries/analysis.js?retry", import.meta.url);
+    const glue = [
+      "export default async function init() {}",
+      `export function transportApiVersion() { return ${WEB_TRANSPORT_API_VERSION}; }`,
+      ...descriptor.wasmExportNames
+        .filter((name) => name !== "default" && name !== "transportApiVersion")
+        .map((name) => `export function ${name}() {}`),
+    ].join("\n");
+    let requests = 0;
+    const hooks = registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (context.parentURL !== entry.href || specifier !== "../../artifacts/wasm/merman_wasm.js") {
+          return nextResolve(specifier, context);
+        }
+        if (++requests === 1) throw new Error("transient glue load failure");
+        return { shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(glue)}` };
+      },
+    });
+    Object.assign(globalThis, { window: {}, document: {} });
+    context.after(() => {
+      hooks.deregister();
+      delete globalThis.window;
+      delete globalThis.document;
+    });
+    const api = await import(entry.href);
+    await assert.rejects(api.initMerman(), /transient glue load failure/);
+    const retry = api.initMerman();
+    assert.equal(api.initMerman(), retry);
+    assert.equal(await retry, await api.loadMermanWasmModule());
+    assert.equal(requests, 2);
   });
 });

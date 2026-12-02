@@ -48,7 +48,7 @@ const svg = renderSvg(source, {
 
 This preserves time of day. The date-only `fixed_today` option instead selects local midnight;
 only one of those clock selectors may be non-null. The offset above is a fixed snapshot rather
-than a complete daylight-saving rule set. See the [shared options reference](../../../../docs/bindings/OPTIONS_JSON.md#fixed-time-options).
+than a complete daylight-saving rule set. See the [shared options reference](https://github.com/Latias94/merman/blob/main/docs/bindings/OPTIONS_JSON.md#fixed-time-options).
 Use `prepareSource()` for repeated SVG, layout and geometry outputs from frozen parse facts.
 Dispose the returned snapshot when finished; see the
 [prepared-source guide](https://github.com/Latias94/merman/blob/main/platforms/web/README.md#reuse-a-parsed-source).

@@ -76,6 +76,7 @@ jpeg = [
 ]
 pdf = [
     "resource-metadata",
+    "dep:cssparser",
     "dep:data-url",
     "dep:krilla",
     "dep:krilla-svg",

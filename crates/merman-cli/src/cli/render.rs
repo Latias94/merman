@@ -109,6 +109,10 @@ pub(crate) struct RenderCliArgs {
     #[command(flatten)]
     pub(crate) fonts: FontCliArgs,
 
+    /// Default Mermaid font family or CSS family list. Diagram configuration can override it.
+    #[arg(long, value_name = "FAMILY", help_heading = "Mermaid configuration")]
+    pub(crate) font_family: Option<String>,
+
     #[cfg(feature = "svg")]
     /// Math renderer override. Unspecified uses the compiled default; `ratex` requires `math`.
     #[arg(
@@ -125,8 +129,7 @@ pub(crate) struct RenderCliArgs {
         short = 'w',
         long = "width",
         value_parser = parse_positive_f64,
-        help_heading = "Layout viewport",
-        hide_short_help = true
+        help_heading = "Layout viewport"
     )]
     pub(crate) container_width: Option<f64>,
 
@@ -136,8 +139,7 @@ pub(crate) struct RenderCliArgs {
         short = 'H',
         long = "height",
         value_parser = parse_positive_f64,
-        help_heading = "Layout viewport",
-        hide_short_help = true
+        help_heading = "Layout viewport"
     )]
     pub(crate) container_height: Option<f64>,
 
@@ -264,7 +266,7 @@ struct FontArgumentDefinitions {
     /// Load fonts from a bounded directory scan and enable native Mermaid text measurement; repeatable.
     #[arg(long = "font-dir", value_name = "PATH", value_hint = ValueHint::DirPath, help_heading = "Native fonts")]
     font_dir: Vec<PathBuf>,
-    /// Text measurement: SVG defaults to deterministic; PNG/JPEG/PDF use native fonts for shared layout and painting. Explicit deterministic keeps approximate layout.
+    /// SVG defaults to deterministic measurement. PNG/JPEG/PDF default to native measurement and fall back to deterministic measurement for unsupported CSS.
     #[arg(long = "font-measurement", value_enum, help_heading = "Native fonts")]
     font_measurement: Option<FontMeasurementKind>,
     /// Control system font discovery; native encoded output enables it by default. Explicit font sources stay closed unless on is selected.
@@ -279,13 +281,14 @@ struct FontArgumentDefinitions {
     font_system: Option<FontSystemKind>,
     /// Byte budget for the entire native font context, including explicit and selected system fonts
     /// (default 256 MiB, or 384 MiB on macOS with system fonts and a trusted input profile).
-    /// Use a positive integer in bytes or with a KiB, MiB, or GiB suffix, such as 256MiB.
+    /// Use bytes or a case-insensitive K/KB/KiB, M/MB/MiB, or G/GB/GiB suffix (powers of 1024), such as 256MiB.
     #[arg(
         long = "font-max-bytes",
         value_name = "SIZE",
         value_parser = parse_font_max_bytes,
         value_hint = ValueHint::Other,
-        help_heading = "Native fonts"
+        help_heading = "Native fonts",
+        hide_short_help = true
     )]
     font_max_bytes: Option<usize>,
     /// Maximum uncached native font shaping probes per diagram (default: 16384); independent of --resource-profile.
@@ -293,7 +296,8 @@ struct FontArgumentDefinitions {
         long = "font-max-measurements",
         value_name = "COUNT",
         value_hint = ValueHint::Other,
-        help_heading = "Native fonts"
+        help_heading = "Native fonts",
+        hide_short_help = true
     )]
     font_max_measurements: Option<usize>,
 }
@@ -351,6 +355,7 @@ impl clap::FromArgMatches for FontCliArgs {
 impl LayoutRenderCliArgs {
     pub(crate) fn into_render_args(self) -> RenderCliArgs {
         RenderCliArgs {
+            font_family: None,
             math_renderer: self.math_renderer,
             container_width: self.container_width,
             container_height: self.container_height,
@@ -433,6 +438,16 @@ pub(crate) struct GraphicalRenderCliArgs {
     #[command(flatten)]
     pub(crate) raster: RasterCliArgs,
 
+    /// JPEG encoding quality (1-100). Defaults to 90.
+    #[cfg(feature = "jpeg")]
+    #[arg(
+        long,
+        value_name = "1..=100",
+        value_parser = clap::value_parser!(u8).range(1..=100),
+        help_heading = "Raster output"
+    )]
+    pub(crate) jpeg_quality: Option<u8>,
+
     #[cfg(feature = "pdf")]
     #[command(flatten)]
     pub(crate) pdf: PdfCliArgs,
@@ -464,12 +479,11 @@ pub(crate) struct RasterCliArgs {
         short = 's',
         long = "scale",
         value_parser = parse_positive_f32,
-        help_heading = "Raster output",
-        hide_short_help = true
+        help_heading = "Raster output"
     )]
     pub(crate) scale: Option<f32>,
 
-    /// Fit raster output to this CSS-pixel width before applying --scale.
+    /// Downscale to at most this CSS-pixel width before applying --scale.
     #[arg(
         long = "raster-fit-width",
         value_parser = parse_positive_u32,
@@ -478,7 +492,7 @@ pub(crate) struct RasterCliArgs {
     )]
     pub(crate) raster_fit_width: Option<u32>,
 
-    /// Fit raster output to this CSS-pixel height before applying --scale.
+    /// Downscale to at most this CSS-pixel height before applying --scale.
     #[arg(
         long = "raster-fit-height",
         value_parser = parse_positive_u32,

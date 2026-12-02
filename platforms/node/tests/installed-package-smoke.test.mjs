@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -9,33 +10,26 @@ import { fileURLToPath } from "node:url";
 import { resolveNodeTarget } from "../src/native-loader.mjs";
 import { resolveInstalledEntrypoint } from "../scripts/smoke-installed-package.mjs";
 
-test("installed-package smoke resolves the ESM-only public loader entrypoint", (context) => {
+test("installed Node packages resolve their public ESM entrypoints from import and require", (context) => {
   const project = mkdtempSync(path.join(os.tmpdir(), "merman-node-installed-smoke-"));
   context.after(() => rmSync(project, { recursive: true, force: true }));
 
-  const packageRoot = path.join(project, "node_modules", "@mermanjs", "node");
-  mkdirSync(path.join(packageRoot, "dist"), { recursive: true });
   writeFileSync(path.join(project, "package.json"), '{"type":"module"}\n');
-  writeFileSync(
-    path.join(packageRoot, "package.json"),
-    `${JSON.stringify(
-      {
-        name: "@mermanjs/node",
-        version: "0.0.0-test",
-        type: "module",
-        exports: { ".": { import: "./dist/index.mjs" } },
-      },
-      null,
-      2,
-    )}\n`,
-  );
-  const expectedEntrypoint = path.join(packageRoot, "dist", "index.mjs");
-  writeFileSync(expectedEntrypoint, "export const installed = true;\n");
+  const require = createRequire(path.join(project, "package.json"));
+  for (const packageName of ["node", "node-wasm"]) {
+    const packageRoot = path.join(project, "node_modules", "@mermanjs", packageName);
+    mkdirSync(path.join(packageRoot, "dist"), { recursive: true });
+    const manifest = readFileSync(new URL(`../packages/${packageName}/package.json`, import.meta.url));
+    writeFileSync(path.join(packageRoot, "package.json"), manifest);
+    const expectedEntrypoint = path.join(packageRoot, "dist", "index.mjs");
+    writeFileSync(expectedEntrypoint, "export const installed = true;\n");
 
-  assert.equal(
-    realpathSync(resolveInstalledEntrypoint(project)),
-    realpathSync(expectedEntrypoint),
-  );
+    if (packageName === "node") {
+      assert.equal(realpathSync(resolveInstalledEntrypoint(project)), realpathSync(expectedEntrypoint));
+    }
+    assert.equal(realpathSync(require.resolve(`@mermanjs/${packageName}`)), realpathSync(expectedEntrypoint));
+    assert.equal(require(`@mermanjs/${packageName}`).installed, true);
+  }
 });
 
 test("installed-package smoke rejects a native target different from the executing host", () => {

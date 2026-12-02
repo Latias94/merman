@@ -1,4 +1,9 @@
-import type { MermanDomainFacade, MermanRuntimeState } from "./merman-core.ts";
+import type {
+  MermanAsciiResult,
+  MermanDomainFacade,
+  MermanRuntimeState,
+  PlaygroundAsciiRenderOptions,
+} from "./merman-core.ts";
 import type { ThemeAppearance } from "@mermanjs/web";
 import { projectError, type ErrorProjection } from "./error-projection.ts";
 import {
@@ -64,8 +69,10 @@ interface ArtifactActionBase {
 }
 
 export type ArtifactActionCommand =
-  | (ArtifactActionBase & { readonly action: "copy-ascii" })
-  | (ArtifactActionBase & { readonly action: "download-ascii" })
+  | (ArtifactActionBase & {
+      readonly action: "copy-ascii" | "download-ascii";
+      readonly asciiOptions?: PlaygroundAsciiRenderOptions;
+    })
   | (ArtifactActionBase & {
       readonly action: "copy-svg";
       readonly engine: ArtifactEngine;
@@ -216,13 +223,10 @@ export function createArtifactActionOwner({
   getHostAppearance,
   io,
 }: ArtifactActionDependencies): ArtifactActionOwner {
-  const renderedAscii = new WeakMap<CompletedRenderBatch, string>();
   return async (command: ArtifactActionCommand): Promise<void> => {
-    const state = getRenderState();
-    if (command.action === "copy-svg") assertCurrentWorkspacePublication(currentPublication(state, command.publicationId), getWorkspace?.(), getHostAppearance?.());
-    const plan = freezeActionPlan(command, state, (publication) =>
-      currentAscii(publication, getRuntimeState, renderedAscii),
-    );
+    const publication = currentPublication(getRenderState(), command.publicationId);
+    assertCurrentWorkspacePublication(publication, getWorkspace?.(), getHostAppearance?.());
+    const plan = freezeActionPlan(command, publication, getRuntimeState);
     switch (plan.action) {
       case "copy-ascii":
         await io.copyAscii(plan.ascii);
@@ -239,20 +243,19 @@ export function createArtifactActionOwner({
 
 function freezeActionPlan(
   command: ArtifactActionCommand,
-  renderState: RenderCoordinatorState,
-  resolveAscii: (publication: CompletedRenderBatch) => string,
+  publication: CompletedRenderBatch,
+  getRuntimeState: () => MermanRuntimeState,
 ): FrozenActionPlan {
-  const publication = currentPublication(renderState, command.publicationId);
   if (command.action === "copy-ascii") {
     return Object.freeze({
       action: command.action,
-      ascii: resolveAscii(publication),
+      ascii: currentAscii(publication, command.asciiOptions, getRuntimeState),
     });
   }
   if (command.action === "download-ascii") {
     return Object.freeze({
       action: command.action,
-      ascii: resolveAscii(publication),
+      ascii: currentAscii(publication, command.asciiOptions, getRuntimeState),
       filename: "merman-diagram",
     });
   }
@@ -283,17 +286,17 @@ function currentPublication(
 
 function currentAscii(
   publication: CompletedRenderBatch,
+  options: PlaygroundAsciiRenderOptions | undefined,
   getRuntimeState: () => MermanRuntimeState,
-  renderedAscii: WeakMap<CompletedRenderBatch, string>,
 ): string {
-  if (publication.ascii?.status === "success") {
-    return publication.ascii.artifact;
-  }
-  if (publication.ascii !== null) {
+  const ascii = publication.ascii;
+  if (ascii?.status === "unsupported" || ascii?.status === "unavailable") {
     throw actionError("artifact-unavailable", "ASCII artifact is unavailable.");
   }
-  const cached = renderedAscii.get(publication);
-  if (cached !== undefined) return cached;
+  if (!options && ascii) {
+    if (ascii.status === "success") return ascii.artifact;
+    throw new ArtifactActionError("ascii-render-failed", ascii.error, "render");
+  }
 
   const runtimeState = getRuntimeState();
   if (runtimeState.status !== "ready") {
@@ -312,25 +315,38 @@ function currentAscii(
     );
   }
 
-  let result;
-  try {
-    result = runtimeState.facade.renderAscii(publication.snapshot.operation);
-  } catch (error) {
-    throw new ArtifactActionError(
-      "ascii-render-failed",
-      projectError(error),
-      "render",
-    );
-  }
+  const result = renderAsciiArtifact(runtimeState.facade, publication.snapshot.operation, options);
   if (result.status === "failure") {
-    throw new ArtifactActionError(
-      "ascii-render-failed",
-      projectError(result.error),
-      "render",
-    );
+    throw new ArtifactActionError("ascii-render-failed", result.error, "render");
   }
-  renderedAscii.set(publication, result.ascii);
   return result.ascii;
+}
+
+const renderedAscii = new WeakMap<FrozenRenderOperation, {
+  readonly packageVersion: string;
+  readonly optionsKey: string;
+  readonly result: MermanAsciiResult;
+}>();
+
+export function renderAsciiArtifact(
+  facade: MermanDomainFacade,
+  operation: FrozenRenderOperation,
+  options?: PlaygroundAsciiRenderOptions,
+): MermanAsciiResult {
+  const optionsKey = JSON.stringify(options ?? {});
+  const cached = renderedAscii.get(operation);
+  if (cached?.packageVersion === facade.packageVersion && cached.optionsKey === optionsKey) {
+    return cached.result;
+  }
+  try {
+    const result = facade.renderAscii(operation, options);
+    if (result.status === "success") {
+      renderedAscii.set(operation, { packageVersion: facade.packageVersion, optionsKey, result });
+    }
+    return result;
+  } catch (error) {
+    return { status: "failure", ascii: null, error: projectError(error) };
+  }
 }
 
 function currentSvg(

@@ -20,9 +20,7 @@ import {
 } from "@/src/runtime/use-merman-runtime";
 import { retryMermanRuntime } from "@/src/runtime/merman";
 import type {
-  ConfiguredMermanOperationInput,
   MermanRuntimeFailure,
-  PlaygroundAsciiRenderOptions,
 } from "@/src/runtime/merman-core";
 import { useAsciiSupport } from "@/src/lib/ascii-capabilities";
 import {
@@ -30,7 +28,10 @@ import {
   type SvgPresentationMode,
 } from "@/src/lib/svg-presentation";
 import {
+  asciiRenderOverrides,
   asciiSupportDescription,
+  effectiveAsciiPresentation,
+  type AsciiPresentation,
   asciiSupportLabelKey,
   type AsciiCapability,
 } from "@/src/lib/ascii-support";
@@ -60,6 +61,8 @@ import type {
   MermaidRenderSuccess,
   RenderPublicationId,
 } from "@/src/runtime/render-coordinator";
+import { renderAsciiArtifact } from "@/src/runtime/artifact-actions";
+import { projectError } from "@/src/runtime/error-projection";
 import { executeArtifactAction } from "@/src/runtime/artifact-actions-browser";
 import { useExportWorkbench } from "@/src/components/ExportDialog";
 import {
@@ -122,6 +125,9 @@ export function Preview({ active = true, className }: PreviewProps) {
   const resolvedTheme = useAppStore((state) => state.resolvedTheme);
   const editorTheme = WORKBENCH_EDITOR_THEMES[resolvedTheme].name;
   const previewMode = useAppStore((state) => state.previewMode);
+  const documentRevision = useAppStore((state) => state.documentRevision);
+  const asciiPreference = useAppStore((state) => state.asciiPresentation);
+  const setAsciiPresentation = useAppStore((state) => state.setAsciiPresentation);
   const setPreviewMode = useAppStore((state) => state.setPreviewMode);
   const previewBacking = useAppStore((state) => state.previewBacking);
   const setPreviewBacking = useAppStore((state) => state.setPreviewBacking);
@@ -153,10 +159,13 @@ export function Preview({ active = true, className }: PreviewProps) {
   const ready = runtimeStatus === "ready";
   const loading = runtimeStatus === "idle" || runtimeStatus === "loading";
   const asciiSupport = useAsciiSupport();
+  const facade = useMermanRuntime(selectMermanFacade);
   const [svgDisplayMode, setSvgDisplayMode] =
     useState<SvgDisplayMode>("visual");
-  const [copiedAsciiPublicationId, setCopiedAsciiPublicationId] =
-    useState<RenderPublicationId | null>(null);
+  const [copiedAsciiTarget, setCopiedAsciiTarget] = useState<{
+    publicationId: RenderPublicationId;
+    presentation: AsciiPresentation;
+  } | null>(null);
   const [copiedDiagnostic, setCopiedDiagnostic] =
     useState<DiagnosticKey | null>(null);
   const [copiedSvgTarget, setCopiedSvgTarget] =
@@ -174,7 +183,7 @@ export function Preview({ active = true, className }: PreviewProps) {
   const visibleMerman = successfulMerman(visibleBatch?.merman ?? null);
   const svgArtifact = visibleMerman?.artifact ?? null;
   const svg = svgArtifact?.svg ?? null;
-  const asciiResult = currentBatch?.ascii ?? null;
+
   const error = failedMessage(currentBatch?.merman ?? null);
   const errorDetail = failedDetail(currentBatch?.merman ?? null);
   const errorStage = failedStage(currentBatch?.merman ?? null);
@@ -192,6 +201,18 @@ export function Preview({ active = true, className }: PreviewProps) {
   const asciiCapability = asciiSupport.capabilityFor(detectedDiagramType);
   const asciiSupportLabel = t(asciiSupportLabelKey(asciiCapability));
   const asciiSupportLimit = asciiSupportDescription(asciiCapability);
+  const asciiPresentation = useMemo(() =>
+    effectiveAsciiPresentation(asciiPreference, asciiCapability), [asciiPreference, asciiCapability]);
+  const asciiOptions = asciiRenderOverrides(asciiPresentation);
+  const asciiResult = useMemo<MermanAsciiBatchResult | null>(() => {
+    const published = currentBatch?.ascii ?? null;
+    if (previewMode !== "ascii" || !currentBatch || !facade || !asciiOptions ||
+      (published?.status !== "success" && published?.status !== "failure")) return published;
+    const rendered = renderAsciiArtifact(facade, currentBatch.snapshot.operation, asciiOptions);
+    return rendered.status === "success"
+      ? { status: "success", artifact: rendered.ascii }
+      : { status: "failure", error: rendered.error };
+  }, [asciiOptions, currentBatch, facade, previewMode]);
   const svgViewport = useSvgViewportController();
   const canvasTone = previewBacking === "dark" ? "dark" : previewBacking === "light" || previewBacking === "transparency" ? "light" : automaticCanvasTone;
   const canvasMode = previewMode === "svg" || previewMode === "compare";
@@ -230,23 +251,21 @@ export function Preview({ active = true, className }: PreviewProps) {
 
   const handleCopyAscii = useCallback(async () => {
     try {
-      await executeArtifactAction({
-        action: "copy-ascii",
-        publicationId: requirePublicationId(currentPublicationId),
-      });
-      setCopiedAsciiPublicationId(currentPublicationId);
+      const publicationId = requirePublicationId(currentPublicationId);
+      await executeArtifactAction({ action: "copy-ascii", publicationId, asciiOptions });
+      setCopiedAsciiTarget({ publicationId, presentation: asciiPresentation });
       if (asciiCopyTimeoutRef.current) {
         clearTimeout(asciiCopyTimeoutRef.current);
       }
       asciiCopyTimeoutRef.current = setTimeout(
-        () => setCopiedAsciiPublicationId(null),
+        () => setCopiedAsciiTarget(null),
         2000,
       );
       toast.success(t("share.copied"));
-    } catch {
-      toast.error(t("share.copyFailed"));
+    } catch (error) {
+      toast.error(t("share.copyFailed"), { description: projectError(error).summary });
     }
-  }, [currentPublicationId, t]);
+  }, [asciiOptions, asciiPresentation, currentPublicationId, t]);
 
   const handleCopySvg = useCallback(
     async (engine: EngineKey, publicationId: RenderPublicationId) => {
@@ -286,18 +305,19 @@ export function Preview({ active = true, className }: PreviewProps) {
         () => setCopiedDiagnostic(null),
         2000,
       );
-    } catch (err) {
-      console.error("Failed to copy diagnostics JSON:", err);
+      toast.success(t("share.copied"));
+    } catch (error) {
+      toast.error(t("share.copyFailed"), { description: projectError(error).summary });
     }
-  }, [diagnosticTab, diagnostics]);
+  }, [diagnosticTab, diagnostics, t]);
 
   const handleRefreshCompare = useCallback(() => {
     refreshRenderCoordinator();
   }, []);
 
   const copiedAscii =
-    copiedAsciiPublicationId !== null &&
-    copiedAsciiPublicationId === currentPublicationId;
+    copiedAsciiTarget?.publicationId === currentPublicationId &&
+    copiedAsciiTarget.presentation === asciiPresentation;
   const mermanSvgUnavailableLabel = artifactUnavailableLabel({
     available: Boolean(svg),
     error,
@@ -562,6 +582,8 @@ export function Preview({ active = true, className }: PreviewProps) {
                   artifact={svgArtifact}
                   canvasTone={canvasTone}
                   presentationKey={visibleBatch?.snapshot.publicationId ?? null}
+                  documentRevision={documentRevision}
+                  label={t("preview.svgViewport")}
                   controller={svgViewport}
                   showSvgBounds={showSvgBounds}
                   presentationMode={svgPresentationMode}
@@ -588,6 +610,7 @@ export function Preview({ active = true, className }: PreviewProps) {
 
             {previewMode === "compare" && (
               <CompareView
+                documentRevision={documentRevision}
                 merman={{
                   artifact: mermanArtifact,
                 }}
@@ -631,12 +654,13 @@ export function Preview({ active = true, className }: PreviewProps) {
             {previewMode === "ascii" && (
               <AsciiArtifactView
                 result={asciiResult}
-                operation={currentBatch?.snapshot.operation ?? null}
+                presentation={asciiPresentation}
+                onPresentationChange={setAsciiPresentation}
                 rendering={renderingCurrent}
                 capability={asciiCapability}
                 supportLabel={asciiSupportLabel}
                 supportLimit={asciiSupportLimit}
-                canvasTone={canvasTone}
+                canvasTone={automaticCanvasTone}
                 editorTheme={editorTheme}
                 t={t}
               />
@@ -804,7 +828,8 @@ function renderColoredAsciiHtml(html: string): ReactNode[] {
 
 function AsciiArtifactView({
   result,
-  operation,
+  presentation,
+  onPresentationChange,
   rendering,
   capability,
   supportLabel,
@@ -814,7 +839,8 @@ function AsciiArtifactView({
   t,
 }: {
   result: MermanAsciiBatchResult | null;
-  operation: ConfiguredMermanOperationInput | null;
+  presentation: AsciiPresentation;
+  onPresentationChange: (options: Partial<AsciiPresentation>) => void;
   rendering: boolean;
   capability: AsciiCapability | null;
   supportLabel: string;
@@ -823,51 +849,6 @@ function AsciiArtifactView({
   editorTheme: WorkbenchEditorThemeName;
   t: (key: string) => string;
 }) {
-  const facade = useMermanRuntime(selectMermanFacade);
-  const [charset, setCharset] = useState<"unicode" | "ascii">("unicode");
-  const [colorMode, setColorMode] = useState<"plain" | "html">("plain");
-  const [layoutProfile, setLayoutProfile] = useState<
-    "canonical" | "compact" | "auto"
-  >("canonical");
-  const [maxWidth, setMaxWidth] = useState<number | undefined>(undefined);
-
-  const supportsLayoutProfiles =
-    (capability?.layout_profiles.length ?? 0) > 1;
-  const effectiveLayoutProfile = supportsLayoutProfiles
-    ? layoutProfile
-    : "canonical";
-  const effectiveMaxWidth =
-    effectiveLayoutProfile === "auto" ? (maxWidth ?? 80) : maxWidth;
-  const usesCustomOptions =
-    charset !== "unicode" ||
-    colorMode !== "plain" ||
-    effectiveLayoutProfile !== "canonical" ||
-    effectiveMaxWidth !== undefined;
-
-  const customRender = useMemo(() => {
-    if (!usesCustomOptions || !facade || !operation || result?.status !== "success") {
-      return null;
-    }
-    const asciiOptions: PlaygroundAsciiRenderOptions = {
-      charset,
-      color_mode: colorMode,
-      layout_profile: effectiveLayoutProfile,
-      ...(effectiveMaxWidth !== undefined
-        ? { max_width: effectiveMaxWidth }
-        : {}),
-    };
-    return facade.renderAscii(operation, asciiOptions);
-  }, [
-    usesCustomOptions,
-    facade,
-    operation,
-    result?.status,
-    charset,
-    colorMode,
-    effectiveLayoutProfile,
-    effectiveMaxWidth,
-  ]);
-
   if (rendering) {
     return (
       <CenteredMessage icon={<Loader2 className="size-8 animate-spin" />}>
@@ -880,18 +861,6 @@ function AsciiArtifactView({
       <CenteredMessage icon={<AlertCircle className="size-8" />}>
         {t("preview.asciiNotAvailable")}
       </CenteredMessage>
-    );
-  }
-  if (result.status === "failure") {
-    return (
-      <RenderError
-        engine={t("preview.mermanEngine")}
-        stage="ascii-render"
-        message={result.error.summary}
-        detail={result.error.detail}
-        t={t}
-        compact
-      />
     );
   }
   if (result.status === "unsupported") {
@@ -913,53 +882,36 @@ function AsciiArtifactView({
       </CenteredMessage>
     );
   }
-  const activeArtifact =
-    customRender?.status === "success" ? customRender.ascii : result.artifact;
-  const customError =
-    customRender?.status === "failure" ? customRender.error : null;
-
   return (
     <div className="flex h-full flex-col">
       <AsciiSupportBanner
         capability={capability}
         label={supportLabel}
         limit={supportLimit}
-        charset={charset}
-        colorMode={colorMode}
-        layoutProfile={effectiveLayoutProfile}
-        supportsLayoutProfiles={supportsLayoutProfiles}
-        maxWidth={effectiveMaxWidth}
-        onCharsetChange={setCharset}
-        onColorModeChange={setColorMode}
-        onLayoutProfileChange={(next) => {
-          setLayoutProfile(next);
-          if (next === "auto" && maxWidth === undefined) {
-            setMaxWidth(80);
-          }
-        }}
-        onMaxWidthChange={setMaxWidth}
+        presentation={presentation}
+        onPresentationChange={onPresentationChange}
         t={t}
       />
-      {customError ? (
+      {result.status === "failure" ? (
         <RenderError
           engine={t("preview.mermanEngine")}
           stage="ascii-render"
-          message={customError.summary}
-          detail={customError.detail}
+          message={result.error.summary}
+          detail={result.error.detail}
           t={t}
           compact
         />
-      ) : colorMode === "html" ? (
+      ) : presentation.color_mode === "html" ? (
         <div
           data-testid="ascii-artifact-colored"
           className={`min-h-0 flex-1 overflow-auto p-4 font-mono text-[13px] leading-snug ${
             canvasTone === "dark"
               ? "bg-zinc-950 text-zinc-100"
-              : "bg-background text-foreground"
+              : "bg-white text-zinc-900"
           }`}
         >
           <pre className="m-0 whitespace-pre font-mono">
-            {renderColoredAsciiHtml(activeArtifact)}
+            {renderColoredAsciiHtml(result.artifact)}
           </pre>
         </div>
       ) : (
@@ -971,7 +923,7 @@ function AsciiArtifactView({
             feature={t("preview.asciiMode")}
             height="100%"
             language="plaintext"
-            value={activeArtifact}
+            value={result.artifact}
             theme={editorTheme}
             options={{
               minimap: { enabled: false },
@@ -996,34 +948,19 @@ function AsciiSupportBanner({
   capability,
   label,
   limit,
-  charset,
-  colorMode,
-  layoutProfile,
-  supportsLayoutProfiles,
-  maxWidth,
-  onCharsetChange,
-  onColorModeChange,
-  onLayoutProfileChange,
-  onMaxWidthChange,
+  presentation,
+  onPresentationChange,
   t,
 }: {
   capability: AsciiCapability | null;
   label: string;
   limit: string;
-  charset: "unicode" | "ascii";
-  colorMode: "plain" | "html";
-  layoutProfile: "canonical" | "compact" | "auto";
-  supportsLayoutProfiles: boolean;
-  maxWidth: number | undefined;
-  onCharsetChange: (charset: "unicode" | "ascii") => void;
-  onColorModeChange: (colorMode: "plain" | "html") => void;
-  onLayoutProfileChange: (profile: "canonical" | "compact" | "auto") => void;
-  onMaxWidthChange: (width: number | undefined) => void;
+  presentation: AsciiPresentation;
+  onPresentationChange: (options: Partial<AsciiPresentation>) => void;
   t: (key: string) => string;
 }) {
-  if (!capability) {
-    return null;
-  }
+  if (!capability) return null;
+  const { charset, color_mode: colorMode, layout_profile: layoutProfile, max_width: maxWidth } = presentation;
 
   return (
     <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
@@ -1041,55 +978,53 @@ function AsciiSupportBanner({
         className="flex shrink-0 items-center gap-1.5"
       >
         <select
-          aria-label="ASCII charset"
+          aria-label={t("asciiOptions.charset.label")}
           value={charset}
           onChange={(event) =>
-            onCharsetChange(event.target.value as "unicode" | "ascii")
+            onPresentationChange({ charset: event.target.value as AsciiPresentation["charset"] })
           }
           className="h-6 rounded border bg-background px-1.5 text-xs text-foreground"
         >
-          <option value="unicode">Unicode</option>
-          <option value="ascii">ASCII</option>
+          <option value="unicode">{t("asciiOptions.charset.unicode")}</option>
+          <option value="ascii">{t("asciiOptions.charset.ascii")}</option>
         </select>
         <select
-          aria-label="ASCII color mode"
+          aria-label={t("asciiOptions.colorMode.label")}
           value={colorMode}
           onChange={(event) =>
-            onColorModeChange(event.target.value as "plain" | "html")
+            onPresentationChange({ color_mode: event.target.value as AsciiPresentation["color_mode"] })
           }
           className="h-6 rounded border bg-background px-1.5 text-xs text-foreground"
         >
-          <option value="plain">Plain</option>
-          <option value="html">Color</option>
+          <option value="plain">{t("asciiOptions.colorMode.plain")}</option>
+          <option value="html">{t("asciiOptions.colorMode.html")}</option>
         </select>
-        {supportsLayoutProfiles && (
+        {capability.layout_profiles.length > 1 && (
           <select
-            aria-label="ASCII layout profile"
+            aria-label={t("asciiOptions.layoutProfile.label")}
             value={layoutProfile}
             onChange={(event) =>
-              onLayoutProfileChange(
-                event.target.value as "canonical" | "compact" | "auto",
-              )
+              onPresentationChange({ layout_profile: event.target.value as AsciiPresentation["layout_profile"] })
             }
             className="h-6 rounded border bg-background px-1.5 text-xs text-foreground"
           >
-            <option value="canonical">Canonical</option>
-            <option value="compact">Compact</option>
-            <option value="auto">Auto</option>
+            {capability.layout_profiles.map((profile) => (
+              <option key={profile} value={profile}>{t(`asciiOptions.layoutProfile.${profile}`)}</option>
+            ))}
           </select>
         )}
         <select
-          aria-label="ASCII max width"
+          aria-label={t("asciiOptions.width.label")}
           value={maxWidth === undefined ? "" : String(maxWidth)}
           onChange={(event) => {
             const raw = event.target.value;
-            onMaxWidthChange(raw ? Number(raw) : undefined);
+            onPresentationChange({ max_width: raw ? Number(raw) : undefined });
           }}
           className="h-6 rounded border bg-background px-1.5 text-xs text-foreground"
         >
-          <option value="">Width: Auto</option>
-          <option value="80">80 cols</option>
-          <option value="120">120 cols</option>
+          {layoutProfile !== "auto" && <option value="">{t("asciiOptions.width.auto")}</option>}
+          <option value="80">{t("asciiOptions.width.columns80")}</option>
+          <option value="120">{t("asciiOptions.width.columns120")}</option>
         </select>
       </div>
     </div>

@@ -65,11 +65,11 @@ export class BoundedExecutor {
     });
   }
 
-  assertSyncAvailable() {
+  assertSyncAvailable(method) {
     this.assertOpen();
     if (this.#active !== 0 || this.#pending.length !== 0) {
       throw new MermanLifecycleError(
-        "renderSvgSync() cannot run while asynchronous operations are active or queued.",
+        `${method}() cannot run while asynchronous operations are active or queued.`,
       );
     }
   }

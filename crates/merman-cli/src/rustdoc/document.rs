@@ -113,8 +113,6 @@ struct ManagedOutputIndex {
 
 struct UniqueDiagramSource {
     source: Arc<str>,
-    first_fragment_index: usize,
-    first_location: MarkdownFenceLocation,
     single_base_id: Option<String>,
     occurrence_count: usize,
 }
@@ -180,6 +178,7 @@ pub(crate) fn generate(
     resources: &ResolvedResourcePolicy,
     control: &OperationControl,
     stderr: &SharedWriter,
+    jobs: usize,
 ) -> Result<GeneratedRustdocBundle, CliError> {
     let mut input_bytes = resources.checked_bytes(ByteLedgerKind::RustdocInput);
     input_bytes
@@ -212,7 +211,8 @@ pub(crate) fn generate(
     }
 
     // Pass 2: render each unique (source, theme) once, in parallel when Rayon is available.
-    let (mut rendered_svgs, unique_render_tasks) = state.render_unique_diagrams()?;
+    let (mut rendered_svgs, unique_render_tasks) =
+        state.render_unique_diagrams(&planned_fragments, jobs)?;
 
     // Pass 3: deterministically assemble fragments, rebasing IDs per duplicate occurrence.
     let mut fragments = Vec::with_capacity(planned_fragments.len());
@@ -324,7 +324,7 @@ impl GenerationState<'_> {
         fragment: &Fragment,
     ) -> Result<PlannedFragment, CliError> {
         let kind = if fragment.is_markdown() {
-            self.plan_markdown(fragment_index, fragment)?
+            self.plan_markdown(fragment)?
         } else {
             let location = MarkdownFenceLocation { line: 1, column: 1 };
             let mut chart_count = self
@@ -339,7 +339,6 @@ impl GenerationState<'_> {
                 )
             })?;
             let planned = self.register_diagram(
-                fragment_index,
                 location,
                 DiagramSource::Snapshot {
                     logical_path: fragment.logical_source(),
@@ -356,11 +355,7 @@ impl GenerationState<'_> {
         })
     }
 
-    fn plan_markdown(
-        &mut self,
-        fragment_index: usize,
-        fragment: &Fragment,
-    ) -> Result<PlannedFragmentKind, CliError> {
+    fn plan_markdown(&mut self, fragment: &Fragment) -> Result<PlannedFragmentKind, CliError> {
         let mut chart_count = self
             .resources
             .checked_count(CountLedgerKind::MarkdownCharts);
@@ -404,7 +399,6 @@ impl GenerationState<'_> {
             let embedding = replacement.embedding;
             let planned = match replacement.kind {
                 BlockKind::Mermaid(source) => self.register_diagram(
-                    fragment_index,
                     location,
                     DiagramSource::Fence {
                         logical_path: fragment.logical_source(),
@@ -416,7 +410,6 @@ impl GenerationState<'_> {
                 BlockKind::Include(path) => {
                     let included = self.load_include(fragment, &path, location)?;
                     self.register_diagram(
-                        fragment_index,
                         location,
                         DiagramSource::Snapshot {
                             logical_path: &included.logical_path,
@@ -437,7 +430,6 @@ impl GenerationState<'_> {
 
     fn register_diagram(
         &mut self,
-        fragment_index: usize,
         location: MarkdownFenceLocation,
         source: DiagramSource<'_>,
         embedding: Embedding,
@@ -479,8 +471,6 @@ impl GenerationState<'_> {
             let index = self.unique_sources.len();
             self.unique_sources.push(UniqueDiagramSource {
                 source: source_arc,
-                first_fragment_index: fragment_index,
-                first_location: location,
                 single_base_id: Some(base_id.clone()),
                 occurrence_count: 1,
             });
@@ -497,7 +487,11 @@ impl GenerationState<'_> {
         }
     }
 
-    fn render_unique_diagrams(&self) -> Result<(Vec<Option<String>>, usize), CliError> {
+    fn render_unique_diagrams(
+        &self,
+        fragments: &[PlannedFragment],
+        #[cfg_attr(not(feature = "parallel-markdown"), allow(unused_variables))] jobs: usize,
+    ) -> Result<(Vec<Option<String>>, usize), CliError> {
         if self.unique_sources.is_empty() {
             return Ok((Vec::new(), 0));
         }
@@ -515,9 +509,8 @@ impl GenerationState<'_> {
         }
         let task_count = tasks.len();
 
-        let run_task = |task: &UniqueRenderTask| -> Result<String, CliError> {
+        let run_task = |task: &UniqueRenderTask| -> Result<String, Arc<CliError>> {
             let unique = &self.unique_sources[task.unique_index];
-            let diagnostic_path = self.config.fragments()[unique.first_fragment_index].source();
             let pipeline = match &unique.single_base_id {
                 Some(base_id) => {
                     static_inline_pipeline(format!("{base_id}-{}", task.theme.suffix()))
@@ -536,22 +529,12 @@ impl GenerationState<'_> {
                 &task_control,
                 self.stderr,
             )
-            .map_err(|error| {
-                rustdoc_render_error(
-                    error,
-                    diagnostic_path,
-                    unique.first_location,
-                    format!(
-                        "failed to render Mermaid source near {:?}",
-                        source_preview(&unique.source)
-                    ),
-                )
-            })
+            .map_err(Arc::new)
         };
 
         #[cfg(feature = "parallel-markdown")]
-        let results: Vec<Result<String, CliError>> = {
-            let jobs = self.resources.batch().default_jobs.min(tasks.len());
+        let results: Vec<Result<String, Arc<CliError>>> = {
+            let jobs = jobs.min(tasks.len());
             if tasks.len() > 1 && jobs > 1 {
                 let mut builder = rayon::ThreadPoolBuilder::new().num_threads(jobs);
                 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
@@ -578,13 +561,96 @@ impl GenerationState<'_> {
             }
         };
         #[cfg(not(feature = "parallel-markdown"))]
-        let results: Vec<Result<String, CliError>> = tasks.iter().map(run_task).collect();
+        let results: Vec<Result<String, Arc<CliError>>> = tasks.iter().map(run_task).collect();
 
-        let rendered = results
-            .into_iter()
-            .map(|result| result.map(Some))
-            .collect::<Result<Vec<_>, _>>()?;
+        if results.iter().any(Result::is_err) {
+            let failures = self.chart_failures(fragments, &results)?;
+            return Err(CliError::ChartFailures(failures));
+        }
+        let rendered = results.into_iter().map(Result::ok).collect();
         Ok((rendered, task_count))
+    }
+
+    fn chart_failures(
+        &self,
+        fragments: &[PlannedFragment],
+        results: &[Result<String, Arc<CliError>>],
+    ) -> Result<Vec<CliError>, CliError> {
+        struct UniqueFailureSummary {
+            entries: Vec<(Arc<str>, Arc<str>, Arc<CliError>)>,
+        }
+
+        let mut errors = Vec::new();
+        let mut unique_summaries: Vec<Option<UniqueFailureSummary>> =
+            std::iter::repeat_with(|| None)
+                .take(self.unique_sources.len())
+                .collect();
+        let mut index = 0;
+        for fragment in fragments {
+            crate::operation::checkpoint(self.control, merman::OperationPhase::Emit)?;
+            let source_path = self.config.fragments()[fragment.fragment_index].source();
+            let diagrams = match &fragment.kind {
+                PlannedFragmentKind::RawMermaid(diagram) => std::slice::from_ref(diagram),
+                PlannedFragmentKind::PlainMarkdown => &[],
+                PlannedFragmentKind::MarkdownWithDiagrams(diagrams) => diagrams.as_slice(),
+            };
+            for diagram in diagrams {
+                crate::operation::checkpoint(self.control, merman::OperationPhase::Emit)?;
+                index += 1;
+                let light_slot = diagram.unique_index * 2;
+                let light = results[light_slot].as_ref().err();
+                let dark = results[light_slot + 1].as_ref().err();
+                if light.is_none() && dark.is_none() {
+                    continue;
+                }
+                let summary = unique_summaries[diagram.unique_index].get_or_insert_with(|| {
+                    let light_rendered: Option<Arc<str>> =
+                        light.map(|error| Arc::from(error.to_string()));
+                    let dark_rendered: Option<Arc<str>> =
+                        dark.map(|error| Arc::from(error.to_string()));
+                    let same_error = light
+                        .zip(dark)
+                        .zip(light_rendered.as_deref().zip(dark_rendered.as_deref()))
+                        .is_some_and(|((light, dark), (light_text, dark_text))| {
+                            light.exit_code() == dark.exit_code() && light_text == dark_text
+                        });
+                    let preview = source_preview(&self.unique_sources[diagram.unique_index].source);
+                    let mut entries = Vec::with_capacity(2);
+                    for (theme, error, rendered) in [
+                        ("light", light, light_rendered),
+                        ("dark", dark, dark_rendered),
+                    ] {
+                        if let (Some(error), Some(rendered)) = (error, rendered)
+                            && !(same_error && theme == "dark")
+                        {
+                            let context: Arc<str> = Arc::from(format!(
+                                "failed to render Mermaid source{} near {:?}",
+                                if same_error {
+                                    String::new()
+                                } else {
+                                    format!(" ({theme} theme)")
+                                },
+                                preview,
+                            ));
+                            entries.push((context, rendered, Arc::clone(error)));
+                        }
+                    }
+                    UniqueFailureSummary { entries }
+                });
+                for (context, rendered_source, error) in &summary.entries {
+                    errors.push(CliError::RustdocChart {
+                        path: source_path.to_path_buf(),
+                        index,
+                        line: diagram.location.line,
+                        column: diagram.location.column,
+                        context: Arc::clone(context),
+                        rendered_source: Arc::clone(rendered_source),
+                        source: Arc::clone(error),
+                    });
+                }
+            }
+        }
+        Ok(errors)
     }
 
     fn assemble_fragment(
@@ -1057,15 +1123,36 @@ fn stable_base_id(logical_path: &str, source_hash: &str, occurrence: u64) -> Str
 }
 
 fn source_preview(source: &str) -> String {
-    let preview = source
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("<empty>");
-    if preview.chars().count() <= 80 {
-        preview.to_string()
+    const MAX_SCAN_BYTES: usize = 1024;
+    const MAX_PREVIEW_CHARS: usize = 80;
+
+    let mut prefix_end = source.len().min(MAX_SCAN_BYTES);
+    while prefix_end > 0 && !source.is_char_boundary(prefix_end) {
+        prefix_end -= 1;
+    }
+    let prefix = &source[..prefix_end];
+    let Some(start) = prefix.find(|character: char| !character.is_whitespace()) else {
+        return if source.len() > prefix_end {
+            "...".to_string()
+        } else {
+            "<empty>".to_string()
+        };
+    };
+
+    let rest = &prefix[start..];
+    let line_end = rest.find(['\r', '\n']);
+    let line = match line_end {
+        Some(end) => &rest[..end],
+        None => rest,
+    };
+    let mut chars = line.chars();
+    let truncated: String = chars.by_ref().take(MAX_PREVIEW_CHARS).collect();
+    let has_more_in_line =
+        chars.next().is_some() || (line_end.is_none() && source.len() > prefix_end);
+    if has_more_in_line {
+        format!("{}...", truncated.trim_end())
     } else {
-        format!("{}...", preview.chars().take(80).collect::<String>())
+        truncated.trim_end().to_string()
     }
 }
 
@@ -1092,7 +1179,7 @@ mod tests {
         resources: &ResolvedResourcePolicy,
         stderr: &SharedWriter,
     ) -> Result<GeneratedRustdocBundle, CliError> {
-        generate(config, resources, &OperationControl::new(), stderr)
+        generate(config, resources, &OperationControl::new(), stderr, 1)
     }
 
     fn verify_input_snapshots_test(
@@ -1209,7 +1296,7 @@ mod tests {
         let config = write_config(root.path(), "include_mmd!(\"missing.mmd\")\n", "hide");
         let control = OperationControl::new();
         control.cancel();
-        let error = generate(&config, &resources(), &control, &stderr()).unwrap_err();
+        let error = generate(&config, &resources(), &control, &stderr(), 1).unwrap_err();
         assert!(error.as_cancelled().is_some(), "{error}");
     }
 
@@ -1658,7 +1745,12 @@ mod tests {
 
         let error = generate_test(&config, &resources(), &stderr()).unwrap_err();
 
-        assert!(matches!(&error, CliError::RustdocContent { .. }), "{error}");
+        assert!(
+            matches!(&error, CliError::ChartFailures(charts) if
+                matches!(charts.as_slice(), [CliError::RustdocChart { index: 1, .. }])
+            ),
+            "{error}"
+        );
         assert!(
             error.to_string().contains("lacks capability `math`"),
             "{error}"

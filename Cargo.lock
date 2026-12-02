@@ -2334,19 +2334,67 @@ dependencies = [
 name = "merman-ascii"
 version = "0.11.0"
 dependencies = [
- "dugong",
+ "merman-ascii-core",
+ "merman-ascii-graph",
+ "merman-ascii-sequence",
+ "merman-ascii-structured",
  "merman-core",
  "merman-model",
  "merman-theme-contract",
- "pulldown-cmark",
- "rustc-hash 2.1.3",
  "ryu-js",
  "serde",
  "serde_json",
  "sha2",
+ "unicode-segmentation",
+ "unicode-width",
+]
+
+[[package]]
+name = "merman-ascii-core"
+version = "0.11.0"
+dependencies = [
+ "merman-model",
+ "merman-theme-contract",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "unicode-segmentation",
  "unicode-width",
+]
+
+[[package]]
+name = "merman-ascii-graph"
+version = "0.11.0"
+dependencies = [
+ "dugong",
+ "merman-ascii-core",
+ "merman-core",
+ "merman-model",
+ "pulldown-cmark",
+ "rustc-hash 2.1.3",
+ "ryu-js",
+ "serde_json",
+]
+
+[[package]]
+name = "merman-ascii-sequence"
+version = "0.11.0"
+dependencies = [
+ "merman-ascii-core",
+ "merman-core",
+ "merman-model",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "merman-ascii-structured"
+version = "0.11.0"
+dependencies = [
+ "merman-ascii-core",
+ "merman-core",
+ "merman-model",
+ "ryu-js",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,0 +1,39 @@
+[package]
+name = "merman-ascii-structured"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Terminal rendering for Merman's charts and structured diagram families."
+documentation = "https://docs.rs/merman-ascii-structured"
+readme = "README.md"
+keywords = ["mermaid", "diagrams", "ascii", "unicode"]
+categories = ["visualization"]
+
+[package.metadata.merman-legal]
+third-party-bundle = true
+
+[features]
+default = []
+diagram-gantt = ["dep:merman-model", "merman-model/diagram-gantt"]
+diagram-git-graph = ["dep:merman-model", "merman-model/diagram-git-graph"]
+diagram-journey = ["dep:merman-model", "merman-model/diagram-journey", "merman-ascii-core/diagram-journey", "merman-core/diagram-journey"]
+diagram-kanban = ["dep:merman-model", "merman-model/diagram-kanban", "merman-core/diagram-kanban"]
+diagram-mindmap = ["dep:merman-model", "merman-model/diagram-mindmap", "merman-core/diagram-mindmap"]
+diagram-packet = ["dep:merman-model", "merman-model/diagram-packet", "dep:ryu-js", "merman-core/diagram-packet"]
+diagram-pie = ["dep:merman-model", "merman-model/diagram-pie", "dep:ryu-js"]
+diagram-timeline = ["dep:merman-model", "merman-model/diagram-timeline", "merman-ascii-core/diagram-timeline", "merman-core/diagram-timeline"]
+diagram-tree-view = ["dep:merman-model", "merman-model/diagram-tree-view"]
+diagram-xychart = ["dep:merman-model", "merman-model/diagram-xychart", "merman-core/diagram-xychart"]
+
+[dependencies]
+merman-ascii-core.workspace = true
+merman-model = { workspace = true, optional = true }
+ryu-js = { workspace = true, optional = true }
+
+[dev-dependencies]
+merman-ascii-core = { workspace = true, features = ["test-support"] }
+merman-core = { workspace = true, features = ["test-support", "presentation", "compat-json"] }
+serde_json.workspace = true

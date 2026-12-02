@@ -86,16 +86,35 @@ pub(super) fn parse_detect_resource_limit_override(
 pub(super) fn parse_font_max_bytes(value: &str) -> Result<usize, String> {
     let digits = value.bytes().take_while(u8::is_ascii_digit).count();
     let (amount, unit) = value.split_at(digits);
-    let multiplier = match unit {
+    let multiplier = match unit.to_ascii_lowercase().as_str() {
         "" => 1,
-        "KiB" => 1 << 10,
-        "MiB" => 1 << 20,
-        "GiB" => 1 << 30,
+        "k" | "kb" | "kib" => 1 << 10,
+        "m" | "mb" | "mib" => 1 << 20,
+        "g" | "gb" | "gib" => 1 << 30,
         _ => return Err("expected a positive byte count or a size such as 256MiB".to_owned()),
     };
     parse_positive_usize(amount)?
         .checked_mul(multiplier)
         .ok_or_else(|| "font byte budget is too large for this platform".to_owned())
+}
+
+#[cfg(all(test, feature = "native-fonts"))]
+#[test]
+fn font_byte_budget_accepts_case_insensitive_binary_units() {
+    for (suffix, multiplier) in [
+        ("k", 1 << 10),
+        ("KB", 1 << 10),
+        ("kiB", 1 << 10),
+        ("M", 1 << 20),
+        ("mB", 1 << 20),
+        ("mib", 1 << 20),
+        ("g", 1 << 30),
+        ("Gb", 1 << 30),
+        ("GIB", 1 << 30),
+    ] {
+        assert_eq!(parse_font_max_bytes(&format!("1{suffix}")), Ok(multiplier));
+    }
+    assert!(parse_font_max_bytes(&format!("{}KB", usize::MAX)).is_err());
 }
 
 #[cfg(any(

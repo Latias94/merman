@@ -3,7 +3,7 @@
 use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};
 use super::{AsciiDiagram, Result};
 use crate::AsciiSourceContext;
-use crate::pie::ExactValue;
+use merman_ascii_structured::ExactPieValue;
 
 pub(super) fn write_if_pie(
     model: &AsciiDiagram<'_>,
@@ -43,7 +43,7 @@ pub(super) fn write_if_pie(
         record.plain(" label=")?;
         record.quoted(&section.label)?;
         record.plain(" value=")?;
-        record.plain(&ExactValue(section.value).to_string())?;
+        record.plain(&ExactPieValue(section.value).to_string())?;
         if !section.value.is_finite() {
             record.plain(&format!(" bits=0x{:016x}", section.value.to_bits()))?;
         }

@@ -19,6 +19,13 @@ const repositoryRoot = path.resolve(
   "..",
 );
 
+const asciiClusters = [
+  "merman-ascii-core",
+  "merman-ascii-graph",
+  "merman-ascii-sequence",
+  "merman-ascii-structured",
+];
+
 const parserClusters = [
   "merman-core-flow",
   "merman-core-graph",
@@ -71,6 +78,7 @@ const expectedCrateDirectories = {
     "dugong-graphlib",
     "merman",
     "merman-ascii",
+    ...asciiClusters,
     "merman-bindings-core",
     "merman-core",
     ...parserClusters,
@@ -97,6 +105,7 @@ const expectedCrateDirectories = {
     "merman",
     "merman-analysis",
     "merman-ascii",
+    ...asciiClusters,
     "merman-bindings-core",
     "merman-core",
     ...parserClusters,

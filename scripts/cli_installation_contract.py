@@ -252,12 +252,9 @@ def validate_repository_contract(root: Path = ROOT) -> list[ResolvedBinstallArti
         raise InstallationContractError(
             "cli-release must select the platform system-font default"
         )
-    if default_feature_set != release_features - {
-        "math", "network-icons", "platform-system-font-default"
-    }:
+    if default_feature_set != release_features - {"math", "network-icons"}:
         raise InstallationContractError(
-            "CLI defaults must equal cli-release features excluding math, network-icons, "
-            "and the archive font default"
+            "CLI defaults must equal cli-release features excluding math, network-icons"
         )
 
     dist_table = dist_config.get("dist", {})

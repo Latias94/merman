@@ -108,6 +108,14 @@ pub(crate) struct RustdocCommandArgs {
     )]
     pub(crate) config: PathBuf,
 
+    /// Maximum number of Rustdoc diagram variants rendered concurrently.
+    #[cfg(feature = "parallel-markdown")]
+    #[arg(short = 'j', long, value_parser = super::parse_positive_usize)]
+    pub(crate) jobs: Option<usize>,
+
+    #[command(flatten)]
+    pub(crate) resources: super::ResourceCliArgs,
+
     /// Suppress non-error progress output.
     #[arg(short, long)]
     pub(crate) quiet: bool,

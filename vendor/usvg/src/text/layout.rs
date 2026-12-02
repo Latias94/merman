@@ -270,7 +270,7 @@ pub(crate) fn layout_text(
     options: &crate::Options,
     fonts: &mut FontCache,
     probe_end_anchor: bool,
-    no_primary_face: &mut bool,
+    omissions: &mut crate::TextFontOmissions,
 ) -> Option<(TextLayout, Option<TextLayout>)> {
     let mut fonts_cache: FontsCache = HashMap::new();
     let mut primary_miss = false;
@@ -307,15 +307,28 @@ pub(crate) fn layout_text(
         primary_miss |= !resolved && span.has_visible_paint();
     }
 
-    if primary_miss && !*no_primary_face {
-        // A later span may have resolved the same request. Check the font cache that
-        // actually controls which spans can emit glyphs.
-        *no_primary_face = text_node.chunks.iter().any(|chunk| {
-            chunk
-                .spans
-                .iter()
-                .any(|span| span.has_visible_paint() && primary_font(&fonts_cache, span).is_none())
-        });
+    if primary_miss {
+        // A later span may have resolved the same request. Check the final font cache.
+        for chunk in &text_node.chunks {
+            for span in &chunk.spans {
+                if span.has_visible_paint() && primary_font(&fonts_cache, span).is_none() {
+                    omissions.no_primary_face = true;
+                    let samples = omissions.samples_mut();
+                    for family in span.font.families() {
+                        use crate::FontFamily;
+                        samples.record_family(match family {
+                            FontFamily::Serif => "serif",
+                            FontFamily::SansSerif => "sans-serif",
+                            FontFamily::Cursive => "cursive",
+                            FontFamily::Fantasy => "fantasy",
+                            FontFamily::Monospace => "monospace",
+                            FontFamily::Named(name) => name,
+                        });
+                    }
+                    samples.record_characters(&chunk.text[span.start..span.end]);
+                }
+            }
+        }
     }
 
     let mut unpositioned = text_node.chunks.iter().scan(0, |char_offset, chunk| {

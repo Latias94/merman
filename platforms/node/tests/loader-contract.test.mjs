@@ -168,13 +168,41 @@ test("target resolution distinguishes OS, CPU, and Linux libc", () => {
     "linux-arm64-musl",
   );
   assert.throws(
-    () => resolveNodeTarget({ platform: "linux", arch: "x64", report: { header: {} } }),
+    () => resolveNodeTarget({
+      platform: "linux", arch: "x64", report: { header: {} },
+      linuxFilesystem: { existsSync: () => false, readFileSync: () => "" },
+    }),
     /cannot determine Linux libc/i,
   );
   assert.throws(
     () => resolveNodeTarget({ platform: "linux", arch: "riscv64", report: glibcReport }),
     (error) => error instanceof MermanUnsupportedTargetError && /node-wasm explicitly/.test(error.message),
   );
+});
+
+test("Linux libc falls back to process maps or unambiguous filesystem markers", () => {
+  const detect = (arch, files, maps) => resolveNodeTarget({
+    platform: "linux",
+    arch,
+    report: null,
+    linuxFilesystem: {
+      existsSync: (filename) => files.includes(filename),
+      readFileSync(filename) {
+        assert.equal(filename, "/proc/self/maps");
+        if (!maps) throw new Error("procfs unavailable");
+        return maps;
+      },
+    },
+  });
+  const muslLoader = "/lib/ld-musl-x86_64.so.1";
+  const glibcLoader = "/lib64/ld-linux-x86-64.so.2";
+  assert.equal(detect("x64", [muslLoader, glibcLoader], `1000-2000 r-xp 0 00:00 0 ${glibcLoader}\n`), "linux-x64-gnu");
+  assert.equal(detect("x64", [muslLoader, glibcLoader], `1000-2000 r-xp 0 00:00 0 ${muslLoader}\n`), "linux-x64-musl");
+  assert.equal(detect("arm64", ["/lib/ld-musl-aarch64.so.1"]), "linux-arm64-musl");
+  assert.equal(detect("x64", ["/etc/alpine-release"]), "linux-x64-musl");
+  assert.equal(detect("x64", [glibcLoader]), "linux-x64-gnu");
+  assert.equal(detect("x64", [glibcLoader, "/etc/alpine-release"]), "linux-x64-gnu");
+  assert.throws(() => detect("x64", [muslLoader, glibcLoader]), /refusing to guess/);
 });
 
 test("the loader resolves one target-specific package and no browser package", () => {
@@ -601,7 +629,7 @@ test("the explicit Node WASM artifact keeps its CommonJS boundary inside the ESM
 
 test("candidate wrappers dispose owned engines once and fail closed afterward", async () => {
   for (const transportKind of ["napi", "wasm"]) {
-    let disposeCalls = 0;
+    const disposal = [];
     let executeArgs = null;
     let executeSyncArgs = null;
     class CandidateEngine {
@@ -622,8 +650,11 @@ test("candidate wrappers dispose owned engines once and fail closed afterward", 
         return JSON.stringify({ package_version: nodeLoaderPackageVersion() });
       }
       dispose() {
-        disposeCalls += 1;
+        disposal.push("dispose");
       }
+    }
+    if (transportKind === "wasm") {
+      CandidateEngine.prototype.free = () => { disposal.push("free"); };
     }
     const transport = transportKind === "napi"
       ? await loadNativeTransport("{}", {
@@ -653,11 +684,36 @@ test("candidate wrappers dispose owned engines once and fail closed afterward", 
     assert.deepEqual(executeSyncArgs, [dataRequest, 12]);
     await transport.dispose();
     await transport.dispose();
-    assert.equal(disposeCalls, 1);
+    assert.deepEqual(disposal, transportKind === "wasm" ? ["dispose", "free"] : ["dispose"]);
     assert.throws(() => transport.execute("request"), MermanDisposedError);
     assert.throws(() => transport.executeSync("request"), MermanDisposedError);
     assert.throws(() => transport.metadataJson("supported-diagrams"), MermanDisposedError);
   }
+});
+
+test("Node WASM frees its wrapper even when disposal throws", async () => {
+  let freeCalls = 0;
+  const failure = new Error("dispose failed");
+  class WasmEngine {
+    execute() {}
+    executeSync() {}
+    metadataJson() {}
+    runtimeCatalogJson() {
+      return JSON.stringify({ package_version: nodeLoaderPackageVersion() });
+    }
+    dispose() { throw failure; }
+    free() { freeCalls += 1; }
+  }
+  const transport = await loadNodeWasmTransport("{}", {
+    modulePath: "candidate:node-wasm",
+    loadModule: async () => ({
+      WasmEngine,
+      transportIdentityJson: () => transportIdentityJson("wasm"),
+    }),
+  });
+  assert.throws(() => transport.dispose(), (error) => error === failure);
+  await transport.dispose();
+  assert.equal(freeCalls, 1);
 });
 
 test("candidate constructors preserve bindings-core typed errors", async () => {

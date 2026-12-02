@@ -3,6 +3,43 @@ import {
   type PlaygroundAsciiCapability,
 } from "../generated/ascii-capabilities.ts";
 
+import type { PlaygroundAsciiRenderOptions } from "../runtime/merman-core.ts";
+
+export type AsciiPresentation = Required<Omit<PlaygroundAsciiRenderOptions, "max_width">> &
+  Pick<PlaygroundAsciiRenderOptions, "max_width">;
+
+export const DEFAULT_ASCII_PRESENTATION: AsciiPresentation = Object.freeze({
+  charset: "unicode",
+  color_mode: "plain",
+  layout_profile: "canonical",
+});
+
+export function effectiveAsciiPresentation(
+  presentation: AsciiPresentation,
+  capability: AsciiCapability | null,
+): AsciiPresentation {
+  const profiles = capability?.layout_profiles ?? [];
+  const layoutProfile = profiles.includes(presentation.layout_profile)
+    ? presentation.layout_profile
+    : profiles[0] ?? DEFAULT_ASCII_PRESENTATION.layout_profile;
+  return {
+    ...presentation,
+    layout_profile: layoutProfile,
+    max_width: layoutProfile === "auto" ? presentation.max_width ?? 80 : presentation.max_width,
+  };
+}
+
+export function asciiRenderOverrides(
+  presentation: AsciiPresentation,
+): PlaygroundAsciiRenderOptions | undefined {
+  return presentation.charset === DEFAULT_ASCII_PRESENTATION.charset &&
+    presentation.color_mode === DEFAULT_ASCII_PRESENTATION.color_mode &&
+    presentation.layout_profile === DEFAULT_ASCII_PRESENTATION.layout_profile &&
+    presentation.max_width === undefined
+    ? undefined
+    : presentation;
+}
+
 export const FALLBACK_ASCII_CAPABILITIES = GENERATED_ASCII_CAPABILITIES;
 export const FALLBACK_ASCII_SUPPORTED_TYPES = FALLBACK_ASCII_CAPABILITIES.filter(
   (capability) => capability.primary_projection !== "none"

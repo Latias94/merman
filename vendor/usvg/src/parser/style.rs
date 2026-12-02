@@ -83,7 +83,7 @@ pub(crate) fn resolve_fill(
         .find_attribute::<Opacity>(AId::FillOpacity)
         .unwrap_or(Opacity::ONE);
     if fill_opacity.get() != 0.0 {
-        omissions.merge(resolution.omissions);
+        omissions.merge(&resolution.omissions);
     }
     let (paint, context_element) = paint?;
 
@@ -127,7 +127,7 @@ pub(crate) fn resolve_stroke(
         .find_attribute::<Opacity>(AId::StrokeOpacity)
         .unwrap_or(Opacity::ONE);
     if stroke_opacity.get() != 0.0 {
-        omissions.merge(resolution.omissions);
+        omissions.merge(&resolution.omissions);
     }
     let (paint, context_element) = paint?;
 
@@ -200,12 +200,12 @@ fn convert_paint(
         svgtypes::Paint::Inherit => None, // already resolved by svgtree
         svgtypes::Paint::ContextFill => {
             let context = state.context_element.as_ref()?;
-            resolution.omissions.merge(context.fill_omissions);
+            resolution.omissions.merge(&context.fill_omissions);
             context.fill.clone().map(|f| (f.paint, f.context_element))
         }
         svgtypes::Paint::ContextStroke => {
             let context = state.context_element.as_ref()?;
-            resolution.omissions.merge(context.stroke_omissions);
+            resolution.omissions.merge(&context.stroke_omissions);
             context.stroke.clone().map(|s| (s.paint, s.context_element))
         }
         svgtypes::Paint::CurrentColor => {

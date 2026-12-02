@@ -1,3 +1,4 @@
+import { callWasm } from "./binding-error.js";
 import { currentRuntimeState, encodeOptions, getMerman } from "./runtime-core.js";
 import { type MermanRuntimeState, withMermanRuntimeState } from "./runtime-state.js";
 import { encodeJsonInput } from "./json-input.js";
@@ -17,7 +18,7 @@ export function createRenderSession(options: RenderSessionOptions = {}): Browser
   const RenderSession = getMerman().RenderSession;
   if (!RenderSession) throw new Error("Merman createRenderSession() is not available in this artifact.");
   const packs = options.iconPacks ?? [];
-  const native = new RenderSession(encodeJsonInput(packs, "icon packs"));
+  const native = callWasm(() => new RenderSession(encodeJsonInput(packs, "icon packs")));
   return new BrowserRenderSessionImpl(native, state);
 }
 
@@ -61,7 +62,7 @@ class BrowserRenderSessionImpl implements BrowserRenderSession {
     if (!native) return;
     this.native = null;
     if (this.activeCalls > 0) this.pendingFree = native;
-    else withMermanRuntimeState(this.runtimeState, () => native.free());
+    else withMermanRuntimeState(this.runtimeState, () => callWasm(() => native.free()));
   }
 
   private withNative<T>(run: (native: WasmRenderSessionBinding) => T): T {
@@ -69,13 +70,13 @@ class BrowserRenderSessionImpl implements BrowserRenderSession {
     if (!native) throw new Error("Merman render session is disposed.");
     this.activeCalls++;
     try {
-      return withMermanRuntimeState(this.runtimeState, () => run(native));
+      return withMermanRuntimeState(this.runtimeState, () => callWasm(() => run(native)));
     } finally {
       this.activeCalls--;
       if (this.activeCalls === 0 && this.pendingFree) {
         const retired = this.pendingFree;
         this.pendingFree = null;
-        withMermanRuntimeState(this.runtimeState, () => retired.free());
+        withMermanRuntimeState(this.runtimeState, () => callWasm(() => retired.free()));
       }
     }
   }

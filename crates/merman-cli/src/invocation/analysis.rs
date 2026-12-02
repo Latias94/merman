@@ -6,11 +6,17 @@ pub(super) fn normalize_rustdoc(args: RustdocArgs) -> Result<ResolvedRustdoc, Cl
         RustdocCommand::Build(args) => (RustdocAction::Build, args),
         RustdocCommand::Check(args) => (RustdocAction::Check, args),
     };
+    let resources = resolve_resource_policy(args.resources)?;
+    #[cfg(feature = "parallel-markdown")]
+    let jobs = resolve_parallel_jobs(args.jobs, &resources)?;
+    #[cfg(not(feature = "parallel-markdown"))]
+    let jobs = 1;
     Ok(ResolvedRustdoc {
         action,
+        jobs,
         quiet: args.quiet,
         operation_timeout: args.operation.timeout_ms.map(Duration::from_millis),
-        resources: resolve_resource_policy(ResourceCliArgs::default())?,
+        resources,
         config: ResolvedRustdocConfig::Requested(args.config),
     })
 }

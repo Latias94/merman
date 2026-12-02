@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type KeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent,
   type ReactNode,
@@ -23,10 +24,7 @@ import type { MermaidCanvasTone } from "@/src/lib/mermaid-canvas-tone";
 import type { SvgPresentationMode } from "@/src/lib/svg-presentation";
 import type { NavigableInlineSvg } from "@/src/runtime/render-artifact";
 
-interface Point {
-  readonly x: number;
-  readonly y: number;
-}
+import { positionAfterZoom, wheelDeltaPixels, type Point } from "@/src/lib/svg-viewport-transform";
 
 interface FitGeometry {
   readonly centerOffset: Point;
@@ -55,7 +53,15 @@ interface ViewportCommands {
   zoomOut(): void;
 }
 
+interface ManualViewport {
+  readonly documentRevision: number;
+  readonly position: Point;
+  readonly zoom: number;
+  readonly fitZoom: number;
+}
+
 class SvgViewportControllerImpl implements SvgViewportController {
+  manualView: ManualViewport | null = null;
   readonly [SVG_VIEWPORT_CONTROLLER] = true;
   readonly fitToView = () => this.owner?.commands.fitToView();
   readonly reset = () => this.owner?.commands.reset();
@@ -141,7 +147,7 @@ interface ViewportState {
   readonly pointers: Map<number, Point>;
   autoFit: boolean;
   fitZoom: number;
-  fittedPreview: PreparedSvgPreview | null;
+  sizedPreview: PreparedSvgPreview | null;
   gesture: Gesture;
   position: Point;
   promotedAnchorGesture: boolean;
@@ -188,6 +194,8 @@ interface SvgViewportProps {
   artifact: NavigableInlineSvg | null;
   canvasTone: MermaidCanvasTone;
   presentationKey: number | null;
+  documentRevision?: number;
+  label?: string;
   controller: SvgViewportController;
   empty?: ReactNode;
   navigationEnabled?: boolean;
@@ -206,6 +214,8 @@ export function SvgViewport({
   artifact,
   canvasTone,
   presentationKey,
+  documentRevision,
+  label,
   controller,
   empty,
   navigationEnabled = true,
@@ -259,7 +269,7 @@ export function SvgViewport({
     anchorPointers: new Set(),
     autoFit: true,
     fitZoom: 1,
-    fittedPreview: null,
+    sizedPreview: null,
     gesture: { kind: "idle" },
     pointers: new Map(),
     position: { x: 0, y: 0 },
@@ -280,8 +290,8 @@ export function SvgViewport({
     const positionLayer = positionLayerRef.current;
     const scaleLayer = scaleLayerRef.current;
     const container = containerRef.current;
-    const hasCurrentFit = state.fittedPreview === previewRef.current;
-    const contentScale = hasCurrentFit
+    const hasCurrentSize = state.sizedPreview === previewRef.current;
+    const contentScale = hasCurrentSize
       ? state.zoom / state.scaleBaseZoom
       : 1;
     const positionX = Math.round(state.position.x);
@@ -452,18 +462,7 @@ export function SvgViewport({
         availableSvgHeight / fitGeometry.dimensions.height
       );
       if (!isPositiveFinite(nextZoom)) return false;
-      if (currentPreview.rootSizing === "responsive") {
-        scaleBaseZoom = resolveResponsiveSvgBaseZoom(
-          intrinsicSize,
-          nextZoom
-        );
-        shadowHost.style.width = `${intrinsicSize.width * scaleBaseZoom}px`;
-        shadowHost.style.height = `${intrinsicSize.height * scaleBaseZoom}px`;
-      } else {
-        shadowHost.style.width = `${intrinsicSize.width}px`;
-        shadowHost.style.height = `${intrinsicSize.height}px`;
-        scaleBaseZoom = 1;
-      }
+      scaleBaseZoom = sizeSvgHost(shadowHost, currentPreview, nextZoom);
     } else {
       shadowHost.style.removeProperty("width");
       shadowHost.style.removeProperty("height");
@@ -482,7 +481,7 @@ export function SvgViewport({
     const state = stateRef.current;
     state.autoFit = true;
     state.fitZoom = nextZoom;
-    state.fittedPreview = currentPreview;
+    state.sizedPreview = currentPreview;
     state.position = {
       x: -centerOffset.x * nextZoom,
       y: -centerOffset.y * nextZoom,
@@ -508,10 +507,14 @@ export function SvgViewport({
   }, []);
 
   const zoomBy = useCallback(
-    (factor: number) => {
+    (factor: number, anchor?: Point) => {
       disableAutoFit();
       const state = stateRef.current;
-      state.zoom = clampZoom(state.zoom * factor, state.fitZoom);
+      const nextZoom = clampZoom(state.zoom * factor, state.fitZoom);
+      if (anchor) {
+        state.position = positionAfterZoom(state.position, anchor, anchor, nextZoom / state.zoom);
+      }
+      state.zoom = nextZoom;
       scheduleTransform();
     },
     [disableAutoFit, scheduleTransform]
@@ -544,11 +547,16 @@ export function SvgViewport({
   useEffect(() => {
     const host = shadowHostRef.current;
     const state = stateRef.current;
+    const owner = internalController(controller);
+    const manual = owner.manualView?.documentRevision === documentRevision ? owner.manualView : null;
     presentedRef.current = null;
     cancelGesture(true);
-    state.autoFit = true;
-    state.fittedPreview = null;
-    state.position = { x: 0, y: 0 };
+    cancelScheduledFrame(fitFrameRef);
+    state.autoFit = manual === null;
+    state.sizedPreview = null;
+    state.position = manual?.position ?? { x: 0, y: 0 };
+    state.zoom = manual?.zoom ?? 1;
+    state.fitZoom = manual?.fitZoom ?? 1;
     if (host) {
       host.style.removeProperty("width");
       host.style.removeProperty("height");
@@ -590,16 +598,28 @@ export function SvgViewport({
       preview,
       root,
     };
-    scheduleFit();
+    if (state.autoFit) {
+      scheduleFit();
+    } else {
+      state.scaleBaseZoom = sizeSvgHost(host, preview, state.fitZoom);
+      state.sizedPreview = preview;
+      schedulePresentationReady();
+    }
 
     return () => {
+      owner.manualView = documentRevision === undefined || state.autoFit ? null : {
+        documentRevision,
+        position: state.position,
+        zoom: state.zoom,
+        fitZoom: state.fitZoom,
+      };
       const mounted = mountedPresentationRef.current;
       if (mounted?.preview === preview && mounted.root === root) {
         mountedPresentationRef.current = null;
       }
       cleanupMountedNode();
     };
-  }, [cancelGesture, preview, scheduleFit, scheduleTransform]);
+  }, [cancelGesture, controller, documentRevision, preview, scheduleFit, schedulePresentationReady, scheduleTransform]);
 
   useLayoutEffect(() => {
     const root = mountedPresentationRef.current?.root;
@@ -868,14 +888,7 @@ export function SvgViewport({
           x: midpoint.x - gesture.containerCenter.x,
           y: midpoint.y - gesture.containerCenter.y,
         };
-        state.position = {
-          x:
-            nextOffset.x -
-            (startOffset.x - gesture.startPosition.x) * zoomRatio,
-          y:
-            nextOffset.y -
-            (startOffset.y - gesture.startPosition.y) * zoomRatio,
-        };
+        state.position = positionAfterZoom(gesture.startPosition, startOffset, nextOffset, zoomRatio);
         state.zoom = nextZoom;
       }
       scheduleTransform();
@@ -899,17 +912,19 @@ export function SvgViewport({
 
   const handleWheel = useCallback(
     (event: globalThis.WheelEvent) => {
-      if (interactionMode === "embedded" && !event.ctrlKey && !event.metaKey) return;
+      const container = containerRef.current;
+      if (!container || !previewRef.current ||
+        (interactionMode === "embedded" && !event.ctrlKey && !event.metaKey)) return;
+      const delta = wheelDeltaPixels(event.deltaMode, event.deltaY, container.clientHeight);
+      if (delta === 0 || !Number.isFinite(delta)) return;
       event.preventDefault();
-      disableAutoFit();
-      const state = stateRef.current;
-      state.zoom = clampZoom(
-        state.zoom * Math.exp(-event.deltaY * 0.001),
-        state.fitZoom
-      );
-      scheduleTransform();
+      const center = elementCenter(container);
+      zoomBy(Math.exp(-delta * 0.001), {
+        x: event.clientX - center.x,
+        y: event.clientY - center.y,
+      });
     },
-    [disableAutoFit, interactionMode, scheduleTransform]
+    [interactionMode, zoomBy]
   );
 
   useEffect(() => {
@@ -919,10 +934,38 @@ export function SvgViewport({
     return () => container.removeEventListener("wheel", handleWheel);
   }, [handleWheel]);
 
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!preview || event.target !== event.currentTarget || event.altKey || event.ctrlKey || event.metaKey) return;
+    switch (event.key) {
+      case "+":
+      case "=": zoomBy(1.2); break;
+      case "-": zoomBy(1 / 1.2); break;
+      case "0": reset(); break;
+      case "ArrowLeft": panBy(-32, 0); break;
+      case "ArrowRight": panBy(32, 0); break;
+      case "ArrowUp": panBy(0, -32); break;
+      case "ArrowDown": panBy(0, 32); break;
+      default: return;
+    }
+    event.preventDefault();
+  };
+
+  function panBy(x: number, y: number): void {
+    disableAutoFit();
+    const state = stateRef.current;
+    state.position = { x: state.position.x + x, y: state.position.y + y };
+    scheduleTransform();
+  }
+
   return (
     <div
       ref={containerRef}
-      className="preview-canvas relative h-full w-full cursor-grab select-none overflow-hidden"
+      className="preview-canvas relative h-full w-full cursor-grab select-none overflow-hidden focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+      role={label ? "group" : undefined}
+      aria-label={label}
+      aria-keyshortcuts={preview ? "+ = - 0 ArrowLeft ArrowRight ArrowUp ArrowDown" : undefined}
+      tabIndex={0}
+      onKeyDown={handleKeyDown}
       style={{ touchAction: interactionMode === "embedded" ? "pan-y pinch-zoom" : "none" }}
       data-dragging="false"
       data-auto-fit="true"
@@ -1212,6 +1255,15 @@ function transformSvgPoint(matrix: DOMMatrix, x: number, y: number): Point {
     x: matrix.a * x + matrix.c * y + matrix.e,
     y: matrix.b * x + matrix.d * y + matrix.f,
   };
+}
+
+function sizeSvgHost(host: HTMLElement, preview: PreparedSvgPreview, zoom: number): number {
+  const size = preview.dimensions;
+  if (!size) return 1;
+  const base = preview.rootSizing === "responsive" ? resolveResponsiveSvgBaseZoom(size, zoom) : 1;
+  host.style.width = `${size.width * base}px`;
+  host.style.height = `${size.height * base}px`;
+  return base;
 }
 
 function resolveResponsiveSvgBaseZoom(

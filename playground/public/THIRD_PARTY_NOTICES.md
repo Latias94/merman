@@ -163,7 +163,7 @@ The ASCII renderer uses this implementation as a behavior and presentation refer
 - Relationship: `behavior-reference`
 - License expression: `MIT`
 - Artifact scopes: `ascii-render`, `sdk-native-full`, `sdk-native-math`, `sdk-native-standard`, `source-archive`, `web-ascii`, `web-full`
-- Local evidence: `crates/merman-ascii`
+- Local evidence: `crates/merman-ascii`, `crates/merman-ascii-core`, `crates/merman-ascii-graph`, `crates/merman-ascii-sequence`, `crates/merman-ascii-structured`
 - Legal files:
   - [`THIRD_PARTY_LICENSES/beautiful-mermaid/LICENSE`](THIRD_PARTY_LICENSES/beautiful-mermaid/LICENSE) (license, SHA-256 `f05f5a4009eae7fadfd4a55f77ffe10948f621982d56076667e68afbb54de894`)
 
@@ -422,7 +422,7 @@ Grok's Apache-2.0 terminal Mermaid module is a behavior and presentation referen
 - Relationship: `behavior-reference`
 - License expression: `Apache-2.0`
 - Artifact scopes: `ascii-render`, `sdk-native-full`, `sdk-native-math`, `sdk-native-standard`, `source-archive`, `web-ascii`, `web-full`
-- Local evidence: `crates/merman-ascii`
+- Local evidence: `crates/merman-ascii`, `crates/merman-ascii-core`, `crates/merman-ascii-graph`, `crates/merman-ascii-sequence`, `crates/merman-ascii-structured`
 - Legal files:
   - [`THIRD_PARTY_LICENSES/grok-build/LICENSE`](THIRD_PARTY_LICENSES/grok-build/LICENSE) (license, SHA-256 `116f7778b9802e569b7fa3a532b17bd80eb13c67837def01eed093d4ea472f28`)
 
@@ -555,7 +555,7 @@ The ASCII renderer translates algorithms and retains a documented set of copied 
 - Relationship: `fixtures`, `modified`, `translated`
 - License expression: `MIT`
 - Artifact scopes: `ascii-render`, `sdk-native-full`, `sdk-native-math`, `sdk-native-standard`, `source-archive`, `web-ascii`, `web-full`
-- Local evidence: `crates/merman-ascii`, `crates/merman-ascii/tests/testdata/mermaid-ascii`
+- Local evidence: `crates/merman-ascii`, `crates/merman-ascii-core`, `crates/merman-ascii-graph`, `crates/merman-ascii-sequence`, `crates/merman-ascii-structured`, `crates/merman-ascii/tests/testdata/mermaid-ascii`
 - Legal files:
   - [`THIRD_PARTY_LICENSES/mermaid-ascii/LICENSE`](THIRD_PARTY_LICENSES/mermaid-ascii/LICENSE) (license, SHA-256 `2568bfc33918af28d45f8ba672c93c8fbdcdfbc430b8ba86228b8ea1c2469b31`)
 
@@ -571,7 +571,7 @@ This Rust renderer is retained as an ASCII and headless rendering behavior refer
 - Relationship: `behavior-reference`
 - License expression: `MIT`
 - Artifact scopes: `ascii-render`, `sdk-native-full`, `sdk-native-math`, `sdk-native-standard`, `source-archive`, `web-ascii`, `web-full`
-- Local evidence: `crates/merman-ascii`
+- Local evidence: `crates/merman-ascii`, `crates/merman-ascii-core`, `crates/merman-ascii-graph`, `crates/merman-ascii-sequence`, `crates/merman-ascii-structured`
 - Legal files:
   - [`THIRD_PARTY_LICENSES/mermaid-rs-renderer/LICENSE`](THIRD_PARTY_LICENSES/mermaid-rs-renderer/LICENSE) (license, SHA-256 `57ed7943c34463678a150769d4a4f6c95d2a190fe2c1977f74bc883492c94b86`)
 

@@ -27,8 +27,8 @@ pub enum ExportError {
     NativeFont(#[from] NativeFontError),
     #[error(transparent)]
     Cancelled(#[from] OperationCancelled),
-    #[error("failed to parse SVG")]
-    SvgParse,
+    #[error("failed to parse SVG: {0}")]
+    SvgParse(String),
     #[error("failed to set SVG Document size from tree")]
     SvgDocSize,
     #[error("failed to allocate pixmap for raster rendering")]
@@ -37,18 +37,18 @@ pub enum ExportError {
     InvalidScale,
     #[error("invalid SVG export sizing option: {0}")]
     InvalidSizing(&'static str),
-    #[error("failed to encode PNG")]
-    PngEncode,
-    #[error("invalid raster matte color")]
+    #[error("failed to encode PNG: {0}")]
+    PngEncode(String),
+    #[error("invalid raster background color")]
     InvalidRasterMatte,
-    #[error("JPG rendering requires an opaque matte color (e.g. white)")]
+    #[error("JPG rendering requires an opaque background color (e.g. white)")]
     JpegOpaqueMatteRequired,
-    #[error("failed to encode JPG")]
-    JpegEncode,
+    #[error("failed to encode JPG: {0}")]
+    JpegEncode(String),
     #[error("JPG dimensions exceed the 65535-pixel encoder limit")]
     JpegDimensionLimit,
-    #[error("failed to convert SVG to PDF")]
-    PdfConvert,
+    #[error("failed to convert SVG to PDF: {0}")]
+    PdfConvert(String),
     #[error("invalid PDF page paint color")]
     InvalidPdfPagePaint,
     #[error("retained font catalog and host font-source policy have no usable source")]
@@ -106,6 +106,8 @@ pub struct ExportResourceLimitDetails {
     pub actual: u64,
     pub max: u64,
     pub cause: ExportResourceLimitCause,
+    #[doc(hidden)]
+    pub detail_resource: Option<&'static str>,
 }
 
 /// Stable reason for an export resource rejection.
@@ -116,7 +118,96 @@ pub enum ExportResourceLimitCause {
     ArithmeticOverflow,
 }
 
+const MAX_BACKEND_CAUSE_BYTES: usize = 4 * 1024;
+const BACKEND_CAUSE_ELLIPSIS: &str = "...";
+
+fn is_unsafe_terminal_char(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{061C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
+struct BoundedSanitizingWriter {
+    out: String,
+    truncated: bool,
+}
+
+impl BoundedSanitizingWriter {
+    fn new() -> Self {
+        Self {
+            out: String::new(),
+            truncated: false,
+        }
+    }
+
+    fn push_bounded(&mut self, piece: &str) -> std::fmt::Result {
+        if self.truncated {
+            return Err(std::fmt::Error);
+        }
+        if self.out.len().saturating_add(piece.len()) > MAX_BACKEND_CAUSE_BYTES {
+            while self.out.len().saturating_add(BACKEND_CAUSE_ELLIPSIS.len())
+                > MAX_BACKEND_CAUSE_BYTES
+            {
+                if self.out.pop().is_none() {
+                    break;
+                }
+            }
+            self.out.push_str(BACKEND_CAUSE_ELLIPSIS);
+            self.truncated = true;
+            return Err(std::fmt::Error);
+        }
+        self.out.push_str(piece);
+        Ok(())
+    }
+}
+
+impl std::fmt::Write for BoundedSanitizingWriter {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let mut utf8_buf = [0_u8; 4];
+        let mut escaped_buf = [0_u8; 16];
+        for ch in s.chars() {
+            if is_unsafe_terminal_char(ch) {
+                let mut len = 0;
+                for escaped in ch.escape_default() {
+                    let encoded = escaped.encode_utf8(&mut utf8_buf);
+                    let end = len + encoded.len();
+                    if end <= escaped_buf.len() {
+                        escaped_buf[len..end].copy_from_slice(encoded.as_bytes());
+                        len = end;
+                    }
+                }
+                let piece = std::str::from_utf8(&escaped_buf[..len]).unwrap_or("?");
+                self.push_bounded(piece)?;
+            } else {
+                let piece = ch.encode_utf8(&mut utf8_buf);
+                self.push_bounded(piece)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn sanitized_backend_cause(error: impl std::fmt::Display) -> String {
+    use std::fmt::Write as _;
+
+    let mut writer = BoundedSanitizingWriter::new();
+    let _ = write!(&mut writer, "{error}");
+    writer.out
+}
+
 impl ExportError {
+    pub(crate) fn svg_parse(error: impl std::fmt::Display) -> Self {
+        Self::SvgParse(sanitized_backend_cause(error))
+    }
+
     /// Returns transport-neutral resource metadata without exposing exporter-internal field names.
     #[must_use]
     pub fn resource_limit_details(&self) -> Option<ExportResourceLimitDetails> {
@@ -232,12 +323,20 @@ impl ExportError {
             }
             _ => return None,
         };
+        #[cfg(feature = "native-fonts")]
+        let detail_resource = match self {
+            Self::NativeFont(NativeFontError::Limit { resource, .. }) => Some(*resource),
+            _ => None,
+        };
+        #[cfg(not(feature = "native-fonts"))]
+        let detail_resource = None;
         Some(ExportResourceLimitDetails {
             limit_id,
             phase,
             actual,
             max,
             cause,
+            detail_resource,
         })
     }
 
@@ -271,6 +370,7 @@ fn operation_resource_limit_details(
             actual: error.consumed.saturating_add(error.requested),
             max: error.limit,
             cause: ExportResourceLimitCause::Ceiling,
+            detail_resource: None,
         }),
         OperationLedgerError::ArithmeticOverflow {
             id,
@@ -284,6 +384,7 @@ fn operation_resource_limit_details(
             actual: *actual,
             max: *maximum,
             cause: ExportResourceLimitCause::ArithmeticOverflow,
+            detail_resource: None,
         }),
     }
 }
@@ -460,6 +561,23 @@ where
 {
     export_checkpoint(control)?;
     settle_export_result(control, job(control))
+}
+
+#[cfg(test)]
+mod cause_sanitization_tests {
+    use super::*;
+
+    #[test]
+    fn sanitized_backend_cause_escapes_controls_bidi_and_bounds_multibyte_output() {
+        let raw = "line1\n\x1b[31mred\u{202e}txt — 中文";
+        let sanitized = sanitized_backend_cause(raw);
+        assert_eq!(sanitized, r"line1\n\u{1b}[31mred\u{202e}txt — 中文");
+
+        let huge = "中".repeat(MAX_BACKEND_CAUSE_BYTES);
+        let bounded = sanitized_backend_cause(huge);
+        assert!(bounded.len() <= MAX_BACKEND_CAUSE_BYTES);
+        assert!(bounded.ends_with(BACKEND_CAUSE_ELLIPSIS));
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

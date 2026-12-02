@@ -11,10 +11,6 @@ import type {
 } from "./public-types.js";
 
 type WorkerGlobalScopeConstructor = new (...args: never[]) => object;
-type ServerProcess = {
-  release?: { name?: unknown };
-  versions?: { node?: unknown };
-};
 type RuntimeFunction = (...args: any[]) => unknown;
 type SurfaceImplementation = Record<string, RuntimeFunction>;
 
@@ -25,28 +21,18 @@ type SurfaceImplementation = Record<string, RuntimeFunction>;
 /// before a caller-supplied loader so a custom WASM source cannot turn a browser package into an
 /// undocumented server transport.
 export function assertBrowserRuntime(): void {
-  const processLike = (
-    globalThis as typeof globalThis & { process?: ServerProcess }
-  ).process;
-  const isNodeRuntime =
-    processLike?.release?.name === "node" &&
-    typeof processLike.versions?.node === "string";
-  const isDenoRuntime = "Deno" in globalThis;
-  const isBunRuntime = "Bun" in globalThis;
-  if (isNodeRuntime || isDenoRuntime || isBunRuntime) {
-    throw new Error(
-      "Merman browser packages require a browser main-thread or Web Worker realm. Use a native or Node transport for SSR and server runtimes.",
-    );
-  }
+  const isElectronRenderer = (
+    globalThis as typeof globalThis & { process?: { type?: unknown } }
+  ).process?.type === "renderer";
   const isBrowserWindow = typeof window !== "undefined" && typeof document !== "undefined";
   const workerGlobalScope = (
     globalThis as typeof globalThis & { WorkerGlobalScope?: WorkerGlobalScopeConstructor }
   ).WorkerGlobalScope;
   const isBrowserWorker =
     typeof workerGlobalScope === "function" && globalThis instanceof workerGlobalScope;
-  if (!isBrowserWindow && !isBrowserWorker) {
+  if (!isBrowserWindow && !isElectronRenderer && !isBrowserWorker) {
     throw new Error(
-      "Merman browser packages require a browser main-thread or Web Worker realm. Use a native or Node transport for SSR and Node.js.",
+      "Merman browser packages require a browser main-thread or Web Worker realm. Use a native or Node transport for SSR and server runtimes.",
     );
   }
 }

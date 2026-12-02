@@ -67,7 +67,7 @@ and the resource/encoding tests; they are not open work requiring another output
 When a gap is implemented:
 
 - update the relevant support matrix first;
-- update `crates/merman-ascii/src/capability.rs` when the public support level, limits, or evidence story changes;
+- update `crates/merman-ascii-core/src/capability.rs` (and `crates/merman-ascii/src/capability.rs` when facade rows change) when the public support level, limits, or evidence story changes;
 - add or update tests named in the validation gate;
 - record the closing workstream or commit in this registry;
 - remove the gap only when shipped behavior is documented elsewhere.

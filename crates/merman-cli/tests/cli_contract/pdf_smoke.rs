@@ -37,6 +37,29 @@ fn cli_renders_pdf_smoke() {
 }
 
 #[test]
+fn constrained_pdf_filters_suggest_scoped_override_flags() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><filter id="blur"><feGaussianBlur stdDeviation="2"/></filter></defs><rect x="10" y="10" width="80" height="80" filter="url(#blur)"/></svg>"##;
+    let args = [
+        "render",
+        "-",
+        "--input-kind=svg",
+        "--format=pdf",
+        "--pdf-max-filter-image-pixels=1000",
+    ];
+    let output = super::support::run_with_stdin(&args, svg);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(output.stdout.starts_with(b"%PDF-"));
+    for text in [
+        "PDF filter sampling was constrained",
+        "--pdf-max-filter-image-pixels",
+        "--pdf-filter-images-unbounded",
+    ] {
+        assert!(stderr.contains(text), "{stderr}");
+    }
+}
+
+#[test]
 fn cli_renders_pdf_with_default_out_path_for_file_input() {
     let root = repo_root();
     let fixture = root.join("fixtures").join("flowchart").join("basic.mmd");

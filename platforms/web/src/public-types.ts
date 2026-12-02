@@ -205,7 +205,7 @@ export interface MermaidSiteConfig {
   secure?: never;
 }
 
-export interface AnalysisBindingOptions {
+interface AnalysisBindingFields {
   fixed_today?: string | null;
   /** Exact host-supplied Unix milliseconds; mutually exclusive with a non-null fixed_today. */
   fixed_unix_millis?: number | null;
@@ -233,7 +233,7 @@ export interface EditorResourceOptions {
 }
 
 export type EditorAnalysisBindingOptions = Omit<
-  AnalysisBindingOptions,
+  AnalysisBindingFields,
   "resources"
 > & {
   resources?: EditorResourceOptions;
@@ -243,28 +243,28 @@ interface BindingVersionOptions {
   version?: typeof BINDING_OPTIONS_SCHEMA_VERSION;
 }
 
-type NoDirectAnalysisBindingOptions<Options extends Omit<AnalysisBindingOptions, "resources">> = {
+type NoDirectAnalysisBindingOptions<Options extends Omit<AnalysisBindingFields, "resources">> = {
   [Property in keyof Options]?: never;
 };
 
-type DirectAnalysisBindingRoot<Options extends Omit<AnalysisBindingOptions, "resources">> = Options & {
+type DirectAnalysisBindingRoot<Options extends Omit<AnalysisBindingFields, "resources">> = Options & {
   analysis?: never;
   merman?: never;
 };
 
-type AnalysisWrappedBindingRoot<Options extends Omit<AnalysisBindingOptions, "resources">> =
+type AnalysisWrappedBindingRoot<Options extends Omit<AnalysisBindingFields, "resources">> =
   NoDirectAnalysisBindingOptions<Options> & {
   analysis: Options;
   merman?: never;
 };
 
-type MermanWrappedBindingRoot<Options extends Omit<AnalysisBindingOptions, "resources">> =
+type MermanWrappedBindingRoot<Options extends Omit<AnalysisBindingFields, "resources">> =
   NoDirectAnalysisBindingOptions<Options> & {
   analysis?: never;
   merman: Options;
 };
 
-type AnalysisBindingRoot<Options extends Omit<AnalysisBindingOptions, "resources">> =
+type AnalysisBindingRoot<Options extends Omit<AnalysisBindingFields, "resources">> =
   (
     | DirectAnalysisBindingRoot<Options>
     | AnalysisWrappedBindingRoot<Options>
@@ -278,25 +278,27 @@ interface CommonBindingFields {
   parse?: ParseOptions;
 }
 
-export type CommonBindingOptions = BindingVersionOptions &
-  AnalysisBindingRoot<AnalysisBindingOptions> &
-  CommonBindingFields;
+export type AnalysisBindingOptions = BindingVersionOptions &
+  AnalysisBindingRoot<AnalysisBindingFields>;
+
+export type CommonBindingOptions = AnalysisBindingOptions & CommonBindingFields;
 
 export type AsciiCharsetOption = "ascii" | "unicode";
 export type AsciiWidthProfileOption = "unicode" | "cjk";
 export type AsciiLayoutProfileOption = "canonical" | "compact" | "auto";
 export type AsciiGraphPresentationOption = AsciiGraphPresentation;
 export type AsciiOverflowOption = "allow" | "fallback" | "error";
+type AsciiDirectionKeyword =
+  | "lr" | "td" | "tb"
+  | "leftright" | "left-right" | "left_right"
+  | "topdown" | "top-down" | "top_down";
+
+/** Direction keywords are case-insensitive in the ASCII renderer. */
 export type AsciiDirectionOption =
-  | "lr"
+  | AsciiDirectionKeyword
+  | Uppercase<AsciiDirectionKeyword>
   | "leftRight"
-  | "left-right"
-  | "left_right"
-  | "td"
-  | "tb"
-  | "topDown"
-  | "top-down"
-  | "top_down";
+  | "topDown";
 export type AsciiColorModeOption =
   | "plain"
   | "none"
@@ -863,6 +865,7 @@ export interface AsciiRenderMetadata extends BindingOperationMetadata {
   operation_id: "ascii";
   media_type: "text/plain; charset=utf-8";
   output_plan: AsciiOutputPlan;
+  theme_outcome?: ThemeOutcome;
 }
 
 export interface AsciiRenderResult {

@@ -34,7 +34,7 @@ pub(super) fn write_if_c4(
     lines.admit_node(0)?;
     let identities = Identities::new(model, lines)?;
 
-    let known_view = crate::c4::view_name(&model.c4_type);
+    let known_view = merman_ascii_graph::c4_view_name(&model.c4_type);
     if let Some(view) = known_view {
         let mut record = RecordWriter::new(lines)?;
         record.plain("C4 view=")?;

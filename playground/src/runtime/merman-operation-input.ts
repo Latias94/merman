@@ -20,6 +20,7 @@ import { parseThemeDocument } from "../themes/v2.ts";
 
 export const MERMAN_SVG_PIPELINES = [
   "parity",
+  "static",
   "readable",
   "resvg-safe",
 ] as const;

@@ -1071,6 +1071,8 @@ fn font_argument_conflicts_precede_input_and_theme_acquisition() {
                 "missing.mmd",
                 "--format",
                 "png",
+                "--font-measurement",
+                "native",
                 "--css-file",
                 "missing.css",
             ],

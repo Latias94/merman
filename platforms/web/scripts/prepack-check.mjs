@@ -144,8 +144,9 @@ export function assertPackageManifest(descriptor, manifest) {
   if (!rootExport || typeof rootExport !== "object" || Array.isArray(rootExport)) {
     throw new Error(`${descriptor.name} package-root export must be an object.`);
   }
-  if (JSON.stringify(Object.keys(rootExport).sort()) !== JSON.stringify(["import", "types"])) {
-    throw new Error(`${descriptor.name} package-root export must contain only import and types.`);
+  const [first, second, ...extraConditions] = Object.keys(rootExport);
+  if (first !== "types" || second !== "import" || extraConditions.length > 0) {
+    throw new Error(`${descriptor.name} package-root export must list types before import.`);
   }
   if (rootExport.import !== entryJavaScript || rootExport.types !== entryTypes) {
     throw new Error(`${descriptor.name} package-root export must point at its own package entry.`);

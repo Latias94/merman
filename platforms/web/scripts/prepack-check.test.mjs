@@ -3,6 +3,7 @@ import {
   cpSync,
   mkdtempSync,
   mkdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -18,6 +19,7 @@ import {
 } from "./prepack-check.mjs";
 import { npmPackRecord } from "../../../scripts/npm-command.mjs";
 import { legalProjectionForArtifactProfile } from "./legal-projection.mjs";
+import { webPackages } from "./surface-manifest.mjs";
 import {
   WASM_RUNTIME_TOP_LEVEL_FILES,
   packageDistFileRecords,
@@ -134,8 +136,8 @@ test("package manifest closes npm files and lifecycle hooks", () => {
     types: "./dist/package-entries/analysis.d.ts",
     exports: {
       ".": {
-        import: "./dist/package-entries/analysis.js",
         types: "./dist/package-entries/analysis.d.ts",
+        import: "./dist/package-entries/analysis.js",
       },
       "./wasm": "./artifacts/wasm/merman_wasm_bg.wasm",
     },
@@ -144,6 +146,15 @@ test("package manifest closes npm files and lifecycle hooks", () => {
   };
 
   assert.doesNotThrow(() => assertPackageManifest(descriptor, manifest));
+  assert.throws(
+    () => assertPackageManifest(descriptor, {
+      ...manifest, exports: {
+        ...manifest.exports,
+        ".": { import: manifest.main, types: manifest.types },
+      },
+    }),
+    /must list types before import/,
+  );
   assert.throws(
     () => assertPackageManifest(descriptor, {
       ...manifest, exports: { ...manifest.exports, "./wasm": "./foreign.wasm" },
@@ -170,6 +181,20 @@ test("package manifest closes npm files and lifecycle hooks", () => {
     () => assertPackageManifest(descriptor, { ...manifest, bundleDependencies: ["unexpected"] }),
     /must not declare bundled npm dependencies/,
   );
+});
+
+test("all browser package exports resolve declarations before runtime conditions", () => {
+  assert.equal(webPackages.length, 5);
+  for (const descriptor of webPackages) {
+    const manifest = JSON.parse(readFileSync(new URL(`../${descriptor.package_dir}/package.json`, import.meta.url), "utf8"));
+    assertPackageManifest(descriptor, manifest);
+    assert.equal(manifest.sideEffects, false);
+    for (const conditions of Object.values(manifest.exports)) {
+      if (typeof conditions !== "object" || conditions === null) continue;
+      const order = Object.keys(conditions);
+      assert.ok(order.includes("types") && order.indexOf("types") < order.indexOf("import"), manifest.name);
+    }
+  }
 });
 
 test("package legal material is exactly the artifact-profile closure", () => {

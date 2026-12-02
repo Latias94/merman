@@ -6,6 +6,7 @@
 pub struct NativeFontDiagnostics {
     identity: String,
     selected_faces: Vec<String>,
+    measurement_fallback_reason: Option<String>,
 }
 
 #[cfg(feature = "native-fonts")]
@@ -21,6 +22,11 @@ impl NativeFontDiagnostics {
     /// Compare indices across layout and painting only when both use the same font bytes.
     pub fn selected_faces(&self) -> &[String] {
         &self.selected_faces
+    }
+
+    /// Explains why an automatic native font selection used deterministic layout.
+    pub fn measurement_fallback_reason(&self) -> Option<&str> {
+        self.measurement_fallback_reason.as_deref()
     }
 }
 
@@ -62,10 +68,12 @@ impl RenderEvidence {
     pub(super) fn with_native_font_diagnostics(
         mut self,
         context: Option<&merman_export::NativeFontContext>,
+        measurement_fallback_reason: Option<String>,
     ) -> Self {
         self.native_font_diagnostics = context.map(|context| NativeFontDiagnostics {
             identity: context.identity().to_owned(),
             selected_faces: context.selected_faces(),
+            measurement_fallback_reason,
         });
         self
     }
