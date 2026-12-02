@@ -150,6 +150,7 @@ Additional runtime optimizations for Rust, ELK, and Node:
 - **CLI & ASCII:** Preserved exit status `130` for SIGINT and requested cancellation (including during font loading), fixed theme path and output format resolution at invocation, fixed transaction comparison across short reads, and bounded ASCII fixed-width routing space. [#371](https://github.com/Latias94/merman/pull/371), [#429](https://github.com/Latias94/merman/pull/429), [#430](https://github.com/Latias94/merman/pull/430)
 - **Bindings, Typst, Playground & Nix:** Fixed Node JSON wire limit ordering and async option error rejection, preserved Typst contextual width and typography roles, fixed Playground WASM response handling, and validated Nix CLI package metadata and source filtering. [#387](https://github.com/Latias94/merman/pull/387), [#394](https://github.com/Latias94/merman/pull/394), [#429](https://github.com/Latias94/merman/pull/429), [#432](https://github.com/Latias94/merman/pull/432)
 - **Flowchart classes:** Fixed ordering of inline classnames and node shape data when declaring flowchart nodes, which was swapped compared to Mermaid.
+- **Flowchart labels:** Node labels, edge labels, and bracketed subgraph titles now accept a quoted string followed by plain text, matching Mermaid's concatenated `string` / `markdown` label. [#460](https://github.com/Latias94/merman/pull/460)
 
 ### Security
 

@@ -1348,7 +1348,7 @@ impl<'input> Lexer<'input> {
                 self.pos += self.input[self.pos..].chars().next()?.len_utf8();
             }
             let authored_title = &self.input[title_start..self.pos];
-            let (payload, kind) = match lex::parse_node_label_payload(authored_title) {
+            let title = match lex::parse_node_label_text(authored_title) {
                 Ok(parsed) => parsed,
                 Err(error) => {
                     return Some(Err(LexError::with_span(
@@ -1357,8 +1357,8 @@ impl<'input> Lexer<'input> {
                     )));
                 }
             };
-            raw_title = payload.to_string();
-            title_kind = kind;
+            raw_title = title.text;
+            title_kind = title.kind;
             if self.pos < self.input.len() && self.input.as_bytes()[self.pos] == b']' {
                 self.pos += 1;
             }
