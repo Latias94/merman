@@ -419,7 +419,7 @@ fn oversized_transaction_plan_fails_before_creating_transaction_evidence() {
 }
 
 #[test]
-fn journal_capacity_models_the_largest_platform_prior_encoding() {
+fn journal_capacity_models_prior_mode_and_installation_identity() {
     let target = RelativeTarget::from_components(
         vec![std::ffi::OsString::from("artifact.svg")],
         Path::new(TRANSACTION_DIR_NAME),
@@ -438,10 +438,15 @@ fn journal_capacity_models_the_largest_platform_prior_encoding() {
             target: target.clone(),
             prior,
             prior_mode,
+            installed_identity: None,
         }],
     };
     let mut maximum = state(PriorState::Unknown, None);
-    maximize_prior_encoding(&mut maximum.entries[0]);
+    maximize_entry_encoding(&mut maximum.entries[0]);
+    assert_eq!(
+        maximum.entries[0].installed_identity,
+        Some(FileIdentity::MAX_ENCODED)
+    );
     let maximum = maximum.encode(Path::new(TRANSACTION_DIR_NAME)).unwrap();
     #[cfg(unix)]
     let present_mode = Some(0o777);
@@ -828,6 +833,401 @@ fn content_pinned_backup_never_copies_beyond_the_approved_length() {
         std::fs::metadata(&manifest_path).unwrap().len(),
         approved.len() as u64 + 1024 * 1024
     );
+}
+
+#[test]
+fn cancellation_between_backup_chunks_discards_all_private_files() {
+    for pin_content in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let target = root.join("document.md");
+        let prior = vec![b'x'; BACKUP_CHUNK_BYTES * 3 + 1];
+        std::fs::write(&target, &prior).unwrap();
+        let generation = if pin_content {
+            content_pinned_generation(&target)
+        } else {
+            existing_generation(&target)
+        };
+        let relative = relative(&root, "document.md");
+        let mut staging = LockedRecoveredRoot::acquire(&root)
+            .unwrap()
+            .begin(
+                test_plan([TransactionEntryPlan::write(
+                    TransactionRole::Manifest,
+                    relative.clone(),
+                )
+                .expect_generation(generation)])
+                .unwrap(),
+            )
+            .unwrap();
+        staging.stage_bytes(&relative, b"replacement").unwrap();
+        let evidence = root.join(TRANSACTION_DIR_NAME);
+        let backup = evidence.join(backup_name(0));
+        let result = staging.ready_with_checkpoint(|| {
+            if let Ok(metadata) = std::fs::metadata(&backup)
+                && metadata.len() != 0
+            {
+                assert_eq!(metadata.len(), BACKUP_CHUNK_BYTES as u64);
+                return Err("cancelled after the first backup chunk");
+            }
+            Ok(())
+        });
+
+        assert!(matches!(
+            result,
+            Err(PreparationError::Control(
+                "cancelled after the first backup chunk"
+            ))
+        ));
+        assert!(!evidence.exists());
+        assert_eq!(read(&target), prior);
+        assert!(LockedRecoveredRoot::acquire(&root).is_ok());
+    }
+}
+
+#[test]
+fn identical_target_created_before_candidate_is_not_claimed_by_rollback() {
+    const STAGED: &[u8] = b"our manifest";
+    let temp = tempfile::tempdir().unwrap();
+    let target = temp.path().join(".merman-manifest.json");
+    let evidence = temp.path().join(TRANSACTION_DIR_NAME);
+    let put = evidence.join(put_name(0));
+    let identity = Arc::new(OnceLock::new());
+    let hook_target = target.clone();
+    let hook_identity = Arc::clone(&identity);
+    let hook = FnObserver::new(move |checkpoint| {
+        if checkpoint == (Checkpoint::CommitBefore { index: 0 }) {
+            assert!(!put.exists());
+            assert!(!hook_target.exists());
+            std::fs::write(&hook_target, STAGED)?;
+            hook_identity
+                .set(same_file::Handle::from_path(&hook_target)?)
+                .unwrap();
+        }
+        Ok(())
+    });
+    let manifest = relative(temp.path(), ".merman-manifest.json");
+    let mut staging = LockedRecoveredRoot::acquire(temp.path())
+        .unwrap()
+        .begin(
+            test_plan([
+                TransactionEntryPlan::write(TransactionRole::Manifest, manifest.clone())
+                    .expect_generation(TargetGeneration::Missing),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+    staging.stage_bytes(&manifest, STAGED).unwrap();
+
+    let error = staging
+        .ready()
+        .unwrap()
+        .with_observer(hook)
+        .commit()
+        .unwrap_err();
+    assert!(error.is_partial_publication(), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("matches neither retained generation"),
+        "{error}"
+    );
+    let (state, _) = load_journal_slots(&evidence).unwrap();
+    assert_eq!(state.entries[0].installed_identity, None);
+    assert_eq!(read(&target), STAGED);
+    assert!(LockedRecoveredRoot::acquire(temp.path()).is_err());
+    assert_eq!(read(&target), STAGED);
+    assert_eq!(
+        &same_file::Handle::from_path(&target).unwrap(),
+        identity.get().unwrap()
+    );
+    assert!(evidence.exists());
+}
+
+#[test]
+fn identical_replacement_of_a_published_missing_target_is_not_claimed() {
+    const STAGED: &[u8] = b"our manifest";
+    let temp = tempfile::tempdir().unwrap();
+    let target = temp.path().join(".merman-manifest.json");
+    let replacement = temp.path().join("concurrent");
+    let evidence = temp.path().join(TRANSACTION_DIR_NAME);
+    let put = evidence.join(put_name(0));
+    std::fs::write(&replacement, STAGED).unwrap();
+    let identity = same_file::Handle::from_path(&replacement).unwrap();
+    let hook_target = target.clone();
+    let hook = FnObserver::new(move |checkpoint| {
+        if checkpoint == (Checkpoint::CommitAfter { index: 0 }) {
+            assert!(!put.exists());
+            std::fs::rename(&replacement, &hook_target)?;
+        }
+        Ok(())
+    });
+    let manifest = relative(temp.path(), ".merman-manifest.json");
+    let mut staging = LockedRecoveredRoot::acquire(temp.path())
+        .unwrap()
+        .begin(
+            test_plan([TransactionEntryPlan::write(
+                TransactionRole::Manifest,
+                manifest.clone(),
+            )])
+            .unwrap(),
+        )
+        .unwrap();
+    staging.stage_bytes(&manifest, STAGED).unwrap();
+
+    let error = staging
+        .ready()
+        .unwrap()
+        .with_observer(hook)
+        .commit()
+        .unwrap_err();
+    assert!(error.is_partial_publication(), "{error}");
+    let (state, _) = load_journal_slots(&evidence).unwrap();
+    assert!(state.entries[0].installed_identity.is_some());
+    assert!(LockedRecoveredRoot::acquire(temp.path()).is_err());
+    assert_eq!(read(&target), STAGED);
+    assert_eq!(same_file::Handle::from_path(&target).unwrap(), identity);
+}
+
+#[test]
+fn missing_target_created_at_install_boundary_is_not_clobbered() {
+    const STAGED: &[u8] = b"our manifest";
+    for concurrent in [b"concurrent manifest".as_slice(), STAGED] {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join(".merman-manifest.json");
+        let identity = Arc::new(OnceLock::new());
+        let hook_target = target.clone();
+        let hook_identity = Arc::clone(&identity);
+        let hook = FnObserver::new(move |checkpoint| {
+            if checkpoint == (Checkpoint::ReplaceBoundary { index: 0 }) {
+                assert!(!hook_target.exists());
+                std::fs::write(&hook_target, concurrent)?;
+                hook_identity
+                    .set(same_file::Handle::from_path(&hook_target)?)
+                    .unwrap();
+            }
+            Ok(())
+        });
+        let manifest = relative(temp.path(), ".merman-manifest.json");
+        let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
+            .unwrap()
+            .begin(
+                test_plan([TransactionEntryPlan::write(
+                    TransactionRole::Manifest,
+                    manifest.clone(),
+                )
+                .expect_generation(TargetGeneration::Missing)])
+                .unwrap(),
+            )
+            .unwrap();
+        staging.stage_bytes(&manifest, STAGED).unwrap();
+
+        let error = staging.ready().unwrap().commit().unwrap_err();
+        assert!(matches!(error, TransactionError::PartialPublication { .. }));
+        assert!(
+            error
+                .to_string()
+                .contains("appeared during no-clobber install"),
+            "{error}"
+        );
+        assert_eq!(read(&target), concurrent);
+        assert!(LockedRecoveredRoot::acquire(temp.path()).is_err());
+        assert_eq!(read(&target), concurrent);
+        assert_eq!(
+            &same_file::Handle::from_path(&target).unwrap(),
+            identity.get().unwrap()
+        );
+    }
+}
+
+fn ready_to_delete_stale_artifact(root: &Path) -> ReadyTransaction {
+    let prior = root.join("stale.svg");
+    std::fs::write(&prior, b"old artifact").unwrap();
+    apply_ordinary_file_mode(&File::open(&prior).unwrap(), &prior, Some(0o644)).unwrap();
+    let manifest = relative(root, ".merman-manifest.json");
+    let mut staging = LockedRecoveredRoot::acquire(root)
+        .unwrap()
+        .begin(
+            test_plan([
+                TransactionEntryPlan::delete_artifact(relative(root, "stale.svg")),
+                TransactionEntryPlan::write(TransactionRole::Manifest, manifest.clone()),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+    staging.stage_bytes(&manifest, b"new manifest").unwrap();
+    staging.ready().unwrap()
+}
+
+#[test]
+fn restoring_a_deleted_target_does_not_clobber_a_concurrent_file() {
+    assert_restore_conflict_preserved(b"concurrent artifact", None);
+    #[cfg(unix)]
+    assert_restore_conflict_preserved(b"old artifact", Some(0o600));
+}
+
+fn assert_restore_conflict_preserved(concurrent: &'static [u8], mode: Option<u32>) {
+    let temp = tempfile::tempdir().unwrap();
+    let target = temp.path().join("stale.svg");
+    let evidence = temp.path().join(TRANSACTION_DIR_NAME);
+    let identity = Arc::new(OnceLock::new());
+    let hook_target = target.clone();
+    let hook_identity = Arc::clone(&identity);
+    let hook = FnObserver::new(move |checkpoint| {
+        match checkpoint {
+            Checkpoint::CommitBefore { index: 1 } => {
+                assert!(!hook_target.exists());
+                return Err(io::Error::other("roll back the stale deletion"));
+            }
+            Checkpoint::ReplaceBoundary { index: 0 } => {
+                assert!(!hook_target.exists());
+                std::fs::write(&hook_target, concurrent)?;
+                apply_ordinary_file_mode(&File::open(&hook_target)?, &hook_target, mode).unwrap();
+                hook_identity
+                    .set(same_file::Handle::from_path(&hook_target)?)
+                    .unwrap();
+            }
+            _ => {}
+        }
+        Ok(())
+    });
+
+    let error = ready_to_delete_stale_artifact(temp.path())
+        .with_observer(hook)
+        .commit()
+        .unwrap_err();
+    assert!(error.is_partial_publication(), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("appeared during no-clobber install"),
+        "{error}"
+    );
+    assert_eq!(read(&target), concurrent);
+    assert!(LockedRecoveredRoot::acquire(temp.path()).is_err());
+    assert_eq!(read(&target), concurrent);
+    if let Some(mode) = mode {
+        let metadata = std::fs::symlink_metadata(&target).unwrap();
+        assert_eq!(ordinary_file_mode(&target, &metadata).unwrap(), Some(mode));
+    }
+    assert_eq!(
+        &same_file::Handle::from_path(&target).unwrap(),
+        identity.get().unwrap()
+    );
+
+    drop(identity);
+    std::fs::remove_file(&target).unwrap();
+    drop(LockedRecoveredRoot::acquire(temp.path()).unwrap());
+    assert_eq!(read(&target), b"old artifact");
+    assert!(!evidence.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupted_no_clobber_link_install_recovers_from_both_names() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    for index in [0, 1] {
+        let temp = tempfile::tempdir().unwrap();
+        let artifact_path = temp.path().join("a.svg");
+        let manifest_path = temp.path().join(".merman-manifest.json");
+        let evidence = temp.path().join(TRANSACTION_DIR_NAME);
+        let hook_evidence = evidence.clone();
+        let put = evidence.join(put_name(index));
+        let linked = if index == 0 {
+            artifact_path.clone()
+        } else {
+            manifest_path.clone()
+        };
+        let hook = FnObserver::new(move |checkpoint| {
+            if checkpoint == (Checkpoint::ReplaceBoundary { index }) {
+                let (state, _) = load_journal_slots(&hook_evidence).unwrap();
+                assert_eq!(
+                    state.entries[index].installed_identity,
+                    Some(FileIdentity::from_metadata(&std::fs::metadata(&put)?))
+                );
+                std::fs::hard_link(&put, &linked)?;
+                panic!("interrupted between link and unlink");
+            }
+            Ok(())
+        });
+        let artifact = relative(temp.path(), "a.svg");
+        let manifest = relative(temp.path(), ".merman-manifest.json");
+        let mut staging = LockedRecoveredRoot::acquire_with_observer(temp.path(), hook)
+            .unwrap()
+            .begin(
+                test_plan([
+                    TransactionEntryPlan::write(TransactionRole::Artifact, artifact.clone())
+                        .expect_generation(TargetGeneration::Missing),
+                    TransactionEntryPlan::write(TransactionRole::Manifest, manifest.clone())
+                        .expect_generation(TargetGeneration::Missing),
+                ])
+                .unwrap(),
+            )
+            .unwrap();
+        staging.stage_bytes(&artifact, b"<svg/>").unwrap();
+        staging.stage_bytes(&manifest, b"new manifest").unwrap();
+
+        let ready = staging.ready().unwrap();
+        let interruption = catch_unwind(AssertUnwindSafe(|| ready.commit())).unwrap_err();
+        assert_eq!(
+            interruption.downcast_ref::<&str>().copied(),
+            Some("interrupted between link and unlink")
+        );
+        let _recovered = LockedRecoveredRoot::acquire(temp.path()).unwrap();
+        assert!(!evidence.exists());
+        if index == 0 {
+            assert!(!artifact_path.exists());
+            assert!(!manifest_path.exists());
+        } else {
+            assert_eq!(read(&artifact_path), b"<svg/>");
+            assert_eq!(read(&manifest_path), b"new manifest");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupted_no_clobber_link_restore_recovers_from_both_names() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let temp = tempfile::tempdir().unwrap();
+    let target = temp.path().join("stale.svg");
+    let evidence = temp.path().join(TRANSACTION_DIR_NAME);
+    let hook_evidence = evidence.clone();
+    let hook_target = target.clone();
+    let hook = FnObserver::new(move |checkpoint| {
+        match checkpoint {
+            Checkpoint::CommitBefore { index: 1 } => {
+                return Err(io::Error::other("roll back the stale deletion"));
+            }
+            Checkpoint::ReplaceBoundary { index: 0 } => {
+                let put = hook_evidence.join(put_name(0));
+                let (state, _) = load_journal_slots(&hook_evidence).unwrap();
+                assert_eq!(state.phase, JournalPhase::RollingBack);
+                assert_eq!(
+                    state.entries[0].installed_identity,
+                    Some(FileIdentity::from_metadata(&std::fs::metadata(&put)?))
+                );
+                std::fs::hard_link(&put, &hook_target)?;
+                panic!("interrupted between restoration link and unlink");
+            }
+            _ => {}
+        }
+        Ok(())
+    });
+
+    let ready = ready_to_delete_stale_artifact(temp.path()).with_observer(hook);
+    let interruption = catch_unwind(AssertUnwindSafe(|| ready.commit())).unwrap_err();
+    assert_eq!(
+        interruption.downcast_ref::<&str>().copied(),
+        Some("interrupted between restoration link and unlink")
+    );
+    let identity = same_file::Handle::from_path(&target).unwrap();
+    drop(LockedRecoveredRoot::acquire(temp.path()).unwrap());
+    assert_eq!(read(&target), b"old artifact");
+    assert_eq!(same_file::Handle::from_path(&target).unwrap(), identity);
+    assert!(!evidence.exists());
 }
 
 #[cfg(unix)]
@@ -1520,7 +1920,7 @@ fn replacement_rejects_changed_owner_before_missing_source() {
     let expected = staging.working.verify_owned_state().unwrap_err();
     let generation = existing_generation(&manifest_path);
     let actual = deterministic_replace_from(
-        &staging.working,
+        &mut staging.working,
         0,
         &source,
         &target,
@@ -3576,6 +3976,7 @@ fn valid_staging_value() -> serde_json::Value {
             .unwrap(),
             prior: PriorState::Unknown,
             prior_mode: None,
+            installed_identity: None,
         }],
     };
     serde_json::from_slice(&state.encode(Path::new(TRANSACTION_DIR_NAME)).unwrap()).unwrap()

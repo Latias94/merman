@@ -4,6 +4,7 @@ use super::receipt::{
 };
 use crate::diagnostics::DiagnosticSink;
 use crate::error::{CliError, safe_path};
+use crate::output::transaction_targets::observe_target;
 use crate::output::{AcquiredTransaction, PublicationGuards};
 use crate::resources::{ByteLedgerKind, CliResourceLimitId, ResolvedResourcePolicy};
 use crate::runtime::RunContext;
@@ -11,14 +12,8 @@ use merman_fs_tx::engine::{
     GenerationOwner, RelativeTarget, TargetGeneration, TransactionEntryPlan, TransactionPlan,
     TransactionRole,
 };
-use merman_fs_tx::same_file;
-use sha2::{Digest as _, Sha256};
 use std::collections::BTreeSet;
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
-
-const MANAGED_TARGET_CHUNK_BYTES: usize = 64 * 1024;
 
 struct ApprovedFragment {
     index: usize,
@@ -43,13 +38,6 @@ struct ManagedTargetObservation {
     generation: TargetGeneration,
     matches_expected: bool,
     sha256: Option<[u8; 32]>,
-    captured_bytes: Option<Vec<u8>>,
-}
-
-#[derive(Debug)]
-struct ManagedTargetContent {
-    matches_expected: bool,
-    sha256: [u8; 32],
     captured_bytes: Option<Vec<u8>>,
 }
 
@@ -135,7 +123,9 @@ pub(crate) fn build(
     );
     let plan = TransactionPlan::for_generation(owner, entries)?;
     plan.validate_pinned_backup_bytes(resources.value(CliResourceLimitId::MaxStagedBytes))?;
-    let mut staging = context.publication.begin_transaction(acquired, plan)?;
+    let mut staging = context
+        .publication
+        .begin_transaction(acquired, plan, control)?;
     let mut staged_bytes = resources.checked_bytes(ByteLedgerKind::StagedOutput);
     let stage_result = (|| {
         for fragment in &approved_fragments {
@@ -157,7 +147,7 @@ pub(crate) fn build(
         context.publication.abort_transaction(staging)?;
         return Err(error);
     }
-    let ready = context.publication.ready_transaction(staging)?;
+    let ready = context.publication.ready_transaction(staging, control)?;
     context
         .publication
         .commit_transaction_verified(ready, &mut || {
@@ -323,222 +313,24 @@ fn observe_managed_target(
     capture_limit: Option<usize>,
     control: &merman::OperationControl,
 ) -> Result<ManagedTargetObservation, CliError> {
-    checkpoint_publication(control)?;
-    let metadata = std::fs::symlink_metadata(path);
-    checkpoint_publication(control)?;
-    let metadata = match metadata {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            if generation.matches_identity(None) {
-                return Ok(ManagedTargetObservation {
-                    generation,
-                    matches_expected: false,
-                    sha256: None,
-                    captured_bytes: None,
-                });
-            }
-            return Err(publication_error(
-                path,
-                "managed target disappeared after preflight",
-            ));
-        }
-        Err(error) => {
-            return Err(publication_error(
-                path,
-                format!("failed to inspect managed target: {error}"),
-            ));
-        }
-    };
-    if !metadata.file_type().is_file() {
-        return Err(publication_error(
-            path,
-            "managed target is a symlink or non-regular file",
-        ));
-    }
-    checkpoint_publication(control)?;
-    let backup_result = backup_bytes.try_add(metadata.len());
-    checkpoint_publication(control)?;
-    backup_result.map_err(|error| {
-        publication_error(
-            path,
-            format!("managed target backup budget exceeded: {error}"),
-        )
-    })?;
-    checkpoint_publication(control)?;
-    let file = File::open(path);
-    checkpoint_publication(control)?;
-    let file = file.map_err(|error| {
-        publication_error(path, format!("failed to open managed target: {error}"))
-    })?;
-    checkpoint_publication(control)?;
-    let opened_metadata = file.metadata();
-    checkpoint_publication(control)?;
-    let opened_metadata = opened_metadata.map_err(|error| {
-        publication_error(
-            path,
-            format!("failed to inspect opened managed target: {error}"),
-        )
-    })?;
-    if !opened_metadata.is_file() || opened_metadata.len() != metadata.len() {
-        return Err(publication_error(
-            path,
-            "managed target length changed while it was opened",
-        ));
-    }
-    checkpoint_publication(control)?;
-    let identity_file = file.try_clone();
-    checkpoint_publication(control)?;
-    let identity_file = identity_file.map_err(|error| {
-        publication_error(
-            path,
-            format!("failed to clone managed target for identity inspection: {error}"),
-        )
-    })?;
-    checkpoint_publication(control)?;
-    let opened_identity = same_file::Handle::from_file(identity_file);
-    checkpoint_publication(control)?;
-    let opened_identity = opened_identity.map_err(|error| {
-        publication_error(
-            path,
-            format!("failed to inspect opened managed target identity: {error}"),
-        )
-    })?;
-    if !generation.matches_identity(Some(&opened_identity)) {
-        return Err(publication_error(
-            path,
-            "managed target identity changed after preflight",
-        ));
-    }
-    let observed_len = metadata.len();
-    let content =
-        read_managed_target_content(file, path, expected, observed_len, capture_limit, control)?;
-
-    checkpoint_publication(control)?;
-    let final_metadata = std::fs::symlink_metadata(path);
-    checkpoint_publication(control)?;
-    let final_metadata = final_metadata.map_err(|error| {
-        publication_error(
-            path,
-            format!("failed to reinspect managed target after reading: {error}"),
-        )
-    })?;
-    if !final_metadata.file_type().is_file() || final_metadata.len() != observed_len {
-        return Err(publication_error(
-            path,
-            "managed target type or length changed while reading",
-        ));
-    }
-    checkpoint_publication(control)?;
-    let final_identity = same_file::Handle::from_path(path);
-    checkpoint_publication(control)?;
-    let final_identity = final_identity.map_err(|error| {
-        publication_error(
-            path,
-            format!("failed to reinspect managed target identity: {error}"),
-        )
-    })?;
-    if !generation.matches_identity(Some(&final_identity)) {
-        return Err(publication_error(
-            path,
-            "managed target identity changed while reading",
-        ));
-    }
+    let mut unmatched = expected;
+    let observation = observe_target(
+        path,
+        generation,
+        backup_bytes,
+        capture_limit,
+        control,
+        |chunk| {
+            unmatched = unmatched.and_then(|expected| expected.strip_prefix(chunk));
+        },
+    )?;
+    let sha256 = observation.generation.pinned_sha256();
     Ok(ManagedTargetObservation {
-        generation: generation.pin_content(observed_len, content.sha256),
-        matches_expected: content.matches_expected,
-        sha256: Some(content.sha256),
-        captured_bytes: content.captured_bytes,
-    })
-}
-
-fn read_managed_target_content(
-    mut reader: impl Read,
-    path: &Path,
-    expected: Option<&[u8]>,
-    observed_len: u64,
-    capture_limit: Option<usize>,
-    control: &merman::OperationControl,
-) -> Result<ManagedTargetContent, CliError> {
-    checkpoint_publication(control)?;
-    let mut captured_bytes = match capture_limit {
-        Some(limit) => {
-            if observed_len > limit as u64 {
-                return Err(publication_error(
-                    path,
-                    format!("managed receipt exceeds the {limit}-byte limit"),
-                ));
-            }
-            let capacity = usize::try_from(observed_len).map_err(|_| {
-                publication_error(path, "managed receipt length does not fit this platform")
-            })?;
-            Some(Vec::with_capacity(capacity))
-        }
-        None => None,
-    };
-    checkpoint_publication(control)?;
-
-    let mut hasher = Sha256::new();
-    let mut offset = 0usize;
-    let mut matches_expected = expected
-        .is_some_and(|expected| observed_len == u64::try_from(expected.len()).unwrap_or(u64::MAX));
-    let mut remaining = observed_len;
-    let mut buffer = [0u8; MANAGED_TARGET_CHUNK_BYTES];
-    while remaining > 0 {
-        let requested = usize::try_from(remaining.min(buffer.len() as u64))
-            .expect("the bounded managed-target buffer length fits usize");
-        checkpoint_publication(control)?;
-        let read = reader.read(&mut buffer[..requested]);
-        checkpoint_publication(control)?;
-        let read = read.map_err(|error| {
-            publication_error(path, format!("failed to read managed target: {error}"))
-        })?;
-        if read == 0 {
-            return Err(publication_error(
-                path,
-                "managed target became shorter while reading",
-            ));
-        }
-        hasher.update(&buffer[..read]);
-        if let Some(captured_bytes) = captured_bytes.as_mut() {
-            captured_bytes.extend_from_slice(&buffer[..read]);
-        }
-        if matches_expected {
-            let end = offset.saturating_add(read);
-            matches_expected = expected.is_some_and(|expected| {
-                expected
-                    .get(offset..end)
-                    .is_some_and(|slice| slice == &buffer[..read])
-            });
-            offset = end;
-        }
-        remaining -= read as u64;
-    }
-    let mut extra = [0u8; 1];
-    checkpoint_publication(control)?;
-    let extra = reader.read(&mut extra);
-    checkpoint_publication(control)?;
-    if extra.map_err(|error| {
-        publication_error(
-            path,
-            format!("failed to probe managed target length: {error}"),
-        )
-    })? != 0
-    {
-        return Err(publication_error(
-            path,
-            "managed target became longer while reading",
-        ));
-    }
-    let sha256: [u8; 32] = hasher.finalize().into();
-    Ok(ManagedTargetContent {
-        matches_expected,
+        generation: observation.generation,
+        matches_expected: sha256.is_some() && unmatched.is_some_and(<[u8]>::is_empty),
         sha256,
-        captured_bytes,
+        captured_bytes: observation.captured_bytes,
     })
-}
-
-fn checkpoint_publication(control: &merman::OperationControl) -> Result<(), CliError> {
-    crate::operation::checkpoint(control, merman::OperationPhase::Emit)
 }
 
 fn charge(staged_bytes: &mut crate::resources::CheckedBytes, bytes: usize) -> Result<(), CliError> {
@@ -569,37 +361,10 @@ fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{self, Cursor, Read};
+    use merman_fs_tx::same_file;
+    use sha2::{Digest as _, Sha256};
+    use std::fs::File;
     use std::sync::Arc;
-
-    struct CancelOnRead<R> {
-        inner: R,
-        control: merman::OperationControl,
-        cancel_on_call: usize,
-        calls: usize,
-    }
-
-    impl<R> CancelOnRead<R> {
-        fn new(inner: R, control: &merman::OperationControl, cancel_on_call: usize) -> Self {
-            Self {
-                inner,
-                control: control.clone(),
-                cancel_on_call,
-                calls: 0,
-            }
-        }
-    }
-
-    impl<R: Read> Read for CancelOnRead<R> {
-        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            self.calls += 1;
-            let count = self.inner.read(buffer)?;
-            if self.calls == self.cancel_on_call {
-                self.control.cancel();
-            }
-            Ok(count)
-        }
-    }
 
     fn observed_generation(path: &Path) -> TargetGeneration {
         let identity = same_file::Handle::from_path(path).expect("target identity");
@@ -648,7 +413,20 @@ mod tests {
             Err(error) => error,
         };
 
-        assert!(error.to_string().contains("max_staged_bytes"), "{error}");
+        assert_eq!(error.exit_code(), std::process::ExitCode::from(1));
+        assert!(matches!(
+            error,
+            CliError::Resource(source)
+                if matches!(
+                    *source,
+                    crate::resources::ResourceLedgerError::LimitExceeded {
+                        limit: "max_staged_bytes",
+                        actual: 12,
+                        max: 10,
+                        ..
+                    }
+                )
+        ));
         assert!(!root.path().join(".merman.transaction").exists());
     }
 
@@ -685,55 +463,5 @@ mod tests {
         );
         let expected_sha256: [u8; 32] = Sha256::digest(b"approved receipt bytes").into();
         assert_eq!(observation.sha256, Some(expected_sha256));
-    }
-
-    #[test]
-    fn managed_target_hash_observes_emit_cancellation_between_chunks() {
-        let bytes = vec![b'x'; MANAGED_TARGET_CHUNK_BYTES * 2 + 1];
-        let control = merman::OperationControl::new();
-        let reader = CancelOnRead::new(Cursor::new(bytes.as_slice()), &control, 1);
-
-        let error = read_managed_target_content(
-            reader,
-            Path::new("fragment.md"),
-            Some(bytes.as_slice()),
-            bytes.len() as u64,
-            None,
-            &control,
-        )
-        .expect_err("cancellation after the first chunk must stop hashing");
-
-        assert!(matches!(
-            error.as_cancelled(),
-            Some(merman::OperationCancelled {
-                phase: merman::OperationPhase::Emit,
-                reason: merman::CancelReason::Requested,
-            })
-        ));
-    }
-
-    #[test]
-    fn managed_target_length_probe_observes_emit_cancellation() {
-        let bytes = b"managed bytes";
-        let control = merman::OperationControl::new();
-        let reader = CancelOnRead::new(Cursor::new(bytes.as_slice()), &control, 2);
-
-        let error = read_managed_target_content(
-            reader,
-            Path::new("fragment.md"),
-            Some(bytes),
-            bytes.len() as u64,
-            None,
-            &control,
-        )
-        .expect_err("cancellation during the trailing probe must be reported");
-
-        assert!(matches!(
-            error.as_cancelled(),
-            Some(merman::OperationCancelled {
-                phase: merman::OperationPhase::Emit,
-                reason: merman::CancelReason::Requested,
-            })
-        ));
     }
 }
