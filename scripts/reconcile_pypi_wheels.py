@@ -16,8 +16,95 @@ import urllib.request
 from zipfile import ZipFile
 
 
+MAX_JSON_BYTES = 16 * 1024 * 1024
+
+
 class PyPIReconciliationError(RuntimeError):
     """The local wheel set cannot be reconciled with PyPI safely."""
+
+
+def _require_https_url(url: object, *, label: str) -> str:
+    if (
+        not isinstance(url, str)
+        or not url
+        or any(ord(character) < 32 or ord(character) == 127 or character.isspace() for character in url)
+    ):
+        raise PyPIReconciliationError(f"{label} must be a valid HTTPS URL")
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        _ = parsed.port
+    except ValueError as error:
+        raise PyPIReconciliationError(f"{label} is not a valid URL: {error}") from error
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or "@" in parsed.netloc
+    ):
+        raise PyPIReconciliationError(f"{label} must use HTTPS without embedded credentials")
+    return url
+
+
+class _HttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
+    @staticmethod
+    def _validate_redirect(req, fp, target: str) -> str:
+        try:
+            resolved = urllib.parse.urljoin(req.full_url, target)
+            return _require_https_url(resolved, label="PyPI redirect URL")
+        except (ValueError, PyPIReconciliationError) as error:
+            if fp is not None:
+                fp.close()
+            if isinstance(error, PyPIReconciliationError):
+                raise
+            raise PyPIReconciliationError(
+                f"PyPI redirect URL is not a valid URL: {error}"
+            ) from error
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = self._validate_redirect(req, fp, newurl)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        if "location" in headers:
+            location = headers["location"]
+        elif "uri" in headers:
+            location = headers["uri"]
+        else:
+            location = None
+        if location is not None:
+            self._validate_redirect(req, fp, location)
+        return super().http_error_302(req, fp, code, msg, headers)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def _default_opener():
+    return urllib.request.build_opener(_HttpsRedirectHandler()).open
+
+
+def _check_response_url(response, *, label: str) -> None:
+    final_url = response.geturl() if hasattr(response, "geturl") else getattr(response, "url", None)
+    if final_url is not None:
+        _require_https_url(final_url, label=label)
+
+
+def _read_bounded_json(response, *, max_bytes: int | None = None, label: str) -> object:
+    limit = MAX_JSON_BYTES if max_bytes is None else max_bytes
+    if type(limit) is not int or limit <= 0:
+        raise PyPIReconciliationError(f"{label} size limit must be a positive integer")
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        remaining = limit - total + 1
+        chunk = response.read(min(1024 * 1024, remaining))
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise PyPIReconciliationError(f"{label} exceeds the {limit} byte size limit")
+        chunks.append(chunk)
+    return json.loads(b"".join(chunks).decode("utf-8"))
 
 
 SEMVER_RE = re.compile(
@@ -75,29 +162,43 @@ def wheel_identity(path: Path) -> tuple[str, str]:
     return name, version
 
 
-def fetch_release(project: str, *, opener=urllib.request.urlopen) -> dict | None:
+def fetch_release(
+    project: str,
+    *,
+    opener=None,
+    max_json_bytes: int | None = None,
+) -> dict | None:
+    open_url = opener if opener is not None else _default_opener()
     encoded = urllib.parse.quote(project, safe="")
+    api_url = _require_https_url(f"https://pypi.org/pypi/{encoded}/json", label="PyPI API URL")
     request = urllib.request.Request(
-        f"https://pypi.org/pypi/{encoded}/json",
+        api_url,
         headers={"User-Agent": "merman-release-operator/1"},
     )
     try:
-        with opener(request, timeout=30) as response:
-            payload = json.load(response)
+        with open_url(request, timeout=30) as response:
+            _check_response_url(response, label="PyPI API URL")
+            payload = _read_bounded_json(
+                response,
+                max_bytes=max_json_bytes,
+                label="PyPI metadata response",
+            )
+    except PyPIReconciliationError:
+        raise
     except urllib.error.HTTPError as error:
         if error.code == 404:
             return None
         raise PyPIReconciliationError(
             f"PyPI returned HTTP {error.code} for project {project}"
         ) from error
-    except (OSError, json.JSONDecodeError) as error:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise PyPIReconciliationError(f"cannot observe PyPI project {project}: {error}") from error
     if not isinstance(payload, dict):
         raise PyPIReconciliationError("PyPI response must be a JSON object")
     return payload
 
 
-def reconcile(directory: Path, project: str, version: str, *, opener=urllib.request.urlopen) -> bool:
+def reconcile(directory: Path, project: str, version: str, *, opener=None) -> bool:
     directory = directory.resolve()
     version = normalize_version(version)
     wheels = sorted(path for path in directory.glob("*.whl") if path.is_file())

@@ -32,6 +32,8 @@ try:
         PackageGroupError,
         ReconciliationError,
         reconcile_group as reconcile_registry_group,
+        resolve_tarball_path,
+        validate_tarball_name,
         write_reconciliation_report,
     )
 except ModuleNotFoundError:
@@ -44,6 +46,8 @@ except ModuleNotFoundError:
         PackageGroupError,
         ReconciliationError,
         reconcile_group as reconcile_registry_group,
+        resolve_tarball_path,
+        validate_tarball_name,
         write_reconciliation_report,
     )
 
@@ -938,11 +942,8 @@ def validate_source_sha(value: str) -> None:
         raise PackageGroupError("source_sha must be a lowercase Git object id")
 
 
-def safe_tarball_name(value: str) -> str:
-    path = PurePosixPath(value)
-    if path.name != value or path.suffix != ".tgz" or value.startswith("."):
-        raise PackageGroupError(f"tarball must be a simple .tgz filename, found {value!r}")
-    return value
+def safe_tarball_name(value: object) -> str:
+    return validate_tarball_name(value, owner="tarball")
 
 
 def build_manifest(
@@ -963,6 +964,7 @@ def build_manifest(
     public_entries = public_packages(descriptor)
     records_by_name: dict[str, tuple[Path, dict[str, Any]]] = {}
     for tarball in sorted(artifact_dir.glob("*.tgz")):
+        tarball = resolve_tarball_path(artifact_dir, tarball.name, require_file=True)
         record = inspect_tarball(tarball)
         name = record["name"]
         if name in records_by_name:
@@ -1204,9 +1206,12 @@ def verify_artifact(
 
     inspected: list[dict[str, Any]] = []
     for record in manifest["packages"]:
-        tarball = artifact_dir / record["tarball"]
-        if not tarball.is_file():
-            raise PackageGroupError(f"missing package tarball {tarball}")
+        tarball = resolve_tarball_path(
+            artifact_dir,
+            record["tarball"],
+            owner=f"{record['name']} tarball",
+            require_file=True,
+        )
         actual = inspect_tarball(tarball)
         for key in [
             "name",
@@ -1270,8 +1275,17 @@ def pack_group(
         ):
             raise PackageGroupError(f"{entry['name']}: npm pack must report exactly one tarball")
         filename = output[entry["name"]].get("filename")
-        if not isinstance(filename, str) or not (artifact_dir / filename).is_file():
-            raise PackageGroupError(f"{entry['name']}: npm pack did not create its reported tarball")
+        try:
+            resolve_tarball_path(
+                artifact_dir,
+                filename,
+                owner=f"{entry['name']} tarball",
+                require_file=True,
+            )
+        except PackageGroupError as exc:
+            raise PackageGroupError(
+                f"{entry['name']}: npm pack did not create a valid tarball: {exc}"
+            ) from exc
     manifest = create_manifest(
         root,
         descriptor_path,
