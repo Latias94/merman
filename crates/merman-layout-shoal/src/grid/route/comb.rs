@@ -125,7 +125,12 @@ fn route_fan(
             return Ok(None);
         }
     }
-    let router = OrthoRouter::new(&ctx.walls(scope, work)?, ctx.metrics.separation, 0, work)?;
+    let router = OrthoRouter::new(
+        &ctx.walls(scope, 0.0, work)?,
+        ctx.metrics.separation,
+        0,
+        work,
+    )?;
     let term_clear = |s: Site, l: RoutePoint, work: &mut Work<'_>| {
         let fp = Bounds::between(s.at, position(l)).union(Bounds::marker(s.at, s.side, s.marker));
         router.area_is_clear(fp, frame, Some(rect(ctx.drawing, s.owner)), work)
