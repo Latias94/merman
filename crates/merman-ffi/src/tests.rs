@@ -2131,6 +2131,7 @@ fn runtime_catalog_is_the_flat_artifact_owned_contract() {
         ("layout-cytoscape", cfg!(feature = "layout-cytoscape")),
         ("layout-dagre", cfg!(feature = "layout-dagre")),
         ("layout-elk", cfg!(feature = "layout-elk")),
+        ("layout-shoal", cfg!(feature = "layout-shoal")),
         ("math", cfg!(feature = "math")),
     ] {
         assert_eq!(

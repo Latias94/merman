@@ -4,9 +4,9 @@
 
 Parse, analyze, lay out, and render Mermaid diagrams from Python without a browser or JavaScript runtime. The package ships Merman's Rust engine and exposes it through UniFFI.
 
-The installation commands below pin Python package version `0.11.0`. The Theme v2 examples target the current source checkout. Check the [host installation guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md#published-versions) for verified versions and channel availability. Use the [stable upgrade guide](https://github.com/Latias94/merman/blob/main/docs/release/V093_TO_V0100_UPGRADE_GUIDE.md) when migrating from `0.9.3` or a `0.10.0` alpha.
+The installation commands below pin Python package version `0.11.0`. The Theme v2 and `render_svg_result` examples target a wheel built from the [current Mermaid `12.4.1` source baseline](https://github.com/Latias94/merman/blob/main/docs/release/PACKAGE_SURFACES.md#release-versions). Check the [host installation guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md#published-versions) for verified versions and channel availability. Use the [stable upgrade guide](https://github.com/Latias94/merman/blob/main/docs/release/V093_TO_V0100_UPGRADE_GUIDE.md) when migrating from `0.9.3` or a `0.10.0` alpha.
 
-> The `0.11.0` wheel uses direct UniFFI binding API `8` and ASCII output schema `4`. The published `0.10.0` wheel uses binding API `7` and ASCII output schema `3`. The `0.11.0` wheel also uses Options JSON schema `3` and facts schema `3`. Install the matching Python wrapper and native library as one wheel.
+> Current source uses UniFFI binding API `8`, Options JSON schema `4`, facts schema `3`, and ASCII output schema `4`. The published `0.11.0` wheel also uses API `8` but takes Options JSON schema `3`. Install the matching Python wrapper and native library as one wheel.
 
 ## Install
 
@@ -110,8 +110,8 @@ Use emitted dimensions and `emitted_overflowed` for the actual output without in
 values. Discover admitted policies through `graph_presentations` on records returned by
 `client.ascii_capabilities()`, and request `ascii.graph_presentation` (`strict` by default, or
 `adaptive` for admitted families). Preserve `requested_layout_profile` and `compact_attempted` as native selection
-evidence; the native renderer selects layout and fallback. Options JSON schema `4`, outer
-operation metadata schema `1`, and C ABI `3` are unchanged.
+evidence. The native renderer selects layout and fallback. The outer operation metadata
+uses schema `1` independently of ASCII output plan versions.
 
 Diagnostics use schema `1` and parser facts use schema `3`, independently of UniFFI binding API `8`. Other facts versions are rejected at the boundary; consumers of the removed TextScan shape and Flowchart-only rich graph must migrate to generic parser-backed items and explicit unavailable bodies. Every diagram now requires `appearance` with `known` or `unknown` state; known declarations carry source provenance and byte spans. See the [source appearance migration](https://github.com/Latias94/merman/blob/main/docs/release/UNRELEASED_CONTRACT_VERSIONS.md#source-appearance-and-render-evidence-follow-up).
 
@@ -134,22 +134,22 @@ from merman.theme import export_theme_preset, resolve_theme
 
 client = merman.Merman()
 document = export_theme_preset(client, "studio")
-resolution = resolve_theme(client, document, appearance="dark", auto_fix_contrast=True)
-if not resolution["ok"]:
+resolution = resolve_theme(client, document, appearance="dark", auto_fix_contrast=True, expand=True)
+if resolution["ok"] is False:
     raise ValueError(resolution["message"])
 
-rendered = client.execute(merman.MermanOperationRequestV4(
-    operation_id="svg", source="flowchart LR\nA[Review] --> B[Publish]", uri=None,
+print(resolution["contrast_grade"], resolution["contrast_rows"])
+rendered = client.render_svg_result(
+    "flowchart LR\nA[Review] --> B[Publish]",
     options_json=json.dumps({
-        "theme": {"document": document, "appearance": "dark"},
+        "theme": {"document": resolution.get("fixed_document", document), "appearance": "dark"},
         "background": "transparent",
     }),
-    control=None,
-))
+)
 print(json.loads(rendered.metadata.raw_json)["theme_outcome"])
 ```
 
-Both helpers accept `Merman()` or `MermanEngine(...)`. `export_theme_preset` returns an editable dictionary with all declared appearances. `resolve_theme` accepts a mapping or original JSON text and returns either resolved settings and notices or a diagnostic. Pass text directly, without `json.loads`, to retain document-relative `line`, `column`, and `path`, including duplicate-key diagnostics. `auto_fix_contrast` adjusts the resolution preview only; it does not edit the document or change subsequent renders. Binding errors such as an unknown preset or unavailable capability still raise `MermanError.Binding`. [Authoring smoke](examples/theme_authoring.py)
+Both helpers accept `Merman()` or `MermanEngine(...)`. `export_theme_preset` returns an editable dictionary with all declared appearances. `resolve_theme` accepts a mapping or original JSON text and returns either resolved settings, notices, and a contrast report or a diagnostic. Pass text directly, without `json.loads`, to retain document-relative `line`, `column`, and `path`, including duplicate-key diagnostics. `expand=True` returns `expanded_document`. `auto_fix_contrast=True` returns `fixed_document` when changes were made. Neither mutates the input or changes subsequent renders unless you use the returned document. Binding errors such as an unknown preset or unavailable capability still raise `MermanError.Binding`. [Authoring smoke](examples/theme_authoring.py)
 
 Use a preset ID such as `"studio"`, an inline Theme v2 document, or a selector containing `preset` or `document` as the `theme` value. Select `appearance` and `precedence` in a selector. Set `site_config.theme` for classic Mermaid themes. For a reusable engine, omit `theme` to inherit its selection or use `"none"` to clear it for one request. `background` replaces the SVG canvas paint. On custom artifacts with PNG, JPEG, or PDF export, use `export_matte` for an opaque export backing color. Native themes supply palettes for truecolor and 256-color ASCII, and `ascii.theme` supplies an explicit override. [Theme v2 schema](https://github.com/Latias94/merman/blob/main/schemas/theme-v2.schema.json)
 

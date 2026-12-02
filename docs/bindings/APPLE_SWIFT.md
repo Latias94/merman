@@ -8,8 +8,10 @@ This guide owns Swift generation and XCFramework integration. The
 [package README](../../platforms/apple/README.md) owns application examples, and the
 [UniFFI contract](UNIFFI.md) owns shared API versions, output records, and lifecycle rules.
 
-Current-source examples require direct UniFFI binding API `8` and ASCII output schema `4`.
-Regenerate Swift source and the matching XCFramework together when upgrading from API 7.
+Current-source examples require direct UniFFI binding API `8`, Options JSON schema `4`,
+and ASCII output schema `4`. Regenerate Swift source and the matching XCFramework together.
+The published `0.11.0` package uses Options JSON schema `3`; see the
+[source and published version matrix](../release/PACKAGE_SURFACES.md#release-versions).
 
 For binary installation, start with the complete local SwiftPM archive described in the
 [prebuilt product guide](../release/PREBUILT_PRODUCTS.md). That main-line package includes
@@ -124,9 +126,9 @@ Cancellation is cooperative. Parser, layout, SVG/ASCII emission, and export chec
 the shared control, but an opaque callback or encoder call may return before the next checkpoint.
 Use worker or process isolation when the host requires hard preemption.
 
-The main-line XCFramework supports SVG with math, both layout backends, ASCII, semantic/layout
-operations, analysis, fixes, validation, and document analysis. This expanded recipe targets `0.10.0-alpha.1`;
-published `0.9.3` retains the legacy math-free artifact described above. Main's default artifact
+The prebuilt XCFramework recipe supports SVG with math, Dagre, ELK, and Cytoscape, plus ASCII,
+semantic/layout operations, analysis, fixes, validation, and document analysis. Shoal is available
+only in custom source builds. The default artifact
 still omits the PNG, JPEG, and PDF exporters. The generated export helpers remain valid for custom
 current-contract libraries; the default artifact returns `.missingCapability` with the required
 descriptor ID for those formats. Math does not add native font discovery or the C/WASI memory-font
@@ -138,8 +140,9 @@ rejects opaque math rendering even when math is compiled. Retain host execution 
 cooperative cancellation cannot preempt an opaque backend call. See the
 [Swift product example](../release/PREBUILT_PRODUCTS.md#swift-installation).
 
-Use `renderAsciiResult`, `renderPngResult`, `renderJpegResult`, or `renderPdfResult` when effective
-output planning is required. Switch on `outputPlan.kind`, inspect optional format payloads, and
+Use `renderSvgResult` for SVG data and operation metadata. For output planning, use
+`renderAsciiResult`, `renderPngResult`, `renderJpegResult`, or `renderPdfResult`. Switch on
+`outputPlan.kind`, inspect optional format payloads, and
 retain `rawJson` for future kinds; see the [shared output contract](UNIFFI.md#public-model).
 Schema-4 ASCII plans carry `primaryWidth`, `primaryHeight`, `layoutProfile`, and `primaryOverflowed`
 as optional values: all are `nil` when no valid primary layout was produced. Preserve measured
@@ -147,11 +150,13 @@ as optional values: all are `nil` when no valid primary layout was produced. Pre
 replaces `overflowed` with `primaryOverflowed` and `emittedOverflowed`, and adds
 `requestedGraphPresentation`. Discover supported policies through capability `graphPresentations`
 and pass `ascii.graph_presentation` in request options. The native renderer owns selection; see
-[ASCII options](OPTIONS_JSON.md#ascii-options) for policy combinations. Options JSON schema `4`
-and outer operation metadata schema `1` are unchanged.
+[ASCII options](OPTIONS_JSON.md#ascii-options) for policy combinations. The outer operation
+metadata uses schema `1` independently of ASCII output plan versions.
 
 Generated `MermanError.Binding` values carry `kind: MermanErrorKind`, an optional `capabilityId`,
-and optional `resource`, `diagnostic`, `iconRegistry`, and `cancellation` details. The corresponding
+and optional `resource`, `diagnostic`, `iconRegistry`, and `cancellation` details. The Swift
+extension exposes `codeName`, `kind`, and `message` without matching the generated case.
+`LocalizedError` provides the native message via `localizedDescription`. The corresponding
 typed records are `MermanResourceErrorDetails`, `MermanDiagnosticErrorDetails`,
 `MermanIconRegistryErrorDetails`, and `MermanCancelledDetails`. `.unknownOperation` has no capability ID;
 `.missingCapability` preserves the exact descriptor capability required by the valid request.

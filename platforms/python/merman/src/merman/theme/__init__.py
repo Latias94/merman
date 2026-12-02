@@ -4,15 +4,13 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Literal, Optional, TypedDict, Union, cast
+from typing import Literal, Optional, TypedDict, Union, cast
 
-from .. import Merman, MermanEngine, MermanOperationRequestV4
-
-if TYPE_CHECKING:
-    from .. import MermanOperationControl
+from .. import Merman, MermanEngine, MermanOperationControl, MermanOperationRequestV4
 
 
 ThemeAppearance = Literal["light", "dark"]
+ThemeContrastGrade = Literal["warning", "AA", "AAA"]
 
 _ThemeDocumentFields = TypedDict(
     "_ThemeDocumentFields",
@@ -39,6 +37,17 @@ class ThemeDocumentV2(_ThemeDocumentFields):
     """Editable document. The native compiler validates nested authoring fields."""
 
     schema_version: Literal[2]
+
+
+class ThemeContrastRow(TypedDict):
+    foreground: str
+    background: str
+    ratio: float
+
+
+class _ThemeResolutionDocuments(TypedDict, total=False):
+    expanded_document: ThemeDocumentV2
+    fixed_document: ThemeDocumentV2
 
 
 class _FamilyTheme(TypedDict):
@@ -86,10 +95,12 @@ class _AppearancePolarityMismatch(_AppearancePolarityFamily):
 ThemeNotice = Union[_LowContrast, _ContrastAdjusted, _AppearancePolarityMismatch]
 
 
-class ThemeResolutionSuccess(TypedDict):
+class ThemeResolutionSuccess(_ThemeResolutionDocuments):
     ok: Literal[True]
     resolved: ResolvedThemeV2
     notices: list[ThemeNotice]
+    contrast_grade: ThemeContrastGrade
+    contrast_rows: list[ThemeContrastRow]
 
 
 class ThemeResolutionError(TypedDict):
@@ -149,9 +160,13 @@ def resolve_theme(
     *,
     appearance: Optional[ThemeAppearance] = None,
     auto_fix_contrast: Optional[bool] = None,
+    expand: bool = False,
     control: Optional[MermanOperationControl] = None,
 ) -> ThemeResolution:
-    """Resolve a theme; pass original JSON text for document-relative diagnostics."""
+    """Resolve a theme, optionally expanding its inherited document fields.
+
+    Pass original JSON text for document-relative diagnostics.
+    """
     if isinstance(document, str):
         request: dict[str, object] = {"document": document}
     elif isinstance(document, Mapping):
@@ -162,6 +177,8 @@ def resolve_theme(
         request["appearance"] = appearance
     if auto_fix_contrast is not None:
         request["auto_fix_contrast"] = auto_fix_contrast
+    if expand:
+        request["expand"] = True
     source = json.dumps(request, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     return cast(
         ThemeResolution,
@@ -172,6 +189,8 @@ def resolve_theme(
 __all__ = [
     "ResolvedThemeV2",
     "ThemeAppearance",
+    "ThemeContrastGrade",
+    "ThemeContrastRow",
     "ThemeDocumentV2",
     "ThemeNotice",
     "ThemeResolution",

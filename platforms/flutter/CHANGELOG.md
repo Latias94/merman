@@ -5,10 +5,14 @@
 ### Breaking changes
 
 - Upgrade the Dart package and its native assets together for Native C ABI `4` and Options JSON schema `4`. Theme v2 replaces schema-1 theme recipes with schema-2 theme documents, updates theme catalog/authoring operations, and reports `theme_outcome` in graphical metadata. [Theme v2 guide](../../docs/rendering/custom-diagram-themes.md), [Binding options](../../docs/bindings/OPTIONS_JSON.md#diagram-theme)
+- Pass `MermanThemeAppearance.light` or `.dark` to `resolveTheme` instead of a string. Successful results expose contrast grade and rows and can return expanded or contrast-fixed documents.
 
 ### Changed and fixed
 
-- Advance to Mermaid `12.4.0` semantics, including crowded ELK arrowhead spreading, Unicode LB30 East Asian line breaking, and geometry and contrast fixes across diagram families. [Mermaid 12.4 migration](../../docs/migrations/mermaid-12-4.md), [#348](https://github.com/Latias94/merman/pull/348), [#385](https://github.com/Latias94/merman/pull/385), [#410](https://github.com/Latias94/merman/pull/410)
+- Advance to Mermaid `12.4.1`, including containment-cycle recovery, crowded ELK arrowhead spreading, Unicode LB30 East Asian line breaking, and geometry and contrast fixes across diagram families. [Mermaid 12.4 migration](../../docs/migrations/mermaid-12-4.md)
+- Compile one-shot theme settings once while retaining operation-specific option checks. Reject negative timeouts and round positive sub-millisecond timeouts up to one millisecond.
+- Release abandoned engine and operation-control handles and share one native text-measurement callback per isolate.
+- Custom native assets can opt into Shoal with `layout-shoal`. The packaged assets keep their existing layout selection.
 
 ## [0.11.0] - 2026-11-21
 

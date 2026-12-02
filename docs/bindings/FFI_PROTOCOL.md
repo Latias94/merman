@@ -10,10 +10,16 @@ authoritative wire definition. ABI 4 keeps the ABI 3 record layouts and function
 replaces the theme operations. A valid discovery request for ABI 3 returns
 `MERMAN_NATIVE_STATUS_ABI_MISMATCH` before a function table is published.
 
+Current source uses Options JSON schema `4` and Theme v2. The published `0.11.0` C SDK
+uses ABI `3` and Options JSON schema `3`. Use the [source and published version matrix](../release/PACKAGE_SURFACES.md#release-versions)
+to select a matching header and library.
+
 ## Build
 
 The descriptor-owned `c-abi-native` profile is the complete host reference recipe. Flutter
 packaging uses its own target-set recipes; see [package surfaces](../release/PACKAGE_SURFACES.md).
+Those recipes and the native C SDKs omit Shoal. Custom `merman-ffi` builds can enable
+`layout-shoal`, which implies `svg` and does not add ABI slots or change the ABI version.
 
 ```sh
 # Complete C ABI reference artifact; platform prebuilts use their own default SKU.

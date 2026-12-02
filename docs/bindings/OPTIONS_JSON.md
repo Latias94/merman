@@ -372,7 +372,7 @@ The top-level `background` replaces the graphical canvas base. It accepts solid 
 | Operation | Source payload | Result |
 | --- | --- | --- |
 | `export-theme-preset` | UTF-8 preset ID, such as `studio` | Editable schema-2 document, including its declared appearances |
-| `resolve-theme` | JSON object with `document` and optional `appearance` and `auto_fix_contrast` | Resolved settings and notices, or a document diagnostic |
+| `resolve-theme` | JSON object with `document` and optional `appearance`, `auto_fix_contrast`, and `expand` | Resolved settings, notices, and contrast grade and rows, or a document diagnostic |
 
 Read the `theme-catalog` metadata document for the current presets, classic Mermaid names, and native capability flags by family. SDKs may expose the metadata and operations as `themeCatalog`, `exportThemePreset`, and `resolveTheme`.
 
@@ -775,7 +775,7 @@ environment contracts as `null`.
 | UniFFI/Python | `Merman.runtime_catalog_json()` / `merman.get_runtime_catalog(api)` |
 | Web/TypeScript | `runtimeCatalog()` |
 
-The runtime-contract schema is independent of native ABI `3`, UniFFI binding API `8`, and payload
+The runtime-contract schema is independent of native ABI `4`, UniFFI binding API `8`, and payload
 schema numbers. Reject a contract schema newer than the host understands before interpreting its
 nested fields. Detailed language catalogs are not embedded in this flat object: use the
 transport's named metadata API (`metadata_collect` for the C ABI) for

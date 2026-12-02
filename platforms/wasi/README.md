@@ -14,7 +14,13 @@ yield with a no-op. These deterministic shims are smoke policies, **not** secure
 randomness and not a production cryptographic host. Actual shim calls are
 recorded. Path functions see no guest preopens; host-only inputs use raw ABI bytes.
 
-Theme selection uses Options JSON schema `4`. For example, set
+The reactors built from the current source use the
+[Mermaid `12.4.1` baseline](../../docs/release/PACKAGE_SURFACES.md#release-versions)
+and Options JSON schema `4`. WASI ABI `1` is independent of that schema and of
+native C ABI `4`. Use the loaded runtime catalog to identify the options schema
+of an older module.
+
+For Theme v2 selection, set
 `{"theme":{"preset":"studio","appearance":"dark"}}` or supply a Theme v2 document. The host can
 request an appearance or use the document's declared default.
 
@@ -22,6 +28,10 @@ Use `theme-catalog` to discover preset IDs, supported appearances, and family ca
 SVG-enabled reactors expose `export-theme-preset` and `resolve-theme` through the same
 `merman_wasi_execute` entry point. See the [WASI ABI guide](../../crates/merman-wasi/README.md#theme-presets-and-editable-documents)
 for the source payloads and result ownership.
+
+The `sdk-wasi-*` archive recipes select Dagre and Cytoscape. Full also selects ELK.
+Shoal is opt-in for custom `merman-wasi` builds with `layout-shoal` and the required
+diagram features. It is not part of any of these prebuilt recipes.
 
 Math/full have a reviewed dependency-export residual: RaTeX's pinned embedded-font
 closure retains several wasm-bindgen allocation/closure helpers even without a

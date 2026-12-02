@@ -6,9 +6,10 @@ This guide owns the direct object-binding contract implemented by
 [Kotlin package](ANDROID_JNI.md) uses its own JNI transport. Applications must deploy each generated
 UniFFI projection with its matching native library.
 
-The current direct binding API is `8`, with ASCII output schema `4` and Options JSON schema `4`.
-The runtime catalog and outer operation metadata use schema `1`. The C ABI and
-text-measurement protocol have separate version ownership.
+The current direct binding API is `8`, with ASCII output schema `4`, facts schema `3`, and
+Options JSON schema `4`. The runtime catalog and outer operation metadata use schema `1`.
+The C ABI and text-measurement protocol have independent versions. See the
+[source and published version matrix](../release/PACKAGE_SURFACES.md#release-versions).
 
 Theme authoring errors preserve `details_json` with the versioned `theme_authoring`
 diagnostic envelope (`code`, `path`, and `details`). Use `theme_catalog_json()` for
@@ -48,6 +49,9 @@ catalog. An unavailable operation returns a structured missing-capability error 
 transport-specific stub result.
 
 Use result-returning binary methods when operation metadata or the effective output plan matters.
+With `svg` enabled, both clients expose `render_svg_result` (`renderSvgResult` in Swift).
+It returns the same `MermanOperationResult` as an SVG `execute` call, with options omitted by
+default. `edge_geometry_json` (`edgeGeometryJson`) returns the geometry JSON projection.
 `MermanOutputPlan` is an open record: switch on `kind`, inspect optional `raster`,
 `pdf_filter_images`, or `ascii`, and preserve `raw_json` for future kinds. The schema-4 ASCII plan
 adds `requested_graph_presentation` and replaces `overflowed` with nullable `primary_overflowed`
@@ -109,11 +113,10 @@ reference cycle.
 
 ## Build Profiles
 
-`merman-uniffi` has no default features. Python retains its prebuilt analysis, ASCII, SVG,
-Cytoscape and ELK selection. Main's recommended Apple SVG product additionally selects math
-explicitly; published v0.9.x Apple artifacts retain their math-free selection. Both omit PNG,
-JPEG, PDF and the binding-owned `native-runtime` aggregate. `binding-generation` is only for foreign-language
-generation and does not belong in a distributed runtime artifact.
+`merman-uniffi` has no default features. The Apple and Python prebuilt recipes select analysis,
+ASCII, SVG, Dagre, ELK, Cytoscape, and math. Both omit Shoal, PNG, JPEG, PDF, and the binding-owned
+`native-runtime` aggregate. `binding-generation` is only for host-side source generation and does
+not belong in a distributed runtime artifact.
 
 Exact features, diagram selectors, Cargo profiles, and target sets belong to the
 `python-uniffi-native` and `apple-uniffi-native`
@@ -121,7 +124,7 @@ Exact features, diagram selectors, Cargo profiles, and target sets belong to the
 rather than maintaining a second recipe here.
 
 Custom artifacts can select `analysis`, `ascii`, `svg`, `png`, `jpeg`, `pdf`,
-`layout-dagre`, `layout-elk`, `layout-cytoscape`, and `math` independently. Add `native-runtime`
+`layout-dagre`, `layout-elk`, `layout-cytoscape`, `layout-shoal`, and `math` independently. Add `native-runtime`
 when native clock, time-zone, and random behavior is required. UniFFI exposes those adapters as
 one feature. `png`, `jpeg`, `pdf`, the layout features, and `math` all imply `svg`.
 Runtime discovery still reports `system-clock`, `system-timezone`, and `system-random` as concrete

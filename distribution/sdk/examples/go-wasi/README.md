@@ -14,9 +14,10 @@ Use the **full** WASI SDK for general Mermaid documents, including formulas and
 ELK layouts. Select standard or math explicitly only when their reduced capability
 set fits the application; inspect the loaded catalog before offering optional output.
 
-The shown PNG options use binding schema 3 (`raster.matte`). Schema 2 artifacts
-use `raster.background`; inspect `options_schema_versions` in the loaded catalog.
-The raw Execute API does not translate or normalize caller options.
+The current source uses Options JSON schema `4`, with top-level `export_matte` for an
+opaque PNG backing color. The published `0.11.0` reactor uses schema `3` and `raster.matte`.
+Schema `2` uses `raster.background`. Inspect `options_schema_versions` in the loaded
+catalog. `Execute` does not translate options or change the independently versioned WASI ABI.
 
 ## Run
 
@@ -32,7 +33,7 @@ operation-specific: the `raster` group applies to PNG, not SVG. For PNG:
 Create `png-options.json` containing:
 
 ```json
-{"svg":{"pipeline":"resvg-safe"},"raster":{"scale":2,"matte":"#ffffff"}}
+{"svg":{"pipeline":"resvg-safe"},"raster":{"scale":2},"export_matte":"#ffffff"}
 ```
 
 ```console

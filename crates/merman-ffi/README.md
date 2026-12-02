@@ -272,6 +272,9 @@ The public feature names describe callable capabilities:
 - `svg`, `analysis`, and `ascii` enable their corresponding operation families.
 - `png`, `jpeg`, and `pdf` add real binary output operations.
 - `layout-cytoscape`, `layout-dagre`, `layout-elk`, and `math` add their rendering capabilities.
+- Custom source builds can enable `layout-shoal` with the required diagram families. It implies
+  `svg` and does not change ABI `4`. The C reference build, native SDK archives and Flutter
+  native assets do not select Shoal.
 - `native-runtime` installs the complete system clock, time-zone, and random adapter set. This
   binding-owned feature is intentionally atomic; the runtime catalog still reports the concrete
   adapter IDs `system-clock`, `system-timezone`, and `system-random`.

@@ -53,6 +53,7 @@ object Merman {
 
     /** Executes any operation ID exposed by [runtimeCatalogJson]. */
     @JvmStatic
+    @JvmOverloads
     fun execute(
         operationId: String,
         source: String,
@@ -68,71 +69,93 @@ object Merman {
         control: MermanOperationControl,
         optionsJson: String? = null,
         uri: String? = null,
-    ): MermanOperationResult = nativeExecuteControlled(
-        operationId,
-        source,
-        optionsJson,
-        uri,
-        control.tokenForExecution(),
-    )
+    ): MermanOperationResult = control.withToken { token ->
+        nativeExecuteControlled(operationId, source, optionsJson, uri, token)
+    }
+
+    /** Java-friendly overloads for controlled execution without conflicting with [execute]. */
+    @JvmStatic
+    @JvmOverloads
+    fun executeControlled(
+        operationId: String,
+        source: String,
+        control: MermanOperationControl,
+        optionsJson: String? = null,
+        uri: String? = null,
+    ): MermanOperationResult = execute(operationId, source, control, optionsJson, uri)
 
     @JvmStatic
+    @JvmOverloads
     fun renderSvg(source: String, optionsJson: String? = null): String =
         executeText(MermanBindingOperationId.SVG, source, optionsJson)
 
     @JvmStatic
+    @JvmOverloads
     fun renderAscii(source: String, optionsJson: String? = null): String =
         executeText(MermanBindingOperationId.ASCII, source, optionsJson)
 
     @JvmStatic
+    @JvmOverloads
     fun renderAsciiResult(source: String, optionsJson: String? = null): MermanOperationResult =
         execute(MermanBindingOperationId.ASCII, source, optionsJson)
 
     @JvmStatic
+    @JvmOverloads
     fun renderPng(source: String, optionsJson: String? = null): ByteArray =
         renderPngResult(source, optionsJson).data
 
     @JvmStatic
+    @JvmOverloads
     fun renderPngResult(source: String, optionsJson: String? = null): MermanOperationResult =
         execute(MermanBindingOperationId.PNG, source, optionsJson)
 
     @JvmStatic
+    @JvmOverloads
     fun renderJpeg(source: String, optionsJson: String? = null): ByteArray =
         renderJpegResult(source, optionsJson).data
 
     @JvmStatic
+    @JvmOverloads
     fun renderJpegResult(source: String, optionsJson: String? = null): MermanOperationResult =
         execute(MermanBindingOperationId.JPEG, source, optionsJson)
 
     @JvmStatic
+    @JvmOverloads
     fun renderPdf(source: String, optionsJson: String? = null): ByteArray =
         renderPdfResult(source, optionsJson).data
 
     @JvmStatic
+    @JvmOverloads
     fun renderPdfResult(source: String, optionsJson: String? = null): MermanOperationResult =
         execute(MermanBindingOperationId.PDF, source, optionsJson)
 
     @JvmStatic
+    @JvmOverloads
     fun parseJson(source: String, optionsJson: String? = null): String =
         executeText(MermanBindingOperationId.SEMANTIC_JSON, source, optionsJson)
 
     @JvmStatic
+    @JvmOverloads
     fun layoutJson(source: String, optionsJson: String? = null): String =
         executeText(MermanBindingOperationId.LAYOUT_JSON, source, optionsJson)
 
     @JvmStatic
+    @JvmOverloads
     fun analyzeJson(source: String, optionsJson: String? = null): String =
         executeText(MermanBindingOperationId.ANALYSIS_JSON, source, optionsJson)
 
     @JvmStatic
+    @JvmOverloads
     fun analysisFactsJson(source: String, optionsJson: String? = null): String =
         executeText(MermanBindingOperationId.ANALYSIS_FACTS_JSON, source, optionsJson)
 
     @JvmStatic
+    @JvmOverloads
     fun analyzeDocumentJson(source: String, uri: String, optionsJson: String? = null): String =
         executeText(MermanBindingOperationId.DOCUMENT_ANALYSIS_JSON, source, optionsJson, uri)
 
     @JvmStatic
+    @JvmOverloads
     fun analyzeDocumentFactsJson(
         source: String,
         uri: String,
@@ -145,10 +168,12 @@ object Merman {
     )
 
     @JvmStatic
+    @JvmOverloads
     fun validateJson(source: String, optionsJson: String? = null): String =
         executeText(MermanBindingOperationId.VALIDATION_JSON, source, optionsJson)
 
     @JvmStatic
+    @JvmOverloads
     fun svgPlanJson(source: String, optionsJson: String? = null): String =
         executeText(MermanBindingOperationId.SVG_PLAN_JSON, source, optionsJson)
 

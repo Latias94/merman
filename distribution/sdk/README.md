@@ -11,9 +11,11 @@ development policy and published-version boundary.
 SDKs are packaged from existing artifacts; the packager never builds or installs tools.
 The capability descriptor owns the six exact recipes: `sdk-native-standard`,
 `sdk-native-math`, `sdk-native-full`, and their `sdk-wasi-*` counterparts.
-Standard omits math and ELK, math adds formula rendering without ELK, and full includes
-ELK. Native and WASI have different descriptor-owned output surfaces. The artifact's
-runtime catalog, not its Cargo feature names, proves the surface.
+All six recipes select Dagre and Cytoscape. Standard omits math and ELK, math adds
+formula rendering without ELK, and full includes ELK. None selects Shoal. Custom C and
+WASI builds can opt into Shoal with `layout-shoal` and the corresponding diagram features.
+Native and WASI have different descriptor-owned output surfaces. The loaded artifact's
+runtime catalog is authoritative.
 
 ## Language examples
 
@@ -37,11 +39,14 @@ adaptation, not newly published language packages. The C++ example uses RAII to
 release results and the engine, writing SVG, 2x PNG, their metadata and the
 runtime catalog into the selected output directory.
 
-WASI ABI 1 is independent of native C ABI 4. Discover the Options JSON schema in the
-loaded catalog. Current source uses schema 4, and the published `v0.11.0` uses schema 3.
+The [current Mermaid `12.4.1` source](../../docs/release/PACKAGE_SURFACES.md#release-versions)
+uses native C ABI `4`, WASI ABI `1`, and Options JSON schema `4`. Published `v0.11.0`
+SDKs use native C ABI `3`, WASI ABI `1`, and Options JSON schema `3`. Match wrappers,
+headers, and libraries to the artifact, and discover the options schema in its catalog.
 Do not forward CLI flags as binding JSON, equate raster pixel dimensions with SVG CSS pixels,
-or share a WASI instance concurrently. PNG uses `raster.matte` in schemas 3 and 4 and
-`raster.background` in schema 2. An owned parse/option
+or share a WASI instance concurrently. For an opaque backing color use `export_matte`
+with schema `4`, `raster.matte` with schema `3`, or `raster.background` with schema `2`.
+An owned parse/option
 error permits reuse; a trapped or interrupted instance must be discarded. A
 production service owns pool sizing, deadlines and replacement. Python's example
 limits instructions with fuel, not a wall-clock timeout.
@@ -71,8 +76,10 @@ Native C and WASI SVG requests share Options JSON theme selection.
 Query the loaded artifact's `theme-catalog` metadata for preset IDs, supported appearances, and
 native capabilities by family. Export a preset with `export-theme-preset` and the raw preset ID
 as source. To check the resulting Theme v2 document, call `resolve-theme` with a JSON source
-object containing `document` and optional `appearance`. Pass the edited document as the render
-options' `theme` value, or use a selector with `document` and `appearance`.
+object containing `document` and optional `appearance`, `expand`, and `auto_fix_contrast`.
+Success includes contrast results and any requested expanded or contrast-fixed document.
+Pass the edited document as the render options' `theme` value, or use a selector with
+`document` and `appearance`.
 
 In C, use the native table's operation code and release the result with `result_free`. In WASI,
 use the string operation ID through the request envelope and release the result with
@@ -102,7 +109,10 @@ always enables them. With the flag above CMake requires a C++17 compiler. To run
 place it in `consumer-build/Release/`). CTest runs both C and both C++ linkages.
 
 `Merman::Merman` imports the shared library; `Merman::Static` imports the static
-library and platform system dependencies. `lib/pkgconfig/merman.pc` supports
+library and platform system dependencies. Current archives ship `MermanConfigVersion.cmake`
+so `find_package(Merman 0.11 CONFIG REQUIRED)` can select a compatible same-major package
+at or above the requested version. Version selection does not replace native ABI discovery.
+`lib/pkgconfig/merman.pc` supports
 `pkg-config --cflags --libs merman` and `--static`. On Windows, add the SDK's `bin`
 directory to `PATH` before running a consumer; `merman` selects the DLL import
 library, while `pkg-config --static --libs merman-static` selects the separate

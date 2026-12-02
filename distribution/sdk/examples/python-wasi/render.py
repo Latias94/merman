@@ -19,6 +19,8 @@ def main():
     parser.add_argument("--operation", required=True, choices=("svg", "png"))
     parser.add_argument("--options", type=Path, help="request-options JSON object")
     parser.add_argument("--font", action="append", default=[], type=Path)
+    parser.add_argument("--bundled-fonts", action=argparse.BooleanOptionalAction,
+                        help="require or disable bundled fonts (default: use the module's policy)")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--metadata", type=Path, help="write operation metadata JSON")
     parser.add_argument("--catalog", type=Path, help="write runtime catalog JSON")
@@ -26,7 +28,8 @@ def main():
     args = parser.parse_args()
     try:
         options = json.loads(args.options.read_text(encoding="utf-8")) if args.options else None
-        with Client(args.module.read_bytes(), fonts=[p.read_bytes() for p in args.font], fuel=args.fuel) as client:
+        with Client(args.module.read_bytes(), fonts=[p.read_bytes() for p in args.font],
+                    bundled_fonts=args.bundled_fonts, fuel=args.fuel) as client:
             if args.catalog:
                 write_json(args.catalog, client.catalog())
             data, metadata = client.execute(args.operation, args.source.read_bytes(), options)

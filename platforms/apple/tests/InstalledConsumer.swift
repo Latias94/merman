@@ -13,11 +13,10 @@ struct InstalledConsumer {
         let basicSource = "---\nconfig:\n  layout: elk\n---\nflowchart TD\nA[Hello] --> B[World]"
         let mathSource = "flowchart TD\nA[\"$$x^2$$\"] --> B[Done]"
         func render(_ source: String) throws -> [String: Any] {
-            let result = try engine.execute(request: MermanOperationRequestV4(
-                operationId: "svg", source: source, uri: nil,
-                optionsJson: #"{"svg":{"pipeline":"resvg-safe","diagram_id":"apple-installed"}}"#,
-                control: nil
-            ))
+            let result = try engine.renderSvgResult(
+                source: source,
+                optionsJson: #"{"svg":{"pipeline":"resvg-safe","diagram_id":"apple-installed"}}"#
+            )
             guard let svg = String(data: result.data, encoding: .utf8) else {
                 throw ConsumerError.failed("SVG is not UTF-8")
             }
@@ -32,13 +31,12 @@ struct InstalledConsumer {
             do {
                 try operation()
             } catch let error as MermanError {
-                switch error {
-                case let .Binding(_, _, kind, id, _, _, _, _, _, _):
-                    guard kind == .missingCapability, id == capability else {
-                        throw ConsumerError.failed("unexpected rejection for \(capability)")
-                    }
-                    return
+                guard error.kind == .missingCapability, error.capabilityId == capability,
+                      error.code > 0, !error.codeName.isEmpty, !error.message.isEmpty,
+                      error.localizedDescription == error.message else {
+                    throw ConsumerError.failed("unexpected rejection for \(capability)")
                 }
+                return
             }
             throw ConsumerError.failed("expected capability rejection for \(capability)")
         }
