@@ -1290,6 +1290,7 @@ dependencies = [
  "roughr-merman",
  "rustc-hash",
  "ryu-js",
+ "serde",
  "serde_json",
  "svgtypes",
  "unicode-segmentation",
