@@ -35,9 +35,12 @@ OWNER_NAMES = (
 )
 
 LANE_NAMES = (
+    "cli_archives",
     "feature_matrix",
+    "fuzz_runtime",
     "github_action",
     "host_matrix",
+    "nix_package",
     "parser_diff",
     "shoal_stress",
     "theme_contracts",
@@ -52,13 +55,44 @@ FUZZ_TARGET_GROUPS = (
     "tree-sitter",
 )
 
-PLAN_SCHEMA_VERSION = 3
+PLAN_SCHEMA_VERSION = 4
 
 _ALL_OWNERS = frozenset(OWNER_NAMES)
 _ALL_LANES = frozenset(LANE_NAMES)
 _ALL_FUZZ_GROUPS = frozenset(FUZZ_TARGET_GROUPS)
 _CORE_OWNERS = frozenset({"core", "hygiene"})
 _CORE_LANES = frozenset({"feature_matrix", "host_matrix", "shoal_stress", "theme_contracts"})
+_TIERED_LANE_OWNERS = {"cli_archives": "cli", "fuzz_runtime": "fuzz", "nix_package": "cli"}
+_NIX_INSTALL_CHECK_SCRIPTS = frozenset({
+    "scripts/ascii_capability_contract.py",
+    "scripts/verify_cli_installation.py",
+})
+_NIX_PACKAGE_FILES = _NIX_INSTALL_CHECK_SCRIPTS | {"default.nix", "flake.lock", "flake.nix"}
+_CLI_ARCHIVE_FILES = _NIX_INSTALL_CHECK_SCRIPTS | {
+    ".github/workflows/cli-distribution.yml",
+    "crates/merman-cli/Cargo.toml",
+    "crates/merman-lsp/Cargo.toml",
+    "dist-workspace.toml",
+    "scripts/artifact_profile_recipe.py",
+    "scripts/capability_surface_contract.py",
+    "scripts/cli_container_smoke.py",
+    "scripts/generate_cli_assets.py",
+    "scripts/linux_binary_compatibility.py",
+    "scripts/release_archive.py",
+    "scripts/release_process.py",
+    "scripts/verify_cli_assets.py",
+    "scripts/verify_cli_release_archive.py",
+    "scripts/verify_cli_system_resources.py",
+    "scripts/verify_lsp_release_archive.py",
+}
+_CLI_ARCHIVE_PREFIXES = ("crates/merman-cli/assets/", "distribution/cli/", "distribution/container/")
+_TREE_SITTER_FUZZ_CORPUS = "distribution/tree-sitter-mermaid/fuzz/corpus/"
+_GENERATED_PYTHON_CONTRACTS = frozenset({
+    "crates/merman-uniffi/python/binding_contract.py",
+    "crates/merman-uniffi/python/resource_options.py",
+    "platforms/python/merman/src/merman/_binding_contract.py",
+    "platforms/python/merman/src/merman/_resource_options.py",
+})
 _LIVE_PUSH_OWNERS = _ALL_OWNERS - {"arch"}
 _ZERO_OID = "0" * 40
 _GIT_OBJECT_ID = re.compile(r"[0-9a-f]{40}")
@@ -127,6 +161,16 @@ _CRATE_SPECS: tuple[_CrateSpec, ...] = (
     _CrateSpec(
         "crates/merman-bindings-core/",
         frozenset({"core", "hygiene", "node", "npm", "platform", "python", "web"}),
+        lanes=frozenset({"feature_matrix", "host_matrix"}),
+    ),
+    _CrateSpec(
+        "crates/merman-cli/assets/",
+        frozenset({"cli", "core", "hygiene"}),
+        lanes=frozenset({"feature_matrix", "host_matrix"}),
+    ),
+    _CrateSpec(
+        "crates/merman-cli/src/markdown/",
+        frozenset({"cli", "core", "hygiene"}),
         lanes=frozenset({"feature_matrix", "host_matrix"}),
     ),
     _CrateSpec(
@@ -474,6 +518,7 @@ _SCRIPT_EXACT_OWNER_RULES: dict[str, tuple[frozenset[str], frozenset[str], froze
     "scripts/test_release_preflight_evidence.py": (frozenset({"hygiene", "workflow"}), frozenset(), frozenset()),
     "scripts/verify_v2_presets.py": (_CORE_OWNERS, frozenset({"theme_contracts"}), frozenset()),
     "scripts/linux_binary_compatibility.py": (frozenset({"cli", "hygiene"}), frozenset(), frozenset()),
+    "scripts/cli_container_smoke.py": (frozenset({"cli", "hygiene"}), frozenset(), frozenset()),
     "scripts/test_linux_binary_compatibility.py": (frozenset({"cli", "hygiene"}), frozenset(), frozenset()),
     "scripts/audit_plan.py": (frozenset({"hygiene", "npm", "security"}), frozenset(), frozenset()),
     "scripts/artifact_profile_recipe.py": (
@@ -503,6 +548,9 @@ _SCRIPT_EXACT_OWNER_RULES: dict[str, tuple[frozenset[str], frozenset[str], froze
     "scripts/test_check_path_lengths.py": (frozenset({"hygiene"}), frozenset(), frozenset()),
     "scripts/verify_release_changelog.py": (frozenset({"hygiene"}), frozenset(), frozenset()),
     "scripts/ascii_capability_contract.py": (frozenset({"cli", "hygiene"}), frozenset(), frozenset()),
+    "scripts/capability_surface_contract.py": (frozenset({"cli", "hygiene"}), frozenset(), frozenset()),
+    "scripts/release_archive.py": (frozenset({"cli", "hygiene"}), frozenset(), frozenset()),
+    "scripts/release_process.py": (frozenset({"cli", "hygiene"}), frozenset(), frozenset()),
     "scripts/test_verify_lsp_release_archive.py": (frozenset({"cli", "hygiene"}), frozenset(), frozenset()),
     "scripts/verify_cli_assets.py": (frozenset({"cli", "hygiene"}), frozenset(), frozenset()),
     "scripts/verify_cli_installation.py": (frozenset({"cli", "hygiene"}), frozenset(), frozenset()),
@@ -698,6 +746,19 @@ def parse_name_status_z(raw: bytes) -> list[Change]:
     return changes
 
 
+def _pr_tiered_lanes(changes: Sequence[Change]) -> dict[str, str]:
+    reasons: dict[str, str] = {}
+    for change in changes:
+        for path in change.paths:
+            if path in _NIX_PACKAGE_FILES or path.startswith("nix/"):
+                reasons["nix_package"] = f"Nix package input changed: {path}"
+            if path in _CLI_ARCHIVE_FILES or path.startswith(_CLI_ARCHIVE_PREFIXES):
+                reasons["cli_archives"] = f"GNU archive or container input changed: {path}"
+            if path == ".github/workflows/fuzz.yml" or path.startswith(("fuzz/", _TREE_SITTER_FUZZ_CORPUS)):
+                reasons["fuzz_runtime"] = f"fuzz input changed: {path}"
+    return reasons
+
+
 def plan_changes(
     changes: Sequence[Change],
     *,
@@ -771,8 +832,17 @@ def plan_changes(
             lanes["host_matrix"] = True
             lanes["feature_matrix"] = True
             lanes["theme_contracts"] = True
-        if owners["fuzz"] and not fuzz_groups:
-            fuzz_groups = set(_ALL_FUZZ_GROUPS)
+
+        tiered_reasons = _pr_tiered_lanes(changes)
+        for lane, owner in _TIERED_LANE_OWNERS.items():
+            if lane in tiered_reasons:
+                lanes[lane] = True
+                owners[owner] = True
+                reasons[owner].append(tiered_reasons[lane])
+            elif merge_group and owners[owner]:
+                lanes[lane] = True
+    if owners["fuzz"] and not fuzz_groups:
+        fuzz_groups = set(_ALL_FUZZ_GROUPS)
 
     return _plan_document(
         base=base,
@@ -849,8 +919,8 @@ def plan_push_diff(
     """Select diff-scoped post-merge owners with full core host/feature/theme lanes.
 
     Falls back to `plan_push_full` when the push diff is unavailable (for example, an initial
-    push with an all-zero base OID or a failed git diff). Drops `web` only when `pages-deploy.yml`
-    independently covers the exact push.
+    push with an all-zero base OID or a failed git diff). For classified plans, drops `web` only
+    when `pages-deploy.yml` independently covers the exact push.
     """
 
     if not reason.strip():
@@ -865,7 +935,8 @@ def plan_push_diff(
 
     plan = plan_changes(changes, base=base, head=head, merge_group=True)
     if (
-        plan["owners"]["web"]
+        not plan["fallback"]
+        and plan["owners"]["web"]
         and event_path is not None
         and _pages_deploy_covers_push(repository, base, head, event_path)
     ):
@@ -970,6 +1041,15 @@ def _pages_deploy_covers_push(repository: Path, base: str, head: str, event_path
     return error is None and changes is not None and _pages_deploy_matches(changes)
 
 
+def _is_pages_deploy_path(path: str) -> bool:
+    return (
+        path in _PAGES_DEPLOY_WORKFLOWS
+        or path in _PAGES_DEPLOY_FILES
+        or path.startswith(_PAGES_DEPLOY_DIRECTORIES)
+        or (path.startswith(_PAGES_DEPLOY_LICENSE_PREFIX) and "/" not in path)
+    )
+
+
 def _pages_deploy_matches(changes: Sequence[Change]) -> bool:
     if len(changes) > _PAGES_DEPLOY_PATH_LIMIT:
         return False
@@ -981,11 +1061,7 @@ def _pages_deploy_matches(changes: Sequence[Change]) -> bool:
         (path,) = change.paths
         if path in _PAGES_DEPLOY_WORKFLOWS:
             return False
-        if (
-            path in _PAGES_DEPLOY_FILES
-            or path.startswith(_PAGES_DEPLOY_DIRECTORIES)
-            or (path.startswith(_PAGES_DEPLOY_LICENSE_PREFIX) and "/" not in path)
-        ):
+        if _is_pages_deploy_path(path):
             matching.add(change.status)
         else:
             other.add(change.status)
@@ -1039,6 +1115,7 @@ def plan_selected(
         raise ValueError("SVG parity selection requires the core owner")
     core_selected = "core" in selected_owners
     lanes = {
+        **{lane: owner in selected_owners for lane, owner in _TIERED_LANE_OWNERS.items()},
         "feature_matrix": core_selected,
         "github_action": "cli" in selected_owners,
         "host_matrix": core_selected,
@@ -1267,7 +1344,7 @@ def _classify_path(path: str) -> _PathDecision:
             or path.startswith(
                 (
                     "distribution/tree-sitter-mermaid/bindings/rust/",
-                    "distribution/tree-sitter-mermaid/fuzz/corpus/",
+                    _TREE_SITTER_FUZZ_CORPUS,
                     "distribution/tree-sitter-mermaid/grammar/",
                     "distribution/tree-sitter-mermaid/src/",
                 )
@@ -1316,6 +1393,10 @@ def _classify_path(path: str) -> _PathDecision:
         )
 
     # Tier 6: Workspace crates (`crates/*` and `vendor/*`).
+    if path in _GENERATED_PYTHON_CONTRACTS:
+        return _PathDecision(_CORE_OWNERS | {"python"}, f"Rust-generated Python contract changed: {path}")
+    if path.startswith("crates/merman-uniffi/python/") and filename not in {"Cargo.toml", "Cargo.lock"}:
+        return _PathDecision(frozenset({"hygiene", "python"}), f"Python UniFFI support changed: {path}")
     if path.startswith(("crates/", "vendor/")):
         if exact := _CRATE_EXACT_OWNER_RULES.get(path):
             owners, lanes = exact
@@ -1646,6 +1727,9 @@ def _validate_plan(plan: Mapping[str, Any]) -> dict[str, Any]:
             raise GateError(f"selected {lane} lane requires the core owner")
     if lanes["github_action"] and not owners["cli"]:
         raise GateError("selected github_action lane requires the cli owner")
+    for lane, owner in _TIERED_LANE_OWNERS.items():
+        if lanes[lane] and not owners[owner]:
+            raise GateError(f"selected {lane} lane requires the {owner} owner")
 
     fuzz_targets = plan["fuzz_targets"]
     if not isinstance(fuzz_targets, list) or not all(
@@ -1672,7 +1756,7 @@ def _validate_plan(plan: Mapping[str, Any]) -> dict[str, Any]:
         if not all(owners.values()):
             raise GateError("fallback planner output must select every owner")
         if not svg_parity or not all(lanes.values()) or fuzz_targets != list(FUZZ_TARGET_GROUPS):
-            raise GateError("fallback planner output must select every lane and fuzz group")
+            raise GateError("fallback planner output is missing required lanes or fuzz groups")
         if any(fallback_reason not in reasons[owner] for owner in OWNER_NAMES):
             raise GateError("fallback planner reason must explain every selected owner")
     elif fallback_reason is not None:
@@ -1790,7 +1874,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Iterable[str] | None = None) -> int:
-    args = _build_parser().parse_args(list(argv) if argv is not None else None)
+    parser = _build_parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
     if args.command == "plan":
         explicit_modes = sum(
             [bool(args.select_all), bool(args.push_diff), bool(args.push_full), bool(args.select_owner)]

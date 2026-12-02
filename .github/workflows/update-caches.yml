@@ -5,9 +5,13 @@ on:
     branches:
       - main
     paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - "**/.cargo/config.toml"
       - "rust-toolchain.toml"
+      - "capabilities/artifact-profiles-v2.json"
+      - "scripts/artifact_profile_recipe.py"
+      - ".github/workflows/ci.yml"
       - ".github/workflows/update-caches.yml"
   schedule:
     - cron: "17 1 * * 0"
@@ -21,8 +25,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  warm-build-test-cache:
-    name: warm build-test cache (${{ matrix.os }})
+  warm-rust-cache:
+    name: warm ${{ matrix.pool }} (${{ matrix.os }})
     if: github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
@@ -33,10 +37,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-26.04
-          - macos-26
-          - windows-2025
+        include:
+          - os: ubuntu-26.04
+            pool: ci-linux-core-dev
+            lld: true
+          - os: ubuntu-26.04
+            pool: ci-linux-core-release
+            lld: true
+          - os: ubuntu-26.04
+            pool: ci-linux-native-sdk
+            lld: false
+          - os: ubuntu-26.04
+            pool: ci-typst-wasm
+            lld: false
+          - os: macos-26
+            pool: ci-build-test-host
+            lld: false
+          - os: windows-2025
+            pool: ci-build-test-host
+            lld: false
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -44,30 +63,59 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          targets: ${{ matrix.pool == 'ci-typst-wasm' && 'wasm32-unknown-unknown' || '' }}
 
-      - name: Install Linux font build dependencies
-        if: runner.os == 'Linux'
+      - name: Install Linux core linker and font build dependencies
+        if: matrix.lld
         timeout-minutes: 10
         run: |
           sudo apt-get update --error-on=any
-          sudo apt-get install --no-install-recommends --yes libfontconfig1-dev pkg-config
+          sudo apt-get install --no-install-recommends --yes libfontconfig1-dev lld pkg-config
+          echo 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld' >> "$GITHUB_ENV"
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-build-test
+          shared-key: ${{ matrix.pool }}
+          workspaces: ${{ matrix.pool == 'ci-typst-wasm' && '. -> target/wasm-build' || '. -> target' }}
           cache-targets: true
+          cache-workspace-crates: false
+          cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: false
 
-      - name: Warm Linux workspace test dependency artifacts
-        if: runner.os == 'Linux'
+      - name: Warm Linux core dev and test dependency artifacts
+        if: matrix.pool == 'ci-linux-core-dev'
+        run: |
+          cargo test --lib --no-run --locked \
+            --features dugong-graphlib/json,merman/compat-json,merman/editor-facts,xtask/render-parity,merman-cli/network-icons
+          cargo build --locked -p merman-cli --bin merman-cli \
+            --no-default-features --features all-diagrams,layout-shoal,native-fonts
+
+      - name: Warm Linux SVG parity dependencies
+        if: matrix.pool == 'ci-linux-core-release'
+        run: cargo build --locked --release -p xtask --features render-parity
+
+      - name: Warm Linux C and Python SDK dependencies
+        if: matrix.pool == 'ci-linux-native-sdk'
+        run: |
+          python3 scripts/artifact_profile_recipe.py c-abi-native --build --locked
+          python3 scripts/artifact_profile_recipe.py python-uniffi-native --build --locked \
+            --target-triple x86_64-unknown-linux-gnu
+          cargo build --locked -p merman-uniffi --no-default-features \
+            --features binding-generation --example generate_python_package
+
+      - name: Warm Typst WASM dependencies
+        if: matrix.pool == 'ci-typst-wasm'
+        env:
+          CARGO_TARGET_DIR: target/wasm-build
         run: >-
-          cargo test --no-run --locked
-          --features dugong-graphlib/json,merman/compat-json,merman/editor-facts,xtask/render-parity,merman-cli/network-icons
+          python3 scripts/artifact_profile_recipe.py typst-wasm --build --locked
+          --target-triple wasm32-unknown-unknown
 
       - name: Warm host workspace check dependency artifacts
-        if: runner.os != 'Linux'
+        if: matrix.pool == 'ci-build-test-host'
         run: >-
           cargo check --workspace --all-targets --locked
           --features dugong-graphlib/json,xtask/render-parity,merman-cli/network-icons

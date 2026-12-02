@@ -53,6 +53,9 @@ except ModuleNotFoundError:
     )
 
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
 class NameStatusParserTests(unittest.TestCase):
     def test_parses_modified_deleted_and_renamed_paths_without_line_splitting(self) -> None:
         changes = parse_name_status_z(
@@ -157,11 +160,16 @@ class PlannerTests(unittest.TestCase):
                 self.assertEqual({name for name, enabled in plan["owners"].items() if enabled}, expected)
 
     def test_cli_distribution_changes_select_cli_without_unrelated_owners(self) -> None:
-        for path, expect_action in (
-            ("distribution/container/Dockerfile", False),
-            ("distribution/github-action/install.mjs", True),
-            ("scripts/linux_binary_compatibility.py", False),
-            ("scripts/test_linux_binary_compatibility.py", False),
+        for path, expect_action, expect_archives in (
+            ("distribution/container/Dockerfile", False, True),
+            ("distribution/github-action/install.mjs", True, False),
+            ("distribution/cli/registry-templates/scoop.template.json", False, True),
+            ("scripts/generate_cli_assets.py", False, True),
+            ("scripts/linux_binary_compatibility.py", False, True),
+            ("scripts/cli_container_smoke.py", False, True),
+            ("scripts/verify_cli_release_archive.py", False, True),
+            ("scripts/verify_lsp_release_archive.py", False, True),
+            ("scripts/test_linux_binary_compatibility.py", False, False),
         ):
             with self.subTest(path=path):
                 plan = plan_changes(
@@ -175,7 +183,135 @@ class PlannerTests(unittest.TestCase):
                     {"cli", "hygiene"},
                 )
                 self.assertEqual(plan["lanes"]["github_action"], expect_action)
+                self.assertEqual(plan["lanes"]["cli_archives"], expect_archives)
+                self.assertFalse(plan["lanes"]["nix_package"])
                 self.assertFalse(plan["svg_parity"])
+
+    def test_nix_packaging_and_fuzz_runtime_require_explicit_pr_inputs(self) -> None:
+        cases = {
+            "flake.nix": {"nix_package"},
+            "flake.lock": {"nix_package"},
+            "default.nix": {"nix_package"},
+            "nix/package.nix": {"nix_package"},
+            "crates/merman-cli/Cargo.toml": {"cli_archives"},
+            "crates/merman-lsp/Cargo.toml": {"cli_archives"},
+            "crates/merman-cli/src/main.rs": set(),
+            "crates/merman-render-core/src/lib.rs": set(),
+            "fuzz/README.md": {"fuzz_runtime"},
+            "fuzz/Cargo.lock": {"fuzz_runtime"},
+            "fuzz/fuzz_targets/render_mermaid.rs": {"fuzz_runtime"},
+        }
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                plan = _validate_plan(plan_changes(
+                    parse_name_status_z(f"M\0{path}\0".encode()), base="a" * 40, head="b" * 40,
+                ))
+                self.assertFalse(plan["fallback"])
+                active = {name for name in ("nix_package", "cli_archives", "fuzz_runtime") if plan["lanes"][name]}
+                self.assertEqual(active, expected)
+
+        move = parse_name_status_z(b"R100\0fuzz/seeds/old.txt\0unclassified/new.txt\0")
+        plan = _validate_plan(plan_changes(move, base="a" * 40, head="b" * 40))
+        self.assertTrue(plan["fallback"])
+        self.assertTrue(all(plan["lanes"].values()))
+
+    def test_external_fuzz_corpus_and_workflow_run_selected_fuzz_groups(self) -> None:
+        for path, groups in (
+            ("distribution/tree-sitter-mermaid/fuzz/corpus/all-families/input.mmd", ["tree-sitter"]),
+            (".github/workflows/fuzz.yml", list(FUZZ_TARGET_GROUPS)),
+        ):
+            with self.subTest(path=path):
+                plan = _validate_plan(plan_changes(
+                    parse_name_status_z(f"M\0{path}\0".encode()), base="a" * 40, head="b" * 40,
+                ))
+                self.assertFalse(plan["fallback"])
+                self.assertTrue(plan["owners"]["fuzz"])
+                self.assertTrue(plan["lanes"]["fuzz_runtime"])
+                self.assertEqual(plan["fuzz_targets"], groups)
+
+    def test_package_verifier_scripts_select_their_consuming_lanes(self) -> None:
+        for path, nix_package in (
+            ("scripts/verify_cli_installation.py", True),
+            ("scripts/ascii_capability_contract.py", True),
+            ("scripts/release_archive.py", False),
+            ("scripts/release_process.py", False),
+            ("scripts/capability_surface_contract.py", False),
+            ("scripts/verify_cli_system_resources.py", False),
+        ):
+            with self.subTest(path=path):
+                plan = _validate_plan(plan_changes(
+                    parse_name_status_z(f"M\0{path}\0".encode()), base="a" * 40, head="b" * 40,
+                ))
+                self.assertFalse(plan["fallback"])
+                self.assertEqual({name for name, active in plan["owners"].items() if active}, {"cli", "hygiene"})
+                self.assertEqual(plan["lanes"], {
+                    name: name == "cli_archives" or (name == "nix_package" and nix_package)
+                    for name in LANE_NAMES
+                })
+
+    def test_python_templates_and_non_shoal_cli_paths_keep_focused_owners(self) -> None:
+        cases = {
+            "crates/merman-uniffi/python/theme.py": ({"hygiene", "python"}, set()),
+            "crates/merman-uniffi/python/__init__.py": ({"hygiene", "python"}, set()),
+            "crates/merman-uniffi/python/generate_stubs.py": ({"hygiene", "python"}, set()),
+            "crates/merman-uniffi/python/Cargo.toml": (
+                {"core", "hygiene", "platform", "python", "security"}, {"feature_matrix"},
+            ),
+            "crates/merman-uniffi/src/lib.rs": (
+                {"core", "hygiene", "platform", "python"}, {"feature_matrix"},
+            ),
+            "crates/merman-cli/assets/man/merman-cli.1": (
+                {"cli", "core", "hygiene"}, {"cli_archives", "feature_matrix", "host_matrix"},
+            ),
+            "crates/merman-cli/src/markdown/native.rs": (
+                {"cli", "core", "hygiene"}, {"feature_matrix", "host_matrix"},
+            ),
+            "crates/merman-cli/src/main.rs": (
+                {"cli", "core", "hygiene"}, {"feature_matrix", "host_matrix", "shoal_stress"},
+            ),
+        }
+        for path, (owners, lanes) in cases.items():
+            with self.subTest(path=path):
+                plan = _validate_plan(plan_changes(
+                    parse_name_status_z(f"M\0{path}\0".encode()), base="a" * 40, head="b" * 40,
+                ))
+                self.assertEqual({name for name, active in plan["owners"].items() if active}, owners)
+                self.assertEqual({name for name, active in plan["lanes"].items() if active}, lanes)
+
+    def test_rust_generated_python_contracts_select_core_for_templates_and_mirrors(self) -> None:
+        paths = ci_plan_module._GENERATED_PYTHON_CONTRACTS
+        self.assertEqual(paths, {
+            "crates/merman-uniffi/python/binding_contract.py",
+            "crates/merman-uniffi/python/resource_options.py",
+            "platforms/python/merman/src/merman/_binding_contract.py",
+            "platforms/python/merman/src/merman/_resource_options.py",
+        })
+        for path in sorted(paths):
+            with self.subTest(path=path):
+                self.assertTrue((REPO_ROOT / path).is_file(), path)
+                plan = _validate_plan(plan_changes(
+                    parse_name_status_z(f"M\0{path}\0".encode()), base="a" * 40, head="b" * 40,
+                ))
+                self.assertFalse(plan["fallback"])
+                self.assertEqual(
+                    {name for name, active in plan["owners"].items() if active},
+                    {"core", "hygiene", "python"},
+                )
+                self.assertFalse(any(plan["lanes"].values()))
+
+    def test_merge_queue_and_full_lifecycles_enable_tiered_lanes_for_selected_owners(self) -> None:
+        plan = _validate_plan(plan_changes(
+            parse_name_status_z(
+                b"M\0crates/merman-cli/src/main.rs\0M\0crates/merman-render/src/lib.rs\0"
+            ),
+            base="a" * 40, head="b" * 40, merge_group=True,
+        ))
+        self.assertTrue(plan["lanes"]["cli_archives"])
+        self.assertTrue(plan["lanes"]["nix_package"])
+        self.assertTrue(plan["lanes"]["fuzz_runtime"])
+        self.assertFalse(plan["lanes"]["github_action"])
+        full = _validate_plan(plan_all(base="a" * 40, head="b" * 40, reason="full safety net"))
+        self.assertTrue(all(full["lanes"].values()))
 
     def test_arch_packaging_has_a_separate_owner_from_cli_builds(self) -> None:
         for path in ("distribution/arch/PKGBUILD", "distribution/arch/.SRCINFO"):
@@ -888,6 +1024,9 @@ class PlannerTests(unittest.TestCase):
     def test_workflow_classifier_and_unknown_paths_fail_broad(self) -> None:
         for path in (
             ".github/workflows/ci.yml",
+            "Cargo.toml",
+            "Cargo.lock",
+            "capabilities/artifact-profiles-v2.json",
             "capabilities/feature-surface-v1.json",
             "contracts/abi/merman-v4.json",
             "distribution/typst/unclassified.txt",
@@ -915,20 +1054,31 @@ class PlannerTests(unittest.TestCase):
                 self.assertEqual(plan["owners"], {name: True for name in OWNER_NAMES})
                 self.assertTrue(plan["svg_parity"])
                 self.assertEqual(plan["lanes"], {name: True for name in LANE_NAMES})
+                _validate_plan(plan)
                 self.assertEqual(plan["fuzz_targets"], list(FUZZ_TARGET_GROUPS))
+
+    def test_fallback_validation_rejects_each_missing_lane(self) -> None:
+        plan = plan_changes(
+            parse_name_status_z(b"M\0scripts/ci_plan.py\0"), base="a" * 40, head="b" * 40,
+        )
+        for name in LANE_NAMES:
+            with self.subTest(lane=name):
+                incomplete = {**plan, "lanes": {**plan["lanes"], name: False}}
+                with self.assertRaisesRegex(GateError, "fallback planner output is missing required lanes"):
+                    _validate_plan(incomplete)
 
     def test_scoped_workflows_and_single_surface_configs_avoid_fallback(self) -> None:
         cases = {
             ".github/workflows/arch-package.yml": ({"arch", "hygiene", "workflow"}, set()),
-            ".github/workflows/cli-distribution.yml": ({"cli", "hygiene", "workflow"}, {"github_action"}),
-            ".github/workflows/fuzz.yml": ({"fuzz", "hygiene", "workflow"}, set()),
+            ".github/workflows/cli-distribution.yml": ({"cli", "hygiene", "workflow"}, {"cli_archives", "github_action"}),
+            ".github/workflows/fuzz.yml": ({"fuzz", "hygiene", "workflow"}, {"fuzz_runtime"}),
             ".github/workflows/security-audit.yml": ({"hygiene", "security", "workflow"}, set()),
             ".github/workflows/release-apple.yml": ({"hygiene", "workflow"}, set()),
             ".github/actionlint.yaml": ({"hygiene", "workflow"}, set()),
             "scripts/test_ci_plan.py": ({"hygiene", "workflow"}, set()),
             "scripts/test_ci_workflows.py": ({"hygiene", "workflow"}, set()),
             "Package.swift": ({"hygiene", "platform"}, set()),
-            "dist-workspace.toml": ({"cli", "hygiene"}, set()),
+            "dist-workspace.toml": ({"cli", "hygiene"}, {"cli_archives"}),
             "deny.toml": ({"hygiene", "security"}, set()),
             "LICENSE-MIT": ({"hygiene", "security"}, set()),
             "tools/mermaid-cli/parser-oracle.mjs": ({"core", "hygiene", "npm", "performance"}, {"parser_diff"}),
@@ -990,7 +1140,7 @@ class PlannerTests(unittest.TestCase):
         )
         self.assertEqual(
             {k for k, v in mg["lanes"].items() if v},
-            {"feature_matrix", "host_matrix", "shoal_stress", "theme_contracts"},
+            {"feature_matrix", "fuzz_runtime", "host_matrix", "shoal_stress", "theme_contracts"},
         )
         _validate_plan(mg)
 
@@ -1112,6 +1262,7 @@ class PlannerTests(unittest.TestCase):
 
         self.assertTrue(plan["fallback"])
         self.assertEqual(plan["owners"], {name: True for name in OWNER_NAMES})
+        self.assertTrue(all(plan["lanes"].values()))
         self.assertIn("git diff failed", plan["fallback_reason"])
         self.assertTrue(plan["svg_parity"])
 
@@ -1197,6 +1348,7 @@ class PlannerTests(unittest.TestCase):
 
         self.assertIn('\nowners={"arch":false,"cli":false,"core":true,', f"\n{output}")
         self.assertIn("\nsvg_parity=true\n", output)
+        self.assertIn("\nfuzz_runtime=false\n", output)
         self.assertNotIn("\nplan=", f"\n{output}")
 
     def test_plan_cli_validates_and_publishes_bounded_selectors(self) -> None:
@@ -1421,6 +1573,37 @@ class PushPlannerTests(unittest.TestCase):
             {name for name, active in plan["owners"].items() if active},
             {"hygiene", "workflow"},
         )
+
+    def test_push_diff_preserves_full_fallback_for_root_cargo_files(self) -> None:
+        for path in ("Cargo.toml", "Cargo.lock"):
+            with self.subTest(path=path):
+                self.write(path, "# before\n")
+                base = self.commit(f"add {path}")
+                self.write(path, "# after\n")
+                head = self.commit(f"edit {path}")
+                self.write_event(base, head)
+                self.assertTrue(ci_plan_module._pages_deploy_covers_push(self.repository, base, head, self.event_path))
+                plan = _validate_plan(ci_plan_module.plan_push_diff(
+                    self.repository, base=base, head=head, reason="main push", event_path=self.event_path,
+                ))
+                self.assertTrue(plan["fallback"])
+                self.assertEqual(plan["changes"], [{"status": "M", "paths": [path]}])
+                self.assertEqual(plan["owners"], {name: True for name in OWNER_NAMES})
+                self.assertEqual(plan["lanes"], {name: True for name in LANE_NAMES})
+
+    def test_push_diff_upgrades_tiered_lanes_without_replaying_setup_action(self) -> None:
+        self.write("crates/merman-cli/src/main.rs")
+        self.write("crates/merman-render/src/lib.rs")
+        head = self.commit("CLI and renderer push")
+        self.write_event(self.base, head)
+        plan = _validate_plan(ci_plan_module.plan_push_diff(
+            self.repository, base=self.base, head=head, reason="main push",
+            event_path=self.event_path,
+        ))
+        self.assertTrue(plan["lanes"]["cli_archives"])
+        self.assertTrue(plan["lanes"]["nix_package"])
+        self.assertTrue(plan["lanes"]["fuzz_runtime"])
+        self.assertFalse(plan["lanes"]["github_action"])
 
 
 class GateTests(unittest.TestCase):
