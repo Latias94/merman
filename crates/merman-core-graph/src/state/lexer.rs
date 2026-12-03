@@ -4,6 +4,7 @@ use crate::scan::{ScanStep, TokenScanner, consume_line_ending, is_ecmascript_inl
 use merman_model::SourceSpan;
 use merman_model::text::is_ecmascript_whitespace;
 use std::collections::VecDeque;
+use std::ops::Range;
 
 /// One spanned token or recoverable lexing failure.
 pub type StateLexicalEvent = Result<(usize, StateToken, usize), StateLexicalError>;
@@ -112,6 +113,71 @@ fn note_block_terminator_range(input: &str) -> Option<(usize, usize)> {
     None
 }
 
+type StereotypeToken = fn(String) -> StateToken;
+
+const STATE_STEREOTYPES: [(&[u8], StereotypeToken); 6] = [
+    (b"<<fork>>", StateToken::Fork),
+    (b"<<join>>", StateToken::Join),
+    (b"<<choice>>", StateToken::Choice),
+    (b"[[fork]]", StateToken::Fork),
+    (b"[[join]]", StateToken::Join),
+    (b"[[choice]]", StateToken::Choice),
+];
+
+struct StateLineLookahead {
+    end: usize,
+    last_stereotypes: [Option<usize>; STATE_STEREOTYPES.len()],
+    next_brace: Range<usize>,
+}
+
+impl StateLineLookahead {
+    fn new(input: &str, start: usize) -> Self {
+        let rest = &input[start..];
+        let line_len = rest.find(['\r', '\n']).unwrap_or(rest.len());
+        let line = &rest.as_bytes()[..line_len];
+        let end = start + line_len;
+        let mut last_stereotypes = [None; STATE_STEREOTYPES.len()];
+        for (offset, byte) in line.iter().enumerate() {
+            if !matches!(byte, b'<' | b'[') {
+                continue;
+            }
+            for ((marker, _), last) in STATE_STEREOTYPES.iter().zip(&mut last_stereotypes) {
+                if line[offset..]
+                    .get(..marker.len())
+                    .is_some_and(|candidate| candidate.eq_ignore_ascii_case(marker))
+                {
+                    *last = Some(start + offset);
+                }
+            }
+        }
+        Self {
+            end,
+            last_stereotypes,
+            next_brace: Self::find_brace(input, start, end),
+        }
+    }
+
+    fn find_brace(input: &str, start: usize, end: usize) -> Range<usize> {
+        let Some(offset) = input[start..end].find('{') else {
+            return end..end;
+        };
+        let brace = start + offset;
+        let trimmed_end = start
+            + input[start..brace]
+                .trim_end_matches(is_ecmascript_whitespace)
+                .len();
+        trimmed_end..brace
+    }
+
+    fn unexpected_text_before_brace(&mut self, input: &str, start: usize) -> Option<SourceSpan> {
+        if start > self.next_brace.end {
+            self.next_brace = Self::find_brace(input, start, self.end);
+        }
+        (start < self.next_brace.end && self.next_brace.end < self.end)
+            .then(|| SourceSpan::new(start, self.next_brace.start.max(start)))
+    }
+}
+
 pub(super) struct Lexer<'input> {
     input: &'input str,
     pos: usize,
@@ -120,6 +186,12 @@ pub(super) struct Lexer<'input> {
     emitted_eof_newline: bool,
     direction_scan_end: usize,
     after_root_alias_newline: bool,
+    no_end_note_from: Option<usize>,
+    state_line_lookahead: Option<StateLineLookahead>,
+    #[cfg(test)]
+    note_terminator_scans: usize,
+    #[cfg(test)]
+    state_line_scans: usize,
 }
 
 impl<'input> Lexer<'input> {
@@ -132,6 +204,12 @@ impl<'input> Lexer<'input> {
             emitted_eof_newline: false,
             direction_scan_end: 0,
             after_root_alias_newline: false,
+            no_end_note_from: None,
+            state_line_lookahead: None,
+            #[cfg(test)]
+            note_terminator_scans: 0,
+            #[cfg(test)]
+            state_line_scans: 0,
         }
     }
 
@@ -509,7 +587,17 @@ impl<'input> Lexer<'input> {
                         "Internal lexer error: invalid UTF-8 boundary",
                     )));
                 };
-                let Some((marker_start, marker_end)) = note_block_terminator_range(rest) else {
+                let terminator = if self.no_end_note_from.is_some_and(|start| self.pos >= start) {
+                    None
+                } else {
+                    #[cfg(test)]
+                    {
+                        self.note_terminator_scans += 1;
+                    }
+                    note_block_terminator_range(rest)
+                };
+                let Some((marker_start, marker_end)) = terminator else {
+                    self.no_end_note_from.get_or_insert(self.pos);
                     return Some(Err(StateLexicalError::new(
                         "Unterminated note block; missing 'end note'",
                     )));
@@ -701,27 +789,30 @@ impl<'input> Lexer<'input> {
 
         // The ordered STATE rules greedily match through their marker, then return to
         // the enclosing mode so a trailing comment or statement keeps its own context.
-        let Some(rel) = self.input.get(self.pos..) else {
+        let input = self.input;
+        if !input.is_char_boundary(start) {
             return Some(Err(StateLexicalError::new(
                 "Internal lexer error: invalid UTF-8 boundary",
             )));
-        };
-        let eol = rel.find(['\r', '\n']).unwrap_or(rel.len());
-        let line = &rel[..eol];
-        let lower = line.to_ascii_lowercase();
-        for (marker, token) in [
-            ("<<fork>>", StateToken::Fork as fn(String) -> StateToken),
-            ("<<join>>", StateToken::Join),
-            ("<<choice>>", StateToken::Choice),
-            ("[[fork]]", StateToken::Fork),
-            ("[[join]]", StateToken::Join),
-            ("[[choice]]", StateToken::Choice),
-        ] {
-            if let Some(marker_start) = lower.rfind(marker) {
-                let base = line[..marker_start]
+        }
+        if self
+            .state_line_lookahead
+            .as_ref()
+            .is_none_or(|line| start >= line.end)
+        {
+            self.state_line_lookahead = Some(StateLineLookahead::new(input, start));
+            #[cfg(test)]
+            {
+                self.state_line_scans += 1;
+            }
+        }
+        let line = self.state_line_lookahead.as_ref().unwrap();
+        for ((marker, token), last) in STATE_STEREOTYPES.into_iter().zip(line.last_stereotypes) {
+            if let Some(marker_start) = last.filter(|&offset| offset >= start) {
+                let base = input[start..marker_start]
                     .trim_matches(is_ecmascript_whitespace)
                     .to_string();
-                self.pos += marker_start + marker.len();
+                self.pos = marker_start + marker.len();
                 self.pop_mode();
                 return Some(Ok((start, token(base), self.pos)));
             }
@@ -751,28 +842,14 @@ impl<'input> Lexer<'input> {
             }
             look += ch.len_utf8();
         }
-        let same_line_end = self.input[look..]
-            .find(['\r', '\n'])
-            .map(|rel| look + rel)
-            .unwrap_or(self.input.len());
-        let same_line_tail = &self.input[look..same_line_end];
-        let tail_leading = same_line_tail.len().saturating_sub(
-            same_line_tail
-                .trim_start_matches(is_ecmascript_whitespace)
-                .len(),
-        );
-        let same_line_value_start = look + tail_leading;
-        let same_line_value = &self.input[same_line_value_start..same_line_end];
-        if !same_line_value.starts_with('{')
-            && let Some(brace_rel) = same_line_value.find('{')
+        if let Some(span) = self
+            .state_line_lookahead
+            .as_mut()
+            .and_then(|line| line.unexpected_text_before_brace(input, look))
         {
-            let bad_start = same_line_value_start;
-            let bad_end_untrimmed = same_line_value_start + brace_rel;
-            let bad = &self.input[bad_start..bad_end_untrimmed];
-            let bad_end = bad_start + bad.trim_end_matches(is_ecmascript_whitespace).len();
             return Some(Err(StateLexicalError::with_span(
                 "State name must be a single word",
-                SourceSpan::new(bad_start, bad_end.max(bad_start)),
+                span,
             )));
         }
         if consume_line_ending(self.input, look).is_some() {
@@ -1133,6 +1210,132 @@ impl Iterator for Lexer<'_> {
 #[cfg(test)]
 mod tests {
     use super::{Lexer, SourceSpan, StateToken};
+
+    #[test]
+    fn state_unclosed_note_run_preserves_each_error_and_newline_span() {
+        let line = "note left of a\n";
+        let source = line.repeat(5_000);
+        let mut lexer = Lexer::new(&source);
+        for index in 0..5_000 {
+            let error = lexer.next().unwrap().unwrap_err();
+            assert_eq!(error.message, "Unterminated note block; missing 'end note'");
+            assert_eq!(error.span, None);
+            assert!(matches!(
+                lexer.next().unwrap().unwrap(),
+                (start, StateToken::Newline, end)
+                    if start == (index + 1) * line.len() - 1 && end == start + 1
+            ));
+        }
+        assert_eq!(lexer.note_terminator_scans, 1);
+        assert!(
+            matches!(lexer.next().unwrap().unwrap(), (start, StateToken::Newline, end)
+            if start == source.len() && end == start)
+        );
+        assert!(lexer.next().is_none());
+    }
+
+    #[test]
+    fn state_note_terminator_preserves_payload_spans_and_recovery() {
+        let source = "note left of a\r\n  one\r\n    two\r\n  EnD NoTe\r\nnote left of b\n";
+        let text_end = source.find("EnD NoTe").unwrap() + "EnD NoTe".len();
+        let mut lexer = Lexer::new(source);
+        assert!(matches!(
+            lexer.next().unwrap().unwrap(),
+            (0, StateToken::Note, 4)
+        ));
+        assert!(matches!(
+            lexer.next().unwrap().unwrap(),
+            (5, StateToken::LeftOf, 13)
+        ));
+        assert!(
+            matches!(lexer.next().unwrap().unwrap(), (13, StateToken::Id(id), 14) if id == "a")
+        );
+        assert!(
+            matches!(lexer.next().unwrap().unwrap(), (14, StateToken::NoteText(text), end)
+            if text == "one\r\n    two" && end == text_end)
+        );
+        assert!(
+            matches!(lexer.next().unwrap().unwrap(), (start, StateToken::Newline, end)
+            if start == text_end && end == text_end + 2)
+        );
+        assert_eq!(
+            lexer.next().unwrap().unwrap_err().message,
+            "Unterminated note block; missing 'end note'"
+        );
+    }
+
+    #[test]
+    fn state_same_line_declaration_run_preserves_every_token_span() {
+        let declaration = "state a ";
+        let source = declaration.repeat(10_000);
+        let mut lexer = Lexer::new(&source);
+        for index in 0..10_000 {
+            assert!(matches!(
+                lexer.next().unwrap().unwrap(),
+                (start, StateToken::CompositState(id), end)
+                    if id == "a" && start == index * declaration.len() + 6 && end == start + 1
+            ));
+        }
+        assert_eq!(lexer.state_line_scans, 1);
+        assert!(
+            matches!(lexer.next().unwrap().unwrap(), (start, StateToken::Newline, end)
+            if start == source.len() && end == start)
+        );
+        assert!(lexer.next().is_none());
+    }
+
+    #[test]
+    fn state_line_lookahead_preserves_stereotype_priority_and_brace_spans() {
+        let source = "state a <<choice>> <<FoRk>> <<fork>> state b [[JoIn]]\r\nstate c <<choice>>\nstate d { state e extra\u{feff} { } }\nstate f\r\n { }";
+        let mut lexer = Lexer::new(source);
+        let fork_end = source.find("<<fork>>").unwrap() + "<<fork>>".len();
+        assert!(
+            matches!(lexer.next().unwrap().unwrap(), (6, StateToken::Fork(id), end)
+            if id == "a <<choice>> <<FoRk>>" && end == fork_end)
+        );
+        let join_start = source.find("b [[JoIn]]").unwrap();
+        assert!(
+            matches!(lexer.next().unwrap().unwrap(), (start, StateToken::Join(id), end)
+            if id == "b" && start == join_start && end == join_start + "b [[JoIn]]".len())
+        );
+        assert!(matches!(
+            lexer.next().unwrap().unwrap().1,
+            StateToken::Newline
+        ));
+        let choice_start = source.find("c <<choice>>").unwrap();
+        assert!(
+            matches!(lexer.next().unwrap().unwrap(), (start, StateToken::Choice(id), end)
+            if id == "c" && start == choice_start && end == choice_start + "c <<choice>>".len())
+        );
+        assert!(matches!(
+            lexer.next().unwrap().unwrap().1,
+            StateToken::Newline
+        ));
+        let composite_start = source.find("d {").unwrap();
+        assert!(
+            matches!(lexer.next().unwrap().unwrap(), (start, StateToken::CompositState(id), end)
+            if id == "d" && start == composite_start && end == start + 1)
+        );
+        assert!(
+            matches!(lexer.next().unwrap().unwrap(), (start, StateToken::StructStart, end)
+            if start == composite_start + 2 && end == start + 1)
+        );
+        let bad_start = source.find("extra").unwrap();
+        let error = lexer.next().unwrap().unwrap_err();
+        assert_eq!(error.message, "State name must be a single word");
+        assert_eq!(
+            error.span,
+            Some(SourceSpan::new(bad_start, bad_start + "extra".len()))
+        );
+
+        let rest = lexer.collect::<Result<Vec<_>, _>>().unwrap();
+        let next_line_start = source.find("f\r\n").unwrap();
+        assert!(rest.windows(2).any(|tokens| matches!(tokens,
+            [(start, StateToken::CompositState(id), end), (brace, StateToken::StructStart, brace_end)]
+                if id == "f" && *start == next_line_start && *end == start + 1
+                    && *brace == start + "f\r\n ".len() && *brace_end == brace + 1
+        )));
+    }
 
     #[test]
     fn composite_ids_preserve_punctuation_and_utf8_token_spans() {

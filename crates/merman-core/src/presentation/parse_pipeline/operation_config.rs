@@ -77,7 +77,7 @@ impl OperationConfigBuilder {
                     effective.deep_merge_controlled(source.as_value(), control)?;
                 }
                 effective.finish_detection();
-                decision.apply_to_presentation(&mut effective);
+                decision.apply_to_presentation_controlled(&mut effective, control)?;
             }
             MaterializationPlan::Materialize { selected } => {
                 // Detection must observe initialized config. Keep that result only when its
@@ -127,7 +127,7 @@ impl OperationConfigBuilder {
                 }
                 // Detector writes cannot replace authored appearance. Scoped-key presence is
                 // checked again because replay can create or remove a scoped setting.
-                decision.apply_to_presentation(&mut projected);
+                decision.apply_to_presentation_controlled(&mut projected, control)?;
                 effective = projected;
             }
         }
@@ -164,11 +164,12 @@ impl OperationConfigBuilder {
             .overrides()
             .get("themeVariables")
             .filter(|value| theme::is_js_truthy(value))
-            .map(crate::json_value::clone_value_nonrecursive)
+            .map(|value| crate::json_value::clone_value_nonrecursive_with_control(value, control))
+            .transpose()?
             .unwrap_or_else(|| serde_json::json!({}));
         raw_config.set_computed_value("themeVariables", initial_variables);
         raw_config.deep_merge_controlled(source_config.as_value(), control)?;
-        decision.apply_to_presentation(&mut raw_config);
-        Ok(theme::materialize_selected_theme(raw_config, selected))
+        decision.apply_to_presentation_controlled(&mut raw_config, control)?;
+        theme::materialize_selected_theme_controlled(raw_config, selected, control)
     }
 }

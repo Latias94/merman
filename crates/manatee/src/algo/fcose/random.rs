@@ -136,8 +136,7 @@ pub(super) fn advance_random_with_work_control<W: WorkControl + ?Sized>(
     if count > 0 {
         work_control.charge(count)?;
     }
-    advance_random(rng, count);
-    Ok(())
+    advance_random_with_checkpoints(rng, count, work_control)
 }
 
 pub(super) fn reset_fcose_random_for_run<W: WorkControl + ?Sized>(
@@ -156,8 +155,23 @@ pub(super) fn reset_fcose_random_for_run<W: WorkControl + ?Sized>(
         work_control.charge(seed_offset)?;
     }
     *rng = new_fcose_random(policy);
-    advance_random(rng, seed_offset);
+    advance_random_with_checkpoints(rng, seed_offset, work_control)?;
     Ok(true)
+}
+
+fn advance_random_with_checkpoints<W: WorkControl + ?Sized>(
+    rng: &mut FcoseRandom,
+    mut count: usize,
+    work_control: &mut W,
+) -> std::result::Result<(), WorkFailure> {
+    const CHUNK_SIZE: usize = 4_096;
+    while count >= CHUNK_SIZE {
+        advance_random(rng, CHUNK_SIZE);
+        work_control.check(0)?;
+        count -= CHUNK_SIZE;
+    }
+    advance_random(rng, count);
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
