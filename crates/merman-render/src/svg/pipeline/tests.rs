@@ -50,7 +50,13 @@ fn finalization_report_moves_terminal_owned_allocations() {
     let referenced_ids = terminal.resource_closure.referenced_fragment_ids().as_ptr();
     let available_id = terminal.resource_closure.available_fragment_ids()[0].as_ptr();
     let referenced_id = terminal.resource_closure.referenced_fragment_ids()[0].as_ptr();
-    let report = SvgFinalizationReport::from_pipeline(&SvgPipeline::resvg_safe(), terminal);
+    let report = SvgFinalizationReport::from_pipeline(
+        &SvgPipeline::resvg_safe(),
+        None,
+        false,
+        terminal,
+        false,
+    );
 
     assert_eq!(
         report.reference_plan().raw_element_occurrences().as_ptr(),
@@ -97,8 +103,10 @@ fn resvg_seal_reuses_supplied_terminal_validation() {
         ResvgCompatibleSvg::seal(
             result.svg.into_owned(),
             result.terminal,
+            metadata.family_id(),
             PreparedMathEvidenceLease::default(),
             true,
+            false,
             &pipeline,
             &session,
         )
@@ -217,8 +225,10 @@ fn resvg_seal_moves_owned_terminal_reference_and_resource_inventories() {
     let sealed = ResvgCompatibleSvg::seal(
         svg,
         Some(terminal),
+        None,
         PreparedMathEvidenceLease::default(),
         true,
+        false,
         &pipeline,
         &session,
     )
@@ -254,7 +264,10 @@ fn strict_parity_artifact_is_compatible_when_its_bytes_satisfy_the_terminal_cont
     let artifact = StandaloneSvgArtifact::finalize_exact(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><path d="M0 0h1v1z"/></svg>"#.to_owned(),
             &SvgPipeline::parity(),
+            None,
+        false,
             &session,
+            false,
         )
         .unwrap();
 
@@ -472,6 +485,35 @@ fn parity_pipeline_returns_owned_svg_without_reallocating() {
 }
 
 #[test]
+fn family_scoped_pipeline_skips_other_families_without_parsing() {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>"#;
+    let pipeline = SvgPipeline::parity().with_family_postprocessor(
+        crate::DiagramFamilyId::SANKEY,
+        RootBackgroundPostprocessor::new("red"),
+    );
+    let session = render_session();
+    for (family, applies) in [
+        (crate::DiagramFamilyId::FLOWCHART, false),
+        (crate::DiagramFamilyId::SEQUENCE, false),
+        (crate::DiagramFamilyId::SANKEY, true),
+    ] {
+        let metadata = SvgPostprocessMetadata::from_svg(svg).with_family_id(family);
+        let (output, work) = test_support::measure_xml_validation_work(|| {
+            pipeline.process_generated_with_metadata_and_math_evidence(
+                svg.to_owned(),
+                &metadata,
+                &session,
+                None,
+            )
+        });
+        let (output, residual) = output.unwrap();
+        assert!(!residual);
+        assert_eq!(output.contains("background-color: red"), applies);
+        assert_eq!(work.calls == 0, !applies);
+    }
+}
+
+#[test]
 fn inline_pipelines_reuse_unchanged_math_structure_but_revalidate_opaque_output() {
     struct PreserveBytes;
 
@@ -505,12 +547,14 @@ fn inline_pipelines_reuse_unchanged_math_structure_but_revalidate_opaque_output(
                 let session = render_session();
                 let (output, work) = test_support::measure_xml_validation_work(|| {
                     if generated {
-                        pipeline.process_generated_with_metadata_and_math_evidence(
-                            svg.to_owned(),
-                            &metadata,
-                            &session,
-                            Some(&evidence),
-                        )
+                        pipeline
+                            .process_generated_with_metadata_and_math_evidence(
+                                svg.to_owned(),
+                                &metadata,
+                                &session,
+                                Some(&evidence),
+                            )
+                            .map(|(svg, _)| svg)
                     } else {
                         pipeline.process_to_string_with_metadata(svg, &metadata, &session)
                     }
@@ -574,11 +618,11 @@ fn inline_pipelines_project_renderer_owned_math_before_admission() {
     for (pipeline, expected_calls) in [
         (
             SvgPipeline::parity().with_static_inline_contract("static-math"),
-            7,
+            8,
         ),
         (
             SvgPipeline::parity().with_browser_inline_contract("browser-math"),
-            6,
+            7,
         ),
     ] {
         let (result, work) = test_support::measure_xml_validation_work(|| {
@@ -631,7 +675,7 @@ fn resvg_seal_preserves_math_receipt_error_before_resource_closure_error() {
     let session = render_session();
     let error = SvgPipeline::resvg_safe()
         .process_owned_resvg_compatible_with_metadata_and_evidence(
-            svg, &metadata, &session, evidence, true,
+            svg, &metadata, &session, evidence, false,
         )
         .unwrap_err();
 
@@ -660,6 +704,177 @@ fn serialized_native_math_reimports_as_svg_without_minting_a_receipt() {
     assert!(finalized.as_str().contains(r#"d="M0 0h1v1z""#));
     assert_eq!(finalized.prepared_math_evidence_count(), 0);
     assert!(finalized.prepared_math_terminal_receipt().is_none());
+}
+
+#[test]
+fn native_math_fallback_handles_legacy_browser_only_labels() {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><foreignObject width="100" height="20"><div xmlns="http://www.w3.org/1999/xhtml" data-merman-math-native="unavail&#97;ble">Browser math</div></foreignObject></svg>"#;
+    let session = render_session();
+    assert!(
+        SvgPipeline::resvg_safe()
+            .process_resvg_compatible(svg, &session)
+            .is_err()
+    );
+    let output = SvgPipeline::resvg_safe()
+        .with_native_math_fallback(NativeMathFallbackPolicy::FallbackToSourceText)
+        .process_resvg_compatible(svg, &render_session())
+        .unwrap();
+    assert!(output.finalization_report().native_math_fallback_residual());
+    assert!(
+        output.as_str().contains("Browser math"),
+        "{}",
+        output.as_str()
+    );
+    assert!(!output.as_str().contains("data-merman-math-native"));
+    assert!(output.prepared_math_terminal_receipt().is_none());
+}
+
+#[test]
+fn family_scoped_pass_skips_raw_svg_and_non_matching_preflights_and_reports() {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>"#;
+    let pipeline = SvgPipeline::parity()
+        .with_family_postprocessor(
+            crate::DiagramFamilyId::SANKEY,
+            ScopedCssPostprocessor::new(".node { fill: red; }"),
+        )
+        .with_family_postprocessor(
+            crate::DiagramFamilyId::SANKEY,
+            RootBackgroundPostprocessor::new("red"),
+        );
+
+    // P2-6: Raw SVG (family == None) must skip family-scoped passes.
+    let raw_out = pipeline.process_to_string(svg, &render_session()).unwrap();
+    assert_eq!(raw_out, svg);
+
+    // P2-7: Family-aware preflights ignore passes scoped to other families.
+    assert!(pipeline.has_scoped_css());
+    assert!(pipeline.has_scoped_css_for_family(Some(crate::DiagramFamilyId::SANKEY)));
+    assert!(!pipeline.has_scoped_css_for_family(Some(crate::DiagramFamilyId::FLOWCHART)));
+    assert!(!pipeline.has_scoped_css_for_family(None));
+    pipeline
+        .validate_output_profile(
+            crate::svg::SvgOutputProfile::NativeCompact,
+            Some(crate::DiagramFamilyId::FLOWCHART),
+        )
+        .expect("Sankey-only pass must not block Flowchart NativeCompact");
+    assert!(
+        pipeline
+            .validate_output_profile(
+                crate::svg::SvgOutputProfile::NativeCompact,
+                Some(crate::DiagramFamilyId::SANKEY),
+            )
+            .is_err()
+    );
+
+    // P2-7: postprocessor_names includes only passes that applied to the target family.
+    let resvg = SvgPipeline::resvg_safe()
+        .with_family_postprocessor(
+            crate::DiagramFamilyId::SANKEY,
+            RootBackgroundPostprocessor::new("red"),
+        )
+        .with_postprocessor(RootBackgroundPostprocessor::new("blue"));
+    let flowchart_meta =
+        SvgPostprocessMetadata::from_svg(svg).with_family_id(crate::DiagramFamilyId::FLOWCHART);
+    let sankey_meta =
+        SvgPostprocessMetadata::from_svg(svg).with_family_id(crate::DiagramFamilyId::SANKEY);
+    let flowchart_sealed = resvg
+        .process_resvg_compatible_with_metadata(svg, &flowchart_meta, &render_session())
+        .unwrap();
+    let sankey_sealed = resvg
+        .process_resvg_compatible_with_metadata(svg, &sankey_meta, &render_session())
+        .unwrap();
+    assert_eq!(
+        flowchart_sealed.finalization_report().postprocessor_names(),
+        &["root-background"]
+    );
+    assert_eq!(
+        sankey_sealed.finalization_report().postprocessor_names(),
+        &["root-background", "root-background"]
+    );
+}
+
+#[test]
+fn non_math_inline_pipeline_preserves_registration_order_and_sequential_pass_indices() {
+    use std::sync::{Arc, Mutex};
+
+    struct RecordOrder(Arc<Mutex<Vec<(usize, String, bool)>>>, &'static str);
+
+    impl SvgPostprocessor for RecordOrder {
+        fn name(&self) -> &'static str {
+            self.1
+        }
+
+        fn process<'a>(
+            &self,
+            svg: Cow<'a, str>,
+            ctx: &SvgPostprocessContext<'_>,
+        ) -> Result<Cow<'a, str>> {
+            self.0.lock().unwrap().push((
+                ctx.pass_index(),
+                ctx.pass_name().to_owned(),
+                svg.contains("rebased-diagram"),
+            ));
+            Ok(svg)
+        }
+    }
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" id="diagram"><g/></svg>"#;
+    let pipeline = SvgPipeline::parity()
+        .with_family_postprocessor(
+            crate::DiagramFamilyId::SANKEY,
+            RecordOrder(Arc::clone(&seen), "skipped-sankey"),
+        )
+        .with_browser_inline_contract("rebased")
+        .with_postprocessor(RecordOrder(Arc::clone(&seen), "after-rebase"));
+    let metadata =
+        SvgPostprocessMetadata::from_svg(svg).with_family_id(crate::DiagramFamilyId::FLOWCHART);
+    let output = pipeline
+        .process_to_string_with_metadata(svg, &metadata, &render_session())
+        .unwrap();
+    assert!(output.contains(r#"id="rebased-diagram""#), "{output}");
+    // Pass 0 was rebase-svg-ids; pass 1 must be after-rebase and observe the rebased ID.
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![(1, "after-rebase".to_owned(), true)]
+    );
+}
+
+#[cfg(feature = "math")]
+#[test]
+fn inline_immediate_math_receipt_propagates_cancellation() {
+    let occurrence =
+        crate::math::PreparedMathOccurrenceId::indexed(crate::DiagramFamilyId::FLOWCHART, "n", 0);
+    let projection = r#"<g data-merman-prepared-math-width="8" data-merman-prepared-math-height="9"><path d="M0 0h1"/></g>"#;
+    let svg = format!(
+        concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><defs><g id="math-0">{}</g></defs>"#,
+            r##"<use class="merman-prepared-math-native" data-merman-prepared-math-occurrence="{}" href="#math-0"/></svg>"##,
+        ),
+        projection,
+        occurrence.as_str(),
+    );
+    let evidence = PreparedMathEvidenceLease::new(
+        vec![crate::math::PreparedMathExpectation::available(
+            occurrence,
+            crate::math::PreparedMathProjectionFingerprint::from_projection(projection),
+            1,
+        )],
+        Vec::new(),
+    );
+    let control = OperationControl::new();
+    control.cancel();
+    let error = crate::math::PreparedMathTerminalReceipt::from_terminal_svg_with_checkpoints(
+        &svg,
+        &evidence,
+        &mut || {
+            control
+                .checkpoint_at(OperationPhase::Postprocess)
+                .map_err(Error::from)
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(error, Error::Cancelled(_)), "{error}");
 }
 
 #[test]

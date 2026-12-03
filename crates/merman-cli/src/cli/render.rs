@@ -420,6 +420,16 @@ pub(crate) struct GraphicalRenderCliArgs {
     pub(crate) svg_pipeline: Option<SvgPipelineKind>,
 
     #[cfg(feature = "svg")]
+    /// Handles native-unavailable math when converting SVG for native consumers.
+    #[arg(
+        long,
+        value_enum,
+        hide_short_help = true,
+        help_heading = "Merman renderer controls"
+    )]
+    pub(crate) native_math_fallback: Option<NativeMathFallbackKind>,
+
+    #[cfg(feature = "svg")]
     /// CSS file injected into SVG output before export.
     #[arg(
         short = 'C',
@@ -959,6 +969,23 @@ pub(crate) enum SvgPipelineKind {
     /// Converts HTML labels and cleans SVG for resvg/usvg consumers.
     #[value(name = "resvg-safe", alias = "resvg_safe")]
     ResvgSafe,
+}
+
+#[cfg(feature = "svg")]
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(crate) enum NativeMathFallbackKind {
+    Strict,
+    SourceText,
+}
+
+#[cfg(feature = "svg")]
+impl From<NativeMathFallbackKind> for merman::svg::NativeMathFallbackPolicy {
+    fn from(value: NativeMathFallbackKind) -> Self {
+        match value {
+            NativeMathFallbackKind::Strict => Self::Strict,
+            NativeMathFallbackKind::SourceText => Self::FallbackToSourceText,
+        }
+    }
 }
 
 #[cfg(any(feature = "svg", feature = "ascii"))]

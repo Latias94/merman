@@ -100,6 +100,9 @@ pub(super) fn write_loop_text_lines(
         return ctx.checkpoints.checkpoint();
     }
 
+    let mut declined_occurrence = ctx.math_sidecar.declined_occurrence_id(
+        &crate::preparation::SequenceMathOccurrence::BlockLabel(occurrence_id.to_owned()),
+    );
     let drawn_style = sequence_drawn_text_style(ctx.style, ctx.config);
     let css = super::settings::sequence_text_style_attribute(ctx.style);
     let mut preceding_height = 0.0;
@@ -110,6 +113,7 @@ pub(super) fn write_loop_text_lines(
         placement.max_width,
         ctx.checkpoints,
     )?;
+    let line_count = lines.len();
     for (i, line) in lines.into_iter().enumerate() {
         ctx.checkpoints.checkpoint_loop(i)?;
         let first_y = sequence_drawn_text_first_y(placement.y0, ctx.margin);
@@ -122,22 +126,31 @@ pub(super) fn write_loop_text_lines(
             prepared.as_ref()
         };
         let style = ctx.typography.terminal_style("", css.clone());
+        let line_declined = if declined_occurrence.is_some()
+            && (!prepared.trim().is_empty() || i + 1 == line_count)
+        {
+            declined_occurrence.take()
+        } else {
+            None
+        };
         if placement.use_tspan {
             let _ = write!(
                 out,
-                r#"<text x="{x}" y="{y}" text-anchor="middle" class="loopText"{dy} style="{style}"><tspan x="{x}">{text}</tspan></text>"#,
+                r#"<text x="{x}" y="{y}" text-anchor="middle" class="loopText"{dy} style="{style}"{declined}><tspan x="{x}">{text}</tspan></text>"#,
                 x = fmt(placement.x),
                 y = fmt(y),
                 style = escape_attr_display(&style),
+                declined = super::math_label::DeclinedMathAttrs(line_declined),
                 text = super::escape_prepared_text(line)
             );
         } else {
             let _ = write!(
                 out,
-                r#"<text x="{x}" y="{y}" text-anchor="middle" class="loopText"{dy} style="{style}">{text}</text>"#,
+                r#"<text x="{x}" y="{y}" text-anchor="middle" class="loopText"{dy} style="{style}"{declined}>{text}</text>"#,
                 x = fmt(placement.x),
                 y = fmt(y),
                 style = escape_attr_display(&style),
+                declined = super::math_label::DeclinedMathAttrs(line_declined),
                 text = super::escape_prepared_text(line)
             );
         }

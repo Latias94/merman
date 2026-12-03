@@ -651,6 +651,34 @@ A[Plain source]"##,
     }
 
     #[test]
+    fn render_pipeline_decodes_opt_in_native_math_fallback() {
+        let svg = r#"<svg><foreignObject width="150" height="20"><div xmlns="http://www.w3.org/1999/xhtml" data-merman-math-native="unavailable">Browser math</div></foreignObject></svg>"#;
+        for (policy, expected_residual) in [("strict", false), ("source-text", true)] {
+            let options = parse_options(
+                format!(
+                    r#"{{"svg":{{"pipeline":"resvg-safe","native_math_fallback":"{policy}"}}}}"#
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+            let result = request::pipeline_for_options(&options)
+                .unwrap()
+                .process_resvg_compatible(svg, &render_session());
+            if expected_residual {
+                assert!(
+                    result
+                        .unwrap()
+                        .finalization_report()
+                        .native_math_fallback_residual()
+                );
+            } else {
+                assert!(result.is_err());
+            }
+        }
+        assert!(parse_options(br#"{"svg":{"native_math_fallback":"unknown"}}"#).is_err());
+    }
+
+    #[test]
     fn readable_duplicate_cleanup_preserves_independent_equal_text_labels() {
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg">
 <text class="task">Make tea</text>

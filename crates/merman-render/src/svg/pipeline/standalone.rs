@@ -48,6 +48,7 @@ struct StandaloneSvg {
     selected_pipeline: SvgPipelinePreset,
     terminal_status: StandaloneSvgTerminalStatus,
     finalization_report: Option<SvgFinalizationReport>,
+    native_math_fallback_residual: bool,
 }
 
 impl StandaloneSvgArtifact {
@@ -60,7 +61,10 @@ impl StandaloneSvgArtifact {
     pub(crate) fn finalize_exact(
         svg: String,
         pipeline: &SvgPipeline,
+        family: Option<crate::DiagramFamilyId>,
+        split_publication: bool,
         session: &RenderSession,
+        native_math_fallback_residual: bool,
     ) -> Result<Self> {
         let execution = SvgPostprocessExecution::new(session);
         execution.checkpoint()?;
@@ -68,6 +72,7 @@ impl StandaloneSvgArtifact {
         let (terminal_status, finalization_report) = if session.portability_requirement()
             == ThemePortabilityRequirement::BestEffort
             && pipeline.preset() != SvgPipelinePreset::ResvgSafe
+            && !native_math_fallback_residual
         {
             // The producer owns serialization. Ordinary SVG generation does not request
             // native admission or a second interpretation of its completed document.
@@ -82,7 +87,13 @@ impl StandaloneSvgArtifact {
             match validation {
                 Ok(terminal) => (
                     StandaloneSvgTerminalStatus::Compatible,
-                    Some(SvgFinalizationReport::from_pipeline(pipeline, terminal)),
+                    Some(SvgFinalizationReport::from_pipeline(
+                        pipeline,
+                        family,
+                        split_publication,
+                        terminal,
+                        native_math_fallback_residual,
+                    )),
                 ),
                 Err(crate::Error::SvgPostprocess { .. })
                     if pipeline.preset() != SvgPipelinePreset::ResvgSafe =>
@@ -110,6 +121,7 @@ impl StandaloneSvgArtifact {
                 selected_pipeline: pipeline.preset(),
                 terminal_status,
                 finalization_report,
+                native_math_fallback_residual,
             }),
         })
     }
@@ -146,6 +158,17 @@ impl StandaloneSvgArtifact {
         match &self.inner {
             StandaloneSvgArtifactKind::ResvgCompatible(svg) => Some(&svg.finalization_report),
             StandaloneSvgArtifactKind::Standalone(svg) => svg.finalization_report.as_ref(),
+        }
+    }
+
+    /// Returns whether native math fallback substituted readable text for unavailable math,
+    /// independent of whether native validation succeeded.
+    pub const fn native_math_fallback_residual(&self) -> bool {
+        match &self.inner {
+            StandaloneSvgArtifactKind::ResvgCompatible(svg) => {
+                svg.finalization_report.native_math_fallback_residual()
+            }
+            StandaloneSvgArtifactKind::Standalone(svg) => svg.native_math_fallback_residual,
         }
     }
 
@@ -258,7 +281,10 @@ mod tests {
             let artifact = StandaloneSvgArtifact::finalize_exact(
                 svg.clone(),
                 &SvgPipeline::parity(),
+                None,
+                false,
                 &session,
+                false,
             )
             .expect("ordinary observation retains native-incompatible SVG bytes");
 
@@ -299,7 +325,10 @@ mod tests {
             let artifact = StandaloneSvgArtifact::finalize_exact(
                 svg.clone(),
                 &SvgPipeline::parity(),
+                None,
+                false,
                 &session,
+                false,
             )
             .expect("backend incompatibility is evidence, not a standalone SVG resource failure");
 
@@ -309,6 +338,35 @@ mod tests {
                 control.terminal_checkpoint_at(OperationPhase::Export),
                 Ok(())
             );
+        }
+    }
+
+    #[test]
+    fn standalone_validation_failed_artifact_retains_native_math_fallback_residual() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><foreignObject/></svg>"#.to_owned();
+        for portability in [
+            ThemePortabilityRequirement::BestEffort,
+            ThemePortabilityRequirement::RequirePortable,
+        ] {
+            let session = crate::environment::RenderEnvironment::deterministic()
+                .with_theme_portability_requirement(portability)
+                .begin_session()
+                .unwrap();
+            let artifact = StandaloneSvgArtifact::finalize_exact(
+                svg.clone(),
+                &SvgPipeline::parity(),
+                None,
+                false,
+                &session,
+                true,
+            )
+            .unwrap();
+            assert_eq!(
+                artifact.terminal_status(),
+                StandaloneSvgTerminalStatus::ValidationFailed
+            );
+            assert!(artifact.finalization_report().is_none());
+            assert!(artifact.native_math_fallback_residual());
         }
     }
 }

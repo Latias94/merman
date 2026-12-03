@@ -241,6 +241,9 @@ Typical choices:
   Native projection does not prebuild an unused standalone-SVG target report.
 - Add `SvgPostprocessor` passes when a host application needs product-specific draft styling or
   metadata. The selected built-in preset always runs after these passes.
+- Use `SvgPipeline::with_family_postprocessor` to run a pass only when rendered family metadata
+  matches the selected diagram family (other families and raw SVG without family metadata are
+  skipped).
 
 ## Presets
 
@@ -259,6 +262,22 @@ Each output target still applies its own link admission policy.
 Use a typed render with the `math` capability and an active math renderer to project prepared
 formulas through `resvg_safe`. The render operation retains the renderer-owned SVG geometry and
 the evidence linking it to each label. The projection preserves formula paint and surrounding text.
+
+When a host postprocessor applies to output with prepared math, the pipeline verifies that root
+geometry and namespace bindings, stylesheets, math carriers, ancestor attributes, and references
+to those ancestors are preserved. A root `background-color` override is permitted. Changes that
+invalidate the evidence fail with `prepared-math-terminal-receipt`. Finalization still verifies
+the native projection fingerprints against the renderer-owned evidence.
+
+Native output defaults to `NativeMathFallbackPolicy::Strict`. Opt into
+`FallbackToSourceText` with `with_native_math_fallback`, set `svg.native_math_fallback` to
+`"source-text"` in bindings, or pass `--native-math-fallback source-text` to the CLI.
+Unavailable math falls back to readable text while available formulas retain their native proof.
+Best-effort Rust API admission (`TargetAdmissionReason::NativeMathFallbackResidual`),
+`SvgFinalizationReport::native_math_fallback_residual` /
+`StandaloneSvgArtifact::native_math_fallback_residual`, and non-quiet CLI output report that
+fallback residual; `RequirePortable` rejects it. Language bindings select the policy via
+`svg.native_math_fallback` and do not add target-admission residuals to operation metadata.
 
 - Class supports prepared math in class titles, annotations, members, methods, notes, namespace
   titles, interface labels, and relationship captions. Both terminal cardinalities support it

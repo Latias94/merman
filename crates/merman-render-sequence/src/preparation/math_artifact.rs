@@ -98,10 +98,13 @@ impl SequencePreparedMathEntry {
         match &self.outcome {
             MathPreparationOutcome::Prepared(prepared) => prepared.expectation(expected_emissions),
             MathPreparationOutcome::Unavailable(MathPreparationUnavailable::NotMath) => None,
-            MathPreparationOutcome::Unavailable(_) => Some(PreparedMathExpectation::unavailable(
-                self.occurrence_id.clone(),
-                expected_emissions,
-            )),
+            MathPreparationOutcome::Unavailable(_) => Some(
+                PreparedMathExpectation::unavailable(
+                    self.occurrence_id.clone(),
+                    expected_emissions,
+                )
+                .with_fallback_source(Arc::clone(&self.source)),
+            ),
         }
     }
 
@@ -159,6 +162,38 @@ impl SequenceMathSidecar {
         Some(artifact)
     }
 
+    pub fn declined_occurrence_id(
+        &self,
+        occurrence: &SequenceMathOccurrence,
+    ) -> Option<&PreparedMathOccurrenceId> {
+        let entry = self.entries.get(occurrence)?;
+        (entry.expected_terminal_emissions > 0
+            && matches!(
+                entry.outcome,
+                MathPreparationOutcome::Unavailable(reason)
+                    if reason != MathPreparationUnavailable::NotMath
+            ))
+        .then_some(&entry.occurrence_id)
+    }
+
+    pub fn declined_occurrence_id_for_source(
+        &self,
+        occurrence: &SequenceMathOccurrence,
+        source: &str,
+    ) -> Option<&PreparedMathOccurrenceId> {
+        let entry = self
+            .entries
+            .get(occurrence)
+            .filter(|entry| entry.source.as_ref() == source)?;
+        (entry.expected_terminal_emissions > 0
+            && matches!(
+                entry.outcome,
+                MathPreparationOutcome::Unavailable(reason)
+                    if reason != MathPreparationUnavailable::NotMath
+            ))
+        .then_some(&entry.occurrence_id)
+    }
+
     pub fn prepared_math_evidence(&self) -> PreparedMathEvidenceLease {
         let entries = self
             .entries
@@ -171,15 +206,11 @@ impl SequenceMathSidecar {
                         .prepared()
                         .and_then(PreparedMathLabel::native_projection)
                         .cloned(),
+                    entry.take_terminal_reservation(),
                 ))
             })
             .collect();
-        let reservations = self
-            .entries
-            .values()
-            .filter_map(SequencePreparedMathEntry::take_terminal_reservation)
-            .collect();
-        PreparedMathEvidenceLease::with_native_projections(entries, reservations)
+        PreparedMathEvidenceLease::with_entry_reservations(entries)
     }
 
     #[cfg(test)]
@@ -294,16 +325,18 @@ impl<'a> SequenceMathSidecarBuilder<'a> {
         let owner_retained_bytes =
             SequencePreparedMathEntry::owner_retained_bytes(&occurrence, source);
         let occurrence_id = occurrence.prepared_math_occurrence_id();
+        let shared_source: Arc<str> = Arc::from(source);
         let outcome = match self.backend.as_ref() {
             Some(backend) => match backend.prepare(
                 PrepareMathLabelRequest::sequence(
-                    source,
+                    &shared_source,
                     &self.config,
                     terminal.text_style,
                     terminal.foreground,
                 )
                 .with_text_measurer(self.text_measurer)
                 .with_occurrence_id(&occurrence_id)
+                .with_shared_source(&shared_source)
                 .with_owner_retained_bytes(owner_retained_bytes),
                 &self.work_meter,
             ) {
@@ -320,7 +353,7 @@ impl<'a> SequenceMathSidecarBuilder<'a> {
         let retained_bytes = SequencePreparedMathEntry::retained_bytes_without_reservation(
             &occurrence,
             &occurrence_id,
-            source,
+            &shared_source,
             &outcome,
         );
         let reservation = match self
@@ -350,7 +383,7 @@ impl<'a> SequenceMathSidecarBuilder<'a> {
             occurrence,
             SequencePreparedMathEntry {
                 occurrence_id,
-                source: Arc::from(source),
+                source: shared_source,
                 outcome,
                 expected_terminal_emissions,
                 retained_reservation: RefCell::new(Some(reservation)),

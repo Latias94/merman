@@ -489,6 +489,7 @@ impl RenderOperationConfig {
 
         let mut svg_options = merman::svg::SvgRenderOptions::default();
         let mut generation = None;
+        let mut native_math_fallback = merman::svg::NativeMathFallbackPolicy::Strict;
         if let Some(svg) = options.svg.as_ref() {
             svg_options.diagram_id.clone_from(&svg.diagram_id);
             if let Some(viewbox_padding) = svg.viewbox_padding {
@@ -522,8 +523,20 @@ impl RenderOperationConfig {
             if let Some(drop_native_duplicate_fallbacks) = svg.drop_native_duplicate_fallbacks {
                 output.drop_native_duplicate_fallbacks = drop_native_duplicate_fallbacks;
             }
+            if let Some(policy) = svg.native_math_fallback {
+                use crate::common::NativeMathFallbackJson;
+                use merman::svg::NativeMathFallbackPolicy;
+                native_math_fallback = match policy {
+                    NativeMathFallbackJson::Strict => NativeMathFallbackPolicy::Strict,
+                    NativeMathFallbackJson::SourceText => {
+                        NativeMathFallbackPolicy::FallbackToSourceText
+                    }
+                };
+            }
         }
-        let pipeline = output.pipeline();
+        let pipeline = output
+            .pipeline()
+            .with_native_math_fallback(native_math_fallback);
         let pipeline = if let Some(generation) = generation {
             pipeline.with_generation(generation)
         } else {

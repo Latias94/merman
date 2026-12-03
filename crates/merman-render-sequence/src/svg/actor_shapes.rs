@@ -534,10 +534,17 @@ fn write_actor_label(
         );
         let raw_lines = split_mermaid_common_br_lines(rendered_label);
         let line_count = raw_lines.len();
-        write_actor_label_lines(out, cx, cy, raw_lines, line_count, label_class, ctx)?;
+        write_actor_label_lines(out, cx, cy, raw_lines, line_count, label_class, ctx, None)?;
         out.push_str("</switch>");
         return ctx.checkpoints.checkpoint();
     }
+
+    let declined_occurrence = ctx.actor_index.and_then(|actor_index| {
+        ctx.math_sidecar.declined_occurrence_id_for_source(
+            &crate::preparation::SequenceMathOccurrence::Actor(actor_index),
+            rendered_label,
+        )
+    });
 
     // Split/wrap before decoding Mermaid entities so escaped `<br>` (`#lt;br#gt;`) remains
     // literal text rather than being treated as an actual `<br>` break.
@@ -551,11 +558,21 @@ fn write_actor_label(
             raw_lines.len(),
             label_class,
             ctx,
+            declined_occurrence,
         )?;
     } else {
         let raw_lines = split_mermaid_common_br_lines(label);
         let line_count = raw_lines.len();
-        write_actor_label_lines(out, cx, cy, raw_lines, line_count, label_class, ctx)?;
+        write_actor_label_lines(
+            out,
+            cx,
+            cy,
+            raw_lines,
+            line_count,
+            label_class,
+            ctx,
+            declined_occurrence,
+        )?;
     }
     ctx.checkpoints.checkpoint()
 }
@@ -572,6 +589,7 @@ fn write_actor_label_lines<'a>(
     line_count: usize,
     label_class: &str,
     ctx: &ActorLabelContext<'_>,
+    mut declined_occurrence: Option<&merman_render_core::math::PreparedMathOccurrenceId>,
 ) -> Result<()> {
     for (i, raw) in raw_lines.into_iter().enumerate() {
         ctx.checkpoints.checkpoint_loop(i)?;
@@ -584,12 +602,20 @@ fn write_actor_label_lines<'a>(
         let inline_style = ctx
             .typography
             .terminal_style("text-anchor: middle", legacy_style);
+        let line_declined = if declined_occurrence.is_some()
+            && (!decoded.trim().is_empty() || i + 1 == line_count)
+        {
+            declined_occurrence.take()
+        } else {
+            None
+        };
         let _ = write!(
             out,
-            r#"<text x="{x}" y="{y}" dominant-baseline="central" alignment-baseline="central" class="actor {label_class}" style="{style}"><tspan x="{x}" dy="{dy}">{text}</tspan></text>"#,
+            r#"<text x="{x}" y="{y}" dominant-baseline="central" alignment-baseline="central" class="actor {label_class}" style="{style}"{declined}><tspan x="{x}" dy="{dy}">{text}</tspan></text>"#,
             x = fmt(cx),
             y = fmt(cy),
             style = escape_attr_display(&inline_style),
+            declined = super::math_label::DeclinedMathAttrs(line_declined),
             dy = fmt(dy),
             text = super::escape_prepared_text(decoded.as_ref())
         );

@@ -54,6 +54,7 @@ export interface MermanBindingOptions {
     pipeline?: "parity" | "static" | "readable" | "resvg-safe";
     root_background_color?: string;
     drop_native_duplicate_fallbacks?: boolean;
+    native_math_fallback?: "strict" | "source-text";
     viewbox_padding?: number;
     viewBoxPadding?: number;
   };

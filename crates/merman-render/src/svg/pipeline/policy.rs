@@ -72,7 +72,7 @@ impl SvgOutputPolicy {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "math"))]
 mod tests {
     use super::*;
 
@@ -91,26 +91,12 @@ mod tests {
             .map(Some)
             .chain([None])
         {
-            assert!(pipeline.preserves_prepared_math_evidence(family));
+            assert!(
+                pipeline
+                    .postprocessors
+                    .iter()
+                    .all(|entry| { !entry.applies_to(family) || entry.preserves_prepared_math })
+            );
         }
-    }
-
-    #[test]
-    fn caller_supplied_css_still_invalidates_renderer_owned_math_evidence() {
-        let pipeline = SvgOutputPolicy {
-            preset: SvgPipelinePreset::ResvgSafe,
-            scoped_css: Some(".merman-prepared-math-native { opacity: 0; }".to_owned()),
-            ..SvgOutputPolicy::default()
-        }
-        .pipeline();
-
-        assert!(!pipeline.preserves_prepared_math_evidence(None));
-    }
-
-    #[test]
-    fn public_postprocessors_invalidate_renderer_owned_math_evidence() {
-        let custom =
-            SvgPipeline::resvg_safe().with_postprocessor(GitGraphBranchLabelBaselinePostprocessor);
-        assert!(!custom.preserves_prepared_math_evidence(Some(crate::DiagramFamilyId::SEQUENCE)));
     }
 }

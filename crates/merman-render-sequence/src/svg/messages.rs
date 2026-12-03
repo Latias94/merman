@@ -517,9 +517,11 @@ pub(super) fn render_sequence_messages(
                 ctx.wrap_padding,
                 ctx.message_align,
             );
-            let prepared_math = ctx.math_sidecar.terminal_for_occurrence(
-                &crate::preparation::SequenceMathOccurrence::Message(message_index),
-            );
+            let message_occurrence =
+                crate::preparation::SequenceMathOccurrence::Message(message_index);
+            let prepared_math = ctx
+                .math_sidecar
+                .terminal_for_occurrence(&message_occurrence);
             if let Some(katex) = sequence_katex_label(
                 prepared_math,
                 ctx.message_text_style,
@@ -533,6 +535,8 @@ pub(super) fn render_sequence_messages(
                     (p0.y - katex.height).round(),
                 );
             } else if msg.wrap && !text.is_empty() {
+                let declined_occurrence =
+                    ctx.math_sidecar.declined_occurrence_id(&message_occurrence);
                 // Mermaid wraps message labels to
                 // `max(boundedWidth + 2*wrapPadding, conf.width)`.
                 let wrap_w = (bounded_width
@@ -546,9 +550,11 @@ pub(super) fn render_sequence_messages(
                     wrap_w,
                     ctx.checkpoints.text(),
                 )?;
+                let line_count = raw_lines.len();
                 render_sequence_message_text_lines(
                     out,
                     raw_lines.iter().map(String::as_str),
+                    line_count,
                     SequenceMessageTextLayout {
                         label_y: lbl.y,
                         label_x,
@@ -560,11 +566,17 @@ pub(super) fn render_sequence_messages(
                     },
                     ctx.message_typography,
                     ctx.checkpoints,
+                    declined_occurrence,
                 )?;
             } else {
+                let declined_occurrence =
+                    ctx.math_sidecar.declined_occurrence_id(&message_occurrence);
+                let raw_lines = split_mermaid_common_br_lines(text);
+                let line_count = raw_lines.len();
                 render_sequence_message_text_lines(
                     out,
-                    split_mermaid_common_br_lines(text),
+                    raw_lines,
+                    line_count,
                     SequenceMessageTextLayout {
                         label_y: lbl.y,
                         label_x,
@@ -576,6 +588,7 @@ pub(super) fn render_sequence_messages(
                     },
                     ctx.message_typography,
                     ctx.checkpoints,
+                    declined_occurrence,
                 )?;
             }
         }
@@ -752,9 +765,11 @@ struct SequenceMessageTextLayout<'a> {
 fn render_sequence_message_text_lines<'a>(
     out: &mut impl SvgOutput,
     raw_lines: impl IntoIterator<Item = &'a str>,
+    line_count: usize,
     layout: SequenceMessageTextLayout<'_>,
     typography: &crate::preparation::SequenceResolvedTypography,
     checkpoints: SequenceEmitCheckpoints<'_>,
+    mut declined_occurrence: Option<&merman_render_core::math::PreparedMathOccurrenceId>,
 ) -> Result<()> {
     let drawn_style = sequence_drawn_text_style(layout.style, layout.config);
     let css = super::settings::sequence_text_style_attribute(layout.style);
@@ -769,13 +784,21 @@ fn render_sequence_message_text_lines<'a>(
             decoded.as_ref()
         };
         let style = typography.terminal_style("", css.clone());
+        let line_declined = if declined_occurrence.is_some()
+            && (!decoded.trim().is_empty() || i + 1 == line_count)
+        {
+            declined_occurrence.take()
+        } else {
+            None
+        };
         let _ = write!(
             out,
-            r#"<text x="{x}" y="{y}" text-anchor="{anchor}" dominant-baseline="middle" alignment-baseline="middle" class="messageText" dy="1em" style="{style}">{text}</text>"#,
+            r#"<text x="{x}" y="{y}" text-anchor="{anchor}" dominant-baseline="middle" alignment-baseline="middle" class="messageText" dy="1em" style="{style}"{declined}>{text}</text>"#,
             x = fmt(layout.label_x.round()),
             y = fmt(y),
             anchor = layout.label_anchor,
             style = escape_attr_display(&style),
+            declined = super::math_label::DeclinedMathAttrs(line_declined),
             text = super::escape_prepared_text(line)
         );
         out.checkpoint()?;
@@ -1072,6 +1095,7 @@ mod cancellation_tests {
         let error = render_sequence_message_text_lines(
             &mut out,
             lines,
+            130,
             super::SequenceMessageTextLayout {
                 label_y: 10.0,
                 label_x: 20.0,
@@ -1083,6 +1107,7 @@ mod cancellation_tests {
             },
             typography.message(),
             checkpoints,
+            None,
         )
         .unwrap_err();
         let Error::Cancelled(error) = error else {
@@ -1133,6 +1158,7 @@ mod cancellation_tests {
             render_sequence_message_text_lines(
                 &mut out,
                 ["first", "", "#38;"],
+                3,
                 super::SequenceMessageTextLayout {
                     label_y: first_y,
                     label_x: 20.0,
@@ -1144,6 +1170,7 @@ mod cancellation_tests {
                 },
                 typography.message(),
                 super::SequenceEmitCheckpoints::for_emit(&meter),
+                None,
             )
             .unwrap();
             let svg = format!("<svg>{out}</svg>");
@@ -1190,6 +1217,7 @@ mod cancellation_tests {
         let error = render_sequence_message_text_lines(
             &mut out,
             ["first", "first"],
+            2,
             super::SequenceMessageTextLayout {
                 label_y: 10.0,
                 label_x: 20.0,
@@ -1201,6 +1229,7 @@ mod cancellation_tests {
             },
             typography.message(),
             super::SequenceEmitCheckpoints::for_emit(&meter),
+            None,
         )
         .unwrap_err();
         let Error::Cancelled(error) = error else {

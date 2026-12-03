@@ -499,7 +499,7 @@ mod native_exports {
             );
             assert!(output.stdout.is_empty(), "{format}: no partial artifact");
             assert!(
-                stderr.contains("prepared-math evidence was invalidated"),
+                stderr.contains("prepared-math-terminal-receipt"),
                 "{format}: {stderr}"
             );
         }
