@@ -20,13 +20,18 @@ fn c_consumer_smoke() {
                 library_path.display()
             )
         });
-        let smoke: libloading::Symbol<unsafe extern "C" fn(NativeGetApi, i32) -> i32> = library
-            .get(b"merman_c_consumer_smoke")
-            .expect("load merman_c_consumer_smoke symbol");
+        let smoke: libloading::Symbol<unsafe extern "C" fn(NativeGetApi, i32, i32) -> i32> =
+            library
+                .get(b"merman_c_consumer_smoke")
+                .expect("load merman_c_consumer_smoke symbol");
 
         let result = smoke(
             merman_ffi::merman_get_native_api,
             i32::from(has_native_sdk_operation_features()),
+            i32::from(cfg!(all(
+                feature = "draw-list",
+                feature = "diagram-sequence"
+            ))),
         );
         assert_eq!(result, 0, "C consumer smoke returned {result}");
 
@@ -64,6 +69,7 @@ fn has_native_sdk_operation_features() -> bool {
 fn matches_native_sdk_artifact_profile() -> bool {
     has_native_sdk_operation_features()
         && cfg!(all(
+            feature = "draw-list",
             feature = "all-diagrams",
             feature = "fixes",
             feature = "system-fonts",
@@ -447,6 +453,7 @@ fn assert_optional_embedded_image_contract(value: &Value, output_id: &str) {
 fn assert_native_output_environment_facts(contract: &Value, output_id: &str) {
     let expected_media_type = match output_id {
         "ascii" => "text/plain; charset=utf-8",
+        "draw-list-json" => "application/json",
         "jpeg" => "image/jpeg",
         "pdf" => "application/pdf",
         "png" => "image/png",
@@ -455,7 +462,7 @@ fn assert_native_output_environment_facts(contract: &Value, output_id: &str) {
     };
     assert_eq!(contract["media_type"], expected_media_type);
 
-    if matches!(output_id, "ascii" | "svg") {
+    if matches!(output_id, "ascii" | "draw-list-json" | "svg") {
         assert!(contract["system_fonts"].is_null());
         assert!(contract["embedded_images"].is_null());
         return;

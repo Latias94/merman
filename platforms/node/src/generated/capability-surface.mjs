@@ -2,7 +2,7 @@
 // Source: capabilities/feature-surface-v1.json. Do not edit directly.
 
 export const CAPABILITY_DESCRIPTOR_SCHEMA_VERSION = 1;
-export const CAPABILITY_DESCRIPTOR_DIGEST = "sha256:f7034da68430e811d341a5548728977c037b017b923689b92fbaed070387097a";
+export const CAPABILITY_DESCRIPTOR_DIGEST = "sha256:af956e7eb107a5e80af473453c10dcc16725404551f199ced92f3c066f6fec4f";
 
 export const NODE_BINDING_OPERATIONS = [
   {
@@ -32,6 +32,14 @@ export const NODE_BINDING_OPERATIONS = [
   {
     "compiled_prerequisites": [],
     "id": "document-analysis-json",
+    "input_kind": "mermaid-source",
+    "maturity": "stable"
+  },
+  {
+    "compiled_prerequisites": [
+      "svg"
+    ],
+    "id": "draw-list-json",
     "input_kind": "mermaid-source",
     "maturity": "stable"
   },

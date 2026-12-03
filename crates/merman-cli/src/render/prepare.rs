@@ -113,6 +113,10 @@ pub(super) struct PreparedRawSvg {
 #[derive(Clone)]
 pub(super) enum PreparedGraphicalOutput {
     Svg,
+    #[cfg(feature = "draw-list")]
+    DrawListJson {
+        expand_markers: bool,
+    },
     #[cfg(feature = "outlined-svg")]
     OutlinedSvg {
         options: Box<merman::svg::export::OutlinedSvgOptions>,
@@ -137,6 +141,8 @@ impl PreparedGraphicalOutput {
     pub(super) fn encoded_image_limit(&self) -> Option<merman::svg::export::EmbeddedImageLimit> {
         match self {
             Self::Svg => None,
+            #[cfg(feature = "draw-list")]
+            Self::DrawListJson { .. } => None,
             #[cfg(feature = "outlined-svg")]
             Self::OutlinedSvg { .. } => None,
             #[cfg(feature = "png")]
@@ -155,6 +161,10 @@ impl PreparedGraphicalOutput {
     pub(super) fn target(&self, mut svg: merman::SvgRequest) -> merman::RenderTarget {
         match self {
             Self::Svg => merman::RenderTarget::Svg(svg),
+            #[cfg(feature = "draw-list")]
+            Self::DrawListJson { expand_markers } => merman::RenderTarget::DrawListJson(
+                merman::DrawListRequest::from(svg).with_expand_markers(*expand_markers),
+            ),
             #[cfg(feature = "outlined-svg")]
             Self::OutlinedSvg { options } => {
                 svg.environment
@@ -544,6 +554,15 @@ pub(crate) fn prepare_graphical_output(
             PreparedGraphicalOutput::Svg,
             pipeline.unwrap_or(SvgPipelineKind::Parity),
         ),
+        #[cfg(feature = "draw-list")]
+        ResolvedOutput::DrawListJson {
+            destination,
+            expand_markers,
+        } => (
+            destination,
+            PreparedGraphicalOutput::DrawListJson { expand_markers },
+            SvgPipelineKind::Parity,
+        ),
         #[cfg(feature = "outlined-svg")]
         ResolvedOutput::OutlinedSvg { destination } => (
             destination,
@@ -654,6 +673,10 @@ pub(crate) fn prepare_graphical_output(
     };
     let admission = match &output {
         PreparedGraphicalOutput::Svg => BackendAdmission::for_svg(&common.resources)?,
+        #[cfg(feature = "draw-list")]
+        PreparedGraphicalOutput::DrawListJson { .. } => {
+            BackendAdmission::for_draw_list(&common.resources)?
+        }
         #[cfg(feature = "outlined-svg")]
         PreparedGraphicalOutput::OutlinedSvg { .. } => {
             BackendAdmission::for_outlined_svg(&common.resources)?
@@ -823,6 +846,8 @@ fn prepare_rustdoc_renderer(
     };
     let render = crate::invocation::ResolvedRenderOptions {
         native_math_fallback: merman::svg::NativeMathFallbackPolicy::Strict,
+        #[cfg(feature = "draw-list")]
+        layout_backend: None,
         #[cfg(feature = "layout-shoal")]
         preview_frame_in: None,
         #[cfg(feature = "layout-shoal")]

@@ -14,7 +14,7 @@ const DYNAMIC_LAYOUT_ITEM_WEIGHT_BYTES: u64 = 4096;
 #[cfg(feature = "svg")]
 const DYNAMIC_LAYOUT_MIN_BYTES: u64 = 2 * MIB;
 #[cfg(feature = "svg")]
-const SVG_ALLOCATION_MULTIPLIER: u64 = 2;
+const GRAPHICAL_TEXT_ALLOCATION_MULTIPLIER: u64 = 2;
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 const RAW_SVG_ALLOCATION_MULTIPLIER: u64 = 3;
 const SOURCE_ALLOCATION_MULTIPLIER: u64 = 2;
@@ -47,13 +47,26 @@ pub(super) struct BackendAdmission {
 impl BackendAdmission {
     #[cfg(feature = "svg")]
     pub(super) fn for_svg(resources: &ResolvedResourcePolicy) -> Result<Self, CliError> {
+        Self::for_graphical_text(resources, merman::svg::ResourceLimitId::MaxSvgBytes)
+    }
+
+    #[cfg(feature = "draw-list")]
+    pub(super) fn for_draw_list(resources: &ResolvedResourcePolicy) -> Result<Self, CliError> {
+        Self::for_graphical_text(resources, merman::svg::ResourceLimitId::MaxLayoutJsonBytes)
+    }
+
+    #[cfg(feature = "svg")]
+    fn for_graphical_text(
+        resources: &ResolvedResourcePolicy,
+        limit: merman::svg::ResourceLimitId,
+    ) -> Result<Self, CliError> {
         let Some(_) = resources.batch().scheduling_weight_bytes else {
             return Self::unbounded(resources);
         };
-        let svg = required_svg_limit(resources)?;
+        let output = required_render_limit(resources, limit, limit.as_str())?;
         let weight = checked_sum(&[
             svg_mermaid_phase_weight(resources)?,
-            checked_mul(svg, SVG_ALLOCATION_MULTIPLIER)?,
+            checked_mul(output, GRAPHICAL_TEXT_ALLOCATION_MULTIPLIER)?,
             BASIC_BACKEND_OVERHEAD_BYTES,
         ])?;
         Self::bounded(resources, weight)
@@ -154,7 +167,7 @@ impl BackendAdmission {
         let svg_multiplier = if raw_svg {
             RAW_SVG_ALLOCATION_MULTIPLIER
         } else {
-            SVG_ALLOCATION_MULTIPLIER
+            GRAPHICAL_TEXT_ALLOCATION_MULTIPLIER
         };
         let prefix = checked_sum(&[mermaid, checked_mul(svg, svg_multiplier)?])?;
         let (Some(primary_pixels), Some(embedded_pixels), Some(embedded_bytes)) = (
@@ -331,7 +344,7 @@ impl BackendAdmission {
                 CliError::InvalidInput("SVG length does not fit admission accounting".to_string())
             })?;
             let required = checked_sum(&[
-                checked_mul(svg, SVG_ALLOCATION_MULTIPLIER)?,
+                checked_mul(svg, GRAPHICAL_TEXT_ALLOCATION_MULTIPLIER)?,
                 BASIC_BACKEND_OVERHEAD_BYTES,
             ])?;
             self.budget.check_single(required)?;
@@ -464,7 +477,7 @@ fn retained_svg_weight(svg_bytes: usize, raw_svg: bool) -> Result<u64, CliError>
     let multiplier = if raw_svg {
         RAW_SVG_ALLOCATION_MULTIPLIER
     } else {
-        SVG_ALLOCATION_MULTIPLIER
+        GRAPHICAL_TEXT_ALLOCATION_MULTIPLIER
     };
     checked_mul(svg, multiplier)
 }
@@ -845,7 +858,7 @@ fn required_input_limit(
     required_usize_bound(resources.input_policy().value(id), name)
 }
 
-#[cfg(feature = "svg")]
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 fn required_svg_limit(resources: &ResolvedResourcePolicy) -> Result<u64, CliError> {
     required_render_limit(
         resources,

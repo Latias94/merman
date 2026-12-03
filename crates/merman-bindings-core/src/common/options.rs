@@ -446,7 +446,7 @@ impl BindingRequestOverlay {
             let disallowed = normalized_wire.view().entries().find(|(key, _)| {
                 !matches!(
                     *key,
-                    "version" | "background" | "environment" | "layout" | "svg"
+                    "version" | "background" | "environment" | "layout" | "svg" | "draw_list"
                 )
             });
             if let Some((key, _)) = disallowed {
@@ -477,7 +477,13 @@ impl BaseBindingOptions {
             .retain(|key| {
                 matches!(
                     key,
-                    "version" | "resources" | "background" | "environment" | "layout" | "svg"
+                    "version"
+                        | "resources"
+                        | "background"
+                        | "environment"
+                        | "layout"
+                        | "svg"
+                        | "draw_list"
                 )
             });
         let options = parse_options_value_for_contract(normalized.view(), artifact)?;
@@ -643,8 +649,9 @@ pub(super) fn validate_output_options_for_scope(
             "svg.outlines applies only to the svg operation",
         ));
     }
-    for group in ["export_matte", "raster", "jpeg", "pdf"] {
+    for group in ["draw_list", "export_matte", "raster", "jpeg", "pdf"] {
         let accepted = match group {
+            "draw_list" => matches!(scope, BindingResourceScope::DrawList),
             "export_matte" => matches!(
                 scope,
                 BindingResourceScope::Png | BindingResourceScope::Jpeg | BindingResourceScope::Pdf

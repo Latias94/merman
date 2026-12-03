@@ -26,6 +26,8 @@ pub(super) struct RenderRequestPlan {
     renderer: Renderer,
     runtime_policy: merman::model::runtime::RuntimePolicy,
     svg: SvgRequest,
+    #[cfg(feature = "draw-list")]
+    expand_draw_list_markers: bool,
     parse_options: merman::ParseOptions,
     input_resources: merman::model::resources::InputResourcePolicy,
     resource_profile: merman::model::resources::ResourceProfile,
@@ -63,6 +65,8 @@ pub(super) struct RenderOperationConfig {
     layout: LayoutOptions,
     svg: merman::svg::SvgRenderOptions,
     pipeline: SvgPipeline,
+    #[cfg(feature = "draw-list")]
+    expand_draw_list_markers: bool,
     outlines: bool,
     #[cfg(feature = "outlined-svg")]
     outline_options: merman::svg::export::OutlinedSvgOptions,
@@ -299,6 +303,22 @@ impl RenderRequestPlan {
             .write_json_controlled(&mut bytes, false, self.render_resources, &control)
             .map_err(|error| classify_render_error(error, self.resource_profile))?;
         Ok(bytes)
+    }
+
+    #[cfg(feature = "draw-list")]
+    pub(super) fn draw_list_json(
+        &self,
+        input: RenderInput<'_>,
+        control: OperationControl,
+    ) -> Result<Vec<u8>, BindingError> {
+        let request = merman::DrawListRequest::from(self.svg_request()?)
+            .with_expand_markers(self.expand_draw_list_markers);
+        let RenderOutput::DrawListJson(json) =
+            self.render_input(input, merman::RenderTarget::DrawListJson(request), control)?
+        else {
+            return Err(unexpected_render_output("draw-list-json"));
+        };
+        Ok(json.ok_or_else(no_diagram_error)?.into_bytes())
     }
 
     pub(super) fn edge_geometry_json(
@@ -759,6 +779,8 @@ impl RenderOperationConfig {
             layout,
             svg: svg_options,
             pipeline,
+            #[cfg(feature = "draw-list")]
+            expand_draw_list_markers: options.expand_draw_list_markers(),
             outlines,
             #[cfg(feature = "outlined-svg")]
             outline_options: merman::svg::export::OutlinedSvgOptions {
@@ -827,6 +849,8 @@ impl RenderOperationConfig {
                 .with_parse_options(parse_options)
                 .with_resource_policy(input_resources),
             svg,
+            #[cfg(feature = "draw-list")]
+            expand_draw_list_markers: self.expand_draw_list_markers,
             parse_options,
             input_resources,
             resource_profile,

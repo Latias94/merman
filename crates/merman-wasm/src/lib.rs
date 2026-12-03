@@ -94,6 +94,8 @@ const WASM_OPERATIONS: &[OperationKey] = &[
     OperationKey::DocumentAnalysisFactsJson,
     #[cfg(feature = "analysis")]
     OperationKey::DocumentAnalysisJson,
+    #[cfg(feature = "draw-list")]
+    OperationKey::DrawListJson,
     #[cfg(feature = "svg")]
     OperationKey::EdgeGeometryJson,
     #[cfg(feature = "svg")]
@@ -269,6 +271,26 @@ pub fn layout_json_with_text_measurer(
     })
 }
 
+#[cfg(all(feature = "draw-list", target_arch = "wasm32"))]
+#[wasm_bindgen(js_name = drawListJsonWithTextMeasurer)]
+pub fn draw_list_json_with_text_measurer(
+    source: &str,
+    options_json: Option<String>,
+    callback: js_sys::Function,
+) -> Result<String, JsValue> {
+    let callback = validate_host_text_measure_callback(callback)?;
+    with_host_text_measure_callback(callback, || {
+        let services = merman_bindings_core::BindingEngineServices::new()
+            .with_host_text_measurer(Arc::new(WasmHostTextMeasurer));
+        string_result(execute_wasm_operation_with_services(
+            "draw-list-json",
+            source.as_bytes(),
+            options_bytes(options_json.as_deref()),
+            services,
+        ))
+    })
+}
+
 #[cfg(all(feature = "svg", target_arch = "wasm32"))]
 #[wasm_bindgen(js_name = edgeGeometryJsonWithTextMeasurer)]
 pub fn edge_geometry_json_with_text_measurer(
@@ -305,6 +327,17 @@ pub fn parse_json(source: &str, options_json: Option<String>) -> Result<String, 
 pub fn layout_json(source: &str, options_json: Option<String>) -> Result<String, JsValue> {
     string_result(execute_wasm_operation(
         "layout-json",
+        source.as_bytes(),
+        options_bytes(options_json.as_deref()),
+        None,
+    ))
+}
+
+#[cfg(feature = "draw-list")]
+#[wasm_bindgen(js_name = drawListJson)]
+pub fn draw_list_json(source: &str, options_json: Option<String>) -> Result<String, JsValue> {
+    string_result(execute_wasm_operation(
+        "draw-list-json",
         source.as_bytes(),
         options_bytes(options_json.as_deref()),
         None,

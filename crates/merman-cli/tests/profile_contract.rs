@@ -44,6 +44,7 @@ const ALL_OPTIONAL_COMMANDS: &[&str] = &[
 const DEFAULT_CAPABILITIES: &[&str] = &[
     "analysis",
     "ascii",
+    "draw-list",
     "fixes",
     "icons",
     "jpeg",
@@ -224,6 +225,8 @@ fn compiled_capabilities_for_auto_detection() -> Vec<&'static str> {
         "analysis",
         #[cfg(feature = "ascii")]
         "ascii",
+        #[cfg(feature = "draw-list")]
+        "draw-list",
         #[cfg(feature = "fixes")]
         "fixes",
         #[cfg(feature = "icons")]
@@ -604,6 +607,8 @@ fn assert_option_ownership(case: &str, capabilities: &BTreeSet<&str>, commands: 
             ("svg", "--svg-pipeline"),
             ("svg", "--background"),
             ("ascii", "--ascii-charset"),
+            ("draw-list", "--draw-list-expand-markers"),
+            ("draw-list", "--layout <BACKEND>"),
             ("icons", "--icon-pack-source"),
             ("network-icons", "--allow-network"),
             ("pdf", "--pdf-filter-scale"),
@@ -614,6 +619,17 @@ fn assert_option_ownership(case: &str, capabilities: &BTreeSet<&str>, commands: 
                 "{flag} help ownership drifted in case {case}:\n{help}"
             );
         }
+        if let Some((_, layout_help)) = help.split_once("--layout <BACKEND>") {
+            let values = layout_help
+                .lines()
+                .map(str::trim)
+                .take_while(|line| !line.starts_with('-') && !line.ends_with(':'))
+                .find_map(|line| line.strip_prefix("[possible values: "))
+                .and_then(|line| line.strip_suffix(']'))
+                .unwrap_or_default();
+            let expected = expected_draw_list_layouts().collect::<Vec<_>>().join(", ");
+            assert_eq!(values, expected, "{case}:\n{help}");
+        }
         assert_eq!(
             help.contains("--raster-max-width"),
             capabilities.contains("png") || capabilities.contains("jpeg"),
@@ -623,6 +639,7 @@ fn assert_option_ownership(case: &str, capabilities: &BTreeSet<&str>, commands: 
         for (capability, format) in [
             ("svg", "svg"),
             ("ascii", "ascii"),
+            ("draw-list", "draw-list-json"),
             ("png", "png"),
             ("jpeg", "jpg"),
             ("pdf", "pdf"),
@@ -638,6 +655,8 @@ fn assert_option_ownership(case: &str, capabilities: &BTreeSet<&str>, commands: 
 
     if commands.contains("batch") {
         let help = command_help("batch");
+        assert!(!help.contains("draw-list-json"));
+        assert!(!help.contains("--draw-list-expand-markers"));
         assert_eq!(
             help.contains("--jobs"),
             capabilities.contains("parallel-markdown"),
@@ -663,6 +682,18 @@ fn assert_option_ownership(case: &str, capabilities: &BTreeSet<&str>, commands: 
             "mmdc parallel option ownership drifted in case {case}:\n{help}"
         );
     }
+}
+
+fn expected_draw_list_layouts() -> impl Iterator<Item = &'static str> {
+    [
+        ("dagre", cfg!(feature = "layout-dagre")),
+        ("elk", cfg!(feature = "layout-elk")),
+        ("grid", cfg!(feature = "layout-grid")),
+        ("layered", cfg!(feature = "layout-layered")),
+        ("shoal", cfg!(feature = "layout-shoal")),
+    ]
+    .into_iter()
+    .filter_map(|(backend, enabled)| enabled.then_some(backend))
 }
 
 fn command_help(command: &str) -> String {
@@ -798,6 +829,7 @@ fn workflow_mmdc_native_format_guidance() {
             ("jpg", "jpeg", cfg!(feature = "jpeg")),
             ("ascii", "ascii", cfg!(feature = "ascii")),
             ("unicode", "ascii", cfg!(feature = "ascii")),
+            ("draw-list-json", "draw-list", cfg!(feature = "draw-list")),
         ] {
             let output = run(
                 &["mmdc", "-i", "-", "-o", "-", "-e", format],
@@ -1382,11 +1414,23 @@ fn workflow_completions() {
                 ("png", cfg!(feature = "png")),
                 ("jpg", cfg!(feature = "jpeg")),
                 ("pdf", cfg!(feature = "pdf")),
+                ("draw-list-json", cfg!(feature = "draw-list")),
             ]
             .into_iter()
             .filter_map(|(format, enabled)| enabled.then_some(format.to_owned()))
             .collect::<BTreeSet<_>>();
             assert_eq!(format_values, expected_formats);
+
+            assert_eq!(
+                render.contains("--layout"),
+                capabilities.contains(&"draw-list")
+            );
+            if render.contains("--layout") {
+                assert_eq!(
+                    bash_completion_values(&script, "render", "--layout"),
+                    expected_draw_list_layouts().map(str::to_owned).collect()
+                );
+            }
 
             for option in ["--theme", "--appearance", "--theme-precedence"] {
                 assert!(render.contains(option));

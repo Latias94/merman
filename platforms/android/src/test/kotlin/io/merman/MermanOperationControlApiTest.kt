@@ -42,6 +42,17 @@ class MermanOperationControlApiTest {
     }
 
     @Test
+    fun drawListJsonHasJavaOverloads() {
+        for (owner in listOf(Merman::class.java, MermanEngine::class.java)) {
+            assertEquals(String::class.java, owner.getMethod("drawListJson", String::class.java).returnType)
+            assertEquals(
+                String::class.java,
+                owner.getMethod("drawListJson", String::class.java, String::class.java).returnType,
+            )
+        }
+    }
+
+    @Test
     fun executeJavaOverloadsStayUnambiguousForNullOptions() {
         for (owner in listOf(Merman::class.java, MermanEngine::class.java)) {
             val signatures = owner.declaredMethods

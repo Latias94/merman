@@ -599,7 +599,7 @@ per-request tightening use the same contract as semantic and SVG limits.
 | `resources.limits.max_model_text_bytes` | positive integer | profile value | Aggregate UTF-8 text retained by the typed semantic model. |
 | `resources.limits.max_model_nesting_depth` | positive integer | profile value | Maximum semantic nesting depth before layout. |
 | `resources.limits.max_layout_work_units` | positive integer | profile value | Deterministic family-accounted derived geometry and layout candidate work. |
-| `resources.limits.max_layout_json_bytes` | positive integer | profile value | Exact encoded bytes of the full layout snapshot, including its semantic payload and shape geometries. Valid only for `layout-json`. |
+| `resources.limits.max_layout_json_bytes` | positive integer | profile value | Encoded JSON bytes for `layout-json` and `draw-list-json`. |
 | `resources.limits.max_prepared_text_retained_bytes` | positive integer | profile value | Text retained by prepared graphical labels during the operation. |
 | `resources.limits.max_geometry_json_bytes` | positive integer | profile value | Exact encoded edge-geometry JSON bytes; valid only for `edge-geometry-json`. |
 | `resources.limits.max_svg_bytes` | positive integer | profile value | SVG bytes checked after emission and after postprocessing. |
@@ -632,7 +632,7 @@ The six `max_ascii_*` limits belong to ASCII rendering. `max_ascii_grid_cells` r
 
 The runtime catalog also reports fixed backend hard caps. SVG rendering owns `svg_backend_tree_nodes` and `svg_backend_tree_depth` in the `svg_postprocess` phase, so they apply to SVG output and to every native export derived from that SVG. Native export additionally owns `max_svg_conversion_isolation_depth`, `max_svg_conversion_filter_primitives_per_filter`, `max_total_svg_conversion_filter_primitives`, `max_svg_conversion_subroots`, and `max_nested_svg_images` in the `svg_conversion` phase. All seven remain finite under `unbounded-for-trusted-input` and cannot be supplied in `resources.limits`; generated builders reject attempts to override them.
 
-A reusable engine constructor accepts the union of resource limits enforced by its compiled operations. Per-request overlays are operation-specific: standalone analysis accepts the source budget and host-document analysis additionally accepts the document fence budget; semantic JSON and SVG planning accept source/model budgets; ASCII additionally accepts all six terminal resource budgets; layout JSON additionally accepts layout work and layout JSON bytes; edge geometry additionally accepts layout work, prepared-text retention and edge-geometry JSON bytes; SVG accepts the render budget except JSON output bytes; PNG and JPEG additionally accept raster and embedded-image budgets; PDF accepts embedded-image and filter-image budgets. An overlay may
+A reusable engine constructor accepts the union of resource limits enforced by its compiled operations. Per-request overlays are operation-specific: standalone analysis accepts the source budget and host-document analysis additionally accepts the document fence budget; semantic JSON and SVG planning accept source/model budgets; ASCII additionally accepts all six terminal resource budgets; layout JSON additionally accepts layout work and layout JSON bytes; edge geometry additionally accepts layout work, prepared-text retention and edge-geometry JSON bytes; draw list JSON additionally accepts layout work, prepared-text retention, compact scene element count (`max_svg_elements`), and layout JSON bytes; SVG accepts the render budget except JSON output bytes; PNG and JPEG additionally accept raster and embedded-image budgets; PDF accepts embedded-image and filter-image budgets. An overlay may
 select a stricter effective profile or lower a limit, but it cannot raise a constructor limit,
 replace a finite ceiling with an unbounded value, clear `resources`, or set an unrelated limit.
 One-shot operations may choose any valid profile, but their explicit limits follow the same
@@ -794,6 +794,23 @@ shape for every field they decode; they do not silently emulate older producers.
 may accept an older compatible producer only when it feature-detects omitted discovery fields and
 does not depend on them.
 
+## Draw List Options
+
+The `draw-list-json` operation requires the `draw-list` capability. It returns DrawList JSON
+with `schemaVersion: 1` for supported Flowchart, Sequence, Class, State, and ER diagrams.
+A request on an artifact without the capability returns `missing-capability: draw-list`
+before DrawList options are parsed.
+DrawList uses the native compact renderer. A Dagre flowchart needs the classic look, SVG labels,
+and `flowchart.curve: linear`. For Sequence diagrams, set `look: classic` and `theme: default`
+to select the classic look with the actor palette disabled.
+
+| Field | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `draw_list.expand_markers` | boolean | `false` | Bake endpoint markers and edge overlays into ordinary paths and emit an empty `markers` array. Applies only to `draw-list-json`. |
+
+`resources.limits.max_layout_json_bytes` bounds the encoded DrawList, including marker expansion.
+If the operation exceeds the limit, it returns a structured resource error without a partial payload.
+
 ## SVG Options
 
 | Field | Type | Default | Notes |
@@ -804,7 +821,7 @@ does not depend on them.
 | `svg.outlines` | boolean | `false` | Convert SVG text to font-independent outlines. Requires the `outlined-svg` capability and selects `resvg-safe` when no pipeline is given. |
 | `svg.root_background_color` | string | none | Host-owned root `<svg>` inline `background-color` replacement when top-level `background` is omitted. |
 | `svg.drop_native_duplicate_fallbacks` | boolean | `false` | Adds generic duplicate fallback cleanup after readable or `resvg-safe` fallback generation. `resvg-safe` already removes generated fallback groups for native SVG `<switch>` text fallbacks, and this option covers additional native/fallback duplicate surfaces. |
-| `svg.native_math_fallback` | string | `strict` | `strict`, `source-text`, or `drop`. Native output (`resvg-safe`, static inline SVG, and binary export) rejects unavailable math in `strict`, substitutes readable text in `source-text`, or removes unavailable formulas in `drop`. Both fallback policies retain the native projection of available formulas. |
+| `svg.native_math_fallback` | string | `strict` | `strict`, `source-text`, or `drop`. Native output (DrawList, `resvg-safe`, static inline SVG, and binary export) rejects unavailable math in `strict`, substitutes readable text in `source-text`, or removes unavailable formulas in `drop`. Both fallback policies retain the native projection of available formulas. |
 
 For SVG, PNG, JPEG, and PDF, operation metadata includes `native_math_fallback` when fallback
 occurs. It contains `policy` (`"source-text"` or `"drop"`) and `fallback_count`, the number of

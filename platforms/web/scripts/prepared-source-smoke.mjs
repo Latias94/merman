@@ -11,7 +11,10 @@ export async function preparedSourceSmoke(api, raw, measurementResult) {
   assert.equal(wrongRuntime.isMermanInitialized(), false);
   assert.equal(typeof raw.PreparedSource, "function");
   const source = "flowchart LR\nA[Retained] --> B[Output]";
-  const options = { site_config: { flowchart: { htmlLabels: false } }, svg: { diagram_id: "prepared-source" } };
+  const options = {
+    site_config: { layout: "dagre", look: "classic", htmlLabels: false, flowchart: { htmlLabels: false, curve: "linear" } },
+    svg: { diagram_id: "prepared-source" },
+  };
   const expiredOptions = { timeout_ms: 0, parse: { suppress_errors: "invalid" } };
   for (const run of [() => api.renderSvg(source, expiredOptions), () => api.prepareSource(source, expiredOptions)]) {
     assert.throws(run, error => error.code_name === "MERMAN_CANCELLED");
@@ -22,6 +25,22 @@ export async function preparedSourceSmoke(api, raw, measurementResult) {
   assert.equal(prepared.renderSvgResult().svg, first);
   assert.deepEqual(JSON.parse(prepared.layoutJson()), JSON.parse(api.layoutJson(source, options)));
   assert.deepEqual(JSON.parse(prepared.edgeGeometryJson()), JSON.parse(api.edgeGeometryJson(source, options)));
+  const drawList = JSON.parse(prepared.drawListJson());
+  assert.equal(drawList.schemaVersion, 1);
+  assert.ok(drawList.markers.length > 0);
+  assert.deepEqual(JSON.parse(api.drawListJson(source, options)), drawList);
+  const markerOptions = { drawList: { expandMarkers: true } };
+  const expanded = JSON.parse(api.drawListJson(source, { ...options, ...markerOptions }));
+  assert.deepEqual(expanded.markers, []);
+  assert.deepEqual(JSON.parse(api.drawListJson(source, JSON.stringify({ ...options, draw_list: { expand_markers: true } }))), expanded);
+  assert.deepEqual(JSON.parse(prepared.drawListJson({ draw_list: { expand_markers: true } })), expanded);
+  const session = api.createRenderSession();
+  try {
+    assert.deepEqual(JSON.parse(session.drawListJson(source, { ...options, ...markerOptions })), expanded);
+    assert.deepEqual(JSON.parse(session.drawListJsonWithTextMeasurer(source, () => undefined, { ...options, ...markerOptions })), expanded);
+  } finally {
+    session.dispose();
+  }
   assert.throws(() => prepared.renderSvg({ timeout_ms: 0 }), error => error.code_name === "MERMAN_CANCELLED");
   assert.equal(prepared.renderSvg(), first);
   assert.throws(() => prepared.renderSvg({ resources: { limits: { max_source_bytes: 1 } } }), error => error.code_name === "MERMAN_RESOURCE_LIMIT_EXCEEDED");
@@ -35,6 +54,8 @@ export async function preparedSourceSmoke(api, raw, measurementResult) {
   assert.match(prepared.renderSvgResultWithTextMeasurer(fallback).svg, /<svg/);
   assert.equal(typeof prepared.layoutJsonWithTextMeasurer(fallback), "string");
   assert.equal(typeof prepared.edgeGeometryJsonWithTextMeasurer(fallback), "string");
+  assert.deepEqual(JSON.parse(prepared.drawListJsonWithTextMeasurer(fallback, markerOptions)), expanded);
+  assert.deepEqual(JSON.parse(api.drawListJsonWithTextMeasurer(source, fallback, { ...options, ...markerOptions })), expanded);
   assert.ok(measured > 0);
   const narrowMetrics = prepared.layoutJsonWithTextMeasurer(measurementResult);
   const wideMetrics = prepared.layoutJsonWithTextMeasurer(request => {
@@ -59,6 +80,7 @@ export async function preparedSourceSmoke(api, raw, measurementResult) {
   prepared.dispose();
   prepared.dispose();
   assert.throws(() => prepared.renderSvg(), /disposed/);
+  assert.throws(() => prepared.drawListJson(), /disposed/);
 
   const disposable = api.prepareSource(source, options);
   let disposed = false;

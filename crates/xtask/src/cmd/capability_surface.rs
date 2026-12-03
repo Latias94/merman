@@ -38,6 +38,7 @@ const CAPABILITY_BIT_IDS: &[&str] = &[
     "layout-grid",
     "layout-layered",
     "outlined-svg",
+    "draw-list",
 ];
 const GENERATED_OUTPUTS: &[(&str, ArtifactKind)] = &[
     (
@@ -474,12 +475,6 @@ fn validate_descriptor(descriptor: &CapabilitySurfaceDescriptor) -> Result<(), S
             return Err(format!(
                 "{base}.capability: `{}` is not an output capability",
                 output.capability
-            ));
-        }
-        if output.id != output.capability {
-            return Err(format!(
-                "{base}.id: output ID `{}` must equal capability ID `{}`",
-                output.id, output.capability
             ));
         }
         let output_targets =
@@ -2282,18 +2277,17 @@ mod tests {
 
     #[test]
     fn fixture_rejects_non_bijective_output_descriptors() {
-        let mut mismatched_id = committed_value();
-        let svg_output = mismatched_id["outputs"]
+        let mut orphaned_operation = committed_value();
+        let svg_output = orphaned_operation["outputs"]
             .as_array()
             .unwrap()
             .iter()
             .position(|output| output["id"] == "svg")
             .unwrap();
-        mismatched_id["outputs"][svg_output]["id"] = json!("svg-alias");
-        let error = validate_fixture(mismatched_id).unwrap_err();
+        orphaned_operation["outputs"][svg_output]["id"] = json!("svg-alias");
+        let error = validate_fixture(orphaned_operation).unwrap_err();
         assert!(
-            error.contains(&format!("outputs[{svg_output}].id"))
-                && error.contains("must equal capability ID"),
+            error.contains("unknown output `svg`"),
             "unexpected diagnostic: {error}"
         );
 

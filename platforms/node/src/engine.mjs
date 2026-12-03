@@ -111,7 +111,7 @@ const THEME_RESULT_LIMITS = Object.freeze({
   max_string_utf8_bytes: NODE_TRANSPORT_FIELD_LIMITS.data_utf8_bytes,
 });
 const MAX_OPERATION_TIMEOUT_MS = 0xffff_ffff;
-const OPERATION_REQUEST_FIELDS = new Set(["operationId", "source", "uri", "optionsJson"]);
+const OPERATION_REQUEST_FIELDS = new Set(["operationId", "source", "uri", "options", "optionsJson"]);
 const SVG_REQUEST_FRAME_BYTES = '{"operation_id":"svg","source":"","uri":null,"include_metadata":false}'.length;
 const SVG_OPTIONS_FRAME_BYTES = ',"options_json":""'.length;
 const SVG_TIMEOUT_FRAME_BYTES = ',"operation_control":{"timeout_ms":}'.length;
@@ -426,6 +426,26 @@ export class MermanEngine {
     );
   }
 
+  async drawListJson(source, options = {}) {
+    return this.#execute(
+      { operationId: "draw-list-json", source, optionsJson: encodeRequestOptions(options) },
+      { signal: options.signal, timeoutMs: options.timeoutMs },
+      false,
+      options.diagramId,
+    );
+  }
+
+  drawListJsonSync(source, options = {}) {
+    this.#executor.assertSyncAvailable("drawListJsonSync");
+    return this.#executeSync(
+      { operationId: "draw-list-json", source, optionsJson: encodeRequestOptions(options) },
+      { timeoutMs: options.timeoutMs },
+      false,
+      options.diagramId,
+      "drawListJsonSync",
+    );
+  }
+
   async exportThemePreset(presetId, options = {}) {
     if (typeof presetId !== "string") {
       throw new TypeError("theme preset ID must be a string.");
@@ -727,7 +747,7 @@ function operationOptionsJsonBytes(optionsJson, fromDiagramId, countJsonEscapes 
 
 function operationRequestJson({ request, value, diagramIdOptionsJson }, includeMetadata) {
   if (!includeMetadata) request.include_metadata = false;
-  const optionsJson = diagramIdOptionsJson ?? value.optionsJson;
+  const optionsJson = diagramIdOptionsJson ?? encodeRequestOptions(value);
   if (optionsJson !== undefined) {
     operationOptionsJsonBytes(optionsJson, diagramIdOptionsJson !== undefined);
     request.options_json = optionsJson;

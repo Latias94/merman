@@ -66,6 +66,7 @@ macro_rules! native_sdk_artifact_contract {
             | $crate::BindingTransportKey::UniFfi => {}
             _ => panic!("native SDK profile requires a maintained native transport"),
         };
+        #[allow(unexpected_cfgs)]
         const OPERATIONS: &[$crate::OperationKey] = &[
             #[cfg(feature = "analysis")]
             $crate::OperationKey::AnalysisFactsJson,
@@ -77,6 +78,8 @@ macro_rules! native_sdk_artifact_contract {
             $crate::OperationKey::DocumentAnalysisFactsJson,
             #[cfg(feature = "analysis")]
             $crate::OperationKey::DocumentAnalysisJson,
+            #[cfg(feature = "draw-list")]
+            $crate::OperationKey::DrawListJson,
             #[cfg(feature = "svg")]
             $crate::OperationKey::ExportThemePreset,
             #[cfg(feature = "svg")]

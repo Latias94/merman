@@ -20,6 +20,12 @@ export const CAPABILITY_SPECS = [
     "implication_ids": []
   },
   {
+    "id": "draw-list",
+    "implication_ids": [
+      "svg"
+    ]
+  },
+  {
     "id": "editor",
     "implication_ids": []
   },
@@ -194,6 +200,14 @@ export const BINDING_OPTION_GROUP_SPECS = [
     "always_available": false,
     "any_capability_ids": [],
     "requires_svg_pipeline": true
+  },
+  {
+    "id": "draw_list",
+    "always_available": false,
+    "any_capability_ids": [
+      "draw-list"
+    ],
+    "requires_svg_pipeline": false
   },
   {
     "id": "environment",

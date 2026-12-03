@@ -1,4 +1,4 @@
-#![cfg(target_os = "android")]
+#![cfg(any(target_os = "android", test))]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 //! Android's direct bindings-core transport.
@@ -1467,4 +1467,47 @@ fn new_text_measure_request<'local>(
             JValue::Int(transport.operation),
         ],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(all(
+        feature = "draw-list",
+        feature = "diagram-flowchart",
+        feature = "layout-dagre"
+    ))]
+    #[test]
+    fn draw_list_operation_routes_through_jni_request() {
+        let artifact = android_artifact_contract();
+        assert!(artifact.runtime_capabilities().has_capability("draw-list"));
+        let engine = artifact.create_engine(b"").unwrap();
+        let request = binding_operation_request(
+            "draw-list-json",
+            include_str!("../../../fixtures/bindings/draw-list-flowchart.mmd"),
+            r#"{"draw_list":{"expand_markers":true}}"#,
+            None,
+            Some(OperationControl::new()),
+        );
+        let result = engine.execute(request).unwrap();
+        assert_eq!(result.operation().operation_id(), "draw-list-json");
+        assert_eq!(result.media_type(), "application/json");
+        let text = std::str::from_utf8(result.data()).unwrap();
+        assert!(text.contains(r#""schemaVersion":1"#));
+        assert!(text.contains(r#""markers":[]"#));
+    }
+
+    #[cfg(not(feature = "draw-list"))]
+    #[test]
+    fn jni_dispatch_reports_missing_draw_list_capability() {
+        let artifact = android_artifact_contract();
+        assert!(!artifact.runtime_capabilities().has_capability("draw-list"));
+        let engine = artifact.create_engine(b"").unwrap();
+        let request =
+            binding_operation_request("draw-list-json", "flowchart LR\nA --> B", "", None, None);
+        let error = engine.execute(request).unwrap_err();
+        assert_eq!(error.status(), BindingStatus::UnsupportedOperation);
+        assert_eq!(error.capability_id(), Some("draw-list"));
+    }
 }

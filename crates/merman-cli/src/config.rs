@@ -360,6 +360,10 @@ fn renderer_from_config(
     if let Some(seed) = render.hand_drawn_seed {
         site_config.set_value("handDrawnSeed", serde_json::json!(seed));
     }
+    #[cfg(feature = "draw-list")]
+    if let Some(backend) = &render.layout_backend {
+        site_config.set_value("layout", serde_json::json!(backend));
+    }
 
     let renderer = merman::Renderer::new()
         .with_presentation_engine(

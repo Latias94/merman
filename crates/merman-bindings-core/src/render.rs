@@ -18,6 +18,11 @@ pub fn layout_json(source: &[u8], options_json: &[u8]) -> Result<Vec<u8>, Bindin
     execute_once_data("layout-json", source, options_json)
 }
 
+#[cfg(feature = "draw-list")]
+pub fn draw_list_json(source: &[u8], options_json: &[u8]) -> Result<Vec<u8>, BindingError> {
+    execute_once_data("draw-list-json", source, options_json)
+}
+
 pub fn edge_geometry_json(source: &[u8], options_json: &[u8]) -> Result<Vec<u8>, BindingError> {
     execute_once_data("edge-geometry-json", source, options_json)
 }
@@ -62,6 +67,11 @@ impl CachedRenderEngine {
                 .plan
                 .layout_json(input, control)
                 .map(crate::operation::BindingOperationOutput::plain),
+            #[cfg(feature = "draw-list")]
+            crate::OperationKey::DrawListJson => self
+                .plan
+                .draw_list_json(input, control)
+                .map(crate::operation::BindingOperationOutput::plain),
             crate::OperationKey::EdgeGeometryJson => self
                 .plan
                 .edge_geometry_json(input, control)
@@ -94,6 +104,28 @@ impl CachedRenderEngine {
         let source = source_text(source)?;
         self.plan
             .layout_json(request::RenderInput::Source(source), control)
+    }
+
+    pub(crate) fn draw_list_json(
+        &self,
+        source: &[u8],
+        control: merman::OperationControl,
+    ) -> Result<Vec<u8>, BindingError> {
+        #[cfg(feature = "draw-list")]
+        {
+            let source = source_text(source)?;
+            self.plan
+                .draw_list_json(request::RenderInput::Source(source), control)
+        }
+
+        #[cfg(not(feature = "draw-list"))]
+        {
+            let _ = (source, control);
+            Err(crate::common::feature_required_error(
+                "draw_list_json",
+                "draw-list",
+            ))
+        }
     }
 
     pub(crate) fn edge_geometry_json(
@@ -1371,6 +1403,121 @@ Missing ref: id2,after missing,1d
                 .unwrap()
                 .len(),
             2
+        );
+    }
+
+    #[cfg(all(feature = "draw-list", feature = "layout-dagre"))]
+    #[test]
+    fn draw_list_json_matches_prepared_source_for_supported_families() {
+        const CONFIG: &str = "---\nconfig:\n  layout: dagre\n  look: classic\n  theme: default\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n  class:\n    htmlLabels: false\n  state:\n    htmlLabels: false\n---\n";
+        let engine = crate::BindingEngine::new(b"").unwrap();
+        let services = crate::BindingEngineServices::new();
+        for (family, diagram) in [
+            ("flowchart", "flowchart LR\nAlpha --> Beta"),
+            #[cfg(feature = "diagram-sequence")]
+            ("sequence", "sequenceDiagram\nAlpha->>Beta: Ready"),
+            #[cfg(feature = "diagram-class")]
+            ("class", "classDiagram\nAlpha --> Beta : uses"),
+            #[cfg(feature = "diagram-state")]
+            ("state", "stateDiagram-v2\nAlpha --> Beta : next"),
+            #[cfg(feature = "diagram-er")]
+            ("er", "erDiagram\nAlpha ||--o{ Beta : owns"),
+        ] {
+            let source = format!("{CONFIG}{diagram}");
+            let source = source.as_bytes();
+            let prepared = engine
+                .prepare_source(source, crate::OperationControl::new())
+                .unwrap();
+            let default_output = engine
+                .draw_list_json(source)
+                .unwrap_or_else(|error| panic!("{family}: {error:?}"));
+            assert_eq!(draw_list_json(source, b"").unwrap(), default_output);
+            for (options, expanded) in [
+                (
+                    br#"{"draw_list":{"expand_markers":false}}"#.as_slice(),
+                    false,
+                ),
+                (br#"{"draw_list":{"expand_markers":true}}"#.as_slice(), true),
+            ] {
+                let once = draw_list_json(source, options)
+                    .unwrap_or_else(|error| panic!("{family}: {error:?}"));
+                let reused = engine
+                    .execute_data(
+                        crate::BindingOperationRequest::new("draw-list-json", source)
+                            .with_options_json(options),
+                    )
+                    .unwrap();
+                let from_prepared = prepared
+                    .draw_list_json(options, crate::OperationControl::new(), &services)
+                    .unwrap();
+                assert_eq!(reused, once, "{family}");
+                assert_eq!(from_prepared, once, "{family}");
+                let data: Value = serde_json::from_slice(&once).unwrap();
+                assert_eq!(data["schemaVersion"], 1);
+                assert_eq!(data["family"], family);
+                assert!(!data["groups"].as_array().unwrap().is_empty());
+                assert_eq!(
+                    data["markers"].as_array().unwrap().is_empty(),
+                    expanded,
+                    "{family}"
+                );
+                if !expanded {
+                    assert_eq!(once, default_output);
+                }
+            }
+        }
+    }
+
+    #[cfg(all(feature = "draw-list", feature = "layout-dagre"))]
+    #[test]
+    fn draw_list_json_limits_and_options_follow_the_target() {
+        let source = include_bytes!("../../../fixtures/bindings/draw-list-flowchart.mmd");
+        let engine =
+            crate::BindingEngine::new(br#"{"draw_list":{"expand_markers":true}}"#).unwrap();
+        let prepared = engine
+            .prepare_source(source, crate::OperationControl::new())
+            .unwrap();
+        let services = crate::BindingEngineServices::new();
+        let output = prepared
+            .draw_list_json(b"", crate::OperationControl::new(), &services)
+            .unwrap();
+        assert_eq!(output, engine.draw_list_json(source).unwrap());
+        let data: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(data["markers"], serde_json::json!([]));
+
+        let limit = br#"{"resources":{"limits":{"max_layout_json_bytes":1}}}"#;
+        for error in [
+            draw_list_json(source, limit).unwrap_err(),
+            prepared
+                .draw_list_json(limit, crate::OperationControl::new(), &services)
+                .unwrap_err(),
+        ] {
+            assert_eq!(error.status(), BindingStatus::ResourceLimitExceeded);
+            let details = error.resource_details().unwrap();
+            assert_eq!(details.limit_id, "max_layout_json_bytes");
+            assert_eq!(details.phase, "geometry_output");
+            assert_eq!(details.max, 1);
+        }
+        for options in [
+            br#"{"draw_list":{"expand_markers":"true"}}"#.as_slice(),
+            br#"{"draw_list":{"unknown":true}}"#.as_slice(),
+        ] {
+            assert_eq!(
+                draw_list_json(source, options).unwrap_err().status(),
+                BindingStatus::OptionsJsonError
+            );
+        }
+        let options = br#"{"draw_list":{"expand_markers":false}}"#;
+        assert_eq!(
+            render_svg(source, options).unwrap_err().status(),
+            BindingStatus::OptionsJsonError
+        );
+        assert_eq!(
+            prepared
+                .layout_json(options, crate::OperationControl::new(), &services)
+                .unwrap_err()
+                .status(),
+            BindingStatus::OptionsJsonError
         );
     }
 

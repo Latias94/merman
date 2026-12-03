@@ -2,7 +2,7 @@
 // Source: capabilities/feature-surface-v1.json. Do not edit directly.
 
 pub const CAPABILITY_DESCRIPTOR_SCHEMA_VERSION: u32 = 1;
-pub const CAPABILITY_DESCRIPTOR_DIGEST: &str = "sha256:f7034da68430e811d341a5548728977c037b017b923689b92fbaed070387097a";
+pub const CAPABILITY_DESCRIPTOR_DIGEST: &str = "sha256:af956e7eb107a5e80af473453c10dcc16725404551f199ced92f3c066f6fec4f";
 
 pub const TARGET_IDS: &[&str] = &[
     "native",
@@ -13,6 +13,7 @@ pub const TARGET_IDS: &[&str] = &[
 pub const CAPABILITY_IDS: &[&str] = &[
     "analysis",
     "ascii",
+    "draw-list",
     "editor",
     "fixes",
     "icons",
@@ -42,6 +43,7 @@ pub const CAPABILITY_IDS: &[&str] = &[
 
 pub const OUTPUT_IDS: &[&str] = &[
     "ascii",
+    "draw-list-json",
     "jpeg",
     "pdf",
     "png",
@@ -54,6 +56,7 @@ pub const BINDING_OPERATION_IDS: &[&str] = &[
     "ascii",
     "document-analysis-facts-json",
     "document-analysis-json",
+    "draw-list-json",
     "edge-geometry-json",
     "export-theme-preset",
     "jpeg",
@@ -109,6 +112,7 @@ impl TargetKey {
 pub enum CapabilityKey {
     Analysis,
     Ascii,
+    DrawList,
     Editor,
     Fixes,
     Icons,
@@ -140,6 +144,7 @@ impl CapabilityKey {
     pub const ALL: &'static [Self] = &[
         Self::Analysis,
         Self::Ascii,
+        Self::DrawList,
         Self::Editor,
         Self::Fixes,
         Self::Icons,
@@ -171,6 +176,7 @@ impl CapabilityKey {
         match id {
             "analysis" => Some(Self::Analysis),
             "ascii" => Some(Self::Ascii),
+            "draw-list" => Some(Self::DrawList),
             "editor" => Some(Self::Editor),
             "fixes" => Some(Self::Fixes),
             "icons" => Some(Self::Icons),
@@ -208,31 +214,32 @@ impl CapabilityKey {
         match self {
             Self::Analysis => &CAPABILITIES[0],
             Self::Ascii => &CAPABILITIES[1],
-            Self::Editor => &CAPABILITIES[2],
-            Self::Fixes => &CAPABILITIES[3],
-            Self::Icons => &CAPABILITIES[4],
-            Self::Jpeg => &CAPABILITIES[5],
-            Self::LayoutCytoscape => &CAPABILITIES[6],
-            Self::LayoutDagre => &CAPABILITIES[7],
-            Self::LayoutElk => &CAPABILITIES[8],
-            Self::LayoutGrid => &CAPABILITIES[9],
-            Self::LayoutLayered => &CAPABILITIES[10],
-            Self::LayoutShoal => &CAPABILITIES[11],
-            Self::Markdown => &CAPABILITIES[12],
-            Self::Math => &CAPABILITIES[13],
-            Self::NativeFonts => &CAPABILITIES[14],
-            Self::NetworkIcons => &CAPABILITIES[15],
-            Self::OutlinedSvg => &CAPABILITIES[16],
-            Self::ParallelMarkdown => &CAPABILITIES[17],
-            Self::Pdf => &CAPABILITIES[18],
-            Self::Png => &CAPABILITIES[19],
-            Self::Rustdoc => &CAPABILITIES[20],
-            Self::ShellCompletions => &CAPABILITIES[21],
-            Self::Svg => &CAPABILITIES[22],
-            Self::SystemClock => &CAPABILITIES[23],
-            Self::SystemRandom => &CAPABILITIES[24],
-            Self::SystemTimezone => &CAPABILITIES[25],
-            Self::SystemTiming => &CAPABILITIES[26],
+            Self::DrawList => &CAPABILITIES[2],
+            Self::Editor => &CAPABILITIES[3],
+            Self::Fixes => &CAPABILITIES[4],
+            Self::Icons => &CAPABILITIES[5],
+            Self::Jpeg => &CAPABILITIES[6],
+            Self::LayoutCytoscape => &CAPABILITIES[7],
+            Self::LayoutDagre => &CAPABILITIES[8],
+            Self::LayoutElk => &CAPABILITIES[9],
+            Self::LayoutGrid => &CAPABILITIES[10],
+            Self::LayoutLayered => &CAPABILITIES[11],
+            Self::LayoutShoal => &CAPABILITIES[12],
+            Self::Markdown => &CAPABILITIES[13],
+            Self::Math => &CAPABILITIES[14],
+            Self::NativeFonts => &CAPABILITIES[15],
+            Self::NetworkIcons => &CAPABILITIES[16],
+            Self::OutlinedSvg => &CAPABILITIES[17],
+            Self::ParallelMarkdown => &CAPABILITIES[18],
+            Self::Pdf => &CAPABILITIES[19],
+            Self::Png => &CAPABILITIES[20],
+            Self::Rustdoc => &CAPABILITIES[21],
+            Self::ShellCompletions => &CAPABILITIES[22],
+            Self::Svg => &CAPABILITIES[23],
+            Self::SystemClock => &CAPABILITIES[24],
+            Self::SystemRandom => &CAPABILITIES[25],
+            Self::SystemTimezone => &CAPABILITIES[26],
+            Self::SystemTiming => &CAPABILITIES[27],
         }
     }
 }
@@ -267,6 +274,7 @@ impl CapabilityKey {
             Self::LayoutGrid => 1_u64 << 24,
             Self::LayoutLayered => 1_u64 << 25,
             Self::OutlinedSvg => 1_u64 << 26,
+            Self::DrawList => 1_u64 << 27,
         }
     }
 }
@@ -275,6 +283,7 @@ impl CapabilityKey {
 #[non_exhaustive]
 pub enum OutputKey {
     Ascii,
+    DrawListJson,
     Jpeg,
     Pdf,
     Png,
@@ -284,6 +293,7 @@ pub enum OutputKey {
 impl OutputKey {
     pub const ALL: &'static [Self] = &[
         Self::Ascii,
+        Self::DrawListJson,
         Self::Jpeg,
         Self::Pdf,
         Self::Png,
@@ -293,6 +303,7 @@ impl OutputKey {
     pub fn from_id(id: &str) -> Option<Self> {
         match id {
             "ascii" => Some(Self::Ascii),
+            "draw-list-json" => Some(Self::DrawListJson),
             "jpeg" => Some(Self::Jpeg),
             "pdf" => Some(Self::Pdf),
             "png" => Some(Self::Png),
@@ -308,10 +319,11 @@ impl OutputKey {
     pub const fn spec(self) -> &'static OutputDescriptor {
         match self {
             Self::Ascii => &OUTPUTS[0],
-            Self::Jpeg => &OUTPUTS[1],
-            Self::Pdf => &OUTPUTS[2],
-            Self::Png => &OUTPUTS[3],
-            Self::Svg => &OUTPUTS[4],
+            Self::DrawListJson => &OUTPUTS[1],
+            Self::Jpeg => &OUTPUTS[2],
+            Self::Pdf => &OUTPUTS[3],
+            Self::Png => &OUTPUTS[4],
+            Self::Svg => &OUTPUTS[5],
         }
     }
 }
@@ -324,6 +336,7 @@ pub enum OperationKey {
     Ascii,
     DocumentAnalysisFactsJson,
     DocumentAnalysisJson,
+    DrawListJson,
     EdgeGeometryJson,
     ExportThemePreset,
     Jpeg,
@@ -344,6 +357,7 @@ impl OperationKey {
         Self::Ascii,
         Self::DocumentAnalysisFactsJson,
         Self::DocumentAnalysisJson,
+        Self::DrawListJson,
         Self::EdgeGeometryJson,
         Self::ExportThemePreset,
         Self::Jpeg,
@@ -364,6 +378,7 @@ impl OperationKey {
             "ascii" => Some(Self::Ascii),
             "document-analysis-facts-json" => Some(Self::DocumentAnalysisFactsJson),
             "document-analysis-json" => Some(Self::DocumentAnalysisJson),
+            "draw-list-json" => Some(Self::DrawListJson),
             "edge-geometry-json" => Some(Self::EdgeGeometryJson),
             "export-theme-preset" => Some(Self::ExportThemePreset),
             "jpeg" => Some(Self::Jpeg),
@@ -390,17 +405,18 @@ impl OperationKey {
             Self::Ascii => &OPERATION_SPECS[2],
             Self::DocumentAnalysisFactsJson => &OPERATION_SPECS[3],
             Self::DocumentAnalysisJson => &OPERATION_SPECS[4],
-            Self::EdgeGeometryJson => &OPERATION_SPECS[5],
-            Self::ExportThemePreset => &OPERATION_SPECS[6],
-            Self::Jpeg => &OPERATION_SPECS[7],
-            Self::LayoutJson => &OPERATION_SPECS[8],
-            Self::Pdf => &OPERATION_SPECS[9],
-            Self::Png => &OPERATION_SPECS[10],
-            Self::ResolveTheme => &OPERATION_SPECS[11],
-            Self::SemanticJson => &OPERATION_SPECS[12],
-            Self::Svg => &OPERATION_SPECS[13],
-            Self::SvgPlanJson => &OPERATION_SPECS[14],
-            Self::ValidationJson => &OPERATION_SPECS[15],
+            Self::DrawListJson => &OPERATION_SPECS[5],
+            Self::EdgeGeometryJson => &OPERATION_SPECS[6],
+            Self::ExportThemePreset => &OPERATION_SPECS[7],
+            Self::Jpeg => &OPERATION_SPECS[8],
+            Self::LayoutJson => &OPERATION_SPECS[9],
+            Self::Pdf => &OPERATION_SPECS[10],
+            Self::Png => &OPERATION_SPECS[11],
+            Self::ResolveTheme => &OPERATION_SPECS[12],
+            Self::SemanticJson => &OPERATION_SPECS[13],
+            Self::Svg => &OPERATION_SPECS[14],
+            Self::SvgPlanJson => &OPERATION_SPECS[15],
+            Self::ValidationJson => &OPERATION_SPECS[16],
         }
     }
 }
@@ -485,6 +501,19 @@ pub const OPERATION_SPECS: &[OperationSpec] = &[
         input_kind: "mermaid-source",
         media_type: "application/json",
         requires_uri: true,
+        targets: &[TargetKey::Native, TargetKey::Web, ],
+    },
+    OperationSpec {
+        key: OperationKey::DrawListJson,
+        id: "draw-list-json",
+        maturity: "stable",
+        capability: Some(CapabilityKey::DrawList),
+        output: Some(OutputKey::DrawListJson),
+        compiled_prerequisites: &[CapabilityKey::Svg, ],
+        description: "Render Mermaid input into a versioned native draw list as JSON.",
+        input_kind: "mermaid-source",
+        media_type: "application/json",
+        requires_uri: false,
         targets: &[TargetKey::Native, TargetKey::Web, ],
     },
     OperationSpec {
@@ -673,6 +702,14 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
         description: "Render supported Mermaid semantics as terminal text.",
         targets: &[TargetKey::Native, TargetKey::Web, ],
         implications: &[],
+    },
+    CapabilityDescriptor {
+        key: CapabilityKey::DrawList,
+        id: "draw-list",
+        kind: "output",
+        description: "Render supported Mermaid diagrams as a native draw list.",
+        targets: &[TargetKey::Native, TargetKey::Web, ],
+        implications: &[CapabilityKey::Svg, ],
     },
     CapabilityDescriptor {
         key: CapabilityKey::Editor,
@@ -894,6 +931,14 @@ pub const OUTPUTS: &[OutputDescriptor] = &[
         capability: CapabilityKey::Ascii,
         description: "Plain terminal text output.",
         media_type: "text/plain; charset=utf-8",
+        targets: &[TargetKey::Native, TargetKey::Web, ],
+    },
+    OutputDescriptor {
+        key: OutputKey::DrawListJson,
+        id: "draw-list-json",
+        capability: CapabilityKey::DrawList,
+        description: "Versioned native draw list JSON.",
+        media_type: "application/json",
         targets: &[TargetKey::Native, TargetKey::Web, ],
     },
     OutputDescriptor {

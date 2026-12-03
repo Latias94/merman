@@ -31,6 +31,7 @@ const FULL_WEB_OPERATIONS: &[OperationKey] = &[
     OperationKey::Ascii,
     OperationKey::DocumentAnalysisFactsJson,
     OperationKey::DocumentAnalysisJson,
+    OperationKey::DrawListJson,
     OperationKey::LayoutJson,
     OperationKey::EdgeGeometryJson,
     OperationKey::SemanticJson,

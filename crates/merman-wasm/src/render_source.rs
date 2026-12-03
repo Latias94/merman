@@ -72,6 +72,17 @@ impl WasmPreparedSource {
         })
     }
 
+    #[cfg(feature = "draw-list")]
+    #[wasm_bindgen(js_name = drawListJson)]
+    pub fn draw_list_json(&self, options_json: Option<String>) -> Result<String, JsValue> {
+        self.with_operation(|| {
+            string_result(self.output_options(options_json, |options, control| {
+                self.source
+                    .draw_list_json(options, control, &BindingEngineServices::new())
+            }))
+        })
+    }
+
     #[wasm_bindgen(js_name = edgeGeometryJson)]
     pub fn edge_geometry_json(&self, options_json: Option<String>) -> Result<String, JsValue> {
         self.with_operation(|| {
@@ -131,6 +142,23 @@ impl WasmPreparedSource {
             self.with_measurer(callback, |services| {
                 string_result(self.output_options(options_json, |options, control| {
                     self.source.layout_json(options, control, &services)
+                }))
+            })
+        })
+    }
+
+    #[cfg(all(feature = "draw-list", target_arch = "wasm32"))]
+    #[wasm_bindgen(js_name = drawListJsonWithTextMeasurer)]
+    pub fn draw_list_json_with_text_measurer(
+        &self,
+        options_json: Option<String>,
+        callback: js_sys::Function,
+    ) -> Result<String, JsValue> {
+        let callback = validate_host_text_measure_callback(callback)?;
+        self.with_operation(|| {
+            self.with_measurer(callback, |services| {
+                string_result(self.output_options(options_json, |options, control| {
+                    self.source.draw_list_json(options, control, &services)
                 }))
             })
         })

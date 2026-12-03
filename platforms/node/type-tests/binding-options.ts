@@ -19,6 +19,17 @@ for (const pipeline of ["parity", "static", "readable", "resvg-safe"] as const) 
 engine.renderSvg(source, { optionsJson: "{}" });
 const request: MermanOperationRequest = { operationId: "svg", source, optionsJson: "{}" };
 engine.executeOperation(request);
+const drawListRequest: MermanOperationRequest = {
+  operationId: "draw-list-json",
+  source,
+  options: { draw_list: { expand_markers: true } },
+};
+engine.executeOperation(drawListRequest);
+engine.executeOperationSync(drawListRequest);
+engine.drawListJson(source, { options: drawListRequest.options });
+engine.drawListJsonSync(source, { optionsJson: '{"draw_list":{"expand_markers":true}}' });
+// @ts-expect-error Marker expansion takes a boolean.
+engine.executeOperation({ operationId: "draw-list-json", source, options: { draw_list: { expand_markers: "true" } } });
 engine[Symbol.dispose]();
 engine[Symbol.asyncDispose]();
 // @ts-expect-error Node artifacts do not render ASCII.

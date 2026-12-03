@@ -6,6 +6,10 @@ import { prepareSvgDomCandidate, publishSvgDomCandidate } from "./svg-dom.js";
 import type {
   BrowserTextMeasurementSession,
   BrowserPreparedSource,
+  DrawListBindingOptions,
+  HostTextMeasurerDrawListBindingOptions,
+  HostTextMeasurerPreparedSourceDrawListOptions,
+  PreparedSourceDrawListOptions,
   PreparedSourceOutputOptions,
   HostTextMeasurerPreparedSourceOutputOptions,
   WasmPreparedSourceBinding,
@@ -53,6 +57,9 @@ class BrowserPreparedSourceImpl implements BrowserPreparedSource {
   layoutJson(options?: PreparedSourceOutputOptions | string): string {
     return this.withNative(native => native.layoutJson(encodeOptions(options)));
   }
+  drawListJson(options?: PreparedSourceDrawListOptions | string): string {
+    return this.withNative(native => native.drawListJson(encodeDrawListOptions(options)));
+  }
   edgeGeometryJson(options?: PreparedSourceOutputOptions | string): string {
     return this.withNative(native => native.edgeGeometryJson(encodeOptions(options)));
   }
@@ -64,6 +71,9 @@ class BrowserPreparedSourceImpl implements BrowserPreparedSource {
   }
   layoutJsonWithTextMeasurer(measurer: HostTextMeasurer, options?: HostTextMeasurerPreparedSourceOutputOptions | string): string {
     return this.withNative(native => native.layoutJsonWithTextMeasurer(encodeOptions(options), measurer));
+  }
+  drawListJsonWithTextMeasurer(measurer: HostTextMeasurer, options?: HostTextMeasurerPreparedSourceDrawListOptions | string): string {
+    return this.withNative(native => native.drawListJsonWithTextMeasurer(encodeDrawListOptions(options), measurer));
   }
   edgeGeometryJsonWithTextMeasurer(measurer: HostTextMeasurer, options?: HostTextMeasurerPreparedSourceOutputOptions | string): string {
     return this.withNative(native => native.edgeGeometryJsonWithTextMeasurer(encodeOptions(options), measurer));
@@ -205,6 +215,20 @@ export function layoutJsonWithTextMeasurer(
     );
   }
   return callWasm(() => layoutWithMeasurer(source, encodeOptions(options), measurer));
+}
+
+export function drawListJsonWithTextMeasurer(
+  source: string,
+  measurer: HostTextMeasurer,
+  options?: HostTextMeasurerDrawListBindingOptions | string,
+): string {
+  const drawListWithMeasurer = getMerman().drawListJsonWithTextMeasurer;
+  if (!drawListWithMeasurer) {
+    throw new Error(
+      "Merman WASM does not expose drawListJsonWithTextMeasurer(). Rebuild @mermanjs/web."
+    );
+  }
+  return callWasm(() => drawListWithMeasurer(source, encodeDrawListOptions(options), measurer));
 }
 
 export function createBrowserTextMeasurementSession(ownerDocument?: Document): BrowserTextMeasurementSession {
@@ -991,6 +1015,30 @@ export function parseObject<T = unknown>(source: string, options?: CommonBinding
 
 export function layoutJson(source: string, options?: SvgBindingOptions | string): string {
   return callWasm(() => getMerman().layoutJson(source, encodeOptions(options)));
+}
+
+export function drawListJson(source: string, options?: DrawListBindingOptions | string): string {
+  return callWasm(() => getMerman().drawListJson(source, encodeDrawListOptions(options)));
+}
+
+export function encodeDrawListOptions(
+  options?: DrawListBindingOptions | PreparedSourceDrawListOptions | string,
+): string | undefined {
+  if (typeof options === "string" || options?.drawList === undefined) {
+    return encodeOptions(options);
+  }
+  const { drawList, ...fields } = options;
+  if (fields.draw_list !== undefined) {
+    throw new TypeError("drawList and draw_list cannot be used together.");
+  }
+  if (drawList === null || typeof drawList !== "object" || Array.isArray(drawList)) {
+    throw new TypeError("drawList must be an object.");
+  }
+  const { expandMarkers, ...otherFields } = drawList;
+  return encodeJsonInput({
+    ...fields,
+    draw_list: expandMarkers === undefined ? otherFields : { ...otherFields, expand_markers: expandMarkers },
+  }, "options");
 }
 
 export function layoutObject<T = unknown>(source: string, options?: SvgBindingOptions | string): T {

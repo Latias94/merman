@@ -2,7 +2,7 @@
 // Source: capabilities/feature-surface-v1.json. Do not edit directly.
 
 export const CAPABILITY_DESCRIPTOR_SCHEMA_VERSION = 1 as const;
-export const CAPABILITY_DESCRIPTOR_DIGEST = "sha256:f7034da68430e811d341a5548728977c037b017b923689b92fbaed070387097a" as const;
+export const CAPABILITY_DESCRIPTOR_DIGEST = "sha256:af956e7eb107a5e80af473453c10dcc16725404551f199ced92f3c066f6fec4f" as const;
 
 export const TARGETS = [
   {
@@ -35,6 +35,18 @@ export const CAPABILITIES = [
     "description": "Render supported Mermaid semantics as terminal text.",
     "id": "ascii",
     "implications": [],
+    "kind": "output",
+    "targets": [
+      "native",
+      "web"
+    ]
+  },
+  {
+    "description": "Render supported Mermaid diagrams as a native draw list.",
+    "id": "draw-list",
+    "implications": [
+      "svg"
+    ],
     "kind": "output",
     "targets": [
       "native",
@@ -316,6 +328,16 @@ export const OUTPUTS = [
     ]
   },
   {
+    "capability": "draw-list",
+    "description": "Versioned native draw list JSON.",
+    "id": "draw-list-json",
+    "media_type": "application/json",
+    "targets": [
+      "native",
+      "web"
+    ]
+  },
+  {
     "capability": "jpeg",
     "description": "JPEG image output.",
     "id": "jpeg",
@@ -427,6 +449,23 @@ export const BINDING_OPERATIONS = [
     "media_type": "application/json",
     "output": null,
     "requires_uri": true,
+    "targets": [
+      "native",
+      "web"
+    ]
+  },
+  {
+    "capability": "draw-list",
+    "compiled_prerequisites": [
+      "svg"
+    ],
+    "description": "Render Mermaid input into a versioned native draw list as JSON.",
+    "id": "draw-list-json",
+    "input_kind": "mermaid-source",
+    "maturity": "stable",
+    "media_type": "application/json",
+    "output": "draw-list-json",
+    "requires_uri": false,
     "targets": [
       "native",
       "web"
@@ -616,6 +655,7 @@ export type TargetId = (typeof TARGET_IDS)[number];
 export const CAPABILITY_IDS = [
   "analysis",
   "ascii",
+  "draw-list",
   "editor",
   "fixes",
   "icons",
@@ -647,6 +687,7 @@ export type CapabilityId = (typeof CAPABILITY_IDS)[number];
 
 export const OUTPUT_IDS = [
   "ascii",
+  "draw-list-json",
   "jpeg",
   "pdf",
   "png",
@@ -661,6 +702,7 @@ export const BINDING_OPERATION_IDS = [
   "ascii",
   "document-analysis-facts-json",
   "document-analysis-json",
+  "draw-list-json",
   "edge-geometry-json",
   "export-theme-preset",
   "jpeg",

@@ -6,7 +6,7 @@ pub const MERMAN_NATIVE_ABI_VERSION: u32 = 4;
 pub const MERMAN_NATIVE_ABI_MINIMUM_PREFIX_LAYOUT_DIGEST: &str =
     "sha256:625a760f4d5514b346e13e514c3095e202eb718497c410634d7c5bfd3e1fdce2";
 pub const MERMAN_NATIVE_ABI_FULL_DESCRIPTOR_DIGEST: &str =
-    "sha256:49bfa88bd4d88cb541e239ef5ffd06b7b41b03409f7702e048d8968cac0e9711";
+    "sha256:72dfccd5e2e5a1c499a94aaf049311b29e4560f7710c73d1e22609532109e625";
 pub const MERMAN_NATIVE_RESULT_SCHEMA_VERSION: u32 = 1;
 pub const MERMAN_NATIVE_ERROR_KIND_BUSY: &str = "busy";
 pub const MERMAN_NATIVE_ERROR_KIND_GENERIC: &str = "generic";
@@ -308,6 +308,13 @@ pub const MERMAN_NATIVE_OPERATION_ID_EXPORT_THEME_PRESET: &str = "export-theme-p
 pub const MERMAN_NATIVE_OPERATION_MATURITY_EXPORT_THEME_PRESET: &str = "stable";
 pub const MERMAN_NATIVE_OPERATION_CAPABILITY_EXPORT_THEME_PRESET: &str = "svg";
 pub const MERMAN_NATIVE_OPERATION_MEDIA_TYPE_EXPORT_THEME_PRESET: &str = "application/json";
+pub const MERMAN_NATIVE_OPERATION_DRAW_LIST_JSON: MermanNativeOperationCode = 20;
+pub const MERMAN_NATIVE_OPERATION_REQUIRES_URI_DRAW_LIST_JSON: bool = false;
+pub const MERMAN_NATIVE_OPERATION_EXECUTABLE_DRAW_LIST_JSON: bool = true;
+pub const MERMAN_NATIVE_OPERATION_ID_DRAW_LIST_JSON: &str = "draw-list-json";
+pub const MERMAN_NATIVE_OPERATION_MATURITY_DRAW_LIST_JSON: &str = "stable";
+pub const MERMAN_NATIVE_OPERATION_CAPABILITY_DRAW_LIST_JSON: &str = "draw-list";
+pub const MERMAN_NATIVE_OPERATION_MEDIA_TYPE_DRAW_LIST_JSON: &str = "application/json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MermanNativeOperationFailureDescriptor {
@@ -501,6 +508,16 @@ pub const MERMAN_NATIVE_OPERATION_DESCRIPTORS: &[MermanNativeOperationDescriptor
         media_type: Some("application/json"),
         requires_uri: false,
     },
+    MermanNativeOperationDescriptor {
+        code: MERMAN_NATIVE_OPERATION_DRAW_LIST_JSON,
+        executable: true,
+        non_executable_failure: None,
+        operation_id: Some("draw-list-json"),
+        maturity: Some("stable"),
+        capability_id: Some("draw-list"),
+        media_type: Some("application/json"),
+        requires_uri: false,
+    },
 ];
 
 pub fn merman_native_operation_descriptor(
@@ -531,6 +548,7 @@ pub fn merman_native_operation_key(
         MERMAN_NATIVE_OPERATION_EDGE_GEOMETRY_JSON => Some(merman_bindings_core::OperationKey::EdgeGeometryJson),
         MERMAN_NATIVE_OPERATION_RESOLVE_THEME => Some(merman_bindings_core::OperationKey::ResolveTheme),
         MERMAN_NATIVE_OPERATION_EXPORT_THEME_PRESET => Some(merman_bindings_core::OperationKey::ExportThemePreset),
+        MERMAN_NATIVE_OPERATION_DRAW_LIST_JSON => Some(merman_bindings_core::OperationKey::DrawListJson),
         _ => None,
     }
 }
@@ -555,6 +573,7 @@ pub const fn merman_native_operation_code(
         merman_bindings_core::OperationKey::EdgeGeometryJson => Some(MERMAN_NATIVE_OPERATION_EDGE_GEOMETRY_JSON),
         merman_bindings_core::OperationKey::ResolveTheme => Some(MERMAN_NATIVE_OPERATION_RESOLVE_THEME),
         merman_bindings_core::OperationKey::ExportThemePreset => Some(MERMAN_NATIVE_OPERATION_EXPORT_THEME_PRESET),
+        merman_bindings_core::OperationKey::DrawListJson => Some(MERMAN_NATIVE_OPERATION_DRAW_LIST_JSON),
         _ => None,
     }
 }

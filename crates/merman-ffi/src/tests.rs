@@ -2918,6 +2918,107 @@ fn unknown_operation_code_has_a_distinct_machine_readable_error() {
     );
 }
 
+#[cfg(any(
+    not(feature = "draw-list"),
+    all(feature = "diagram-flowchart", feature = "layout-dagre")
+))]
+#[test]
+fn draw_list_operation_code_dispatches_and_releases_results() {
+    assert_eq!(MERMAN_NATIVE_OPERATION_DRAW_LIST_JSON, 20);
+    let api = api_table();
+    let mut result = native_result();
+    let mut engine = 0;
+    assert_eq!(
+        unsafe { api.engine_new.unwrap()(&native_config(), &mut engine, &mut result) },
+        MERMAN_NATIVE_STATUS_OK
+    );
+    unsafe { api.result_free.unwrap()(&mut result) };
+
+    let source = include_bytes!("../../../fixtures/bindings/draw-list-flowchart.mmd");
+    let options = if cfg!(feature = "draw-list") {
+        br#"{"draw_list":{"expand_markers":true}}"#.as_slice()
+    } else {
+        b"".as_slice()
+    };
+    let request = native_request_with_options(20, source, options);
+    let status = unsafe { api.execute_collect.unwrap()(engine, &request, &mut result) };
+    assert_ne!(result.allocation_token, 0);
+    if cfg!(feature = "draw-list") {
+        assert_eq!(status, MERMAN_NATIVE_STATUS_OK, "{}", result_json(&result));
+        assert_eq!(result.operation, 20);
+        assert_eq!(result_json(&result)["operation_id"], "draw-list-json");
+        let data: serde_json::Value = serde_json::from_slice(unsafe {
+            std::slice::from_raw_parts(result.data.data, result.data.len)
+        })
+        .unwrap();
+        assert_eq!(data["schemaVersion"], 1);
+        assert_eq!(data["markers"], serde_json::json!([]));
+    } else {
+        assert_eq!(status, MERMAN_NATIVE_STATUS_UNSUPPORTED_OPERATION);
+        assert_eq!(result.data.len, 0);
+        let error = result_json(&result);
+        assert_eq!(error["kind"], MERMAN_NATIVE_ERROR_KIND_MISSING_CAPABILITY);
+        assert_eq!(error["capability_id"], "draw-list");
+    }
+    unsafe { api.result_free.unwrap()(&mut result) };
+    assert_eq!(result.allocation_token, 0);
+    assert!(result.data.data.is_null());
+    assert_eq!(
+        unsafe { api.engine_try_close.unwrap()(engine) },
+        MERMAN_NATIVE_STATUS_OK
+    );
+}
+
+#[cfg(all(
+    feature = "draw-list",
+    feature = "diagram-flowchart",
+    feature = "layout-dagre"
+))]
+#[test]
+fn controlled_draw_list_limit_failure_publishes_no_data() {
+    let api = api_table();
+    let mut result = native_result();
+    let mut engine = 0;
+    assert_eq!(
+        unsafe { api.engine_new.unwrap()(&native_config(), &mut engine, &mut result) },
+        MERMAN_NATIVE_STATUS_OK
+    );
+    unsafe { api.result_free.unwrap()(&mut result) };
+    let mut control = 0;
+    assert_eq!(
+        unsafe { api.operation_control_new.unwrap()(0, 0, &mut control, &mut result) },
+        MERMAN_NATIVE_STATUS_OK
+    );
+    unsafe { api.result_free.unwrap()(&mut result) };
+
+    let request = native_request_with_options(
+        MERMAN_NATIVE_OPERATION_DRAW_LIST_JSON,
+        include_bytes!("../../../fixtures/bindings/draw-list-flowchart.mmd"),
+        br#"{"resources":{"limits":{"max_layout_json_bytes":1}}}"#,
+    );
+    let status =
+        unsafe { api.execute_collect_controlled.unwrap()(engine, control, &request, &mut result) };
+    assert_eq!(status, MERMAN_NATIVE_STATUS_RESOURCE_LIMIT_EXCEEDED);
+    assert_eq!(result.data.len, 0);
+    assert!(result.data.data.is_null());
+    let error = result_json(&result);
+    assert_eq!(
+        error["details"]["resource"]["limit_id"],
+        "max_layout_json_bytes"
+    );
+    assert_eq!(error["details"]["resource"]["max"], 1);
+    unsafe { api.result_free.unwrap()(&mut result) };
+    assert_eq!(result.allocation_token, 0);
+    assert_eq!(
+        unsafe { api.operation_control_release.unwrap()(control) },
+        MERMAN_NATIVE_STATUS_OK
+    );
+    assert_eq!(
+        unsafe { api.engine_try_close.unwrap()(engine) },
+        MERMAN_NATIVE_STATUS_OK
+    );
+}
+
 #[test]
 fn svg_operation_follows_the_ffi_feature_surface_and_owns_its_result() {
     let api = api_table();

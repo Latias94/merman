@@ -16,6 +16,10 @@ CAPABILITY_SPECS = (
         "implication_ids": (),
     },
     {
+        "id": "draw-list",
+        "implication_ids": ("svg",),
+    },
+    {
         "id": "editor",
         "implication_ids": (),
     },
@@ -159,6 +163,13 @@ BINDING_OPERATION_RELATION_SPECS = (
         "compiled_prerequisite_ids": (),
     },
     {
+        "operation_id": "draw-list-json",
+        "maturity": "stable",
+        "availability_capability_id": "draw-list",
+        "output_id": "draw-list-json",
+        "compiled_prerequisite_ids": ("svg",),
+    },
+    {
         "operation_id": "edge-geometry-json",
         "maturity": "stable",
         "availability_capability_id": "svg",
@@ -276,6 +287,12 @@ BINDING_OPTION_GROUP_SPECS = (
         "always_available": False,
         "any_capability_ids": (),
         "requires_svg_pipeline": True,
+    },
+    {
+        "id": "draw_list",
+        "always_available": False,
+        "any_capability_ids": ("draw-list",),
+        "requires_svg_pipeline": False,
     },
     {
         "id": "environment",

@@ -1,10 +1,13 @@
 import { callWasm } from "./binding-error.js";
 import { currentRuntimeState, encodeOptions, getMerman } from "./runtime-core.js";
+import { encodeDrawListOptions } from "./runtime-render.js";
 import { type MermanRuntimeState, withMermanRuntimeState } from "./runtime-state.js";
 import { encodeJsonInput } from "./json-input.js";
 import type {
   BrowserRenderSession,
+  DrawListBindingOptions,
   HostTextMeasurer,
+  HostTextMeasurerDrawListBindingOptions,
   HostTextMeasurerSvgBindingOptions,
   RenderSessionOptions,
   SvgBindingOptions,
@@ -41,6 +44,9 @@ class BrowserRenderSessionImpl implements BrowserRenderSession {
   layoutJson(source: string, options?: SvgBindingOptions | string): string {
     return this.withNative(native => native.layoutJson(source, encodeOptions(options)));
   }
+  drawListJson(source: string, options?: DrawListBindingOptions | string): string {
+    return this.withNative(native => native.drawListJson(source, encodeDrawListOptions(options)));
+  }
   edgeGeometryJson(source: string, options?: SvgBindingOptions | string): string {
     return this.withNative(native => native.edgeGeometryJson(source, encodeOptions(options)));
   }
@@ -52,6 +58,9 @@ class BrowserRenderSessionImpl implements BrowserRenderSession {
   }
   layoutJsonWithTextMeasurer(source: string, measurer: HostTextMeasurer, options?: HostTextMeasurerSvgBindingOptions | string): string {
     return this.withNative(native => native.layoutJsonWithTextMeasurer(source, encodeOptions(options), measurer));
+  }
+  drawListJsonWithTextMeasurer(source: string, measurer: HostTextMeasurer, options?: HostTextMeasurerDrawListBindingOptions | string): string {
+    return this.withNative(native => native.drawListJsonWithTextMeasurer(source, encodeDrawListOptions(options), measurer));
   }
   edgeGeometryJsonWithTextMeasurer(source: string, measurer: HostTextMeasurer, options?: HostTextMeasurerSvgBindingOptions | string): string {
     return this.withNative(native => native.edgeGeometryJsonWithTextMeasurer(source, encodeOptions(options), measurer));

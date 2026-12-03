@@ -2,7 +2,7 @@
 
 # Capability Surface v1
 
-Semantic digest: `sha256:f7034da68430e811d341a5548728977c037b017b923689b92fbaed070387097a`
+Semantic digest: `sha256:af956e7eb107a5e80af473453c10dcc16725404551f199ced92f3c066f6fec4f`
 
 ## Public Leaves
 
@@ -10,6 +10,7 @@ Semantic digest: `sha256:f7034da68430e811d341a5548728977c037b017b923689b92fbaed0
 | --- | --- | --- | --- | --- |
 | `analysis` | `Api` | `native`, `web`, `typst` | none | Expose diagnostics and semantic analysis APIs. |
 | `ascii` | `Output` | `native`, `web` | none | Render supported Mermaid semantics as terminal text. |
+| `draw-list` | `Output` | `native`, `web` | `svg` | Render supported Mermaid diagrams as a native draw list. |
 | `editor` | `Api` | `native`, `web` | none | Expose parser-backed editor intelligence APIs. |
 | `fixes` | `Api` | `native`, `web` | `analysis` | Generate diagnostic replacement edits when explicitly requested. |
 | `icons` | `Tool` | `native` | none | Compile CLI local Iconify pack loading. |
@@ -41,6 +42,7 @@ Semantic digest: `sha256:f7034da68430e811d341a5548728977c037b017b923689b92fbaed0
 | ID | Capability | Media type | Targets |
 | --- | --- | --- | --- |
 | `ascii` | `ascii` | `text/plain; charset=utf-8` | `native`, `web` |
+| `draw-list-json` | `draw-list` | `application/json` | `native`, `web` |
 | `jpeg` | `jpeg` | `image/jpeg` | `native` |
 | `pdf` | `pdf` | `application/pdf` | `native` |
 | `png` | `png` | `image/png` | `native` |
@@ -55,6 +57,7 @@ Semantic digest: `sha256:f7034da68430e811d341a5548728977c037b017b923689b92fbaed0
 | `ascii` | `stable` | `ascii` | `ascii` | none | `mermaid-source` | `text/plain; charset=utf-8` | no | `native`, `web` |
 | `document-analysis-facts-json` | `stable` | `analysis` | none | none | `mermaid-source` | `application/json` | yes | `native`, `web` |
 | `document-analysis-json` | `stable` | `analysis` | none | none | `mermaid-source` | `application/json` | yes | `native`, `web` |
+| `draw-list-json` | `stable` | `draw-list` | `draw-list-json` | `svg` | `mermaid-source` | `application/json` | no | `native`, `web` |
 | `edge-geometry-json` | `stable` | `svg` | none | none | `mermaid-source` | `application/json` | no | `native`, `web` |
 | `export-theme-preset` | `stable` | `svg` | none | none | `theme-preset-id` | `application/json` | no | `native`, `web`, `typst` |
 | `jpeg` | `stable` | `jpeg` | `jpeg` | `svg` | `mermaid-source` | `image/jpeg` | no | `native` |

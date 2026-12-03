@@ -153,6 +153,8 @@ pub use merman::svg::{
 };
 #[cfg(any(feature = "svg", feature = "ascii"))]
 pub use native_theme::{export_theme_preset_json, resolve_theme_json, resolve_theme_request_json};
+#[cfg(feature = "draw-list")]
+pub use render::draw_list_json;
 #[cfg(feature = "jpeg")]
 pub use render::render_jpeg;
 #[cfg(feature = "pdf")]
@@ -225,6 +227,11 @@ pub fn render_svg(source: &[u8], options_json: &[u8]) -> Result<Vec<u8>, Binding
 #[cfg(not(feature = "svg"))]
 pub fn layout_json(source: &[u8], options_json: &[u8]) -> Result<Vec<u8>, BindingError> {
     execute_once_data("layout-json", source, None, options_json)
+}
+
+#[cfg(not(feature = "draw-list"))]
+pub fn draw_list_json(source: &[u8], options_json: &[u8]) -> Result<Vec<u8>, BindingError> {
+    execute_once_data("draw-list-json", source, None, options_json)
 }
 
 #[cfg(not(feature = "svg"))]

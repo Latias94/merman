@@ -141,6 +141,11 @@ object Merman {
 
     @JvmStatic
     @JvmOverloads
+    fun drawListJson(source: String, optionsJson: String? = null): String =
+        executeText(MermanBindingOperationId.DRAW_LIST_JSON, source, optionsJson)
+
+    @JvmStatic
+    @JvmOverloads
     fun analyzeJson(source: String, optionsJson: String? = null): String =
         executeText(MermanBindingOperationId.ANALYSIS_JSON, source, optionsJson)
 

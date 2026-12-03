@@ -98,6 +98,16 @@ impl BindingPreparedSource {
             .map(|output| output.into_data())
     }
 
+    pub fn draw_list_json(
+        &self,
+        options: &[u8],
+        control: OperationControl,
+        services: &BindingEngineServices,
+    ) -> Result<Vec<u8>, BindingError> {
+        self.output("draw-list-json", options, control, services, false)
+            .map(|output| output.into_data())
+    }
+
     pub fn edge_geometry_json(
         &self,
         options: &[u8],

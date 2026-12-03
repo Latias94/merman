@@ -241,6 +241,27 @@ def assert_theme_v2(api) -> None:
         engine.close()
 
 
+def assert_draw_list(api) -> None:
+    source = """---
+config:
+  layout: dagre
+  look: classic
+  htmlLabels: false
+  flowchart:
+    htmlLabels: false
+    curve: linear
+---
+flowchart LR
+Alpha --> Beta"""
+    draw_list = json.loads(api.draw_list_json(source, None))
+    require(draw_list["schemaVersion"] == 1 and bool(draw_list["markers"]), "DrawList markers missing")
+    options = '{"draw_list":{"expand_markers":true}}'
+    expanded = json.loads(api.draw_list_json(source, options))
+    with merman.MermanEngine(None, None) as engine:
+        require(json.loads(engine.draw_list_json(source, options)) == expanded, "reusable DrawList differs")
+    require(expanded["markers"] == [], "DrawList markers were not expanded")
+
+
 def main() -> None:
     require(
         Path(merman.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()),
@@ -255,7 +276,7 @@ def main() -> None:
     require(catalog["transport_api_version"] == 8, "unexpected catalog transport API")
     capabilities = set(catalog["capabilities"]["capability_ids"])
     require(
-        {"analysis", "ascii", "layout-cytoscape", "layout-elk", "math", "svg"}.issubset(capabilities),
+        {"analysis", "ascii", "draw-list", "layout-cytoscape", "layout-elk", "math", "svg"}.issubset(capabilities),
         "installed native capabilities are incomplete",
     )
     require(
@@ -264,6 +285,7 @@ def main() -> None:
     )
     assert_ascii_output_metadata(api)
     assert_theme_v2(api)
+    assert_draw_list(api)
 
     math_svg = api.render_svg(MATH_SOURCE, '{"site_config":{"htmlLabels":true}}')
     formulas = assert_math_svg(math_svg)
@@ -305,6 +327,7 @@ def main() -> None:
         "math_svg_bytes": len(math_svg.encode("utf-8")),
         "math_formula_viewports": formulas,
         "ascii_schema4_verified": True,
+        "draw_list_verified": True,
         "theme_schema2_verified": True,
         "constrained_math_rejected": True,
         "missing_codecs": ["png", "jpeg", "pdf"],

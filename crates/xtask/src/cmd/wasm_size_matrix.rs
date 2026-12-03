@@ -941,6 +941,7 @@ mod tests {
             string_values(&selected[0].features),
             vec![
                 "all-diagrams",
+                "draw-list",
                 "layout-cytoscape",
                 "layout-dagre",
                 "layout-elk",
@@ -1042,6 +1043,7 @@ mod tests {
                 "all-diagrams",
                 "analysis",
                 "ascii",
+                "draw-list",
                 "editor",
                 "fixes",
                 "layout-cytoscape",
@@ -1054,6 +1056,7 @@ mod tests {
         let full_capabilities = vec![
             "analysis",
             "ascii",
+            "draw-list",
             "editor",
             "fixes",
             "layout-cytoscape",
@@ -1064,7 +1067,10 @@ mod tests {
         ];
         assert_eq!(string_values(&full.capabilities), full_capabilities);
         assert_eq!(string_values(&full.runtime_ids), full_capabilities);
-        assert_eq!(string_values(&full.outputs), vec!["ascii", "svg"]);
+        assert_eq!(
+            string_values(&full.outputs),
+            vec!["ascii", "draw-list-json", "svg"]
+        );
 
         let render = web
             .iter()
@@ -1072,6 +1078,7 @@ mod tests {
             .unwrap();
         let render_features = vec![
             "all-diagrams",
+            "draw-list",
             "layout-cytoscape",
             "layout-dagre",
             "layout-elk",
@@ -1079,6 +1086,7 @@ mod tests {
             "svg",
         ];
         let render_capabilities = vec![
+            "draw-list",
             "layout-cytoscape",
             "layout-dagre",
             "layout-elk",
@@ -1088,7 +1096,10 @@ mod tests {
         assert_eq!(string_values(&render.features), render_features);
         assert_eq!(string_values(&render.capabilities), render_capabilities);
         assert_eq!(string_values(&render.runtime_ids), render_capabilities);
-        assert_eq!(string_values(&render.outputs), vec!["svg"]);
+        assert_eq!(
+            string_values(&render.outputs),
+            vec!["draw-list-json", "svg"]
+        );
     }
 
     #[test]
@@ -1115,8 +1126,9 @@ mod tests {
             !artifact
                 .capabilities
                 .iter()
-                .any(|capability| capability == "math")
+                .any(|capability| matches!(capability.as_str(), "draw-list" | "math"))
         );
+        assert_eq!(string_values(&artifact.outputs), vec!["svg"]);
         assert!(!artifact.default_features);
     }
 

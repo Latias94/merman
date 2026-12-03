@@ -411,6 +411,13 @@ interface SvgBindingFields {
 
 export type SvgBindingOptions = CommonBindingOptions & SvgBindingFields;
 
+type DrawListOptionFields =
+  | { draw_list?: { expand_markers?: boolean }; drawList?: never }
+  | { drawList?: { expandMarkers?: boolean }; draw_list?: never };
+
+export type DrawListBindingOptions = SvgBindingOptions & DrawListOptionFields;
+export type HostTextMeasurerDrawListBindingOptions = HostTextMeasurerSvgBindingOptions & DrawListOptionFields;
+
 /** Already loaded Iconify JSON; acquisition and credentials belong to the host. */
 export interface LoadedIconPack {
   json: string;
@@ -426,10 +433,12 @@ export interface BrowserRenderSession {
   renderSvg(source: string, options?: SvgBindingOptions | string): string;
   renderSvgResult(source: string, options?: SvgBindingOptions | string): SvgRenderResult;
   layoutJson(source: string, options?: SvgBindingOptions | string): string;
+  drawListJson(source: string, options?: DrawListBindingOptions | string): string;
   edgeGeometryJson(source: string, options?: SvgBindingOptions | string): string;
   renderSvgWithTextMeasurer(source: string, measurer: HostTextMeasurer, options?: HostTextMeasurerSvgBindingOptions | string): string;
   renderSvgResultWithTextMeasurer(source: string, measurer: HostTextMeasurer, options?: HostTextMeasurerSvgBindingOptions | string): SvgRenderResult;
   layoutJsonWithTextMeasurer(source: string, measurer: HostTextMeasurer, options?: HostTextMeasurerSvgBindingOptions | string): string;
+  drawListJsonWithTextMeasurer(source: string, measurer: HostTextMeasurer, options?: HostTextMeasurerDrawListBindingOptions | string): string;
   edgeGeometryJsonWithTextMeasurer(source: string, measurer: HostTextMeasurer, options?: HostTextMeasurerSvgBindingOptions | string): string;
   dispose(): void;
   [Symbol.dispose](): void;
@@ -439,10 +448,12 @@ export interface WasmRenderSessionBinding {
   renderSvg(source: string, optionsJson?: string | null): string;
   renderSvgResult(source: string, optionsJson?: string | null): SvgRenderResult;
   layoutJson(source: string, optionsJson?: string | null): string;
+  drawListJson(source: string, optionsJson?: string | null): string;
   edgeGeometryJson(source: string, optionsJson?: string | null): string;
   renderSvgWithTextMeasurer(source: string, optionsJson: string | null | undefined, measurer: HostTextMeasurer): string;
   renderSvgResultWithTextMeasurer(source: string, optionsJson: string | null | undefined, measurer: HostTextMeasurer): SvgRenderResult;
   layoutJsonWithTextMeasurer(source: string, optionsJson: string | null | undefined, measurer: HostTextMeasurer): string;
+  drawListJsonWithTextMeasurer(source: string, optionsJson: string | null | undefined, measurer: HostTextMeasurer): string;
   edgeGeometryJsonWithTextMeasurer(source: string, optionsJson: string | null | undefined, measurer: HostTextMeasurer): string;
   free(): void;
 }
@@ -470,14 +481,19 @@ export type HostTextMeasurerPreparedSourceOutputOptions = Omit<PreparedSourceOut
   environment?: Omit<RenderEnvironmentOptions, "text_measurement">;
 };
 
+export type PreparedSourceDrawListOptions = PreparedSourceOutputOptions & DrawListOptionFields;
+export type HostTextMeasurerPreparedSourceDrawListOptions = HostTextMeasurerPreparedSourceOutputOptions & DrawListOptionFields;
+
 export interface BrowserPreparedSource {
   renderSvg(options?: PreparedSourceOutputOptions | string): string;
   renderSvgResult(options?: PreparedSourceOutputOptions | string): SvgRenderResult;
   layoutJson(options?: PreparedSourceOutputOptions | string): string;
+  drawListJson(options?: PreparedSourceDrawListOptions | string): string;
   edgeGeometryJson(options?: PreparedSourceOutputOptions | string): string;
   renderSvgWithTextMeasurer(measurer: HostTextMeasurer, options?: HostTextMeasurerPreparedSourceOutputOptions | string): string;
   renderSvgResultWithTextMeasurer(measurer: HostTextMeasurer, options?: HostTextMeasurerPreparedSourceOutputOptions | string): SvgRenderResult;
   layoutJsonWithTextMeasurer(measurer: HostTextMeasurer, options?: HostTextMeasurerPreparedSourceOutputOptions | string): string;
+  drawListJsonWithTextMeasurer(measurer: HostTextMeasurer, options?: HostTextMeasurerPreparedSourceDrawListOptions | string): string;
   edgeGeometryJsonWithTextMeasurer(measurer: HostTextMeasurer, options?: HostTextMeasurerPreparedSourceOutputOptions | string): string;
   dispose(): void;
   [Symbol.dispose](): void;
@@ -487,10 +503,12 @@ export interface WasmPreparedSourceBinding {
   renderSvg(optionsJson?: string | null): string;
   renderSvgResult(optionsJson?: string | null): SvgRenderResult;
   layoutJson(optionsJson?: string | null): string;
+  drawListJson(optionsJson?: string | null): string;
   edgeGeometryJson(optionsJson?: string | null): string;
   renderSvgWithTextMeasurer(optionsJson: string | null | undefined, measurer: HostTextMeasurer): string;
   renderSvgResultWithTextMeasurer(optionsJson: string | null | undefined, measurer: HostTextMeasurer): SvgRenderResult;
   layoutJsonWithTextMeasurer(optionsJson: string | null | undefined, measurer: HostTextMeasurer): string;
+  drawListJsonWithTextMeasurer(optionsJson: string | null | undefined, measurer: HostTextMeasurer): string;
   edgeGeometryJsonWithTextMeasurer(optionsJson: string | null | undefined, measurer: HostTextMeasurer): string;
   free(): void;
 }
@@ -1187,6 +1205,12 @@ export interface MermanWasmModule extends MermanWasmModuleBase {
   parseJson: (source: string, optionsJson?: string | null) => string;
   layoutJson: (source: string, optionsJson?: string | null) => string;
   layoutJsonWithTextMeasurer?: (
+    source: string,
+    optionsJson: string | null | undefined,
+    measurer: HostTextMeasurer
+  ) => string;
+  drawListJson: (source: string, optionsJson?: string | null) => string;
+  drawListJsonWithTextMeasurer?: (
     source: string,
     optionsJson: string | null | undefined,
     measurer: HostTextMeasurer

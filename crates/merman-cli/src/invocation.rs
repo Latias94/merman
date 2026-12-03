@@ -315,6 +315,11 @@ pub(crate) enum ResolvedOutput {
         destination: ResolvedDestination,
         pipeline: Option<crate::cli::SvgPipelineKind>,
     },
+    #[cfg(feature = "draw-list")]
+    DrawListJson {
+        destination: ResolvedDestination,
+        expand_markers: bool,
+    },
     #[cfg(feature = "outlined-svg")]
     OutlinedSvg { destination: ResolvedDestination },
     #[cfg(feature = "ascii")]
@@ -346,6 +351,8 @@ impl ResolvedOutput {
         match self {
             #[cfg(feature = "svg")]
             Self::Svg { destination, .. } => destination,
+            #[cfg(feature = "draw-list")]
+            Self::DrawListJson { destination, .. } => destination,
             #[cfg(feature = "outlined-svg")]
             Self::OutlinedSvg { destination } => destination,
             #[cfg(feature = "ascii")]
@@ -364,6 +371,10 @@ impl ResolvedOutput {
         match self {
             #[cfg(feature = "svg")]
             Self::Svg { .. } => RenderFormat::Svg,
+            #[cfg(feature = "draw-list")]
+            Self::DrawListJson { .. } => {
+                unreachable!("batch normalization rejects DrawList JSON output")
+            }
             #[cfg(feature = "outlined-svg")]
             Self::OutlinedSvg { .. } => RenderFormat::Svg,
             #[cfg(feature = "ascii")]
@@ -471,6 +482,8 @@ pub(crate) struct ResolvedRuntimeOptions {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ResolvedRenderOptions {
     pub(crate) native_math_fallback: merman::svg::NativeMathFallbackPolicy,
+    #[cfg(feature = "draw-list")]
+    pub(crate) layout_backend: Option<String>,
     #[cfg(feature = "layout-shoal")]
     pub(crate) preview_frame_in: Option<PathBuf>,
     #[cfg(feature = "layout-shoal")]

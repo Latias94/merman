@@ -296,6 +296,7 @@ test("runtime catalog lossless integer scanning covers every known numeric path"
 });
 
 function runtimeCatalog(overrides = {}) {
+  const artifact = NODE_WIRE_CONTRACT.artifact;
   return {
     schema_version: 1,
     transport_api_version: NODE_WIRE_CONTRACT.transport_api_version,
@@ -305,11 +306,8 @@ function runtimeCatalog(overrides = {}) {
       { id: "binding-result", version: 1 },
       { id: "operation-metadata", version: 1 },
     ],
-    metadata_ids: metadataIds(["layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"]),
-    option_group_ids: optionGroupIds(
-      ["layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
-      { usesSvgPipeline: true },
-    ),
+    metadata_ids: metadataIds(artifact.capability_ids),
+    option_group_ids: optionGroupIds(artifact.capability_ids, { usesSvgPipeline: true }),
     constructor_service_ids: [...NODE_WIRE_CONTRACT.artifact.constructor_service_ids],
     constructor_service_contracts: NODE_WIRE_CONTRACT.artifact.constructor_service_ids.map((id) => {
       const spec = CONSTRUCTOR_SERVICE_SPECS.find((spec) => spec.id === id);
@@ -320,21 +318,16 @@ function runtimeCatalog(overrides = {}) {
       };
     }),
     capabilities: {
-      capability_ids: ["layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
-      output_ids: ["svg"],
-      operation_ids: [...NODE_WIRE_CONTRACT.artifact.operation_ids],
+      capability_ids: [...artifact.capability_ids],
+      output_ids: [...artifact.output_ids],
+      operation_ids: [...artifact.operation_ids],
       system_adapter_ids: [],
       text_measurement: {
         protocol_version: TEXT_MEASUREMENT_PROTOCOL_VERSION,
         provider_ids: ["deterministic"],
       },
     },
-    output_contracts: [{
-      id: "svg",
-      media_type: "image/svg+xml",
-      system_fonts: null,
-      embedded_images: null,
-    }],
+    output_contracts: structuredClone(artifact.output_contracts),
     registry: { diagram_family_count: 35, diagram_families: ["flowchart", "gitGraph"] },
     resources: {
       general_binding_default_profile: "interactive",
@@ -346,7 +339,7 @@ function runtimeCatalog(overrides = {}) {
         overridable: true,
         hard_cap: false,
         minimum_value: 1,
-        operation_ids: ["layout-json", "semantic-json", "svg", "svg-plan-json"],
+        operation_ids: ["draw-list-json", "layout-json", "semantic-json", "svg", "svg-plan-json"],
       }],
       profiles: [
         {
@@ -385,6 +378,7 @@ test("runtime catalog accepts additive fields within schema 1", async () => {
 
   const engine = await createNodeEngine({}, { loadTransport: factory.loadTransport });
   assert.deepEqual(engine.runtimeCatalog.capabilities.capability_ids, [
+    "draw-list",
     "layout-cytoscape",
     "layout-dagre",
     "layout-elk",
@@ -610,7 +604,7 @@ test("Node catalogs admit outlined SVG on a custom native transport", async () =
   const factory = transportFactory({ runtimeCatalogJson: () => JSON.stringify(catalog) });
   const engine = await createNodeEngine({}, { loadTransport: factory.loadTransport });
   assert.ok(engine.runtimeCatalog.capabilities.capability_ids.includes("outlined-svg"));
-  assert.deepEqual(engine.runtimeCatalog.capabilities.output_ids, ["svg"]);
+  assert.deepEqual(engine.runtimeCatalog.capabilities.output_ids, ["draw-list-json", "svg"]);
   await engine.dispose();
   await assert.rejects(
     createNodeEngine({}, { loadTransport: factory.loadTransport, candidate: "node-wasm" }),
@@ -661,7 +655,8 @@ test("runtime catalog preserves unknown future output contracts without weakenin
     ...catalog.capabilities.capability_ids,
     "future-image",
   ].sort();
-  catalog.capabilities.output_ids = ["future-image", "svg"];
+  catalog.capabilities.output_ids.push("future-image");
+  catalog.capabilities.output_ids.sort();
   catalog.capabilities.operation_ids = [
     ...catalog.capabilities.operation_ids,
     "future-render",
@@ -698,8 +693,8 @@ test("runtime catalog preserves unknown future output contracts without weakenin
         future_image_metadata: true,
       },
     },
-    catalog.output_contracts[0],
-  ];
+    ...catalog.output_contracts,
+  ].sort((left, right) => left.id.localeCompare(right.id));
   catalog.resources.limits[0].operation_ids = [
     ...catalog.resources.limits[0].operation_ids,
     "future-render",
@@ -715,14 +710,9 @@ test("runtime catalog preserves unknown future output contracts without weakenin
     engine.runtimeCatalog.output_contracts.map(({ id }) => id),
     catalog.capabilities.output_ids,
   );
-  assert.equal(
-    engine.runtimeCatalog.output_contracts[0].system_fonts.future_font_metadata,
-    true,
-  );
-  assert.equal(
-    engine.runtimeCatalog.output_contracts[0].embedded_images.limits.future_limit_metadata,
-    true,
-  );
+  const futureOutput = engine.runtimeCatalog.output_contracts.find(({ id }) => id === "future-image");
+  assert.equal(futureOutput.system_fonts.future_font_metadata, true);
+  assert.equal(futureOutput.embedded_images.limits.future_limit_metadata, true);
   await engine.dispose();
 });
 
@@ -754,10 +744,10 @@ test("runtime catalog output contracts fail closed on ID and nested-shape drift"
   const addFutureOutput = (catalog, contract = futureContract) => {
     catalog.capabilities.capability_ids.push("future-image");
     catalog.capabilities.capability_ids.sort();
-    catalog.capabilities.output_ids.unshift("future-image");
+    catalog.capabilities.output_ids.splice(1, 0, "future-image");
     catalog.capabilities.operation_ids.push("future-render");
     catalog.capabilities.operation_ids.sort();
-    catalog.output_contracts.unshift(contract);
+    catalog.output_contracts.splice(1, 0, contract);
     catalog.resources.limits[0].operation_ids.push("future-render");
     catalog.resources.limits[0].operation_ids.sort();
     return catalog;
@@ -792,22 +782,22 @@ test("runtime catalog output contracts fail closed on ID and nested-shape drift"
   invalidCatalogs.push(knownEnvironmentDrift);
 
   const malformedFonts = addFutureOutput(runtimeCatalog(), structuredClone(futureContract));
-  delete malformedFonts.output_contracts[0].system_fonts.discovery;
+  delete malformedFonts.output_contracts[1].system_fonts.discovery;
   invalidCatalogs.push(malformedFonts);
 
   const malformedImages = structuredClone(malformedFonts);
-  malformedImages.output_contracts[0] = structuredClone(futureContract);
-  malformedImages.output_contracts[0].embedded_images.filesystem_access = "false";
+  malformedImages.output_contracts[1] = structuredClone(futureContract);
+  malformedImages.output_contracts[1].embedded_images.filesystem_access = "false";
   invalidCatalogs.push(malformedImages);
 
   const malformedImageLimits = structuredClone(malformedFonts);
-  malformedImageLimits.output_contracts[0] = structuredClone(futureContract);
-  delete malformedImageLimits.output_contracts[0].embedded_images.limits.max_total_pixels;
+  malformedImageLimits.output_contracts[1] = structuredClone(futureContract);
+  delete malformedImageLimits.output_contracts[1].embedded_images.limits.max_total_pixels;
   invalidCatalogs.push(malformedImageLimits);
 
   const malformedSourceIds = structuredClone(malformedFonts);
-  malformedSourceIds.output_contracts[0] = structuredClone(futureContract);
-  malformedSourceIds.output_contracts[0].embedded_images.source_ids = [
+  malformedSourceIds.output_contracts[1] = structuredClone(futureContract);
+  malformedSourceIds.output_contracts[1].embedded_images.source_ids = [
     "future-source",
     "data-url",
   ];
@@ -1550,6 +1540,34 @@ test("SVG convenience methods encode typed options and reject ambiguous options"
   }
 });
 
+test("DrawList convenience and generic methods forward typed marker expansion", async () => {
+  const source = "flowchart LR\nA --> B";
+  const options = { draw_list: { expand_markers: true } };
+  const drawList = { schemaVersion: 1, markers: [] };
+  const execute = (requestJson) => {
+    const request = JSON.parse(requestJson);
+    assert.equal(request.operation_id, "draw-list-json");
+    assert.equal(request.source, source);
+    assert.deepEqual(JSON.parse(request.options_json), options);
+    return jsonSuccess(request.operation_id, drawList, request.include_metadata !== false);
+  };
+  const factory = transportFactory({ execute, executeSync: execute });
+  const engine = await createNodeEngine({}, { loadTransport: factory.loadTransport });
+  try {
+    assert.equal(await engine.drawListJson(source, { options }), JSON.stringify(drawList));
+    assert.equal(engine.drawListJsonSync(source, { optionsJson: JSON.stringify(options) }), JSON.stringify(drawList));
+    const request = { operationId: "draw-list-json", source, options };
+    const result = await engine.executeOperation(request);
+    assert.deepEqual(engine.executeOperationSync(request), result);
+    assert.equal(result.media_type, "application/json");
+    assert.deepEqual(JSON.parse(result.data), drawList);
+    await assert.rejects(engine.executeOperation({ ...request, optionsJson: "{}" }), /cannot be used together/);
+    assert.throws(() => engine.executeOperationSync({ ...request, optionsJson: "{}" }), /cannot be used together/);
+  } finally {
+    await engine.dispose();
+  }
+});
+
 test("themeCatalog returns schema 2 from the shared metadata route", async () => {
   const catalog = {
     schema_version: 2,
@@ -2216,12 +2234,12 @@ test("schema-1 catalog extensions validate strictly and preserve open discovery"
   const futureOutput = runtimeCatalog();
   futureOutput.capabilities.capability_ids.push("future-image");
   futureOutput.capabilities.capability_ids.sort();
-  futureOutput.capabilities.output_ids.unshift("future-image");
+  futureOutput.capabilities.output_ids.splice(1, 0, "future-image");
   futureOutput.capabilities.operation_ids.push("future-render");
   futureOutput.capabilities.operation_ids.sort();
   futureOutput.option_group_ids.push("future-image-options");
   futureOutput.option_group_ids.sort();
-  futureOutput.output_contracts.unshift({
+  futureOutput.output_contracts.splice(1, 0, {
     id: "future-image",
     media_type: "image/future",
     system_fonts: null,
@@ -2240,11 +2258,12 @@ test("schema-1 catalog extensions validate strictly and preserve open discovery"
     { loadTransport: futureOutputFactory.loadTransport },
   );
   assert.deepEqual(futureOutputEngine.runtimeCatalog.capabilities.output_ids, [
+    "draw-list-json",
     "future-image",
     "svg",
   ]);
   assert.equal(
-    futureOutputEngine.runtimeCatalog.output_contracts[0].future_output_contract,
+    futureOutputEngine.runtimeCatalog.output_contracts[1].future_output_contract,
     true,
   );
   assert.throws(

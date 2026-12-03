@@ -139,7 +139,10 @@ ascii\t''
 unicode\t''
 png\t''
 jpg\t''
-pdf\t''"
+pdf\t''
+draw-list-json\t''"
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l layout -d 'Set the default layout backend for DrawList JSON output' -r -f -a "dagre\t''
+elk\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l svg-pipeline -d 'SVG consumer: parity (default), static for fixed markup, or resvg-safe for resvg/usvg' -r -f -a "parity\t'Default for browsers and Webviews; preserves Mermaid HTML labels and styles'
 static\t'Generates SVG for fixed markup, emitting only the container palette slots it uses'
 readable\t'Advanced text fallback for consumers that ignore HTML labels; browsers may show duplicates'
@@ -232,6 +235,7 @@ unbounded-for-trusted-input\t'Explicitly disable policy budgets while retaining 
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l resource-limit -d 'Override a resource budget as STABLE_ID=POSITIVE_U64. Can be repeated' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l operation-timeout-ms -d 'Cancel the complete command operation after this many milliseconds' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l fit-width -d 'Fit Shoal or Kanban placement toward --width in CSS pixels when supported (experimental)'
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l draw-list-expand-markers -d 'Bake endpoint markers and edge overlays into DrawList paths'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l svg-outlines -d 'Convert SVG text to vector paths for font-independent display in <img>, Confluence, and wikis'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -s q -l quiet -d 'Suppress non-error log output'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l raster-unbounded -d 'Disable raster size limits. Use only for trusted oversized exports'

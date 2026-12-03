@@ -178,6 +178,12 @@ pub(super) fn normalize_render(
         #[cfg(feature = "native-fonts")]
         font_context,
     )?;
+    #[cfg(feature = "draw-list")]
+    let common = {
+        let mut common = common;
+        common.render.layout_backend = args.options.layout;
+        common
+    };
     #[cfg(all(
         feature = "svg",
         any(feature = "layout-shoal", feature = "diagram-kanban")
@@ -530,7 +536,8 @@ pub(super) fn infer_native_format(
         .and_then(OsStr::to_str)
         .map(str::to_ascii_lowercase)
         .as_deref()
-        .and_then(crate::cli::render_format_spec);
+        .and_then(crate::cli::render_format_spec)
+        .filter(|format| format.feature != "draw-list");
     match (requested, inferred) {
         (Some(requested), Some(inferred)) if inferred.compiled() != Some(requested) => {
             let value = requested
@@ -634,6 +641,11 @@ fn resolved_native_output(
     #[cfg(not(feature = "ascii"))]
     let _ = facts;
     match format {
+        #[cfg(feature = "draw-list")]
+        RenderFormat::DrawListJson => Ok(ResolvedOutput::DrawListJson {
+            destination,
+            expand_markers: options.draw_list_expand_markers,
+        }),
         #[cfg(feature = "ascii")]
         RenderFormat::Ascii | RenderFormat::Unicode => {
             let defaults = TextOutputCliArgs::default();
@@ -681,6 +693,10 @@ fn resolved_graphical_output(
             destination,
             pipeline: options.svg_pipeline,
         },
+        #[cfg(feature = "draw-list")]
+        RenderFormat::DrawListJson => {
+            unreachable!("DrawList JSON options are resolved only for native render")
+        }
         #[cfg(feature = "ascii")]
         RenderFormat::Ascii | RenderFormat::Unicode => {
             unreachable!("graphical output cannot use a text format")
@@ -920,6 +936,8 @@ fn resolved_mmdc_output(
         },
         #[cfg(feature = "ascii")]
         RenderFormat::Ascii | RenderFormat::Unicode => unreachable!("mmdc has no text output"),
+        #[cfg(feature = "draw-list")]
+        RenderFormat::DrawListJson => unreachable!("mmdc has no DrawList JSON output"),
         #[cfg(feature = "png")]
         RenderFormat::Png => ResolvedOutput::Png {
             destination,
@@ -1052,6 +1070,8 @@ pub(super) fn resolve_render_options(
 ) -> ResolvedRenderOptions {
     ResolvedRenderOptions {
         native_math_fallback: merman::svg::NativeMathFallbackPolicy::Strict,
+        #[cfg(feature = "draw-list")]
+        layout_backend: None,
         #[cfg(feature = "layout-shoal")]
         preview_frame_in: None,
         #[cfg(feature = "layout-shoal")]
@@ -1136,12 +1156,14 @@ fn resolve_mermaid_font_context_inner(
         };
     }
 
-    let svg_output = format == RenderFormat::Svg && !outlined_svg;
+    let deterministic_default = format == RenderFormat::Svg && !outlined_svg;
+    #[cfg(feature = "draw-list")]
+    let deterministic_default = deterministic_default || format == RenderFormat::DrawListJson;
     let explicit = !args.sources.is_empty();
-    let automatic = !svg_output && !explicit && args.measurement.is_none();
+    let automatic = !deterministic_default && !explicit && args.measurement.is_none();
     let requested_system = args.system.filter(|kind| *kind != FontSystemKind::Off);
     let native_requested = args.measurement == Some(FontMeasurementKind::Native)
-        || (!svg_output && args.measurement.is_none() && cfg!(feature = "system-fonts"));
+        || (!deterministic_default && args.measurement.is_none() && cfg!(feature = "system-fonts"));
     if args.max_measurements.is_some()
         && (args.measurement == Some(FontMeasurementKind::Deterministic)
             || !(explicit || native_requested || requested_system.is_some()))
@@ -1162,7 +1184,7 @@ fn resolve_mermaid_font_context_inner(
                 kind.name(),
             )));
         }
-        if !svg_output && args.system == Some(FontSystemKind::Off) {
+        if !deterministic_default && args.system == Some(FontSystemKind::Off) {
             return Err(CliError::InvalidInput(
                 "--font-system off requires explicit fonts for encoded output; provide --font-file or --font-dir".to_string(),
             ));
@@ -1189,7 +1211,8 @@ fn resolve_mermaid_font_context_inner(
                 automatic,
             });
         }
-        if args.system == Some(FontSystemKind::Off) && (!svg_output || native_requested) {
+        if args.system == Some(FontSystemKind::Off) && (!deterministic_default || native_requested)
+        {
             return Err(CliError::InvalidInput(
                 "--font-system off leaves no fonts for native measurement or encoded painting; provide --font-file or --font-dir, or use --font-measurement deterministic for Mermaid SVG output".to_string(),
             ));
@@ -1201,7 +1224,9 @@ fn resolve_mermaid_font_context_inner(
         }
     }
     // mmdc historically accepts this budget with its default deterministic SVG output.
-    if args.max_bytes.is_some() && !(mmdc_compat && svg_output && args.measurement.is_none()) {
+    if args.max_bytes.is_some()
+        && !(mmdc_compat && deterministic_default && args.measurement.is_none())
+    {
         return Err(CliError::InvalidInput(
             "--font-max-bytes requires a native font context. Select --font-measurement native or provide --font-file or --font-dir, or omit the budget for deterministic measurement.".to_owned(),
         ));
@@ -1317,6 +1342,25 @@ fn validate_native_output_options(
     format: RenderFormat,
     options: &NativeRenderOptions,
 ) -> Result<(), CliError> {
+    #[cfg(feature = "draw-list")]
+    if format == RenderFormat::DrawListJson {
+        if options.graphical.css_file.is_some() || options.graphical.render.svg_id.is_some() {
+            return Err(CliError::InvalidInput(
+                "--css-file and --svg-id are unavailable with --format draw-list-json".to_owned(),
+            ));
+        }
+    } else {
+        if options.draw_list_expand_markers {
+            return Err(CliError::InvalidInput(
+                "--draw-list-expand-markers requires --format draw-list-json".to_owned(),
+            ));
+        }
+        if options.layout.is_some() {
+            return Err(CliError::InvalidInput(
+                "--layout requires --format draw-list-json".to_owned(),
+            ));
+        }
+    }
     validate_graphical_output_options(format, &options.graphical)?;
 
     #[cfg(feature = "ascii")]

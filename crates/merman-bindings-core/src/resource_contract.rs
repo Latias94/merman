@@ -340,6 +340,7 @@ pub(crate) enum BindingResourceScope {
     ThemeAuthoring,
     Ascii,
     Layout,
+    DrawList,
     EdgeGeometry,
     Svg,
     SvgPlan,
@@ -375,6 +376,16 @@ impl BindingResourceScope {
             Self::Layout => {
                 input.is_some()
                     || matches!(stable_id, "max_layout_work_units" | "max_layout_json_bytes")
+            }
+            Self::DrawList => {
+                input.is_some()
+                    || matches!(
+                        stable_id,
+                        "max_layout_work_units"
+                            | "max_prepared_text_retained_bytes"
+                            | "max_layout_json_bytes"
+                            | "max_svg_elements"
+                    )
             }
             Self::EdgeGeometry => {
                 input.is_some()
@@ -417,6 +428,7 @@ impl BindingResourceScope {
             Self::ThemeAuthoring => "theme authoring",
             Self::Ascii => "ASCII render",
             Self::Layout => "layout",
+            Self::DrawList => "draw list",
             Self::EdgeGeometry => "edge geometry",
             Self::Svg | Self::SvgPlan => "SVG render",
             Self::OutlinedSvg => "outlined SVG export",

@@ -58,6 +58,23 @@ impl WasmRenderSession {
         })
     }
 
+    #[cfg(feature = "draw-list")]
+    #[wasm_bindgen(js_name = drawListJson)]
+    pub fn draw_list_json(
+        &self,
+        source: &str,
+        options_json: Option<String>,
+    ) -> Result<String, JsValue> {
+        self.with_operation(|| {
+            self.output(
+                "draw-list-json",
+                source,
+                options_json,
+                self.services.clone(),
+            )
+        })
+    }
+
     #[wasm_bindgen(js_name = edgeGeometryJson)]
     pub fn edge_geometry_json(
         &self,
@@ -118,6 +135,22 @@ impl WasmRenderSession {
         self.with_operation(|| {
             self.with_measurer(callback, |services| {
                 self.output("layout-json", source, options_json, services)
+            })
+        })
+    }
+
+    #[cfg(all(feature = "draw-list", target_arch = "wasm32"))]
+    #[wasm_bindgen(js_name = drawListJsonWithTextMeasurer)]
+    pub fn draw_list_json_with_text_measurer(
+        &self,
+        source: &str,
+        options_json: Option<String>,
+        callback: js_sys::Function,
+    ) -> Result<String, JsValue> {
+        let callback = validate_host_text_measure_callback(callback)?;
+        self.with_operation(|| {
+            self.with_measurer(callback, |services| {
+                self.output("draw-list-json", source, options_json, services)
             })
         })
     }

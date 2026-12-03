@@ -43,6 +43,8 @@ pub(crate) struct BindingOptions {
     pub(crate) text_measurement_selector_explicit: bool,
     #[cfg(feature = "svg")]
     pub(crate) svg: Option<SvgOptionsJson>,
+    #[cfg(feature = "draw-list")]
+    pub(crate) draw_list: Option<DrawListOptionsJson>,
     #[cfg(any(feature = "png", feature = "jpeg"))]
     pub(crate) raster: Option<RasterOptionsJson>,
     #[cfg(feature = "jpeg")]
@@ -206,6 +208,14 @@ pub(crate) struct SvgOptionsJson {
     pub(crate) root_background_color: Option<String>,
     pub(crate) drop_native_duplicate_fallbacks: Option<bool>,
     pub(crate) native_math_fallback: Option<NativeMathFallbackJson>,
+}
+
+#[cfg(feature = "draw-list")]
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DrawListOptionsJson {
+    #[serde(default)]
+    pub(crate) expand_markers: bool,
 }
 
 #[cfg(feature = "svg")]

@@ -2,7 +2,7 @@
 // Source: capabilities/feature-surface-v1.json. Do not edit directly.
 
 export const CAPABILITY_DESCRIPTOR_SCHEMA_VERSION = 1 as const;
-export const CAPABILITY_DESCRIPTOR_DIGEST = "sha256:f7034da68430e811d341a5548728977c037b017b923689b92fbaed070387097a" as const;
+export const CAPABILITY_DESCRIPTOR_DIGEST = "sha256:af956e7eb107a5e80af473453c10dcc16725404551f199ced92f3c066f6fec4f" as const;
 
 export const WEB_CAPABILITIES = [
   {
@@ -13,6 +13,13 @@ export const WEB_CAPABILITIES = [
   {
     "id": "ascii",
     "implications": [],
+    "kind": "output"
+  },
+  {
+    "id": "draw-list",
+    "implications": [
+      "svg"
+    ],
     "kind": "output"
   },
   {
@@ -89,6 +96,10 @@ export const WEB_OUTPUTS = [
     "id": "ascii"
   },
   {
+    "capability": "draw-list",
+    "id": "draw-list-json"
+  },
+  {
     "capability": "svg",
     "id": "svg"
   }
@@ -144,6 +155,18 @@ export const WEB_BINDING_OPERATIONS = [
     "media_type": "application/json",
     "output": null,
     "requires_uri": true
+  },
+  {
+    "capability": "draw-list",
+    "compiled_prerequisites": [
+      "svg"
+    ],
+    "id": "draw-list-json",
+    "input_kind": "mermaid-source",
+    "maturity": "stable",
+    "media_type": "application/json",
+    "output": "draw-list-json",
+    "requires_uri": false
   },
   {
     "capability": "svg",
@@ -230,6 +253,7 @@ export const WEB_BINDING_OPERATIONS = [
 export const WEB_CAPABILITY_IDS = [
   "analysis",
   "ascii",
+  "draw-list",
   "editor",
   "fixes",
   "layout-cytoscape",
@@ -246,6 +270,7 @@ export type WebCapabilityId = (typeof WEB_CAPABILITY_IDS)[number];
 
 export const WEB_OUTPUT_IDS = [
   "ascii",
+  "draw-list-json",
   "svg"
 ] as const;
 
@@ -257,6 +282,7 @@ export const WEB_BINDING_OPERATION_IDS = [
   "ascii",
   "document-analysis-facts-json",
   "document-analysis-json",
+  "draw-list-json",
   "edge-geometry-json",
   "export-theme-preset",
   "layout-json",
