@@ -1,14 +1,15 @@
 use crate::mermaid_style::trim_css_component_source;
 use crate::svg_security::{MermaidSvgUriRepresentation, admit_mermaid_svg_uri_attribute};
 use crate::xml::is_xml_1_0_char;
-use cssparser::{Delimiter, Parser};
+use cssparser::{CowRcStr, Delimiter, Parser};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::convert::Infallible;
 
 use super::css::{
-    NativeFontSizeValue, join_with_native_font_size_winner, native_font_size_declaration,
-    prepare_native_font_size_value, sanitize_css_value_with_checkpoints,
+    NativeFontSizeValue, css_value_passes_sanitizer_with_checkpoints,
+    join_with_native_font_size_winner, native_font_size_declaration,
+    prepare_native_font_size_value, sanitize_css_value_into_with_checkpoints,
 };
 use crate::svg_scan::{
     SvgTagScanner, checkpoint_loop, end_tag_name, escape_xml_attr,
@@ -197,9 +198,11 @@ fn sanitized_attr_replacement<E>(
         return Ok(AttrReplacement::Unchanged);
     }
 
+    let semantic_name = ascii_lowercase_cow(local_name(name.trim()));
     if should_drop_attribute_with_checkpoints(
         element_name,
         name,
+        &semantic_name,
         value,
         MermaidSvgUriRepresentation::SerializedSvg,
         checkpoint,
@@ -210,7 +213,7 @@ fn sanitized_attr_replacement<E>(
         return Ok(AttrReplacement::Drop);
     }
 
-    if let Some(value) = normalize_px_attribute(name, value) {
+    if let Some(value) = normalize_px_attribute(&semantic_name, value) {
         return Ok(AttrReplacement::Replace(format!(r#" {name}="{value}""#)));
     }
 
@@ -250,6 +253,7 @@ fn sanitized_attr_replacement<E>(
 fn should_drop_attribute_with_checkpoints<E>(
     element_name: &str,
     name: &str,
+    semantic_name: &str,
     value: &str,
     representation: MermaidSvgUriRepresentation,
     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
@@ -258,8 +262,7 @@ fn should_drop_attribute_with_checkpoints<E>(
         return Ok(false);
     }
 
-    let semantic_name = local_name(name.trim());
-    if semantic_name.eq_ignore_ascii_case("style") {
+    if semantic_name == "style" {
         return Ok(false);
     }
 
@@ -273,21 +276,21 @@ fn should_drop_attribute_with_checkpoints<E>(
     if !value.chars().all(is_xml_1_0_char) {
         return Ok(true);
     }
-    if is_event_handler_attribute(name)
-        || is_unsafe_url_attribute(element_name, name, value)
+    if is_event_handler_attribute(semantic_name)
+        || is_unsafe_url_attribute(element_name, semantic_name, value)
         || is_base_url_attribute(name)
     {
         return Ok(true);
     }
 
-    let normalized = semantic_name.to_ascii_lowercase();
-    if is_url_function_attribute(&normalized) && css_value_violates_url_safety(value, checkpoint)? {
+    if is_url_function_attribute(semantic_name) && css_value_violates_url_safety(value, checkpoint)?
+    {
         return Ok(true);
     }
 
     if value.trim().is_empty() {
         return Ok(matches!(
-            normalized.as_str(),
+            semantic_name,
             "fill"
                 | "stroke"
                 | "width"
@@ -310,7 +313,7 @@ fn should_drop_attribute_with_checkpoints<E>(
         ));
     }
 
-    let drop = match normalized.as_str() {
+    let drop = match semantic_name {
         "fill" | "stroke" => is_mermaid_missing_amount_hsl(value),
         "width" | "height" | "x" | "y" | "x1" | "x2" | "y1" | "y2" | "r" | "cx" | "cy" | "rx"
         | "ry" | "stroke-width" => is_provably_invalid_scalar(value),
@@ -338,6 +341,7 @@ pub fn parsed_attribute_violates_resvg_contract(
     infallible(should_drop_attribute_with_checkpoints(
         element_name,
         name,
+        &ascii_lowercase_cow(local_name(name.trim())),
         value,
         MermaidSvgUriRepresentation::DomValue,
         &mut || Ok::<(), Infallible>(()),
@@ -345,12 +349,7 @@ pub fn parsed_attribute_violates_resvg_contract(
 }
 
 fn is_event_handler_attribute(name: &str) -> bool {
-    let name = local_name(name.trim());
-    name.len() > 2
-        && name
-            .get(..2)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("on"))
-        && name.as_bytes()[2].is_ascii_alphabetic()
+    name.starts_with("on") && name.as_bytes().get(2).is_some_and(u8::is_ascii_alphabetic)
 }
 
 fn is_base_url_attribute(name: &str) -> bool {
@@ -360,19 +359,24 @@ fn is_base_url_attribute(name: &str) -> bool {
     !prefix.eq_ignore_ascii_case("xmlns") && local.eq_ignore_ascii_case("base")
 }
 
-fn is_unsafe_url_attribute(element_name: &str, name: &str, value: &str) -> bool {
-    let attribute_name = local_name(name.trim()).to_ascii_lowercase();
-    match attribute_name.as_str() {
+fn is_unsafe_url_attribute(element_name: &str, semantic_name: &str, value: &str) -> bool {
+    match semantic_name {
         // An empty href still participates in usvg's link precedence, including when it
         // replaces a blocked value. Keep the original qualified name and its position.
         "href" if value.trim().is_empty() => false,
-        "href" => match local_name(element_name).to_ascii_lowercase().as_str() {
-            "a" => admit_mermaid_svg_uri_attribute(value, MermaidSvgUriRepresentation::DomValue)
-                .is_none(),
-            "image" => !is_safe_data_image_url(value),
-            "feimage" => is_unsafe_render_resource_url_value(value),
-            _ => !is_same_document_fragment(value),
-        },
+        "href" => {
+            let element_name = local_name(element_name);
+            if element_name.eq_ignore_ascii_case("a") {
+                admit_mermaid_svg_uri_attribute(value, MermaidSvgUriRepresentation::DomValue)
+                    .is_none()
+            } else if element_name.eq_ignore_ascii_case("image") {
+                !is_safe_data_image_url(value)
+            } else if element_name.eq_ignore_ascii_case("feimage") {
+                is_unsafe_render_resource_url_value(value)
+            } else {
+                !is_same_document_fragment(value)
+            }
+        }
         "src" => !is_safe_data_image_url(value),
         "srcset" => true,
         _ => false,
@@ -420,7 +424,9 @@ fn css_value_violates_url_safety<E>(
     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
 ) -> std::result::Result<bool, E> {
     checkpoint()?;
-    Ok(sanitize_css_value_with_checkpoints(value, checkpoint)?.is_none())
+    Ok(!css_value_passes_sanitizer_with_checkpoints(
+        value, checkpoint,
+    )?)
 }
 
 /// Validates an inline raster URL after XML and CSS reference decoding.
@@ -431,10 +437,9 @@ pub fn is_safe_data_image_url(value: &str) -> bool {
     })
 }
 
-fn normalize_px_attribute(name: &str, value: &str) -> Option<String> {
-    let normalized = local_name(name.trim()).to_ascii_lowercase();
+fn normalize_px_attribute<'a>(semantic_name: &str, value: &'a str) -> Option<&'a str> {
     let guarded = matches!(
-        normalized.as_str(),
+        semantic_name,
         "width"
             | "height"
             | "x"
@@ -457,7 +462,7 @@ fn normalize_px_attribute(name: &str, value: &str) -> Option<String> {
     let trimmed = value.trim();
     let number = trimmed.strip_suffix("px")?.trim();
     if number.parse::<f64>().is_ok_and(f64::is_finite) {
-        Some(number.to_string())
+        Some(number)
     } else {
         None
     }
@@ -678,53 +683,61 @@ fn sanitize_style_attribute<E>(
     value: &str,
     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
 ) -> std::result::Result<String, E> {
-    let mut out = Vec::new();
+    let declarations = parse_css_declarations(value, checkpoint)?;
+    let mut serialized = String::new();
+    let mut output_ranges = Vec::with_capacity(declarations.len());
 
-    for (index, (property, value)) in parse_css_declarations(value, checkpoint)?
-        .into_iter()
-        .enumerate()
-    {
+    for (index, (property, value)) in declarations.into_iter().enumerate() {
         checkpoint_loop(index, checkpoint)?;
-        let Some(mut normalized_value) = sanitize_css_value_with_checkpoints(&value, checkpoint)?
-        else {
-            continue;
-        };
-        if normalized_value.is_empty()
-            || is_invalid_style_property_value(&property, &normalized_value)
+        let start = serialized.len();
+        cssparser::serialize_identifier(&property, &mut serialized)
+            .expect("writing a CSS identifier to String cannot fail");
+        serialized.push(':');
+        let value_start = serialized.len();
+        let valid = sanitize_css_value_into_with_checkpoints(value, &mut serialized, checkpoint)?;
+        let normalized_property = ascii_lowercase_cow(&property);
+        let normalized_value = &serialized[value_start..];
+        if !valid
+            || normalized_value.is_empty()
+            || is_invalid_style_property_value(&normalized_property, normalized_value)
+            || normalized_property.starts_with("animation")
         {
-            continue;
-        }
-        if property.to_ascii_lowercase().starts_with("animation") {
+            serialized.truncate(start);
             continue;
         }
 
-        if property.eq_ignore_ascii_case("font-size") {
-            match prepare_native_font_size_value(&normalized_value, false) {
+        if normalized_property == "font-size" {
+            match prepare_native_font_size_value(normalized_value, false) {
                 NativeFontSizeValue::Unchanged => {}
-                NativeFontSizeValue::Invalid => continue,
-                NativeFontSizeValue::Normalized(normalized) => normalized_value = normalized,
+                NativeFontSizeValue::Invalid => {
+                    serialized.truncate(start);
+                    continue;
+                }
+                NativeFontSizeValue::Normalized(normalized) => {
+                    serialized.truncate(value_start);
+                    serialized.push_str(&normalized);
+                }
             }
         }
 
-        let priority = native_font_size_declaration(&property, &normalized_value);
-        let mut declaration = String::with_capacity(property.len() + 1 + normalized_value.len());
-        cssparser::serialize_identifier(&property, &mut declaration)
-            .expect("writing a CSS identifier to String cannot fail");
-        declaration.push(':');
-        declaration.push_str(&normalized_value);
-        out.push((declaration, priority));
+        let priority =
+            native_font_size_declaration(&normalized_property, &serialized[value_start..]);
+        output_ranges.push((start..serialized.len(), priority));
     }
 
     checkpoint()?;
     Ok(escape_xml_attr(&join_with_native_font_size_winner(
-        out, ";",
+        output_ranges
+            .iter()
+            .map(|(range, priority)| (&serialized[range.clone()], *priority)),
+        ";",
     )))
 }
 
-fn parse_css_declarations<E>(
-    value: &str,
+fn parse_css_declarations<'a, E>(
+    value: &'a str,
     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
-) -> std::result::Result<Vec<(String, String)>, E> {
+) -> std::result::Result<Vec<(CowRcStr<'a>, &'a str)>, E> {
     checkpoint()?;
     let mut parser = Parser::new(value);
     let mut declarations = Vec::new();
@@ -732,7 +745,7 @@ fn parse_css_declarations<E>(
     while !parser.is_exhausted() {
         checkpoint()?;
         let declaration = parser.parse_until_after(Delimiter::Semicolon, |declaration| {
-            let property = declaration.expect_ident_cloned()?.to_string();
+            let property = declaration.expect_ident_cloned()?;
             if !property.chars().all(is_xml_1_0_char) {
                 return Err(cssparser::ParseError::unexpected_token());
             }
@@ -741,7 +754,7 @@ fn parse_css_declarations<E>(
             // `expect_no_error_token` recursively descends into every block. The bounded
             // sanitizer below validates the raw value after this iterative boundary scan.
             while declaration.next_including_whitespace().is_ok() {}
-            let value = trim_css_component_source(declaration.slice_from(value_start)).to_owned();
+            let value = trim_css_component_source(declaration.slice_from(value_start));
             Ok::<_, cssparser::ParseError<()>>((property, value))
         });
         checkpoint()?;
@@ -753,7 +766,7 @@ fn parse_css_declarations<E>(
 }
 
 fn is_invalid_style_property_value(property: &str, value: &str) -> bool {
-    match property.to_ascii_lowercase().as_str() {
+    match property {
         "-moz-binding" => true,
         // CSS marker declarations cannot be included in the static marker fanout preflight.
         "marker" | "marker-start" | "marker-mid" | "marker-end" => true,
@@ -950,6 +963,11 @@ mod tests {
             "fill",
             "url(\"&#35;paint\")"
         ));
+        assert!(!parsed_attribute_violates_resvg_contract(
+            "path",
+            "prefix:FiLL",
+            "var(--paint, url(#paint))"
+        ));
     }
 
     #[test]
@@ -978,6 +996,15 @@ mod tests {
     }
 
     #[test]
+    fn sanitize_style_attribute_preserves_order_around_the_font_size_winner() {
+        let source = r#"<svg><text style="FONT-SIZE:10px!important;fill:red;font-size:20px;transform:rotate(45deg);f\6f nt-size:30px!important;stroke:#333">A</text></svg>"#;
+        assert_eq!(
+            sanitize_element_attributes(source),
+            r#"<svg><text style="fill:red;transform:rotate(45);font-size:30px!important;stroke:#333">A</text></svg>"#,
+        );
+    }
+
+    #[test]
     fn sanitize_style_attribute_serializes_decoded_css_identifiers() {
         let svg = r#"<svg><path style="--Brand\:accent:red;--space\20 :blue;--tone\&amp;:green;f\69ll:white;--letter\ffff:orange;stroke:#333"/></svg>"#;
         let out = sanitize_element_attributes(svg);
@@ -998,7 +1025,7 @@ mod tests {
         assert_eq!(
             decoded
                 .iter()
-                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .map(|(name, value)| (name.as_ref(), *value))
                 .collect::<Vec<_>>(),
             [
                 ("--Brand:accent", "red"),

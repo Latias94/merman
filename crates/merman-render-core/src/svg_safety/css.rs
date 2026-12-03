@@ -102,35 +102,43 @@ pub(super) fn native_font_size_declaration(
 
 /// usvg keeps the first repeated inline property. Retain the actual CSS font-size winner
 /// before handing it a normalized size; declarations for other properties stay in order.
-pub(super) fn join_with_native_font_size_winner(
-    declarations: Vec<(String, NativeFontSizeDeclaration)>,
+pub(super) fn join_with_native_font_size_winner<'a>(
+    declarations: impl Iterator<Item = (&'a str, NativeFontSizeDeclaration)> + Clone,
     separator: &str,
 ) -> String {
-    let barrier = declarations
-        .iter()
-        .any(|(_, declaration)| matches!(declaration, NativeFontSizeDeclaration::Barrier));
-    let winner = declarations.iter().enumerate().fold(
-        None::<(usize, bool)>,
-        |winner, (index, (_, priority))| match priority {
-            NativeFontSizeDeclaration::Known(important)
-                if winner.is_none_or(|(_, previous)| *important || !previous) =>
-            {
-                Some((index, *important))
+    let mut winner: Option<(usize, bool)> = None;
+    for (index, (_, priority)) in declarations.clone().enumerate() {
+        match priority {
+            NativeFontSizeDeclaration::Barrier => {
+                winner = None;
+                break;
             }
-            _ => winner,
-        },
-    );
-    declarations
-        .into_iter()
+            NativeFontSizeDeclaration::Known(important)
+                if winner.is_none_or(|(_, previous)| important || !previous) =>
+            {
+                winner = Some((index, important));
+            }
+            _ => {}
+        }
+    }
+    let retained = declarations
         .enumerate()
         .filter_map(|(index, (text, priority))| {
-            (barrier
-                || !matches!(priority, NativeFontSizeDeclaration::Known(_))
-                || winner.is_some_and(|(winner, _)| winner == index))
-            .then_some(text)
-        })
-        .collect::<Vec<_>>()
-        .join(separator)
+            let shadowed = matches!(priority, NativeFontSizeDeclaration::Known(_))
+                && winner.is_some_and(|(winner, _)| winner != index);
+            (!shadowed).then_some(text)
+        });
+    let (count, bytes) = retained.clone().fold((0usize, 0), |(count, bytes), text| {
+        (count + 1, bytes + text.len())
+    });
+    let mut output = String::with_capacity(bytes + count.saturating_sub(1) * separator.len());
+    for (index, text) in retained.enumerate() {
+        if index != 0 {
+            output.push_str(separator);
+        }
+        output.push_str(text);
+    }
+    output
 }
 
 /// Single-pass `<style>` element rewriter combining resvg CSS sanitization and ID suffix
@@ -579,20 +587,39 @@ pub(super) fn sanitize_css_value(value: &str) -> Option<String> {
     .ok()
 }
 
-pub(super) fn sanitize_css_value_with_checkpoints<E>(
+pub(super) fn sanitize_css_value_into_with_checkpoints<E>(
+    value: &str,
+    output: &mut String,
+    checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+) -> std::result::Result<bool, E> {
+    sanitize_css_value_with_checkpoints(value, output, true, checkpoint)
+}
+
+pub(super) fn css_value_passes_sanitizer_with_checkpoints<E>(
     value: &str,
     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
-) -> std::result::Result<Option<String>, E> {
+) -> std::result::Result<bool, E> {
+    sanitize_css_value_with_checkpoints(value, &mut String::new(), false, checkpoint)
+}
+
+fn sanitize_css_value_with_checkpoints<E>(
+    value: &str,
+    output: &mut String,
+    emit: bool,
+    checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+) -> std::result::Result<bool, E> {
     Ok(run_with_css_control(checkpoint, None, |control| {
         let mut parser = Parser::new(value);
-        rewrite_component_values(
+        process_component_values(
             &mut parser,
             CssProcessingMode::Sanitize,
             CssNestingDepth::default(),
             control,
+            output,
+            emit,
         )
     })?
-    .ok())
+    .is_ok())
 }
 
 #[cfg(test)]
@@ -1214,7 +1241,12 @@ fn rewrite_declaration_list(
                 input.slice_from(declaration_start).to_owned(),
                 NativeFontSizeDeclaration::Other,
             ));
-            return Ok(join_with_native_font_size_winner(output, ""));
+            return Ok(join_with_native_font_size_winner(
+                output
+                    .iter()
+                    .map(|(text, priority)| (text.as_str(), *priority)),
+                "",
+            ));
         }
 
         let declaration = input.parse_until_after(cssparser::Delimiter::Semicolon, |declaration| {
@@ -1376,14 +1408,13 @@ fn process_component_values(
                     return Err(ParseError::custom(CssViolation::Degrees));
                 }
                 if emit {
-                    output.push_str(
-                        &Token::Number {
-                            value,
-                            int_value,
-                            has_sign,
-                        }
-                        .to_css_string(),
-                    );
+                    Token::Number {
+                        value,
+                        int_value,
+                        has_sign,
+                    }
+                    .to_css(output)
+                    .expect("writing a CSS number to String cannot fail");
                 }
             }
             Token::UnquotedUrl(url) => {

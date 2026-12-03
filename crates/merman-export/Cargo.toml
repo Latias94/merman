@@ -50,6 +50,7 @@ png = [
     "dep:cssparser",
     "dep:data-url",
     "dep:merman-render",
+    "dep:png",
     "dep:quick-xml",
     "dep:resvg",
     "dep:svgtypes",
@@ -111,6 +112,7 @@ krilla = { workspace = true, optional = true }
 krilla-svg = { workspace = true, optional = true }
 merman-model = { workspace = true, optional = true }
 merman-render = { workspace = true, optional = true }
+png = { workspace = true, optional = true }
 quick-xml = { workspace = true, optional = true }
 read-fonts = { version = "0.46.0", default-features = false, optional = true }
 resvg = { workspace = true, optional = true, features = ["raster-images"] }

@@ -2007,7 +2007,7 @@ fn foreign_object_overlay_resolves_specified_values_before_inheritance_and_sourc
     );
 
     let source_order = r#"
-<svg xmlns="http://www.w3.org/2000/svg"><style>.nodeLabel{font-size:12px}.nodeLabel{font-size:14px}</style><g><foreignObject width="80" height="30"><div xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">Alpha</span></div></foreignObject></g></svg>"#;
+<svg xmlns="http://www.w3.org/2000/svg"><style>.nodeLabel{font-size:12px}</style><g><foreignObject width="80" height="30"><div xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">Alpha</span></div></foreignObject></g><style/><style><![CDATA[.nodeLabel{font-size:14px}]]></style></svg>"#;
     let out = foreign_object_label_fallback_svg_text(source_order);
     assert!(
         out.contains("font-size: 14px"),

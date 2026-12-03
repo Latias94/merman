@@ -25,6 +25,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::convert::Infallible;
 use std::fmt::{self, Write};
+use std::ops::Range;
 
 use crate::text::styled_html::{
     cascade::{CascadeIndex, MAX_SELECTOR_ANCESTRY_DEPTH},
@@ -154,7 +155,11 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
     preflight_generated(svg.len(), 0)?;
     let mut out = String::with_capacity(svg.len());
     let mut overlays = String::new();
-    let (mut identifiers, namespace) = collect_svg_ids(svg, checkpoint)?;
+    let SvgPrescan {
+        mut identifiers,
+        namespace,
+        style_ranges,
+    } = collect_svg_ids(svg, checkpoint)?;
     let mut fallback_index = 0usize;
     let mut instance_bytes = 0usize;
     let mut generated_elements = 0usize;
@@ -239,7 +244,12 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
                 let cascade = match cascade_index.as_mut() {
                     Some(cascade) => cascade,
                     None => {
-                        let cascade = CascadeIndex::new(svg, checkpoint, selector_limit)?;
+                        let cascade = CascadeIndex::from_style_ranges(
+                            svg,
+                            &style_ranges,
+                            checkpoint,
+                            selector_limit,
+                        )?;
                         cascade_index = Some(cascade);
                         cascade_index
                             .as_mut()
@@ -825,7 +835,7 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
             continue;
         }
 
-        // Source styles are consumed by `CascadeIndex` in its first pass.
+        // Source styles are indexed separately and do not enter the ancestry stack.
         if start_name == Some("style") && !scanned.is_self_closing() {
             if scanner
                 .matching_end_with_checkpoints(scanned, checkpoint)?
@@ -877,21 +887,37 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
     Ok(out)
 }
 
+#[derive(Default)]
+struct SvgPrescan {
+    identifiers: HashSet<String>,
+    namespace: Option<String>,
+    style_ranges: Vec<Range<usize>>,
+}
+
 fn collect_svg_ids<E>(
     svg: &str,
     checkpoint: &mut impl FnMut() -> Result<(), E>,
-) -> Result<(HashSet<String>, Option<String>), E> {
-    let mut result = HashSet::new();
-    let mut namespace = None;
+) -> Result<SvgPrescan, E> {
+    let mut result = SvgPrescan::default();
     let mut saw_root = false;
     let mut scanner = SvgTagScanner::new(svg);
+    let mut style_start = None;
     while let Some(tag) = scanner.next_with_checkpoints(checkpoint)? {
+        if let Some(start) = style_start
+            && end_tag_name(tag.raw()) == Some("style")
+        {
+            result.style_ranges.push(start..tag.start());
+            style_start = None;
+        }
         if let Some(name) = start_tag_name(tag.raw()) {
+            if name == "style" && !tag.is_self_closing() && style_start.is_none() {
+                style_start = Some(tag.end());
+            }
             let id = attribute(tag.raw(), "id", checkpoint)?;
             if !saw_root && name.rsplit(':').next() == Some("svg") {
                 saw_root = true;
                 // Renderer roots carry document-unique, fragment-safe diagram IDs.
-                namespace = id
+                result.namespace = id
                     .as_deref()
                     .filter(|id| {
                         !id.is_empty()
@@ -902,11 +928,11 @@ fn collect_svg_ids<E>(
                     .map(str::to_owned);
             }
             if let Some(id) = id {
-                result.insert(id.into_owned());
+                result.identifiers.insert(id.into_owned());
             }
         }
     }
-    Ok((result, namespace))
+    Ok(result)
 }
 
 #[derive(Default)]
