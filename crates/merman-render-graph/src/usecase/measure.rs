@@ -3,7 +3,7 @@ use super::{
     *,
 };
 use merman_model::families::usecase::{
-    UsecaseArrowType, UsecaseJsonInfinity, UsecaseJsonNode, UsecaseNodeKind,
+    UsecaseArrowType, UsecaseClassDef, UsecaseJsonInfinity, UsecaseJsonNode, UsecaseNodeKind,
     UsecaseRelationshipType,
 };
 #[cfg(feature = "layout-layered")]
@@ -20,7 +20,10 @@ use merman_render_core::{
     Error,
     math::{PrepareMathLabelRequest, PreparedMathLabel, PreparedMathOccurrenceId},
 };
-use std::{cell::Cell, collections::HashSet};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+};
 
 #[derive(Debug)]
 pub(super) enum UsecaseHtmlContent {
@@ -53,29 +56,39 @@ impl UsecaseHtmlContent {
 
 #[derive(Debug)]
 pub(crate) struct UsecasePreparedHtmlLabel {
-    content: UsecaseHtmlContent,
+    content: Option<UsecaseHtmlContent>,
     _retained_text: merman_render_core::resources::PreparedTextRetainedReservation,
 }
 
 impl UsecasePreparedHtmlLabel {
-    fn new(content: UsecaseHtmlContent, work: &OperationLayoutWorkControl) -> Result<Arc<Self>> {
-        let bytes = content
-            .retained_bytes()
-            .saturating_add(std::mem::size_of::<Self>())
-            .saturating_add(2 * std::mem::size_of::<usize>());
+    fn new(
+        content: Option<UsecaseHtmlContent>,
+        style_bytes: usize,
+        work: &OperationLayoutWorkControl,
+    ) -> Result<Option<Arc<Self>>> {
+        if content.is_none() && style_bytes == 0 {
+            return Ok(None);
+        }
+        let bytes = work.checked_add(
+            content
+                .as_ref()
+                .map_or(0, UsecaseHtmlContent::retained_bytes),
+            style_bytes,
+        )?;
+        let bytes = work.checked_add(bytes, size_of::<Self>() + 2 * size_of::<usize>())?;
         let retained_text = work.reserve_prepared_text_retained_bytes(bytes)?;
-        Ok(Arc::new(Self {
+        Ok(Some(Arc::new(Self {
             content,
             _retained_text: retained_text,
-        }))
+        })))
     }
 
     pub(crate) fn xhtml(&self) -> &str {
-        self.content.xhtml()
+        self.content.as_ref().map_or("", UsecaseHtmlContent::xhtml)
     }
 
     pub(crate) fn formula(&self) -> Option<&Arc<PreparedMathLabel>> {
-        self.content.formula()
+        self.content.as_ref().and_then(UsecaseHtmlContent::formula)
     }
 }
 
@@ -191,9 +204,23 @@ pub(super) fn text_style(config: &Value, actor: Option<bool>) -> TextStyle {
 }
 
 type StyleValues<'a> = indexmap::IndexMap<&'a str, &'a str>;
+type ClassDefs<'a> = HashMap<&'a str, &'a UsecaseClassDef>;
+
+fn index_class_defs<'a>(
+    model: &'a UsecaseDiagramModel,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<ClassDefs<'a>> {
+    work.checkpoint()?;
+    let mut definitions = ClassDefs::new();
+    for definition in &model.class_defs {
+        work.charge_adapter(1 + definition.id.len().div_ceil(64))?;
+        definitions.entry(&definition.id).or_insert(definition);
+    }
+    Ok(definitions)
+}
 
 fn styles<'a>(
-    model: &'a UsecaseDiagramModel,
+    class_defs: &ClassDefs<'a>,
     classes: &[String],
     inline: &'a [String],
     mut shape_css: Option<&mut OrderedShapeStyle<'a>>,
@@ -201,11 +228,8 @@ fn styles<'a>(
 ) -> Result<StyleValues<'a>> {
     let mut values = StyleValues::new();
     for name in std::iter::once("default").chain(classes.iter().map(String::as_str)) {
-        if let Some(definition) = model
-            .class_defs
-            .iter()
-            .find(|definition| definition.id == name)
-        {
+        work.charge_adapter(1 + name.len().div_ceil(64))?;
+        if let Some(definition) = class_defs.get(name) {
             apply_inline_styles(
                 &mut values,
                 &definition.styles,
@@ -226,18 +250,16 @@ fn apply_inline_styles<'a>(
 ) -> Result<()> {
     use merman_render_core::mermaid_style::{is_label_style_key, parse_style_declaration};
     for item in inline {
-        if shape_css.is_some() {
-            work.charge_adapter(1 + item.len().div_ceil(64))?;
-        }
+        work.charge_adapter(1 + item.len().div_ceil(64))?;
         if let Some(declaration) = parse_style_declaration(item) {
             let property = declaration.property_source();
-            if let Some(css) = shape_css.as_deref_mut() {
-                if !is_label_style_key(declaration.property()) {
-                    css.push(&declaration, work)?;
-                }
-                if values.len() == values.capacity() && !values.contains_key(property) {
-                    check_style_allocation(values.try_reserve(1), work)?;
-                }
+            if let Some(css) = shape_css.as_deref_mut()
+                && !is_label_style_key(declaration.property())
+            {
+                css.push(&declaration, work)?;
+            }
+            if values.len() == values.capacity() && !values.contains_key(property) {
+                check_style_allocation(values.try_reserve(1), work)?;
             }
             values.insert(property, declaration.source_value());
         }
@@ -253,17 +275,33 @@ fn shape_style_for(
     if let Some(ordered) = ordered {
         return ordered.finish(work);
     }
-    let css = styles
+    const SUFFIX: &str = " !important;";
+    let declarations = styles
         .iter()
         .filter(|(key, _)| !merman_render_core::mermaid_style::is_label_style_key(key))
-        .map(|(key, value)| {
-            format!(
-                "{key}:{} !important;",
-                value.trim_end_matches("!important").trim()
-            )
-        })
-        .collect();
-    Ok(PreparedSourceStyle::unmetered(css))
+        .map(|(key, value)| (*key, value.trim_end_matches("!important").trim()));
+    let bytes = declarations.clone().try_fold(0, |bytes, (key, value)| {
+        let declaration = work.checked_add(key.len(), value.len())?;
+        work.checked_add(bytes, work.checked_add(declaration, 1 + SUFFIX.len())?)
+    })?;
+    if bytes == 0 {
+        return Ok(PreparedSourceStyle::unmetered(String::new()));
+    }
+    let owner = size_of::<merman_render_core::resources::PreparedTextRetainedReservation>()
+        + 2 * size_of::<usize>();
+    let retained = work.reserve_prepared_text_retained_bytes(work.checked_add(bytes, owner)?)?;
+    let mut css = String::new();
+    check_style_allocation(css.try_reserve_exact(bytes), work)?;
+    for (key, value) in declarations {
+        css.push_str(key);
+        css.push(':');
+        css.push_str(value);
+        css.push_str(SUFFIX);
+    }
+    Ok(PreparedSourceStyle {
+        css,
+        retained: Some(Arc::new(retained)),
+    })
 }
 
 fn edge_stroke_geometry(style: &str, default_width: f64) -> (f64, bool) {
@@ -563,6 +601,35 @@ fn label(
     if !text.is_empty() {
         metrics.width = metrics.width.max(min_width);
     }
+    let label_styles = context
+        .styles
+        .iter()
+        .filter(|(key, _)| merman_render_core::mermaid_style::is_label_style_key(key));
+    let paint_style = if html { style } else { &terminal_style };
+    let font_bytes = [
+        &paint_style.font_family,
+        &paint_style.font_weight,
+        &paint_style.font_style,
+    ]
+    .into_iter()
+    .flatten()
+    .try_fold(0, |bytes, value| work.checked_add(bytes, value.capacity()))?;
+    let entry_bytes = size_of::<(usize, String, String)>();
+    let index_bucket_bytes = size_of::<usize>() + size_of::<u8>();
+    let (count, style_bytes) = label_styles.clone().try_fold(
+        (0, font_bytes),
+        |(count, bytes), (key, value)| -> Result<_> {
+            let strings = work.checked_add(key.len(), value.len())?;
+            let entry = work.checked_add(strings, entry_bytes + 4 * index_bucket_bytes)?;
+            Ok((work.checked_add(count, 1)?, work.checked_add(bytes, entry)?))
+        },
+    )?;
+    let index_control_bytes = if count == 0 { 0 } else { 16 };
+    let style_bytes = work.checked_add(style_bytes, index_control_bytes)?;
+    let prepared_label = UsecasePreparedHtmlLabel::new(html_content, style_bytes, work)?;
+    let mut styles = indexmap::IndexMap::new();
+    check_style_allocation(styles.try_reserve_exact(count), work)?;
+    styles.extend(label_styles.map(|(&key, &value)| (key.to_owned(), value.to_owned())));
     Ok(UsecaseLabelPlan {
         text: text.to_owned(),
         label_type,
@@ -572,17 +639,10 @@ fn label(
         // terminal size and applying relative descendant declarations twice.
         style: if html { style.clone() } else { terminal_style },
         max_width,
-        html: html_content
-            .map(|content| UsecasePreparedHtmlLabel::new(content, work))
-            .transpose()?,
+        html: prepared_label,
         #[cfg(feature = "layout-layered")]
         layered_svg,
-        styles: context
-            .styles
-            .iter()
-            .filter(|(key, _)| merman_render_core::mermaid_style::is_label_style_key(key))
-            .map(|(&key, &value)| (key.to_owned(), value.to_owned()))
-            .collect(),
+        styles,
     })
 }
 
@@ -769,6 +829,10 @@ pub(super) fn prepare_layered_boundary_labels(
     nodes: &mut [UsecaseNodePlan],
     work: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
+    work.checkpoint()?;
+    if model.boundaries.is_empty() {
+        return Ok(());
+    }
     let root_font_size = if config
         .get("htmlLabels")
         .and_then(Value::as_bool)
@@ -778,11 +842,15 @@ pub(super) fn prepare_layered_boundary_labels(
     } else {
         css_binding.root_font.font_size
     };
+    let class_defs = index_class_defs(model, work)?;
     let boundaries = nodes.iter_mut().filter(|plan| plan.is_boundary);
     let formula_counter = Cell::new(0);
-    for (plan, boundary) in boundaries.zip(&model.boundaries) {
+    for (index, (plan, boundary)) in boundaries.zip(&model.boundaries).enumerate() {
+        if index.is_multiple_of(128) {
+            work.checkpoint()?;
+        }
         work.charge_adapter(plan.source_label.len().max(1))?;
-        let css = styles(model, &boundary.classes, &boundary.styles, None, work)?;
+        let css = styles(&class_defs, &boundary.classes, &boundary.styles, None, work)?;
         let style = styled(&css_binding.generic_font, None, &css, root_font_size);
         // The solver reserved the unwrapped plain title. The cluster painter uses a new
         // createText call at its default width and Markdown mode for every title.
@@ -858,19 +926,28 @@ fn measure_pass(
     } else {
         css_binding.root_font.font_size
     };
+    let class_defs = index_class_defs(model, work)?;
     let mut nodes = Vec::new();
     for actor in [true, false] {
         let canonical_node_font = canonical_font.as_ref().filter(|_| !actor);
-        for node in model
-            .nodes
-            .iter()
-            .filter(|node| (node.kind == UsecaseNodeKind::Actor) == actor)
-        {
+        for (index, node) in model.nodes.iter().enumerate() {
+            if index.is_multiple_of(128) {
+                work.checkpoint()?;
+            }
+            if (node.kind == UsecaseNodeKind::Actor) != actor {
+                continue;
+            }
             work.charge_adapter(1)?;
             let mut shape_css = css_binding
                 .source_css_cascade
                 .then(OrderedShapeStyle::default);
-            let css = styles(model, &node.classes, &node.styles, shape_css.as_mut(), work)?;
+            let css = styles(
+                &class_defs,
+                &node.classes,
+                &node.styles,
+                shape_css.as_mut(),
+                work,
+            )?;
             let role_font = if actor {
                 &css_binding.actor_font
             } else {
@@ -1037,7 +1114,7 @@ fn measure_pass(
         let mut shape_css = css_binding
             .source_css_cascade
             .then(OrderedShapeStyle::default);
-        let css = styles(model, &[], &[], shape_css.as_mut(), work)?;
+        let css = styles(&class_defs, &[], &[], shape_css.as_mut(), work)?;
         let style = styled(generic, None, &css, root_font_size);
         let label_context = LabelContext {
             config: full_config,
@@ -1085,7 +1162,13 @@ fn measure_pass(
         let mut shape_css = css_binding
             .source_css_cascade
             .then(OrderedShapeStyle::default);
-        let css = styles(model, &node.classes, &node.styles, shape_css.as_mut(), work)?;
+        let css = styles(
+            &class_defs,
+            &node.classes,
+            &node.styles,
+            shape_css.as_mut(),
+            work,
+        )?;
         let style = styled(generic, None, &css, root_font_size);
         let label_context = LabelContext {
             config: full_config,
@@ -1180,13 +1263,16 @@ fn measure_pass(
             }),
         });
     }
+    let mut boundary_ids = HashSet::new();
     for boundary in &model.boundaries {
         work.charge_adapter(1)?;
+        check_style_allocation(boundary_ids.try_reserve(1), work)?;
+        boundary_ids.insert(boundary.id.as_str());
         let mut shape_css = css_binding
             .source_css_cascade
             .then(OrderedShapeStyle::default);
         let css = styles(
-            model,
+            &class_defs,
             &boundary.classes,
             &boundary.styles,
             shape_css.as_mut(),
@@ -1249,7 +1335,7 @@ fn measure_pass(
         let mut shape_css = css_binding
             .source_css_cascade
             .then(OrderedShapeStyle::default);
-        let mut css = styles(model, &edge.classes, &[], shape_css.as_mut(), work)?;
+        let mut css = styles(&class_defs, &edge.classes, &[], shape_css.as_mut(), work)?;
         // Mermaid selects Neo marker margins from class styles before inline edge styles.
         let source_animated = css
             .iter()
@@ -1418,25 +1504,33 @@ fn measure_pass(
             internal: true,
         });
     }
-    let ids: HashSet<_> = nodes.iter().map(|node| node.id.as_str()).collect();
-    if ids.len() != nodes.len() {
-        return Err(Error::InvalidModel {
-            message: "duplicate Usecase node id".into(),
-        });
+    let mut ids = HashSet::with_capacity(nodes.len());
+    for (index, node) in nodes.iter().enumerate() {
+        if index.is_multiple_of(128) {
+            work.checkpoint()?;
+        }
+        if !ids.insert(node.id.as_str()) {
+            return Err(Error::InvalidModel {
+                message: "duplicate Usecase node id".into(),
+            });
+        }
     }
-    for node in &nodes {
+    for (index, node) in nodes.iter().enumerate() {
+        if index.is_multiple_of(128) {
+            work.checkpoint()?;
+        }
         if let Some(parent) = &node.parent
-            && !model
-                .boundaries
-                .iter()
-                .any(|boundary| &boundary.id == parent)
+            && !boundary_ids.contains(parent.as_str())
         {
             return Err(Error::InvalidModel {
                 message: format!("missing Usecase boundary {parent}"),
             });
         }
     }
-    for edge in &edges {
+    for (index, edge) in edges.iter().enumerate() {
+        if index.is_multiple_of(128) {
+            work.checkpoint()?;
+        }
         if !ids.contains(edge.source.as_str()) || !ids.contains(edge.target.as_str()) {
             return Err(Error::InvalidModel {
                 message: format!(
@@ -1636,9 +1730,17 @@ mod tests {
         model: &UsecaseDiagramModel,
         meter: &Arc<OperationWorkMeter>,
     ) -> Result<Vec<UsecaseNodePlan>> {
+        measure_source_styles(model, meter, true)
+    }
+
+    fn measure_source_styles(
+        model: &UsecaseDiagramModel,
+        meter: &Arc<OperationWorkMeter>,
+        source_css_cascade: bool,
+    ) -> Result<Vec<UsecaseNodePlan>> {
         let config = json!({"htmlLabels": false});
         let mut css = UsecaseCssBinding::new(&config);
-        css.source_css_cascade = true;
+        css.source_css_cascade = source_css_cascade;
         measure(
             model,
             &crate::test_support::presentation_config(config),
@@ -1650,6 +1752,127 @@ mod tests {
             None,
         )
         .map(|(nodes, _)| nodes)
+    }
+
+    #[test]
+    fn large_usecase_class_and_boundary_indexes_preserve_first_match_and_parent_order() {
+        const COUNT: usize = 10_000;
+        let mut model = shared_style_model(vec!["fill:teal".into()]);
+        let template = model.nodes.pop().unwrap();
+        model.nodes.clear();
+        for index in 0..COUNT {
+            let class = format!("class-{index}");
+            let boundary = format!("boundary-{index}");
+            model.class_defs.push(UsecaseClassDef {
+                id: class.clone(),
+                styles: vec![format!("stroke-width:{index}px")],
+            });
+            let mut node = template.clone();
+            node.id = format!("node-{index}");
+            node.parent_id = Some(boundary.clone());
+            node.classes.push(class);
+            model.boundaries.push(UsecaseBoundary {
+                id: boundary,
+                label: "Boundary".into(),
+                label_type: UsecaseLabelType::Text,
+                members: vec![node.id.clone()],
+                package: false,
+                classes: Vec::new(),
+                styles: Vec::new(),
+            });
+            model.nodes.push(node);
+        }
+        for id in ["default", "class-9999"] {
+            model.class_defs.push(UsecaseClassDef {
+                id: id.into(),
+                styles: vec!["fill:red".into()],
+            });
+        }
+
+        let meter = Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+        ));
+        let nodes = measure_source_styles(&model, &meter, false).unwrap();
+        assert_eq!(nodes.len(), 2 * COUNT);
+        for (index, node) in nodes[..COUNT].iter().enumerate() {
+            let boundary = &nodes[COUNT + index];
+            assert_eq!(node.id, format!("node-{index}"));
+            assert_eq!(node.parent.as_deref(), Some(boundary.id.as_str()));
+            assert_eq!(boundary.id, format!("boundary-{index}"));
+            assert_eq!(boundary.source_style, "fill:teal !important;");
+            assert_eq!(
+                node.source_style,
+                format!("fill:teal !important;stroke-width:{index}px !important;")
+            );
+        }
+    }
+
+    #[test]
+    fn classic_usecase_default_class_observes_work_and_retained_limits() {
+        use merman_render_core::resources::{ResourceLimitId, ResourceLimitPhase};
+
+        for (limit, max, declarations) in [
+            (
+                ResourceLimitId::MaxLayoutWorkUnits,
+                128,
+                vec!["fill:teal".into(); 128],
+            ),
+            (
+                ResourceLimitId::MaxPreparedTextRetainedBytes,
+                128,
+                vec![format!("fill:{}", "x".repeat(256))],
+            ),
+            (
+                ResourceLimitId::MaxPreparedTextRetainedBytes,
+                128,
+                vec![format!("font-family:{}", "x".repeat(150))],
+            ),
+        ] {
+            let policy = RenderResourcePolicy::constrained()
+                .with_limit(limit, max)
+                .unwrap();
+            let meter = Arc::new(OperationWorkMeter::new(policy));
+            assert!(measure_source_styles(&shared_style_model(Vec::new()), &meter, false).is_ok());
+            let meter = Arc::new(OperationWorkMeter::new(policy));
+            assert!(matches!(
+                measure_source_styles(&shared_style_model(declarations), &meter, false),
+                Err(Error::ResourceLimitExceeded(error))
+                    if error.limit == limit.as_str() && error.phase == ResourceLimitPhase::LayoutModel
+                        && error.max == max && error.actual > max
+            ));
+            assert_eq!(meter.prepared_text_retained_bytes(), 0);
+        }
+    }
+
+    #[test]
+    fn classic_usecase_label_styles_hold_their_retained_reservation() {
+        use merman_render_core::resources::ResourceLimitId;
+
+        let family = "x".repeat(150);
+        let model = shared_style_model(vec![format!("font-family:{family}")]);
+        let meter = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::constrained()));
+        let mut nodes = measure_source_styles(&model, &meter, false).unwrap();
+        let retained = meter.prepared_text_retained_bytes();
+        let label = nodes.pop().unwrap().label;
+        assert_eq!(label.styles["font-family"], family);
+        assert_eq!(label.style.font_family.as_deref(), Some(family.as_str()));
+        assert_eq!(meter.prepared_text_retained_bytes(), retained);
+        drop(nodes);
+        assert_eq!(meter.prepared_text_retained_bytes(), retained / 2);
+        assert!(retained / 2 > 2 * family.len() + size_of::<(String, String)>());
+        drop(label);
+        assert_eq!(meter.prepared_text_retained_bytes(), 0);
+
+        let policy = RenderResourcePolicy::constrained()
+            .with_limit(ResourceLimitId::MaxPreparedTextRetainedBytes, retained - 1)
+            .unwrap();
+        let meter = Arc::new(OperationWorkMeter::new(policy));
+        assert!(matches!(
+            measure_source_styles(&model, &meter, false),
+            Err(Error::ResourceLimitExceeded(error))
+                if error.limit == ResourceLimitId::MaxPreparedTextRetainedBytes.as_str()
+        ));
+        assert_eq!(meter.prepared_text_retained_bytes(), 0);
     }
 
     #[test]

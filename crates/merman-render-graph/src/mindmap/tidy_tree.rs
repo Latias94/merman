@@ -87,6 +87,16 @@ struct PositionedNode {
     section: TreeSection,
 }
 
+fn check_geometry(values: &[f64]) -> Result<()> {
+    if values.iter().all(|value| value.is_finite()) {
+        Ok(())
+    } else {
+        Err(Error::InvalidModel {
+            message: "tidy-tree layout produced non-finite geometry".into(),
+        })
+    }
+}
+
 fn bottom(nodes: &[TidyNode], index: usize) -> f64 {
     nodes[index].y + nodes[index].height
 }
@@ -138,24 +148,46 @@ impl IndexedYList {
     }
 }
 
-fn distribute_extra(nodes: &mut [TidyNode], parent: usize, index: usize, sibling: usize, d: f64) {
+fn distribute_extra(
+    nodes: &mut [TidyNode],
+    parent: usize,
+    index: usize,
+    sibling: usize,
+    distance: f64,
+) -> Result<()> {
     if sibling == index - 1 {
-        return;
+        return Ok(());
     }
     let child_count = (index - sibling) as f64;
     let after_sibling = nodes[parent].children[sibling + 1];
     let current = nodes[parent].children[index];
-    nodes[after_sibling].shift += d / child_count;
-    nodes[current].shift -= d / child_count;
-    nodes[current].change -= d - d / child_count;
+    nodes[after_sibling].shift += distance / child_count;
+    nodes[current].shift -= distance / child_count;
+    nodes[current].change -= distance - distance / child_count;
+    check_geometry(&[
+        nodes[after_sibling].shift,
+        nodes[current].shift,
+        nodes[current].change,
+    ])
 }
 
-fn move_subtree(nodes: &mut [TidyNode], parent: usize, index: usize, sibling: usize, d: f64) {
+fn move_subtree(
+    nodes: &mut [TidyNode],
+    parent: usize,
+    index: usize,
+    sibling: usize,
+    distance: f64,
+) -> Result<()> {
     let current = nodes[parent].children[index];
-    nodes[current].modifier += d;
-    nodes[current].modifier_sum_extreme_left += d;
-    nodes[current].modifier_sum_extreme_right += d;
-    distribute_extra(nodes, parent, index, sibling, d);
+    nodes[current].modifier += distance;
+    nodes[current].modifier_sum_extreme_left += distance;
+    nodes[current].modifier_sum_extreme_right += distance;
+    check_geometry(&[
+        nodes[current].modifier,
+        nodes[current].modifier_sum_extreme_left,
+        nodes[current].modifier_sum_extreme_right,
+    ])?;
+    distribute_extra(nodes, parent, index, sibling, distance)
 }
 
 fn next_left_contour(nodes: &[TidyNode], index: usize) -> Option<usize> {
@@ -180,7 +212,7 @@ fn set_left_thread(
     index: usize,
     contour_left: usize,
     modifier_sum_contour_left: f64,
-) {
+) -> Result<()> {
     let first = nodes[parent].children[0];
     let current = nodes[parent].children[index];
     let left = nodes[first].extreme_left;
@@ -191,6 +223,7 @@ fn set_left_thread(
     nodes[left].prelim -= diff;
     nodes[first].extreme_left = nodes[current].extreme_left;
     nodes[first].modifier_sum_extreme_left = nodes[current].modifier_sum_extreme_left;
+    check_geometry(&[nodes[left].modifier, nodes[left].prelim])
 }
 
 fn set_right_thread(
@@ -199,7 +232,7 @@ fn set_right_thread(
     index: usize,
     sibling_right: usize,
     modifier_sum_sibling_right: f64,
-) {
+) -> Result<()> {
     let current = nodes[parent].children[index];
     let previous = nodes[parent].children[index - 1];
     let right = nodes[current].extreme_right;
@@ -210,6 +243,7 @@ fn set_right_thread(
     nodes[right].prelim -= diff;
     nodes[current].extreme_right = nodes[previous].extreme_right;
     nodes[current].modifier_sum_extreme_right = nodes[previous].modifier_sum_extreme_right;
+    check_geometry(&[nodes[right].modifier, nodes[right].prelim])
 }
 
 fn separate(
@@ -225,9 +259,18 @@ fn separate(
     let mut contour_left = Some(initial_contour_left);
     let mut modifier_sum_contour_left = nodes[initial_contour_left].modifier;
     let mut indexed_y = indexed_y_list.head;
+    let mut remaining_steps = nodes.len().saturating_mul(2);
 
     while let (Some(sr), Some(cl)) = (sibling_right, contour_left) {
-        if indexed_y.is_some_and(|item| bottom(nodes, sr) > indexed_y_list.entries[item].low_y) {
+        let sibling_y = bottom(nodes, sr);
+        let contour_y = bottom(nodes, cl);
+        check_geometry(&[sibling_y, contour_y])?;
+        remaining_steps = remaining_steps
+            .checked_sub(1)
+            .ok_or_else(|| Error::InvalidModel {
+                message: "tidy-tree contour failed to advance".into(),
+            })?;
+        if indexed_y.is_some_and(|item| sibling_y > indexed_y_list.entries[item].low_y) {
             indexed_y = indexed_y.and_then(|item| indexed_y_list.entries[item].next);
         }
         let Some(indexed_y_index) = indexed_y else {
@@ -239,13 +282,12 @@ fn separate(
 
         let distance = modifier_sum_sibling_right + nodes[sr].prelim + nodes[sr].width
             - (modifier_sum_contour_left + nodes[cl].prelim);
+        check_geometry(&[distance])?;
         if distance > 0.0 {
             modifier_sum_contour_left += distance;
-            move_subtree(nodes, parent, index, indexed_y.index, distance);
+            move_subtree(nodes, parent, index, indexed_y.index, distance)?;
         }
 
-        let sibling_y = bottom(nodes, sr);
-        let contour_y = bottom(nodes, cl);
         if sibling_y <= contour_y {
             sibling_right = next_right_contour(nodes, sr);
             if let Some(next) = sibling_right {
@@ -263,21 +305,17 @@ fn separate(
     match (sibling_right, contour_left) {
         (None, Some(cl)) => set_left_thread(nodes, parent, index, cl, modifier_sum_contour_left),
         (Some(sr), None) => set_right_thread(nodes, parent, index, sr, modifier_sum_sibling_right),
-        _ => {}
+        _ => Ok(()),
     }
-    Ok(())
 }
 
-fn position_root(nodes: &mut [TidyNode], index: usize) {
+fn position_root(nodes: &mut [TidyNode], index: usize) -> Result<()> {
     let first = nodes[index].children[0];
     let last = nodes[index].children[nodes[index].children.len() - 1];
-    nodes[index].prelim = (nodes[first].prelim
-        + nodes[first].modifier
-        + nodes[last].modifier
-        + nodes[last].prelim
-        + nodes[last].width)
-        / 2.0
-        - nodes[index].width / 2.0;
+    let first_edge = nodes[first].prelim + nodes[first].modifier;
+    let last_edge = nodes[last].modifier + nodes[last].prelim + nodes[last].width;
+    nodes[index].prelim = first_edge.midpoint(last_edge) - nodes[index].width / 2.0;
+    check_geometry(&[nodes[index].prelim])
 }
 
 fn postorder(nodes: &[TidyNode], root: usize) -> Vec<usize> {
@@ -314,7 +352,7 @@ fn first_walk(nodes: &mut [TidyNode], root: usize) -> Result<()> {
             separate(nodes, index, child_index, &indexed_y)?;
             indexed_y.update(min_y, child_index);
         }
-        position_root(nodes, index);
+        position_root(nodes, index)?;
         set_extremes(nodes, index);
     }
     Ok(())
@@ -331,22 +369,23 @@ fn add_child_spacing(nodes: &mut [TidyNode], index: usize) {
     }
 }
 
-fn second_walk(nodes: &mut [TidyNode], root: usize) {
+fn second_walk(nodes: &mut [TidyNode], root: usize) -> Result<()> {
     let mut stack = vec![(root, 0.0)];
     while let Some((index, parent_modifier_sum)) = stack.pop() {
         let modifier_sum = parent_modifier_sum + nodes[index].modifier;
         nodes[index].x = nodes[index].prelim + modifier_sum;
+        check_geometry(&[nodes[index].x])?;
         add_child_spacing(nodes, index);
         for child in nodes[index].children.iter().rev().copied() {
             stack.push((child, modifier_sum));
         }
     }
+    Ok(())
 }
 
 fn run_layout(nodes: &mut [TidyNode], root: usize) -> Result<()> {
     first_walk(nodes, root)?;
-    second_walk(nodes, root);
-    Ok(())
+    second_walk(nodes, root)
 }
 
 fn build_tidy_node(
@@ -383,6 +422,7 @@ fn build_tidy_node(
         // The upstream plugin transposes dimensions before rotating the vertical tidy tree.
         let width = layout_nodes[original_index].height + SIBLING_GAP;
         let height = layout_nodes[original_index].width + CONNECTION_PADDING;
+        check_geometry(&[width, height, y, y + height])?;
         let index = tidy_nodes.len();
         tidy_nodes.push(TidyNode::new(Some(original_index), width, height, y));
         Ok(index)
@@ -513,7 +553,7 @@ fn center_tree(
         }
     }
     let offset = if min_y.is_finite() && max_y.is_finite() {
-        -(min_y + max_y) / 2.0
+        -min_y.midpoint(max_y)
     } else {
         0.0
     };
@@ -805,6 +845,13 @@ pub(super) fn layout(
             message: "tidy-tree layout requires at least one node".to_string(),
         });
     }
+    for node in layout_nodes.iter() {
+        if !super::valid_dimensions(node.width, node.height) {
+            return Err(Error::InvalidModel {
+                message: format!("tidy-tree node {} has invalid dimensions", node.id),
+            });
+        }
+    }
 
     let mut child_indices = vec![Vec::new(); layout_nodes.len()];
     let mut has_parent = vec![false; layout_nodes.len()];
@@ -921,6 +968,7 @@ pub(super) fn layout(
     layout_nodes[root].x = root_position.x;
     layout_nodes[root].y = root_position.y;
     for (original_index, node) in positioned_pairs {
+        check_geometry(&[node.x, node.y])?;
         layout_nodes[original_index].x = node.x;
         layout_nodes[original_index].y = node.y;
         positioned[original_index] = Some(node);
@@ -946,7 +994,11 @@ pub(super) fn layout(
         let target_round = shape_by_id
             .get(layout_nodes[target_index].id.as_str())
             .is_some_and(|shape| is_round_shape(shape));
-        edges.push(build_edge(edge, source, target, source_round, target_round));
+        let edge = build_edge(edge, source, target, source_round, target_round);
+        for point in &edge.points {
+            check_geometry(&[point.x, point.y])?;
+        }
+        edges.push(edge);
     }
     Ok(edges)
 }
@@ -972,7 +1024,7 @@ mod tests {
             separate(nodes, index, child_index, &indexed_y)?;
             indexed_y.update(min_y, child_index);
         }
-        position_root(nodes, index);
+        position_root(nodes, index)?;
         set_extremes(nodes, index);
         Ok(())
     }
@@ -1000,6 +1052,80 @@ mod tests {
                 label_height: None,
             })
             .collect()
+    }
+
+    #[test]
+    fn mindmap_tidy_tree_centers_large_finite_extents_without_sum_overflow() {
+        let mut nodes = vec![
+            TidyNode::new(None, 0.0, 0.0, 0.0),
+            TidyNode::new(Some(0), 0.0, 0.0, 0.0),
+            TidyNode::new(Some(1), 0.0, 0.0, 0.0),
+        ];
+        nodes[0].children.extend([1, 2]);
+        nodes[1].prelim = 8e307;
+        nodes[2].prelim = 1.6e308;
+        position_root(&mut nodes, 0).unwrap();
+        assert!((nodes[0].prelim / 1.2e308 - 1.0).abs() < 1e-15);
+
+        let mut layout_nodes = layout_nodes(2);
+        let mut positioned = [8e307, 1.6e308]
+            .map(|y| PositionedNode {
+                x: 0.0,
+                y,
+                width: 0.0,
+                height: 0.0,
+                section: TreeSection::Root,
+            })
+            .into_iter()
+            .enumerate()
+            .collect::<Vec<_>>();
+        for node in &mut layout_nodes {
+            node.height = 0.0;
+        }
+        center_tree(&mut positioned, &[0, 1], &layout_nodes, true);
+        assert!((positioned[0].1.y / -4e307 - 1.0).abs() < 1e-15);
+        assert!((positioned[1].1.y / 4e307 - 1.0).abs() < 1e-15);
+    }
+
+    #[test]
+    fn mindmap_tidy_tree_rejects_invalid_dimensions_before_walking() {
+        let meter =
+            OperationWorkMeter::new(merman_render_core::resources::RenderResourcePolicy::default());
+        for dimension in [f64::NAN, f64::INFINITY, -1.0] {
+            for index in [0, 2] {
+                let mut nodes = layout_nodes(4);
+                nodes[index].width = dimension;
+                assert!(matches!(
+                    layout(
+                        &mut nodes,
+                        &[],
+                        &[],
+                        &[(0, 1), (1, 2), (1, 3)],
+                        false,
+                        &meter
+                    ),
+                    Err(Error::InvalidModel { .. })
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn mindmap_tidy_tree_rejects_contours_with_non_finite_bottoms() {
+        for bottom in [f64::NAN, f64::INFINITY] {
+            let mut nodes = vec![
+                TidyNode::new(None, 10.0, 10.0, 0.0),
+                TidyNode::new(Some(0), 10.0, 10.0, 10.0),
+                TidyNode::new(Some(1), 10.0, 10.0, bottom),
+            ];
+            nodes[0].children.extend([1, 2]);
+            let mut indexed = IndexedYList::with_capacity(2);
+            indexed.update(20.0, 0);
+            assert!(matches!(
+                separate(&mut nodes, 0, 1, &indexed),
+                Err(Error::InvalidModel { .. })
+            ));
+        }
     }
 
     #[test]
