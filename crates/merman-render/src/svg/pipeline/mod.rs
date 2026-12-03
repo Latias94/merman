@@ -954,6 +954,9 @@ impl SvgPipeline {
         if has_prepared_math || inline {
             current = prepare_for_postprocessors(current, structure)?;
         }
+        if self.inline_contract == Some(InlineContract::Static) {
+            current = step_animation::project_static(current, execution)?;
+        }
         if inline {
             // Admit the input before host passes or any lossy compatibility projection.
             execution
@@ -1014,15 +1017,7 @@ impl SvgPipeline {
             if math_changed {
                 structure = execution.validation().validate_xml(&current)?;
             }
-            let mut step_changed = false;
-            if self.inline_contract == Some(InlineContract::Static)
-                && let Cow::Owned(projected) =
-                    step_animation::project_static(Cow::Borrowed(&current), execution)?
-            {
-                current = Cow::Owned(projected);
-                step_changed = true;
-            }
-            if fallback_changed || math_changed || step_changed {
+            if fallback_changed || math_changed {
                 execution
                     .validation()
                     .validate_static_inline_admission(&current)?;
