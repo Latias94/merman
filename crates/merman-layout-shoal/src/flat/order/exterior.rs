@@ -312,7 +312,9 @@ fn order_lanes(
     let mut reservations = filled(order.ranks(), [0usize; 2])?;
     let mixed =
         orientation.reversed[candidates[0]] && !orientation.reversed[*candidates.last().unwrap()];
-    let mut feedback = mixed
+    let linear_feedback =
+        candidates.len() <= 8 || candidates.len().saturating_mul(candidates.len()) <= order.ranks();
+    let mut feedback = (mixed && !linear_feedback)
         .then(|| OverlapCounts::new(order.ranks(), work))
         .transpose()?;
     for edge in candidates {
@@ -333,10 +335,23 @@ fn order_lanes(
         let (first, last) = ranks(g, edge);
         let rows = first + 1..last;
         let bends_range = order.start[rows.start]..order.start[rows.end];
-        if !orientation.reversed[edge]
-            && let Some(index) = &feedback
-        {
-            let [left, right_count] = index.overlaps(first, last, work)?;
+        if mixed && !orientation.reversed[edge] {
+            let [left, right_count] = if let Some(index) = &feedback {
+                index.overlaps(first, last, work)?
+            } else {
+                let mut counts = [0; 2];
+                for lane in &lanes {
+                    work.visit(1)?;
+                    if !orientation.reversed[lane.edge] {
+                        break;
+                    }
+                    let (lane_first, lane_last) = ranks(g, lane.edge);
+                    if lane_first < last && first < lane_last {
+                        counts[usize::from(lane.right)] += 1;
+                    }
+                }
+                counts
+            };
             if left != right_count {
                 right = right_count < left;
             }

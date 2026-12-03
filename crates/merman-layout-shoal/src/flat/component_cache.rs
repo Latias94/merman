@@ -8,9 +8,9 @@ use crate::{
     Axis, Direction, EdgeGeometry, EdgeSpec, Graph, LayoutError, LayoutOutput, LayoutStats, NodeId,
     NodeSpec, Options, Point, PortSideHint, Rect, RoutePoint, Size,
 };
-use std::{ops::Range, sync::Arc};
+use std::ops::Range;
 
-const ENTRY_WEIGHT: usize = 80;
+const ENTRY_WEIGHT: usize = 96;
 const GEOMETRY_WEIGHT: usize = 440;
 const NODE_WEIGHT: usize = 296;
 const EDGE_WEIGHT: usize = 296;
@@ -63,9 +63,22 @@ impl ComponentCache {
 
     pub(crate) fn commit(&mut self, output: &LayoutOutput) {
         for entry in &mut self.pending.rows {
-            entry.capture(output);
+            let direction = match &entry.geometry {
+                Geometry::Owned(local) => local[0].direction,
+                Geometry::Shared(index) => self.accepted.geometry(*index).direction,
+            };
+            entry.capture(output, direction);
         }
         self.pending.rows.sort_unstable_by_key(|entry| entry.key);
+        for (index, entry) in self.pending.rows.iter_mut().enumerate() {
+            if let Geometry::Shared(old_index) = entry.geometry {
+                let old = &mut self.accepted.rows[old_index].geometry;
+                entry.geometry = match old {
+                    Geometry::Owned(_) => std::mem::replace(old, Geometry::Shared(index)),
+                    Geometry::Shared(owner) => Geometry::Shared(*owner),
+                };
+            }
+        }
         if self.replayed_refinement {
             self.pending.refinement = self.accepted.refinement.take();
         }
@@ -166,9 +179,21 @@ impl ComponentCache {
                 // An ambiguous first witness has no unique candidate.
                 return Ok(None);
             }
-            optional_allocation(entries[index].reuse(component, graph, options, work))
+            let owner = self.accepted.geometry_owner(index);
+            optional_allocation(entries[index].reuse(
+                owner,
+                self.accepted.geometry(owner),
+                component,
+                graph,
+                options,
+                work,
+            ))
         })
         .map(Option::flatten)
+    }
+
+    pub(super) fn geometry(&self, index: usize) -> &LocalGeometry {
+        self.accepted.geometry(index)
     }
 
     pub(super) fn remember(
@@ -209,11 +234,12 @@ impl ComponentCache {
     pub(super) fn remember_reused(
         &mut self,
         ids: &[u32],
-        geometry: &Arc<LocalGeometry>,
+        index: usize,
         measured: bool,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
         let available = self.pending_limit.saturating_sub(self.pending.bytes());
+        let geometry = self.accepted.geometry(index);
         let required = geometry
             .bytes
             .saturating_add(ids.len().saturating_mul(Witness::WEIGHT))
@@ -224,7 +250,9 @@ impl ComponentCache {
         let sort_cost = (self.pending_limit / ENTRY_WEIGHT).ilog2() as usize + 1;
         let entry = work.compare(|work| {
             work.visit(sort_cost)?;
-            optional_allocation(Entry::with_geometry(ids, Arc::clone(geometry), work).map(Some))
+            optional_allocation(
+                Entry::with_geometry(ids, Geometry::Shared(index), geometry, work).map(Some),
+            )
         })?;
         if let Some(Some(entry)) = entry {
             self.pending.push(entry, measured, self.pending_limit);
@@ -249,6 +277,20 @@ struct Entries {
 }
 
 impl Entries {
+    fn geometry_owner(&self, index: usize) -> usize {
+        match self.rows[index].geometry {
+            Geometry::Owned(_) => index,
+            Geometry::Shared(owner) => owner,
+        }
+    }
+
+    fn geometry(&self, index: usize) -> &LocalGeometry {
+        let Geometry::Owned(local) = &self.rows[self.geometry_owner(index)].geometry else {
+            unreachable!("a shared snapshot refers directly to its owner");
+        };
+        &local[0]
+    }
+
     fn bytes(&self) -> usize {
         capacity_bytes(&self.rows)
             .saturating_add(self.bytes)
@@ -310,7 +352,14 @@ impl Key {
 struct Entry {
     key: Key,
     witnesses: Vec<Witness>,
-    geometry: Arc<LocalGeometry>,
+    geometry: Geometry,
+    geometry_bytes: usize,
+}
+
+#[derive(Debug)]
+enum Geometry {
+    Owned(Vec<LocalGeometry>),
+    Shared(usize),
 }
 
 #[derive(Debug)]
@@ -350,8 +399,8 @@ pub(super) struct LocalEdge {
 }
 
 pub(super) struct ReusedLayout {
-    pub(super) geometry: Arc<LocalGeometry>,
-    pub(super) edge_ids: Vec<u32>,
+    pub(super) geometry: usize,
+    pub(super) edges: Vec<(u32, Vec<RoutePoint>)>,
 }
 
 #[derive(Debug)]
@@ -555,7 +604,8 @@ impl Entry {
             .saturating_add(capacity_bytes(&constraints))
             .saturating_add(capacity_bytes(&points));
         work.visit(1)?;
-        let geometry = Arc::new(LocalGeometry {
+        let mut snapshot = reserved(1)?;
+        snapshot.push(LocalGeometry {
             direction: graph.direction,
             options: cache_options(options),
             nodes,
@@ -567,14 +617,36 @@ impl Entry {
             bounds: tile.bounds(),
             bytes,
         });
-        Self::with_geometry(tile.ids(), geometry, work).map(Some)
+        let local = &snapshot[0];
+        let (key, witnesses) = Self::witnesses(tile.ids(), local, work)?;
+        Ok(Some(Self {
+            key,
+            witnesses,
+            geometry: Geometry::Owned(snapshot),
+            geometry_bytes: bytes,
+        }))
     }
 
     fn with_geometry(
         ids: &[u32],
-        geometry: Arc<LocalGeometry>,
+        geometry: Geometry,
+        local: &LocalGeometry,
         work: &mut Work<'_>,
     ) -> LayoutResult<Self> {
+        let (key, witnesses) = Self::witnesses(ids, local, work)?;
+        Ok(Self {
+            key,
+            witnesses,
+            geometry,
+            geometry_bytes: local.bytes,
+        })
+    }
+
+    fn witnesses(
+        ids: &[u32],
+        local: &LocalGeometry,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<(Key, Vec<Witness>)> {
         work.charge(ids.len())?;
         let mut witnesses = reserved(ids.len())?;
         for &id in ids {
@@ -585,24 +657,22 @@ impl Entry {
                 absolute_cross: 0.0,
             });
         }
-        Ok(Self {
-            key: Key {
-                nodes: geometry.nodes.len(),
-                edges: geometry.edges.len(),
+        Ok((
+            Key {
+                nodes: local.nodes.len(),
+                edges: local.edges.len(),
                 ..Key::default()
             },
-            geometry,
             witnesses,
-        })
+        ))
     }
 
     fn bytes(&self) -> usize {
-        self.geometry
-            .bytes
+        self.geometry_bytes
             .saturating_add(capacity_bytes(&self.witnesses))
     }
 
-    fn capture(&mut self, output: &LayoutOutput) {
+    fn capture(&mut self, output: &LayoutOutput, direction: Direction) {
         let origin = self.witnesses.iter().fold(
             Point {
                 x: f64::INFINITY,
@@ -622,7 +692,7 @@ impl Entry {
                 x: center.x - origin.x,
                 y: center.y - origin.y,
             };
-            node.absolute_cross = match self.geometry.direction.axis() {
+            node.absolute_cross = match direction.axis() {
                 Axis::Vertical => center.x,
                 Axis::Horizontal => center.y,
             };
@@ -634,12 +704,13 @@ impl Entry {
 
     fn reuse(
         &self,
+        owner: usize,
+        local: &LocalGeometry,
         c: &Component,
         graph: &Graph,
         options: Options,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<ReusedLayout>> {
-        let local = &self.geometry;
         let options_key = cache_options(options);
         if local.direction != graph.direction
             || local.options != options_key
@@ -688,17 +759,17 @@ impl Entry {
             }
         }
         work.charge(local.edges.len())?;
-        let mut edge_ids = reserved(local.edges.len())?;
+        let mut edges = reserved(local.edges.len())?;
         for ((from, to, id), old) in occurrences(c).zip(&local.edges) {
             work.visit(1)?;
             if !same_edge(edge_spec(graph, from, to, id), old.spec) {
                 return Ok(None);
             }
-            edge_ids.push(id);
+            edges.push((id, reserved(old.points.len())?));
         }
         Ok(Some(ReusedLayout {
-            geometry: Arc::clone(local),
-            edge_ids,
+            geometry: owner,
+            edges,
         }))
     }
 }

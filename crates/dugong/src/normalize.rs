@@ -25,7 +25,7 @@ pub(crate) fn run_indexed(
     g: &mut LayoutGraph,
     edges: Vec<EdgeIx>,
 ) -> Result<Vec<DummyChain>, WorkError> {
-    let mut chains = try_vec_with_capacity(edges.len())?;
+    let mut chains = Vec::new();
     let mut suffix = 0usize;
     let mut id = String::new();
     for edge_ix in edges {
@@ -82,6 +82,9 @@ pub(crate) fn run_indexed(
         let end = g.node_slot_count();
         if start != end {
             label.points.clear();
+            chains
+                .try_reserve(1)
+                .map_err(|_| WorkError::AllocationLimit)?;
             chains.push(DummyChain {
                 nodes: start..end,
                 tail,

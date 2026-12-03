@@ -938,6 +938,7 @@ fn try_scalar_port_keys(
     // keys. Every port must be strictly incoming-only or outgoing-only, and outgoing ordering
     // mode must be uniform per side so pairwise comparisons never depend on transitive ties.
     let mut out_pmo_mode: [u8; 5] = [0; 5]; // bit 0 = saw Some(model_order), bit 1 = saw None
+    let mut incoming_per_side = [0usize; 5];
     let mut seen_out_targets: Option<HashSet<(u8, usize)>> = None;
     work.check(ports.len())?;
     work.charge(ports.len())?;
@@ -949,6 +950,7 @@ fn try_scalar_port_keys(
         }
         let side_idx = port_side_order(port.side) as usize;
         if has_in {
+            incoming_per_side[side_idx] += 1;
             let source_node = graph.edges[port.incoming_edges[0]].source.node;
             let source = &graph.layerless_nodes[source_node];
             if source.kind == LNodeKind::LongEdge && source.layer_index == node_layer {
@@ -984,12 +986,22 @@ fn try_scalar_port_keys(
     }
 
     // Pass 2: materialize oriented scalar keys and verify strict uniqueness across all ports.
+    work.check(ports.len())?;
+    work.charge(ports.len())?;
     let mut keys = Vec::with_capacity(ports.len());
     let mut seen_keys = HashSet::with_capacity(ports.len());
     for port in ports {
         let side = port.side;
         let side_order = port_side_order(side);
-        let key = if !port.incoming_edges.is_empty() {
+        let key = if !port.incoming_edges.is_empty() && incoming_per_side[side_order as usize] == 1
+        {
+            ScalarPortKey {
+                side_order,
+                role: 1,
+                primary: 0,
+                secondary: 0,
+            }
+        } else if !port.incoming_edges.is_empty() {
             let source = graph.edges[port.incoming_edges[0]].source;
             let Some(prev_pos) =
                 references

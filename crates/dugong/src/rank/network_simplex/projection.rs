@@ -129,30 +129,39 @@ struct Csr {
 }
 
 impl Csr {
-    fn build(
+    fn build_both(
         nodes: usize,
         edges: &[(NodeIx, NodeIx, f64, usize)],
-        endpoint: impl Fn(NodeIx, NodeIx) -> NodeIx,
-    ) -> Result<Self, WorkError> {
+    ) -> Result<(Self, Self), WorkError> {
         let offset_count = checked_add(nodes, 1)?;
-        let mut offsets = try_vec_with_capacity(offset_count)?;
-        offsets.resize(offset_count, 0);
+        let new_csr = || -> Result<Self, WorkError> {
+            let mut offsets = try_vec_with_capacity(offset_count)?;
+            offsets.resize(offset_count, 0);
+            let mut entries = try_vec_with_capacity(edges.len())?;
+            entries.resize(edges.len(), 0);
+            Ok(Self { offsets, entries })
+        };
+        let mut incoming = new_csr()?;
+        let mut outgoing = new_csr()?;
         for &(tail, head, _, _) in edges {
-            offsets[endpoint(tail, head) + 1] += 1;
+            incoming.offsets[head + 1] += 1;
+            outgoing.offsets[tail + 1] += 1;
         }
         for ix in 1..offset_count {
-            offsets[ix] += offsets[ix - 1];
+            incoming.offsets[ix] += incoming.offsets[ix - 1];
+            outgoing.offsets[ix] += outgoing.offsets[ix - 1];
         }
-        let mut entries = try_vec_with_capacity(edges.len())?;
-        entries.resize(edges.len(), 0);
         for (ix, &(tail, head, _, _)) in edges.iter().enumerate() {
-            let slot = endpoint(tail, head);
-            entries[offsets[slot]] = ix;
-            offsets[slot] += 1;
+            incoming.entries[incoming.offsets[head]] = ix;
+            incoming.offsets[head] += 1;
+            outgoing.entries[outgoing.offsets[tail]] = ix;
+            outgoing.offsets[tail] += 1;
         }
-        offsets.rotate_right(1);
-        offsets[0] = 0;
-        Ok(Self { offsets, entries })
+        for csr in [&mut incoming, &mut outgoing] {
+            csr.offsets.rotate_right(1);
+            csr.offsets[0] = 0;
+        }
+        Ok((incoming, outgoing))
     }
 
     fn at(&self, node: NodeIx) -> &[EdgeIx] {
@@ -213,8 +222,7 @@ impl RankInput for ProjectedRanks<'_> {
         !self.incoming.offsets.is_empty()
     }
     fn prepare_adjacency(&mut self) -> Result<(), WorkError> {
-        self.incoming = Csr::build(self.slots.len(), &self.arcs, |_, head| head)?;
-        self.outgoing = Csr::build(self.slots.len(), &self.arcs, |tail, _| tail)?;
+        (self.incoming, self.outgoing) = Csr::build_both(self.slots.len(), &self.arcs)?;
         Ok(())
     }
     fn node_id_by_ix(&self, ix: NodeIx) -> Option<&str> {
@@ -296,7 +304,7 @@ pub(crate) fn rank_leaf_projection_controlled(
         projection.slots.len(),
         projection.numeric_nodes,
         graph.directed_array_index_adjacency_entry_count(),
-        graph.edge_count(),
+        graph.edge_slot_count(),
         graph.edge_count(),
     )?)?;
     graph.validate_arcs()?;
@@ -481,6 +489,7 @@ mod tests {
         use super::super::{network_simplex_controlled, simplify_work_units};
 
         let mut graph = RankGraph::new(GraphOptions::default());
+        graph.set_edge_with_label("2", "10", EdgeLabel::default());
         graph.set_edge_with_label(
             "10",
             "2",
@@ -489,7 +498,12 @@ mod tests {
                 ..EdgeLabel::default()
             },
         );
-        let quote = simplify_work_units(&graph).unwrap();
+        assert!(graph.remove_edge("2", "10", None));
+        assert_eq!(graph.edge_slot_count(), 2);
+        assert_eq!(graph.edge_count(), 1);
+        let quote = simplify_work_units(&crate::util::as_non_compound_graph(&graph)).unwrap();
+        let projection_quote = quote + 2;
+        assert_eq!(simplify_work_units(&graph).unwrap(), projection_quote);
         for (remaining, error) in [
             (quote - 1, WorkError::Interrupted),
             (quote, WorkError::ArithmeticOverflow),
@@ -499,7 +513,10 @@ mod tests {
                 attempted: Vec::new(),
             };
             let mut legacy = limit();
-            let mut candidate = limit();
+            let mut candidate = Limit {
+                remaining: remaining + 2,
+                attempted: Vec::new(),
+            };
             let mut copy = crate::util::as_non_compound_graph(&graph);
             assert_eq!(
                 network_simplex_controlled(&mut copy, &mut legacy),
@@ -510,8 +527,11 @@ mod tests {
                 Some(RankError::Work(error))
             );
             assert_eq!(legacy.attempted, [quote]);
-            assert_eq!(candidate.attempted, legacy.attempted);
-            assert_eq!(candidate.remaining, legacy.remaining);
+            assert_eq!(candidate.attempted, [projection_quote]);
+            assert_eq!(
+                candidate.remaining,
+                legacy.remaining + if remaining < quote { 2 } else { 0 }
+            );
         }
     }
 }

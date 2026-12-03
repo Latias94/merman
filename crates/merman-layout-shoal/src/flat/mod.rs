@@ -1140,16 +1140,18 @@ fn run_packed_with_order(
         };
         let (tile, component, editor_choice, folded_component) = match cached {
             Some(reused) => {
-                let stats = reused.geometry.stats;
-                let editor_choice = reused.geometry.editor_choice;
+                let geometry = g.component_cache.geometry(reused.geometry);
+                let stats = geometry.stats;
+                let editor_choice = geometry.editor_choice;
+                let bounds = geometry.bounds;
                 g.component_cache.remember_reused(
                     &c.ids,
-                    &reused.geometry,
+                    reused.geometry,
                     accepted_measured,
                     work,
                 )?;
                 (
-                    pack::Tile::reused(c.ids, reused),
+                    pack::Tile::reused(c.ids, reused, bounds),
                     stats,
                     editor_choice,
                     false,
@@ -1219,7 +1221,10 @@ fn run_packed_with_order(
             *slot = Some(captured);
         }
     }
-    Ok((pack::assemble(tiles, graph, options, stats, work)?, folded))
+    Ok((
+        pack::assemble(tiles, graph, options, stats, Some(&g.component_cache), work)?,
+        folded,
+    ))
 }
 
 fn solve_component(

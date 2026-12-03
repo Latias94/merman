@@ -209,6 +209,7 @@ fn owned_root_import_moves_ids_and_matches_borrowed_import_at_the_work_boundary(
         .unwrap();
         assert_eq!(exact.charged, required);
         assert_eq!(exact.check_calls, work.check_calls);
+        assert_eq!(owned.segment_origins.take(), Some(Vec::new()));
         assert_eq!(owned, borrowed);
         assert_eq!(owned.layerless_nodes[0].id.as_ptr(), node_id);
         let edge = &owned.edges[1];

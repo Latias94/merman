@@ -345,7 +345,8 @@ fn import_graph_with_random_seed_authority_and_probe(
         materialize_scoped_edge_segments(&index, segments, input.options.merge_edges, scoped_work);
     let mut port_index = ImportPortIndex::new(port_probe);
 
-    let mut root = if matches!(input, Cow::Owned(_))
+    let shared_segment_ids = matches!(input, Cow::Owned(_));
+    let mut root = if shared_segment_ids
         && index.root_children.len() == input.nodes.len()
         && index.graph_reference_domains == 1
     {
@@ -359,6 +360,7 @@ fn import_graph_with_random_seed_authority_and_probe(
             id, nodes, edges, ..
         } = input.into_owned();
         let mut root = new_import_root(id, options, random_seed_authority, root_scope);
+        root.segment_origins = Some(Vec::new());
         import_owned_root_items(nodes, edges, endpoints, &mut root, &mut port_index)?;
         root
     } else {
@@ -368,6 +370,7 @@ fn import_graph_with_random_seed_authority_and_probe(
             random_seed_authority,
             root_scope.clone(),
         );
+        root.segment_origins = shared_segment_ids.then(Vec::new);
         if root.options.hierarchy_handling == HierarchyHandling::IncludeChildren {
             import_hierarchical_graph(
                 &index,
@@ -911,6 +914,8 @@ fn import_hierarchical_graph(
                     random_seed_authority,
                     nested_scope.clone(),
                 );
+                nested_graph.segment_origins =
+                    parent_graph.segment_origins.is_some().then(Vec::new);
                 nested_graph.parent_node_id = Some(node.id.clone());
                 apply_graph_padding_from_options(&mut nested_graph);
                 apply_inside_node_label_padding(&mut nested_graph, node);

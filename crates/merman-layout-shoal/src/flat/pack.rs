@@ -1,6 +1,6 @@
 //! Translate complete components together, including middle/terminal labels and fixed-side detours.
 
-use super::component_cache::ReusedLayout;
+use super::component_cache::{ComponentCache, ReusedLayout};
 use super::route_scene::marker_footprints;
 use super::*;
 use crate::geom::Bounds;
@@ -216,11 +216,11 @@ impl Tile {
         })
     }
 
-    pub(super) fn reused(ids: Vec<u32>, cached: ReusedLayout) -> Self {
+    pub(super) fn reused(ids: Vec<u32>, cached: ReusedLayout, bounds: Rect) -> Self {
         Self {
             ids,
             ranks: Vec::new(),
-            bounds: cached.geometry.bounds,
+            bounds,
             drawing: TileDrawing::Shared(cached),
             x_outsets: [0.0; 2],
         }
@@ -517,6 +517,7 @@ pub(super) fn assemble(
     graph: &Graph,
     options: &Options,
     stats: LayoutStats,
+    cache: Option<&ComponentCache>,
     work: &mut Work<'_>,
 ) -> LayoutResult<LayoutOutput> {
     let gap = options.spacing.component;
@@ -603,6 +604,11 @@ pub(super) fn assemble(
             x: (x - origin.x) + at.x,
             y: (y - origin.y) + at.y,
         };
+        let cached_geometry = |reused: &ReusedLayout| {
+            cache
+                .expect("shared tiles require a cache")
+                .geometry(reused.geometry)
+        };
         match &mut tile.drawing {
             TileDrawing::Owned(drawing) => {
                 drawing.transform(Direction::Down, origin, at);
@@ -615,7 +621,8 @@ pub(super) fn assemble(
                 }
             }
             TileDrawing::Shared(reused) => {
-                for (&id, node) in tile.ids.iter().zip(&reused.geometry.nodes) {
+                let geometry = cached_geometry(reused);
+                for (&id, node) in tile.ids.iter().zip(&geometry.nodes) {
                     let rect = node.rect;
                     let far = shift(rect.x + rect.width, rect.y + rect.height);
                     let near = shift(rect.x, rect.y);
@@ -662,11 +669,11 @@ pub(super) fn assemble(
                 }
             }
             TileDrawing::Shared(reused) => {
-                for (id, edge) in reused.edge_ids.into_iter().zip(&reused.geometry.edges) {
+                let geometry = cached_geometry(&reused);
+                for ((id, mut points), edge) in reused.edges.into_iter().zip(&geometry.edges) {
                     work.visit(1)?;
-                    let saved = &reused.geometry.points[edge.points.clone()];
+                    let saved = &geometry.points[edge.points.clone()];
                     work.charge(saved.len())?;
-                    let mut points = reserved(saved.len())?;
                     for chunk in saved.chunks(128) {
                         work.check()?;
                         points.extend(chunk.iter().map(|&point| {
@@ -826,7 +833,15 @@ mod tests {
                 ),
                 tile(vec![2], vec![neighbor], Vec::new()),
             ];
-            assemble(tiles, graph, options, LayoutStats::default(), &mut work).unwrap()
+            assemble(
+                tiles,
+                graph,
+                options,
+                LayoutStats::default(),
+                None,
+                &mut work,
+            )
+            .unwrap()
         };
 
         let mut options = Options {
@@ -989,7 +1004,15 @@ mod tests {
                 x_outsets: [0.0; 2],
             });
         }
-        let out = assemble(tiles, &graph, &options, LayoutStats::default(), &mut work).unwrap();
+        let out = assemble(
+            tiles,
+            &graph,
+            &options,
+            LayoutStats::default(),
+            None,
+            &mut work,
+        )
+        .unwrap();
         assert!(out.nodes.windows(2).all(|pair| pair[0].x < pair[1].x));
         assert!(
             out.nodes

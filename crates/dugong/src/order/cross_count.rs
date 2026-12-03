@@ -221,7 +221,7 @@ where
         return Ok(0.0);
     }
 
-    charge_nonzero(work_control, south.len())?;
+    charge_nonzero(work_control, checked_mul(south.len(), 2)?)?;
     let CrossCountScratch {
         south_pos,
         tree,
@@ -392,7 +392,7 @@ mod tests {
                 .to_vec(),
         ];
         let mut exact = RecordingWorkControl {
-            max: 32,
+            max: 35,
             ..Default::default()
         };
         let mut scratch = CrossCountScratch::default();
@@ -401,17 +401,17 @@ mod tests {
             cross_count_ix_controlled(&graph, &layering, &mut scratch, &mut exact).unwrap();
 
         assert_eq!(crossing_count.value, 15.0);
-        assert_eq!(exact.used, 32);
+        assert_eq!(exact.used, 35);
 
         let mut below = RecordingWorkControl {
-            max: 31,
+            max: 34,
             ..Default::default()
         };
         assert_eq!(
             cross_count_ix_controlled(&graph, &layering, &mut scratch, &mut below),
             Err(WorkError::Interrupted)
         );
-        assert_eq!(below.used, 28);
+        assert_eq!(below.used, 31);
     }
 
     #[test]
@@ -440,19 +440,22 @@ mod tests {
         });
         let mut scratch = CrossCountScratch::default();
 
-        for max in [56, 55, 56] {
+        for max in [63, 62, 63] {
             let mut work = RecordingWorkControl {
                 max,
                 ..Default::default()
             };
             let result = cross_count_ix_controlled(&graph, &layering, &mut scratch, &mut work);
-            assert_eq!(work.attempted, [2, 5, 15, 1, 2, 2, 10, 2, 3, 5, 2, 3, 1, 3]);
-            if max == 56 {
+            assert_eq!(
+                work.attempted,
+                [2, 10, 15, 1, 2, 2, 10, 4, 3, 5, 2, 3, 1, 3]
+            );
+            if max == 63 {
                 assert_eq!(result.unwrap().value, 35.0);
-                assert_eq!(work.used, 56);
+                assert_eq!(work.used, 63);
             } else {
                 assert_eq!(result, Err(WorkError::Interrupted));
-                assert_eq!(work.used, 53);
+                assert_eq!(work.used, 60);
             }
         }
     }

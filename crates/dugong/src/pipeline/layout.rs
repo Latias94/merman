@@ -5,8 +5,6 @@
 
 use rustc_hash::FxHashSet;
 
-#[cfg(test)]
-use crate::DummyEdge;
 use crate::graphlib;
 use crate::graphlib::{EdgeIx, NodeIx};
 use crate::work::{
@@ -646,13 +644,7 @@ fn run_layout(
 
     // Finish every label-rank writeback before the single graph-wide proxy retirement pass.
     charge_graph_scan(g, work_control)?;
-    for &(proxy_ix, edge_ix) in &edge_proxy_nodes {
-        let rank = g.node_label_by_ix(proxy_ix).and_then(|node| node.rank);
-        if let Some(edge) = g.edge_label_mut_by_ix(edge_ix) {
-            edge.label_rank = rank;
-        }
-    }
-    g.remove_nodes_by_ix(edge_proxy_nodes.into_iter().map(|(ix, _)| ix));
+    retire_edge_label_proxies(g, &edge_proxy_nodes);
 
     assign_rank_min_max(g, work_control, tiny_simple_chain)?;
 
@@ -779,7 +771,9 @@ fn run_layout(
         max_x = max_x.max(x + n.width / 2.0);
         max_y = max_y.max(y + n.height / 2.0);
     });
-    for (_, _, _, lbl) in g.edge_slots() {
+    let mut live_edges = try_vec_with_capacity(g.edge_count())?;
+    for (ix, _, _, lbl) in g.edge_slots() {
+        live_edges.push(ix);
         translation_edge_work = translation_edge_work.and_then(|total| {
             total
                 .checked_add(1)
@@ -831,7 +825,8 @@ fn run_layout(
                 n.y = Some(y + dy);
             }
         });
-        for lbl in g.edge_labels_mut() {
+        for &ix in &live_edges {
+            let lbl = g.edge_label_mut_by_ix(ix).expect("live route edge");
             for p in &mut lbl.points {
                 p.x += dx;
                 p.y += dy;
@@ -849,7 +844,7 @@ fn run_layout(
     // Match Dagre's `assignNodeIntersects`: preserve normalized internal points exactly, or aim
     // directly at the opposite node center when normalization produced none.
     work_control.charge(edge_route_materialization_work)?;
-    for ix in 0..g.edge_slot_count() {
+    for ix in live_edges {
         let Some((tail, head)) = g.edge_endpoints_by_ix(ix) else {
             continue;
         };
@@ -1065,75 +1060,17 @@ fn remove_empty_ranks_work_units(
 }
 
 /// Writes proxy ranks back before retiring every proxy through one graph-wide removal pass.
-///
-/// Generated proxies retain the upstream writeback order. Caller-provided defensive leftovers are
-/// processed afterwards in stable node order, matching the former two-loop behavior when multiple
-/// proxies target the same edge.
-#[cfg(test)]
-fn remove_edge_label_proxies_with<F>(
+fn retire_edge_label_proxies(
     g: &mut graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>,
-    mut generated_proxy_ids: Vec<String>,
-    retire_batch: F,
-) -> usize
-where
-    F: FnOnce(&mut graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>, &[String]) -> usize,
-{
-    for id in &generated_proxy_ids {
-        write_edge_label_proxy_rank(g, id);
-    }
-
-    let leftover_ids = {
-        let generated_ids: FxHashSet<&str> =
-            generated_proxy_ids.iter().map(String::as_str).collect();
-        let mut leftovers = Vec::new();
-        g.for_each_node(|id, node| {
-            if node.dummy == Some(DummyKind::EdgeProxy) && !generated_ids.contains(id) {
-                leftovers.push(id.to_string());
-            }
-        });
-        leftovers
-    };
-
-    for id in &leftover_ids {
-        write_edge_label_proxy_rank(g, id);
-    }
-    generated_proxy_ids.extend(leftover_ids);
-
-    if generated_proxy_ids.is_empty() {
-        return 0;
-    }
-
-    retire_batch(g, &generated_proxy_ids)
-}
-
-#[cfg(test)]
-fn remove_nodes_batch(
-    g: &mut graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>,
-    ids: &[String],
+    proxies: &[(NodeIx, EdgeIx)],
 ) -> usize {
-    g.remove_nodes(ids.iter().map(String::as_str))
-}
-
-#[cfg(test)]
-fn write_edge_label_proxy_rank(
-    g: &mut graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>,
-    id: &str,
-) {
-    let writeback = g.node(id).and_then(|node| {
-        if node.dummy != Some(DummyKind::EdgeProxy) {
-            return None;
+    for &(proxy, edge) in proxies {
+        let rank = g.node_label_by_ix(proxy).and_then(|node| node.rank);
+        if let Some(label) = g.edge_label_mut_by_ix(edge) {
+            label.label_rank = rank;
         }
-        let DummyEdge::RankProxy(key) = &node.dummy_edge else {
-            return None;
-        };
-        Some((key.as_ref().clone(), node.rank))
-    });
-    let Some((edge_obj, rank)) = writeback else {
-        return;
-    };
-    if let Some(label) = g.edge_mut_by_key(&edge_obj) {
-        label.label_rank = rank;
     }
+    g.remove_nodes_by_ix(proxies.iter().map(|&(proxy, _)| proxy))
 }
 
 /// Restore non-centered edge-label geometry after `makeSpaceForEdgeLabels` and normalization.
@@ -1656,14 +1593,13 @@ mod tests {
             Some(EdgeLabel::default()),
         );
 
-        let target = graphlib::EdgeKey::new("a", "b", Some("target"));
-        let generated_target = graphlib::EdgeKey::new("e", "f", Some("generated_target"));
+        let target = graph.edge_ix("a", "b", Some("target")).unwrap();
+        let generated_target = graph.edge_ix("e", "f", Some("generated_target")).unwrap();
         graph.set_node(
             "generated",
             NodeLabel {
                 rank: Some(4),
                 dummy: Some(DummyKind::EdgeProxy),
-                dummy_edge: DummyEdge::RankProxy(Box::new(target.clone())),
                 ..Default::default()
             },
         );
@@ -1672,7 +1608,6 @@ mod tests {
             NodeLabel {
                 rank: Some(6),
                 dummy: Some(DummyKind::EdgeProxy),
-                dummy_edge: DummyEdge::RankProxy(Box::new(generated_target)),
                 ..Default::default()
             },
         );
@@ -1681,7 +1616,6 @@ mod tests {
             NodeLabel {
                 rank: Some(5),
                 dummy: Some(DummyKind::Other),
-                dummy_edge: DummyEdge::RankProxy(Box::new(target.clone())),
                 ..Default::default()
             },
         );
@@ -1690,7 +1624,6 @@ mod tests {
             NodeLabel {
                 rank: Some(7),
                 dummy: Some(DummyKind::EdgeProxy),
-                dummy_edge: DummyEdge::RankProxy(Box::new(target)),
                 ..Default::default()
             },
         );
@@ -1703,23 +1636,17 @@ mod tests {
             },
         );
 
-        let mut retirement_passes = 0;
-        let removed = remove_edge_label_proxies_with(
-            &mut graph,
-            vec![
-                "generated".to_string(),
-                "generated_only".to_string(),
-                "missing_generated".to_string(),
-                "generated_non_proxy".to_string(),
-            ],
-            |graph, ids| {
-                retirement_passes += 1;
-                remove_nodes_batch(graph, ids)
-            },
-        );
+        let proxies = [
+            ("generated", target),
+            ("generated_only", generated_target),
+            ("generated_non_proxy", usize::MAX),
+            ("caller_proxy", target),
+            ("orphan_proxy", usize::MAX),
+        ]
+        .map(|(id, edge)| (graph.node_ix(id).unwrap(), edge));
+        let removed = retire_edge_label_proxies(&mut graph, &proxies);
 
         assert_eq!(removed, 5);
-        assert_eq!(retirement_passes, 1);
         for removed_id in [
             "generated",
             "generated_only",
@@ -1750,7 +1677,7 @@ mod tests {
         assert_eq!(
             graph.edge("a", "b", Some("target")).unwrap().label_rank,
             Some(7),
-            "the caller-provided leftover must keep the former last-write-wins order",
+            "proxies writing the same edge must retain last-write-wins order",
         );
         assert_eq!(
             graph
@@ -1775,30 +1702,42 @@ mod tests {
         let mut graph = test_graph();
         graph.set_node("keep", NodeLabel::default());
 
-        let mut retirement_passes = 0;
-        assert_eq!(
-            remove_edge_label_proxies_with(&mut graph, Vec::new(), |graph, ids| {
-                retirement_passes += 1;
-                remove_nodes_batch(graph, ids)
-            }),
-            0
-        );
-        assert_eq!(retirement_passes, 0);
+        assert_eq!(retire_edge_label_proxies(&mut graph, &[]), 0);
         assert!(graph.has_node("keep"));
+    }
+
+    #[test]
+    fn edge_label_proxy_retirement_skips_empty_edge_slots() {
+        let (mut graph, proxies) = proxy_curve_graph(2);
+        let target = proxies[0].1;
+        graph.set_edge_named("a", "b", Some("replacement"), Some(EdgeLabel::default()));
+        let replacement = graph.edge_ix("a", "b", Some("replacement")).unwrap();
+        assert!(graph.remove_edge("a", "b", Some("target")));
+        assert!(target < replacement && graph.edge_label_by_ix(target).is_none());
+
+        assert_eq!(
+            retire_edge_label_proxies(&mut graph, &[proxies[0], (proxies[1].0, replacement)]),
+            2
+        );
+        assert_eq!(
+            graph.edge_label_by_ix(replacement).unwrap().label_rank,
+            Some(1)
+        );
+        assert!(graph.edge_label_by_ix(target).is_none());
     }
 
     fn proxy_curve_graph(
         count: usize,
     ) -> (
         graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>,
-        Vec<String>,
+        Vec<(NodeIx, EdgeIx)>,
     ) {
         let mut graph = test_graph();
         graph.set_node("a", NodeLabel::default());
         graph.set_node("b", NodeLabel::default());
         graph.set_edge_named("a", "b", Some("target"), Some(EdgeLabel::default()));
-        let target = graphlib::EdgeKey::new("a", "b", Some("target"));
-        let mut ids = Vec::with_capacity(count);
+        let target = graph.edge_ix("a", "b", Some("target")).unwrap();
+        let mut proxies = Vec::with_capacity(count);
         for index in 0..count {
             let id = format!("proxy_{index}");
             graph.set_node(
@@ -1806,37 +1745,30 @@ mod tests {
                 NodeLabel {
                     rank: Some(i32::try_from(index).unwrap()),
                     dummy: Some(DummyKind::EdgeProxy),
-                    dummy_edge: DummyEdge::RankProxy(Box::new(target.clone())),
                     ..Default::default()
                 },
             );
-            ids.push(id);
+            proxies.push((graph.node_ix(&id).unwrap(), target));
         }
-        (graph, ids)
+        (graph, proxies)
     }
 
     #[test]
     fn edge_label_proxy_retirement_curve_reduces_live_removals_to_one_graph_pass() {
         for count in [1, 2, 4, 8, 16, 32, 64, 128] {
-            let (mut sequential, ids) = proxy_curve_graph(count);
+            let (mut sequential, proxies) = proxy_curve_graph(count);
             let mut sequential_removals = 0;
-            for id in &ids {
-                write_edge_label_proxy_rank(&mut sequential, id);
-                if sequential.remove_node(id) {
-                    sequential_removals += 1;
-                }
+            for (proxy, edge) in proxies {
+                let rank = sequential.node_label_by_ix(proxy).unwrap().rank;
+                sequential.edge_label_mut_by_ix(edge).unwrap().label_rank = rank;
+                sequential_removals += sequential.remove_nodes_by_ix([proxy]);
             }
 
-            let (mut batched, ids) = proxy_curve_graph(count);
-            let mut graph_passes = 0;
-            let removed = remove_edge_label_proxies_with(&mut batched, ids, |graph, ids| {
-                graph_passes += 1;
-                remove_nodes_batch(graph, ids)
-            });
+            let (mut batched, proxies) = proxy_curve_graph(count);
+            let removed = retire_edge_label_proxies(&mut batched, &proxies);
 
             assert_eq!(sequential_removals, count);
             assert_eq!(removed, count);
-            assert_eq!(graph_passes, 1);
             assert_eq!(batched.node_ids(), sequential.node_ids());
             assert_eq!(batched.edge_keys(), sequential.edge_keys());
             assert_eq!(

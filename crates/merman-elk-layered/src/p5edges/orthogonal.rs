@@ -545,6 +545,10 @@ impl HyperEdgeGraph {
             return self.create_initial_dependencies_all_pairs(thresholds);
         };
         let mut row = Vec::new();
+        if row.try_reserve(self.segments.len()).is_err() {
+            drop(candidates);
+            return self.create_initial_dependencies_all_pairs(thresholds);
+        }
         let mut critical = 0;
         for first in 0..self.segments.len() {
             candidates.collect_row(first, &mut row);

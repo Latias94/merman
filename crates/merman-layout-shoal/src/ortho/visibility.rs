@@ -9,7 +9,7 @@ use super::{OrthoSegment, project, sort, zero};
 use crate::geom::{Bvh, BvhEntry};
 use crate::model::{Axis, Point, Rect};
 use crate::work::{LayoutError, LayoutResult, Work, WorkError, push, reserved};
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::ops::ControlFlow::{Break, Continue};
 
 impl Bounds {
@@ -72,6 +72,7 @@ pub(super) struct Obstacles {
     rects: Bvh<Bounds>,
     seeds: Option<(Vec<Bounds>, usize)>,
     blocker_index: OnceCell<Bvh<Bounds>>,
+    queried_blockers: Cell<bool>,
     margin: f64,
 }
 
@@ -117,6 +118,7 @@ impl Obstacles {
             rects: Bvh::from_bounds(rects, work)?,
             seeds,
             blocker_index: OnceCell::new(),
+            queried_blockers: Cell::new(false),
             margin,
         })
     }
@@ -342,7 +344,7 @@ impl Obstacles {
     ) -> LayoutResult<bool> {
         let area = Bounds::between(start, end).pad(slack);
         let blockers = self.blockers();
-        if blockers.len() <= 8 {
+        if blockers.len() <= 8 || !self.queried_blockers.replace(true) {
             for &wall in blockers {
                 work.visit(1)?;
                 if area.overlaps(wall) {

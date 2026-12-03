@@ -979,7 +979,7 @@ pub(crate) fn run<T>(
         work.charge(1)?;
         let mut tiles = reserved(1)?;
         tiles.push(tile);
-        pack::assemble(tiles, graph, options, stats, work)?
+        pack::assemble(tiles, graph, options, stats, None, work)?
     };
     Ok((drawing, placement.shells, feedback))
 }

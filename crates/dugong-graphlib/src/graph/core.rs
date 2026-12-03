@@ -1310,7 +1310,10 @@ where
                     .node_id_by_ix(edge.w_ix)
                     .and_then(|id| copy.node_ix(id))
             {
-                copy.set_edge_by_ix(v_ix, w_ix, edge.name.clone(), edge.label.clone());
+                let ix = copy
+                    .set_edge_by_ix(v_ix, w_ix, edge.name.clone(), edge.label.clone())
+                    .expect("copied edge has live endpoints and compatible options");
+                copy.edge_key_by_ix(ix).expect("copied edge is live");
             }
         }
 

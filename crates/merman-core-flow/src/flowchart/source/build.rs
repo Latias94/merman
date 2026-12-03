@@ -39,12 +39,6 @@ impl<'ast> FlowchartBuildState<'ast> {
         ast: &'ast FlowchartAst<impl AsRef<str>>,
         control: &OperationControl,
     ) -> OperationControlResult<Result<()>> {
-        let edge_capacity = ast
-            .statements
-            .edge_count
-            .min(ast.statements.occurrences.len());
-        self.edges.reserve_exact(edge_capacity);
-        self.first_edge_indices.reserve(edge_capacity);
         for (visited, event) in ast.walk().enumerate() {
             if visited.is_multiple_of(128) {
                 control.checkpoint()?;
@@ -74,8 +68,10 @@ impl<'ast> FlowchartBuildState<'ast> {
                             }
                         }
                         self.reserve_group(to, true, control)?;
+                        control.checkpoint()?;
+                        let _ = self.edges.try_reserve(segment.edge_count());
                         for (edge_index, edge) in segment.edges(from, to).enumerate() {
-                            if edge_index % 128 == 0 {
+                            if edge_index != 0 && edge_index % 128 == 0 {
                                 control.checkpoint()?;
                             }
                             self.push_edge(edge);

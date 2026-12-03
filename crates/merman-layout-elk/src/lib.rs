@@ -287,34 +287,32 @@ fn layout_scopes(
         }
         let (input, segments, edge_metadata) =
             index.materialize_scope(scope, &arena, work_control)?;
-        let lgraph = source_port::import_owned_graph_at_seed_scope_and_segments_with_work_control(
-            input,
-            operation_seed,
-            &index.scopes[scope].seed_scope,
-            &segments,
-            work_control,
-        )
-        .map(OwnedLGraph::new)
-        .map_err(Error::SourceImport)?;
-        let (layout, size) = lgraph.project_with_shared_edge_ids(|lgraph| -> Result<_> {
-            if source_graph_requires_compound_pipeline(lgraph) {
-                source_port::execute_ported_compound_processors_with_work_control(
-                    lgraph,
-                    work_control,
-                )
+        let mut lgraph =
+            source_port::import_owned_graph_at_seed_scope_and_segments_with_work_control(
+                input,
+                operation_seed,
+                &index.scopes[scope].seed_scope,
+                &segments,
+                work_control,
+            )
+            .map(OwnedLGraph::new)
+            .map_err(Error::SourceImport)?;
+        if source_graph_requires_compound_pipeline(&lgraph) {
+            source_port::execute_ported_compound_processors_with_work_control(
+                &mut lgraph,
+                work_control,
+            )
+            .map_err(Error::SourcePipeline)?;
+        } else {
+            source_port::execute_ported_processors_with_work_control(&mut lgraph, work_control)
                 .map_err(Error::SourcePipeline)?;
-            } else {
-                source_port::execute_ported_processors_with_work_control(lgraph, work_control)
-                    .map_err(Error::SourcePipeline)?;
-            }
-            let export_work = output::source_graph_output_work_units(lgraph)?;
-            work_control.check(export_work)?;
-            work_control.charge(export_work)?;
-            Ok((
-                output::source_graph_to_layout_result(lgraph),
-                output::actual_source_graph_size(lgraph),
-            ))
-        })?;
+        }
+        let export_work = output::source_graph_output_work_units(&lgraph)?;
+        work_control.check(export_work)?;
+        work_control.charge(export_work)?;
+        let layout = output::source_graph_to_layout_result(&lgraph);
+        let size = output::actual_source_graph_size(&lgraph);
+        drop(lgraph);
         arena[scope] = Some(ScopeLayout {
             layout,
             size,

@@ -23,7 +23,8 @@ use merman_model::{
     MermaidConfig, OperationCancelled, OperationControl, OperationControlResult, SourceSpan,
 };
 use serde_json::{Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::hash::{BuildHasher, RandomState};
 
 mod presentation;
 
@@ -204,8 +205,10 @@ struct Parser<'a> {
     nodes: Vec<AgentflowNode>,
     node_index: HashMap<String, usize>,
     edges: Vec<AgentflowEdge>,
-    edge_index: HashMap<String, usize>,
-    edge_pair_counts: HashMap<(String, String), usize>,
+    edge_index: HashMap<u64, EdgeIdSlots>,
+    edge_id_hasher: RandomState,
+    edge_endpoints: HashMap<String, usize>,
+    edge_pair_counts: HashMap<(usize, usize), usize>,
     sub_graphs: Vec<AgentflowSubGraph>,
     sub_graph_index: HashMap<String, usize>,
     connectors: Vec<AgentflowConnector>,
@@ -217,6 +220,24 @@ struct Parser<'a> {
     in_frontmatter: bool,
     acc_title: Option<String>,
     acc_descr: Option<String>,
+}
+
+enum EdgeIdSlots {
+    One(usize),
+    Multiple(Vec<usize>),
+}
+
+impl EdgeIdSlots {
+    fn find(&self, id: &str, edges: &[AgentflowEdge]) -> Option<usize> {
+        let slots = match self {
+            Self::One(slot) => std::slice::from_ref(slot),
+            Self::Multiple(slots) => slots,
+        };
+        slots
+            .iter()
+            .copied()
+            .find(|&slot| edges[slot].id.as_deref() == Some(id))
+    }
 }
 
 impl<'a> Parser<'a> {
@@ -250,6 +271,8 @@ impl<'a> Parser<'a> {
             node_index: HashMap::new(),
             edges: Vec::new(),
             edge_index: HashMap::new(),
+            edge_id_hasher: RandomState::new(),
+            edge_endpoints: HashMap::new(),
             edge_pair_counts: HashMap::new(),
             sub_graphs: Vec::new(),
             sub_graph_index: HashMap::new(),
@@ -705,7 +728,7 @@ impl<'a> Parser<'a> {
             .or_insert_with(|| span_of(line_start, line, mapped_element.trim()));
         // The enclosing node group reduces metadata after parsing the next styled vertex.
         // AgentflowDB skips metadata counter increments for existing containers/connectors.
-        let edge_index = self.edge_index.get(&id).copied();
+        let edge_index = self.edge_slot(&id);
         let vertex_call = id != "connectors" && edge_index.is_none();
         let metadata_call = vertex_call
             && declaration.metadata_span.is_some()
@@ -914,26 +937,54 @@ impl<'a> Parser<'a> {
                 span,
             ));
         }
-        let count = self
-            .edge_pair_counts
-            .entry((edge.start.clone(), edge.end.clone()))
-            .or_default();
+        let start = self.intern_edge_endpoint(&edge.start);
+        let end = self.intern_edge_endpoint(&edge.end);
         edge.is_user_defined_id = edge
             .id
             .as_ref()
-            .is_some_and(|id| !self.edge_index.contains_key(id));
+            .is_some_and(|id| self.edge_slot(id).is_none());
+        let count = self.edge_pair_counts.entry((start, end)).or_default();
         if !edge.is_user_defined_id {
             let counter = if *count == 0 { 0 } else { *count + 1 };
             edge.id = Some(format!("L_{}_{}_{counter}", edge.start, edge.end));
         }
         *count += 1;
         let id = edge.id.as_ref().expect("edge id is assigned above");
-        self.edge_index
-            .entry(id.clone())
-            .or_insert(self.edges.len());
         presentation::add_edge(&mut self.authored, id, label_type);
+        let slot = self.edges.len();
+        match self.edge_index.entry(self.edge_id_hasher.hash_one(id)) {
+            Entry::Vacant(entry) => {
+                entry.insert(EdgeIdSlots::One(slot));
+            }
+            Entry::Occupied(mut entry) => {
+                let slots = entry.get_mut();
+                if slots.find(id, &self.edges).is_none() {
+                    match slots {
+                        EdgeIdSlots::One(first) => {
+                            *slots = EdgeIdSlots::Multiple(vec![*first, slot])
+                        }
+                        EdgeIdSlots::Multiple(collisions) => collisions.push(slot),
+                    }
+                }
+            }
+        }
         self.edges.push(edge);
         Ok(())
+    }
+
+    fn intern_edge_endpoint(&mut self, id: &str) -> usize {
+        if let Some(&index) = self.edge_endpoints.get(id) {
+            return index;
+        }
+        let index = self.edge_endpoints.len();
+        self.edge_endpoints.insert(id.to_owned(), index);
+        index
+    }
+
+    fn edge_slot(&self, id: &str) -> Option<usize> {
+        self.edge_index
+            .get(&self.edge_id_hasher.hash_one(id))?
+            .find(id, &self.edges)
     }
 
     fn record_vertex_call(&mut self, _id: &str) {
