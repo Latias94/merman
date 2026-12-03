@@ -44,7 +44,13 @@ pub(super) fn apply_subgraph_direction_overrides(
             continue;
         };
         resources.charge_layout_work(group.nodes.len())?;
-        let members = group_placement_members(graph, topology, group_index, resources)?;
+        let members = group_placement_members(
+            graph,
+            topology,
+            group_index,
+            context.side_constraints.followers(group_index),
+            resources,
+        )?;
         if members.len() < 2 {
             continue;
         }
@@ -639,7 +645,7 @@ mod tests {
         let mut planning_resources = unbounded_resources();
         let topology = GraphGroupTopology::try_new(&graph, &mut planning_resources)
             .expect("group topology should be valid");
-        let members = group_placement_members(&graph, &topology, 0, &mut planning_resources)
+        let members = group_placement_members(&graph, &topology, 0, &[], &mut planning_resources)
             .expect("group members should resolve");
 
         let mut measured_resources = unbounded_resources();
@@ -713,7 +719,7 @@ mod tests {
         let mut resources = unbounded_resources();
         let topology = GraphGroupTopology::try_new(&graph, &mut resources)
             .expect("nested group topology should be valid");
-        let members = group_placement_members(&graph, &topology, 2, &mut resources)
+        let members = group_placement_members(&graph, &topology, 2, &[], &mut resources)
             .expect("parent group members should resolve through endpoint ownership");
 
         let override_graph = build_group_override_graph(

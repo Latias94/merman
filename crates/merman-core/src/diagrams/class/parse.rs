@@ -452,7 +452,9 @@ fn collect_class_editor_facts_from_events(
             facts.mark_recovered();
         }
         match event.as_ref() {
-            Ok((start, token, end)) => collector.accept(token, *start, *end, &mut facts),
+            Ok((start, token, end)) => {
+                collector.accept(token, *start, *end, &mut facts, control)?
+            }
             Err(error) => {
                 facts.mark_recovered();
                 if let Some(expectation) = error.expectation {
@@ -524,7 +526,7 @@ pub(super) fn recover_interaction_action(
             .take_while(|ch| !matches!(ch, '\r' | '\n'))
             .all(|ch| {
                 #[cfg(test)]
-                CLASS_ACTION_RECOVERY_INSPECTIONS.update(|count| count + 1);
+                CLASS_ACTION_RECOVERY_INSPECTIONS.with(|count| count.set(count.get() + 1));
                 is_ecmascript_whitespace(ch)
             })
     {
@@ -610,7 +612,14 @@ impl<'a> ClassEditorFactCollector<'a> {
         }
     }
 
-    fn accept(&mut self, token: &Tok, start: usize, end: usize, facts: &mut EditorSemanticFacts) {
+    fn accept(
+        &mut self,
+        token: &Tok,
+        start: usize,
+        end: usize,
+        facts: &mut EditorSemanticFacts,
+        control: &OperationControl,
+    ) -> OperationControlResult<()> {
         match token {
             Tok::Newline => {
                 self.finish_line(line_content_end(self.code, start), facts);
@@ -733,7 +742,7 @@ impl<'a> ClassEditorFactCollector<'a> {
                         action_span.start,
                         action_span.end,
                     );
-                    return;
+                    return Ok(());
                 }
                 if self.interaction == Some(ClassInteractionKind::Click)
                     && self.expected_name.is_none()
@@ -756,7 +765,7 @@ impl<'a> ClassEditorFactCollector<'a> {
                             EditorSemanticKind::Function,
                         );
                     }
-                    return;
+                    return Ok(());
                 }
                 let symbol = ClassTokenSymbol {
                     name: name.clone(),
@@ -770,7 +779,7 @@ impl<'a> ClassEditorFactCollector<'a> {
                         "class annotation",
                         EditorSemanticKind::String,
                     );
-                    return;
+                    return Ok(());
                 }
 
                 if let Some(expected) = self.expected_name.take() {
@@ -804,9 +813,10 @@ impl<'a> ClassEditorFactCollector<'a> {
                         text,
                         SourceSpan::new(start, end),
                         "class css target",
-                    );
+                        control,
+                    )?;
                     self.expect_name_after(ExpectedClassName::CssClassReference, end);
-                    return;
+                    return Ok(());
                 }
 
                 if self.class_label_pending {
@@ -818,7 +828,7 @@ impl<'a> ClassEditorFactCollector<'a> {
                         "class display label",
                         EditorSemanticKind::String,
                     );
-                    return;
+                    return Ok(());
                 }
 
                 if self.note_text_pending {
@@ -830,7 +840,7 @@ impl<'a> ClassEditorFactCollector<'a> {
                         "class note",
                         EditorSemanticKind::String,
                     );
-                    return;
+                    return Ok(());
                 }
 
                 if self.pending_relation_source.is_some()
@@ -849,7 +859,7 @@ impl<'a> ClassEditorFactCollector<'a> {
                         "class relation multiplicity",
                         EditorSemanticKind::String,
                     );
-                    return;
+                    return Ok(());
                 }
 
                 if self.interaction == Some(ClassInteractionKind::CallbackStatement)
@@ -864,7 +874,7 @@ impl<'a> ClassEditorFactCollector<'a> {
                         "class callback",
                         EditorSemanticKind::Function,
                     );
-                    return;
+                    return Ok(());
                 }
 
                 if self.interaction.is_some() {
@@ -1008,6 +1018,7 @@ impl<'a> ClassEditorFactCollector<'a> {
                 self.expect_name(ExpectedClassName::InlineClassReference);
             }
         }
+        Ok(())
     }
 
     fn finish(&mut self, source_len: usize, facts: &mut EditorSemanticFacts) {
@@ -1330,19 +1341,18 @@ impl<'a> ClassEditorFactCollector<'a> {
         value: &str,
         span: SourceSpan,
         detail: &'static str,
-    ) {
+        control: &OperationControl,
+    ) -> OperationControlResult<()> {
         let body_start = if span.end >= span.start + value.len() + 2 {
             span.start + 1
         } else {
             span.start
         };
         let mut cursor = 0usize;
-        while cursor <= value.len() {
-            let next_comma = value[cursor..]
-                .find(',')
-                .map(|offset| cursor + offset)
-                .unwrap_or(value.len());
-            let part = &value[cursor..next_comma];
+        for (index, part) in value.split(',').enumerate() {
+            if index.is_multiple_of(128) {
+                control.checkpoint()?;
+            }
             let leading = part.len().saturating_sub(part.trim_start().len());
             let trailing = part.trim_end().len();
             if leading < trailing {
@@ -1360,11 +1370,9 @@ impl<'a> ClassEditorFactCollector<'a> {
                 ));
             }
 
-            if next_comma == value.len() {
-                break;
-            }
-            cursor = next_comma + 1;
+            cursor += part.len() + 1;
         }
+        Ok(())
     }
 
     fn push_member_symbol(&self, facts: &mut EditorSemanticFacts, member: &str, span: SourceSpan) {
@@ -1558,6 +1566,30 @@ fn class_label_member_selection(label: &str, span: SourceSpan) -> Option<(String
 #[cfg(test)]
 mod semantic_tests {
     use super::*;
+
+    #[cfg(feature = "editor-facts")]
+    #[test]
+    fn class_css_targets_checkpoint_inside_one_token() {
+        let targets = "A, ".repeat(300);
+        let code = format!("\"{targets}\"");
+        let collector = ClassEditorFactCollector::new(&code);
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(1);
+        let mut facts = EditorSemanticFacts::new();
+        assert!(
+            collector
+                .push_class_target_list_symbols(
+                    &mut facts,
+                    &targets,
+                    SourceSpan::new(0, code.len()),
+                    "class css target",
+                    &control,
+                )
+                .is_err()
+        );
+        assert_eq!(facts.symbols.len(), 128);
+        assert_eq!(facts.symbols[127].selection, SourceSpan::new(382, 383));
+    }
 
     fn metadata() -> crate::SemanticMetadata {
         crate::SemanticMetadata {

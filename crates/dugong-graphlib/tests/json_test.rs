@@ -1,8 +1,93 @@
 use dugong_graphlib::json::{
-    GraphJson, GraphJsonEdge, read, read_with_defaults, write, write_with_defaults,
+    GraphJson, GraphJsonEdge, GraphJsonNode, read, read_with_defaults, write, write_with_defaults,
 };
 use dugong_graphlib::{Graph, GraphOptions};
 use serde_json::json;
+
+fn compound_json(nodes: impl IntoIterator<Item = GraphJsonNode>) -> GraphJson {
+    GraphJson {
+        options: GraphOptions {
+            compound: true,
+            ..Default::default()
+        },
+        value: None,
+        nodes: nodes.into_iter().collect(),
+        edges: Vec::new(),
+    }
+}
+
+fn child_json(child: &str, parent: &str) -> GraphJsonNode {
+    GraphJsonNode {
+        v: child.into(),
+        value: None,
+        parent: Some(parent.into()),
+    }
+}
+
+#[test]
+fn json_read_rejects_parent_cycles() {
+    for nodes in [
+        vec![child_json("a", "a")],
+        vec![child_json("a", "b"), child_json("b", "a")],
+        vec![
+            child_json("a", "root"),
+            child_json("a", "b"),
+            child_json("b", "a"),
+        ],
+    ] {
+        let json = compound_json(nodes);
+        for error in [
+            read::<(), (), ()>(&json).err().expect("cyclic parents"),
+            read_with_defaults::<(), (), ()>(&json)
+                .err()
+                .expect("cyclic parents"),
+        ] {
+            assert_eq!(error.io_error_kind(), Some(std::io::ErrorKind::InvalidData));
+            assert!(error.to_string().contains("would create a cycle"));
+        }
+    }
+}
+
+#[test]
+fn json_read_batches_deep_parent_chains_in_creation_order() {
+    let ids: Vec<_> = (0..20_001).map(|index| format!("node-{index}")).collect();
+    let json = compound_json(ids.windows(2).map(|pair| child_json(&pair[1], &pair[0])));
+    let optional = read::<(), (), ()>(&json).unwrap();
+    let defaulted = read_with_defaults::<(), (), ()>(&json).unwrap();
+    let expected_order = [&ids[1], &ids[0]].into_iter().chain(&ids[2..]);
+    assert!(
+        optional
+            .nodes()
+            .eq(expected_order.clone().map(String::as_str))
+    );
+    assert!(defaulted.nodes().eq(expected_order.map(String::as_str)));
+    assert_eq!(optional.parent(&ids[0]), None);
+    assert_eq!(defaulted.parent(&ids[0]), None);
+    for pair in ids.windows(2) {
+        assert_eq!(optional.parent(&pair[1]), Some(pair[0].as_str()));
+        assert_eq!(defaulted.parent(&pair[1]), Some(pair[0].as_str()));
+    }
+}
+
+#[test]
+fn json_read_replays_repeated_parent_assignments() {
+    let json = compound_json([
+        child_json("a", "root"),
+        child_json("b", "root"),
+        child_json("a", "root"),
+        child_json("c", "other"),
+        child_json("c", "root"),
+    ]);
+    let optional = read::<(), (), ()>(&json).unwrap();
+    let defaulted = read_with_defaults::<(), (), ()>(&json).unwrap();
+
+    assert_eq!(optional.node_ids(), ["a", "root", "b", "c", "other"]);
+    assert_eq!(defaulted.node_ids(), optional.node_ids());
+    assert_eq!(optional.children("root"), ["b", "a", "c"]);
+    assert_eq!(defaulted.children("root"), optional.children("root"));
+    assert!(optional.children("other").is_empty());
+    assert!(defaulted.children("other").is_empty());
+}
 
 #[test]
 fn json_preserves_graph_options() {

@@ -17,7 +17,7 @@ pub(super) struct Property {
     pub value: Value,
     pub span: SourceSpan,
 }
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(super) struct Entity {
     pub id: String,
     pub label: Label,
@@ -31,6 +31,36 @@ pub(super) struct Entity {
     pub metadata: Vec<Property>,
     pub stereotype: Option<String>,
     pub classes: Vec<String>,
+}
+
+impl Entity {
+    pub fn clone_classes(&self, control: &OperationControl) -> OperationControlResult<Vec<String>> {
+        let mut classes = Vec::new();
+        for (index, class) in self.classes.iter().enumerate() {
+            if index.is_multiple_of(128) {
+                control.checkpoint()?;
+            }
+            classes.push(class.clone());
+        }
+        Ok(classes)
+    }
+
+    pub fn clone_controlled(&self, control: &OperationControl) -> OperationControlResult<Self> {
+        Ok(Self {
+            id: self.id.clone(),
+            label: self.label.clone(),
+            span: self.span,
+            full_span: self.full_span,
+            generated: self.generated,
+            declaration: self.declaration,
+            actor: self.actor,
+            shape: self.shape,
+            parent: self.parent.clone(),
+            metadata: self.metadata.clone(),
+            stereotype: self.stereotype.clone(),
+            classes: self.clone_classes(control)?,
+        })
+    }
 }
 #[derive(Debug)]
 pub(super) struct Boundary {
@@ -61,6 +91,11 @@ pub(super) struct ClassAssignment {
     pub classes: Vec<String>,
 }
 #[derive(Debug)]
+pub(super) struct ClassDefinition {
+    pub names: Vec<(String, SourceSpan)>,
+    pub styles: Vec<String>,
+}
+#[derive(Debug)]
 pub(super) struct StyleAssignment {
     pub target: String,
     pub span: SourceSpan,
@@ -81,7 +116,7 @@ pub(super) struct Draft {
     pub metadata: Vec<Assignment>,
     pub classes: Vec<ClassAssignment>,
     pub styles: Vec<StyleAssignment>,
-    pub class_defs: Vec<UsecaseClassDef>,
+    pub class_defs: Vec<ClassDefinition>,
     pub notes: Vec<Note>,
     pub direction: Option<String>,
     pub acc_title: Option<String>,
@@ -99,6 +134,7 @@ pub(super) struct Parser<'a> {
     observer: Option<&'a mut dyn UsecaseEditorObserver>,
     pub draft: Draft,
     anonymous: usize,
+    expansion_budget: ExpansionBudget,
 }
 
 impl<'a> Parser<'a> {
@@ -132,6 +168,7 @@ impl<'a> Parser<'a> {
             observer,
             draft: Draft::default(),
             anonymous: 0,
+            expansion_budget: ExpansionBudget::default(),
         }
     }
     pub fn parse(&mut self) -> OperationControlResult<PResult<()>> {
@@ -444,6 +481,11 @@ impl<'a> Parser<'a> {
             None
         };
         let classes = self.class_suffix()?;
+        let parent = parent.filter(|parent| !parent.is_empty());
+        if let Some(parent) = parent {
+            self.expansion_budget
+                .admit(1, parent.len(), "Usecase boundary expansion", span)?;
+        }
         Ok(Entity {
             id,
             label,
@@ -453,9 +495,7 @@ impl<'a> Parser<'a> {
             declaration: actor || shape.is_some() || has_metadata || stereotype.is_some(),
             actor,
             shape,
-            parent: parent
-                .filter(|parent| !parent.is_empty())
-                .map(str::to_owned),
+            parent: parent.map(str::to_owned),
             metadata,
             stereotype,
             classes,
@@ -534,7 +574,16 @@ impl<'a> Parser<'a> {
             return Ok(classes);
         }
         loop {
+            if classes.len().is_multiple_of(128) {
+                self.checkpoint()?;
+            }
             let token = self.expect(K::Identifier)?;
+            self.expansion_budget.admit(
+                1,
+                token.span.end - token.span.start,
+                "Usecase inline class expansion",
+                token.span,
+            )?;
             classes.push(self.text(&token).to_string());
             #[cfg(feature = "editor-facts")]
             if let Some(observer) = self.observer.as_deref_mut() {
@@ -745,7 +794,10 @@ impl<'a> Parser<'a> {
             #[cfg(feature = "editor-facts")]
             self.record_entity(entity);
             if entity.declaration {
-                self.draft.entities.push(entity.clone());
+                let entity = entity
+                    .clone_controlled(self.control)
+                    .map_err(|_| ParseIssue::new("Operation cancelled", entity.span))?;
+                self.draft.entities.push(entity);
             }
         }
         let edge = UsecaseRelationship {
@@ -806,7 +858,13 @@ impl<'a> Parser<'a> {
         let offset = opening.span.start + raw.len() - rest.len();
         let span = SourceSpan::new(offset, offset + len);
         let literal = self.expect(K::JsonObjectLiteral)?;
-        let parsed_json = super::ordered_json::parse(self.text(&literal), literal.span.start)?;
+        let parsed_json = super::ordered_json::parse(
+            literal.text(self.source),
+            literal.span.start,
+            self.control,
+            &mut self.expansion_budget,
+        )
+        .map_err(|_| ParseIssue::new("Operation cancelled", literal.span))??;
         let classes = self.class_suffix()?;
         #[cfg(feature = "editor-facts")]
         if let Some(observer) = self.observer.as_deref_mut() {
@@ -836,15 +894,22 @@ impl<'a> Parser<'a> {
     fn identifier_list(&mut self) -> PResult<Vec<Token>> {
         let mut tokens = vec![self.expect(K::Identifier)?];
         while self.eat(K::Comma) {
+            if tokens.len().is_multiple_of(128) {
+                self.checkpoint()?;
+            }
             tokens.push(self.expect(K::Identifier)?);
         }
         Ok(tokens)
     }
     fn class_def(&mut self) -> PResult<()> {
         self.take();
-        let names = self.identifier_list()?;
+        let tokens = self.identifier_list()?;
         let styles = self.styles()?;
-        for token in names {
+        let mut names = Vec::with_capacity(tokens.len());
+        for (index, token) in tokens.into_iter().enumerate() {
+            if index.is_multiple_of(128) {
+                self.checkpoint()?;
+            }
             #[cfg(feature = "editor-facts")]
             if let Some(observer) = self.observer.as_deref_mut() {
                 observer.record(UsecaseOccurrence {
@@ -856,11 +921,11 @@ impl<'a> Parser<'a> {
                     selection: token.span,
                 });
             }
-            self.draft.class_defs.push(UsecaseClassDef {
-                id: self.text(&token).to_string(),
-                styles: styles.clone(),
-            });
+            names.push((self.text(&token).to_string(), token.span));
         }
+        self.draft
+            .class_defs
+            .push(ClassDefinition { names, styles });
         self.line_end()
     }
     fn class_assignment(&mut self) -> PResult<()> {
@@ -868,15 +933,21 @@ impl<'a> Parser<'a> {
         let tokens = self.identifier_list()?;
         let names = self.identifier_list()?;
         let mut targets = Vec::new();
-        for token in tokens {
+        for (index, token) in tokens.into_iter().enumerate() {
+            if index.is_multiple_of(128) {
+                self.checkpoint()?;
+            }
             #[cfg(feature = "editor-facts")]
             self.reference(self.text(&token), token.span, false);
             targets.push((self.text(&token).to_string(), token.span));
         }
-        let classes = names
-            .iter()
-            .map(|token| self.text(token).to_string())
-            .collect();
+        let mut classes = Vec::with_capacity(names.len());
+        for (index, token) in names.into_iter().enumerate() {
+            if index.is_multiple_of(128) {
+                self.checkpoint()?;
+            }
+            classes.push(self.text(&token).to_string());
+        }
         self.draft
             .classes
             .push(ClassAssignment { targets, classes });
@@ -898,6 +969,9 @@ impl<'a> Parser<'a> {
     fn styles(&mut self) -> PResult<Vec<String>> {
         let mut styles = Vec::new();
         loop {
+            if styles.len().is_multiple_of(128) {
+                self.checkpoint()?;
+            }
             let token = self.take();
             let start = token.span.start;
             if token.kind == K::MarkerlessSolid {

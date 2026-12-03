@@ -440,6 +440,21 @@ function jsonStringFieldLimitError(label, maxUtf8Bytes) {
   );
 }
 
+const UNBOUNDED_JSON_STRING_LIMITS = Object.freeze({
+  max_string_utf8_bytes: Infinity,
+});
+
+export function addJsonEnvelopeBytes(budget, bytes) {
+  addJsonWireBytes(budget, bytes);
+}
+
+export function addJsonEnvelopeStringBytes(value, label, budget) {
+  if (value.length > budget.max - budget.used - 2) {
+    throw utf8WireLimitError(budget.label, budget.max);
+  }
+  addJsonStringWireBytes(value, label, UNBOUNDED_JSON_STRING_LIMITS, budget);
+}
+
 function addJsonWireBytes(budget, bytes) {
   if (bytes > budget.max - budget.used) {
     throw new MermanInvalidTransportError(
@@ -447,6 +462,19 @@ function addJsonWireBytes(budget, bytes) {
     );
   }
   budget.used += bytes;
+}
+
+export function assertOperationSignal(signal) {
+  if (signal === undefined) return;
+  if (
+    signal === null ||
+    typeof signal !== "object" ||
+    !("aborted" in signal) ||
+    typeof signal.addEventListener !== "function" ||
+    typeof signal.removeEventListener !== "function"
+  ) {
+    throw new TypeError("operation signal must be an AbortSignal.");
+  }
 }
 
 export function assertUtf8Field(value, label, maxUtf8Bytes) {

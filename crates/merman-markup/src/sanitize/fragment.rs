@@ -387,6 +387,9 @@ impl Builder<'_> {
         if parent == NONE || !self.charge_parse_work(1) {
             return;
         }
+        if before != NONE && self.state.borrow().nodes[before].parent != parent {
+            return;
+        }
         let child = match child {
             NodeOrText::AppendNode(child) => child.index,
             NodeOrText::AppendText(text) => {
@@ -417,10 +420,13 @@ impl Builder<'_> {
                 self.allocate(Kind::Text(text), bytes)
             }
         };
-        if child == NONE || self.failed() {
+        if child == NONE || child == before || self.failed() {
             return;
         }
         let mut state = self.state.borrow_mut();
+        if is_ancestor(&state.nodes, child, parent) {
+            return;
+        }
         detach(&mut state.nodes, child);
         let previous = if before == NONE {
             state.nodes[parent].last
@@ -441,6 +447,26 @@ impl Builder<'_> {
             state.nodes[before].prev = child;
         }
     }
+}
+
+fn is_ancestor(nodes: &[Node], candidate: usize, mut target: usize) -> bool {
+    if candidate == target {
+        return true;
+    }
+    let template = nodes[candidate].template;
+    if nodes[candidate].first == NONE && template == NONE {
+        return false;
+    }
+    for _ in 0..nodes.len() {
+        if target == NONE {
+            return false;
+        }
+        if target == candidate || (template != NONE && target == template) {
+            return true;
+        }
+        target = nodes[target].parent;
+    }
+    true
 }
 
 fn detach(nodes: &mut [Node], index: usize) {
@@ -615,7 +641,11 @@ impl TreeSink for Builder<'_> {
         }
     }
     fn reparent_children(&self, node: &Handle, parent: &Handle) {
-        if self.failed() || node.index == NONE || parent.index == NONE {
+        if self.failed()
+            || node.index == NONE
+            || parent.index == NONE
+            || is_ancestor(&self.state.borrow().nodes, node.index, parent.index)
+        {
             return;
         }
         loop {
@@ -628,7 +658,7 @@ impl TreeSink for Builder<'_> {
                 NONE,
                 NodeOrText::AppendNode(handle(child, container_name())),
             );
-            if self.failed() {
+            if self.failed() || self.state.borrow().nodes[node.index].first == child {
                 break;
             }
         }
@@ -1334,5 +1364,295 @@ mod tests {
         assert!(stopping.stopped.get());
         assert_eq!((state.nodes.len(), state.total_parse_work), before);
         assert!(state.failed);
+    }
+
+    #[test]
+    fn builder_insert_guards_self_sibling_and_self_parent_cycles() {
+        let output_sink = super::super::STRING_SINK;
+        let adapter = ParseAdapter {
+            sink: &output_sink,
+            error: RefCell::new(None),
+        };
+        let builder = Builder {
+            state: RefCell::new(State {
+                nodes: vec![Node::new(Kind::Container)],
+                retained: std::mem::size_of::<Node>(),
+                failed: false,
+                merged_attribute_names: HashMap::new(),
+                parse_work: 0,
+                total_parse_work: 0,
+                parse_work_limit: None,
+            }),
+            sink: &adapter,
+            input_bytes: 64,
+        };
+
+        let root = builder.get_document();
+        let a = builder.create_element(
+            QualName::new(None, ns!(html), LocalName::from("b")),
+            Vec::new(),
+            ElementFlags::default(),
+        );
+        let b = builder.create_element(
+            QualName::new(None, ns!(html), LocalName::from("i")),
+            Vec::new(),
+            ElementFlags::default(),
+        );
+        builder.append(&a, NodeOrText::AppendText(StrTendril::from_slice("A")));
+        builder.append(&b, NodeOrText::AppendText(StrTendril::from_slice("B")));
+        builder.append(&root, NodeOrText::AppendNode(a.clone()));
+        builder.append(&root, NodeOrText::AppendNode(b.clone()));
+
+        let text_a = builder.state.borrow().nodes[a.index].first;
+        let text_b = builder.state.borrow().nodes[b.index].first;
+
+        // `child == before` (both first and last siblings) must be a no-op without detaching or
+        // forming a self-link `nodes[child].next == child`.
+        builder.insert(root.index, a.index, NodeOrText::AppendNode(a.clone()));
+        builder.insert(root.index, b.index, NodeOrText::AppendNode(b.clone()));
+
+        // `child == parent` (with NONE or sibling `before`, and on root) must be a no-op without
+        // detaching or linking a node as its own child.
+        builder.insert(a.index, NONE, NodeOrText::AppendNode(a.clone()));
+        builder.insert(a.index, b.index, NodeOrText::AppendNode(a.clone()));
+        builder.insert(root.index, NONE, NodeOrText::AppendNode(root.clone()));
+
+        // Reparenting onto self or onto an existing direct child must also terminate cleanly.
+        builder.reparent_children(&a, &a);
+        builder.reparent_children(&root, &a);
+
+        let mut state = builder.state.into_inner();
+        assert!(!state.failed);
+        assert_eq!(state.nodes[root.index].parent, NONE);
+        assert_eq!(state.nodes[root.index].first, a.index);
+        assert_eq!(state.nodes[root.index].last, b.index);
+
+        assert_eq!(state.nodes[a.index].parent, root.index);
+        assert_eq!(state.nodes[a.index].prev, NONE);
+        assert_eq!(state.nodes[a.index].next, b.index);
+        assert_eq!(state.nodes[a.index].first, text_a);
+        assert_eq!(state.nodes[a.index].last, text_a);
+
+        assert_eq!(state.nodes[b.index].parent, root.index);
+        assert_eq!(state.nodes[b.index].prev, a.index);
+        assert_eq!(state.nodes[b.index].next, NONE);
+        assert_eq!(state.nodes[b.index].first, text_b);
+        assert_eq!(state.nodes[b.index].last, text_b);
+
+        assert_eq!(
+            serialize(&mut state.nodes, root.index, None, &adapter, Output::Html).unwrap(),
+            "<b>A</b><i>B</i>"
+        );
+        assert_eq!(
+            serialize(&mut state.nodes, root.index, None, &adapter, Output::Xhtml).unwrap(),
+            "<b>A</b><i>B</i>"
+        );
+    }
+
+    #[test]
+    fn builder_insert_rejects_detached_and_foreign_before_siblings() {
+        let output_sink = super::super::STRING_SINK;
+        let adapter = ParseAdapter {
+            sink: &output_sink,
+            error: RefCell::new(None),
+        };
+        let builder = Builder {
+            state: RefCell::new(State {
+                nodes: vec![Node::new(Kind::Container)],
+                retained: std::mem::size_of::<Node>(),
+                failed: false,
+                merged_attribute_names: HashMap::new(),
+                parse_work: 0,
+                total_parse_work: 0,
+                parse_work_limit: None,
+            }),
+            sink: &adapter,
+            input_bytes: 128,
+        };
+
+        let root = builder.get_document();
+        let a = builder.create_element(
+            QualName::new(None, ns!(html), LocalName::from("div")),
+            Vec::new(),
+            ElementFlags::default(),
+        );
+        let b = builder.create_element(
+            QualName::new(None, ns!(html), LocalName::from("p")),
+            Vec::new(),
+            ElementFlags::default(),
+        );
+        let inner = builder.create_element(
+            QualName::new(None, ns!(html), LocalName::from("span")),
+            Vec::new(),
+            ElementFlags::default(),
+        );
+        let orphan = builder.create_element(
+            QualName::new(None, ns!(html), LocalName::from("em")),
+            Vec::new(),
+            ElementFlags::default(),
+        );
+        let extra = builder.create_element(
+            QualName::new(None, ns!(html), LocalName::from("b")),
+            Vec::new(),
+            ElementFlags::default(),
+        );
+
+        builder.append(&a, NodeOrText::AppendText(StrTendril::from_slice("A")));
+        builder.append(&inner, NodeOrText::AppendText(StrTendril::from_slice("I")));
+        builder.append(&a, NodeOrText::AppendNode(inner.clone()));
+        builder.append(&b, NodeOrText::AppendText(StrTendril::from_slice("B")));
+        builder.append(&root, NodeOrText::AppendNode(a.clone()));
+        builder.append(&root, NodeOrText::AppendNode(b.clone()));
+
+        let nodes_before = builder.state.borrow().nodes.len();
+
+        // Detached `before` handle must not mutate `root` or allocate text.
+        builder.insert(
+            root.index,
+            orphan.index,
+            NodeOrText::AppendNode(extra.clone()),
+        );
+        builder.insert(
+            root.index,
+            orphan.index,
+            NodeOrText::AppendText(StrTendril::from_slice("X")),
+        );
+
+        // Foreign-parent `before` handle (`inner` belongs to `a`, not `b`) must neither coalesce
+        // text into `a`'s preceding text node nor attach `extra` across parents.
+        builder.insert(
+            b.index,
+            inner.index,
+            NodeOrText::AppendText(StrTendril::from_slice("Y")),
+        );
+        builder.insert(b.index, inner.index, NodeOrText::AppendNode(extra.clone()));
+
+        let mut state = builder.state.into_inner();
+        assert!(!state.failed);
+        assert_eq!(state.nodes.len(), nodes_before);
+        assert_eq!(state.nodes[orphan.index].parent, NONE);
+        assert_eq!(state.nodes[orphan.index].prev, NONE);
+        assert_eq!(state.nodes[orphan.index].next, NONE);
+        assert_eq!(state.nodes[extra.index].parent, NONE);
+        assert_eq!(state.nodes[inner.index].parent, a.index);
+        assert_eq!(
+            serialize(&mut state.nodes, root.index, None, &adapter, Output::Html).unwrap(),
+            "<div>A<span>I</span></div><p>B</p>"
+        );
+    }
+
+    #[test]
+    fn builder_insert_and_reparent_guard_multi_hop_and_template_ancestors() {
+        let output_sink = super::super::STRING_SINK;
+        let adapter = ParseAdapter {
+            sink: &output_sink,
+            error: RefCell::new(None),
+        };
+        let builder = Builder {
+            state: RefCell::new(State {
+                nodes: vec![Node::new(Kind::Container)],
+                retained: std::mem::size_of::<Node>(),
+                failed: false,
+                merged_attribute_names: HashMap::new(),
+                parse_work: 0,
+                total_parse_work: 0,
+                parse_work_limit: None,
+            }),
+            sink: &adapter,
+            input_bytes: 256,
+        };
+
+        let root = builder.get_document();
+        let a = builder.create_element(
+            QualName::new(None, ns!(html), LocalName::from("div")),
+            Vec::new(),
+            ElementFlags::default(),
+        );
+        let grandchild = builder.create_element(
+            QualName::new(None, ns!(html), LocalName::from("span")),
+            Vec::new(),
+            ElementFlags::default(),
+        );
+        let b = builder.create_element(
+            QualName::new(None, ns!(html), LocalName::from("p")),
+            Vec::new(),
+            ElementFlags::default(),
+        );
+        let mut tpl_flags = ElementFlags::default();
+        tpl_flags.template = true;
+        let tpl = builder.create_element(
+            QualName::new(None, ns!(html), LocalName::from("template")),
+            Vec::new(),
+            tpl_flags,
+        );
+        let tpl_contents = builder.get_template_contents(&tpl);
+        let tpl_child = builder.create_element(
+            QualName::new(None, ns!(html), LocalName::from("em")),
+            Vec::new(),
+            ElementFlags::default(),
+        );
+
+        builder.append(
+            &grandchild,
+            NodeOrText::AppendText(StrTendril::from_slice("G")),
+        );
+        builder.append(&a, NodeOrText::AppendNode(grandchild.clone()));
+        builder.append(&b, NodeOrText::AppendText(StrTendril::from_slice("B")));
+        builder.append(
+            &tpl_child,
+            NodeOrText::AppendText(StrTendril::from_slice("T")),
+        );
+        builder.append(&tpl_contents, NodeOrText::AppendNode(tpl_child.clone()));
+        builder.append(&root, NodeOrText::AppendNode(a.clone()));
+        builder.append(&root, NodeOrText::AppendNode(b.clone()));
+        builder.append(&root, NodeOrText::AppendNode(tpl.clone()));
+
+        let text_b = builder.state.borrow().nodes[b.index].first;
+
+        // Multi-hop ancestor insertions must be rejected before detaching.
+        builder.insert(grandchild.index, NONE, NodeOrText::AppendNode(a.clone()));
+        builder.insert(grandchild.index, NONE, NodeOrText::AppendNode(root.clone()));
+
+        // Inserting a `<template>` into its own template contents or a descendant thereof must be
+        // rejected before detaching.
+        builder.insert(
+            tpl_contents.index,
+            NONE,
+            NodeOrText::AppendNode(tpl.clone()),
+        );
+        builder.insert(tpl_child.index, NONE, NodeOrText::AppendNode(tpl.clone()));
+
+        // Reparenting onto a non-first direct child, a grandchild, or template contents must fail
+        // upfront without partially moving earlier children.
+        builder.reparent_children(&root, &b);
+        builder.reparent_children(&root, &grandchild);
+        builder.reparent_children(&tpl, &tpl_contents);
+        builder.reparent_children(&tpl, &tpl_child);
+
+        let mut state = builder.state.into_inner();
+        assert!(!state.failed);
+        assert_eq!(state.nodes[root.index].parent, NONE);
+        assert_eq!(state.nodes[root.index].first, a.index);
+        assert_eq!(state.nodes[root.index].last, tpl.index);
+        assert_eq!(state.nodes[a.index].parent, root.index);
+        assert_eq!(state.nodes[a.index].next, b.index);
+        assert_eq!(state.nodes[b.index].parent, root.index);
+        assert_eq!(state.nodes[b.index].first, text_b);
+        assert_eq!(state.nodes[b.index].last, text_b);
+        assert_eq!(state.nodes[b.index].next, tpl.index);
+        assert_eq!(state.nodes[grandchild.index].parent, a.index);
+        assert_eq!(state.nodes[tpl.index].parent, root.index);
+        assert_eq!(state.nodes[tpl_contents.index].first, tpl_child.index);
+        assert_eq!(state.nodes[tpl_contents.index].last, tpl_child.index);
+
+        let expected = "<div><span>G</span></div><p>B</p><template><em>T</em></template>";
+        assert_eq!(
+            serialize(&mut state.nodes, root.index, None, &adapter, Output::Html).unwrap(),
+            expected
+        );
+        assert_eq!(
+            serialize(&mut state.nodes, root.index, None, &adapter, Output::Xhtml).unwrap(),
+            expected
+        );
     }
 }
