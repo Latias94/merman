@@ -14,7 +14,7 @@ use crate::graph::routing::label::RoutedLabelDescriptor;
 use crate::operation::{AsciiExecution, SearchAllowance};
 use crate::resource::ResourceContext;
 use crate::text::display_width_with_profile;
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, VecDeque};
 
@@ -52,6 +52,93 @@ struct TerminalPort {
     usage: usize,
     ordinal: usize,
     marker_span: usize,
+}
+
+#[derive(Default)]
+struct TerminalPortIndex {
+    berths: HashMap<CanvasCoord, usize>,
+    escapes: HashMap<(StepDirection, usize), (usize, TerminalPort)>,
+}
+
+impl TerminalPortIndex {
+    fn try_new(
+        len: usize,
+        ports: impl Iterator<Item = TerminalPort>,
+        resources: &ResourceContext,
+        execution: AsciiExecution<'_>,
+    ) -> Result<Self> {
+        execution.checkpoint(merman_model::OperationPhase::Layout)?;
+        resources.charge_layout_work(len)?;
+        let mut index = Self::default();
+        index
+            .berths
+            .try_reserve(len)
+            .map_err(|_| layout_allocation_failed())?;
+        index
+            .escapes
+            .try_reserve(len)
+            .map_err(|_| layout_allocation_failed())?;
+        for (ordinal, port) in ports.enumerate() {
+            execution.checkpoint(merman_model::OperationPhase::Layout)?;
+            index.berths.entry(port.berth).or_insert(ordinal);
+            let attachment = port.attachment;
+            index
+                .escapes
+                .entry((
+                    attachment.outward,
+                    escape_intercept(attachment.outward, attachment.contact),
+                ))
+                .or_insert((ordinal, port));
+        }
+        Ok(index)
+    }
+
+    /// Each port comes from the same endpoint. Its side and intercept uniquely determine
+    /// its contact, including for interior attachments and shaped node outlines.
+    fn first_escape(&self, coord: CanvasCoord) -> Option<TerminalPort> {
+        DIRECTIONS
+            .iter()
+            .filter_map(|&outward| {
+                self.escapes
+                    .get(&(outward, escape_intercept(outward, coord)))
+            })
+            .filter(|(_, port)| port.attachment.allows_escape(coord))
+            .min_by_key(|(index, _)| *index)
+            .map(|(_, port)| *port)
+    }
+}
+
+fn escape_intercept(outward: StepDirection, coord: CanvasCoord) -> usize {
+    match outward {
+        StepDirection::Left | StepDirection::Right => coord.y,
+        StepDirection::Up | StepDirection::Down => coord.x,
+    }
+}
+
+fn port_usage_tiers(
+    ports: &[TerminalPort],
+    resources: &ResourceContext,
+    execution: AsciiExecution<'_>,
+) -> Result<Vec<usize>> {
+    resources.charge_layout_work(ports.len())?;
+    let mut seen = HashSet::default();
+    let mut usages = Vec::new();
+    for port in ports {
+        execution.checkpoint(merman_model::OperationPhase::Layout)?;
+        if !seen.contains(&port.usage) {
+            seen.try_reserve(1)
+                .map_err(|_| layout_allocation_failed())?;
+            usages
+                .try_reserve(1)
+                .map_err(|_| layout_allocation_failed())?;
+            seen.insert(port.usage);
+            usages.push(port.usage);
+        }
+    }
+    crate::graph::layout::charge_sort_work(usages.len(), resources)?;
+    usages.sort_unstable();
+    execution.checkpoint(merman_model::OperationPhase::Layout)?;
+    Ok(usages)
 }
 
 fn horizontal_marker_span(
@@ -726,32 +813,15 @@ fn plan_terminal_route_multi_source_target(
         return Ok(None);
     }
 
-    let mut end_usages = Vec::new();
-    end_usages
-        .try_reserve(ends.len())
-        .map_err(|_| layout_allocation_failed())?;
-    for end in ends {
-        if !end_usages.contains(&end.usage) {
-            end_usages.push(end.usage);
-        }
-    }
-    end_usages.sort_unstable();
-
-    let mut start_usages = Vec::new();
-    start_usages
-        .try_reserve(starts.len())
-        .map_err(|_| layout_allocation_failed())?;
-    for start in starts {
-        if !start_usages.contains(&start.usage) {
-            start_usages.push(start.usage);
-        }
-    }
-    start_usages.sort_unstable();
+    let end_usages = port_usage_tiers(ends, resources, execution)?;
+    let start_usages = port_usage_tiers(starts, resources, execution)?;
 
     let from_margin = MarginBox::around_node(request.from);
     let to_margin = MarginBox::around_node(request.to);
     let sample_end = ends[0];
     let sample_start = starts[0];
+    let end_ports =
+        TerminalPortIndex::try_new(ends.len(), ends.iter().copied(), resources, execution)?;
 
     // Preflight each start and end port at most once (O(S + E)) instead of per tier/pair.
     let mut preflighted_starts = Vec::new();
@@ -759,11 +829,9 @@ fn plan_terminal_route_multi_source_target(
         .try_reserve(starts.len())
         .map_err(|_| layout_allocation_failed())?;
     for &start in starts {
-        let match_end = ends
-            .iter()
-            .copied()
-            .find(|e| e.attachment.allows_escape(start.berth))
-            .unwrap_or(sample_end);
+        execution.checkpoint(merman_model::OperationPhase::Layout)?;
+        resources.charge_layout_work(1)?;
+        let match_end = end_ports.first_escape(start.berth).unwrap_or(sample_end);
         let attachments = Some(NodeAttachments {
             start: start.attachment,
             end: match_end.attachment,
@@ -781,7 +849,7 @@ fn plan_terminal_route_multi_source_target(
         {
             continue;
         }
-        let shares_berth = ends.iter().any(|e| e.berth == start.berth);
+        let shares_berth = end_ports.berths.contains_key(&start.berth);
         let corridor_open = if shares_berth {
             true
         } else {
@@ -803,16 +871,21 @@ fn plan_terminal_route_multi_source_target(
         preflighted_starts.push((start, point));
     }
 
+    drop(end_ports);
+    let start_ports = TerminalPortIndex::try_new(
+        preflighted_starts.len(),
+        preflighted_starts.iter().map(|&(port, _)| port),
+        resources,
+        execution,
+    )?;
     let mut preflighted_ends = Vec::new();
     preflighted_ends
         .try_reserve(ends.len())
         .map_err(|_| layout_allocation_failed())?;
     for &end in ends {
-        let match_start = preflighted_starts
-            .iter()
-            .map(|(s, _)| *s)
-            .find(|s| s.attachment.allows_escape(end.berth))
-            .unwrap_or(sample_start);
+        execution.checkpoint(merman_model::OperationPhase::Layout)?;
+        resources.charge_layout_work(1)?;
+        let match_start = start_ports.first_escape(end.berth).unwrap_or(sample_start);
         let attachments = Some(NodeAttachments {
             start: match_start.attachment,
             end: end.attachment,
@@ -830,7 +903,7 @@ fn plan_terminal_route_multi_source_target(
         {
             continue;
         }
-        let shares_berth = preflighted_starts.iter().any(|(s, _)| s.berth == end.berth);
+        let shares_berth = start_ports.berths.contains_key(&end.berth);
         let corridor_open = if shares_berth {
             true
         } else {
@@ -851,6 +924,7 @@ fn plan_terminal_route_multi_source_target(
         };
         preflighted_ends.push((end, point));
     }
+    drop(start_ports);
 
     if preflighted_starts.is_empty() || preflighted_ends.is_empty() {
         return Ok(None);
@@ -876,7 +950,9 @@ fn plan_terminal_route_multi_source_target(
 
                 open_starts.clear();
                 open_start_points.clear();
+                resources.charge_layout_work(preflighted_starts.len())?;
                 for &(start, point) in &preflighted_starts {
+                    execution.checkpoint(merman_model::OperationPhase::Layout)?;
                     if start.usage == start_usage
                         && (!preferred_only || Some(start.attachment.outward) == forward)
                     {
@@ -892,7 +968,9 @@ fn plan_terminal_route_multi_source_target(
                 }
                 open_ends.clear();
                 open_end_points.clear();
+                resources.charge_layout_work(preflighted_ends.len())?;
                 for &(end, point) in &preflighted_ends {
+                    execution.checkpoint(merman_model::OperationPhase::Layout)?;
                     if end.usage == end_usage
                         && (!preferred_only
                             || forward.is_some_and(|dir| end.attachment.outward == dir.opposite()))
@@ -911,47 +989,25 @@ fn plan_terminal_route_multi_source_target(
                     continue;
                 }
 
-                // Check 0-length overlapping berth pairs (adjacent nodes 1 cell apart) before A*.
-                for &start in &open_starts {
-                    for &end in &open_ends {
-                        if start.berth != end.berth
-                            || start.attachment.outward != end.attachment.outward.opposite()
-                        {
-                            continue;
-                        }
-                        if let Some(winner) = try_admit_terminal_path(
-                            request,
-                            obstacles,
-                            &[start.berth],
-                            start,
-                            end,
-                            label,
-                            forward,
-                            incumbent,
-                            resources,
-                            execution,
-                        )? {
-                            return Ok(Some(winner));
-                        }
-                    }
-                }
-
                 let mut end_bbox = (usize::MAX, 0usize, usize::MAX, 0usize);
                 let mut goal_targets = HashMap::<ChannelPosition, Vec<usize>>::default();
-                let mut end_berth_coords = HashMap::<CanvasCoord, usize>::default();
+                let end_ports = TerminalPortIndex::try_new(
+                    open_ends.len(),
+                    open_ends.iter().copied(),
+                    resources,
+                    execution,
+                )?;
                 goal_targets
                     .try_reserve(open_ends.len())
                     .map_err(|_| layout_allocation_failed())?;
-                end_berth_coords
-                    .try_reserve(open_ends.len())
-                    .map_err(|_| layout_allocation_failed())?;
+                resources.charge_layout_work(open_ends.len())?;
                 for (end_idx, (&end, &point)) in open_ends.iter().zip(&open_end_points).enumerate()
                 {
+                    execution.checkpoint(merman_model::OperationPhase::Layout)?;
                     end_bbox.0 = end_bbox.0.min(end.berth.x);
                     end_bbox.1 = end_bbox.1.max(end.berth.x);
                     end_bbox.2 = end_bbox.2.min(end.berth.y);
                     end_bbox.3 = end_bbox.3.max(end.berth.y);
-                    end_berth_coords.entry(end.berth).or_insert(end_idx);
                     let goal_pos = ChannelPosition {
                         point,
                         heading: end.attachment.outward.opposite(),
@@ -961,6 +1017,36 @@ fn plan_terminal_route_multi_source_target(
                         .try_reserve(1)
                         .map_err(|_| layout_allocation_failed())?;
                     entry.push(end_idx);
+                }
+
+                // An initial state that is also a goal has an overlapping berth and opposite ports.
+                resources.charge_layout_work(open_starts.len())?;
+                for (&start, &point) in open_starts.iter().zip(&open_start_points) {
+                    execution.checkpoint(merman_model::OperationPhase::Layout)?;
+                    let initial = ChannelPosition {
+                        point,
+                        heading: start.attachment.outward,
+                    };
+                    if let Some(end_indices) = goal_targets.get(&initial) {
+                        for &end_idx in end_indices {
+                            execution.checkpoint(merman_model::OperationPhase::Layout)?;
+                            resources.charge_layout_work(1)?;
+                            if let Some(winner) = try_admit_terminal_path(
+                                request,
+                                obstacles,
+                                &[start.berth],
+                                start,
+                                open_ends[end_idx],
+                                label,
+                                forward,
+                                incumbent,
+                                resources,
+                                execution,
+                            )? {
+                                return Ok(Some(winner));
+                            }
+                        }
+                    }
                 }
 
                 let mut admit_rejected_any = false;
@@ -977,10 +1063,12 @@ fn plan_terminal_route_multi_source_target(
                     let mut open = BinaryHeap::new();
                     open.try_reserve(open_starts.len())
                         .map_err(|_| layout_allocation_failed())?;
+                    resources.charge_layout_work(open_starts.len())?;
                     let mut sequence = 0usize;
                     for (start_idx, (&start, &point)) in
                         open_starts.iter().zip(&open_start_points).enumerate()
                     {
+                        execution.checkpoint(merman_model::OperationPhase::Layout)?;
                         let initial = ChannelPosition {
                             point,
                             heading: start.attachment.outward,
@@ -1023,9 +1111,16 @@ fn plan_terminal_route_multi_source_target(
                         }
                         if !probed_pocket && tier_expansions == 64 {
                             probed_pocket = true;
+                            let start_ports = TerminalPortIndex::try_new(
+                                open_starts.len(),
+                                open_starts.iter().copied(),
+                                resources,
+                                execution,
+                            )?;
                             if ends_are_trapped_in_small_pocket(
                                 &open_starts,
                                 &open_start_points,
+                                &start_ports,
                                 &open_ends,
                                 &open_end_points,
                                 from_margin,
@@ -1097,7 +1192,7 @@ fn plan_terminal_route_multi_source_target(
                             let Some(next) = channels.coord(next_point) else {
                                 break;
                             };
-                            if let Some(&end_idx) = end_berth_coords.get(&next) {
+                            if let Some(&end_idx) = end_ports.berths.get(&next) {
                                 let end = open_ends[end_idx];
                                 if !goal_targets.contains_key(&ChannelPosition {
                                     point: next_point,
@@ -1127,9 +1222,8 @@ fn plan_terminal_route_multi_source_target(
                                     let end_attachment = if to_margin.contains(cell)
                                         || obstacles.scene.has_route_or_marker(cell)
                                     {
-                                        open_ends
-                                            .iter()
-                                            .find(|end| end.attachment.allows_escape(cell))
+                                        end_ports
+                                            .first_escape(cell)
                                             .map_or(fallback_end, |end| end.attachment)
                                     } else {
                                         fallback_end
@@ -1218,7 +1312,9 @@ fn plan_terminal_route_multi_source_target(
                         && open_starts.len() == preflighted_starts.len()
                     {
                         let mut any_higher_end_reachable = false;
+                        resources.charge_layout_work(ends.len())?;
                         for &(end, point) in &preflighted_ends {
+                            execution.checkpoint(merman_model::OperationPhase::Layout)?;
                             if end.usage <= end_usage {
                                 continue;
                             }
@@ -1320,6 +1416,7 @@ const POCKET_PROBE_MAX_EXPANSIONS: usize = 128;
 fn ends_are_trapped_in_small_pocket(
     open_starts: &[TerminalPort],
     open_start_points: &[channels::ChannelPoint],
+    start_ports: &TerminalPortIndex,
     open_ends: &[TerminalPort],
     open_end_points: &[channels::ChannelPoint],
     from_margin: MarginBox,
@@ -1340,7 +1437,9 @@ fn ends_are_trapped_in_small_pocket(
     start_goals
         .try_reserve(open_starts.len())
         .map_err(|_| layout_allocation_failed())?;
+    resources.charge_layout_work(open_starts.len())?;
     for (&start, &point) in open_starts.iter().zip(open_start_points) {
+        execution.checkpoint(merman_model::OperationPhase::Layout)?;
         start_goals.insert(
             ChannelPosition {
                 point,
@@ -1358,7 +1457,9 @@ fn ends_are_trapped_in_small_pocket(
     queue
         .try_reserve(open_ends.len())
         .map_err(|_| layout_allocation_failed())?;
+    resources.charge_layout_work(open_ends.len())?;
     for (end_idx, (&end, &point)) in open_ends.iter().zip(open_end_points).enumerate() {
+        execution.checkpoint(merman_model::OperationPhase::Layout)?;
         let initial = ChannelPosition {
             point,
             heading: end.attachment.outward,
@@ -1421,9 +1522,8 @@ fn ends_are_trapped_in_small_pocket(
                     let start_attachment = if from_margin.contains(cell)
                         || obstacles.scene.has_route_or_marker(cell)
                     {
-                        open_starts
-                            .iter()
-                            .find(|start| start.attachment.allows_escape(cell))
+                        start_ports
+                            .first_escape(cell)
                             .map_or(fallback_start, |start| start.attachment)
                     } else {
                         fallback_start

@@ -1,7 +1,7 @@
 use super::geometry::{self, Rect, RectOverlap};
 use super::grid_cells::{clear_dense_cells, reset_dense_cells};
 use crate::error::{Error, Result, WorkFailure};
-use crate::graph::{Graph, LayoutResult, Point};
+use crate::graph::{Graph, LayoutResult, Point, validate_node_geometry};
 use crate::work::admit_dynamic_work;
 use crate::{NoopWorkControl, WorkControl};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -56,17 +56,14 @@ pub fn layout_indexed_with_work_control<W: WorkControl + ?Sized>(
     }
     work_control.charge(projection_work)?;
 
-    let mut sim = SimGraph::from_indexed(nodes, edges);
+    let mut sim = SimGraph::from_indexed(nodes, edges)?;
     sim.run_layout(work_control)?;
 
-    let mut out: Vec<Point> = Vec::with_capacity(sim.nodes.len());
-    for n in &sim.nodes {
-        out.push(Point {
-            x: n.center_x(),
-            y: n.center_y(),
-        });
+    let mut positions = Vec::with_capacity(sim.nodes.len());
+    for node in &sim.nodes {
+        positions.push(node.finite_center()?);
     }
-    Ok(out)
+    Ok(positions)
 }
 
 pub fn layout(graph: &Graph) -> Result<LayoutResult> {
@@ -95,15 +92,13 @@ pub fn layout_with_work_control<W: WorkControl + ?Sized>(
     work_control.check(projection_work)?;
     graph.validate()?;
     work_control.charge(projection_work)?;
-    let mut sim = SimGraph::from_graph(graph);
+    let mut sim = SimGraph::from_graph(graph)?;
     sim.run_layout(work_control)?;
 
     let mut positions: std::collections::BTreeMap<String, Point> =
         std::collections::BTreeMap::new();
     for (input, n) in graph.nodes.iter().zip(sim.nodes) {
-        let x = n.center_x();
-        let y = n.center_y();
-        positions.insert(input.id.clone(), Point { x, y });
+        positions.insert(input.id.clone(), n.finite_center()?);
     }
     Ok(LayoutResult { positions })
 }
@@ -151,6 +146,17 @@ impl SimNode {
 
     fn center_y(&self) -> f64 {
         self.top + self.half_height
+    }
+
+    fn finite_center(&self) -> Result<Point> {
+        let x = self.center_x();
+        let y = self.center_y();
+        if !(x.is_finite() && y.is_finite()) {
+            return Err(Error::NonFiniteLayout {
+                field: "node_positions",
+            });
+        }
+        Ok(Point { x, y })
     }
 
     fn diagonal(&self) -> f64 {
@@ -609,11 +615,11 @@ impl SimGraph {
         }
     }
 
-    fn from_indexed(nodes_in: &[IndexedNode], edges_in: &[IndexedEdge]) -> Self {
+    fn from_indexed(nodes_in: &[IndexedNode], edges_in: &[IndexedEdge]) -> Result<Self> {
         Self::from_parts(nodes_in.iter().copied(), edges_in.iter().copied())
     }
 
-    fn from_graph(graph: &Graph) -> Self {
+    fn from_graph(graph: &Graph) -> Result<Self> {
         let mut id_to_idx: HashMap<&str, usize> =
             HashMap::with_capacity_and_hasher(graph.nodes.len(), Default::default());
         for (idx, n) in graph.nodes.iter().enumerate() {
@@ -638,10 +644,11 @@ impl SimGraph {
     fn from_parts(
         nodes_in: impl ExactSizeIterator<Item = IndexedNode>,
         edges_in: impl ExactSizeIterator<Item = IndexedEdge>,
-    ) -> Self {
+    ) -> Result<Self> {
         let node_count = nodes_in.len();
         let mut nodes: Vec<SimNode> = Vec::with_capacity(nodes_in.len());
         for n in nodes_in {
+            validate_node_geometry(n.x, n.y, n.width, n.height)?;
             let w = n.width.max(1.0);
             let h = n.height.max(1.0);
             let hw = w * 0.5;
@@ -685,13 +692,13 @@ impl SimGraph {
             nodes[b].edges.push(ei);
         }
 
-        Self {
+        Ok(Self {
             nodes,
             edges,
             grid: SimGrid::default(),
             repulsion_seen: vec![0u32; node_count],
             repulsion_seen_gen: 1,
-        }
+        })
     }
 
     fn run_layout<W: WorkControl + ?Sized>(&mut self, work_control: &mut W) -> Result<()> {
@@ -2202,6 +2209,105 @@ mod tests {
     }
 
     #[test]
+    fn public_cose_entrypoints_reject_non_finite_initial_positions() {
+        let node = IndexedNode {
+            width: 10.0,
+            height: 10.0,
+            x: 0.0,
+            y: 0.0,
+        };
+        let cycle = [
+            IndexedEdge { a: 0, b: 1 },
+            IndexedEdge { a: 1, b: 2 },
+            IndexedEdge { a: 2, b: 0 },
+        ];
+        for edges in [&cycle[..2], &cycle[..]] {
+            for (x, y) in [(f64::NAN, 0.0), (0.0, f64::INFINITY)] {
+                let nodes = [node, IndexedNode { x, y, ..node }, node];
+                let graph = graph_from_indexed(&nodes, edges);
+                for error in [
+                    graph.validate().unwrap_err(),
+                    crate::layout(&graph, crate::Algorithm::CoseBilkent).unwrap_err(),
+                    super::layout(&graph).unwrap_err(),
+                    super::layout_indexed(&nodes, edges).unwrap_err(),
+                ] {
+                    assert!(matches!(
+                        error,
+                        Error::NonFiniteInput {
+                            field: "node position"
+                        }
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cose_rejects_non_finite_results_from_finite_geometry() {
+        let regular = IndexedNode {
+            width: 10.0,
+            height: 10.0,
+            x: 0.0,
+            y: 0.0,
+        };
+        let oversized = IndexedNode {
+            width: f64::MAX,
+            x: -f64::MAX,
+            ..regular
+        };
+        let nodes = [oversized, regular, regular];
+        let edges = [
+            IndexedEdge { a: 0, b: 1 },
+            IndexedEdge { a: 1, b: 2 },
+            IndexedEdge { a: 2, b: 0 },
+        ];
+        let graph = graph_from_indexed(&nodes, &edges);
+
+        graph.validate().unwrap();
+        for error in [
+            super::layout(&graph).unwrap_err(),
+            super::layout_indexed(&nodes, &edges).unwrap_err(),
+        ] {
+            assert!(matches!(
+                error,
+                Error::NonFiniteLayout {
+                    field: "node_positions"
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn graph_validation_rejects_non_finite_dimensions_bounds_and_edge_geometry() {
+        let nodes = [IndexedNode {
+            width: 10.0,
+            height: 10.0,
+            x: 0.0,
+            y: 0.0,
+        }; 2];
+        let graph = graph_from_indexed(&nodes, &[IndexedEdge { a: 0, b: 1 }]);
+        let mut invalid_size = graph.clone();
+        invalid_size.nodes[0].width = f64::NAN;
+        let mut invalid_bounds = graph.clone();
+        invalid_bounds.nodes[0].bounds_extras.bottom = f64::INFINITY;
+        let mut invalid_edge = graph;
+        invalid_edge.edges[0].label_width = Some(f64::INFINITY);
+
+        for (graph, expected) in [
+            (invalid_size, "node dimensions"),
+            (invalid_bounds, "node bounds extras"),
+            (invalid_edge, "edge geometry"),
+        ] {
+            assert!(
+                matches!(graph.validate(), Err(Error::NonFiniteInput { field }) if field == expected)
+            );
+            assert!(
+                matches!(super::layout(&graph), Err(Error::NonFiniteInput { field }) if field == expected)
+            );
+        }
+    }
+
+    #[test]
     fn overlap_separation_uses_exact_center_comparisons() {
         // A nonzero horizontal offset below FCoSE's epsilon leaves the slope at zero.
         let offset = 1.0 / f64::from(1_u32 << 30);
@@ -2215,7 +2321,7 @@ mod tests {
             x: a.x + offset,
             ..a
         };
-        let graph = SimGraph::from_indexed(&[a, b], &[]);
+        let graph = SimGraph::from_indexed(&[a, b], &[]).unwrap();
         let (dx, dy) = super::calc_separation_amount(&graph.nodes[0], &graph.nodes[1], 0.0);
         assert_eq!(
             (dx.to_bits(), dy.to_bits()),
@@ -2467,7 +2573,7 @@ mod tests {
             SimGridStorageKind::Sparse,
             SimGridStorageKind::Implicit,
         ] {
-            let mut sim = SimGraph::from_indexed(&nodes, &[]);
+            let mut sim = SimGraph::from_indexed(&nodes, &[]).unwrap();
             sim.grid
                 .reset(SimGridPlan {
                     size_x: 3,
@@ -2518,7 +2624,7 @@ mod tests {
             x: 0.0,
             y: 0.0,
         }; 2];
-        let mut sim = SimGraph::from_indexed(&nodes, &[]);
+        let mut sim = SimGraph::from_indexed(&nodes, &[]).unwrap();
         sim.update_grid(100.0, &mut NoopWorkControl)
             .expect("one dense cell");
         assert!(matches!(&sim.grid.cells, SimGridCells::Dense(_)));
@@ -2584,7 +2690,7 @@ mod tests {
                 y: 0.0,
             },
         ];
-        let mut sim = SimGraph::from_indexed(&nodes, &[]);
+        let mut sim = SimGraph::from_indexed(&nodes, &[]).unwrap();
         let mut work = RecordingWorkControl::limited(12);
         sim.update_grid(100.0, &mut work).expect("implicit grid");
         assert!(sim.grid.is_implicit());
@@ -2617,7 +2723,7 @@ mod tests {
                 y: 0.0,
             },
         ];
-        let mut sim = SimGraph::from_indexed(&nodes, &[]);
+        let mut sim = SimGraph::from_indexed(&nodes, &[]).unwrap();
         sim.update_grid(100.0, &mut NoopWorkControl)
             .expect("initial grid");
         let previous_grid = format!("{:?}", sim.grid);
@@ -2659,7 +2765,7 @@ mod tests {
                 y: 0.0,
             },
         ];
-        let mut sim = SimGraph::from_indexed(&nodes, &[]);
+        let mut sim = SimGraph::from_indexed(&nodes, &[]).unwrap();
         sim.update_grid(100.0, &mut NoopWorkControl)
             .expect("large finite span should avoid dense allocation");
         assert!(matches!(&sim.grid.cells, SimGridCells::Sparse(_)));
@@ -2724,7 +2830,7 @@ mod tests {
         ];
         let edges = vec![IndexedEdge { a: 0, b: 1 }, IndexedEdge { a: 0, b: 2 }];
 
-        let mut sim = SimGraph::from_indexed(&nodes, &edges);
+        let mut sim = SimGraph::from_indexed(&nodes, &edges).unwrap();
         let mut work_control = NoopWorkControl;
         let forest = sim
             .get_flat_forest(&mut work_control)
@@ -2768,7 +2874,7 @@ mod tests {
         ];
         let edges = vec![IndexedEdge { a: 0, b: 1 }, IndexedEdge { a: 0, b: 2 }];
 
-        let mut sim = SimGraph::from_indexed(&nodes, &edges);
+        let mut sim = SimGraph::from_indexed(&nodes, &edges).unwrap();
         assert_eq!(sim.edges.len(), 2);
         assert_eq!(sim.edges[0].a, 0);
         assert_eq!(sim.edges[0].b, 1);
@@ -2836,7 +2942,7 @@ mod tests {
             .collect();
         let edges: Vec<IndexedEdge> = (1..n).map(|i| IndexedEdge { a: 0, b: i }).collect();
 
-        let sim = SimGraph::from_indexed(&nodes, &edges);
+        let sim = SimGraph::from_indexed(&nodes, &edges).unwrap();
         let list: Vec<usize> = (0..n).collect();
         let mut work_control = NoopWorkControl;
 
@@ -2870,7 +2976,7 @@ mod tests {
         if reverse_edges {
             edges.reverse();
         }
-        SimGraph::from_indexed(&nodes, &edges)
+        SimGraph::from_indexed(&nodes, &edges).unwrap()
     }
 
     // Keep the former Vec::remove loop independent of the compaction implementation. Count the

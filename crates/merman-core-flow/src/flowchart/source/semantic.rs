@@ -6,11 +6,14 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    ClickAction, Edge, EdgeDefaults, FlowNodeProvenance, FlowSubGraph, FlowchartAst, LinkStylePos,
-    Node, NodeAction, Result, ShapeData, ShapeDataDocument, StatementEvent, Stmt, TitleKind,
+    ClickAction, Edge, EdgeDefaults, FlowNodeProvenance, FlowSubGraph, FlowchartAst, Node,
+    NodeAction, Result, ShapeData, ShapeDataDocument, StatementEvent, Stmt, TitleKind,
     apply_shape_data_value_to_node, value_to_bool, value_to_string,
 };
 use super::{FlowSubgraphVertexStyle, FlowchartSubgraphStyles};
+use crate::flowchart::retained::{
+    RetainedMaterialization, extend_styles, style_size, unique_link_style_positions,
+};
 use crate::grid::InlineGridReplay;
 
 pub(super) struct FlowchartSemanticContext<'a, 'ast> {
@@ -19,6 +22,7 @@ pub(super) struct FlowchartSemanticContext<'a, 'ast> {
     pub(super) edges: &'a mut Vec<Edge>,
     pub(super) first_edge_indices: HashMap<Cow<'ast, str>, usize>,
     pub(super) active_edge_count: usize,
+    pub(super) retained: &'a mut RetainedMaterialization,
     pub(super) subgraphs: &'a mut Vec<FlowSubGraph>,
     pub(super) subgraph_declaration_owners: &'a [usize],
     pub(super) subgraph_vertex_styles: &'a mut FlowchartSubgraphStyles,
@@ -84,13 +88,19 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                     if self.active_edge_index(&s.target).is_some() {
                         continue;
                     }
+                    let copies = 1 + usize::from(vertex_css.contains_key(&s.target));
+                    let (bytes, _) = style_size(&s.styles, self.control)?;
+                    if let Err(error) = self.retained.charge(copies, bytes, s.styles.len()) {
+                        return Ok(Err(error.into()));
+                    }
                     self.vertex_calls.push(s.target.clone());
                     let is_new_vertex = seen_vertex_ids.insert(s.target.as_str());
                     if let Some(style) = vertex_css.get_mut(&s.target) {
-                        style
-                            .get_or_insert_default()
-                            .styles
-                            .extend(s.styles.iter().cloned());
+                        extend_styles(
+                            &mut style.get_or_insert_default().styles,
+                            &s.styles,
+                            self.control,
+                        )?;
                     }
                     if is_new_vertex {
                         let mut warning = DiagramWarningFact::new(
@@ -108,20 +118,38 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                     // Without metadata, addVertex also creates/updates the vertex whose ID
                     // belongs to a completed subgraph. Its separate CSS owner remains intact.
                     let idx = self.ensure_authored_node(&s.target);
-                    self.nodes[idx].styles.extend(s.styles.iter().cloned());
+                    extend_styles(&mut self.nodes[idx].styles, &s.styles, self.control)?;
                 }
                 Stmt::ClassDef(c) => {
+                    let (bytes, _) = style_size(&c.styles, self.control)?;
+                    if let Err(error) = self.retained.charge(c.ids.len(), bytes, c.styles.len()) {
+                        return Ok(Err(error.into()));
+                    }
                     for (index, id) in c.ids.iter().enumerate() {
                         if index % 128 == 0 {
                             self.control.checkpoint()?;
                         }
-                        self.class_defs
-                            .entry(id.clone())
-                            .or_default()
-                            .extend(c.styles.iter().cloned());
+                        let styles = if let Some(styles) = self.class_defs.get_mut(id) {
+                            styles
+                        } else {
+                            if let Err(error) = self.retained.charge(1, id.len(), 1) {
+                                return Ok(Err(error.into()));
+                            }
+                            self.class_defs.entry(id.clone()).or_default()
+                        };
+                        extend_styles(styles, &c.styles, self.control)?;
                     }
                 }
                 Stmt::ClassAssign(c) => {
+                    let copies = self.class_copy_count(
+                        c.targets.iter().map(String::as_str),
+                        &active_subgraphs,
+                        &seen_vertex_ids,
+                        &vertex_css,
+                    )?;
+                    if let Err(error) = self.retained.charge(copies, c.class_name.len(), 1) {
+                        return Ok(Err(error.into()));
+                    }
                     for (index, target) in c.targets.iter().enumerate() {
                         if index % 128 == 0 {
                             self.control.checkpoint()?;
@@ -138,13 +166,64 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                     }
                 }
                 Stmt::Click(c) => {
+                    if c.ids.is_empty() {
+                        continue;
+                    }
+                    let tooltip = c
+                        .tooltip
+                        .as_deref()
+                        .map(|raw| sanitize_text_controlled(raw, self.config, self.control))
+                        .transpose()?;
+                    let mut budget = *self.retained;
+                    let mut link_count = 0;
+                    for (index, id) in c.ids.iter().enumerate() {
+                        if (index + 1).is_multiple_of(128) {
+                            self.control.checkpoint()?;
+                        }
+                        let (bytes, items) = tooltip
+                            .as_ref()
+                            .map_or((0, 0), |text| (text.len().saturating_add(id.len()), 1));
+                        let class_copies = self.class_destinations(
+                            id,
+                            &active_subgraphs,
+                            &seen_vertex_ids,
+                            &vertex_css,
+                        );
+                        if let Err(error) = budget
+                            .charge(1, bytes, items)
+                            .and_then(|()| budget.charge(class_copies, "clickable".len(), 1))
+                        {
+                            return Ok(Err(error.into()));
+                        }
+                        if seen_vertex_ids.contains(id.as_str())
+                            && self.node_index.contains_key(id.as_str())
+                        {
+                            link_count += 1;
+                        }
+                    }
+                    let link = match &c.action {
+                        ClickAction::Link { href, target } if link_count > 0 => {
+                            let link = format_url_with_checkpoints(href, self.config, || {
+                                self.control.checkpoint()
+                            })?;
+                            let bytes = link
+                                .as_ref()
+                                .map_or(0, String::len)
+                                .saturating_add(target.as_ref().map_or(0, String::len));
+                            if let Err(error) = budget.charge(link_count, bytes, 0) {
+                                return Ok(Err(error.into()));
+                            }
+                            link
+                        }
+                        _ => None,
+                    };
+                    *self.retained = budget;
                     for (index, id) in c.ids.iter().enumerate() {
                         if index % 128 == 0 {
                             self.control.checkpoint()?;
                         }
-                        if let Some(tt) = &c.tooltip {
-                            let tooltip = sanitize_text_controlled(tt, self.config, self.control)?;
-                            self.tooltips.insert(id.clone(), tooltip);
+                        if let Some(tooltip) = &tooltip {
+                            self.tooltips.insert(id.clone(), tooltip.clone());
                         }
                         if let Some(style) = vertex_css.get_mut(id).and_then(Option::as_mut) {
                             style.classes.push("clickable".to_string());
@@ -158,14 +237,11 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
 
                         let id = id.as_str();
                         match &c.action {
-                            ClickAction::Link { href, target } => {
+                            ClickAction::Link { target, .. } => {
                                 if seen_vertex_ids.contains(id)
                                     && let Some(&idx) = self.node_index.get(id)
                                 {
-                                    self.nodes[idx].link =
-                                        format_url_with_checkpoints(href, self.config, || {
-                                            self.control.checkpoint()
-                                        })?;
+                                    self.nodes[idx].link.clone_from(&link);
                                     self.nodes[idx].link_target = target.clone();
                                 }
                             }
@@ -181,54 +257,60 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                     }
                 }
                 Stmt::LinkStyle(ls) => {
-                    if let Some(algo) = &ls.interpolate {
-                        for (index, pos) in ls.positions.iter().enumerate() {
-                            if index % 128 == 0 {
-                                self.control.checkpoint()?;
-                            }
-                            match pos {
-                                LinkStylePos::Default => {
-                                    self.edge_defaults.interpolate = Some(algo.clone())
-                                }
-                                LinkStylePos::Index(i) => {
-                                    if *i >= self.active_edge_count {
-                                        return Ok(Err(format!(
-                                            "The index {i} for linkStyle is out of bounds. Valid indices for linkStyle are between 0 and {}. (Help: Ensure that the index is within the range of existing edges.)",
-                                            self.active_edge_count.saturating_sub(1)
-                                        )));
-                                    }
-                                    self.edges[*i].interpolate = Some(algo.clone());
-                                }
-                            }
-                        }
+                    if ls.styles.is_empty() && ls.interpolate.is_none() {
+                        continue;
                     }
-
-                    if !ls.styles.is_empty() {
-                        for (index, pos) in ls.positions.iter().enumerate() {
-                            if index % 128 == 0 {
-                                self.control.checkpoint()?;
-                            }
-                            match pos {
-                                LinkStylePos::Default => {
-                                    self.edge_defaults.style = ls.styles.clone()
-                                }
-                                LinkStylePos::Index(i) => {
-                                    if *i >= self.active_edge_count {
-                                        return Ok(Err(format!(
-                                            "The index {i} for linkStyle is out of bounds. Valid indices for linkStyle are between 0 and {}. (Help: Ensure that the index is within the range of existing edges.)",
-                                            self.active_edge_count.saturating_sub(1)
-                                        )));
-                                    }
-                                    self.edges[*i].style = ls.styles.clone();
-                                    if !self.edges[*i].style.is_empty()
-                                        && !self.edges[*i]
-                                            .style
-                                            .iter()
-                                            .any(|s| s.starts_with("fill"))
-                                    {
-                                        self.edges[*i].style.push("fill:none".to_string());
-                                    }
-                                }
+                    let positions = match unique_link_style_positions(
+                        &ls.positions,
+                        self.active_edge_count,
+                        self.control,
+                    )? {
+                        Ok(positions) => positions,
+                        Err(index) => {
+                            return Ok(Err(format!(
+                                "The index {index} for linkStyle is out of bounds. Valid indices for linkStyle are between 0 and {}. (Help: Ensure that the index is within the range of existing edges.)",
+                                self.active_edge_count.saturating_sub(1)
+                            )));
+                        }
+                    };
+                    let (bytes, has_fill) = style_size(&ls.styles, self.control)?;
+                    let add_fill = !ls.styles.is_empty() && !has_fill;
+                    let bytes =
+                        bytes.saturating_add(ls.interpolate.as_ref().map_or(0, String::len));
+                    let items = ls.styles.len() + usize::from(ls.interpolate.is_some());
+                    if let Err(error) = self.retained.charge(positions.len(), bytes, items) {
+                        return Ok(Err(error.into()));
+                    }
+                    if add_fill
+                        && let Err(error) = self.retained.charge(
+                            positions.iter().flatten().count(),
+                            "fill:none".len(),
+                            1,
+                        )
+                    {
+                        return Ok(Err(error.into()));
+                    }
+                    for (ordinal, position) in positions.into_iter().enumerate() {
+                        if ordinal.is_multiple_of(128) {
+                            self.control.checkpoint()?;
+                        }
+                        let (styles, interpolate) = if let Some(index) = position {
+                            let edge = &mut self.edges[index];
+                            (&mut edge.style, &mut edge.interpolate)
+                        } else {
+                            (
+                                &mut self.edge_defaults.style,
+                                &mut self.edge_defaults.interpolate,
+                            )
+                        };
+                        if ls.interpolate.is_some() {
+                            interpolate.clone_from(&ls.interpolate);
+                        }
+                        if !ls.styles.is_empty() {
+                            styles.clear();
+                            extend_styles(styles, &ls.styles, self.control)?;
+                            if add_fill && position.is_some() {
+                                styles.push("fill:none".into());
                             }
                         }
                     }
@@ -345,6 +427,18 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
 
             // A styledVertex calls setClass after addVertex, even when addVertex routed
             // to an edge. Each comma-separated ID can also own a vertex and subgraph.
+            if !node.classes.is_empty() {
+                let copies = self.class_copy_count(
+                    node.id.split(','),
+                    active_subgraphs,
+                    seen_vertex_ids,
+                    vertex_css,
+                )?;
+                let (bytes, _) = style_size(&node.classes, self.control)?;
+                if let Err(error) = self.retained.charge(copies, bytes, node.classes.len()) {
+                    return Ok(Err(error.into()));
+                }
+            }
             for class_name in &node.classes {
                 for target in node.id.split(',') {
                     if let Some(style) = vertex_css.get_mut(target).and_then(Option::as_mut) {
@@ -424,6 +518,41 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
         Ok(Ok(()))
     }
 
+    fn class_copy_count<'id>(
+        &self,
+        targets: impl Iterator<Item = &'id str>,
+        active_subgraphs: &HashMap<String, usize>,
+        seen_vertex_ids: &HashSet<&str>,
+        vertex_css: &HashMap<String, Option<FlowSubgraphVertexStyle>>,
+    ) -> OperationControlResult<usize> {
+        let mut copies: usize = 0;
+        for (index, target) in targets.enumerate() {
+            if (index + 1).is_multiple_of(128) {
+                self.control.checkpoint()?;
+            }
+            copies = copies.saturating_add(self.class_destinations(
+                target,
+                active_subgraphs,
+                seen_vertex_ids,
+                vertex_css,
+            ));
+        }
+        Ok(copies)
+    }
+
+    fn class_destinations(
+        &self,
+        target: &str,
+        active_subgraphs: &HashMap<String, usize>,
+        seen_vertex_ids: &HashSet<&str>,
+        vertex_css: &HashMap<String, Option<FlowSubgraphVertexStyle>>,
+    ) -> usize {
+        usize::from(active_subgraphs.contains_key(target))
+            + usize::from(seen_vertex_ids.contains(target) && self.node_index.contains_key(target))
+            + usize::from(self.active_edge_index(target).is_some())
+            + usize::from(vertex_css.get(target).is_some_and(Option::is_some))
+    }
+
     fn add_class_to_target(
         &mut self,
         target: &str,
@@ -464,6 +593,11 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
             return Ok(Err(
                 "flowchart edge replay diverged from the built model".to_string()
             ));
+        }
+        if let Some(algo) = &self.edge_defaults.interpolate
+            && let Err(error) = self.retained.charge(count, algo.len(), 1)
+        {
+            return Ok(Err(error.into()));
         }
         for (index, edge_index) in (self.active_edge_count..edge_end).enumerate() {
             if index % 128 == 0 {
@@ -708,6 +842,7 @@ mod tests {
             let mut build = FlowchartBuildState::new(HashSet::new());
             build
                 .add_statements(&ast, &OperationControl::new())
+                .unwrap()
                 .unwrap();
             let FlowchartBuildState {
                 mut nodes,
@@ -735,6 +870,7 @@ mod tests {
                 edges: &mut edges,
                 first_edge_indices,
                 active_edge_count: 0,
+                retained: &mut RetainedMaterialization::default(),
                 subgraphs: &mut subgraphs,
                 subgraph_declaration_owners: &[],
                 subgraph_vertex_styles: &mut subgraph_vertex_styles,
@@ -758,5 +894,116 @@ mod tests {
             let styled = nodes.iter().filter(|node| !node.classes.is_empty()).count();
             assert!(styled > 0 && styled < ids.len(), "{styled}");
         }
+    }
+
+    #[test]
+    fn flowchart_retained_directives_reject_amplification() {
+        let targets = "a,".repeat(128) + "a";
+        let payload = "x".repeat(160_000);
+        let positions = (0..129)
+            .map(|index| index.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let edges = "a --> b\n".repeat(129);
+        for body in [
+            format!("classDef {targets} fill:{payload}"),
+            format!("class {targets} {payload}"),
+            format!("{targets}:::{payload}"),
+            format!("click {targets} href \"https://example.com\" \"{payload}\""),
+            format!("{edges}linkStyle {positions} stroke:{payload}"),
+            format!(
+                "classDef {targets} fill:{}\nclassDef {targets} stroke:{}",
+                &payload[..80_000],
+                &payload[..80_000]
+            ),
+            format!("classDef {}a fill:red,stroke:blue", "a,".repeat(100_000)),
+        ] {
+            let ast = parse_ast(&format!("flowchart TB\na\n{body}\n"));
+            let error = ast
+                .into_model(
+                    "flowchart-v2",
+                    &MermaidConfig::empty_object(),
+                    None,
+                    None,
+                    &OperationControl::new(),
+                )
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(error, crate::flowchart::retained::LIMIT_ERROR);
+        }
+    }
+
+    #[test]
+    fn flowchart_click_sanitizes_once_and_link_style_deduplicates_with_last_write_winning() {
+        let targets = (0..96).map(|index| format!("n{index}")).collect::<Vec<_>>();
+        let tooltip = "<b>text</b>".repeat(64);
+        let positions = "0,".repeat(25_000) + "0";
+        let source = format!(
+            "flowchart TB\n{}\nclick {} href \"https://example.com\" \"{tooltip}\" _blank\na --> b\nlinkStyle {positions} interpolate basis stroke:{}\nlinkStyle 0,0 stroke:blue\n",
+            targets.join(" & "),
+            targets.join(","),
+            "x".repeat(80_000)
+        );
+        let ast = parse_ast(&source);
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(600);
+        let model = ast
+            .into_model(
+                "flowchart-v2",
+                &MermaidConfig::empty_object(),
+                None,
+                None,
+                &control,
+            )
+            .unwrap()
+            .unwrap();
+        let expected = sanitize_text_controlled(
+            &tooltip,
+            &MermaidConfig::empty_object(),
+            &OperationControl::new(),
+        )
+        .unwrap();
+        assert!(!expected.is_empty());
+        assert!(targets.iter().all(|id| model.tooltips[id] == expected));
+        assert_eq!(model.nodes[0].link.as_deref(), Some("https://example.com/"));
+        assert_eq!(model.nodes[0].link_target.as_deref(), Some("_blank"));
+        assert_eq!(model.edges[0].style, ["stroke:blue", "fill:none"]);
+        assert_eq!(model.edges[0].interpolate.as_deref(), Some("basis"));
+    }
+
+    #[test]
+    fn flowchart_link_style_reports_first_invalid_index_before_materialization() {
+        let ast = parse_ast("flowchart TB\na --> b\nlinkStyle 0,0,7,9 stroke:red\n");
+        let error = ast
+            .into_model(
+                "flowchart-v2",
+                &MermaidConfig::empty_object(),
+                None,
+                None,
+                &OperationControl::new(),
+            )
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(
+            error,
+            "The index 7 for linkStyle is out of bounds. Valid indices for linkStyle are between 0 and 0. (Help: Ensure that the index is within the range of existing edges.)"
+        );
+    }
+
+    #[test]
+    fn flowchart_ignores_out_of_bounds_index_for_empty_link_style() {
+        let ast = parse_ast("flowchart TB\na --> b\nlinkStyle 7\n");
+        let model = ast
+            .into_model(
+                "flowchart-v2",
+                &MermaidConfig::empty_object(),
+                None,
+                None,
+                &OperationControl::new(),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(model.edges[0].style.is_empty());
+        assert!(model.edges[0].interpolate.is_none());
     }
 }

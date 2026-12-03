@@ -2169,25 +2169,40 @@ where
     }
 
     pub fn set_parent_ix(&mut self, child_ix: usize, parent_ix: usize) -> &mut Self {
+        assert!(
+            self.try_set_parent_ix(child_ix, parent_ix).is_ok(),
+            "set_parent would create a cycle"
+        );
+        self
+    }
+
+    /// Assigns a parent like [`Self::set_parent_ix`], returning an error on a parent cycle.
+    pub fn try_set_parent_ix(
+        &mut self,
+        child_ix: usize,
+        parent_ix: usize,
+    ) -> Result<&mut Self, GraphError> {
         if !self.options.compound {
-            return self;
+            return Ok(self);
         }
         if self.nodes.get(child_ix).and_then(Option::as_ref).is_none()
             || self.nodes.get(parent_ix).and_then(Option::as_ref).is_none()
         {
-            return self;
+            return Ok(self);
         }
-        assert!(
-            !self.would_create_parent_cycle(child_ix, parent_ix),
-            "set_parent would create a cycle"
-        );
+        if self.would_create_parent_cycle(child_ix, parent_ix) {
+            return Err(GraphError::ParentCycle {
+                child_ix,
+                parent_ix,
+            });
+        }
 
         let prev = self.parent_ix.get(child_ix).copied().flatten();
         if prev == Some(parent_ix) && self.child_array_index(child_ix).is_some() {
             // Graphlib deletes and recreates the property in its `_children` object. JavaScript
             // still enumerates array-index keys numerically, so that mutation cannot change this
             // child's observable position. Preserve the visible result without a sibling scan.
-            return self;
+            return Ok(self);
         }
         self.remove_child_from_object(prev, child_ix);
 
@@ -2198,7 +2213,7 @@ where
         // parent is unchanged, moving it to the end of the ordinary-key segment. Array-index keys
         // remain in numeric order regardless of property creation time.
         self.insert_child_in_object_key_order(Some(parent_ix), child_ix);
-        self
+        Ok(self)
     }
 
     /// Atomically assigns parents to independent, currently unparented leaf children.

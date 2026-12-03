@@ -14,10 +14,9 @@ categories = ["filesystem"]
 
 [features]
 default = []
-atomic = ["dep:atomic-write-file", "dep:same-file"]
+atomic = ["dep:atomic-write-file", "dep:rustix", "dep:same-file"]
 journal = [
     "atomic",
-    "dep:rustix",
     "dep:serde",
     "dep:serde_json",
     "dep:sha2",

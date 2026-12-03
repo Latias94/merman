@@ -1,10 +1,10 @@
 //! Replays a parsed Flowchart or Swimlane and projects its canonical model.
 
 use super::{
-    ClickAction, EdgeAction, FlowchartAst, LinkStylePos, LinkToken, NodeAction, ShapeData,
-    StatementEvent, Stmt, SubgraphBlock, TitleKind, is_ecmascript_trim_char, link,
-    trim_flowdb_label_text,
+    ClickAction, EdgeAction, FlowchartAst, LinkToken, NodeAction, ShapeData, StatementEvent, Stmt,
+    SubgraphBlock, TitleKind, is_ecmascript_trim_char, link, trim_flowdb_label_text,
 };
+use crate::flowchart::retained::RetainedMaterialization;
 use crate::grid::{InlineGridCoordinates, InlineGridReplay};
 use indexmap::IndexMap;
 use merman_markup::sanitize::{
@@ -64,6 +64,8 @@ struct FlowchartSemanticSource {
     vertex_calls: Vec<String>,
     nodes: Vec<Node>,
     edges: Vec<Edge>,
+    shared_edge_labels: Vec<(usize, usize)>,
+    retained: RetainedMaterialization,
     subgraphs: Vec<FlowSubGraph>,
     dropped_subgraph_members: Vec<FlowDroppedSubgraphMember>,
     subgraph_vertex_styles: FlowchartSubgraphStyles,
@@ -208,11 +210,15 @@ fn build_flowchart_source(
         .collect();
 
     let mut build = FlowchartBuildState::new(subgraph_ids);
-    build.add_statements(&ast, control)?;
+    if let Err(error) = build.add_statements(&ast, control)? {
+        return Ok(Err(error));
+    }
     let FlowchartBuildState {
         mut nodes,
         node_index,
         mut edges,
+        shared_edge_labels,
+        mut retained,
         first_edge_indices,
         ..
     } = build;
@@ -242,6 +248,7 @@ fn build_flowchart_source(
             edges: &mut edges,
             first_edge_indices,
             active_edge_count: 0,
+            retained: &mut retained,
             subgraphs: &mut builder.subgraphs,
             subgraph_declaration_owners: &builder.declaration_owners,
             subgraph_vertex_styles: &mut subgraph_vertex_styles,
@@ -303,6 +310,8 @@ fn build_flowchart_source(
         vertex_calls,
         nodes,
         edges,
+        shared_edge_labels,
+        retained,
         subgraphs: builder.subgraphs,
         dropped_subgraph_members: builder.dropped_subgraph_members,
         subgraph_vertex_styles,
@@ -355,6 +364,8 @@ impl FlowchartSemanticSource {
             vertex_calls,
             mut nodes,
             edges,
+            shared_edge_labels,
+            mut retained,
             subgraphs,
             dropped_subgraph_members,
             subgraph_vertex_styles,
@@ -386,18 +397,45 @@ impl FlowchartSemanticSource {
             render_nodes.push(node);
         }
         let mut render_edges = Vec::with_capacity(edges.len());
+        let mut shared_edge_labels = shared_edge_labels.into_iter().peekable();
+        let mut shared_end = 0;
+        let mut projection = EdgeLabelProjection::default();
+        let mut copy_budget = LABEL_COPY_CHECKPOINT_BYTES;
         for (index, edge) in edges.into_iter().enumerate() {
             if index % 128 == 0 {
                 control.checkpoint()?;
             }
-            match flow_edge_to_model(
-                edge,
-                config,
-                index,
-                preserve_svg_text,
-                &mut label_sources,
-                control,
-            )? {
+            if index >= shared_end {
+                let mut copies = 1;
+                if shared_edge_labels
+                    .peek()
+                    .is_some_and(|&(start, _)| start == index)
+                {
+                    copies = shared_edge_labels.next().map_or(1, |(_, count)| count);
+                }
+                shared_end = index + copies;
+                projection = EdgeLabelProjection::default();
+                if let Some(raw) = &edge.label {
+                    projection = project_edge_label(
+                        raw,
+                        &edge.label_type,
+                        config,
+                        preserve_svg_text,
+                        control,
+                    )?;
+                    if let Err(error) =
+                        retained.charge(copies, projection.bytes().saturating_sub(raw.len()), 0)
+                    {
+                        return Ok(Err(error.to_owned()));
+                    }
+                }
+            }
+            let label = if index + 1 == shared_end {
+                std::mem::take(&mut projection)
+            } else {
+                projection.copy_controlled(&mut copy_budget, control)?
+            };
+            match flow_edge_to_model(edge, label, index, &mut label_sources) {
                 Ok(edge) => {
                     render_edges.push(edge);
                 }
@@ -560,51 +598,114 @@ fn flow_node_to_model(
     })
 }
 
+const LABEL_COPY_CHECKPOINT_BYTES: usize = 64 * 1024;
+
+#[derive(Default)]
+struct EdgeLabelProjection {
+    label: Option<String>,
+    render_source: Option<String>,
+    svg_source: Option<String>,
+}
+
+impl EdgeLabelProjection {
+    fn bytes(&self) -> usize {
+        [&self.label, &self.render_source, &self.svg_source]
+            .into_iter()
+            .flatten()
+            .map(String::len)
+            .sum()
+    }
+
+    fn copy_controlled(
+        &self,
+        copy_budget: &mut usize,
+        control: &OperationControl,
+    ) -> OperationControlResult<Self> {
+        let mut copy = |text: &Option<String>| {
+            text.as_deref()
+                .map(|text| copy_label_text(text, copy_budget, control))
+                .transpose()
+        };
+        Ok(Self {
+            label: copy(&self.label)?,
+            render_source: copy(&self.render_source)?,
+            svg_source: copy(&self.svg_source)?,
+        })
+    }
+}
+
+fn copy_label_text(
+    mut text: &str,
+    copy_budget: &mut usize,
+    control: &OperationControl,
+) -> OperationControlResult<String> {
+    if text.len() <= *copy_budget {
+        *copy_budget -= text.len();
+        return Ok(text.to_owned());
+    }
+    let mut output = String::with_capacity(text.len());
+    while !text.is_empty() {
+        let end = text.floor_char_boundary(*copy_budget);
+        if end == 0 {
+            control.checkpoint()?;
+            *copy_budget = LABEL_COPY_CHECKPOINT_BYTES;
+        } else {
+            let (chunk, rest) = text.split_at(end);
+            output.push_str(chunk);
+            *copy_budget -= end;
+            text = rest;
+        }
+    }
+    Ok(output)
+}
+
+fn project_edge_label(
+    raw: &str,
+    kind: &TitleKind,
+    config: &MermaidConfig,
+    preserve_svg_text: bool,
+    control: &OperationControl,
+) -> OperationControlResult<EdgeLabelProjection> {
+    let label = sanitized_label(raw, config, control)?;
+    let render_source = render_label_source_needs_provenance(raw)
+        .then(|| sanitized_render_label_source(raw, config, control))
+        .transpose()?
+        .filter(|source| *source != label);
+    let svg_source = if preserve_svg_text && *kind != TitleKind::Markdown {
+        flowchart_svg_text_source(raw, render_source.as_deref().unwrap_or(&label))
+    } else {
+        None
+    };
+    Ok(EdgeLabelProjection {
+        label: Some(label),
+        render_source,
+        svg_source,
+    })
+}
+
 fn flow_edge_to_model(
     e: Edge,
-    config: &MermaidConfig,
+    projection: EdgeLabelProjection,
     semantic_index: usize,
-    preserve_svg_text: bool,
     label_sources: &mut FlowchartRenderLabelSources,
-    control: &OperationControl,
-) -> OperationControlResult<Result<FlowEdge>> {
-    let label = e
-        .label
-        .as_deref()
-        .map(|raw| sanitized_label(raw, config, control))
-        .transpose()?;
-    let render_label_source = e
-        .label
-        .as_deref()
-        .filter(|raw| render_label_source_needs_provenance(raw))
-        .map(|raw| sanitized_render_label_source(raw, config, control))
-        .transpose()?;
-    if let (Some(label), Some(source)) = (&label, render_label_source)
-        && *label != source
-    {
+) -> Result<FlowEdge> {
+    if let Some(source) = projection.render_source {
         label_sources.insert_edge(semantic_index, source);
     }
-    if preserve_svg_text
-        && e.label_type != TitleKind::Markdown
-        && let (Some(raw), Some(label)) = (e.label.as_deref(), label.as_deref())
-        && let Some(source) = flowchart_svg_text_source(
-            raw,
-            label_sources.edge_source(semantic_index).unwrap_or(label),
-        )
-    {
+    if let Some(source) = projection.svg_source {
         label_sources.insert_svg_text(FlowchartLabelSourceOwner::Edge(semantic_index), source);
     }
     let Some(id) = e.id else {
-        return Ok(Err("flowchart edge id missing".to_string()));
+        return Err("flowchart edge id missing".to_string());
     };
     let edge_type = link::compatibility_edge_type(&e.link).to_string();
     let stroke = link::compatibility_stroke(&e.link).to_string();
 
-    Ok(Ok(FlowEdge {
+    Ok(FlowEdge {
         id,
         from: e.from,
         to: e.to,
-        label,
+        label: projection.label,
         label_type: Some(e.label_type.as_str().to_string()),
         edge_type: Some(edge_type),
         arrow: e.link.end,
@@ -621,7 +722,7 @@ fn flow_edge_to_model(
         animate: e.animate,
         animation: e.animation,
         step: e.step,
-    }))
+    })
 }
 
 fn layout_shape_for_node(n: &Node) -> String {

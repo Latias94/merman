@@ -33,8 +33,8 @@ pub enum Action {
         id: String,
         raw: String,
     },
-    DefineClass {
-        id: String,
+    DefineClasses {
+        ids: Vec<String>,
         raw: String,
     },
     SetLink {
