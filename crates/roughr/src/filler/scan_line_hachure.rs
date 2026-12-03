@@ -50,10 +50,19 @@ pub fn polygon_hachure_lines_with_control<F: Float + FromPrimitive + Trig>(
     options: &Options,
     control: &mut impl WorkControl,
 ) -> Result<Vec<Line<F>>, WorkError> {
+    polygon_hachure_lines_with_gap(polygon_list, options, options.hachure_gap, control)
+}
+
+pub(super) fn polygon_hachure_lines_with_gap<F: Float + FromPrimitive + Trig>(
+    polygon_list: &mut [Vec<Point2D<F>>],
+    options: &Options,
+    hachure_gap: Option<f32>,
+    control: &mut impl WorkControl,
+) -> Result<Vec<Line<F>>, WorkError> {
     control.charge(1)?;
     crate::renderer::validate_options(options)?;
     let angle = options.hachure_angle.unwrap_or(0.0) + 90.0;
-    let mut gap = options.hachure_gap.unwrap_or(0.0);
+    let mut gap = hachure_gap.unwrap_or(0.0);
     if gap < 0.0 {
         gap = options.stroke_width.unwrap_or(0.0) * 4.0;
     }

@@ -30,10 +30,7 @@ use merman_model::families::event_modeling::EventModelingDiagramModel;
 #[cfg(feature = "compat-json")]
 use serde_json::Value;
 
-pub(crate) fn sanitize_common_db_fields(
-    model: &mut EventModelingDiagramModel,
-    config: &crate::MermaidConfig,
-) {
+fn sanitize_common_db_fields(model: &mut EventModelingDiagramModel, config: &crate::MermaidConfig) {
     crate::common_db::sanitize_optional_title(&mut model.title, config);
     crate::common_db::sanitize_optional_acc_title(&mut model.acc_title, config);
     crate::common_db::sanitize_optional_acc_descr(&mut model.acc_descr, config);
@@ -1549,6 +1546,81 @@ mod semantic_tests {
         )
         .unwrap();
         assert!(result.model.is_err());
+    }
+
+    #[cfg(feature = "presentation")]
+    #[test]
+    fn render_sanitizes_common_db_fields_once() {
+        let engine = crate::MermaidEngine::new().with_site_config(
+            crate::presentation::SourcePresentationConfig::from_value(serde_json::json!({
+                "htmlLabels": true,
+                "securityLevel": "unrecognized",
+            })),
+        );
+        for (source, expected) in [
+            (
+                "eventmodeling title A & B < C > D<br>E\ntf 01 evt Start\n",
+                (Some(" title A &amp; B &lt; C &gt; D<br>E"), None, None),
+            ),
+            (
+                "eventmodeling accDescr {A & B < C > D} accTitle: A & B < C > D\ntf 01 evt Start\n",
+                (
+                    None,
+                    Some("accTitle: A & B &lt; C &gt; D"),
+                    Some(" accDescr {A & B &lt; C &gt; D}"),
+                ),
+            ),
+        ] {
+            let parsed = engine
+                .parse_diagram_for_render_model_sync(source, crate::ParseOptions::strict())
+                .unwrap()
+                .unwrap();
+            let merman_model::presentation::RenderSemanticModel::EventModeling(model) =
+                parsed.model()
+            else {
+                panic!("expected eventmodeling render model");
+            };
+            assert_eq!(
+                (
+                    model.title.as_deref(),
+                    model.acc_title.as_deref(),
+                    model.acc_descr.as_deref()
+                ),
+                expected
+            );
+        }
+    }
+
+    #[cfg(feature = "presentation")]
+    #[test]
+    fn render_finalization_preserves_family_owned_common_db_fields() {
+        use merman_model::presentation::RenderSemanticModel;
+
+        let config = crate::MermaidConfig::from_value(serde_json::json!({
+            "htmlLabels": true,
+            "securityLevel": "unrecognized",
+        }));
+        let mut model = parse_eventmodeling_semantic_model_controlled(
+            "eventmodeling\ntf 01 evt Start\n",
+            &metadata(),
+            #[cfg(feature = "editor-facts")]
+            EditorFactsDemand::Omit,
+            &crate::OperationControl::new(),
+        )
+        .unwrap()
+        .model
+        .unwrap();
+        for field in [&mut model.title, &mut model.acc_title, &mut model.acc_descr] {
+            *field = Some("A & B < C > D".to_owned());
+        }
+        let mut render = RenderSemanticModel::EventModeling(model.clone());
+        crate::presentation::diagram::sanitize_common_db_fields(&mut render, &config);
+        let RenderSemanticModel::EventModeling(finalized) = render else {
+            panic!("expected eventmodeling render model");
+        };
+        assert_eq!(finalized.title, model.title);
+        assert_eq!(finalized.acc_title, model.acc_title);
+        assert_eq!(finalized.acc_descr, model.acc_descr);
     }
 
     #[test]

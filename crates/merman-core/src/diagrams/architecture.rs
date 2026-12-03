@@ -231,11 +231,12 @@ pub(crate) fn parse_architecture_json_and_editor_facts(
         }
         Err(error) => Err(CombinedSemanticFailure::new(error, Some(editor_facts))),
     };
-    let parsed = CombinedSemanticParse::from_construction(
+    let parsed = CombinedSemanticParse::from_construction_controlled(
         construction,
-        |parts| parts,
+        control,
+        Ok,
         CombinedSemanticFailure::into_parts,
-    );
+    )?;
     control.checkpoint()?;
     Ok(parsed)
 }
@@ -263,13 +264,14 @@ pub(crate) fn render_model_to_compat_json_controlled(
     model: &ArchitectureDiagramModel,
     meta: &SourcePresentationMetadata,
     control: &crate::OperationControl,
-) -> crate::OperationControlResult<Result<Value>> {
+) -> crate::OperationControlResult<Result<crate::ManagedSemanticJson>> {
     Ok(
         merman_model::families::architecture::compat::project_controlled(
             model,
             &meta.compat_json_metadata(),
             control,
         )?
+        .map(crate::ManagedSemanticJson::from_value)
         .map_err(Into::into),
     )
 }
@@ -322,6 +324,73 @@ mod tests {
             config: MermaidConfig::default(),
             effective_config: crate::presentation::SourcePresentationConfig::default(),
             title: None,
+        }
+    }
+
+    fn deep_site_value() -> Value {
+        (0..5_000).fold(Value::Null, |value, _| Value::Array(vec![value]))
+    }
+
+    #[test]
+    fn architecture_compat_replaces_deep_site_layout() {
+        let mut site = crate::presentation::SourcePresentationConfig::empty_object();
+        site.set_value("layout", deep_site_value());
+        let parsed = MermaidEngine::new()
+            .with_site_config(site)
+            .parse_diagram_sync(
+                "architecture-beta\nservice api(server)[API]\n",
+                ParseOptions::strict(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.model["config"]["layout"].as_str(), Some("dagre"));
+    }
+
+    #[cfg(feature = "editor-facts")]
+    #[test]
+    fn architecture_compat_cancellation_drops_deep_config_during_projection_and_handoff() {
+        let mut meta = test_meta();
+        meta.effective_config
+            .set_value("themeVariables.k", deep_site_value());
+        let source = "architecture-beta\nservice api(server)[API]\n";
+        let parse_with_budget = |budget| {
+            let control = OperationControl::new();
+            control.cancel_after_checkpoints(budget);
+            parse_architecture_json_and_editor_facts(source, &meta, &control)
+        };
+        let mut last_cancelled = 0;
+        let mut first_success = 16_384;
+        assert!(
+            parse_with_budget(first_success)
+                .unwrap()
+                .into_parts()
+                .0
+                .is_ok()
+        );
+        while first_success - last_cancelled > 1 {
+            let budget = last_cancelled.midpoint(first_success);
+            match parse_with_budget(budget) {
+                Ok(parsed) => {
+                    assert!(parsed.into_parts().0.is_ok());
+                    first_success = budget;
+                }
+                Err(error) => {
+                    assert_eq!(error.reason, crate::CancelReason::Requested);
+                    last_cancelled = budget;
+                }
+            }
+        }
+        assert!(first_success > 4);
+        for budget in [
+            first_success / 2,
+            first_success - 3,
+            first_success - 2,
+            first_success - 1,
+        ] {
+            assert!(matches!(
+                parse_with_budget(budget),
+                Err(error) if error.reason == crate::CancelReason::Requested
+            ));
         }
     }
 

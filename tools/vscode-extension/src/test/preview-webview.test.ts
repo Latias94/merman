@@ -517,6 +517,62 @@ describe("preview webview app", () => {
     assert.equal(renderedSvg(app)?.getAttribute("viewBox"), "0 0 100 50");
   });
 
+  it("ignores a late or duplicate renderStarted for an already-completed or active request", () => {
+    const app = loadPreviewApp();
+
+    app.dispatch({
+      type: "renderSucceeded",
+      requestId: 1,
+      snapshot: snapshot({ sourceHash: "hash-a" }),
+      content: '<svg viewBox="0 0 100 50"></svg>',
+    });
+    const completedSvg = renderedSvg(app);
+    assert.equal(app.document.frame.dataset.renderState, "ready");
+
+    app.dispatch({
+      type: "renderStarted",
+      requestId: 1,
+      reason: "manual-open",
+      snapshot: snapshot({ sourceHash: "hash-a" }),
+    });
+
+    assert.equal(app.document.frame.dataset.renderState, "ready");
+    assert.equal(app.document.status.hidden, true);
+    assert.equal(renderedSvg(app), completedSvg);
+    assert.equal(app.document.copySvg.disabled, false);
+
+    app.dispatch({
+      type: "renderStarted",
+      requestId: 2,
+      reason: "document-change",
+      snapshot: snapshot({ sourceHash: "hash-b" }),
+    });
+    assert.equal(app.document.frame.dataset.renderState, "loading");
+
+    app.dispatch({
+      type: "renderSucceeded",
+      requestId: 2,
+      snapshot: snapshot({ sourceHash: "hash-b" }),
+      content: '<svg viewBox="0 0 200 100"></svg>',
+    });
+    assert.equal(app.document.frame.dataset.renderState, "ready");
+    assert.equal(renderedSvg(app)?.getAttribute("viewBox"), "0 0 200 100");
+  });
+
+  it("still accepts cached requestId 0 renderSucceeded replay on a fresh webview", () => {
+    const app = loadPreviewApp();
+
+    app.dispatch({
+      type: "renderSucceeded",
+      requestId: 0,
+      snapshot: snapshot({ sourceHash: "hash-cached" }),
+      content: '<svg viewBox="0 0 80 40"></svg>',
+    });
+
+    assert.equal(app.document.frame.dataset.renderState, "ready");
+    assert.equal(renderedSvg(app)?.getAttribute("viewBox"), "0 0 80 40");
+  });
+
   it("patches diagnostics without replacing the rendered SVG", () => {
     const app = loadPreviewApp();
 

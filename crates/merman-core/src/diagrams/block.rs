@@ -76,14 +76,21 @@ fn construct_block_semantic_source(
         .as_mut()
         .filter(|_| editor_demand.captures_rich())
     {
-        parse_block_source_with_observer_controlled(
+        let mut observation = Ok(());
+        let parsed = parse_block_source_with_observer_controlled(
             code,
             config,
-            &mut |event| project_block_observation(facts, code, event),
+            &mut |event| {
+                if observation.is_ok() {
+                    observation = project_block_observation(facts, code, event, control);
+                }
+            },
             presentation_requested,
             &runtime,
             control,
-        )
+        );
+        observation?;
+        parsed
     } else {
         parse_block_source_controlled(code, config, presentation_requested, &runtime, control)
     }?;
@@ -127,7 +134,8 @@ fn project_block_observation(
     facts: &mut EditorSemanticFacts,
     code: &str,
     event: BlockObservation<'_>,
-) {
+    control: &OperationControl,
+) -> OperationControlResult<()> {
     let (kind, span) = match event {
         BlockObservation::Directive { keyword, span } => {
             facts.push_directive_prefix(keyword);
@@ -136,7 +144,7 @@ fn project_block_observation(
         BlockObservation::Expected { kind, span } => (block_syntax_kind(kind), span),
         BlockObservation::TrailingField { kind, start, end } => {
             let Some(span) = trailing_ascii_whitespace_slot(code, start, end) else {
-                return;
+                return Ok(());
             };
             (block_syntax_kind(kind), span)
         }
@@ -152,7 +160,7 @@ fn project_block_observation(
             } else {
                 push_block_reference(facts, text.clone(), detail, kind);
             }
-            return;
+            return Ok(());
         }
         BlockObservation::ClassDefinition(text) => {
             push_block_class_definition(
@@ -161,7 +169,7 @@ fn project_block_observation(
                 "block class definition",
                 EditorSemanticKind::Class,
             );
-            return;
+            return Ok(());
         }
         BlockObservation::Payload {
             text,
@@ -176,14 +184,14 @@ fn project_block_observation(
                 block_semantic_kind(kind),
                 block_syntax_kind(syntax),
             );
-            return;
+            return Ok(());
         }
         BlockObservation::Targets { text, detail } => {
-            push_block_id_list(facts, text.clone(), detail, EditorSemanticKind::Object);
-            return;
+            return push_block_id_list(facts, text, detail, EditorSemanticKind::Object, control);
         }
     };
     facts.push_expected_syntax(EditorExpectedSyntax::new(kind, span));
+    Ok(())
 }
 
 #[cfg(feature = "editor-facts")]
@@ -388,12 +396,13 @@ fn push_block_payload_as(
 #[cfg(feature = "editor-facts")]
 fn push_block_id_list(
     facts: &mut EditorSemanticFacts,
-    ids: BlockSpannedText,
+    ids: &BlockSpannedText,
     detail: &str,
     kind: EditorSemanticKind,
-) {
+    control: &OperationControl,
+) -> OperationControlResult<()> {
     if ids.text.is_empty() {
-        return;
+        return Ok(());
     }
     facts.push_expected_syntax(EditorExpectedSyntax::new(
         EditorExpectedSyntaxKind::IdList,
@@ -401,12 +410,10 @@ fn push_block_id_list(
     ));
 
     let mut cursor = 0usize;
-    while cursor <= ids.text.len() {
-        let next_comma = ids.text[cursor..]
-            .find(',')
-            .map(|offset| cursor + offset)
-            .unwrap_or(ids.text.len());
-        let raw = &ids.text[cursor..next_comma];
+    for (index, raw) in ids.text.split(',').enumerate() {
+        if index.is_multiple_of(128) {
+            control.checkpoint()?;
+        }
         let leading = raw.len().saturating_sub(raw.trim_start().len());
         let trailing = raw.trim_end().len();
         if leading < trailing {
@@ -424,11 +431,9 @@ fn push_block_id_list(
             );
         }
 
-        if next_comma == ids.text.len() {
-            break;
-        }
-        cursor = next_comma + 1;
+        cursor += raw.len() + 1;
     }
+    Ok(())
 }
 
 #[cfg(all(feature = "compat-json", feature = "editor-facts"))]

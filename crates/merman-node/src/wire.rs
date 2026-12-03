@@ -38,13 +38,15 @@ pub(crate) use direct_svg::{
 };
 #[cfg(feature = "transport-napi")]
 use json::OPERATION_OPTIONS_JSON_LABEL;
+#[cfg(not(feature = "transport-napi"))]
+use json::validate_document_bytes;
 use json::{
     NodeOperationRequest, decode_operation_request_options, deserialize_bounded_json, ensure_field,
     parse_operation_request_framing, scan_bounded_json_text, serialize_bounded_json,
-    validate_binding_options, validate_bounded_json_text, validate_document_bytes,
+    validate_binding_options, validate_bounded_json_text,
 };
 #[cfg(feature = "transport-napi")]
-pub(crate) use json::{caller_options_error, ensure_field_bytes};
+pub(crate) use json::{caller_options_error, ensure_field_bytes, validate_document_bytes};
 
 #[derive(Debug, Serialize)]
 struct SuccessEnvelope<'a> {
@@ -531,7 +533,42 @@ fn bounded_text(value: &str, max_utf8_bytes: usize) -> Cow<'_, str> {
     Cow::Owned(format!("{}{}", &value[..end], suffix))
 }
 
-fn caller_argument_error(message: String) -> BindingError {
+#[cfg(feature = "transport-napi")]
+pub(crate) fn binding_options_max_bytes() -> usize {
+    node_wire_contract().fields.options_json_utf8_bytes
+}
+
+#[cfg(feature = "transport-napi")]
+pub(crate) fn operation_request_max_bytes() -> usize {
+    node_wire_contract().documents.request.max_utf8_bytes
+}
+
+#[cfg(feature = "transport-napi")]
+pub(crate) fn metadata_id_max_bytes() -> usize {
+    node_wire_contract().fields.metadata_id_utf8_bytes
+}
+
+#[cfg(feature = "transport-napi")]
+pub(crate) const fn icon_packs_envelope_max_bytes() -> usize {
+    use merman_bindings_core::IconRegistryResourceLimitId as Limit;
+
+    // Mirror `merman_bindings_core::build_icon_registry_from_json`'s fixed envelope ceiling so
+    // N-API rejects oversized icon-pack strings before allocating on the Rust heap.
+    const MAX_PACKS: usize = Limit::MaxPacks.fixed_value() as usize;
+    6 * (Limit::MaxInputBytes.fixed_value() as usize
+        + MAX_PACKS * Limit::MaxPrefixBytes.fixed_value() as usize)
+        + MAX_PACKS * br#"{"json":"","registrationName":""},"#.len()
+        + 2
+}
+
+#[cfg(feature = "transport-napi")]
+pub(crate) fn icon_packs_envelope_limit_error() -> BindingError {
+    BindingError::invalid_argument(
+        "icon pack JSON envelope exceeds the capacity derived from fixed registry limits",
+    )
+}
+
+pub(crate) fn caller_argument_error(message: String) -> BindingError {
     BindingError::invalid_argument(format!("invalid Node transport field: {message}"))
 }
 
