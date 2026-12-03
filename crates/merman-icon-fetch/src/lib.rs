@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 const CANCELLATION_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const BODY_READ_BYTES: usize = 8 * 1024;
+const MAX_SEEN_HOST_ADDRESSES: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NetworkAuthorization {
@@ -197,10 +198,17 @@ pub enum NetworkError {
         endpoint: SanitizedEndpoint,
         address: SocketAddr,
     },
+    #[error("HTTP transport for {endpoint} did not report a peer address")]
+    MissingPeerAddress { endpoint: SanitizedEndpoint },
     #[error("HTTP redirect from {endpoint} did not contain a valid Location header")]
     InvalidRedirectLocation { endpoint: SanitizedEndpoint },
     #[error("HTTP redirect from {endpoint} contains an invalid target URL")]
     InvalidRedirectTarget { endpoint: SanitizedEndpoint },
+    #[error("HTTP redirect from {from} to {to} is not allowed because it downgrades HTTPS to HTTP")]
+    InsecureRedirectDowngrade {
+        from: SanitizedEndpoint,
+        to: SanitizedEndpoint,
+    },
     #[error("HTTP redirect limit of {max_redirects} exceeded at {endpoint}")]
     TooManyRedirects {
         endpoint: SanitizedEndpoint,
@@ -237,8 +245,10 @@ impl NetworkError {
                 | Self::TransportConnect { .. }
                 | Self::TransportRequest { .. }
                 | Self::UnapprovedPeer { .. }
+                | Self::MissingPeerAddress { .. }
                 | Self::InvalidRedirectLocation { .. }
                 | Self::InvalidRedirectTarget { .. }
+                | Self::InsecureRedirectDowngrade { .. }
                 | Self::TooManyRedirects { .. }
                 | Self::RedirectLoop { .. }
                 | Self::HttpStatus { .. }
@@ -249,12 +259,12 @@ impl NetworkError {
 }
 
 trait AddressResolver {
-    async fn resolve(
+    fn resolve(
         &mut self,
         host: &str,
         port: u16,
         timeout: Duration,
-    ) -> io::Result<Vec<SocketAddr>>;
+    ) -> impl Future<Output = io::Result<Vec<SocketAddr>>> + Send;
 }
 
 #[derive(Default)]
@@ -321,16 +331,41 @@ fn resolver_io_error(context: &str, error: impl fmt::Display) -> io::Error {
     io::Error::other(format!("{context}: {error}"))
 }
 
+#[derive(Default)]
+struct PrivateRuntime(Option<tokio::runtime::Runtime>);
+
+impl Drop for PrivateRuntime {
+    fn drop(&mut self) {
+        let Some(runtime) = self.0.take() else {
+            return;
+        };
+        if tokio::runtime::Handle::try_current().is_ok() {
+            // Dropping a Tokio Runtime directly inside an active Tokio runtime context
+            // panics when its blocking pool waits on shutdown. Shut down on a clean
+            // helper thread when possible, falling back to non-blocking shutdown.
+            let mut runtime_slot = Some(runtime);
+            let spawned = std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .name("merman-icon-fetch-rt-drop".to_owned())
+                    .spawn_scoped(scope, || {
+                        drop(runtime_slot.take());
+                    })
+                    .is_ok()
+            });
+            if !spawned && let Some(runtime) = runtime_slot.take() {
+                runtime.shutdown_background();
+            }
+        }
+    }
+}
+
 struct NetworkWait<'a> {
     control: &'a OperationControl,
-    runtime: &'a mut Option<tokio::runtime::Runtime>,
+    runtime: &'a mut PrivateRuntime,
 }
 
 impl<'a> NetworkWait<'a> {
-    fn new(
-        control: &'a OperationControl,
-        runtime: &'a mut Option<tokio::runtime::Runtime>,
-    ) -> Self {
+    fn new(control: &'a OperationControl, runtime: &'a mut PrivateRuntime) -> Self {
         Self { control, runtime }
     }
 
@@ -338,26 +373,32 @@ impl<'a> NetworkWait<'a> {
         Ok(self.control.checkpoint_at(OperationPhase::Admission)?)
     }
 
-    fn complete<T>(
+    fn complete<T, F>(
         &mut self,
-        future: impl Future<Output = T>,
+        future: F,
         setup_error: impl FnOnce(io::Error) -> NetworkError,
-    ) -> Result<T, NetworkError> {
+    ) -> Result<T, NetworkError>
+    where
+        F: Future<Output = T> + Send,
+        T: Send,
+    {
         self.checkpoint()?;
-        if self.runtime.is_none() {
-            *self.runtime = Some(
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(setup_error)?,
-            );
+        let mut setup_error = Some(setup_error);
+        if self.runtime.0.is_none() {
+            let built = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| setup_error.take().expect("setup error unused")(error))?;
+            self.runtime.0 = Some(built);
             self.checkpoint()?;
         }
         let runtime = self
             .runtime
+            .0
             .as_ref()
             .expect("network runtime is initialized");
-        runtime.block_on(async {
+        let control = self.control;
+        let poll_with_cancellation = async move {
             // Each timer borrows the same future. A ready result keeps its existing
             // error ordering, while cancellation drops a future that is still pending.
             let mut future = pin!(future);
@@ -367,9 +408,25 @@ impl<'a> NetworkWait<'a> {
                 {
                     return Ok(result);
                 }
-                self.checkpoint()?;
+                control.checkpoint_at(OperationPhase::Admission)?;
             }
-        })
+        };
+        if tokio::runtime::Handle::try_current().is_ok() {
+            // Calling Runtime::block_on directly from inside an active Tokio runtime
+            // panics. Run the private runtime's block_on on a scoped helper thread.
+            std::thread::scope(|scope| {
+                let handle = std::thread::Builder::new()
+                    .name("merman-icon-fetch-wait".to_owned())
+                    .spawn_scoped(scope, move || runtime.block_on(poll_with_cancellation))
+                    .map_err(|error| setup_error.take().expect("setup error unused")(error))?;
+                match handle.join() {
+                    Ok(result) => result,
+                    Err(payload) => std::panic::resume_unwind(payload),
+                }
+            })
+        } else {
+            runtime.block_on(poll_with_cancellation)
+        }
     }
 }
 
@@ -405,23 +462,31 @@ impl From<reqwest::Error> for BodyChunkError {
     }
 }
 
+type BodyChunk = Box<dyn AsRef<[u8]> + Send>;
+
 trait HttpBody {
-    async fn next_chunk(&mut self) -> Result<Option<impl AsRef<[u8]>>, BodyChunkError>;
+    fn next_chunk(
+        &mut self,
+    ) -> impl Future<Output = Result<Option<BodyChunk>, BodyChunkError>> + Send;
 }
 
 impl HttpBody for reqwest::Response {
-    async fn next_chunk(&mut self) -> Result<Option<impl AsRef<[u8]>>, BodyChunkError> {
-        self.chunk().await.map_err(BodyChunkError::from)
+    async fn next_chunk(&mut self) -> Result<Option<BodyChunk>, BodyChunkError> {
+        Ok(self
+            .chunk()
+            .await
+            .map_err(BodyChunkError::from)?
+            .map(|bytes| Box::new(bytes) as BodyChunk))
     }
 }
 
 trait HttpTransport {
-    type Body: HttpBody;
+    type Body: HttpBody + Send;
 
-    async fn get(
+    fn get(
         &mut self,
         request: ApprovedHop<'_>,
-    ) -> Result<HttpResponse<Self::Body>, NetworkError>;
+    ) -> impl Future<Output = Result<HttpResponse<Self::Body>, NetworkError>> + Send;
 }
 
 #[derive(Default)]
@@ -468,38 +533,46 @@ impl reqwest::dns::Resolve for PinnedHopDnsResolver {
     }
 }
 
+fn normalized_address_set(addresses: &[SocketAddr]) -> Vec<SocketAddr> {
+    let mut normalized = addresses.to_vec();
+    normalized.sort_unstable();
+    normalized.dedup();
+    normalized
+}
+
 #[derive(Default)]
 struct ReqwestTransport {
     client: Option<reqwest::Client>,
     connect_timeout: Option<Duration>,
     pinned_dns: Arc<PinnedHopDnsResolver>,
     seen_host_addresses: HashMap<String, Vec<SocketAddr>>,
+    #[cfg(test)]
+    rebuild_count: usize,
 }
 
 impl ReqwestTransport {
     fn client_for(&mut self, request: &ApprovedHop<'_>) -> Result<&reqwest::Client, NetworkError> {
         let mut must_rebuild =
             self.client.is_none() || self.connect_timeout != Some(request.connect_timeout);
-        if let Some(domain) = request.dns_name {
-            let key = domain.to_ascii_lowercase();
-            if let Some(previous) = self.seen_host_addresses.get(&key)
-                && previous.as_slice() != request.addresses
-            {
-                // Drop idle sockets if the same host re-resolved to a different IP set.
+        let host_entry = request.dns_name.map(|domain| {
+            (
+                domain.to_ascii_lowercase(),
+                normalized_address_set(request.addresses),
+            )
+        });
+        if let Some((key, normalized)) = &host_entry {
+            if let Some(previous) = self.seen_host_addresses.get(key) {
+                if previous != normalized {
+                    // Drop idle sockets if the same host re-resolved to a different IP set.
+                    must_rebuild = true;
+                }
+            } else if self.seen_host_addresses.len() >= MAX_SEEN_HOST_ADDRESSES {
+                // Bound tracked hosts and drop idle sockets before clearing DNS history.
                 must_rebuild = true;
             }
-            self.seen_host_addresses
-                .insert(key, request.addresses.to_vec());
         }
         self.pinned_dns.set(request.dns_name, request.addresses);
         if must_rebuild {
-            if self.client.is_some() {
-                self.seen_host_addresses.clear();
-                if let Some(domain) = request.dns_name {
-                    self.seen_host_addresses
-                        .insert(domain.to_ascii_lowercase(), request.addresses.to_vec());
-                }
-            }
             let client = reqwest::Client::builder()
                 .connect_timeout(request.connect_timeout)
                 .redirect(reqwest::redirect::Policy::none())
@@ -515,8 +588,18 @@ impl ReqwestTransport {
                 .map_err(|_| NetworkError::TransportSetup {
                     endpoint: request.endpoint.clone(),
                 })?;
+            self.seen_host_addresses.clear();
+            if let Some((key, normalized)) = host_entry {
+                self.seen_host_addresses.insert(key, normalized);
+            }
             self.client = Some(client);
             self.connect_timeout = Some(request.connect_timeout);
+            #[cfg(test)]
+            {
+                self.rebuild_count += 1;
+            }
+        } else if let Some((key, normalized)) = host_entry {
+            self.seen_host_addresses.entry(key).or_insert(normalized);
         }
         Ok(self.client.as_ref().expect("reqwest client is initialized"))
     }
@@ -683,9 +766,10 @@ pub trait NetworkAcquirer {
 
 #[derive(Default)]
 pub struct SystemNetworkAcquirer {
-    runtime: Option<tokio::runtime::Runtime>,
-    resolver: SystemResolver,
     transport: ReqwestTransport,
+    resolver: SystemResolver,
+    // Keep runtime last so transport and resolver drop while the runtime is still alive.
+    runtime: PrivateRuntime,
 }
 
 impl NetworkAcquirer for SystemNetworkAcquirer {
@@ -718,7 +802,7 @@ where
     R: AddressResolver,
     T: HttpTransport,
 {
-    let mut runtime = None;
+    let mut runtime = PrivateRuntime::default();
     fetch_http_body_with_runtime(raw_url, policy, control, &mut runtime, resolver, transport)
 }
 
@@ -726,7 +810,7 @@ fn fetch_http_body_with_runtime<R, T>(
     raw_url: &str,
     policy: NetworkPolicy,
     control: &OperationControl,
-    runtime: &mut Option<tokio::runtime::Runtime>,
+    runtime: &mut PrivateRuntime,
     resolver: &mut R,
     transport: &mut T,
 ) -> Result<Vec<u8>, NetworkError>
@@ -785,6 +869,12 @@ where
                     })?;
             let next_url = validate_url(next_url)?;
             let next_endpoint = SanitizedEndpoint::from_url(&next_url)?;
+            if current_url.scheme() == "https" && next_url.scheme() == "http" {
+                return Err(NetworkError::InsecureRedirectDowngrade {
+                    from: endpoint,
+                    to: next_endpoint,
+                });
+            }
             guard.follow_redirect(&next_url, &next_endpoint)?;
             current_url = next_url;
             continue;
@@ -910,7 +1000,9 @@ fn validate_peer(
     peer_addr: Option<SocketAddr>,
 ) -> Result<(), NetworkError> {
     let Some(peer_addr) = peer_addr else {
-        return Ok(());
+        return Err(NetworkError::MissingPeerAddress {
+            endpoint: endpoint.clone(),
+        });
     };
     if approved_addresses.contains(&peer_addr) {
         return Ok(());
@@ -952,7 +1044,7 @@ fn read_limited_body(
 
         // Reqwest may buffer a larger frame. Keep the same bounded application reads
         // of at most BODY_READ_BYTES or the remaining allowance plus one byte.
-        let mut pending = chunk.as_ref();
+        let mut pending = (*chunk).as_ref();
         while !pending.is_empty() {
             let read_length = max_body_bytes.map_or(BODY_READ_BYTES, |limit| {
                 BODY_READ_BYTES.min((limit - body.len()).saturating_add(1))
@@ -1059,8 +1151,17 @@ fn classify_ipv6(address: Ipv6Addr) -> AddressScope {
         AddressScope::Unspecified
     } else if address.is_loopback() {
         AddressScope::Loopback
+    } else if matches!(segments, [0, 0, 0, 0, 0, 0, _, _]) {
+        // Deprecated IPv4-compatible IPv6 addresses (::/96, RFC 4291).
+        AddressScope::Deprecated
     } else if matches!(segments, [0, 0, 0, 0, 0, 0xffff, _, _]) {
         AddressScope::Ipv4Mapped
+    } else if matches!(segments, [0, 0, 0, 0, 0xffff, 0, _, _]) {
+        // SIIT IPv4-translated addresses (::ffff:0:0:0/96, RFC 2765).
+        AddressScope::Reserved
+    } else if let [0x0064, 0xff9b, 0, 0, 0, 0, hi, lo] = segments {
+        // NAT64 Well-Known Prefix (64:ff9b::/96, RFC 6052): classify by embedded IPv4.
+        classify_ipv4(Ipv4Addr::from((u32::from(hi) << 16) | u32::from(lo)))
     } else if matches!(segments, [0x64, 0xff9b, 1, _, _, _, _, _]) {
         AddressScope::TranslationLocal
     } else if matches!(segments, [0x100, 0, 0, 0, _, _, _, _]) {
@@ -1094,8 +1195,12 @@ fn classify_ipv6(address: Ipv6Addr) -> AddressScope {
         AddressScope::SiteLocal
     } else if (segments[0] & 0xff00) == 0xff00 {
         AddressScope::Multicast
-    } else {
+    } else if (segments[0] & 0xe000) == 0x2000 {
+        // Only IANA Global Unicast (2000::/3, after special-use exclusions above)
+        // and public-IPv4 NAT64 (64:ff9b::/96) are publicly routable.
         AddressScope::Public
+    } else {
+        AddressScope::Reserved
     }
 }
 
@@ -1117,11 +1222,11 @@ fn is_public_ietf_protocol_assignment(value: u128, segments: [u16; 8]) -> bool {
 mod tests {
     use super::*;
     use merman_model::operation::CancelReason;
-    use std::cell::Cell;
     use std::collections::{HashMap, VecDeque};
     use std::future::{pending, poll_fn};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
 
     const PUBLIC_V4: &str = "93.184.216.34";
@@ -1163,14 +1268,15 @@ mod tests {
     struct FakeBody(VecDeque<Vec<u8>>);
 
     impl HttpBody for FakeBody {
-        async fn next_chunk(&mut self) -> Result<Option<impl AsRef<[u8]>>, BodyChunkError> {
-            Ok(self.0.pop_front())
+        async fn next_chunk(&mut self) -> Result<Option<BodyChunk>, BodyChunkError> {
+            Ok(self.0.pop_front().map(|bytes| Box::new(bytes) as BodyChunk))
         }
     }
 
     struct FakeTransport {
         responses: VecDeque<HttpResponse<FakeBody>>,
         calls: Vec<String>,
+        preserve_missing_peer_addr: bool,
     }
 
     impl FakeTransport {
@@ -1178,6 +1284,17 @@ mod tests {
             Self {
                 responses: responses.into_iter().collect(),
                 calls: Vec::new(),
+                preserve_missing_peer_addr: false,
+            }
+        }
+
+        fn preserving_missing_peer_addr(
+            responses: impl IntoIterator<Item = HttpResponse<FakeBody>>,
+        ) -> Self {
+            Self {
+                responses: responses.into_iter().collect(),
+                calls: Vec::new(),
+                preserve_missing_peer_addr: true,
             }
         }
     }
@@ -1190,11 +1307,16 @@ mod tests {
             request: ApprovedHop<'_>,
         ) -> Result<HttpResponse<Self::Body>, NetworkError> {
             self.calls.push(request.url.as_str().to_owned());
-            self.responses
-                .pop_front()
-                .ok_or_else(|| NetworkError::TransportRequest {
-                    endpoint: request.endpoint.clone(),
-                })
+            let mut response =
+                self.responses
+                    .pop_front()
+                    .ok_or_else(|| NetworkError::TransportRequest {
+                        endpoint: request.endpoint.clone(),
+                    })?;
+            if response.peer_addr.is_none() && !self.preserve_missing_peer_addr {
+                response.peer_addr = request.addresses.first().copied();
+            }
+            Ok(response)
         }
     }
 
@@ -1267,13 +1389,13 @@ mod tests {
     fn cancelled_dns_drops_the_pending_lookup_before_transport() {
         struct StalledResolver<'a> {
             control: &'a OperationControl,
-            dropped: &'a Cell<bool>,
+            dropped: &'a AtomicBool,
         }
 
-        struct MarkDropped<'a>(&'a Cell<bool>);
+        struct MarkDropped<'a>(&'a AtomicBool);
         impl Drop for MarkDropped<'_> {
             fn drop(&mut self) {
-                self.0.set(true);
+                self.0.store(true, Ordering::Release);
             }
         }
 
@@ -1291,7 +1413,7 @@ mod tests {
         }
 
         let control = OperationControl::new();
-        let dropped = Cell::new(false);
+        let dropped = AtomicBool::new(false);
         let mut transport = FakeTransport::new([]);
         let error = fetch_http_body_with(
             "https://icons.example/icons.json",
@@ -1306,7 +1428,7 @@ mod tests {
         .unwrap_err();
 
         assert_cancelled(error, CancelReason::Requested);
-        assert!(dropped.get());
+        assert!(dropped.load(Ordering::Acquire));
         assert!(transport.calls.is_empty());
     }
 
@@ -1381,7 +1503,7 @@ mod tests {
     }
 
     impl HttpBody for CancellingBody<'_> {
-        async fn next_chunk(&mut self) -> Result<Option<impl AsRef<[u8]>>, BodyChunkError> {
+        async fn next_chunk(&mut self) -> Result<Option<BodyChunk>, BodyChunkError> {
             let chunk = if self.received_prefix {
                 let mut next = pin!(self.response.chunk());
                 poll_fn(|cx| {
@@ -1403,7 +1525,7 @@ mod tests {
                 self.response.chunk().await?
             };
             self.received_prefix |= chunk.as_ref().is_some_and(|bytes| !bytes.is_empty());
-            Ok(chunk)
+            Ok(chunk.map(|bytes| Box::new(bytes) as BodyChunk))
         }
     }
 
@@ -1658,11 +1780,24 @@ mod tests {
             ("2606:4700:4700::1111", AddressScope::Public),
             ("::", AddressScope::Unspecified),
             ("::1", AddressScope::Loopback),
+            ("::127.0.0.1", AddressScope::Deprecated),
+            ("::169.254.169.254", AddressScope::Deprecated),
+            ("::93.184.216.34", AddressScope::Deprecated),
             ("::ffff:127.0.0.1", AddressScope::Ipv4Mapped),
-            ("64:ff9b::1", AddressScope::Public),
+            ("::ffff:0:127.0.0.1", AddressScope::Reserved),
+            ("::ffff:0:169.254.169.254", AddressScope::Reserved),
+            ("64:ff9b::93.184.216.34", AddressScope::Public),
+            ("64:ff9b::169.254.169.254", AddressScope::LinkLocal),
+            ("64:ff9b::127.0.0.1", AddressScope::Loopback),
+            ("64:ff9b::10.0.0.1", AddressScope::Private),
+            ("64:ff9b::1", AddressScope::ThisNetwork),
+            ("64:ff9b::", AddressScope::Unspecified),
+            ("64:ff9b::224.0.0.1", AddressScope::Multicast),
+            ("64:ff9b:0:1::1", AddressScope::Reserved),
             ("64:ff9b:1::1", AddressScope::TranslationLocal),
             ("100::1", AddressScope::DiscardOnly),
             ("100:0:0:1::1", AddressScope::Dummy),
+            ("1000::1", AddressScope::Reserved),
             ("2001::1", AddressScope::ProtocolAssignment),
             ("2001:1::1", AddressScope::Public),
             ("2001:1::2", AddressScope::Public),
@@ -1678,8 +1813,10 @@ mod tests {
             ("2002::1", AddressScope::SixToFour),
             ("3fff::1", AddressScope::Documentation),
             ("3fff:1000::1", AddressScope::Public),
+            ("4000::1", AddressScope::Reserved),
             ("5f00::1", AddressScope::SegmentRouting),
             ("fc00::1", AddressScope::UniqueLocal),
+            ("fe00::1", AddressScope::Reserved),
             ("fe80::1", AddressScope::LinkLocal),
             ("fec0::1", AddressScope::SiteLocal),
             ("ff02::1", AddressScope::Multicast),
@@ -1902,6 +2039,19 @@ mod tests {
             .is_operational()
         );
         assert!(
+            NetworkError::MissingPeerAddress {
+                endpoint: endpoint.clone(),
+            }
+            .is_operational()
+        );
+        assert!(
+            NetworkError::InsecureRedirectDowngrade {
+                from: endpoint.clone(),
+                to: SanitizedEndpoint("http://example.com".to_owned()),
+            }
+            .is_operational()
+        );
+        assert!(
             NetworkError::HttpStatus {
                 endpoint: endpoint.clone(),
                 status: 503,
@@ -1965,5 +2115,358 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn rejects_ipv6_nat64_and_translation_ssrf_targets_under_public_policy() {
+        let blocked_cases = [
+            ("64:ff9b::169.254.169.254", AddressScope::LinkLocal, true),
+            ("64:ff9b::127.0.0.1", AddressScope::Loopback, true),
+            ("64:ff9b::10.0.0.1", AddressScope::Private, true),
+            ("64:ff9b::1", AddressScope::ThisNetwork, false),
+            ("::127.0.0.1", AddressScope::Deprecated, false),
+            ("::169.254.169.254", AddressScope::Deprecated, false),
+            ("::ffff:0:127.0.0.1", AddressScope::Reserved, false),
+            ("::ffff:0:169.254.169.254", AddressScope::Reserved, false),
+            ("1000::1", AddressScope::Reserved, false),
+            ("4000::1", AddressScope::Reserved, false),
+        ];
+
+        for (address, expected_scope, requires_private) in blocked_cases {
+            let mut resolver = FakeResolver::new([("ssrf.example", vec![socket(address)])]);
+            let mut transport = FakeTransport::new([]);
+            let error = match fetch_http_body_with(
+                "https://ssrf.example/icons.json",
+                public_policy(0, 64),
+                &OperationControl::new(),
+                &mut resolver,
+                &mut transport,
+            ) {
+                Ok(_) => panic!("{address} must be blocked under PublicOnly"),
+                Err(error) => error,
+            };
+
+            if requires_private {
+                assert!(
+                    matches!(
+                        error,
+                        NetworkError::PrivateAuthorizationRequired { scope, .. }
+                            if scope == expected_scope
+                    ),
+                    "{address}: expected PrivateAuthorizationRequired({expected_scope}), got {error:?}"
+                );
+            } else {
+                assert!(
+                    matches!(
+                        error,
+                        NetworkError::ForbiddenAddress { scope, .. }
+                            if scope == expected_scope
+                    ),
+                    "{address}: expected ForbiddenAddress({expected_scope}), got {error:?}"
+                );
+            }
+            assert!(
+                transport.calls.is_empty(),
+                "{address} must never reach transport"
+            );
+        }
+
+        let mut resolver =
+            FakeResolver::new([("nat64.example", vec![socket("64:ff9b::93.184.216.34")])]);
+        let mut transport = FakeTransport::new([response(200, None, br#"{"icons":{}}"#)]);
+        let body = fetch_http_body_with(
+            "https://nat64.example/icons.json",
+            public_policy(0, 64),
+            &OperationControl::new(),
+            &mut resolver,
+            &mut transport,
+        )
+        .expect("public-IPv4 NAT64 target must be allowed under PublicOnly");
+        assert_eq!(body, br#"{"icons":{}}"#);
+    }
+
+    #[test]
+    fn rejects_missing_peer_address_fail_closed() {
+        let endpoint = SanitizedEndpoint("https://cdn.example".to_owned());
+        let approved = [socket(PUBLIC_V4)];
+
+        let missing_err = validate_peer(&endpoint, &approved, None)
+            .expect_err("missing peer address must fail closed");
+        assert!(matches!(
+            missing_err,
+            NetworkError::MissingPeerAddress { ref endpoint } if endpoint.as_str() == "https://cdn.example"
+        ));
+
+        let unapproved_err = validate_peer(&endpoint, &approved, Some(socket("10.0.0.1")))
+            .expect_err("unapproved peer address must be rejected");
+        assert!(matches!(
+            unapproved_err,
+            NetworkError::UnapprovedPeer { address, .. } if address == socket("10.0.0.1")
+        ));
+
+        let mut resolver = FakeResolver::new([("cdn.example", vec![socket(PUBLIC_V4)])]);
+        let mut transport =
+            FakeTransport::preserving_missing_peer_addr([response(200, None, br#"{"icons":{}}"#)]);
+        let error = fetch_http_body_with(
+            "https://cdn.example/icons.json",
+            public_policy(0, 64),
+            &OperationControl::new(),
+            &mut resolver,
+            &mut transport,
+        )
+        .expect_err("transport response without peer address must be rejected");
+        assert!(matches!(error, NetworkError::MissingPeerAddress { .. }));
+    }
+
+    #[test]
+    fn rejects_https_to_http_redirect_downgrade() {
+        let mut resolver = FakeResolver::new([
+            ("secure.example", vec![socket(PUBLIC_V4)]),
+            ("insecure.example", vec![socket(PUBLIC_V4)]),
+        ]);
+        let mut transport = FakeTransport::new([
+            response(
+                302,
+                Some("http://insecure.example/icons.json?secret=1"),
+                b"",
+            ),
+            response(200, None, br#"{"icons":{}}"#),
+        ]);
+
+        let error = fetch_http_body_with(
+            "https://secure.example/start?token=abc",
+            public_policy(5, 1024),
+            &OperationControl::new(),
+            &mut resolver,
+            &mut transport,
+        )
+        .expect_err("HTTPS to HTTP redirect downgrade must be rejected");
+
+        assert!(matches!(
+            &error,
+            NetworkError::InsecureRedirectDowngrade { from, to }
+                if from.as_str() == "https://secure.example"
+                    && to.as_str() == "http://insecure.example"
+        ));
+        let message = error.to_string();
+        assert!(!message.contains("secret"));
+        assert!(!message.contains("token"));
+        assert_eq!(resolver.calls, ["secure.example"]);
+        assert_eq!(transport.calls, ["https://secure.example/start?token=abc"]);
+    }
+
+    #[test]
+    fn allows_non_downgrading_redirect_scheme_transitions() {
+        let cases = [
+            ("http://one.example/start", "http://two.example/icons.json"),
+            ("http://one.example/start", "https://two.example/icons.json"),
+            (
+                "https://one.example/start",
+                "https://two.example/icons.json",
+            ),
+        ];
+
+        for (start, target) in cases {
+            let mut resolver = FakeResolver::new([
+                ("one.example", vec![socket(PUBLIC_V4)]),
+                ("two.example", vec![socket(PUBLIC_V4)]),
+            ]);
+            let mut transport = FakeTransport::new([
+                response(302, Some(target), b""),
+                response(200, None, br#"{"icons":{}}"#),
+            ]);
+
+            let body = fetch_http_body_with(
+                start,
+                public_policy(3, 1024),
+                &OperationControl::new(),
+                &mut resolver,
+                &mut transport,
+            )
+            .unwrap_or_else(|error| {
+                panic!("redirect {start} -> {target} must be permitted: {error:?}")
+            });
+            assert_eq!(body, br#"{"icons":{}}"#);
+            assert_eq!(transport.calls, [start, target]);
+        }
+    }
+
+    #[test]
+    fn fetches_without_panicking_inside_current_thread_and_multi_thread_tokio_runtimes() {
+        let runtimes = [
+            (
+                "current_thread",
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("current-thread runtime"),
+            ),
+            (
+                "multi_thread",
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                    .expect("multi-thread runtime"),
+            ),
+        ];
+
+        for (kind, runtime) in runtimes {
+            runtime.block_on(async {
+                let (url, server) = spawn_icon_server(|mut stream| {
+                    stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                        )
+                        .unwrap();
+                });
+
+                let mut acquirer = SystemNetworkAcquirer::default();
+                let body = acquirer
+                    .fetch(
+                        &url,
+                        loopback_policy(Duration::from_secs(5)),
+                        &OperationControl::new(),
+                    )
+                    .unwrap_or_else(|error| {
+                        panic!("fetch inside {kind} Tokio runtime failed: {error:?}")
+                    });
+                assert_eq!(body, b"{}");
+                server.join().unwrap();
+
+                let mut resolver = FakeResolver::new([("cdn.example", vec![socket(PUBLIC_V4)])]);
+                let mut transport = FakeTransport::new([response(200, None, br#"{"icons":{}}"#)]);
+                let resolved_body = fetch_http_body_with(
+                    "https://cdn.example/icons.json",
+                    public_policy(0, 64),
+                    &OperationControl::new(),
+                    &mut resolver,
+                    &mut transport,
+                )
+                .unwrap_or_else(|error| {
+                    panic!("resolved fetch inside {kind} Tokio runtime failed: {error:?}")
+                });
+                assert_eq!(resolved_body, br#"{"icons":{}}"#);
+                assert_eq!(resolver.calls, ["cdn.example"]);
+
+                // Verify dropping SystemNetworkAcquirer inside an active Tokio runtime
+                // also succeeds without panicking.
+                drop(acquirer);
+            });
+        }
+    }
+
+    #[test]
+    fn reuses_reqwest_client_when_dns_answers_reorder_and_rebuilds_on_change_or_cap() {
+        let mut transport = ReqwestTransport::default();
+        let addr_a = socket("93.184.216.34");
+        let addr_b = socket("93.184.216.35");
+        let addr_c = socket("93.184.216.36");
+        let url = Url::parse("https://cdn.example/icons.json").unwrap();
+        let endpoint = SanitizedEndpoint::from_url(&url).unwrap();
+        let connect_timeout = Duration::from_secs(1);
+
+        fn make_hop<'a>(
+            url: &'a Url,
+            endpoint: &'a SanitizedEndpoint,
+            dns_name: &'a str,
+            addresses: &'a [SocketAddr],
+            connect_timeout: Duration,
+        ) -> ApprovedHop<'a> {
+            ApprovedHop {
+                url,
+                endpoint,
+                dns_name: Some(dns_name),
+                addresses,
+                connect_timeout,
+                timeout: Duration::from_secs(2),
+            }
+        }
+
+        transport
+            .client_for(&make_hop(
+                &url,
+                &endpoint,
+                "cdn.example",
+                &[addr_a, addr_b],
+                connect_timeout,
+            ))
+            .unwrap();
+        assert_eq!(transport.rebuild_count, 1);
+        assert_eq!(transport.seen_host_addresses.len(), 1);
+
+        // Reordered and duplicated DNS answers for the same host must reuse the client.
+        transport
+            .client_for(&make_hop(
+                &url,
+                &endpoint,
+                "CDN.EXAMPLE",
+                &[addr_b, addr_a, addr_b],
+                connect_timeout,
+            ))
+            .unwrap();
+        assert_eq!(transport.rebuild_count, 1);
+        assert_eq!(transport.seen_host_addresses.len(), 1);
+
+        // Changing the resolved IP set for the same host must rebuild the client.
+        transport
+            .client_for(&make_hop(
+                &url,
+                &endpoint,
+                "cdn.example",
+                &[addr_a, addr_c],
+                connect_timeout,
+            ))
+            .unwrap();
+        assert_eq!(transport.rebuild_count, 2);
+        assert_eq!(transport.seen_host_addresses.len(), 1);
+
+        // Fill up to MAX_SEEN_HOST_ADDRESSES distinct hosts without triggering extra rebuilds.
+        let mut transport = ReqwestTransport::default();
+        for index in 0..MAX_SEEN_HOST_ADDRESSES {
+            let host = format!("host-{index}.example");
+            transport
+                .client_for(&make_hop(
+                    &url,
+                    &endpoint,
+                    &host,
+                    &[addr_a, addr_b],
+                    connect_timeout,
+                ))
+                .unwrap();
+        }
+        assert_eq!(transport.rebuild_count, 1);
+        assert_eq!(transport.seen_host_addresses.len(), MAX_SEEN_HOST_ADDRESSES);
+
+        // Revisiting an existing host at capacity with reordered IPs must not rebuild.
+        transport
+            .client_for(&make_hop(
+                &url,
+                &endpoint,
+                "host-0.example",
+                &[addr_b, addr_a],
+                connect_timeout,
+            ))
+            .unwrap();
+        assert_eq!(transport.rebuild_count, 1);
+        assert_eq!(transport.seen_host_addresses.len(), MAX_SEEN_HOST_ADDRESSES);
+
+        // Exceeding MAX_SEEN_HOST_ADDRESSES with a new host must clear history and rebuild.
+        transport
+            .client_for(&make_hop(
+                &url,
+                &endpoint,
+                "overflow.example",
+                &[addr_a],
+                connect_timeout,
+            ))
+            .unwrap();
+        assert_eq!(transport.rebuild_count, 2);
+        assert_eq!(transport.seen_host_addresses.len(), 1);
+        assert!(
+            transport
+                .seen_host_addresses
+                .contains_key("overflow.example")
+        );
     }
 }

@@ -8,11 +8,12 @@ use super::record::{DetailRecord, RecordWriter, sorted_map_entries, write_plain_
 use super::record::{RecordPart, SemanticRecordWriter, write_record};
 use super::{AsciiDiagram, AsciiError, Result};
 use crate::AsciiSourceContext;
-use std::collections::BTreeMap;
+use crate::resource::{AsciiResourceLimitId, ResourceContext};
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 
-type Identities<'a> = BTreeMap<&'a str, String>;
+type Identities<'a> = HashMap<&'a str, String>;
 
 pub(super) fn write_if_graph(
     model: &AsciiDiagram<'_>,
@@ -38,7 +39,19 @@ fn write_flowchart(
     use merman_model::families::flowchart::{FlowEdgeStroke, FlowEdgeVisibility, FlowNode};
 
     let mut identities = Identities::new();
-    let mut group_keys = Vec::with_capacity(model.subgraphs.len());
+    identities
+        .try_reserve(
+            model
+                .subgraphs
+                .len()
+                .checked_add(model.nodes.len())
+                .ok_or_else(|| lines.semantic_resources.work_overflow())?,
+        )
+        .map_err(|_| AsciiError::allocation_failed("ascii_graph_identities"))?;
+    let mut group_keys = Vec::new();
+    group_keys
+        .try_reserve_exact(model.subgraphs.len())
+        .map_err(|_| AsciiError::allocation_failed("ascii_graph_groups"))?;
     for (index, subgraph) in model.subgraphs.iter().enumerate() {
         let key = format!("G{}", index + 1);
         identities
@@ -47,7 +60,10 @@ fn write_flowchart(
         group_keys.push(key);
     }
 
-    let mut node_keys = Vec::with_capacity(model.nodes.len());
+    let mut node_keys = Vec::new();
+    node_keys
+        .try_reserve_exact(model.nodes.len())
+        .map_err(|_| AsciiError::allocation_failed("ascii_graph_nodes"))?;
     let mut node_count = 0usize;
     for node in &model.nodes {
         let key = if let Some(group) = identities.get(node.id.as_str()) {
@@ -88,11 +104,14 @@ fn write_flowchart(
             subgraph.has_explicit_dir,
         );
         lines.push_quoted(&format!("{key} [{kind}]"), &subgraph.title)?;
-        let mut member_keys = Vec::with_capacity(subgraph.nodes.len());
-        for member in &subgraph.nodes {
-            member_keys.push(identity(&identities, member)?.to_owned());
-        }
-        lines.push(format!("members {canonical}: {}", member_keys.join(", ")))?;
+        lines.push(append_graph_ids(
+            format!("members {canonical}: "),
+            subgraph
+                .nodes
+                .iter()
+                .map(|member| identity(&identities, member)),
+            &lines.semantic_resources,
+        )?)?;
         lines.details(key, |details| {
             if !subgraph.classes.is_empty() {
                 details.field_str_slice("classes", &subgraph.classes)?;
@@ -119,7 +138,7 @@ fn write_flowchart(
     }
 
     let mut group_vertices = Vec::new();
-    let mut pending: BTreeMap<String, FlowNodeDecl<'_>> = BTreeMap::new();
+    let mut pending = HashMap::new();
     for (node, key) in model.nodes.iter().zip(node_keys) {
         if node.is_subgraph_anchor() {
             continue;
@@ -151,22 +170,30 @@ fn write_flowchart(
             keep_source_shape,
         };
         if decl.key.starts_with('G') {
+            group_vertices
+                .try_reserve(1)
+                .map_err(|_| AsciiError::allocation_failed("ascii_graph_group_vertices"))?;
             group_vertices.push(decl);
-        } else if let Some(previous) = pending.insert(decl.key.clone(), decl) {
-            lines.push("Nodes:")?;
-            write_record(
-                &[
-                    RecordPart::Plain(&previous.prefix),
-                    RecordPart::Quoted(previous.label),
-                ],
-                lines,
-            )?;
-            write_flow_node_details(
-                &previous.key,
-                previous.node,
-                previous.keep_source_shape,
-                lines,
-            )?;
+        } else {
+            pending
+                .try_reserve(1)
+                .map_err(|_| AsciiError::allocation_failed("ascii_graph_pending_nodes"))?;
+            if let Some(previous) = pending.insert(decl.key.clone(), decl) {
+                lines.push("Nodes:")?;
+                write_record(
+                    &[
+                        RecordPart::Plain(&previous.prefix),
+                        RecordPart::Quoted(previous.label),
+                    ],
+                    lines,
+                )?;
+                write_flow_node_details(
+                    &previous.key,
+                    previous.node,
+                    previous.keep_source_shape,
+                    lines,
+                )?;
+            }
         }
     }
 
@@ -292,7 +319,13 @@ fn write_flowchart(
 
     if !pending.is_empty() {
         lines.push("Nodes:")?;
-        for decl in pending.into_values() {
+        let mut remaining = Vec::new();
+        remaining
+            .try_reserve_exact(pending.len())
+            .map_err(|_| AsciiError::allocation_failed("ascii_graph_pending_nodes"))?;
+        remaining.extend(pending.into_values());
+        remaining.sort_unstable_by(|left, right| left.key.cmp(&right.key));
+        for decl in remaining {
             write_record(
                 &[
                     RecordPart::Plain(&decl.prefix),
@@ -316,11 +349,16 @@ fn write_flowchart(
         })?;
     }
     if !model.tooltips.is_empty() {
-        let mut tooltips: Vec<(&str, &str)> = model
-            .tooltips
-            .iter()
-            .map(|(id, tip)| (id.as_str(), tip.as_str()))
-            .collect();
+        let mut tooltips = Vec::new();
+        tooltips
+            .try_reserve_exact(model.tooltips.len())
+            .map_err(|_| AsciiError::allocation_failed("ascii_graph_tooltips"))?;
+        tooltips.extend(
+            model
+                .tooltips
+                .iter()
+                .map(|(id, tip)| (id.as_str(), tip.as_str())),
+        );
         tooltips.sort_unstable_by_key(|(lhs, _)| *lhs);
         for (id, tooltip) in tooltips {
             lines.push_quoted(
@@ -330,14 +368,20 @@ fn write_flowchart(
         }
     }
     {
-        let mut styles: Vec<(
-            &str,
-            usize,
-            &merman_model::families::flowchart::FlowSubgraphVertexStyle,
-        )> = model.subgraph_vertex_styles.iter().collect();
+        let mut styles = Vec::new();
+        for entry in model.subgraph_vertex_styles.iter() {
+            styles
+                .try_reserve(1)
+                .map_err(|_| AsciiError::allocation_failed("ascii_graph_subgraph_styles"))?;
+            styles.push(entry);
+        }
         styles.sort_unstable_by_key(|(lhs, _, _)| *lhs);
-        for (_, ordinal, style) in styles {
-            lines.details(&format!("G{} vertex", ordinal + 1), |details| {
+        for (id, ordinal, style) in styles {
+            let key = group_keys
+                .get(ordinal)
+                .filter(|_| model.subgraphs[ordinal].id == id)
+                .ok_or_else(invalid_projection)?;
+            lines.details(&format!("{key} vertex"), |details| {
                 details.field_json("style", style)
             })?;
         }
@@ -456,7 +500,13 @@ fn write_state(
     use serde_json::Value;
 
     let mut identities = Identities::new();
-    let mut node_keys = Vec::with_capacity(model.nodes().len());
+    identities
+        .try_reserve(model.nodes().len())
+        .map_err(|_| AsciiError::allocation_failed("ascii_graph_identities"))?;
+    let mut node_keys = Vec::new();
+    node_keys
+        .try_reserve_exact(model.nodes().len())
+        .map_err(|_| AsciiError::allocation_failed("ascii_graph_nodes"))?;
     let mut node_count = 0usize;
     let mut group_count = 0usize;
     for node in model.nodes().iter() {
@@ -480,8 +530,8 @@ fn write_state(
 
     if !model.nodes().is_empty() {
         lines.push("Nodes:")?;
-        let mut membership: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for (node, key) in model.nodes().iter().zip(&node_keys) {
+        let mut membership = Vec::new();
+        for (ordinal, (node, key)) in model.nodes().iter().zip(&node_keys).enumerate() {
             lines.admit_node(1)?;
             let mut kind = match node.shape {
                 "stateStart" => "start",
@@ -567,12 +617,23 @@ fn write_state(
             })?;
 
             if let Some(parent) = node.parent_id {
-                let parent_key = identity(&identities, parent)?.to_owned();
-                membership.entry(parent_key).or_default().push(key.clone());
+                let parent_key = identity(&identities, parent)?;
+                membership
+                    .try_reserve(1)
+                    .map_err(|_| AsciiError::allocation_failed("ascii_graph_members"))?;
+                membership.push((parent_key, ordinal));
             }
         }
-        for (group, members) in membership {
-            lines.push(format!("members {group}: {}", members.join(", ")))?;
+        membership.sort_unstable();
+        for members in membership.chunk_by(|left, right| left.0 == right.0) {
+            let group = members[0].0;
+            lines.push(append_graph_ids(
+                format!("members {group}: "),
+                members
+                    .iter()
+                    .map(|&(_, ordinal)| Ok(node_keys[ordinal].as_str())),
+                &lines.semantic_resources,
+            )?)?;
         }
     }
 
@@ -670,42 +731,62 @@ fn write_state(
                     record.finish()?;
                 }
                 StateStatement::State(state) => {
-                    let owner = format_owner_ids(&state.id, &identities);
-                    let scope = format!("{base_scope} state {owner}");
-                    if let Some(doc) = state.doc {
-                        write_plain_record(
-                            &format!("{scope} document: D{}", doc.index() + 1),
-                            lines,
-                        )?;
+                    let has_details = state_statement_has_details(state);
+                    if state.doc.is_none() && !has_details {
+                        continue;
                     }
-                    lines.details(scope.trim_end(), |details| {
-                        write_state_statement_details(state, details)
-                    })?;
-                }
-                StateStatement::Relation(relation) => {
-                    let scope = format!("{base_scope} relation ");
-                    let mut endpoints = Vec::with_capacity(2);
-                    for (endpoint_name, state) in
-                        [("state1", &relation.state1), ("state2", &relation.state2)]
-                    {
-                        let mapped = authored_identity(&identities, &state.id);
-                        let endpoint_scope = format!("{scope} {endpoint_name} {mapped}");
-                        if let Some(doc) = state.doc {
-                            write_plain_record(
-                                &format!("{endpoint_scope} document: D{}", doc.index() + 1),
-                                lines,
-                            )?;
-                        }
-                        endpoints.push(mapped.to_owned());
-                        lines.details(&endpoint_scope, |details| {
+                    let scope = format_owner_scope(
+                        format!("{base_scope} state "),
+                        &state.id,
+                        &identities,
+                        &lines.semantic_resources,
+                    )?;
+                    if let Some(doc) = state.doc {
+                        write_state_document_reference(&scope, doc.index(), lines)?;
+                    }
+                    if has_details {
+                        lines.details(scope.trim_end(), |details| {
                             write_state_statement_details(state, details)
                         })?;
                     }
-                    write_plain_record(
-                        &format!("{scope}{} --> {}", endpoints[0], endpoints[1]),
-                        lines,
+                }
+                StateStatement::Relation(relation) => {
+                    let scope = format!("{base_scope} relation ");
+                    for (endpoint_name, state) in
+                        [("state1", &relation.state1), ("state2", &relation.state2)]
+                    {
+                        let has_details = state_statement_has_details(state);
+                        if state.doc.is_none() && !has_details {
+                            continue;
+                        }
+                        let mapped = authored_identity(&identities, &state.id);
+                        let mut endpoint_scope = format!("{scope} {endpoint_name} ");
+                        extend_graph_record(
+                            &mut endpoint_scope,
+                            &[mapped],
+                            &lines.semantic_resources,
+                        )?;
+                        if let Some(doc) = state.doc {
+                            write_state_document_reference(&endpoint_scope, doc.index(), lines)?;
+                        }
+                        if has_details {
+                            lines.details(&endpoint_scope, |details| {
+                                write_state_statement_details(state, details)
+                            })?;
+                        }
+                    }
+                    let mut relation_record = scope;
+                    extend_graph_record(
+                        &mut relation_record,
+                        &[
+                            authored_identity(&identities, &relation.state1.id),
+                            " --> ",
+                            authored_identity(&identities, &relation.state2.id),
+                        ],
+                        &lines.semantic_resources,
                     )?;
-                    lines.details(scope.trim_end(), |details| {
+                    write_plain_record(&relation_record, lines)?;
+                    lines.details(&format!("{base_scope} relation"), |details| {
                         if let Some(desc) =
                             relation.description.as_deref().filter(|s| !s.is_empty())
                         {
@@ -724,15 +805,23 @@ fn write_state(
                     })?;
                 }
                 StateStatement::ApplyClass { ids, class_name } => {
-                    let owner = format_owner_ids(ids, &identities);
-                    let scope = format!("{base_scope} applyClass {owner}");
+                    let scope = format_owner_scope(
+                        format!("{base_scope} applyClass "),
+                        ids,
+                        &identities,
+                        &lines.semantic_resources,
+                    )?;
                     lines.details(scope.trim_end(), |details| {
                         details.field_str("styleClass", class_name)
                     })?;
                 }
                 StateStatement::Style { ids, styles } => {
-                    let owner = format_owner_ids(ids, &identities);
-                    let scope = format!("{base_scope} style {owner}");
+                    let scope = format_owner_scope(
+                        format!("{base_scope} style "),
+                        ids,
+                        &identities,
+                        &lines.semantic_resources,
+                    )?;
                     lines.details(scope.trim_end(), |details| {
                         details.field_str("styleClass", styles)
                     })?;
@@ -742,8 +831,12 @@ fn write_state(
                     lines.details(&scope, |details| details.field_str("value", direction))?;
                 }
                 StateStatement::Click(click) => {
-                    let owner = format_owner_ids(&click.id, &identities);
-                    let scope = format!("{base_scope} click {owner}");
+                    let scope = format_owner_scope(
+                        format!("{base_scope} click "),
+                        &click.id,
+                        &identities,
+                        &lines.semantic_resources,
+                    )?;
                     lines.details(scope.trim_end(), |details| {
                         details.field_str("tooltip", &click.tooltip)?;
                         details.field_str("url", &click.url)
@@ -781,11 +874,84 @@ fn write_state(
 }
 
 #[cfg(feature = "diagram-state")]
-fn format_owner_ids(ids: &str, identities: &Identities<'_>) -> String {
-    ids.split(',')
-        .map(|id| authored_identity(identities, id.trim()))
-        .collect::<Vec<_>>()
-        .join(", ")
+fn format_owner_scope(
+    prefix: String,
+    ids: &str,
+    identities: &Identities<'_>,
+    resources: &ResourceContext,
+) -> Result<String> {
+    append_graph_ids(
+        prefix,
+        ids.split(',').map(|id| {
+            resources.charge_layout_work(id.len().max(1))?;
+            Ok(authored_identity(identities, id.trim()))
+        }),
+        resources,
+    )
+}
+
+fn append_graph_ids<'a>(
+    mut line: String,
+    ids: impl IntoIterator<Item = Result<&'a str>>,
+    resources: &ResourceContext,
+) -> Result<String> {
+    for (index, id) in ids.into_iter().enumerate() {
+        let id = id?;
+        let separator = if index == 0 { "" } else { ", " };
+        resources.charge_layout_work(1)?;
+        extend_graph_record(&mut line, &[separator, id], resources)?;
+    }
+    Ok(line)
+}
+
+fn extend_graph_record(
+    line: &mut String,
+    parts: &[&str],
+    resources: &ResourceContext,
+) -> Result<()> {
+    let limit = AsciiResourceLimitId::MaxOutputBytes;
+    let extra = parts
+        .iter()
+        .try_fold(0usize, |bytes, part| bytes.checked_add(part.len()))
+        .ok_or_else(|| resources.overflow(limit))?;
+    let bytes = line
+        .len()
+        .checked_add(extra)
+        .ok_or_else(|| resources.overflow(limit))?;
+    resources.check(limit, bytes)?;
+    line.try_reserve(extra)
+        .map_err(|_| AsciiError::allocation_failed("ascii_graph_record"))?;
+    for part in parts {
+        line.push_str(part);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "diagram-state")]
+fn write_state_document_reference(
+    scope: &str,
+    doc_index: usize,
+    lines: &mut SemanticRecordWriter<'_>,
+) -> Result<()> {
+    let mut record = String::new();
+    let suffix = format!(" document: D{}", doc_index + 1);
+    extend_graph_record(&mut record, &[scope, &suffix], &lines.semantic_resources)?;
+    write_plain_record(&record, lines)
+}
+
+#[cfg(feature = "diagram-state")]
+fn state_statement_has_details(state: &merman_model::families::state::StateStatementState) -> bool {
+    !state.classes.is_empty()
+        || state
+            .description
+            .as_deref()
+            .is_some_and(|desc| !desc.is_empty())
+        || !state.descriptions.is_empty()
+        || state.note.is_some()
+        || state.start.is_some()
+        || !state.styles.is_empty()
+        || !state.text_styles.is_empty()
+        || state.ty != "default"
 }
 
 #[cfg(feature = "diagram-state")]
@@ -854,5 +1020,120 @@ fn invalid_projection() -> AsciiError {
     AsciiError::UnsupportedFeature {
         diagram_type: "graph",
         feature: "invalid serialized semantic projection",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::AsciiResourcePolicy;
+    use crate::operation::AsciiExecution;
+    use crate::options::TerminalWidthProfile;
+    use merman_model::MermaidConfig;
+
+    fn source<'a>(diagram_type: &'a str, config: &'a MermaidConfig) -> AsciiSourceContext<'a> {
+        AsciiSourceContext {
+            diagram_type,
+            config,
+            semantic_config: config,
+            title: None,
+        }
+    }
+
+    #[cfg(feature = "diagram-state")]
+    #[test]
+    fn default_authored_state_does_not_materialize_an_unused_owner() {
+        use merman_model::families::state::{
+            StateDiagramModel, StateDocumentBuilder, StateStatement, StateStatementState,
+            StateTerminalView,
+        };
+
+        let mut builder = StateDocumentBuilder::default();
+        let root = builder.append(vec![StateStatement::State(StateStatementState::new(
+            ",".repeat(100),
+        ))]);
+        let model = StateDiagramModel {
+            document: builder.build(Some(root)).unwrap(),
+            ..Default::default()
+        };
+        let baseline_policy = AsciiResourcePolicy::default();
+        let config = MermaidConfig::default();
+        let render = |model: &StateDiagramModel, policy: &AsciiResourcePolicy| {
+            let execution = AsciiExecution::for_test(policy);
+            let mut lines = SemanticRecordWriter::new(execution, 80, TerminalWidthProfile::Unicode);
+            write_state(
+                StateTerminalView::from_semantic(model),
+                source("stateDiagram", &config),
+                &mut lines,
+            )?;
+            Ok::<_, AsciiError>(lines.finish().into_text())
+        };
+        let mut empty_builder = StateDocumentBuilder::default();
+        let empty_root = empty_builder.append(vec![StateStatement::Noop]);
+        let empty = StateDiagramModel {
+            document: empty_builder.build(Some(empty_root)).unwrap(),
+            ..Default::default()
+        };
+        let expected = render(&empty, &baseline_policy).unwrap();
+        assert!(expected.len() < 200);
+        let capped = baseline_policy
+            .with_limit(AsciiResourceLimitId::MaxOutputBytes, expected.len())
+            .unwrap();
+        assert_eq!(render(&model, &capped).unwrap(), expected);
+    }
+
+    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    #[test]
+    fn out_of_range_subgraph_style_ordinal_is_an_invalid_projection() {
+        use merman_model::families::flowchart::{FlowSubgraphVertexStyle, FlowchartModel};
+
+        let mut model: FlowchartModel = serde_json::from_value(serde_json::json!({
+            "nodes": [], "edges": []
+        }))
+        .unwrap();
+        let config = MermaidConfig::default();
+        let policy = AsciiResourcePolicy::default();
+        for ordinal in [u32::MAX as usize, usize::MAX] {
+            model.subgraph_vertex_styles.insert(
+                "g".into(),
+                ordinal,
+                FlowSubgraphVertexStyle::default(),
+            );
+            let mut lines = SemanticRecordWriter::new(
+                AsciiExecution::for_test(&policy),
+                80,
+                TerminalWidthProfile::Unicode,
+            );
+            assert!(matches!(
+                write_flowchart(&model, source("flowchart", &config), &mut lines),
+                Err(AsciiError::UnsupportedFeature {
+                    diagram_type: "graph",
+                    feature: "invalid serialized semantic projection"
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn graph_membership_preserves_order_and_checks_the_joined_byte_limit() {
+        let prefix = "members G1: ";
+        let expected = "members G1: N2, N1, N2";
+        let limit = AsciiResourceLimitId::MaxOutputBytes;
+        let exact = AsciiResourcePolicy::default()
+            .with_limit(limit, expected.len())
+            .unwrap();
+        let below = exact.with_limit(limit, expected.len() - 1).unwrap();
+        let members = ["N2", "N1", "N2"].map(Ok);
+        let record =
+            append_graph_ids(prefix.into(), members, &ResourceContext::new(exact)).unwrap();
+        assert_eq!(record, expected);
+        let error = append_graph_ids(
+            prefix.into(),
+            ["N2", "N1", "N2"].map(Ok),
+            &ResourceContext::new(below),
+        )
+        .unwrap_err();
+        assert!(matches!(error, AsciiError::ResourceLimitExceeded(details)
+            if details.limit == limit && details.actual == expected.len()));
     }
 }

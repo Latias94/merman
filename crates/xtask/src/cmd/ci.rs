@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::process::Command;
 
+use super::{VerificationPython, run_format_checks, vendored_render_clippy_exclusions};
 use crate::XtaskError;
 
 #[derive(Debug, Default)]
@@ -139,29 +140,32 @@ fn run_plan(root: &Path, base_ref: &str) -> Result<(), XtaskError> {
     println!("==> [ci] Resolving CI plan against {base_ref}..HEAD");
     let base_sha = git_output(root, &["merge-base", base_ref, "HEAD"])?;
     let head_sha = git_output(root, &["rev-parse", "HEAD"])?;
-    let python = resolve_python(root)?;
-    run_step(
-        root,
-        &python,
-        &[
-            "scripts/ci_plan.py",
-            "plan",
-            "--base",
-            base_sha.trim(),
-            "--head",
-            head_sha.trim(),
-        ],
-    )
+    let python = VerificationPython::resolve(root)?;
+    run_step(python.command(root).args([
+        "scripts/ci_plan.py",
+        "plan",
+        "--base",
+        base_sha.trim(),
+        "--head",
+        head_sha.trim(),
+    ]))
 }
 
 fn run_lint(root: &Path, packages: &[String]) -> Result<(), XtaskError> {
     println!("==> [ci] Checking formatting");
-    run_cargo(root, &["fmt", "--all", "--", "--check"])?;
+    run_format_checks(root, &cargo_bin(), &mut |_, command| run_step(command))?;
 
     println!("==> [ci] Running clippy (-D warnings)");
+    run_cargo(root, &clippy_args(packages))
+}
+
+fn clippy_args(packages: &[String]) -> Vec<&str> {
     let mut args = vec!["clippy", "--locked", "--no-deps"];
     if packages.is_empty() {
         args.push("--workspace");
+        for arg in vendored_render_clippy_exclusions() {
+            args.push(arg);
+        }
     } else {
         for pkg in packages {
             args.push("-p");
@@ -169,7 +173,7 @@ fn run_lint(root: &Path, packages: &[String]) -> Result<(), XtaskError> {
         }
     }
     args.extend(["--all-targets", "--", "-D", "warnings"]);
-    run_cargo(root, &args)
+    args
 }
 
 fn run_tests(root: &Path, packages: &[String]) -> Result<(), XtaskError> {
@@ -245,25 +249,33 @@ fn run_ascii(root: &Path) -> Result<(), XtaskError> {
     run_tests_with_features(root, &packages, true)?;
 
     println!("==> [ci] Checking ASCII capability contract");
-    let python = resolve_python(root)?;
+    let python = VerificationPython::resolve(root)?;
     run_step(
-        root,
-        &python,
-        &["scripts/ascii_capability_contract.py", "--check"],
+        python
+            .command(root)
+            .args(["scripts/ascii_capability_contract.py", "--check"]),
     )
 }
 
 fn run_audit(root: &Path) -> Result<(), XtaskError> {
-    let python = resolve_python(root)?;
+    let python = VerificationPython::resolve(root)?;
     println!("==> [ci] Auditing tracked npm lockfiles");
-    run_step(root, &python, &["scripts/audit_plan.py", "--run", "npm"])?;
+    run_step(
+        python
+            .command(root)
+            .args(["scripts/audit_plan.py", "--run", "npm"]),
+    )?;
     println!("==> [ci] Auditing tracked Cargo lockfiles");
-    run_step(root, &python, &["scripts/audit_plan.py", "--run", "cargo"])
+    run_step(
+        python
+            .command(root)
+            .args(["scripts/audit_plan.py", "--run", "cargo"]),
+    )
 }
 
 fn run_workflow_tests(root: &Path) -> Result<(), XtaskError> {
     println!("==> [ci] Running Python CI workflow, planner, and security unit tests");
-    let python = resolve_python(root)?;
+    let python = VerificationPython::resolve(root)?;
     let mut args = vec![
         "-m",
         "unittest",
@@ -280,7 +292,7 @@ fn run_workflow_tests(root: &Path) -> Result<(), XtaskError> {
     } else {
         args.push("scripts.test_release_workflow_security");
     }
-    run_step(root, &python, &args)
+    run_step(python.command(root).args(args))
 }
 
 fn cargo_bin() -> String {
@@ -288,19 +300,20 @@ fn cargo_bin() -> String {
 }
 
 fn run_cargo(root: &Path, args: &[&str]) -> Result<(), XtaskError> {
-    let cargo = cargo_bin();
-    run_step(root, &cargo, args)
+    run_step(Command::new(cargo_bin()).args(args).current_dir(root))
 }
 
-fn run_step(root: &Path, program: &str, args: &[&str]) -> Result<(), XtaskError> {
-    let status = Command::new(program)
-        .args(args)
-        .current_dir(root)
-        .status()
-        .map_err(|error| {
-            XtaskError::VerifyFailed(format!("failed to spawn `{program}`: {error}"))
-        })?;
+fn run_step(command: &mut Command) -> Result<(), XtaskError> {
+    let status = command.status().map_err(|error| {
+        let program = command.get_program().to_string_lossy();
+        XtaskError::VerifyFailed(format!("failed to spawn `{program}`: {error}"))
+    })?;
     if !status.success() {
+        let program = command.get_program().to_string_lossy();
+        let args = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy())
+            .collect::<Vec<_>>();
         return Err(XtaskError::VerifyFailed(format!(
             "`{program} {}` exited with status {}",
             args.join(" "),
@@ -327,22 +340,47 @@ fn git_output(root: &Path, args: &[&str]) -> Result<String, XtaskError> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn resolve_python(root: &Path) -> Result<String, XtaskError> {
-    for candidate in if cfg!(windows) {
-        ["python", "python3"]
-    } else {
-        ["python3", "python"]
-    } {
-        if Command::new(candidate)
-            .args(["-c", "import sys, tomllib"])
-            .current_dir(root)
-            .output()
-            .is_ok_and(|out| out.status.success())
-        {
-            return Ok(candidate.to_string());
+#[cfg(test)]
+mod tests {
+    use super::clippy_args;
+
+    #[test]
+    fn workspace_clippy_excludes_vendored_renderers() {
+        let args = clippy_args(&[]);
+        let (cargo_args, rustc_args) =
+            args.split_at(args.iter().position(|&arg| arg == "--").unwrap());
+        assert!(cargo_args.contains(&"--workspace"));
+        for package in [
+            "merman-krilla",
+            "merman-krilla-svg",
+            "merman-resvg",
+            "merman-usvg",
+        ] {
+            assert!(
+                cargo_args
+                    .windows(2)
+                    .any(|pair| pair == ["--exclude", package])
+            );
         }
+        assert_eq!(rustc_args, ["--", "-D", "warnings"]);
     }
-    Err(XtaskError::VerifyFailed(
-        "could not locate Python 3.11+ with stdlib `tomllib`".to_string(),
-    ))
+
+    #[test]
+    fn package_clippy_preserves_explicit_selection() {
+        let packages = ["merman-usvg".to_owned()];
+        assert_eq!(
+            clippy_args(&packages),
+            [
+                "clippy",
+                "--locked",
+                "--no-deps",
+                "-p",
+                "merman-usvg",
+                "--all-targets",
+                "--",
+                "-D",
+                "warnings",
+            ]
+        );
+    }
 }

@@ -810,8 +810,8 @@ impl FeatureGraph {
     #[cfg(test)]
     fn load() -> Result<Self, XtaskError> {
         let root = super::workspace_root();
-        let packages =
-            super::artifact_profiles::load_workspace_packages(&root, true).map_err(matrix_error)?;
+        let packages = super::artifact_profiles::load_workspace_packages(&root, "cargo", true)
+            .map_err(matrix_error)?;
         Self::from_packages(packages).map_err(matrix_error)
     }
 
