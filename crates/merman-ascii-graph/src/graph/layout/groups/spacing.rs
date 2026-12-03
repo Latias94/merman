@@ -1,5 +1,5 @@
 use super::super::grid::{AxisSizes, separator_expansion_base, set_axis_size};
-use super::super::{GridCoord, NodeLayout};
+use super::super::{GridCoord, NodeLayout, charge_sort_work};
 use super::bounds::{RawBounds, raw_group_bounds_batch_with_feedback};
 use super::layout_work_allocation_failed;
 use super::members::group_member_indices;
@@ -46,6 +46,30 @@ struct GroupEnvelope {
     grid: GridBounds,
     canvas: RawBounds,
     gutter: (isize, isize),
+}
+
+#[derive(Clone, Copy)]
+struct SpacingItem {
+    grid: GridBounds,
+    canvas: RawBounds,
+}
+
+impl SpacingItem {
+    fn start(self, horizontal: bool) -> (usize, isize) {
+        if horizontal {
+            (self.grid.x, self.canvas.x)
+        } else {
+            (self.grid.y, self.canvas.y)
+        }
+    }
+
+    fn end(self, horizontal: bool) -> (usize, isize) {
+        if horizontal {
+            (self.grid.right, self.canvas.right)
+        } else {
+            (self.grid.bottom, self.canvas.bottom)
+        }
+    }
 }
 
 /// Convert measured frame overhang into shared axis dimensions before final projection. A
@@ -155,53 +179,70 @@ fn reserve_envelope_spacing(
 ) -> Result<()> {
     let mut column_requirements = AxisSizes::default();
     let mut row_requirements = AxisSizes::default();
-    let pair_work = resources.checked_work_add(
-        resources.checked_work_mul(envelopes.len(), nodes.len())?,
-        resources.checked_work_mul(envelopes.len(), envelopes.len().saturating_sub(1))? / 2,
-    )?;
-    resources.charge_layout_work(pair_work)?;
-    for (index, envelope) in envelopes.iter().enumerate() {
-        execution.checkpoint_loop(OperationPhase::Layout, index)?;
-        for (node_index, node) in nodes.iter().enumerate() {
-            execution.checkpoint_loop(OperationPhase::Layout, node_index)?;
-            if envelope.members.binary_search(&node_index).is_ok() {
-                continue;
+    if envelopes.is_empty() {
+        return Ok(());
+    }
+    let mut compare = |before: SpacingItem, after: SpacingItem, gutter| {
+        reserve_pair_spacing(
+            before.grid,
+            before.canvas,
+            after.grid,
+            after.canvas,
+            direction,
+            gutter,
+            column_widths,
+            row_heights,
+            &mut column_requirements,
+            &mut row_requirements,
+            resources,
+        )
+    };
+    let item_count = resources.checked_work_add(envelopes.len(), nodes.len())?;
+    let group_count = envelopes.len();
+    let pair_work = group_count
+        .saturating_mul(nodes.len())
+        .saturating_add(group_count.saturating_mul(group_count - 1) / 2);
+    let sort_height = (usize::BITS - (item_count - 1).leading_zeros()).max(1);
+    let sort_work = item_count.saturating_mul(sort_height as usize);
+    if group_count == 1 || pair_work <= sort_work {
+        resources.charge_layout_work(pair_work)?;
+        for (index, envelope) in envelopes.iter().enumerate() {
+            execution.checkpoint_loop(OperationPhase::Layout, index)?;
+            let item = SpacingItem {
+                grid: envelope.grid,
+                canvas: envelope.canvas,
+            };
+            for (node_index, node) in nodes.iter().enumerate() {
+                execution.checkpoint_loop(OperationPhase::Layout, node_index)?;
+                if envelope.members.binary_search(&node_index).is_err() {
+                    compare(
+                        item,
+                        spacing_item_for_node(node, resources)?,
+                        envelope.gutter,
+                    )?;
+                }
             }
-            reserve_pair_spacing(
-                envelope.grid,
-                envelope.canvas,
-                GridBounds::for_node(node.grid, resources)?,
-                node_canvas_bounds(node, resources)?,
-                direction,
-                envelope.gutter,
-                column_widths,
-                row_heights,
-                &mut column_requirements,
-                &mut row_requirements,
-                resources,
-            )?;
+            for (other_index, other) in envelopes.iter().enumerate().skip(index + 1) {
+                execution.checkpoint_loop(OperationPhase::Layout, other_index)?;
+                compare(
+                    item,
+                    SpacingItem {
+                        grid: other.grid,
+                        canvas: other.canvas,
+                    },
+                    pair_gutter(envelope, other),
+                )?;
+            }
         }
-        for (other_index, other) in envelopes.iter().enumerate().skip(index + 1) {
-            execution.checkpoint_loop(OperationPhase::Layout, other_index)?;
-            // Ancestors and descendants have overlapping member-grid envelopes, so they
-            // have no separating axis and do not acquire a sibling gutter.
-            reserve_pair_spacing(
-                envelope.grid,
-                envelope.canvas,
-                other.grid,
-                other.canvas,
-                direction,
-                (
-                    envelope.gutter.0.max(other.gutter.0),
-                    envelope.gutter.1.max(other.gutter.1),
-                ),
-                column_widths,
-                row_heights,
-                &mut column_requirements,
-                &mut row_requirements,
-                resources,
-            )?;
-        }
+    } else {
+        compare_indexed_envelopes(
+            envelopes,
+            nodes,
+            item_count,
+            &mut compare,
+            resources,
+            execution,
+        )?;
     }
 
     // Admission and all measurements finish before mutating either axis.
@@ -221,6 +262,225 @@ fn reserve_envelope_spacing(
         set_axis_size(row_heights, index, requirement);
     }
     Ok(())
+}
+
+fn pair_gutter(first: &GroupEnvelope, second: &GroupEnvelope) -> (isize, isize) {
+    (
+        first.gutter.0.max(second.gutter.0),
+        first.gutter.1.max(second.gutter.1),
+    )
+}
+
+fn spacing_item_for_node(node: &NodeLayout, resources: &ResourceContext) -> Result<SpacingItem> {
+    Ok(SpacingItem {
+        grid: GridBounds::for_node(node.grid, resources)?,
+        canvas: node_canvas_bounds(node, resources)?,
+    })
+}
+
+fn compare_indexed_envelopes(
+    envelopes: &[GroupEnvelope],
+    nodes: &[NodeLayout],
+    item_count: usize,
+    compare: &mut impl FnMut(SpacingItem, SpacingItem, (isize, isize)) -> Result<()>,
+    resources: &ResourceContext,
+    execution: AsciiExecution<'_>,
+) -> Result<()> {
+    resources.charge_layout_work(item_count)?;
+    let mut items = Vec::new();
+    let mut starts = Vec::new();
+    let mut ends = Vec::new();
+    items
+        .try_reserve_exact(item_count)
+        .map_err(|_| layout_work_allocation_failed())?;
+    starts
+        .try_reserve_exact(item_count)
+        .map_err(|_| layout_work_allocation_failed())?;
+    ends.try_reserve_exact(item_count)
+        .map_err(|_| layout_work_allocation_failed())?;
+    let mut maximum_gutter = (0, 0);
+    for (index, envelope) in envelopes.iter().enumerate() {
+        execution.checkpoint_loop(OperationPhase::Layout, index)?;
+        maximum_gutter.0 = maximum_gutter.0.max(envelope.gutter.0);
+        maximum_gutter.1 = maximum_gutter.1.max(envelope.gutter.1);
+        items.push(SpacingItem {
+            grid: envelope.grid,
+            canvas: envelope.canvas,
+        });
+    }
+    for (index, node) in nodes.iter().enumerate() {
+        execution.checkpoint_loop(OperationPhase::Layout, index)?;
+        items.push(spacing_item_for_node(node, resources)?);
+    }
+    for horizontal in [true, false] {
+        starts.clear();
+        ends.clear();
+        resources.charge_layout_work(item_count)?;
+        let mut earliest_end = usize::MAX;
+        let mut earliest_group_end = usize::MAX;
+        let mut latest_start = 0;
+        let mut latest_group_start = 0;
+        for (index, &item) in items.iter().enumerate() {
+            execution.checkpoint_loop(OperationPhase::Layout, index)?;
+            let (grid_start, canvas_start) = item.start(horizontal);
+            let (grid_end, canvas_end) = item.end(horizontal);
+            earliest_end = earliest_end.min(grid_end);
+            latest_start = latest_start.max(grid_start);
+            if index < envelopes.len() {
+                earliest_group_end = earliest_group_end.min(grid_end);
+                latest_group_start = latest_group_start.max(grid_start);
+            }
+            starts.push((grid_start, canvas_start, index));
+            ends.push((canvas_end, index, grid_end));
+        }
+        if latest_start.saturating_sub(earliest_group_end) <= 1
+            && latest_group_start.saturating_sub(earliest_end) <= 1
+        {
+            continue;
+        }
+        charge_sort_work(item_count, resources)?;
+        starts.sort_unstable();
+        execution.checkpoint(OperationPhase::Layout)?;
+        let (group_ends, node_ends) = ends.split_at_mut(envelopes.len());
+        let group_ends = SpacingEndIndex::try_new(group_ends, resources, execution)?;
+        let node_ends = SpacingEndIndex::try_new(node_ends, resources, execution)?;
+        let gutter_bound = if horizontal {
+            maximum_gutter.0
+        } else {
+            maximum_gutter.1
+        };
+        for &(grid_start, canvas_start, after) in &starts {
+            execution.checkpoint(OperationPhase::Layout)?;
+            resources.charge_layout_work(1)?;
+            let after_group = envelopes.get(after);
+            let minimum_end = canvas_start.saturating_sub(gutter_bound);
+            let Some(latest_end) = grid_start.checked_sub(2) else {
+                continue;
+            };
+            group_ends.visit(minimum_end, latest_end, resources, execution, |before| {
+                let first = &envelopes[before];
+                let gutter = after_group.map_or(first.gutter, |second| pair_gutter(first, second));
+                compare(items[before], items[after], gutter)
+            })?;
+            if let Some(group) = after_group {
+                node_ends.visit(minimum_end, latest_end, resources, execution, |before| {
+                    compare(items[before], items[after], group.gutter)
+                })?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Canvas-ordered ends with a minimum grid end for each subtree. A query visits only
+/// the canvas suffix whose subtrees can reach the requested grid separator.
+struct SpacingEndIndex<'a> {
+    ends: &'a [(isize, usize, usize)],
+    minimum_grid_ends: Vec<usize>,
+    leaf_base: usize,
+}
+
+impl<'a> SpacingEndIndex<'a> {
+    fn try_new(
+        ends: &'a mut [(isize, usize, usize)],
+        resources: &ResourceContext,
+        execution: AsciiExecution<'_>,
+    ) -> Result<Self> {
+        if ends.is_empty() {
+            return Ok(Self {
+                ends,
+                minimum_grid_ends: Vec::new(),
+                leaf_base: 0,
+            });
+        }
+        charge_sort_work(ends.len(), resources)?;
+        ends.sort_unstable();
+        execution.checkpoint(OperationPhase::Layout)?;
+        let leaf_base = ends
+            .len()
+            .checked_next_power_of_two()
+            .ok_or_else(|| resources.work_overflow())?;
+        let slots = resources.checked_work_mul(leaf_base, 2)?;
+        resources.charge_layout_work(slots)?;
+        let mut minimum_grid_ends = Vec::new();
+        minimum_grid_ends
+            .try_reserve_exact(slots)
+            .map_err(|_| layout_work_allocation_failed())?;
+        minimum_grid_ends.resize(slots, usize::MAX);
+        for (rank, &(_, _, grid_end)) in ends.iter().enumerate() {
+            execution.checkpoint_loop(OperationPhase::Layout, rank)?;
+            minimum_grid_ends[leaf_base + rank] = grid_end;
+        }
+        for slot in (1..leaf_base).rev() {
+            execution.checkpoint_loop(OperationPhase::Layout, slot)?;
+            minimum_grid_ends[slot] =
+                minimum_grid_ends[slot * 2].min(minimum_grid_ends[slot * 2 + 1]);
+        }
+        Ok(Self {
+            ends,
+            minimum_grid_ends,
+            leaf_base,
+        })
+    }
+
+    fn visit(
+        &self,
+        minimum_end: isize,
+        latest_end: usize,
+        resources: &ResourceContext,
+        execution: AsciiExecution<'_>,
+        mut compare: impl FnMut(usize) -> Result<()>,
+    ) -> Result<()> {
+        let first = self
+            .ends
+            .partition_point(|&(canvas_end, _, _)| canvas_end < minimum_end);
+        if first == self.ends.len() {
+            return Ok(());
+        }
+        let mut left = self.leaf_base + first;
+        let mut right = self.leaf_base + self.ends.len();
+        let mut right_slots = [0; usize::BITS as usize];
+        let mut slots_used = 0;
+        while left < right {
+            resources.charge_layout_work(1)?;
+            if left % 2 == 1 {
+                self.visit_subtree(left, latest_end, resources, execution, &mut compare)?;
+                left += 1;
+            }
+            if right % 2 == 1 {
+                right -= 1;
+                right_slots[slots_used] = right;
+                slots_used += 1;
+            }
+            left /= 2;
+            right /= 2;
+        }
+        for &slot in right_slots[..slots_used].iter().rev() {
+            self.visit_subtree(slot, latest_end, resources, execution, &mut compare)?;
+        }
+        Ok(())
+    }
+
+    fn visit_subtree(
+        &self,
+        slot: usize,
+        latest_end: usize,
+        resources: &ResourceContext,
+        execution: AsciiExecution<'_>,
+        compare: &mut impl FnMut(usize) -> Result<()>,
+    ) -> Result<()> {
+        execution.checkpoint(OperationPhase::Layout)?;
+        resources.charge_layout_work(1)?;
+        if self.minimum_grid_ends[slot] > latest_end {
+            return Ok(());
+        }
+        if slot >= self.leaf_base {
+            return compare(self.ends[slot - self.leaf_base].1);
+        }
+        self.visit_subtree(slot * 2, latest_end, resources, execution, compare)?;
+        self.visit_subtree(slot * 2 + 1, latest_end, resources, execution, compare)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -378,8 +638,8 @@ mod tests {
         ];
         let envelopes = vec![
             GroupEnvelope {
-                gutter: (COMPOUND_READING_GUTTER, COMPOUND_READING_GUTTER),
                 members: vec![0],
+                gutter: (COMPOUND_READING_GUTTER, COMPOUND_READING_GUTTER),
                 grid: GridBounds {
                     x: 0,
                     y: 0,
@@ -394,8 +654,8 @@ mod tests {
                 },
             },
             GroupEnvelope {
-                gutter: (COMPOUND_READING_GUTTER, COMPOUND_READING_GUTTER),
                 members: vec![1],
+                gutter: (COMPOUND_READING_GUTTER, COMPOUND_READING_GUTTER),
                 grid: GridBounds {
                     x: 4,
                     y: 0,
@@ -463,9 +723,6 @@ mod tests {
 
     #[test]
     fn compound_pair_spacing_admits_exact_work_and_rolls_back_max_minus_one() {
-        // Two group/node comparisons each plus one group pair cost five units. One committed
-        // separator requirement costs the sixth unit. This fixed ledger is independent of any
-        // successful measurement and covers the actual shared pair pass used after bounds.
         const EXPECTED_WORK: usize = 6;
         let (nodes, envelopes) = sibling_nodes_and_envelopes();
         let unbounded = AsciiResourcePolicy::for_profile(ResourceProfile::UnboundedForTrustedInput);
@@ -514,14 +771,53 @@ mod tests {
     }
 
     #[test]
-    fn compound_pair_spacing_cancels_inside_comparisons_without_partial_axes() {
+    fn single_group_uses_only_pair_and_commit_work() {
+        let (nodes, envelopes) = sibling_nodes_and_envelopes();
+        let policy = AsciiResourcePolicy::unbounded()
+            .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, 3)
+            .unwrap();
+        let resources = ResourceContext::new(policy);
+        let mut columns = AxisSizes::default();
+        reserve_envelope_spacing(
+            &envelopes[..1],
+            &nodes,
+            GraphDirection::TopDown,
+            &mut columns,
+            &mut AxisSizes::default(),
+            &resources,
+            AsciiExecution::for_test(&policy),
+        )
+        .unwrap();
+        assert_eq!(resources.layout_work_used(), 3);
+        assert_eq!(
+            columns.get(&3),
+            Some(&(separator_expansion_base(&AxisSizes::default(), 3) + 2))
+        );
+    }
+
+    #[test]
+    fn indexed_spacing_ends_keep_canvas_order_and_inclusive_thresholds() {
+        let policy = AsciiResourcePolicy::unbounded();
+        let resources = ResourceContext::new(policy);
+        let execution = AsciiExecution::for_test(&policy);
+        let mut ends = [(8, 0, 3), (2, 1, 0), (4, 2, 4), (4, 3, 3), (10, 4, 1)];
+        let index = SpacingEndIndex::try_new(&mut ends, &resources, execution).unwrap();
+        let mut found = Vec::new();
+        index
+            .visit(4, 3, &resources, execution, |before| {
+                found.push(before);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(found, [3, 0, 4]);
+    }
+
+    #[test]
+    fn compound_pair_spacing_cancels_without_partial_axes() {
         let (nodes, envelopes) = sibling_nodes_and_envelopes();
         let policy = AsciiResourcePolicy::for_profile(ResourceProfile::UnboundedForTrustedInput);
         for transactional in [false, true] {
             let control = OperationControl::new();
-            // Three checked pair-count operations and the work charge succeed. The first
-            // envelope and its member-node checkpoints succeed. Cancellation interrupts a
-            // checked grid addition for the foreign node inside the comparison loop.
             control.cancel_after_checkpoints(6);
             let resources =
                 ResourceContext::new(policy).controlled(control.clone(), OperationPhase::Layout);
@@ -554,7 +850,7 @@ mod tests {
             assert_eq!(
                 resources.layout_work_used(),
                 if transactional { 0 } else { 5 },
-                "the unwrapped pass proves pair work was admitted before cancellation; the wrapped pass proves rollback"
+                "the unwrapped pass charges the pair comparisons and the wrapped pass rolls back"
             );
             assert_eq!(columns, original_columns);
             assert_eq!(rows, original_rows);

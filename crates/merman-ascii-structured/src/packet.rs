@@ -137,11 +137,73 @@ fn write_records(
 mod tests {
     use super::*;
     use crate::resource::{AsciiResourceLimitId, AsciiResourcePolicy};
+    use merman_model::families::packet::PacketBlock;
+    use merman_model::resources::ResourceProfile;
+
+    #[test]
+    fn long_block_label_collapses_to_a_marker_across_500_rows() {
+        let model = PacketDiagramModel {
+            packet: vec![vec![PacketBlock {
+                start: 0.0,
+                end: 15_999.0,
+                bits: 16_000.0,
+                label: "X".repeat(10_000),
+            }]],
+            ..Default::default()
+        };
+        let policy = AsciiResourcePolicy::for_profile(ResourceProfile::Interactive);
+        let rendered = render_packet_diagram(
+            &model,
+            &AsciiRenderOptions::ascii(),
+            None,
+            AsciiExecution::for_test(&policy),
+        )
+        .unwrap();
+        assert_eq!(rendered.facts.projection, AsciiProjection::Diagrammatic);
+        let markers = rendered
+            .text
+            .lines()
+            .filter_map(|line| line.strip_prefix('|')?.strip_suffix('|'));
+        assert_eq!(markers.filter(|row| row.trim() == "*").count(), 500);
+        assert!(rendered.text.contains("* label/range in field records."));
+        assert!(rendered.text.contains("range=[0..15999] bits=16000"));
+        assert!(rendered.text.contains("label(bytes=10000)="));
+    }
+
+    #[test]
+    fn block_label_fits_the_full_row_but_not_its_partial_rows() {
+        let model = PacketDiagramModel {
+            packet: vec![vec![PacketBlock {
+                start: 31.0,
+                end: 64.0,
+                bits: 34.0,
+                label: "Payload".into(),
+            }]],
+            ..Default::default()
+        };
+        let policy = AsciiResourcePolicy::default();
+        let rendered = render_packet_diagram(
+            &model,
+            &AsciiRenderOptions::ascii(),
+            None,
+            AsciiExecution::for_test(&policy),
+        )
+        .unwrap();
+        let rows: Vec<_> = rendered
+            .text
+            .lines()
+            .filter(|line| line.starts_with('|'))
+            .collect();
+        assert_eq!(rows[0], format!("|{}|*|", ".".repeat(61)));
+        assert_eq!(
+            rows[1],
+            format!("|{}Payload{}|", " ".repeat(28), " ".repeat(28))
+        );
+        assert_eq!(rows[2], format!("|*|{}|", ".".repeat(61)));
+    }
 
     #[test]
     fn packet_grid_work_and_document_usage_accept_exact_and_reject_one_below() {
-        use merman_model::families::packet::PacketBlock;
-
         let model = PacketDiagramModel {
             title: Some("Header".into()),
             packet: vec![vec![PacketBlock {

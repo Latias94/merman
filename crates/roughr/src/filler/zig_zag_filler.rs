@@ -5,10 +5,11 @@ use euclid::default::Point2D;
 use euclid::{point2, Trig};
 use num_traits::{Float, FloatConst, FromPrimitive};
 
-use super::scan_line_hachure::polygon_hachure_lines;
+use super::scan_line_hachure::polygon_hachure_lines_with_gap;
 use super::traits::PatternFiller;
 use crate::core::{_c, OpSet, OpSetType, Options};
-use crate::geometry::Line;
+use crate::renderer::double_line_with_control;
+use crate::work::{finite, UnlimitedWork, WorkControl, WorkError};
 
 pub struct ZigZagFiller<F> {
     _phantom: PhantomData<F>,
@@ -20,64 +21,74 @@ where
     P: BorrowMut<Vec<Vec<Point2D<F>>>>,
 {
     fn fill_polygons(&self, mut polygon_list: P, o: &mut Options) -> crate::core::OpSet<F> {
-        let mut gap = o.hachure_gap.map(_c::<F>).unwrap_or_else(|| _c::<F>(-1.0));
-        if gap < F::zero() {
-            gap = o.stroke_width.map(_c::<F>).unwrap_or_else(|| _c::<F>(1.0)) * _c::<F>(4.0);
-        }
-        gap = gap.max(_c::<F>(0.1));
-        let mut o2 = o.clone();
-        o2.set_hachure_gap(Some(gap.to_f32().unwrap()));
-        let lines = polygon_hachure_lines(polygon_list.borrow_mut().as_mut_slice(), &o2);
-        let zig_zag_angle =
-            (_c::<F>(f32::PI()) / _c::<F>(180.0)) * _c::<F>(o.hachure_angle.unwrap_or(0.0));
-        let mut zig_zag_lines = vec![];
-        let dgx = gap * _c::<F>(0.5) * Trig::cos(zig_zag_angle);
-        let dgy = gap * _c::<F>(0.5) * Trig::sin(zig_zag_angle);
-
-        for line in lines.iter() {
-            if line.length() > _c::<F>(0.0) {
-                zig_zag_lines.push(Line {
-                    start_point: point2(line.start_point.x - dgx, line.start_point.y + dgy),
-                    end_point: line.end_point,
-                });
-                zig_zag_lines.push(Line {
-                    start_point: point2(line.start_point.x + dgx, line.start_point.y - dgy),
-                    end_point: line.end_point,
-                });
-            }
-        }
-
-        let ops = ZigZagFiller::render_lines(zig_zag_lines, o);
-        OpSet {
-            ops,
-            op_set_type: OpSetType::FillSketch,
-            size: None,
-            path: None,
-        }
+        self.fill_polygons_with_control(polygon_list.borrow_mut(), o, &mut UnlimitedWork)
+            .unwrap_or_else(|_| OpSet {
+                op_set_type: OpSetType::FillSketch,
+                ops: Vec::new(),
+                size: None,
+                path: None,
+            })
     }
 }
 
 impl<F: Float + Trig + FromPrimitive> ZigZagFiller<F> {
+    pub(crate) fn fill_polygons_with_control(
+        &self,
+        polygons: &mut [Vec<Point2D<F>>],
+        o: &mut Options,
+        control: &mut impl WorkControl,
+    ) -> Result<OpSet<F>, WorkError> {
+        let mut gap = _c::<F>(o.hachure_gap.unwrap_or(-1.0));
+        finite(&[gap])?;
+        if gap < F::zero() {
+            gap = _c::<F>(o.stroke_width.unwrap_or(1.0)) * _c::<F>(4.0);
+        }
+        finite(&[gap])?;
+        gap = gap.max(_c::<F>(0.1));
+        let scan_gap = gap
+            .to_f32()
+            .filter(|gap| gap.is_finite())
+            .ok_or(WorkError::InvalidGeometry)?;
+        let lines = polygon_hachure_lines_with_gap(polygons, o, Some(scan_gap), control)?;
+        let zig_zag_angle =
+            (_c::<F>(f32::PI()) / _c::<F>(180.0)) * _c::<F>(o.hachure_angle.unwrap_or(0.0));
+        let dgx = gap * _c::<F>(0.5) * Trig::cos(zig_zag_angle);
+        let dgy = gap * _c::<F>(0.5) * Trig::sin(zig_zag_angle);
+
+        let mut ops = Vec::new();
+        for line in lines {
+            control.charge(1)?;
+            let length = line.length();
+            finite(&[length])?;
+            if length > F::zero() {
+                let start = line.start_point;
+                for vertex in [
+                    point2(start.x - dgx, start.y + dgy),
+                    point2(start.x + dgx, start.y - dgy),
+                ] {
+                    ops.extend(double_line_with_control(
+                        vertex,
+                        line.end_point,
+                        o,
+                        true,
+                        control,
+                    )?);
+                }
+            }
+        }
+
+        Ok(OpSet {
+            ops,
+            op_set_type: OpSetType::FillSketch,
+            size: None,
+            path: None,
+        })
+    }
+
     pub fn new() -> Self {
         ZigZagFiller {
             _phantom: PhantomData,
         }
-    }
-
-    fn render_lines(lines: Vec<Line<F>>, o: &mut Options) -> Vec<crate::core::Op<F>> {
-        let mut ops: Vec<crate::core::Op<F>> = vec![];
-        lines.iter().for_each(|l| {
-            ops.extend(crate::renderer::_double_line(
-                l.start_point.x,
-                l.start_point.y,
-                l.end_point.x,
-                l.end_point.y,
-                o,
-                true,
-            ))
-        });
-
-        ops
     }
 }
 
