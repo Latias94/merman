@@ -270,6 +270,7 @@ class ArtifactProfileRecipeTests(unittest.TestCase):
                 "layout-elk",
                 "math",
                 "native-runtime",
+                "outlined-svg",
                 "pdf",
                 "png",
                 "svg",

@@ -120,6 +120,7 @@ class CliProcessMatrixTests(unittest.TestCase):
             feature for feature in public_features if feature.startswith("diagram-")
         }
         expected_defaults = public_features - diagram_selectors - {
+            "bundled-fonts",
             "experimental-system-font-query",
             "layout-grid",
             "layout-layered",

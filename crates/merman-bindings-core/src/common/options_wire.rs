@@ -198,6 +198,7 @@ pub(crate) struct RenderEnvironmentOptionsJson {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SvgOptionsJson {
+    pub(crate) outlines: Option<bool>,
     pub(crate) diagram_id: Option<String>,
     #[serde(default, alias = "viewBoxPadding")]
     pub(crate) viewbox_padding: Option<f64>,

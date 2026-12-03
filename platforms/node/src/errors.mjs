@@ -520,7 +520,9 @@ export function validateTransportIdentityJson(
     identity.binding_result_payload_version !==
       NODE_WIRE_CONTRACT.binding_result_payload_version ||
     identity.capability_descriptor_digest !== CAPABILITY_DESCRIPTOR_DIGEST ||
-    !sameJsonValue(identity.wire_contract, nodeWireContract(localLayout))
+    !sameJsonValue(identity.wire_contract, nodeWireContract(
+      localLayout, expectedTransport, identity.wire_contract?.artifact?.capability_ids,
+    ))
   ) {
     throw new MermanInvalidTransportError(
       "The Merman candidate module identity is incompatible with this loader package.",

@@ -11,6 +11,8 @@ use super::Renderer;
 use super::{AsciiOutput, AsciiRequest};
 #[cfg(any(feature = "svg", feature = "ascii"))]
 use super::{OperationControl, RenderError, RenderOutput, RenderRequest, RenderTarget};
+#[cfg(feature = "outlined-svg")]
+use super::{OutlinedSvgOutput, OutlinedSvgRequest};
 #[cfg(feature = "pdf")]
 use super::{PdfOutput, PdfRequest};
 #[cfg(feature = "svg")]
@@ -462,6 +464,40 @@ impl Renderer {
             self.render_typed_target(RenderRequest::svg(source, control, request)),
             Svg,
             "svg"
+        )
+    }
+
+    /// Copies the graphical environment configured on the builder into an outlined SVG request.
+    #[cfg(feature = "outlined-svg")]
+    pub fn default_outlined_svg_request(&self) -> OutlinedSvgRequest {
+        OutlinedSvgRequest::default().with_svg(self.default_graphical_request())
+    }
+
+    /// Renders font-independent outlined SVG with bounded defaults.
+    /// Diagrams with text need fonts at render time.
+    #[cfg(feature = "outlined-svg")]
+    pub fn render_outlined_svg(&self, source: &str) -> Result<OutlinedSvgOutput, RenderError> {
+        let target = RenderTarget::OutlinedSvg(self.default_outlined_svg_request());
+        require_output!(
+            self.render_default_target(source, target),
+            OutlinedSvg,
+            "outlined-svg"
+        )
+    }
+
+    /// Renders outlined SVG using the supplied request and operation control.
+    /// Use [`Self::default_outlined_svg_request`] to keep the builder's target defaults.
+    #[cfg(feature = "outlined-svg")]
+    pub fn render_outlined_svg_with(
+        &self,
+        source: &str,
+        request: OutlinedSvgRequest,
+        control: OperationControl,
+    ) -> Result<OutlinedSvgOutput, RenderError> {
+        require_output!(
+            self.render_typed_target(RenderRequest::outlined_svg(source, control, request)),
+            OutlinedSvg,
+            "outlined-svg"
         )
     }
 

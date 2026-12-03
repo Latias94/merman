@@ -1836,7 +1836,7 @@ fn render_state_cluster(
             fmt(title_y),
             fmt(title_width),
             fmt(title_height),
-            html_label_overflow_attr(uses_canonical_routes, title_width, title_height),
+            html_label_overflow_attr(true, title_width, title_height),
             escape_attr(&label_div_style),
             crate::state::label_svg::state_node_label_plain_html_with_style(
                 &title,

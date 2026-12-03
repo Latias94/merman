@@ -270,6 +270,7 @@ def valid_capabilities_payload(
         "capabilities": capabilities,
         "outputs": outputs,
         "layout_fit_width": True,
+        "outlined_svg": "outlined-svg" in profile["cargo"]["features"],
         "native_fonts": {
             "default_policy_scope": "mermaid-svg-input",
             "default_measurement": "deterministic",
@@ -1341,8 +1342,22 @@ class RuntimeContractTests(unittest.TestCase):
                 capability_ids=set(profile["expected"]["capabilities"]),
                 cargo_features=set(profile["cargo"]["features"]),
             ),
-            {field: payload[field] for field in ("capabilities", "outputs", "native_fonts")},
+            {field: payload[field] for field in ("capabilities", "outputs", "native_fonts", "outlined_svg")},
         )
+
+    def test_release_requires_outlined_svg_capability_flag(self) -> None:
+        expected = verifier._release_capabilities_contract(PROJECT_ROOT, version=VERSION)
+        self.assertIs(expected["outlined_svg"], True)
+        payload = valid_capabilities_payload()
+        verifier._validate_runtime_capabilities(payload, expected)
+        for invalid in (False, 1, None):
+            with self.subTest(invalid=invalid):
+                payload["outlined_svg"] = invalid
+                with self.assertRaisesRegex(verifier.ArchiveVerificationError, "outlined_svg"):
+                    verifier._validate_runtime_capabilities(payload, expected)
+        del payload["outlined_svg"]
+        with self.assertRaisesRegex(verifier.ArchiveVerificationError, "missing fields outlined_svg"):
+            verifier._validate_runtime_capabilities(payload, expected)
 
     def test_release_requires_exact_fit_width_capability(self) -> None:
         expected = verifier._release_capabilities_contract(PROJECT_ROOT, version=VERSION)

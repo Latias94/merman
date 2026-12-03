@@ -2,7 +2,7 @@
 // Source: capabilities/feature-surface-v1.json. Do not edit directly.
 
 export const CAPABILITY_DESCRIPTOR_SCHEMA_VERSION = 1 as const;
-export const CAPABILITY_DESCRIPTOR_DIGEST = "sha256:a8890daa18e827266f3c6608004c0b2fabdbb78cda285e82af5366bb6ed08429" as const;
+export const CAPABILITY_DESCRIPTOR_DIGEST = "sha256:808050bfa6b3937d953f0159244e743b96a7f27a222d520ed095beccaf86da30" as const;
 
 export const TARGETS = [
   {
@@ -191,6 +191,17 @@ export const CAPABILITIES = [
     "id": "network-icons",
     "implications": [],
     "kind": "tool",
+    "targets": [
+      "native"
+    ]
+  },
+  {
+    "description": "Convert SVG text to outlines using the same native fonts as diagram layout.",
+    "id": "outlined-svg",
+    "implications": [
+      "svg"
+    ],
+    "kind": "engine",
     "targets": [
       "native"
     ]
@@ -618,6 +629,7 @@ export const CAPABILITY_IDS = [
   "math",
   "native-fonts",
   "network-icons",
+  "outlined-svg",
   "parallel-markdown",
   "pdf",
   "png",

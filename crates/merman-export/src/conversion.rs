@@ -226,6 +226,7 @@ fn check_svg_conversion_limit(
     })
 }
 
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 pub(super) fn directional_filter_transforms_supported(
     root: &usvg::Group,
     control: &OperationControl,
@@ -695,28 +696,7 @@ fn plan_embedded_images_in_group(
                     | usvg::ImageKind::PNG(_)
                     | usvg::ImageKind::GIF(_)
                     | usvg::ImageKind::WEBP(_) => {
-                        let pixels = intrinsic_image_pixels(image.size())?;
-                        plan.raster_images = plan.raster_images.saturating_add(1);
-                        plan.largest_raster_pixels = plan.largest_raster_pixels.max(pixels);
-                        plan.total_pixels = plan.total_pixels.saturating_add(pixels);
-                        if let Some(max) = limit.max_pixels_per_image
-                            && pixels > max
-                        {
-                            return Err(ExportError::EmbeddedImageLimit {
-                                limit_name: "max_pixels_per_image",
-                                actual: pixels,
-                                max,
-                            });
-                        }
-                        if let Some(max) = limit.max_total_pixels
-                            && plan.total_pixels > max
-                        {
-                            return Err(ExportError::EmbeddedImageLimit {
-                                limit_name: "max_total_pixels",
-                                actual: plan.total_pixels,
-                                max,
-                            });
-                        }
+                        charge_raster_image(image.kind(), image.size(), limit, plan)?;
                         if let usvg::ImageKind::GIF(data) = image.kind() {
                             let frame_pixels = gif_first_frame_pixels(data, control)?;
                             if frame_pixels > MAX_GIF_FRAME_PIXELS {
@@ -733,6 +713,82 @@ fn plan_embedded_images_in_group(
         }
     }
     Ok(())
+}
+
+fn charge_raster_image(
+    kind: &usvg::ImageKind,
+    size: usvg::Size,
+    limit: EmbeddedImageLimit,
+    plan: &mut EmbeddedImagePlan,
+) -> Result<()> {
+    let pixels = match kind {
+        usvg::ImageKind::PNG(_) => {
+            let (width, height) = kind
+                .png_dimensions()
+                .ok_or_else(|| ExportError::svg_parse("invalid embedded PNG header"))?;
+            u64::from(width) * u64::from(height)
+        }
+        _ => intrinsic_image_pixels(size)?,
+    };
+    plan.raster_images = plan.raster_images.saturating_add(1);
+    plan.largest_raster_pixels = plan.largest_raster_pixels.max(pixels);
+    plan.total_pixels = plan.total_pixels.saturating_add(pixels);
+    if let Some(max) = limit.max_pixels_per_image
+        && pixels > max
+    {
+        return Err(ExportError::EmbeddedImageLimit {
+            limit_name: "max_pixels_per_image",
+            actual: pixels,
+            max,
+        });
+    }
+    if let Some(max) = limit.max_total_pixels
+        && plan.total_pixels > max
+    {
+        return Err(ExportError::EmbeddedImageLimit {
+            limit_name: "max_total_pixels",
+            actual: plan.total_pixels,
+            max,
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn bitmap_glyph_png_uses_ihdr_dimensions_for_both_pixel_budgets() {
+    let mut png = [0; 33];
+    png[..16].copy_from_slice(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR");
+    png[16..20].copy_from_slice(&256_u32.to_be_bytes());
+    png[20..24].copy_from_slice(&128_u32.to_be_bytes());
+    let png = usvg::ImageKind::PNG(std::sync::Arc::new(png.to_vec()));
+    let strike_size = usvg::Size::from_wh(1.0, 1.0).unwrap();
+    let pixels = 256 * 128;
+    let mut plan = EmbeddedImagePlan {
+        data_resources: 0,
+        raster_images: 0,
+        largest_data_bytes: 0,
+        total_data_bytes: 0,
+        largest_raster_pixels: 0,
+        total_pixels: 0,
+    };
+    let limit = EmbeddedImageLimit::new(None, None, Some(pixels - 1), None);
+    assert!(
+        matches!(charge_raster_image(&png, strike_size, limit, &mut plan),
+        Err(ExportError::EmbeddedImageLimit { limit_name: "max_pixels_per_image", actual, .. }) if actual == pixels)
+    );
+    plan = EmbeddedImagePlan {
+        raster_images: 0,
+        largest_raster_pixels: 0,
+        total_pixels: 0,
+        ..plan
+    };
+    let limit = EmbeddedImageLimit::new(None, None, Some(pixels), Some(2 * pixels - 1));
+    charge_raster_image(&png, strike_size, limit, &mut plan).unwrap();
+    assert!(
+        matches!(charge_raster_image(&png, strike_size, limit, &mut plan),
+        Err(ExportError::EmbeddedImageLimit { limit_name: "max_total_pixels", actual, .. }) if actual == 2 * pixels)
+    );
 }
 
 fn intrinsic_image_pixels(size: usvg::Size) -> Result<u64> {

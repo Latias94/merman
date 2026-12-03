@@ -1,6 +1,6 @@
 #![deny(unsafe_code)]
 
-//! Bounded native font services and binary export for validated SVG.
+//! Bounded native font services and export for validated SVG.
 //!
 //! This crate deliberately accepts [`ResvgCompatibleSvg`] rather than Mermaid source or an
 //! arbitrary SVG string. Parsing, semantic construction, layout, SVG production, and terminal
@@ -17,7 +17,12 @@ to share Merman's SVG parser types."
 #[cfg(any(
     feature = "native-fonts",
     all(
-        any(feature = "png", feature = "jpeg", feature = "pdf"),
+        any(
+            feature = "png",
+            feature = "jpeg",
+            feature = "pdf",
+            feature = "outlined-svg"
+        ),
         any(test, all(feature = "system-fonts", not(target_family = "wasm")))
     )
 ))]
@@ -60,46 +65,107 @@ pub fn bundled_font_data() -> impl Iterator<Item = Vec<u8>> {
     feature = "system-fonts",
     feature = "png",
     feature = "jpeg",
-    feature = "pdf"
+    feature = "pdf",
+    feature = "outlined-svg"
 ))]
 #[must_use]
 pub const fn system_font_discovery_available() -> bool {
     cfg!(all(feature = "system-fonts", not(target_family = "wasm")))
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 mod font_environment;
 
 #[cfg(feature = "resource-metadata")]
 pub mod resource_metadata;
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 use font_environment::{ExportFontEnvironment, ExportFontPlanSeed};
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 pub use font_environment::{ExportFontMode, ExportFontPlan};
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 mod conversion;
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 mod operation;
+#[cfg(feature = "outlined-svg")]
+mod outlined_svg;
 #[cfg(feature = "pdf")]
 mod pdf;
 #[cfg(any(feature = "png", feature = "jpeg"))]
 mod raster;
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 mod viewport;
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 use merman_model::OperationControl;
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 use merman_render::svg::ResvgCompatibleSvg;
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 use operation::export_checkpoint;
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 pub use operation::{
     ExportError, ExportResourceLimitCause, ExportResourceLimitDetails,
     MAX_ENCODED_OUTPUT_BYTES_RESOURCE_LIMIT_ID, RECURSIVE_SVG_BACKEND_STACK_BYTES, Result,
     mark_current_thread_has_large_export_stack,
+};
+#[cfg(all(feature = "native-fonts", feature = "outlined-svg"))]
+pub use outlined_svg::prepare_outlined_svg_with_font_loader_controlled;
+#[cfg(feature = "outlined-svg")]
+pub use outlined_svg::{
+    OutlinedSvgExportReport, OutlinedSvgOptions, PreparedOutlinedSvg,
+    prepare_outlined_svg_controlled, prepare_outlined_svg_with_output_limit_controlled,
+    svg_to_outlined_svg,
 };
 #[cfg(all(feature = "native-fonts", feature = "pdf"))]
 pub use pdf::prepare_pdf_with_font_loader_controlled;
@@ -127,7 +193,12 @@ pub use raster::{
     svg_to_png, svg_to_png_controlled, svg_to_png_with_plan, svg_to_png_with_plan_controlled,
     svg_to_png_with_report,
 };
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 pub use resource_metadata::{
     DEFAULT_MAX_DECODED_IMAGE_PIXELS, DEFAULT_MAX_EMBEDDED_IMAGE_BYTES,
     DEFAULT_MAX_FILTER_PRIMITIVES_PER_FILTER, DEFAULT_MAX_NESTED_SVG_IMAGES,
@@ -156,21 +227,36 @@ pub use resource_metadata::{
 pub use viewport::{RasterFitBox, RasterSizeLimit};
 
 /// Returns the export limits compiled into the concrete feature closure.
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 #[must_use]
 pub fn export_resource_limit_descriptors() -> Vec<ExportResourceLimitDescriptor> {
     resource_metadata::ExportResourceLimits::COMPILED.descriptors()
 }
 
 /// Returns the outputs that can enforce one export-owned resource limit.
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 #[must_use]
 pub fn export_resource_limit_output_ids(stable_id: &str) -> Option<&'static [&'static str]> {
     resource_metadata::ExportResourceLimits::COMPILED.output_ids(stable_id)
 }
 
 /// Returns the profile value for an export-owned resource limit.
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 #[must_use]
 pub fn export_resource_profile_value(
     profile: merman_render::resources::RenderResourceProfile,
@@ -180,7 +266,12 @@ pub fn export_resource_profile_value(
 }
 
 /// Resource budget checked before and after usvg resolves embedded images.
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EmbeddedImageLimit {
     pub max_bytes_per_image: Option<u64>,
@@ -189,7 +280,12 @@ pub struct EmbeddedImageLimit {
     pub max_total_pixels: Option<u64>,
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 impl EmbeddedImageLimit {
     pub const fn new(
         max_bytes_per_image: Option<u64>,
@@ -224,7 +320,12 @@ impl EmbeddedImageLimit {
     }
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 impl Default for EmbeddedImageLimit {
     fn default() -> Self {
         Self::default_safe()
@@ -236,7 +337,12 @@ impl Default for EmbeddedImageLimit {
 /// This static contract reports what a compiled backend can do. A concrete export consults this
 /// source only when its sealed font-source policy permits it; [`ExportFontPlan`] reports whether
 /// usvg actually selected a host face.
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SystemFontEnvironmentContract {
@@ -248,7 +354,12 @@ pub struct SystemFontEnvironmentContract {
 }
 
 /// Embedded-image behavior shared by the native PNG, JPEG, and PDF exporters.
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct EmbeddedImageEnvironmentContract {
@@ -259,7 +370,12 @@ pub struct EmbeddedImageEnvironmentContract {
 }
 
 /// Runtime environment facts owned by a compiled export backend.
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ExportEnvironmentContract {
@@ -272,7 +388,12 @@ pub struct ExportEnvironmentContract {
 /// Returns the runtime environment contract for a compiled native export output.
 ///
 /// SVG and ASCII do not pass through this exporter and therefore return `None`.
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 #[must_use]
 pub fn output_environment_contract(output_id: &str) -> Option<ExportEnvironmentContract> {
     let compiled = match output_id {
@@ -282,6 +403,8 @@ pub fn output_environment_contract(output_id: &str) -> Option<ExportEnvironmentC
         "jpeg" => true,
         #[cfg(feature = "pdf")]
         "pdf" => true,
+        #[cfg(feature = "outlined-svg")]
+        "outlined-svg" => true,
         _ => false,
     };
     compiled.then_some(ExportEnvironmentContract {
@@ -304,7 +427,12 @@ pub fn output_environment_contract(output_id: &str) -> Option<ExportEnvironmentC
 /// Structural limits checked on the parsed usvg tree before resvg or krilla-svg recurse through
 /// it. These limits complement output-pixel and embedded-image budgets; they do not claim to be a
 /// byte-exact model of third-party allocator behavior.
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SvgConversionLimits {
     pub max_isolation_depth: Option<usize>,
@@ -314,7 +442,12 @@ pub struct SvgConversionLimits {
     pub max_nested_svg_images: Option<usize>,
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 impl SvgConversionLimits {
     pub const fn default_safe() -> Self {
         Self {
@@ -337,7 +470,12 @@ impl SvgConversionLimits {
     }
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 impl Default for SvgConversionLimits {
     fn default() -> Self {
         Self::default_safe()
@@ -345,7 +483,12 @@ impl Default for SvgConversionLimits {
 }
 
 /// Preflight facts for embedded image resources and decoded raster images.
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EmbeddedImagePlan {
     pub data_resources: usize,
@@ -357,7 +500,12 @@ pub struct EmbeddedImagePlan {
 }
 
 /// Structural work discovered in the usvg tree before a recursive backend is entered.
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SvgConversionPlan {
     /// Total resolved usvg nodes traversed before backend conversion.
@@ -372,7 +520,12 @@ pub struct SvgConversionPlan {
 }
 
 /// Solid RGBA color accepted by native export compositing.
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExportRgbaColor {
     red: u8,
@@ -381,7 +534,12 @@ pub struct ExportRgbaColor {
     alpha: u8,
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 impl ExportRgbaColor {
     pub const WHITE: Self = Self {
         red: 255,
@@ -424,7 +582,12 @@ impl ExportRgbaColor {
 
 #[cfg(all(
     feature = "native-fonts",
-    any(feature = "png", feature = "jpeg", feature = "pdf")
+    any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    )
 ))]
 type ExportFontLoader<'a> = Box<
     dyn FnOnce(
@@ -435,7 +598,12 @@ type ExportFontLoader<'a> = Box<
         + 'a,
 >;
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 enum SvgExportFonts<'a> {
     Retained(&'a ResvgCompatibleSvg),
     #[cfg(feature = "native-fonts")]
@@ -444,14 +612,24 @@ enum SvgExportFonts<'a> {
     Deferred(ExportFontLoader<'a>),
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 struct ConfiguredExportFonts {
     plan: ExportFontPlanSeed,
     #[cfg(feature = "native-fonts")]
     context: Option<NativeFontContext>,
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 impl<'a> SvgExportFonts<'a> {
     fn from_options(
         svg: &'a ResvgCompatibleSvg,
@@ -499,7 +677,12 @@ impl<'a> SvgExportFonts<'a> {
 
 #[cfg(all(
     feature = "native-fonts",
-    any(feature = "png", feature = "jpeg", feature = "pdf")
+    any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    )
 ))]
 impl ConfiguredExportFonts {
     fn from_context(
@@ -516,7 +699,12 @@ impl ConfiguredExportFonts {
     }
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 struct ParsedExportSvg {
     tree: usvg::Tree,
     conversion_plan: SvgConversionPlan,
@@ -525,10 +713,16 @@ struct ParsedExportSvg {
     font_context: Option<NativeFontContext>,
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 fn parse_svg_tree(
     source: &str,
     mut options: usvg::Options<'static>,
+    limits: &usvg::ParseLimits,
     fonts: SvgExportFonts<'_>,
     conversion_limits: SvgConversionLimits,
     control: &OperationControl,
@@ -540,10 +734,11 @@ fn parse_svg_tree(
     }
     let mut fonts = Some(fonts);
     let mut configured = None;
-    let tree = usvg::Tree::try_from_str_with_text_fonts(
+    let tree = usvg::Tree::try_from_str_with_text_fonts_and_limits(
         source,
         &options,
         usvg::ImageHrefPolicy::DataOnly,
+        limits,
         |options| {
             configured = fonts
                 .take()
@@ -585,7 +780,12 @@ fn parse_svg_tree(
 
 #[cfg(all(
     feature = "native-fonts",
-    any(feature = "png", feature = "jpeg", feature = "pdf")
+    any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    )
 ))]
 fn check_export_glyph_coverage(context: &NativeFontContext, plan: ExportFontPlan) -> Result<()> {
     if context.strict_glyph_coverage()
@@ -622,7 +822,12 @@ fn browser_like_font_resolver(
 }
 
 /// Returns whether the native exporters can interpret a background color.
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 #[must_use]
 pub fn is_valid_export_color(text: &str) -> bool {
     ExportRgbaColor::parse(text).is_some()
@@ -652,7 +857,12 @@ mod svg_font_demand_tests;
 #[cfg(all(
     test,
     not(all(feature = "system-fonts", not(target_family = "wasm"))),
-    any(feature = "png", feature = "jpeg", feature = "pdf")
+    any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    )
 ))]
 #[path = "tests/unavailable_source.rs"]
 mod unavailable_source_tests;

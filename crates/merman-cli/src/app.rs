@@ -29,6 +29,7 @@ pub const CLI_MANPAGE_DATE: &str = "2026-08-15";
     feature = "math",
     feature = "native-fonts",
     feature = "network-icons",
+    feature = "outlined-svg",
     feature = "parallel-markdown",
     feature = "pdf",
     feature = "png",

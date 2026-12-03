@@ -824,7 +824,6 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
                 mermaid_config: ctx.mermaid_config,
                 math_renderer: ctx.math_renderer,
             },
-            ctx.uses_canonical_routes,
         );
         out.push_str("</g>");
     } else {
@@ -864,7 +863,6 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
             mermaid_config: ctx.mermaid_config,
             math_renderer: ctx.math_renderer,
         },
-        ctx.uses_canonical_routes,
     );
     out.push_str("</g>");
     if ctx.paint_heading {
@@ -1328,7 +1326,6 @@ pub(super) fn measure_class_html_node_rows<'a>(
 pub(super) fn render_class_html_node_label_group(
     out: &mut impl SvgOutput,
     spec: &ClassHtmlNodeLabelGroupSpec<'_>,
-    uses_canonical_routes: bool,
 ) {
     let _ = write!(
         out,
@@ -1337,7 +1334,7 @@ pub(super) fn render_class_html_node_label_group(
         fmt(spec.translate_y),
         fmt(spec.width),
         fmt(spec.height),
-        html_label_overflow_attr(uses_canonical_routes, spec.width, spec.height),
+        html_label_overflow_attr(true, spec.width, spec.height),
         escape_attr_display(spec.div_style)
     );
     render_class_html_label(
@@ -1404,7 +1401,6 @@ fn render_class_html_node_rows_group(
                 mermaid_config: ctx.mermaid_config,
                 math_renderer: ctx.math_renderer,
             },
-            ctx.uses_canonical_routes,
         );
     }
     out.push_str("</g>");

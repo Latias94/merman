@@ -431,10 +431,10 @@ fn shared_cold_render_initialization_rechecks_request_deadlines_and_cancellation
                     release_receiver
                         .recv_timeout(WAIT)
                         .expect("release the occupied cold render initializer");
-                    initializing_engine
-                        .render_config
-                        .clone()
-                        .materialize(&initializing_engine.services)
+                    initializing_engine.render_config.clone().materialize(
+                        &initializing_engine.services,
+                        &initializing_engine.artifact_contract,
+                    )
                 });
                 assert_eq!(full_engine_materializations(), (before.0, before.1 + 1));
             });

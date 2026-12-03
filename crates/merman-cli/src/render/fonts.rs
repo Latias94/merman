@@ -116,11 +116,33 @@ pub(super) fn load_cli_font_context(
     options: NativeFontOptions,
     system: Option<FontSystemKind>,
     sources: &[FontSource],
+    outlined_svg: bool,
     control: &OperationControl,
 ) -> Result<NativeFontContext, CliError> {
+    #[cfg(feature = "bundled-fonts")]
+    let limits = options.limits.clone();
     let result = load_native_font_context(options, system, control);
+    #[cfg(feature = "bundled-fonts")]
+    let result = match result {
+        Err((NativeFontError::EmptyFontSet, _)) if outlined_svg && sources.is_empty() => {
+            NativeFontContext::from_font_bytes(
+                merman::svg::export::bundled_font_data(),
+                limits,
+                control,
+            )
+            .map_err(|error| (error, false))
+        }
+        result => result,
+    };
     crate::operation::checkpoint(control, merman::OperationPhase::Admission)?;
-    result.map_err(|(error, used_platform)| load_error(error, sources, used_platform))
+    result.map_err(|(error, used_platform)| {
+        if outlined_svg && matches!(error, NativeFontError::EmptyFontSet) {
+            return CliError::NativeFontOperational(format!(
+                "{error}\nhelp: --svg-outlines removes viewer font dependencies but still requires a font at render time; install a font package or provide --font-file or --font-dir"
+            ));
+        }
+        load_error(error, sources, used_platform)
+    })
 }
 
 fn load_native_font_context(
@@ -275,8 +297,15 @@ mod tests {
             },
         ];
         for policy in policies {
-            let context =
-                resolve_mermaid_font_context(&policy, RenderFormat::Svg, None, false).unwrap();
+            let context = resolve_mermaid_font_context(
+                &policy,
+                RenderFormat::Svg,
+                #[cfg(feature = "outlined-svg")]
+                false,
+                None,
+                false,
+            )
+            .unwrap();
             assert!(
                 matches!(context, ResolvedFontContext::None),
                 "deterministic layout must not acquire fonts"

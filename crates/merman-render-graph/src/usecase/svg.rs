@@ -234,7 +234,7 @@ struct UsecaseLabelRenderContext<'a> {
     config: &'a merman_model::presentation::PresentationConfig,
     measurer: &'a dyn TextMeasurer,
     inline_svg_font: bool,
-    allow_html_overflow: bool,
+    uses_canonical_labels: bool,
     #[cfg(feature = "layout-shoal")]
     ink: Option<&'static str>,
 }
@@ -266,7 +266,7 @@ fn write_label(
         config,
         measurer,
         inline_svg_font,
-        allow_html_overflow,
+        uses_canonical_labels,
         #[cfg(feature = "layout-shoal")]
         ink,
     } = context;
@@ -398,7 +398,7 @@ fn write_label(
     }
     if html {
         let content = plan.html.as_ref().map_or("", |label| label.xhtml());
-        let measured_without_soft_wrap = allow_html_overflow
+        let measured_without_soft_wrap = uses_canonical_labels
             && plan.label_type == UsecaseLabelType::Text
             && plan
                 .max_width
@@ -416,7 +416,7 @@ fn write_label(
             r#"<foreignObject width="{}" height="{}"{}><div xmlns="http://www.w3.org/1999/xhtml"{} style="{}{text_layout}line-height:1.5;text-align:center;width:{}px"><span class="{}" style="{}">{}</span></div></foreignObject>"#,
             fmt(plan.metrics.width),
             fmt(plan.metrics.height),
-            html_label_overflow_attr(allow_html_overflow, plan.metrics.width, plan.metrics.height),
+            html_label_overflow_attr(true, plan.metrics.width, plan.metrics.height),
             if is_edge_label {
                 r#" class="labelBkg""#
             } else {
@@ -975,7 +975,7 @@ pub fn render_usecase_diagram_svg_model(
         config,
         measurer,
         inline_svg_font: uses_canonical || native.is_some(),
-        allow_html_overflow: uses_canonical,
+        uses_canonical_labels: uses_canonical,
         #[cfg(feature = "layout-shoal")]
         ink: None,
     };

@@ -218,6 +218,11 @@ impl OperationControl {
         }
     }
 
+    /// Returns whether two handles observe the exact same operation scope.
+    pub fn shares_scope(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.state, &other.state)
+    }
+
     /// Binds the effective input policy to this view and its descendants. The caller's other
     /// views keep their own policies and still share this scope's sticky terminal and cancellation.
     pub fn with_input_resource_policy(mut self, resources: InputResourcePolicy) -> Self {

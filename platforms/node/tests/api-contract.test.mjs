@@ -603,6 +603,21 @@ test("Node catalogs require the selected local layout and reject other known lay
   }
 });
 
+test("Node catalogs admit outlined SVG on a custom native transport", async () => {
+  const catalog = runtimeCatalog();
+  catalog.capabilities.capability_ids.push("outlined-svg");
+  catalog.capabilities.capability_ids.sort();
+  const factory = transportFactory({ runtimeCatalogJson: () => JSON.stringify(catalog) });
+  const engine = await createNodeEngine({}, { loadTransport: factory.loadTransport });
+  assert.ok(engine.runtimeCatalog.capabilities.capability_ids.includes("outlined-svg"));
+  assert.deepEqual(engine.runtimeCatalog.capabilities.output_ids, ["svg"]);
+  await engine.dispose();
+  await assert.rejects(
+    createNodeEngine({}, { loadTransport: factory.loadTransport, candidate: "node-wasm" }),
+    /known capabilities do not match the Node artifact contract/i,
+  );
+});
+
 test("runtime catalog validates logical parser family sets", async () => {
   for (const families of [undefined, ["gantt", "flowchart"], ["flowchart", "flowchart"], ["error"]]) {
     const catalog = runtimeCatalog();

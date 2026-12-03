@@ -165,7 +165,7 @@ fn render_class_namespace_cluster_at(
             r#"<foreignObject width="{}" height="{}"{}><div xmlns="http://www.w3.org/1999/xhtml" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: {}px; text-align: center;"><span class="nodeLabel">{title_html}</span></div></foreignObject>"#,
             fmt(label_w),
             fmt(label_h),
-            html_label_overflow_attr(ctx.uses_canonical_routes, label_w, label_h),
+            html_label_overflow_attr(true, label_w, label_h),
             MERMAID_CREATE_TEXT_DEFAULT_WIDTH_PX
         );
     } else {

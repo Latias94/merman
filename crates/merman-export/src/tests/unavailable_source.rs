@@ -14,11 +14,20 @@ fn sealed_svg() -> ResvgCompatibleSvg {
 #[test]
 fn catalogs_do_not_advertise_uncompiled_system_discovery() {
     assert!(!system_font_discovery_available());
-    for format in ["png", "jpeg", "pdf"] {
+    for format in ["png", "jpeg", "pdf", "outlined-svg"] {
         if let Some(contract) = output_environment_contract(format) {
             assert!(contract.system_fonts.is_none());
         }
     }
+}
+
+#[cfg(feature = "outlined-svg")]
+#[test]
+fn outlined_svg_without_context_returns_font_source_unavailable() {
+    assert!(matches!(
+        svg_to_outlined_svg(&sealed_svg(), &OutlinedSvgOptions::default()),
+        Err(ExportError::FontSourceUnavailable)
+    ));
 }
 
 #[cfg(feature = "png")]

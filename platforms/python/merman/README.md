@@ -81,6 +81,11 @@ For native output, set `svg.native_math_fallback` in options JSON to `"source-te
 opt in to math fallback. `get_native_math_fallback(result.metadata)` returns the policy and
 `fallback_count` when fallback occurred.
 
+A custom UniFFI build with `outlined-svg` accepts `options_json='{"svg":{"outlines":true}}'`
+on these SVG methods. It uses installed system fonts to turn labels into outlines for SVG image
+viewers. Outlined labels cannot be selected as text. Check the runtime catalog for `outlined-svg`
+before requesting this mode.
+
 `options_json` is optional and follows [Options JSON schema `4`](https://github.com/Latias94/merman/blob/main/docs/bindings/OPTIONS_JSON.md). Invalid options and engine failures raise typed `MermanError` variants. Reusable request options deeply merge over the construction baseline for one operation without mutating it. They cannot change the constructor-owned `runtime_policy`. `MermanError.Binding.kind` distinguishes `UNKNOWN_OPERATION` from `MISSING_CAPABILITY`; only the latter carries a non-null, descriptor-owned `capability_id`.
 
 Release wheels use deterministic runtime state and do not bundle native clock, time-zone, or random adapters. A custom source build may enable the atomic `native-runtime` feature and then select `{"runtime_policy":"native"}`. The default wheel raises the generated unsupported-operation error when native policy is requested, and runtime discovery reports concrete adapter IDs only when they are present.

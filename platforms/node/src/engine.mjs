@@ -138,7 +138,7 @@ export async function createNodeEngine(
     concurrency = 1,
     maxQueue = 64,
   } = {},
-  { loadTransport, localLayout = null } = {},
+  { loadTransport, localLayout = null, candidate = null } = {},
 ) {
   if (typeof loadTransport !== "function") {
     throw new MermanInvalidTransportError("A concrete Node candidate transport loader is required.");
@@ -156,7 +156,7 @@ export async function createNodeEngine(
     const catalogText = await transport.runtimeCatalogJson();
     const catalog = takeVersionCheckedRuntimeCatalog(transport, catalogText) ??
       parseRuntimeCatalogJsonText(catalogText);
-    const runtimeCatalog = validateParsedRuntimeCatalog(catalog, localLayout);
+    const runtimeCatalog = validateParsedRuntimeCatalog(catalog, { localLayout, candidate });
     const supportsSvg = runtimeCatalog.capabilities.operation_ids.includes("svg");
     return new MermanEngine(
       MERMAN_ENGINE_CONSTRUCTION_TOKEN,
@@ -836,11 +836,11 @@ async function disposeUnusableTransport(transport) {
   }
 }
 
-export function validateRuntimeCatalog(value, { localLayout = null } = {}) {
-  return validateParsedRuntimeCatalog(parseRuntimeCatalogJsonText(value), localLayout);
+export function validateRuntimeCatalog(value, { localLayout = null, candidate = null } = {}) {
+  return validateParsedRuntimeCatalog(parseRuntimeCatalogJsonText(value), { localLayout, candidate });
 }
 
-function validateParsedRuntimeCatalog(catalog, localLayout) {
+function validateParsedRuntimeCatalog(catalog, { localLayout, candidate }) {
   if (!isPlainObject(catalog)) {
     throw new MermanInvalidTransportError("Merman transport returned an invalid runtime catalog.");
   }
@@ -891,6 +891,7 @@ function validateParsedRuntimeCatalog(catalog, localLayout) {
   validateOperationRelations({ capabilityIds, operationIds, outputIds });
   const metadataIds = validateMetadataIds(catalog.metadata_ids, new Set(capabilityIds));
   validateKnownArtifactIdentity({
+    candidate,
     capabilityIds,
     localLayout,
     metadataIds,
@@ -932,6 +933,7 @@ function validateParsedRuntimeCatalog(catalog, localLayout) {
 }
 
 function validateKnownArtifactIdentity({
+  candidate,
   capabilityIds,
   localLayout,
   metadataIds,
@@ -939,7 +941,9 @@ function validateKnownArtifactIdentity({
   outputIds,
   systemAdapterIds,
 }) {
-  const expected = nodeWireContract(localLayout).artifact;
+  const expected = nodeWireContract(
+    localLayout, candidate === "node-wasm" ? "wasm" : "napi", capabilityIds,
+  ).artifact;
   validateKnownIds(
     capabilityIds,
     expected.capability_ids,

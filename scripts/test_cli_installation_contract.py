@@ -17,6 +17,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import cli_installation_contract as contract
+import verify_cli_installation as verifier
 from test_verify_cli_release_archive import valid_capabilities_payload
 
 
@@ -60,6 +61,21 @@ class CliInstallationContractTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", errors="replace"))
             self.assertEqual(result.stdout, b"")
             self.assertEqual(result.stderr, b"")
+
+    def test_installed_release_requires_outlined_svg_support(self) -> None:
+        profile, authority = verifier.read_release_contract(ROOT)
+        payload = valid_capabilities_payload()
+        for invalid in (False, 1, None):
+            with self.subTest(invalid=invalid):
+                payload["outlined_svg"] = invalid
+                with self.assertRaisesRegex(verifier.CliInstallationError, "outlined_svg"):
+                    verifier._verify_capabilities(
+                        json.dumps(payload).encode(),
+                        package_version=payload["package"]["version"],
+                        profile=profile,
+                        authority=authority,
+                        contract_root=ROOT,
+                    )
 
     def test_every_cli_release_target_resolves_to_the_cargo_dist_archive(self) -> None:
         artifacts = contract.validate_repository_contract(ROOT)

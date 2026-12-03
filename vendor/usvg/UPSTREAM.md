@@ -1,4 +1,4 @@
-# merman-usvg 0.50.1
+# merman-usvg 0.50.2
 
 The crates.io `usvg` 0.50.0 archive has SHA-256
 `bdb896f04730b97805bbc3191fc57e4bf03face0f14577dd42e783c4d8c98802` and was built from
@@ -64,3 +64,10 @@ Visible omission evidence also retains bounded samples of unresolved family name
 codepoints for `merman-export` diagnostics. Samples follow the same visibility and resource
 rules as the omission flags. Root percentage dimensions without a viewBox resolve against
 `Options::default_size`, so the export host can supply an inline `max-width` fallback.
+
+The additive `ParseLimits` APIs bound nested SVGZ and embedded image expansion across a parse.
+Outlined exports also limit cumulative font path work, including repeated cached glyphs, and
+check cancellation during glyph conversion. PNG bitmap glyphs expose their IHDR dimensions
+for decode budgeting while preserving the strike metrics used to place them.
+`SvgRootOptions` configures an optional root ID and viewport in the bounded SVG writer.
+`Options` and `WriteOptions` retain their existing fields and struct literal compatibility.

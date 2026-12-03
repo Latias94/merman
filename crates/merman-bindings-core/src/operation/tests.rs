@@ -319,7 +319,10 @@ fn svg_capability_planning_is_a_descriptor_owned_operation() {
     assert_eq!(operation.availability_capability_id(), Some("svg"));
     assert_eq!(operation.media_type(), "application/json");
     assert!(!operation.requires_uri());
-    assert_eq!(operation.resource_scope(), BindingResourceScope::Svg);
+    let scope = operation.resource_scope();
+    assert_eq!(scope, BindingResourceScope::SvgPlan);
+    assert!(scope.accepts("max_svg_bytes"));
+    assert!(!scope.accepts("max_embedded_image_bytes"));
 }
 
 #[test]

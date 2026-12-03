@@ -8,7 +8,7 @@ fn render_class(text: &str) -> String {
     render_class_with_id(text, "merman")
 }
 
-fn render_class_with_id(text: &str, diagram_id: &str) -> String {
+fn render_class_artifact(text: &str, diagram_id: &str) -> merman_render::family::RenderedFamilySvg {
     let parsed = MermaidEngine::new()
         .parse_diagram_for_render_model_sync(text, ParseOptions::default())
         .expect("parse Class")
@@ -25,8 +25,10 @@ fn render_class_with_id(text: &str, diagram_id: &str) -> String {
             &SvgDebugOptions::default(),
         )
         .expect("render Class")
-        .svg()
-        .to_owned()
+}
+
+fn render_class_with_id(text: &str, diagram_id: &str) -> String {
+    render_class_artifact(text, diagram_id).svg().to_owned()
 }
 
 #[test]
@@ -173,19 +175,22 @@ fn class_namespace_html_keeps_safe_markup_without_executable_attributes() {
     }));
 }
 
-#[cfg(feature = "layout-shoal")]
 #[test]
-fn class_html_label_overflow_is_visible_only_in_shoal() {
+fn class_html_label_overflow_is_visible_in_every_enabled_layout() {
+    use merman_render::svg::SvgPipeline;
+
     for layout in [
-        Some("shoal"),
+        cfg!(feature = "layout-shoal").then_some("shoal"),
         cfg!(feature = "layout-dagre").then_some("dagre"),
         cfg!(feature = "layout-elk").then_some("elk"),
+        cfg!(feature = "layout-grid").then_some("grid"),
     ]
     .into_iter()
     .flatten()
     {
-        let svg = render_class(&format!(
-            r#"---
+        let rendered = render_class_artifact(
+            &format!(
+                r#"---
 config:
   layout: {layout}
   htmlLabels: true
@@ -203,8 +208,10 @@ OrderAggregate "1" --> "1..*" Audit : settles via
 OrderAggregate --() CheckoutPort
 note for OrderAggregate "Invariant<br/>second line"
 "#,
-        ));
-        let document = roxmltree::Document::parse(&svg).expect("valid Class SVG");
+            ),
+            "merman",
+        );
+        let document = roxmltree::Document::parse(rendered.svg()).expect("valid Class SVG");
         let mut labels = Vec::new();
         let mut empty_labels = 0;
         for foreign_object in document
@@ -223,7 +230,7 @@ note for OrderAggregate "Invariant<br/>second line"
                 .collect::<String>();
             assert_eq!(
                 style.contains("overflow: visible;"),
-                layout == "shoal" && has_area,
+                has_area,
                 "{layout}: {text:?} ({width} × {height}): {style:?}"
             );
             if !has_area {
@@ -268,6 +275,39 @@ note for OrderAggregate "Invariant<br/>second line"
                 "{layout}: missing {tag} markup for {text:?}"
             );
         }
+
+        let finalized = rendered
+            .finalize_resvg(&SvgPipeline::resvg_safe())
+            .expect("resvg-safe Class SVG");
+        let lowered_doc = roxmltree::Document::parse(finalized.svg().as_str()).unwrap();
+        assert!(
+            !lowered_doc
+                .descendants()
+                .any(|node| node.has_tag_name("foreignObject")),
+            "{layout}: resvg-safe must lower all foreignObject labels"
+        );
+        let mut lowered_labels = Vec::new();
+        for viewport in lowered_doc
+            .descendants()
+            .filter(|node| node.has_tag_name("svg"))
+            .skip(1)
+        {
+            let text = viewport
+                .descendants()
+                .filter(|node| node.is_text())
+                .filter_map(|node| node.text())
+                .collect::<String>();
+            let style = viewport.attribute("style").unwrap_or_default();
+            assert!(
+                style.contains("overflow:visible") && !style.contains("overflow:hidden"),
+                "{layout}: lowered fallback viewport for {text:?} must stay open: {style:?}"
+            );
+            lowered_labels.push(text);
+        }
+        assert!(
+            lowered_labels.iter().any(|text| text == "settles via"),
+            "{layout}: lowered fallback missing edge label in {lowered_labels:?}"
+        );
     }
 }
 

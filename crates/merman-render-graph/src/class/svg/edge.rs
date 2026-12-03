@@ -17,7 +17,7 @@ use super::relation_ink::{ClassEdgeInk, ClassRelationInk};
 use super::rough::class_rough_hand_drawn_stroke_path_for_svg_path;
 use base64::Engine as _;
 use merman_render_core::entities::decode_entities_minimal_cow;
-use merman_render_core::html::html_label_overflow_attr;
+use merman_render_core::html::{html_label_has_positive_area, html_label_overflow_attr};
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::route_paint::{CanonicalPaintScratch, RouteStyle};
 #[cfg(feature = "layout-shoal")]
@@ -1246,7 +1246,7 @@ fn render_class_edge_label_group<O: SvgOutput>(
                 fmt(-lbl.height / 2.0),
                 fmt(width),
                 fmt(height),
-                html_label_overflow_attr(ctx.uses_canonical_routes(), width, height),
+                html_label_overflow_attr(true, width, height),
                 escape_attr_display(div_style.as_str()),
             );
             render_class_html_label(
@@ -1451,7 +1451,7 @@ fn render_class_edge_terminal_group<O: SvgOutput>(
         );
     }
     if ctx.edge_use_html_labels || math.is_some() {
-        let overflow = if ctx.uses_canonical_routes() {
+        let overflow = if html_label_has_positive_area(label.width, label.height) {
             " overflow: visible;"
         } else {
             ""

@@ -14,12 +14,73 @@ surface for upstream Mermaid fixtures. Consumers that need renderer compatibilit
 a pipeline explicitly. Mermaid-parity SVG may contain `<foreignObject>` HTML labels; that is
 expected and should not be treated as the export-safe surface.
 
+ER, Class, State, and Usecase give HTML label viewports with positive width and height
+`overflow: visible` on every layout backend. Browsers can paint fallback glyphs past the
+measured label viewport without changing diagram geometry. `resvg-safe` carries the overflow
+setting into the nested SVG viewports it uses for lowered labels.
+
 Mermaid 12.3 Flowchart Step edges also emit animated parity SVG: scoped motion dots,
 edge highlights, and optional numbered badges. Browser admission accepts only the fixed Step
 structure, finite timing, scoped identities and matching paths. Reduced-motion preferences hide
 the moving marks while retaining the badges. Static-inline and resvg-safe conversion remove the
 validated animation carriers and retain the original edges and numbers; PNG/JPEG/PDF use that
 static projection. Select those consumer policies when an application requires passive output.
+
+## Outlined SVG
+
+Use `merman-cli render er.mmd -o er.svg --svg-outlines` to publish an SVG for `<img>`,
+Confluence, or wikis. `merman-cli batch guide.md --svg-outlines` and
+`merman-cli mmdc -i er.mmd -o er.svg --svg-outlines` support the same mode. The CLI shares
+one native font context between text measurement and glyph outlining. Install a system font
+or pass `--font-file` or `--font-dir`. When using `--font-system off`, pass an explicit font
+source. Custom CLI builds can enable `bundled-fonts` to fall back to bundled fonts if system
+discovery finds no usable faces.
+
+The result has a responsive `viewBox`, preserves any validated root `--svg-id`, and keeps root
+title and description text. Vector glyphs are converted to `<path>` outlines, while bitmap-strike
+glyphs (such as CBDT or sbix color emoji) serialize as embedded `<image>` data URLs, so viewers
+can display labels without the original fonts installed. `--background` sets or overrides the
+canvas background (`transparent` clears a theme canvas). If you specify `--svg-pipeline`, select
+`resvg-safe`.
+
+Native bindings that advertise `outlined-svg` accept `{"svg":{"outlines":true}}` on `svg`.
+They use the engine's native font context or discover installed fonts when the artifact supports
+system font discovery. [Binding options](../bindings/OPTIONS_JSON.md#svg-options)
+
+In Rust, enable `outlined-svg`, `native-fonts`, and the diagram/layout features you need (for
+example `diagram-er` and `layout-dagre`). Supply a shared `NativeFontContext` backed by explicit
+or bundled font bytes for portable, reproducible output, and inspect `output.admission()` to verify
+font resolution and portability evidence. Outlined labels cannot be selected as text.
+
+```rust
+use merman::svg::export::{NativeFontContext, OutlinedSvgOptions};
+use merman::{LayoutBackend, OperationControl, Renderer, SvgEnvironment};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let control = OperationControl::new();
+    let font_bytes = std::fs::read("path/to/font.ttf")?;
+    let fonts = NativeFontContext::from_font_bytes([font_bytes], Default::default(), &control)?;
+    let renderer = Renderer::builder()
+        .with_default_layout(LayoutBackend::Dagre)
+        .with_svg_environment(SvgEnvironment::deterministic().with_native_font_context(fonts)?)
+        .build()?;
+    let request = renderer.default_outlined_svg_request().with_options(OutlinedSvgOptions {
+        matte: Some("white".to_owned()),
+        ..Default::default()
+    });
+    let source = "erDiagram\n    USER ||--o{ ORDER : places\n";
+    let output = renderer.render_outlined_svg_with(source, request, control)?;
+    assert!(output.admission().status().is_portable());
+    std::fs::write("er.svg", output.svg())?;
+    Ok(())
+}
+```
+
+With the builder's defaults, use `renderer.render_outlined_svg(source)`.
+
+When reusing a single `RenderedDocument` across multiple targets, call
+`document.export_outlined_svg(&options, control)` (or `prepare_outlined_svg_export`) after
+attaching the shared `NativeFontContext` to `SvgEnvironment::with_native_font_context`.
 
 ## Generation and consumer admission
 

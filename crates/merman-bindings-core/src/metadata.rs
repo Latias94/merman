@@ -574,7 +574,15 @@ fn runtime_resource_contract_for(
                     .copied()
                     .filter(|operation_id| {
                         crate::BindingOperationKind::from_id(operation_id).is_ok_and(|operation| {
-                            operation.resource_scope().accepts(descriptor.stable_id)
+                            let scope = if operation.key() == crate::OperationKey::Svg
+                                && artifact_contract
+                                    .exposes_capability(crate::CapabilityKey::OutlinedSvg)
+                            {
+                                crate::resource_contract::BindingResourceScope::OutlinedSvg
+                            } else {
+                                operation.resource_scope()
+                            };
+                            scope.accepts(descriptor.stable_id)
                         })
                     })
                     .collect(),

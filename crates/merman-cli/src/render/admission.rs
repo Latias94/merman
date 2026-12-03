@@ -40,6 +40,8 @@ pub(super) struct BackendAdmission {
     #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
     actual_prefix_weight: u64,
     enforce_actual_bound: bool,
+    #[cfg(feature = "outlined-svg")]
+    outlined_svg: bool,
 }
 
 impl BackendAdmission {
@@ -199,6 +201,8 @@ impl BackendAdmission {
             #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
             actual_prefix_weight: 0,
             enforce_actual_bound: true,
+            #[cfg(feature = "outlined-svg")]
+            outlined_svg: false,
         })
     }
 
@@ -237,6 +241,8 @@ impl BackendAdmission {
             #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
             actual_prefix_weight: 0,
             enforce_actual_bound: false,
+            #[cfg(feature = "outlined-svg")]
+            outlined_svg: false,
         })
     }
 
@@ -261,6 +267,8 @@ impl BackendAdmission {
             weight,
             actual_prefix_weight: prefix,
             enforce_actual_bound: true,
+            #[cfg(feature = "outlined-svg")]
+            outlined_svg: false,
         })
     }
 
@@ -306,9 +314,51 @@ impl BackendAdmission {
         self.budget.maximum().is_some()
     }
 
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ))]
     pub(super) fn encoded_output_limit(&self) -> Option<u64> {
         self.budget.maximum()
+    }
+
+    #[cfg(feature = "outlined-svg")]
+    pub(super) fn for_outlined_svg(resources: &ResolvedResourcePolicy) -> Result<Self, CliError> {
+        let mut admission = Self::for_svg(resources)?;
+        if let Some(exclusive) = admission.budget.maximum() {
+            admission.budget = Arc::new(BackendAdmissionBudget::new(
+                resources.checked_scheduling_weight(),
+                exclusive,
+            ));
+            admission.weight = exclusive;
+            admission.outlined_svg = true;
+        }
+        Ok(admission)
+    }
+
+    #[cfg(feature = "outlined-svg")]
+    pub(super) fn outlined_svg_weight(&self, svg_bytes: usize) -> Result<u64, CliError> {
+        if self.outlined_svg {
+            let svg = u64::try_from(svg_bytes).map_err(|_| {
+                CliError::InvalidInput("SVG length does not fit admission accounting".to_string())
+            })?;
+            let required = checked_sum(&[
+                checked_mul(svg, SVG_ALLOCATION_MULTIPLIER)?,
+                BASIC_BACKEND_OVERHEAD_BYTES,
+            ])?;
+            self.budget.check_single(required)?;
+        }
+        Ok(self.weight)
+    }
+
+    fn phase_weight(&self, estimate: u64) -> Result<u64, CliError> {
+        #[cfg(feature = "outlined-svg")]
+        if self.outlined_svg {
+            self.budget.check_single(estimate)?;
+        }
+        Ok(estimate.min(self.weight))
     }
 
     pub(super) fn initial_parse_weight(&self, source_bytes: usize) -> Result<u64, CliError> {
@@ -322,7 +372,7 @@ impl BackendAdmission {
             checked_mul(source, INITIAL_SOURCE_ALLOCATION_MULTIPLIER)?,
             INITIAL_PARSE_BASE_BYTES,
         ])?;
-        Ok(estimate.min(self.weight))
+        self.phase_weight(estimate)
     }
 
     #[cfg(feature = "svg")]
@@ -353,7 +403,7 @@ impl BackendAdmission {
         let layout_and_svg =
             checked_mul(items, DYNAMIC_LAYOUT_ITEM_WEIGHT_BYTES)?.max(DYNAMIC_LAYOUT_MIN_BYTES);
         let estimate = checked_sum(&[semantic, layout_and_svg, BASIC_BACKEND_OVERHEAD_BYTES])?;
-        Ok(estimate.min(self.weight))
+        self.phase_weight(estimate)
     }
 
     #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
@@ -559,7 +609,12 @@ impl BackendAdmissionBudget {
             .max()
     }
 
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ))]
     fn check_single(&self, requested: u64) -> Result<(), ResourceLedgerError> {
         self.in_flight
             .lock()
@@ -898,6 +953,32 @@ mod tests {
             Err(error) => error,
         };
         assert!(error.to_string().contains("max_scheduling_weight_bytes"));
+    }
+
+    #[cfg(feature = "outlined-svg")]
+    #[test]
+    fn outlined_svg_checks_required_phase_weights_before_exclusive_admission() {
+        let mut policy = ResolvedResourcePolicy::for_profile(ResourceProfile::Constrained);
+        let required = BackendAdmission::for_svg(&policy).unwrap().weight;
+        policy
+            .apply_override("max_scheduling_weight_bytes", required - 1)
+            .unwrap();
+        let Err(error) = BackendAdmission::for_outlined_svg(&policy) else {
+            panic!("outlined SVG must meet the ordinary SVG scheduling budget");
+        };
+        assert!(error.to_string().contains("max_scheduling_weight_bytes"));
+        policy
+            .apply_override("max_scheduling_weight_bytes", required)
+            .unwrap();
+        let admission = BackendAdmission::for_outlined_svg(&policy).unwrap();
+        assert_eq!(admission.outlined_svg_weight(128).unwrap(), required);
+        assert!(admission.initial_parse_weight(required as usize).is_err());
+        assert!(
+            admission
+                .layout_phase_dynamic_weight(required as usize, Default::default())
+                .is_err()
+        );
+        assert!(admission.outlined_svg_weight(required as usize).is_err());
     }
 
     #[test]

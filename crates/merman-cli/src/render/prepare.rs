@@ -113,6 +113,10 @@ pub(super) struct PreparedRawSvg {
 #[derive(Clone)]
 pub(super) enum PreparedGraphicalOutput {
     Svg,
+    #[cfg(feature = "outlined-svg")]
+    OutlinedSvg {
+        options: Box<merman::svg::export::OutlinedSvgOptions>,
+    },
     #[cfg(feature = "png")]
     Png {
         options: Box<merman::svg::export::RasterOptions>,
@@ -136,6 +140,12 @@ impl PreparedGraphicalOutput {
     pub(super) fn target(&self, mut svg: merman::SvgRequest) -> merman::RenderTarget {
         match self {
             Self::Svg => merman::RenderTarget::Svg(svg),
+            #[cfg(feature = "outlined-svg")]
+            Self::OutlinedSvg { options } => {
+                svg.environment
+                    .set_export_backdrop(options.matte.as_deref(), None);
+                merman::RenderTarget::Document(svg)
+            }
             #[cfg(feature = "png")]
             Self::Png { options } => {
                 svg.environment
@@ -519,6 +529,25 @@ pub(crate) fn prepare_graphical_output(
             PreparedGraphicalOutput::Svg,
             pipeline.unwrap_or(SvgPipelineKind::Parity),
         ),
+        #[cfg(feature = "outlined-svg")]
+        ResolvedOutput::OutlinedSvg { destination } => (
+            destination,
+            PreparedGraphicalOutput::OutlinedSvg {
+                options: Box::new(merman::svg::export::OutlinedSvgOptions {
+                    matte: output_background.clone(),
+                    conversion_limits: conversion_limits(&common.resources),
+                    embedded_image_limit: if common.resources.profile()
+                        == merman::model::resources::ResourceProfile::UnboundedForTrustedInput
+                    {
+                        merman::svg::export::EmbeddedImageLimit::unbounded()
+                    } else {
+                        merman::svg::export::EmbeddedImageLimit::default()
+                    },
+                    ..Default::default()
+                }),
+            },
+            SvgPipelineKind::ResvgSafe,
+        ),
         #[cfg(feature = "ascii")]
         ResolvedOutput::Text(_) => {
             return Err(CliError::InvalidInput(
@@ -590,6 +619,10 @@ pub(crate) fn prepare_graphical_output(
                 options,
                 fonts.system,
                 &fonts.sources,
+                #[cfg(feature = "outlined-svg")]
+                matches!(output, PreparedGraphicalOutput::OutlinedSvg { .. }),
+                #[cfg(not(feature = "outlined-svg"))]
+                false,
                 control,
             )?)
         } else {
@@ -606,6 +639,10 @@ pub(crate) fn prepare_graphical_output(
     };
     let admission = match &output {
         PreparedGraphicalOutput::Svg => BackendAdmission::for_svg(&common.resources)?,
+        #[cfg(feature = "outlined-svg")]
+        PreparedGraphicalOutput::OutlinedSvg { .. } => {
+            BackendAdmission::for_outlined_svg(&common.resources)?
+        }
         #[cfg(feature = "png")]
         PreparedGraphicalOutput::Png { options } => {
             BackendAdmission::for_raster(&common.resources, options, 8, raw_svg)?
@@ -895,18 +932,18 @@ fn embedded_image_limit(
     )
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 fn conversion_limits(
-    resources: &ResolvedResourcePolicy,
+    _resources: &ResolvedResourcePolicy,
 ) -> merman::svg::export::SvgConversionLimits {
-    if matches!(
-        resources.profile(),
-        merman::model::resources::ResourceProfile::UnboundedForTrustedInput
-    ) {
-        merman::svg::export::SvgConversionLimits::unbounded()
-    } else {
-        merman::svg::export::SvgConversionLimits::default()
-    }
+    // Published export resource metadata marks SVG conversion recursion guards as `hard_cap: true`,
+    // so they remain active even under `UnboundedForTrustedInput`.
+    merman::svg::export::SvgConversionLimits::default()
 }
 
 #[cfg(any(feature = "png", feature = "jpeg"))]
