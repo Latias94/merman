@@ -267,7 +267,7 @@ test("trusted benchmark realm fails closed and cleans up listeners on malformed 
       source: badDigestHarness.parentWindow,
       ports: [channel.port2],
     });
-    await flushAsync();
+    await channel.waitForPort2Close();
     assert.equal(channel.port2Closed, true);
     assert.equal(badDigestHarness.messageListenerCount, 0);
     channel.port1.close();
@@ -370,9 +370,14 @@ function createInitMessage(
 function createTrackedMessageChannel() {
   const channel = new MessageChannel();
   let port2Closed = false;
+  let resolvePort2Closed: (() => void) | null = null;
+  const port2ClosedPromise = new Promise<void>((resolve) => {
+    resolvePort2Closed = resolve;
+  });
   const originalClose = channel.port2.close.bind(channel.port2);
   channel.port2.close = () => {
     port2Closed = true;
+    resolvePort2Closed?.();
     originalClose();
   };
   return {
@@ -380,6 +385,19 @@ function createTrackedMessageChannel() {
     port2: channel.port2,
     get port2Closed() {
       return port2Closed;
+    },
+    waitForPort2Close(timeoutMs = 2000): Promise<void> {
+      if (port2Closed) return Promise.resolve();
+      return new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error("Timed out waiting for port2.close()")),
+          timeoutMs,
+        );
+        void port2ClosedPromise.then(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
     },
   };
 }
