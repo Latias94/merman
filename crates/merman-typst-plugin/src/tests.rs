@@ -966,22 +966,29 @@ fn render_svg_json_returns_the_shared_success_envelope() {
 #[test]
 fn render_svg_json_returns_shoal_fit_width_and_preview_metadata() {
     let payload: Value = serde_json::from_slice(&render_svg_json(
-        b"---\nconfig:\n  layout: shoal\n---\nflowchart LR\nA --> B --> C",
-        br#"{"layout":{"adaptation":"fit-width","container_width":200,"capture_shoal_frame":true}}"#,
+        b"---\nconfig:\n  layout: shoal\n---\nflowchart LR\nA[Start] -->|review| B{Check} --> C[Done]",
+        br#"{
+            "theme": {
+                "document": {"schema_version":2,"extends":"studio","form":{"edge_style":"sketch"}},
+                "appearance": "dark"
+            },
+            "layout": {"adaptation":"fit-width","container_width":480,"capture_shoal_frame":true}
+        }"#,
     ))
     .unwrap();
     assert_success_envelope(&payload, RENDER_OPERATION);
-    assert!(payload["data"]["svg"].as_str().unwrap().contains("<svg"));
+    let svg = payload["data"]["svg"].as_str().unwrap();
+    assert!(svg.starts_with("<svg ") && svg.contains("viewBox="));
+    assert!(!svg.contains("<foreignObject") && !svg.contains("NaN") && !svg.contains("Infinity"));
     let metadata = &payload["metadata"];
-    assert_eq!(metadata["theme_outcome"]["mode"], "mermaid_parity");
-    assert_eq!(metadata["layout_adaptation"]["mode"], "fit-width");
-    assert_eq!(metadata["layout_adaptation"]["requested_width"], 200.0);
-    assert!(
-        metadata["layout_adaptation"]["actual_width"]
-            .as_f64()
-            .unwrap()
-            > 0.0
-    );
+    assert_eq!(metadata["theme_outcome"]["mode"], "merman_native");
+    assert_eq!(metadata["theme_outcome"]["appearance"], "dark");
+    let adaptation = &metadata["layout_adaptation"];
+    assert_eq!(adaptation["mode"], "fit-width");
+    assert_eq!(adaptation["requested_width"], 480.0);
+    let width = adaptation["actual_width"].as_f64().unwrap();
+    assert!(width.is_finite() && width > 0.0);
+    assert_eq!(adaptation["overflowed"], width > 480.0);
     assert_eq!(metadata["shoal_layout_frame"]["family"], "flowchart");
 }
 
