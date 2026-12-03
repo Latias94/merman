@@ -826,56 +826,91 @@ enum NoticeScope<'a> {
 }
 
 struct ContrastNoticeInput {
+    name: ContrastName,
+    kind: ContrastNoticeKind,
     color: Color,
     opacity: f64,
     paints: Vec<(Paint, Option<Paint>)>,
 }
 
-fn same_notice(shared: &ThemeNotice, family: &ThemeNotice) -> bool {
-    match (shared, family) {
-        (
-            ThemeNotice::LowContrast {
-                foreground: shared_name,
-                background: "data.fill",
-                ratio: shared_ratio,
-                minimum: shared_minimum,
-            },
-            ThemeNotice::LowContrast {
-                foreground,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ContrastName {
+    Role(&'static str),
+    Ink(usize),
+    FillInk(usize),
+}
+
+impl std::fmt::Display for ContrastName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Role(name) => formatter.write_str(name),
+            Self::Ink(index) => write!(formatter, "data.ink[{index}]"),
+            Self::FillInk(index) => write!(formatter, "data.fill_ink[{index}]"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ContrastNoticeKind {
+    Adjusted(Color),
+    Low {
+        background: &'static str,
+        ratio: f64,
+        minimum: f64,
+    },
+}
+
+impl ContrastNoticeKind {
+    fn matches_shared(self, shared: Self) -> bool {
+        match self {
+            Self::Low {
                 background: "pie.data.fill",
                 ratio,
                 minimum,
-            },
-        ) => shared_name == foreground && shared_ratio == ratio && shared_minimum == minimum,
-        _ => shared == family,
+            } => {
+                self == shared
+                    || shared
+                        == Self::Low {
+                            background: "data.fill",
+                            ratio,
+                            minimum,
+                        }
+            }
+            _ => self == shared,
+        }
     }
 }
 
 impl ContrastChecks<'_> {
     fn push_notice<'a>(
         &mut self,
-        mut notice: ThemeNotice,
+        name: ContrastName,
+        kind: ContrastNoticeKind,
         color: Color,
         backgrounds: impl Iterator<Item = ContrastBackground<'a>> + Clone,
         opacity: f64,
     ) {
         let paints = backgrounds
             .map(|(_, paint, canvas)| (paint, canvas.filter(|_| !is_opaque(paint, opacity))));
-        match &mut self.scope {
-            NoticeScope::Shared(inputs) => inputs.push(ContrastNoticeInput {
-                color,
-                opacity,
-                paints: paints
-                    .map(|(paint, canvas)| (paint.clone(), canvas.cloned()))
-                    .collect(),
-            }),
+        let foreground = match &mut self.scope {
+            NoticeScope::Shared(inputs) => {
+                inputs.push(ContrastNoticeInput {
+                    name,
+                    kind,
+                    color,
+                    opacity,
+                    paints: paints
+                        .map(|(paint, canvas)| (paint.clone(), canvas.cloned()))
+                        .collect(),
+                });
+                name.to_string()
+            }
             NoticeScope::Family(id, inputs) => {
-                // Shared inputs correspond to the leading notices. A ratio (especially 1:1)
-                // or a replacement color alone can coincide for different contrast inputs.
-                if inputs.iter().zip(&*self.notices).any(|(input, shared)| {
+                if inputs.iter().any(|input| {
                     input.opacity == opacity
                         && input.color == color
-                        && same_notice(shared, &notice)
+                        && input.name == name
+                        && kind.matches_shared(input.kind)
                         && input
                             .paints
                             .iter()
@@ -884,20 +919,29 @@ impl ContrastChecks<'_> {
                 }) {
                     return;
                 }
-                let foreground = match &mut notice {
-                    ThemeNotice::LowContrast { foreground, .. }
-                    | ThemeNotice::ContrastAdjusted { foreground, .. } => foreground,
-                    ThemeNotice::AppearancePolarityMismatch { .. } => unreachable!(),
-                };
-                *foreground = format!("family_overrides[{id:?}].{foreground}");
+                format!("family_overrides[{id:?}].{name}")
             }
-        }
-        self.notices.push(notice);
+        };
+        self.notices.push(match kind {
+            ContrastNoticeKind::Adjusted(color) => {
+                ThemeNotice::ContrastAdjusted { foreground, color }
+            }
+            ContrastNoticeKind::Low {
+                background,
+                ratio,
+                minimum,
+            } => ThemeNotice::LowContrast {
+                foreground,
+                background,
+                ratio,
+                minimum,
+            },
+        });
     }
 
     fn check<'a>(
         &mut self,
-        name: &str,
+        name: ContrastName,
         color: &mut Color,
         backgrounds: impl Iterator<Item = ContrastBackground<'a>> + Clone,
         opacity: f64,
@@ -917,10 +961,8 @@ impl ContrastChecks<'_> {
             *color = adjusted;
             if !derived {
                 self.push_notice(
-                    ThemeNotice::ContrastAdjusted {
-                        foreground: name.to_owned(),
-                        color: adjusted,
-                    },
+                    name,
+                    ContrastNoticeKind::Adjusted(adjusted),
                     original,
                     backgrounds.clone(),
                     opacity,
@@ -931,8 +973,8 @@ impl ContrastChecks<'_> {
             let ratio = ratio(*color, target);
             if ratio < minimum {
                 self.push_notice(
-                    ThemeNotice::LowContrast {
-                        foreground: name.to_owned(),
+                    name,
+                    ContrastNoticeKind::Low {
                         background: target.0,
                         ratio,
                         minimum,
@@ -957,7 +999,7 @@ impl ContrastChecks<'_> {
         let fit_derived = matches!(role, ContrastRole::Border | ContrastRole::Connector)
             && !explicit.contains(role);
         self.check(
-            role.name(),
+            ContrastName::Role(role.name()),
             &mut color,
             backgrounds,
             1.0,
@@ -1002,18 +1044,22 @@ impl ContrastChecks<'_> {
             self.check_role(roles, role, explicit);
         }
         let canvas = ("canvas", &roles.canvas, None);
-        let mut series = family.data.ink.to_vec();
-        for (index, color) in series.iter_mut().enumerate() {
+        let mut series = std::borrow::Cow::Borrowed(family.data.ink.as_ref());
+        for (index, &original) in family.data.ink.iter().enumerate() {
+            let mut color = original;
             self.check(
-                &format!("data.ink[{index}]"),
-                color,
+                ContrastName::Ink(index),
+                &mut color,
                 [canvas].into_iter(),
                 1.0,
                 GRAPHIC_CONTRAST,
                 false,
             );
+            if color != original {
+                series.to_mut()[index] = color;
+            }
         }
-        if self.auto_fix {
+        if let std::borrow::Cow::Owned(series) = series {
             family.data.ink = series.into();
         }
         self.check_fill_ink(family, fill_opacity, fill_background);
@@ -1030,17 +1076,24 @@ impl ContrastChecks<'_> {
                 appearance,
             )
         };
-        let mut fill_ink = family.data.fill_ink.to_vec();
+        let mut fill_ink = std::borrow::Cow::Borrowed(family.data.fill_ink.as_ref());
         if self.auto_fix {
-            for (&fill, ink) in family.data.fill.iter().zip(&mut fill_ink) {
+            for (index, (&fill, &ink)) in family
+                .data
+                .fill
+                .iter()
+                .zip(family.data.fill_ink.iter())
+                .enumerate()
+            {
                 if let Some(adjusted) =
-                    fit_contrast(*ink, |color| ratio(color, fill) >= TEXT_CONTRAST)
+                    fit_contrast(ink, |color| ratio(color, fill) >= TEXT_CONTRAST)
+                    && adjusted != ink
                 {
-                    *ink = adjusted;
+                    fill_ink.to_mut()[index] = adjusted;
                 }
             }
             if self.prefer_automatic_fill_fix
-                && fill_ink.as_slice() != family.data.fill_ink.as_ref()
+                && matches!(fill_ink, std::borrow::Cow::Owned(_))
                 && fill_ink.windows(2).any(|pair| pair[0] != pair[1])
             {
                 let automatic: Vec<_> =
@@ -1050,7 +1103,7 @@ impl ContrastChecks<'_> {
                     .zip(family.data.fill.iter())
                     .all(|(&ink, &fill)| ratio(ink, fill) >= TEXT_CONTRAST)
                 {
-                    fill_ink = automatic;
+                    fill_ink = std::borrow::Cow::Owned(automatic);
                     family.data.automatic_fill_ink = true;
                 }
             }
@@ -1059,18 +1112,16 @@ impl ContrastChecks<'_> {
             .data
             .fill
             .iter()
-            .zip(&fill_ink)
+            .zip(fill_ink.iter())
             .zip(family.data.fill_ink.iter())
             .enumerate()
         {
-            let foreground = format!("data.fill_ink[{index}]");
+            let name = ContrastName::FillInk(index);
             let surface = (background, &Paint::Solid(fill), Some(canvas));
             if ink != original {
                 self.push_notice(
-                    ThemeNotice::ContrastAdjusted {
-                        foreground: foreground.clone(),
-                        color: ink,
-                    },
+                    name,
+                    ContrastNoticeKind::Adjusted(ink),
                     original,
                     std::iter::once(surface),
                     opacity,
@@ -1079,8 +1130,8 @@ impl ContrastChecks<'_> {
             let ratio = ratio(ink, fill);
             if ratio < TEXT_CONTRAST {
                 self.push_notice(
-                    ThemeNotice::LowContrast {
-                        foreground,
+                    name,
+                    ContrastNoticeKind::Low {
                         background,
                         ratio,
                         minimum: TEXT_CONTRAST,
@@ -1091,7 +1142,7 @@ impl ContrastChecks<'_> {
                 );
             }
         }
-        if self.auto_fix {
+        if let std::borrow::Cow::Owned(fill_ink) = fill_ink {
             family.data.fill_ink = fill_ink.into();
         }
     }

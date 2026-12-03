@@ -336,15 +336,13 @@ pub(super) fn post_process(
     work_budget.charge(post_process_snapshot_ticks(layout))?;
     work_budget.finish()?;
 
-    // One transaction-wide snapshot keeps resource failures atomic without
-    // cloning the complete layout again inside each finalization pass.
-    let mut staged = layout.clone();
-    post_process_staged(&mut staged, work_budget, mode)?;
+    let transaction = layout.geometry_transaction();
+    post_process_staged(transaction.layout, work_budget, mode)?;
     if matches!(mode, PostProcessMode::LegacyFlow) {
         work_budget.preflight(0)?;
     }
     work_budget.finish()?;
-    *layout = staged;
+    transaction.commit();
     Ok(())
 }
 

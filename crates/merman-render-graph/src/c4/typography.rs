@@ -1,7 +1,11 @@
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use merman_model::presentation::PresentationConfig;
 
+use super::config::{C4_ELEMENT_FONT_KEYS, C4FontKeys, element_font_family_css};
 use merman_render_core::config::configured_theme_font_size_css_or_root_number_px;
 use merman_render_core::mermaid_style::{
     CssFontFamilyOwnership, css_font_size_value_override, parse_style_declaration,
@@ -20,7 +24,8 @@ pub struct C4TypographyThemePlan {
     common_css: merman_render_core::svg_css::PreparedCommonCss,
     person_border: String,
     person_background: String,
-    element_styles: BTreeMap<String, C4ElementStyle>,
+    element_styles: Box<[C4ElementStyle; super::C4_ELEMENT_TYPES.len()]>,
+    custom_element_styles: BTreeMap<String, C4ElementStyle>,
     boundary_fonts: C4BoundaryFonts,
     message_font: C4PreparedFont,
     relationship_text_color: String,
@@ -30,7 +35,7 @@ pub struct C4TypographyThemePlan {
 
 #[derive(Debug)]
 pub(crate) struct C4ElementStyle {
-    pub(crate) font: C4PreparedFont,
+    pub(crate) font: Arc<C4PreparedFont>,
     source_colors: Option<C4ElementColors>,
 }
 
@@ -129,6 +134,26 @@ pub(super) struct C4ElementColors {
     pub(super) text: String,
 }
 
+#[derive(PartialEq, Eq, Hash)]
+enum FontValue<'a> {
+    Absent,
+    Number(&'a serde_json::Number),
+    Text(&'a str),
+    Rejected,
+    Native,
+}
+
+impl<'a> FontValue<'a> {
+    fn raw(value: Option<&'a serde_json::Value>) -> Self {
+        match value {
+            None => Self::Absent,
+            Some(serde_json::Value::Number(value)) => Self::Number(value),
+            Some(serde_json::Value::String(value)) => Self::Text(value),
+            Some(_) => Self::Rejected,
+        }
+    }
+}
+
 impl C4TypographyThemePlan {
     pub fn resolve(
         native: Option<&merman_theme_contract::v2::FamilyTheme>,
@@ -181,50 +206,78 @@ impl C4TypographyThemePlan {
         };
         let root_family = root_family.as_str();
         let native_size = serde_json::Value::from(font_size_px);
-        let element_styles = super::C4_ELEMENT_TYPES
-            .iter()
-            .copied()
-            .chain(
-                model
-                    .shapes
-                    .iter()
-                    .map(|shape| shape.type_c4_shape.as_str()),
-            )
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .map(|name| {
-                let mut text_style = view.shape_font(name);
-                let mut size_value = view.shape_font_size_value(name);
-                if let Some(theme) = native {
-                    if !effective_config.explicit_config_owns_path(&format!("c4.{name}FontFamily"))
-                    {
-                        text_style.font_family = Some(root_family.to_owned());
-                    }
-                    if !effective_config.explicit_config_owns_path(&format!("c4.{name}FontSize")) {
-                        size_value = Some(&native_size);
-                    }
-                    if !effective_config.explicit_config_owns_path(&format!("c4.{name}FontWeight"))
-                    {
-                        text_style.font_weight = Some(theme.typography.label_weight.to_string());
-                    }
-                }
-                let font = C4PreparedFont::resolve_element(
+        let mut fonts = HashMap::new();
+        let mut resolve_element = |name: &str, role: &C4FontKeys<'_>| {
+            let [family_key, size_key, weight_key] = role.keys;
+            let [native_family, use_native_size, native_weight] = role
+                .paths
+                .map(|path| native.is_some() && !effective_config.explicit_config_owns_path(path));
+            let family = if native_family {
+                root_family
+            } else {
+                view.element_font_family(family_key)
+            };
+            let size = if use_native_size {
+                Some(&native_size)
+            } else {
+                view.element_font_value(size_key)
+            };
+            let weight = if native_weight {
+                FontValue::Native
+            } else {
+                FontValue::raw(view.element_font_value(weight_key))
+            };
+            let key = (native_family, family, FontValue::raw(size), weight);
+            let font = fonts.entry(key).or_insert_with(|| {
+                let text_style = TextStyle {
+                    font_family: Some(if native_family {
+                        family.to_owned()
+                    } else {
+                        element_font_family_css(family)
+                    }),
+                    font_weight: if native_weight {
+                        native.map(|theme| theme.typography.label_weight.to_string())
+                    } else {
+                        view.font_weight(weight_key)
+                    },
+                    font_size: 14.0,
+                    font_style: None,
+                };
+                Arc::new(C4PreparedFont::resolve_element(
                     text_style,
                     root_family,
                     font_size_px,
                     font_size_known,
-                    size_value,
-                );
-                (
-                    name.to_owned(),
-                    C4ElementStyle {
-                        font,
-                        source_colors: native
-                            .map(|theme| v2::element_colors(name, theme, effective_config)),
-                    },
-                )
-            })
-            .collect();
+                    size,
+                ))
+            });
+            C4ElementStyle {
+                font: Arc::clone(font),
+                source_colors: native
+                    .map(|theme| v2::element_colors(name, theme, effective_config)),
+            }
+        };
+        let element_styles = Box::new(std::array::from_fn(|index| {
+            resolve_element(super::C4_ELEMENT_TYPES[index], &C4_ELEMENT_FONT_KEYS[index])
+        }));
+        let mut custom_element_styles = BTreeMap::new();
+        for name in model
+            .shapes
+            .iter()
+            .map(|shape| shape.type_c4_shape.as_str())
+        {
+            if super::C4_ELEMENT_TYPES.contains(&name) || custom_element_styles.contains_key(name) {
+                continue;
+            }
+            let keys =
+                ["FontFamily", "FontSize", "FontWeight"].map(|suffix| format!("{name}{suffix}"));
+            let paths = keys.each_ref().map(|key| format!("c4.{key}"));
+            let role = C4FontKeys {
+                keys: keys.each_ref().map(String::as_str),
+                paths: paths.each_ref().map(String::as_str),
+            };
+            custom_element_styles.insert(name.to_owned(), resolve_element(name, &role));
+        }
         let common_css = merman_render_core::svg_css::PreparedCommonCss::with_resolved_typography(
             config,
             root_family.to_owned(),
@@ -289,6 +342,7 @@ impl C4TypographyThemePlan {
             )
             .unwrap_or_else(|| "#ECECFF".to_owned()),
             element_styles,
+            custom_element_styles,
             boundary_fonts: C4BoundaryFonts::resolve(boundary_font, root_family, font_size_px),
             message_font: C4PreparedFont::resolve(message_font, root_family, font_size_px, true),
             relationship_text_color: relationship_color("relationship_text_color", false),
@@ -341,7 +395,22 @@ impl C4TypographyThemePlan {
         &self.person_background
     }
     pub(crate) fn element_style(&self, name: &str) -> Option<&C4ElementStyle> {
-        self.element_styles.get(name)
+        match super::C4_ELEMENT_TYPES
+            .iter()
+            .position(|role| *role == name)
+        {
+            Some(index) => Some(&self.element_styles[index]),
+            None => self.custom_element_styles.get(name),
+        }
+    }
+
+    pub(crate) fn standard_element_styles(
+        &self,
+    ) -> impl Iterator<Item = (&'static str, &C4ElementStyle)> {
+        super::C4_ELEMENT_TYPES
+            .iter()
+            .copied()
+            .zip(self.element_styles.iter())
     }
 
     pub(super) fn prepare_element_colors(
@@ -349,7 +418,13 @@ impl C4TypographyThemePlan {
         name: &str,
         config: &super::C4ConfigView<'_>,
     ) -> Option<&C4ElementColors> {
-        let style = self.element_styles.get_mut(name)?;
+        let style = match super::C4_ELEMENT_TYPES
+            .iter()
+            .position(|role| *role == name)
+        {
+            Some(index) => &mut self.element_styles[index],
+            None => self.custom_element_styles.get_mut(name)?,
+        };
         Some(style.source_colors.get_or_insert_with(|| {
             let (background, border) = if name.starts_with("external_") {
                 ("#999999", "#8A8A8A")

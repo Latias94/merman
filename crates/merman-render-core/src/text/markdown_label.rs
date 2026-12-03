@@ -22,11 +22,22 @@ struct MermaidMarkdownBlock {
 
 fn is_unformatted_ascii_text(text: &str) -> bool {
     let bytes = text.as_bytes();
-    bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+    if bytes.first().is_some_and(u8::is_ascii_alphanumeric)
         && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
         && bytes
             .iter()
             .all(|byte| byte.is_ascii_alphanumeric() || *byte == b' ')
+    {
+        return true;
+    }
+    let member = text.strip_prefix('+').unwrap_or(text).as_bytes();
+    member.first().is_some_and(u8::is_ascii_alphabetic)
+        && member
+            .last()
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b')')
+        && member
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b' ' | b'(' | b')'))
 }
 
 fn mermaid_markdown_block_options() -> pulldown_cmark::Options {
@@ -116,6 +127,9 @@ fn mermaid_markdown_top_level_blocks(markdown: &str) -> Vec<MermaidMarkdownBlock
 }
 
 pub fn mermaid_markdown_contains_raw_blocks(markdown: &str) -> bool {
+    if is_unformatted_ascii_text(markdown) {
+        return false;
+    }
     let markdown = markdown.replace("\r\n", "\n");
     mermaid_markdown_top_level_blocks(&markdown)
         .iter()
@@ -468,19 +482,19 @@ fn mermaid_markdown_to_label_fragment(
     markdown_auto_wrap: bool,
     xhtml: bool,
 ) -> String {
-    let markdown = markdown.replace("\r\n", "\n");
     if markdown.is_empty() {
         return String::new();
     }
     // This grammar cannot open any enabled Markdown construct and needs no HTML/XML escaping.
-    if markdown_auto_wrap && is_unformatted_ascii_text(&markdown) {
+    if markdown_auto_wrap && is_unformatted_ascii_text(markdown) {
         let mut out = String::with_capacity(markdown.len() + "<p></p>".len());
         out.push_str("<p>");
-        out.push_str(&markdown);
+        out.push_str(markdown);
         out.push_str("</p>");
         return out;
     }
 
+    let markdown = markdown.replace("\r\n", "\n");
     let mut out = String::new();
     let mut has_raw_html_block = false;
     for block in mermaid_markdown_top_level_blocks(&markdown) {
@@ -606,6 +620,9 @@ pub fn mermaid_markdown_to_xhtml_label_fragment(
 /// paragraph decision. Inline rendering remains owned by the pinned Marked-compatible interpreter;
 /// its ambiguous delimiter-run path may use pulldown-cmark events while preserving source slices.
 pub fn mermaid_markdown_wants_paragraph_wrap(markdown: &str) -> bool {
+    if is_unformatted_ascii_text(markdown) {
+        return true;
+    }
     let markdown = markdown.replace("\r\n", "\n");
     mermaid_markdown_top_level_blocks(&markdown)
         .first()
@@ -625,16 +642,22 @@ mod tests {
             "Release 12",
             "ASCII 123",
             "Two  spaces",
+            "+String name",
+            "+eat()",
+            "call(int value)",
         ] {
             assert!(is_unformatted_ascii_text(text));
-            assert_eq!(
-                mermaid_markdown_to_html_label_fragment(text, true),
-                format!("<p>{text}</p>")
-            );
-            assert_eq!(
-                mermaid_markdown_to_xhtml_label_fragment(text, true),
-                format!("<p>{text}</p>")
-            );
+            let blocks = mermaid_markdown_top_level_blocks(text);
+            assert_eq!(blocks.len(), 1);
+            assert_eq!(blocks[0].kind, MermaidMarkdownBlockKind::Paragraph);
+            assert_eq!(blocks[0].range, 0..text.len());
+            for xhtml in [false, true] {
+                assert_eq!(
+                    mermaid_markdown_to_label_fragment(text, true, xhtml),
+                    mermaid_markdown_paragraph_to_fragment(text, true, xhtml),
+                    "{text}"
+                );
+            }
         }
 
         for text in [
@@ -651,6 +674,23 @@ mod tests {
             "Fish & Chips",
             "fa:fa-user",
             "$x$",
+            "+ list",
+            "- list",
+            "1) list",
+            "1)",
+            "1. list",
+            "*emphasis*",
+            "_emphasis_",
+            "`code`",
+            "[link](url)",
+            "a > b",
+            "a &amp; b",
+            "escaped\\!",
+            "a\r\nb",
+            "~~~",
+            "a | b",
+            "a\n===",
+            "![alt](image)",
         ] {
             assert!(!is_unformatted_ascii_text(text));
         }

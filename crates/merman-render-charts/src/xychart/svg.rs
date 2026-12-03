@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::fmt::Write as _;
 
@@ -7,7 +8,7 @@ use merman_model::families::xy_chart::{
 };
 use merman_render_core::{
     Result,
-    number_format::canonical_number,
+    number_format::{canonical_number, canonical_number_with_nonfinite},
     resources::OperationWorkMeter,
     root_svg,
     svg_css::SvgId,
@@ -21,6 +22,7 @@ use merman_render_core::{
 use merman_theme_contract::v2::{Color, Elevation, FamilyTheme, Paint};
 use rustc_hash::FxHashMap;
 
+use super::model::{XyChartPathData, XyChartTextData};
 use super::{
     XY_CHART_DATA_LABEL_INSET_PX, XyChartDiagramLayout, XyChartDrawableElem, XyChartRectData,
     XyChartStyle, XyChartTextRole, labels::native_bar_data_labels, layout::bar_baseline_value,
@@ -238,25 +240,45 @@ fn write_native_chart_defs(
     out.checkpoint()
 }
 
-struct Node {
+struct Element {
     tag: &'static str,
     attrs: Vec<(&'static str, String)>,
-    text: Option<String>,
     children: Vec<usize>,
+    escaped_text: Option<String>,
 }
 
-impl Node {
+impl Element {
     fn attr(&mut self, name: &'static str, value: impl Into<String>) {
         self.attrs.push((name, value.into()));
     }
 }
 
-fn node(tag: &'static str) -> Node {
-    Node {
+fn node(tag: &'static str) -> Element {
+    Element {
         tag,
         attrs: Vec::with_capacity(6),
-        text: None,
         children: Vec::with_capacity(2),
+        escaped_text: None,
+    }
+}
+
+enum Node<'a> {
+    Element(Element),
+    Text {
+        data: &'a XyChartTextData,
+        size: Option<&'a str>,
+        weight: Option<&'a str>,
+        family: Option<&'a str>,
+    },
+    Path {
+        data: &'a XyChartPathData,
+        gridlines: bool,
+    },
+}
+
+impl From<Element> for Node<'_> {
+    fn from(element: Element) -> Self {
+        Self::Element(element)
     }
 }
 
@@ -279,29 +301,125 @@ fn line_marker_center(path: &str) -> Option<(f64, f64)> {
     Some((x + diameter / 2.0, y))
 }
 
-fn push_child(arena: &mut Vec<Node>, parent: usize, child: Node) -> usize {
+fn push_child<'a>(arena: &mut Vec<Node<'a>>, parent: usize, child: impl Into<Node<'a>>) -> usize {
     let id = arena.len();
-    arena.push(child);
-    arena[parent].children.push(id);
+    arena.push(child.into());
+    let Node::Element(group) = &mut arena[parent] else {
+        unreachable!("only groups own children");
+    };
+    group.children.push(id);
     id
 }
 
-fn render_node(out: &mut impl SvgOutput, arena: &[Node], id: usize) -> Result<()> {
-    let n = &arena[id];
+fn fmt_xy(value: f64) -> impl std::fmt::Display {
+    canonical_number_with_nonfinite(if value.is_finite() { value } else { f64::NAN })
+}
+
+fn write_attr(out: &mut impl SvgOutput, name: &str, value: impl std::fmt::Display) -> Result<()> {
+    let _ = write!(out, r#" {name}="{value}""#);
+    out.checkpoint()
+}
+
+fn escaped_text(text: &str) -> Cow<'_, str> {
+    if !text.contains("]]>")
+        && text.bytes().all(|byte| {
+            matches!(byte, b'\t' | b'\n' | b'\r' | 0x20..=0x7f)
+                && !matches!(byte, b'&' | b'<' | b'"' | b'\'' | b'#')
+        })
+    {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(escape_xml(text))
+    }
+}
+
+fn render_node(out: &mut impl SvgOutput, arena: &[Node<'_>], id: usize) -> Result<()> {
+    let n = match &arena[id] {
+        Node::Element(element) => element,
+        Node::Text {
+            data,
+            size,
+            weight,
+            family,
+        } => {
+            out.push_str("<text");
+            out.checkpoint()?;
+            write_attr(out, "x", 0)?;
+            write_attr(out, "y", 0)?;
+            write_attr(out, "fill", escape_attr_display(&data.fill))?;
+            if let Some(size) = size {
+                write_attr(out, "font-size", escape_attr_display(size))?;
+            } else {
+                write_attr(out, "font-size", canonical_number(data.font_size))?;
+            }
+            if let Some(weight) = weight {
+                write_attr(out, "font-weight", escape_attr_display(weight))?;
+            }
+            if let Some(family) = family {
+                write_attr(out, "font-family", escape_attr_display(family))?;
+            }
+            write_attr(
+                out,
+                "dominant-baseline",
+                dominant_baseline(&data.vertical_pos),
+            )?;
+            write_attr(out, "text-anchor", text_anchor(&data.horizontal_pos))?;
+            write_attr(
+                out,
+                "transform",
+                format_args!(
+                    "translate({}, {}) rotate({})",
+                    fmt_xy(data.x),
+                    fmt_xy(data.y),
+                    fmt_xy(data.rotation)
+                ),
+            )?;
+            let text = escaped_text(&data.text);
+            if text.is_empty() {
+                out.push_str("/>");
+            } else {
+                out.push('>');
+                out.checkpoint()?;
+                out.push_str(&text);
+                out.checkpoint()?;
+                out.push_str("</text>");
+            }
+            return out.checkpoint();
+        }
+        Node::Path { data, gridlines } => {
+            out.push_str("<path");
+            out.checkpoint()?;
+            write_attr(out, "d", escape_attr_display(&data.path))?;
+            write_attr(
+                out,
+                "fill",
+                escape_attr_display(data.fill.as_deref().unwrap_or("none")),
+            )?;
+            write_attr(out, "stroke", escape_attr_display(&data.stroke_fill))?;
+            if *gridlines {
+                write_attr(out, "stroke-width", "0.8")?;
+                write_attr(out, "stroke-dasharray", "3 3")?;
+            } else {
+                write_attr(out, "stroke-width", fmt_xy(data.stroke_width))?;
+            }
+            out.push_str("/>");
+            return out.checkpoint();
+        }
+    };
     let _ = write!(out, "<{}", n.tag);
     out.checkpoint()?;
     for (k, v) in &n.attrs {
         let _ = write!(out, r#" {k}="{}""#, escape_attr_display(v));
         out.checkpoint()?;
     }
-    if n.children.is_empty() && n.text.as_deref().unwrap_or("").is_empty() {
+    if n.children.is_empty() && n.escaped_text.as_deref().unwrap_or("").is_empty() {
         out.push_str("/>");
         out.checkpoint()?;
     } else {
         out.push('>');
         out.checkpoint()?;
-        if let Some(t) = n.text.as_deref() {
-            out.push_str(t);
+        if let Some(text) = &n.escaped_text {
+            out.push_str(text);
             out.checkpoint()?;
         }
         for c in &n.children {
@@ -311,6 +429,22 @@ fn render_node(out: &mut impl SvgOutput, arena: &[Node], id: usize) -> Result<()
         out.checkpoint()?;
     }
     Ok(())
+}
+
+fn text_anchor(horizontal_pos: &str) -> &'static str {
+    match horizontal_pos {
+        "left" => "start",
+        "right" => "end",
+        _ => "middle",
+    }
+}
+
+fn dominant_baseline(vertical_pos: &str) -> &'static str {
+    if vertical_pos == "top" {
+        "text-before-edge"
+    } else {
+        "middle"
+    }
 }
 
 /// Emits the balanced XYChart SVG before shared canvas and terminal processing.
@@ -340,16 +474,8 @@ pub fn render_xychart_svg_with_measurer(
     let typography_theme = &style.typography;
     let native = context.native_theme;
 
-    fn text_anchor(horizontal_pos: &str) -> &'static str {
-        match horizontal_pos {
-            "left" => "start",
-            "right" => "end",
-            _ => "middle",
-        }
-    }
-
     fn ensure_group_path<'a>(
-        arena: &mut Vec<Node>,
+        arena: &mut Vec<Node<'a>>,
         groups_by_path: &mut FxHashMap<(usize, &'a str), usize>,
         group_texts: &'a [String],
     ) -> usize {
@@ -371,24 +497,6 @@ pub fn render_xychart_svg_with_measurer(
         parent
     }
 
-    fn dominant_baseline(vertical_pos: &str) -> &'static str {
-        if vertical_pos == "top" {
-            "text-before-edge"
-        } else {
-            "middle"
-        }
-    }
-
-    fn fmt_xy(v: f64) -> String {
-        if v.is_nan() {
-            return "NaN".to_string();
-        }
-        if !v.is_finite() {
-            return "NaN".to_string();
-        }
-        canonical_number(v).to_string()
-    }
-
     let diagram_id = context.diagram_id;
     let acc_title = model.acc_title.as_deref().filter(|title| !title.is_empty());
     let acc_descr = model
@@ -407,14 +515,15 @@ pub fn render_xychart_svg_with_measurer(
     };
     let mut view_box = Rect::new(0.0, 0.0, layout.width, layout.height);
     // Build the `.main` group as an ordered DOM tree, matching Mermaid's D3 `getGroup()` behavior.
-    let mut arena: Vec<Node> = Vec::with_capacity(layout.drawables.len().saturating_mul(4) + 2);
-    arena.push(node("g"));
-    arena[0].attr("class", "main");
+    let mut arena = Vec::with_capacity(layout.drawables.len().saturating_mul(4) + 2);
+    let mut main = node("g");
+    main.attr("class", "main");
+    arena.push(main.into());
 
     // Background rectangle.
     let mut bg = node("rect");
-    bg.attr("width", fmt_xy(layout.width));
-    bg.attr("height", fmt_xy(layout.height));
+    bg.attr("width", fmt_xy(layout.width).to_string());
+    bg.attr("height", fmt_xy(layout.height).to_string());
     bg.attr("class", "background");
     bg.attr("fill", &layout.background_color);
     push_child(&mut arena, 0, bg);
@@ -455,13 +564,13 @@ pub fn render_xychart_svg_with_measurer(
                     } else {
                         let mut shape = node("rect");
                         if !missing || !horizontal {
-                            shape.attr("x", fmt_xy(r.x));
+                            shape.attr("x", fmt_xy(r.x).to_string());
                         }
                         if !r.y.is_nan() && (!missing || horizontal) {
-                            shape.attr("y", fmt_xy(r.y));
+                            shape.attr("y", fmt_xy(r.y).to_string());
                         }
-                        shape.attr("width", fmt_xy(r.width));
-                        shape.attr("height", fmt_xy(r.height));
+                        shape.attr("width", fmt_xy(r.width).to_string());
+                        shape.attr("height", fmt_xy(r.height).to_string());
                         shape
                     };
                     let series = bar_plot_index.or_else(|| {
@@ -479,7 +588,7 @@ pub fn render_xychart_svg_with_measurer(
                         n.attr("fill", &r.fill);
                     }
                     n.attr("stroke", &r.stroke_fill);
-                    n.attr("stroke-width", fmt_xy(r.stroke_width));
+                    n.attr("stroke-width", fmt_xy(r.stroke_width).to_string());
                     if let Some(theme) = native.filter(|_| series.is_some()) {
                         if bar_plot_index.is_none() {
                             let radius = theme
@@ -489,7 +598,7 @@ pub fn render_xychart_svg_with_measurer(
                                 .min(r.width / 2.0)
                                 .min(r.height / 2.0);
                             if radius > 0.0 {
-                                n.attr("rx", fmt_xy(radius));
+                                n.attr("rx", fmt_xy(radius).to_string());
                             }
                         }
                         if theme.form.chart.bar_wireframe {
@@ -609,13 +718,13 @@ pub fn render_xychart_svg_with_measurer(
                             }
                         }
                         let mut t = node("text");
-                        t.attr("x", fmt_xy(seat.at.x));
-                        t.attr("y", fmt_xy(seat.at.y));
+                        t.attr("x", fmt_xy(seat.at.x).to_string());
+                        t.attr("y", fmt_xy(seat.at.y).to_string());
                         t.attr("text-anchor", seat.anchor);
                         t.attr("dominant-baseline", seat.baseline);
                         t.attr("fill", fill);
                         t.attr("font-size", format!("{}px", fmt_xy(font_size)));
-                        t.text = Some(escape_xml(item.label));
+                        t.escaped_text = Some(escape_xml(item.label));
                         push_child(&mut arena, parent, t);
                     }
                 }
@@ -625,38 +734,25 @@ pub fn render_xychart_svg_with_measurer(
                     continue;
                 }
                 let parent = ensure_group_path(&mut arena, &mut groups_by_path, group_texts);
-                for t in data {
-                    let mut n = node("text");
-                    n.attr("x", "0");
-                    n.attr("y", "0");
-                    n.attr("fill", &t.fill);
-                    let role = XyChartTextRole::from_groups(group_texts, &layout.chart_orientation);
-                    let raw_size = role
-                        .map(|role| typography_theme.svg_font_size(role).to_owned())
-                        .unwrap_or_else(|| canonical_number(t.font_size).to_string());
-                    n.attr("font-size", raw_size);
-                    if let Some(weight) = role.and_then(|role| typography_theme.font_weight(role)) {
-                        n.attr("font-weight", weight);
-                    }
-                    if role == Some(XyChartTextRole::Title)
-                        && let Some(font) = typography_theme.native_title_family_css()
-                    {
-                        n.attr("font-family", font);
-                    }
-                    n.attr("dominant-baseline", dominant_baseline(&t.vertical_pos));
-                    n.attr("text-anchor", text_anchor(&t.horizontal_pos));
-                    let rot = t.rotation;
-                    n.attr(
-                        "transform",
-                        format!(
-                            "translate({}, {}) rotate({})",
-                            fmt_xy(t.x),
-                            fmt_xy(t.y),
-                            fmt_xy(rot)
-                        ),
+                let role = XyChartTextRole::from_groups(group_texts, &layout.chart_orientation);
+                let size = role.map(|role| typography_theme.svg_font_size(role));
+                let weight = role.and_then(|role| typography_theme.font_weight(role));
+                let family = if role == Some(XyChartTextRole::Title) {
+                    typography_theme.native_title_family_css()
+                } else {
+                    None
+                };
+                for text in data {
+                    push_child(
+                        &mut arena,
+                        parent,
+                        Node::Text {
+                            data: text,
+                            size,
+                            weight,
+                            family,
+                        },
                     );
-                    n.text = Some(escape_xml(&t.text));
-                    push_child(&mut arena, parent, n);
                 }
             }
             XyChartDrawableElem::Path { group_texts, data } => {
@@ -673,8 +769,8 @@ pub fn render_xychart_svg_with_measurer(
                         && let Some((cx, cy)) = line_marker_center(&p.path)
                     {
                         let mut marker = node("circle");
-                        marker.attr("cx", fmt_xy(cx));
-                        marker.attr("cy", fmt_xy(cy));
+                        marker.attr("cx", fmt_xy(cx).to_string());
+                        marker.attr("cy", fmt_xy(cy).to_string());
                         marker.attr("r", "3.2");
                         marker.attr("fill", fill);
                         marker.attr("stroke", p.fill.as_deref().unwrap_or("none"));
@@ -682,17 +778,7 @@ pub fn render_xychart_svg_with_measurer(
                         push_child(&mut arena, parent, marker);
                         continue;
                     }
-                    let mut n = node("path");
-                    n.attr("d", &p.path);
-                    n.attr("fill", p.fill.as_deref().unwrap_or("none"));
-                    n.attr("stroke", &p.stroke_fill);
-                    if gridlines {
-                        n.attr("stroke-width", "0.8");
-                        n.attr("stroke-dasharray", "3 3");
-                    } else {
-                        n.attr("stroke-width", fmt_xy(p.stroke_width));
-                    }
-                    push_child(&mut arena, parent, n);
+                    push_child(&mut arena, parent, Node::Path { data: p, gridlines });
                 }
             }
         }
@@ -845,10 +931,22 @@ mod tests {
 
     #[test]
     fn xychart_node_stops_after_the_first_svg_sink_failure() {
-        let mut text = node("text");
-        text.attr("fill", "#123456");
-        text.text = Some("Visible".into());
-        let arena = [text];
+        let data = XyChartTextData {
+            text: "Visible & ready".into(),
+            x: f64::INFINITY,
+            y: 12.0,
+            fill: "#123456".into(),
+            font_size: 14.0,
+            rotation: -90.0,
+            vertical_pos: "top".into(),
+            horizontal_pos: "right".into(),
+        };
+        let arena = [Node::Text {
+            data: &data,
+            size: None,
+            weight: None,
+            family: None,
+        }];
         let mut complete = RejectAfterWrites {
             allowed_writes: usize::MAX,
             ..Default::default()
@@ -856,7 +954,11 @@ mod tests {
         render_node(&mut complete, &arena, 0).unwrap();
         assert_eq!(
             complete.as_str(),
-            r##"<text fill="#123456">Visible</text>"##
+            concat!(
+                r##"<text x="0" y="0" fill="#123456" font-size="14" "##,
+                r#"dominant-baseline="text-before-edge" text-anchor="end" "#,
+                r#"transform="translate(NaN, 12) rotate(-90)">Visible &amp; ready</text>"#,
+            ),
         );
 
         for allowed_writes in 0..complete.write_attempts {

@@ -4,7 +4,7 @@
 use merman_model::presentation::{PresentationDiagram, PresentationMetadata};
 
 #[cfg(feature = "presentation")]
-use crate::render::prepared::PreparedSource;
+use crate::render::prepared::{OperationPreparedSource, PreparedSource, PreparedSourceState};
 use crate::render::{RenderError, ResourceLimitCause, ResourceLimitExceeded};
 #[cfg(feature = "presentation")]
 use merman_core::MermaidEngine;
@@ -105,10 +105,10 @@ impl Operation {
         let operation =
             Self::begin_source_bytes(runtime, prepared.source_bytes(), control, resources)?;
         operation.admit_model(prepared.model_complexity())?;
-        Ok(PresentationArtifact::from_prepared(
-            prepared.clone(),
-            operation.into_execution(),
-        ))
+        Ok(PresentationArtifact {
+            prepared: OperationPreparedSource::Retained(prepared.clone()),
+            operation: operation.into_execution(),
+        })
     }
 
     #[cfg(feature = "presentation")]
@@ -142,17 +142,17 @@ impl Operation {
         let complexity =
             merman_model::resources::model_complexity_from_presentation(parsed.presentation());
         self.admit_model(complexity)?;
-        let prepared = PreparedSource::new(
+        let prepared = PreparedSourceState::new(
             parsed,
             self.context.clone(),
             parse_options,
             source.len(),
             complexity,
         );
-        Ok(Some(PresentationArtifact::from_prepared(
-            prepared,
-            self.into_execution(),
-        )))
+        Ok(Some(PresentationArtifact {
+            prepared: OperationPreparedSource::Fresh(Box::new(prepared)),
+            operation: self.into_execution(),
+        }))
     }
 
     fn parse_result<T>(
@@ -300,13 +300,7 @@ impl SemanticArtifact {
 #[derive(Debug)]
 #[cfg(feature = "presentation")]
 pub struct PresentationArtifact {
-    state: Box<PresentationArtifactState>,
-}
-
-#[derive(Debug)]
-#[cfg(feature = "presentation")]
-struct PresentationArtifactState {
-    prepared: PreparedSource,
+    prepared: OperationPreparedSource,
     operation: OperationExecution,
 }
 
@@ -314,12 +308,12 @@ struct PresentationArtifactState {
 impl PresentationArtifact {
     /// Returns metadata captured by the controlled parse operation.
     pub fn metadata(&self) -> &PresentationMetadata {
-        self.state.prepared.metadata()
+        self.prepared.metadata()
     }
 
     /// Returns the stable family/model kind selected by the semantic parser.
     pub fn semantic_kind(&self) -> &'static str {
-        self.state.prepared.semantic_kind()
+        self.prepared.semantic_kind()
     }
 
     /// Returns the typed Mermaid diagram id selected during preprocessing.
@@ -330,43 +324,30 @@ impl PresentationArtifact {
     /// Returns the catalog-owned family selected after detection defaults and configuration
     /// effects were applied for this canonical operation.
     pub fn family_id(&self) -> Option<merman_model::family::DiagramFamilyId> {
-        self.state.prepared.family_id()
+        self.prepared.family_id()
     }
 
     /// Returns the admitted semantic/presentation model complexity for this artifact.
     pub fn model_complexity(&self) -> ModelComplexity {
-        self.state.prepared.model_complexity()
+        self.prepared.model_complexity()
     }
 
     pub(crate) fn parsed(&self) -> &PresentationDiagram {
-        self.state.prepared.parsed()
+        self.prepared.parsed()
     }
 
     pub(crate) fn control(&self) -> &OperationControl {
-        &self.state.operation.control
+        &self.operation.control
     }
 
     /// Retains this successful parse without retaining its control, ledger, or output state.
     pub fn into_prepared_source(self) -> PreparedSource {
-        self.state.prepared
-    }
-
-    pub(crate) fn from_prepared(prepared: PreparedSource, operation: OperationExecution) -> Self {
-        Self {
-            state: Box::new(PresentationArtifactState {
-                prepared,
-                operation,
-            }),
-        }
+        self.prepared.retain()
     }
 
     #[cfg(any(feature = "svg", feature = "ascii"))]
-    pub(crate) fn into_parts(self) -> (PreparedSource, OperationExecution) {
-        let PresentationArtifactState {
-            prepared,
-            operation,
-        } = *self.state;
-        (prepared, operation)
+    pub(crate) fn into_parts(self) -> (OperationPreparedSource, OperationExecution) {
+        (self.prepared, self.operation)
     }
 }
 
