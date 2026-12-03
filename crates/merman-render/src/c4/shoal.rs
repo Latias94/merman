@@ -1136,7 +1136,8 @@ mod tests {
             .unwrap();
         let doc = roxmltree::Document::parse(svg.svg()).unwrap();
         let viewport = doc.root_element().attribute("viewBox").unwrap();
-        let expected = [-50.0, -10.0, 372.0, 226.5611111104];
+        // Natural bounds include the 1px card/boundary stroke outset outside the layout box.
+        let expected = [-51.0, -11.0, 374.0, 228.5611111104];
         assert_eq!(viewport.split_whitespace().count(), expected.len());
         for (value, expected) in viewport.split_whitespace().zip(expected) {
             assert!(

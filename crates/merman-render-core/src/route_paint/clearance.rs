@@ -1147,8 +1147,10 @@ mod tests {
         let inner = Rect::new(35.0, -2.0, 65.0, 2.0);
         let left = Rect::new(25.0, -9.0, 44.0, 9.0);
         let right = Rect::new(56.0, -9.0, 75.0, 9.0);
+        // 200 duplicates create 800 buried corners (exceeding the 4096-visit budget without the
+        // hull-envelope shortcut) while keeping linear scans without BVH well within budget.
         let tree = Clearance::new(
-            std::iter::repeat_n(inner, 500)
+            std::iter::repeat_n(inner, 200)
                 .chain([left, right])
                 .map(|rect| (rect, ObstacleOwner::Node(2)))
                 .collect(),
