@@ -346,10 +346,14 @@ fn spacing_for(
     let [node, rank] = if native.is_none() && execution.adaptation == LayoutAdaptation::None {
         // Keep the measured compatibility values for the exact Classic path.
         std::array::from_fn(|i| {
-            sections
-                .iter()
-                .any(|section| owns_gap(config, section, keys[i]))
-                .then_some([graph.node_spacing, graph.rank_spacing][i])
+            let owned = if family == DiagramFamilyId::AGENTFLOW {
+                authored_gap(config, family, keys[i]).is_some()
+            } else {
+                sections
+                    .iter()
+                    .any(|section| owns_gap(config, section, keys[i]))
+            };
+            owned.then_some([graph.node_spacing, graph.rank_spacing][i])
         })
     } else {
         constraints
@@ -476,6 +480,65 @@ mod tests {
     use crate::resources::{OperationWorkMeter, RenderResourcePolicy, ResourceLimitId};
     use crate::{LayoutAdaptation, LayoutOptions};
     use merman_layout_shoal::{GroupId, Insets, PortSideHint, ShapeContourHint, Side};
+
+    #[test]
+    fn classic_shoal_preserves_owned_agentflow_spacing() {
+        let graph = MeasuredGraph {
+            direction: Direction::Down,
+            routing: RoutingStyle::Orthogonal,
+            node_spacing: 112.0,
+            rank_spacing: 136.0,
+            component_spacing: 50.0,
+            inherit_crossed_group_direction: true,
+            nodes: Vec::new(),
+            groups: Vec::new(),
+            edges: Vec::new(),
+        };
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let options =
+            LayoutOptions::headless_svg_defaults().with_adaptation(LayoutAdaptation::None);
+        let family = FamilyExecutionView::for_test(
+            &session,
+            DiagramFamilyId::AGENTFLOW,
+            GraphLayoutBackend::Shoal,
+        );
+        let defaults = merman_layout_shoal::Spacing::default();
+        for (raw, expected) in [
+            (
+                serde_json::json!({"agentflow": {"nodeSpacing": 112, "rankSpacing": 136}}),
+                (true, true),
+            ),
+            (
+                serde_json::json!({"nodeSpacing": 112, "agentflow": {"rankSpacing": 136}}),
+                (true, true),
+            ),
+            (
+                serde_json::json!({"flowchart": {"rankSpacing": 136}, "agentflow": {"nodeSpacing": 112}}),
+                (true, false),
+            ),
+            (serde_json::json!({}), (false, false)),
+        ] {
+            let config = crate::test_support::presentation_config(raw);
+            let execution = LayoutExecution::new(&options, family, Some(&config));
+            let spacing = spacing_for(&graph, &execution, &Constraints::default()).unwrap();
+            let (node_owned, rank_owned) = expected;
+            let node = if node_owned {
+                graph.node_spacing
+            } else {
+                defaults.node
+            };
+            let rank = if rank_owned {
+                graph.rank_spacing
+            } else {
+                defaults.rank
+            };
+            assert_eq!(spacing.gaps, (node, rank, node));
+            assert_eq!(
+                (spacing.preserve_node_spacing, spacing.preserve_rank_spacing),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn locked_direction_cross_axis_swaps_port_spans_aligns_flow_and_turns_groups() {
