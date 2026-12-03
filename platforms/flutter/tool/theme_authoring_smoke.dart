@@ -75,7 +75,10 @@ void main(List<String> args) {
         '$name did not export the editable preset',
       );
       for (final input in [exported, MermanThemeDocument.fromJson(document)]) {
-        final resolved = resolveTheme(input, appearance: MermanThemeAppearance.dark);
+        final resolved = resolveTheme(
+          input,
+          appearance: MermanThemeAppearance.dark,
+        );
         _require(
           resolved is MermanThemeResolutionSuccess &&
               resolved.resolved['appearance'] == 'dark',

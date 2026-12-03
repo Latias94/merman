@@ -18,7 +18,9 @@ use merman_model::families::xy_chart::{
     XyChartAxisModel, XyChartDiagramModel, XyChartPlotModel, XyChartPlotType,
 };
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::io::Write as _;
 
 const BAND_GAP: usize = 1;
 const BAND_GAP_LABEL: &str = " ";
@@ -209,15 +211,22 @@ impl XyChartPlotArea {
         for (index, label) in labels.iter().enumerate() {
             checkpoints.tick(OperationPhase::Emit)?;
             resources.charge_layout_work(self.category_band_width)?;
-            if index > 0 {
-                rendered.push_str(BAND_GAP_LABEL);
-            }
-            rendered.push_str(&fit_centered(
+            let separator = if index > 0 { BAND_GAP_LABEL } else { "" };
+            let fitted = fit_centered(
                 label.as_ref(),
                 self.category_band_width,
                 self.width_profile,
                 resources,
-            )?);
+            )?;
+            let additional = fitted
+                .len()
+                .checked_add(separator.len())
+                .ok_or_else(|| resources.overflow(AsciiResourceLimitId::MaxOutputBytes))?;
+            rendered.try_reserve(additional).map_err(|_| {
+                AsciiError::allocation_failed(AsciiResourceLimitPhase::LayoutWork.as_str())
+            })?;
+            rendered.push_str(separator);
+            rendered.push_str(&fitted);
         }
         Ok(rendered)
     }
@@ -417,7 +426,7 @@ pub(super) enum AxisPlan {
 impl AxisPlan {
     fn resolve_sample_position(
         &self,
-        band_labels: &[String],
+        band_labels: &[Cow<'_, str>],
         band_index: Option<&HashMap<&str, usize>>,
         x: &str,
         fallback_index: usize,
@@ -525,7 +534,7 @@ impl AxisPlan {
 
 #[derive(Debug, Clone)]
 pub(super) struct SeriesDatum<'a> {
-    pub(super) x: Cow<'a, str>,
+    x: Option<Cow<'a, str>>,
     pub(super) value: Option<f64>,
     pub(super) has_point_label: bool,
     authored_x: bool,
@@ -547,6 +556,7 @@ pub(super) struct SeriesPlan<'a> {
 
 #[derive(Debug, Clone)]
 pub(super) enum HorizontalAxisLabelPlan<'a> {
+    Category(usize),
     Single(Cow<'a, str>),
     JoinedFragments {
         fragments: Vec<Cow<'a, str>>,
@@ -555,8 +565,9 @@ pub(super) enum HorizontalAxisLabelPlan<'a> {
 }
 
 impl<'a> HorizontalAxisLabelPlan<'a> {
-    pub(super) fn single_text(&self) -> Option<&str> {
+    fn single_text<'plan>(&'plan self, categories: &'plan [Cow<'_, str>]) -> Option<&'plan str> {
         match self {
+            Self::Category(index) => Some(categories[*index].as_ref()),
             Self::Single(value) => Some(value.as_ref()),
             Self::JoinedFragments { .. } => None,
         }
@@ -564,9 +575,11 @@ impl<'a> HorizontalAxisLabelPlan<'a> {
 
     pub(super) fn try_visit_fragments(
         &self,
+        categories: &[Cow<'_, str>],
         mut visit: impl FnMut(&str) -> Result<()>,
     ) -> Result<()> {
         match self {
+            Self::Category(index) => visit(categories[*index].as_ref()),
             Self::Single(value) => visit(value.as_ref()),
             Self::JoinedFragments { fragments, .. } => {
                 for (index, fragment) in fragments.iter().enumerate() {
@@ -580,8 +593,13 @@ impl<'a> HorizontalAxisLabelPlan<'a> {
         }
     }
 
-    fn materialize<'plan>(&'plan self, resources: &ResourceContext) -> Result<Cow<'plan, str>> {
+    fn materialize<'plan>(
+        &'plan self,
+        categories: &'plan [Cow<'_, str>],
+        resources: &ResourceContext,
+    ) -> Result<Cow<'plan, str>> {
         match self {
+            Self::Category(index) => Ok(Cow::Borrowed(categories[*index].as_ref())),
             Self::Single(value) => Ok(Cow::Borrowed(value.as_ref())),
             Self::JoinedFragments {
                 fragments,
@@ -618,7 +636,7 @@ pub(super) struct TerminalChartPlan<'a> {
     pub(super) y_range: ValueRange,
     pub(super) y_linear_domain: LinearDomainPlan,
     pub(super) series: Vec<SeriesPlan<'a>>,
-    pub(super) category_labels: Vec<String>,
+    pub(super) category_labels: Vec<Cow<'a, str>>,
     pub(super) horizontal_axis_labels: Vec<HorizontalAxisLabelPlan<'a>>,
     pub(super) slot_count: usize,
     pub(super) bar_series_count: usize,
@@ -726,23 +744,30 @@ impl<'a> TerminalChartPlan<'a> {
             XyChartAxisModel::Band { categories, .. } => categories,
             XyChartAxisModel::Linear { .. } => &[],
         };
-        let category_labels =
-            axis_labels(&x_axis, authored_band_categories, slot_count, resources)?;
+        let mut owned_labels = OwnedLabelBudget::default();
+        let category_labels = axis_labels(
+            &x_axis,
+            authored_band_categories,
+            slot_count,
+            &mut owned_labels,
+            resources,
+        )?;
+        let has_authored_x = model.plots.iter().any(|plot| !plot.data.is_empty());
         let band_index = match x_axis {
             AxisPlan::Band {
                 authored_category_count,
-            } if slot_count > 1 && authored_category_count > 0 => {
-                let categories = category_labels
-                    .get(..authored_category_count)
-                    .ok_or_else(|| resources.grid_overflow())?;
+            } if slot_count > 1
+                && authored_category_count > 0
+                && (has_authored_x || slot_count > authored_category_count) =>
+            {
                 let mut lookup = HashMap::new();
-                lookup
-                    .try_reserve(categories.len())
-                    .map_err(|_| AsciiError::AllocationFailed {
+                lookup.try_reserve(authored_category_count).map_err(|_| {
+                    AsciiError::AllocationFailed {
                         phase: AsciiResourceLimitPhase::LayoutWork.as_str(),
-                    })?;
-                for (index, category) in categories.iter().enumerate() {
-                    resources.charge_layout_work(1)?;
+                    }
+                })?;
+                for (index, category) in authored_band_categories.iter().enumerate() {
+                    charge_authored_bytes(resources, category)?;
                     lookup.entry(category.as_str()).or_insert(index);
                 }
                 Some(lookup)
@@ -758,13 +783,11 @@ impl<'a> TerminalChartPlan<'a> {
             })?;
         let mut bar_lane = 0;
         let mut line_series_count = 0;
-        let mut has_authored_x = false;
         for (series_index, plot) in model.plots.iter().enumerate() {
             resources.charge_layout_work(1)?;
             if let Some(title) = plot.title.as_deref() {
                 charge_authored_bytes(resources, title)?;
             }
-            has_authored_x |= !plot.data.is_empty();
             let kind_index = if plot.plot_type == XyChartPlotType::Bar {
                 bar_lane
             } else {
@@ -783,11 +806,18 @@ impl<'a> TerminalChartPlan<'a> {
                 &category_labels,
                 band_index.as_ref(),
                 slot_count,
+                &mut owned_labels,
                 resources,
             )?);
         }
         let horizontal_axis_labels = if horizontal {
-            build_horizontal_axis_labels(&x_axis, &category_labels, slot_count, &series, resources)?
+            build_horizontal_axis_labels(
+                &x_axis,
+                slot_count,
+                &series,
+                &mut owned_labels,
+                resources,
+            )?
         } else {
             Vec::new()
         };
@@ -839,13 +869,24 @@ impl<'a> TerminalChartPlan<'a> {
                 phase: AsciiResourceLimitPhase::LayoutWork.as_str(),
             })?;
         for label in &self.horizontal_axis_labels {
-            labels.push(label.materialize(resources)?);
+            labels.push(label.materialize(&self.category_labels, resources)?);
         }
         Ok(labels)
     }
 
     pub(super) fn sample_slot(&self, datum: &SeriesDatum<'_>) -> usize {
         datum.slot
+    }
+
+    pub(super) fn sample_x_label<'plan>(
+        &'plan self,
+        datum: &'plan SeriesDatum<'_>,
+        index: usize,
+    ) -> &'plan str {
+        datum
+            .x
+            .as_deref()
+            .unwrap_or_else(|| self.category_labels[index].as_ref())
     }
 
     pub(super) fn sample_vertical_column(
@@ -916,6 +957,10 @@ impl<'a> TerminalChartPlan<'a> {
         if has_linear_x_domain && (values_are_ambiguous || self.has_authored_x) {
             return Ok(disclosure(true, false));
         }
+        let mut seen_categories = HashSet::new();
+        seen_categories.try_reserve(axis_label_count).map_err(|_| {
+            AsciiError::allocation_failed(AsciiResourceLimitPhase::LayoutWork.as_str())
+        })?;
         for index in 0..axis_label_count {
             resources.charge_layout_work(1)?;
             let category = if horizontal {
@@ -923,14 +968,14 @@ impl<'a> TerminalChartPlan<'a> {
                     .horizontal_axis_labels
                     .get(index)
                     .ok_or_else(|| resources.grid_overflow())?;
-                let Some(category) = label.single_text() else {
+                let Some(category) = label.single_text(&self.category_labels) else {
                     return Ok(disclosure(true, has_band_domain));
                 };
                 category
             } else {
                 self.category_labels
                     .get(index)
-                    .map(String::as_str)
+                    .map(Cow::as_ref)
                     .ok_or_else(|| resources.grid_overflow())?
             };
             let category_loses_geometry = if horizontal {
@@ -953,25 +998,9 @@ impl<'a> TerminalChartPlan<'a> {
             if category_changes_during_normalization {
                 return Ok(disclosure(true, has_band_domain));
             }
-            for previous_index in 0..index {
-                let previous = if horizontal {
-                    let label = self
-                        .horizontal_axis_labels
-                        .get(previous_index)
-                        .ok_or_else(|| resources.grid_overflow())?;
-                    let Some(previous) = label.single_text() else {
-                        return Ok(disclosure(true, has_band_domain));
-                    };
-                    previous
-                } else {
-                    self.category_labels
-                        .get(previous_index)
-                        .map(String::as_str)
-                        .ok_or_else(|| resources.grid_overflow())?
-                };
-                if controlled_text_eq(category, previous, resources)? {
-                    return Ok(disclosure(true, has_band_domain));
-                }
+            charge_authored_bytes(resources, category)?;
+            if !seen_categories.insert(category) {
+                return Ok(disclosure(true, has_band_domain));
             }
         }
 
@@ -981,13 +1010,6 @@ impl<'a> TerminalChartPlan<'a> {
         // same field. Keep the complete framed domain whenever that channel is not injective.
         let band_domain_disclosure = match authored_band_categories {
             Some(_) if !show_x_axis_labels => true,
-            Some(categories) if horizontal => band_label_projection_loses_identity(
-                categories,
-                &self.category_labels,
-                plot_area,
-                horizontal,
-                resources,
-            )?,
             Some(categories) => band_label_projection_loses_identity(
                 categories,
                 &self.category_labels,
@@ -1013,7 +1035,31 @@ impl<'a> TerminalChartPlan<'a> {
             if series.has_orphan_point_labels {
                 return Ok(disclosure(true, band_domain_disclosure));
             }
-            for (index, datum) in series.data.iter().enumerate() {
+            let mut occupied_slots = HashSet::new();
+            let mut occupied_points = HashSet::new();
+            let mut bar_intervals = Vec::new();
+            let vertical_bars = !horizontal && series.plot_type == XyChartPlotType::Bar;
+            let plot_width = if horizontal {
+                occupied_slots.try_reserve(series.data.len()).map_err(|_| {
+                    AsciiError::allocation_failed(AsciiResourceLimitPhase::LayoutWork.as_str())
+                })?;
+                0
+            } else if vertical_bars {
+                bar_intervals
+                    .try_reserve_exact(series.data.len())
+                    .map_err(|_| {
+                        AsciiError::allocation_failed(AsciiResourceLimitPhase::LayoutWork.as_str())
+                    })?;
+                plot_area.vertical_plot_width(self.slot_count, resources)?
+            } else {
+                occupied_points
+                    .try_reserve(series.data.len())
+                    .map_err(|_| {
+                        AsciiError::allocation_failed(AsciiResourceLimitPhase::LayoutWork.as_str())
+                    })?;
+                0
+            };
+            for datum in &series.data {
                 resources.charge_layout_work(1)?;
                 if ((implicit_band_domain || has_linear_x_domain) && datum.authored_x)
                     || datum.value.is_none()
@@ -1029,34 +1075,32 @@ impl<'a> TerminalChartPlan<'a> {
                     return Ok(disclosure(true, band_domain_disclosure));
                 }
 
-                let projected_point = if series.plot_type == XyChartPlotType::Line {
-                    self.projected_point(datum, plot_area, horizontal, resources)?
+                let overlaps = if horizontal {
+                    !occupied_slots.insert(self.sample_slot(datum))
+                } else if vertical_bars {
+                    if datum.value.is_some_and(|value| {
+                        value.is_finite()
+                            && vertical_bar_levels(value, self.y_range, plot_area.vertical_height)
+                                .is_some()
+                    }) {
+                        let (start, width) = vertical_bar_span(
+                            self, series, datum, plot_width, plot_area, resources,
+                        )?;
+                        if width > 0 {
+                            bar_intervals.push((start, resources.checked_grid_add(start, width)?));
+                        }
+                    }
+                    false
                 } else {
-                    None
+                    self.projected_point(datum, plot_area, false, resources)?
+                        .is_some_and(|point| !occupied_points.insert(point))
                 };
-                for previous in &series.data[..index] {
-                    resources.charge_layout_work(1)?;
-                    if horizontal
-                        && datum.value.is_some()
-                        && previous.value.is_some()
-                        && self.sample_slot(previous) == self.sample_slot(datum)
-                    {
-                        return Ok(disclosure(true, band_domain_disclosure));
-                    }
-                    if projected_point.is_some()
-                        && projected_point
-                            == self.projected_point(previous, plot_area, horizontal, resources)?
-                    {
-                        return Ok(disclosure(true, band_domain_disclosure));
-                    }
-                    if !horizontal
-                        && series.plot_type == XyChartPlotType::Bar
-                        && self
-                            .vertical_bars_overlap(series, datum, previous, plot_area, resources)?
-                    {
-                        return Ok(disclosure(true, band_domain_disclosure));
-                    }
+                if overlaps {
+                    return Ok(disclosure(true, band_domain_disclosure));
                 }
+            }
+            if bar_intervals_overlap(&mut bar_intervals, resources)? {
+                return Ok(disclosure(true, band_domain_disclosure));
             }
         }
         Ok(disclosure(false, band_domain_disclosure))
@@ -1196,41 +1240,28 @@ impl<'a> TerminalChartPlan<'a> {
         let col = self.sample_vertical_column(datum, plot_width, plot_area, resources)?;
         Ok(Some((row, col)))
     }
+}
 
-    fn vertical_bars_overlap(
-        &self,
-        series: &SeriesPlan<'_>,
-        datum: &SeriesDatum<'_>,
-        previous: &SeriesDatum<'_>,
-        plot_area: XyChartPlotArea,
-        resources: &ResourceContext,
-    ) -> Result<bool> {
-        let Some(value) = datum.value.filter(|value| value.is_finite()) else {
-            return Ok(false);
-        };
-        let Some(previous_value) = previous.value.filter(|value| value.is_finite()) else {
-            return Ok(false);
-        };
-        if vertical_bar_levels(value, self.y_range, plot_area.vertical_height).is_none()
-            || vertical_bar_levels(previous_value, self.y_range, plot_area.vertical_height)
-                .is_none()
-        {
-            return Ok(false);
-        }
-
-        let plot_width = plot_area.vertical_plot_width(self.slot_count, resources)?;
-        let (start, width) =
-            vertical_bar_span(self, series, datum, plot_width, plot_area, resources)?;
-        let (previous_start, previous_width) =
-            vertical_bar_span(self, series, previous, plot_width, plot_area, resources)?;
-        let end = resources.checked_grid_add(start, width)?;
-        let previous_end = resources.checked_grid_add(previous_start, previous_width)?;
-        Ok(start < previous_end && previous_start < end)
+fn bar_intervals_overlap(
+    intervals: &mut [(usize, usize)],
+    resources: &ResourceContext,
+) -> Result<bool> {
+    if intervals.len() < 2 {
+        return Ok(false);
     }
+    resources.charge_layout_work_product(intervals.len(), intervals.len().ilog2() as usize + 1)?;
+    intervals.sort_unstable();
+    for adjacent in intervals.windows(2) {
+        resources.charge_layout_work(1)?;
+        if adjacent[1].0 < adjacent[0].1 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn band_label_projection_loses_identity(
-    authored_labels: &[String],
+    authored_labels: &[impl AsRef<str>],
     displayed_labels: &[impl AsRef<str>],
     plot_area: XyChartPlotArea,
     horizontal: bool,
@@ -1250,7 +1281,7 @@ fn band_label_projection_loses_identity(
                 resources,
                 |_| Ok(()),
             )?;
-            if metrics.truncated || displayed != authored || displayed.ends_with(' ') {
+            if metrics.truncated || displayed != authored.as_ref() || displayed.ends_with(' ') {
                 return Ok(true);
             }
             if projected_width.is_some_and(|width| width != metrics.materialized_width) {
@@ -1278,7 +1309,7 @@ fn band_label_projection_loses_identity(
             metrics.materialized_width,
         )?;
         let loses_trailing_spaces = displayed.ends_with(' ') && index + 1 == displayed_labels.len();
-        if padding != 0 || displayed != authored || loses_trailing_spaces {
+        if padding != 0 || displayed != authored.as_ref() || loses_trailing_spaces {
             return Ok(true);
         }
     }
@@ -1326,12 +1357,13 @@ fn build_axis_plan(
     }
 }
 
-fn axis_labels(
+fn axis_labels<'a>(
     axis: &AxisPlan,
-    authored_band_categories: &[String],
+    authored_band_categories: &'a [String],
     count: usize,
+    owned_labels: &mut OwnedLabelBudget,
     resources: &mut ResourceContext,
-) -> Result<Vec<String>> {
+) -> Result<Vec<Cow<'a, str>>> {
     match axis {
         AxisPlan::Band {
             authored_category_count,
@@ -1354,18 +1386,16 @@ fn axis_labels(
                 .map_err(|_| AsciiError::AllocationFailed {
                     phase: AsciiResourceLimitPhase::LayoutWork.as_str(),
                 })?;
-            for category in categories {
-                let mut label = String::new();
-                label.try_reserve_exact(category.len()).map_err(|_| {
-                    AsciiError::AllocationFailed {
-                        phase: AsciiResourceLimitPhase::LayoutWork.as_str(),
-                    }
-                })?;
-                label.push_str(category);
-                labels.push(label);
-            }
+            labels.extend(
+                categories
+                    .iter()
+                    .map(|category| Cow::Borrowed(category.as_str())),
+            );
             for index in labels.len()..count {
-                labels.push(resources.checked_grid_add(index, 1)?.to_string());
+                let number = resources.checked_grid_add(index, 1)?;
+                labels.push(with_formatted_number(format_args!("{number}"), |text| {
+                    owned_labels.copy(text, resources).map(Cow::Owned)
+                })?);
             }
             Ok(labels)
         }
@@ -1378,16 +1408,19 @@ fn axis_labels(
                 })?;
             if count == 1 {
                 resources.charge_layout_work(1)?;
-                labels.push(format_data_number(range.min));
+                labels.push(with_data_number(range.min, |text| {
+                    owned_labels.copy(text, resources).map(Cow::Owned)
+                })?);
             } else if count > 1 {
                 let intervals = checked_grid_sub(resources, count, 1)?;
                 let step = range.step_for(intervals);
                 for index in 0..count {
                     resources.charge_layout_work(1)?;
-                    labels.push(format_tick_number(
+                    labels.push(with_tick_number(
                         range.interpolate(index, intervals),
                         step,
-                    ));
+                        |text| owned_labels.copy(text, resources).map(Cow::Owned),
+                    )?);
                 }
             }
             Ok(labels)
@@ -1397,24 +1430,18 @@ fn axis_labels(
 
 fn build_horizontal_axis_labels<'a>(
     axis: &AxisPlan,
-    fallback_labels: &[String],
     slot_count: usize,
     series: &[SeriesPlan<'a>],
+    owned_labels: &mut OwnedLabelBudget,
     resources: &mut ResourceContext,
 ) -> Result<Vec<HorizontalAxisLabelPlan<'a>>> {
     let mut labels = Vec::new();
     labels
-        .try_reserve_exact(fallback_labels.len())
+        .try_reserve_exact(slot_count)
         .map_err(|_| AsciiError::AllocationFailed {
             phase: AsciiResourceLimitPhase::LayoutWork.as_str(),
         })?;
-    labels.extend(
-        fallback_labels
-            .iter()
-            .cloned()
-            .map(Cow::Owned)
-            .map(HorizontalAxisLabelPlan::Single),
-    );
+    labels.extend((0..slot_count).map(HorizontalAxisLabelPlan::Category));
     if !matches!(axis, AxisPlan::Linear { .. }) {
         return Ok(labels);
     }
@@ -1429,10 +1456,12 @@ fn build_horizontal_axis_labels<'a>(
         authored_x_by_slot.push(Vec::<Cow<'a, str>>::new());
     }
 
+    let mut seen = HashSet::new();
     for series in series {
         resources.charge_layout_work(1)?;
         for datum in &series.data {
-            let raw_x = datum.x.as_ref();
+            let x_label = datum.x.as_ref().ok_or_else(|| resources.grid_overflow())?;
+            let raw_x = x_label.as_ref();
             charge_authored_bytes(resources, raw_x)?;
             let x = grapheme_safe_trim(raw_x);
             if x.is_empty() {
@@ -1441,37 +1470,21 @@ fn build_horizontal_axis_labels<'a>(
             let Some(slot_values) = authored_x_by_slot.get_mut(datum.slot) else {
                 return Err(resources.grid_overflow());
             };
-            let mut duplicate = false;
-            for existing in slot_values.iter() {
-                if controlled_text_eq(existing.as_ref(), x, resources)? {
-                    duplicate = true;
-                    break;
-                }
-            }
-            if duplicate {
+            charge_authored_bytes(resources, x)?;
+            seen.try_reserve(1).map_err(|_| {
+                AsciiError::allocation_failed(AsciiResourceLimitPhase::LayoutWork.as_str())
+            })?;
+            if !seen.insert((datum.slot, x)) {
                 continue;
             }
             slot_values
-                .try_reserve_exact(1)
+                .try_reserve(1)
                 .map_err(|_| AsciiError::AllocationFailed {
                     phase: AsciiResourceLimitPhase::LayoutWork.as_str(),
                 })?;
-            let x = match &datum.x {
+            let x = match x_label {
                 Cow::Borrowed(value) => Cow::Borrowed(grapheme_safe_trim(value)),
-                Cow::Owned(value) => {
-                    let x = grapheme_safe_trim(value);
-                    charge_authored_bytes_count(resources, x.len().max(1))?;
-                    resources.check_usage(0, 0)?;
-                    let mut owned = String::new();
-                    owned
-                        .try_reserve_exact(x.len())
-                        .map_err(|_| AsciiError::AllocationFailed {
-                            phase: AsciiResourceLimitPhase::LayoutWork.as_str(),
-                        })?;
-                    owned.push_str(x);
-                    resources.check_usage(0, 0)?;
-                    Cow::Owned(owned)
-                }
+                Cow::Owned(_) => Cow::Owned(owned_labels.copy(x, resources)?),
             };
             slot_values.push(x);
         }
@@ -1512,9 +1525,10 @@ fn build_series_plan<'a>(
     series_index: usize,
     kind_index: usize,
     x_axis: &AxisPlan,
-    category_labels: &[String],
+    category_labels: &[Cow<'a, str>],
     band_index: Option<&HashMap<&str, usize>>,
     slot_count: usize,
+    owned_labels: &mut OwnedLabelBudget,
     resources: &mut ResourceContext,
 ) -> Result<SeriesPlan<'a>> {
     let data_len = effective_sample_count(plot);
@@ -1527,17 +1541,44 @@ fn build_series_plan<'a>(
     if plot.data.is_empty() {
         for (index, value) in plot.values.iter().copied().enumerate() {
             resources.charge_layout_work(1)?;
-            let x = fallback_x_label(x_axis, category_labels, index, plot.values.len());
-            let (slot, normalized_x, x_clipped) = x_axis.resolve_sample_position(
-                category_labels,
-                band_index,
-                &x,
-                index,
-                slot_count,
-                resources,
-            )?;
+            let (x, (slot, normalized_x, x_clipped)) = match x_axis {
+                AxisPlan::Band {
+                    authored_category_count,
+                } if index < *authored_category_count => (None, (index, None, false)),
+                AxisPlan::Band { .. } => (
+                    None,
+                    x_axis.resolve_sample_position(
+                        category_labels,
+                        band_index,
+                        category_labels
+                            .get(index)
+                            .ok_or_else(|| resources.grid_overflow())?
+                            .as_ref(),
+                        index,
+                        slot_count,
+                        resources,
+                    )?,
+                ),
+                AxisPlan::Linear { range } => {
+                    let value = if plot.values.len() <= 1 {
+                        range.min
+                    } else {
+                        range.interpolate(index, plot.values.len() - 1)
+                    };
+                    let label = with_data_number(value, |text| owned_labels.copy(text, resources))?;
+                    let position = x_axis.resolve_sample_position(
+                        category_labels,
+                        band_index,
+                        &label,
+                        index,
+                        slot_count,
+                        resources,
+                    )?;
+                    (Some(Cow::Owned(label)), position)
+                }
+            };
             data.push(SeriesDatum {
-                x: Cow::Owned(x),
+                x,
                 value: Some(value),
                 has_point_label: plot.point_labels.get(index).is_some(),
                 authored_x: false,
@@ -1558,7 +1599,7 @@ fn build_series_plan<'a>(
                 resources,
             )?;
             data.push(SeriesDatum {
-                x: Cow::Borrowed(x.as_str()),
+                x: Some(Cow::Borrowed(x.as_str())),
                 value: *value,
                 has_point_label: plot.point_labels.get(index).is_some(),
                 authored_x: true,
@@ -1591,7 +1632,6 @@ pub(super) const fn effective_sample_count(plot: &XyChartPlotModel) -> usize {
 }
 
 const AUTHORED_TEXT_WORK_CHUNK_BYTES: usize = 4 * 1024;
-const TEXT_COMPARISON_WORK_CHUNK_BYTES: usize = 4 * 1024;
 
 fn charge_authored_bytes(resources: &ResourceContext, value: &str) -> Result<()> {
     charge_authored_bytes_count(resources, value.len().max(1))
@@ -1607,60 +1647,34 @@ fn charge_authored_bytes_count(resources: &ResourceContext, bytes: usize) -> Res
     Ok(())
 }
 
-fn controlled_text_eq(left: &str, right: &str, resources: &ResourceContext) -> Result<bool> {
-    resources.check_usage(0, 0)?;
-    if left.len() != right.len() {
-        resources.charge_layout_work(1)?;
-        resources.check_usage(0, 0)?;
-        return Ok(false);
-    }
-    if left.is_empty() {
-        resources.charge_layout_work(1)?;
-        resources.check_usage(0, 0)?;
-        return Ok(true);
-    }
+#[derive(Default)]
+struct OwnedLabelBudget {
+    bytes: usize,
+}
 
-    for (left_chunk, right_chunk) in left
-        .as_bytes()
-        .chunks(TEXT_COMPARISON_WORK_CHUNK_BYTES)
-        .zip(right.as_bytes().chunks(TEXT_COMPARISON_WORK_CHUNK_BYTES))
-    {
-        resources.charge_layout_work(left_chunk.len())?;
-        let equal = left_chunk == right_chunk;
-        resources.check_usage(0, 0)?;
-        if !equal {
-            return Ok(false);
-        }
+impl OwnedLabelBudget {
+    fn copy(&mut self, text: &str, resources: &ResourceContext) -> Result<String> {
+        let limit = AsciiResourceLimitId::MaxOutputBytes;
+        let bytes = self
+            .bytes
+            .checked_add(text.len())
+            .ok_or_else(|| resources.overflow(limit))?;
+        resources.check(limit, bytes)?;
+        charge_authored_bytes(resources, text)?;
+        let mut label = String::new();
+        label.try_reserve_exact(text.len()).map_err(|_| {
+            AsciiError::allocation_failed(AsciiResourceLimitPhase::LayoutWork.as_str())
+        })?;
+        label.push_str(text);
+        self.bytes = bytes;
+        Ok(label)
     }
-    Ok(true)
 }
 
 pub(super) const fn plot_type_name(plot_type: XyChartPlotType) -> &'static str {
     match plot_type {
         XyChartPlotType::Line => "line",
         XyChartPlotType::Bar => "bar",
-    }
-}
-
-fn fallback_x_label(
-    axis: &AxisPlan,
-    category_labels: &[String],
-    index: usize,
-    count: usize,
-) -> String {
-    match axis {
-        AxisPlan::Band { .. } => category_labels
-            .get(index)
-            .cloned()
-            .unwrap_or_else(|| (index + 1).to_string()),
-        AxisPlan::Linear { range } => {
-            let value = if count <= 1 {
-                range.min
-            } else {
-                range.interpolate(index, count - 1)
-            };
-            format_data_number(value)
-        }
     }
 }
 
@@ -2348,18 +2362,34 @@ fn line_level(value: f64, range: ValueRange, height: usize) -> usize {
 }
 
 pub(super) fn format_data_number(value: f64) -> String {
+    with_data_number(value, str::to_owned)
+}
+
+fn with_formatted_number<T>(number: fmt::Arguments<'_>, visit: impl FnOnce(&str) -> T) -> T {
+    const MAX_NUMBER_LABEL_BYTES: usize = 384;
+    let mut buffer = [0; MAX_NUMBER_LABEL_BYTES];
+    let mut remaining = buffer.as_mut_slice();
+    remaining
+        .write_fmt(number)
+        .expect("bounded XYChart number format");
+    let len = MAX_NUMBER_LABEL_BYTES - remaining.len();
+    visit(std::str::from_utf8(&buffer[..len]).expect("ASCII XYChart number format"))
+}
+
+fn with_data_number<T>(value: f64, visit: impl FnOnce(&str) -> T) -> T {
     if value == 0.0 {
-        return "0".to_string();
+        return visit("0");
     }
-    value.to_string()
+    with_formatted_number(format_args!("{value}"), visit)
 }
 
 pub(super) fn format_tick_number(value: f64, step: f64) -> String {
-    if !value.is_finite() {
-        return format_data_number(value);
-    }
-    if value == 0.0 {
-        return "0".to_string();
+    with_tick_number(value, step, str::to_owned)
+}
+
+fn with_tick_number<T>(value: f64, step: f64, visit: impl FnOnce(&str) -> T) -> T {
+    if !value.is_finite() || value == 0.0 {
+        return with_data_number(value, visit);
     }
     let abs_value = value.abs();
     let magnitude = if step.is_finite() {
@@ -2368,10 +2398,10 @@ pub(super) fn format_tick_number(value: f64, step: f64) -> String {
         abs_value
     };
     if abs_value >= 1e12 || abs_value < 1e-6 {
-        return format_scientific_tick(value, magnitude);
+        return with_scientific_tick(value, magnitude, visit);
     }
     if magnitude != 0.0 && magnitude < 1e-12 {
-        return format_data_number(value);
+        return with_data_number(value, visit);
     }
     let precision = if magnitude == 0.0 {
         0
@@ -2380,17 +2410,13 @@ pub(super) fn format_tick_number(value: f64, step: f64) -> String {
     } else {
         ((-magnitude.log10()).ceil() as usize + 1).min(15)
     };
-    let mut out = format!("{value:.precision$}");
-    while out.contains('.') && out.ends_with('0') {
-        out.pop();
-    }
-    if out.ends_with('.') {
-        out.pop();
-    }
-    if out == "-0" { "0".to_string() } else { out }
+    with_formatted_number(format_args!("{value:.precision$}"), |raw| {
+        let text = trim_decimal_zeros(raw);
+        visit(if text == "-0" { "0" } else { text })
+    })
 }
 
-fn format_scientific_tick(value: f64, step_magnitude: f64) -> String {
+fn with_scientific_tick<T>(value: f64, step_magnitude: f64, visit: impl FnOnce(&str) -> T) -> T {
     let precision = if step_magnitude > 0.0 && step_magnitude.is_finite() {
         let value_exp = value.abs().log10().floor();
         let step_exp = step_magnitude.log10().floor();
@@ -2398,31 +2424,213 @@ fn format_scientific_tick(value: f64, step_magnitude: f64) -> String {
     } else {
         3
     };
-    let raw = format!("{value:.precision$e}");
-    let Some((mantissa, exponent)) = raw.split_once('e') else {
-        return raw;
-    };
-    let mut mantissa = mantissa.to_string();
-    while mantissa.contains('.') && mantissa.ends_with('0') {
-        mantissa.pop();
+    with_formatted_number(format_args!("{value:.precision$e}"), |raw| {
+        let Some((mantissa, exponent)) = raw.split_once('e') else {
+            return visit(raw);
+        };
+        let mantissa = trim_decimal_zeros(mantissa);
+        if mantissa == "-0" {
+            return visit("0");
+        }
+        with_formatted_number(format_args!("{mantissa}e{exponent}"), visit)
+    })
+}
+
+fn trim_decimal_zeros(text: &str) -> &str {
+    if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        text
     }
-    if mantissa.ends_with('.') {
-        mantissa.pop();
-    }
-    if mantissa == "-0" {
-        return "0".to_string();
-    }
-    format!("{mantissa}e{exponent}")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::resource::AsciiResourcePolicy;
+    use merman_model::resources::ResourceProfile;
     use merman_model::{CancelReason, OperationControl};
 
     fn default_resources() -> AsciiResourcePolicy {
         AsciiResourcePolicy::default()
+    }
+
+    fn chart(x_axis: XyChartAxisModel, plots: Vec<XyChartPlotModel>) -> XyChartDiagramModel {
+        XyChartDiagramModel {
+            orientation: String::new(),
+            title: None,
+            acc_title: None,
+            acc_descr: None,
+            x_axis,
+            y_axis: linear_axis(0.0, 1.0),
+            plots,
+        }
+    }
+
+    fn linear_axis(min: f64, max: f64) -> XyChartAxisModel {
+        XyChartAxisModel::Linear {
+            title: String::new(),
+            min: Some(min),
+            max: Some(max),
+        }
+    }
+
+    fn band_axis(categories: Vec<String>) -> XyChartAxisModel {
+        XyChartAxisModel::Band {
+            title: String::new(),
+            categories,
+        }
+    }
+
+    fn values_plot(plot_type: XyChartPlotType, count: usize) -> XyChartPlotModel {
+        XyChartPlotModel {
+            plot_type,
+            title: None,
+            values: vec![1.0; count],
+            data: Vec::new(),
+            point_labels: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn large_band_categories_are_borrowed_by_every_series_and_axis_label() {
+        let categories = ['A', 'B', 'C', 'D'].map(|letter| letter.to_string().repeat(200_000));
+        let model = chart(
+            band_axis(Vec::from(categories)),
+            (0..3_000)
+                .map(|_| values_plot(XyChartPlotType::Bar, 4))
+                .collect(),
+        );
+        let XyChartAxisModel::Band { categories, .. } = &model.x_axis else {
+            unreachable!();
+        };
+        let mut resources = ResourceContext::new(AsciiResourcePolicy::for_profile(
+            ResourceProfile::Constrained,
+        ));
+        let cardinality = TerminalChartCardinality::measure(&model, &mut resources).unwrap();
+        let plan = TerminalChartPlan::build(&model, cardinality, true, &mut resources).unwrap();
+        assert_eq!(plan.series.len(), 3_000);
+        for (slot, category) in categories.iter().enumerate() {
+            let original = category.as_str();
+            assert!(
+                matches!(&plan.category_labels[slot], Cow::Borrowed(label) if std::ptr::eq(*label, original))
+            );
+            assert!(
+                plan.horizontal_axis_labels[slot]
+                    .single_text(&plan.category_labels)
+                    .is_some_and(|label| std::ptr::eq(label, original))
+            );
+            for series in &plan.series {
+                assert!(std::ptr::eq(
+                    plan.sample_x_label(&series.data[slot], slot),
+                    original
+                ));
+                assert_eq!(plan.sample_slot(&series.data[slot]), slot);
+            }
+        }
+    }
+
+    #[test]
+    fn disclosure_admits_many_unique_categories_and_samples() {
+        for (category_count, horizontal, plot_type) in [
+            (1_000, true, XyChartPlotType::Bar),
+            (0, true, XyChartPlotType::Bar),
+            (0, false, XyChartPlotType::Line),
+            (0, false, XyChartPlotType::Bar),
+        ] {
+            let prefix = "x".repeat(40);
+            let model = chart(
+                band_axis(
+                    (0..category_count)
+                        .map(|index| format!("{prefix}{index:04}"))
+                        .collect(),
+                ),
+                vec![values_plot(plot_type, 2_000)],
+            );
+            let mut resources = ResourceContext::new(AsciiResourcePolicy::for_profile(
+                ResourceProfile::Interactive,
+            ));
+            let cardinality = TerminalChartCardinality::measure(&model, &mut resources).unwrap();
+            let plan =
+                TerminalChartPlan::build(&model, cardinality, horizontal, &mut resources).unwrap();
+            let area = XyChartPlotArea::from_options(
+                &AsciiRenderOptions::ascii().with_xychart_category_band_width(44),
+            );
+            let disclosure = plan
+                .disclosure_plan(area, horizontal, true, true, &mut resources)
+                .unwrap();
+            assert_eq!(
+                disclosure.values,
+                category_count > 0,
+                "{horizontal} {plot_type:?}"
+            );
+            assert!(resources.layout_work_used() < 1_000_000);
+        }
+    }
+
+    #[test]
+    fn disclosure_detects_duplicate_categories_and_sample_projections() {
+        let area = XyChartPlotArea::from_options(&AsciiRenderOptions::ascii());
+        for (horizontal, plot_type) in [
+            (true, XyChartPlotType::Bar),
+            (false, XyChartPlotType::Line),
+            (false, XyChartPlotType::Bar),
+        ] {
+            let mut plot = values_plot(plot_type, 0);
+            plot.data = vec![("A".into(), Some(1.0)), ("A".into(), Some(1.0))];
+            let model = chart(band_axis(vec!["A".into(), "B".into()]), vec![plot]);
+            let mut resources = ResourceContext::new(default_resources());
+            let cardinality = TerminalChartCardinality::measure(&model, &mut resources).unwrap();
+            let plan =
+                TerminalChartPlan::build(&model, cardinality, horizontal, &mut resources).unwrap();
+            assert!(
+                plan.disclosure_plan(area, horizontal, true, true, &mut resources)
+                    .unwrap()
+                    .values
+            );
+        }
+        let model = chart(
+            band_axis(vec!["A".into(), "A".into()]),
+            vec![values_plot(XyChartPlotType::Bar, 2)],
+        );
+        let mut resources = ResourceContext::new(default_resources());
+        let cardinality = TerminalChartCardinality::measure(&model, &mut resources).unwrap();
+        let plan = TerminalChartPlan::build(&model, cardinality, true, &mut resources).unwrap();
+        let disclosure = plan
+            .disclosure_plan(area, true, true, true, &mut resources)
+            .unwrap();
+        assert!(disclosure.values && disclosure.band_domain);
+    }
+
+    #[test]
+    fn adjacent_bar_intervals_touch_without_overlapping() {
+        let resources = ResourceContext::new(default_resources());
+        assert!(!bar_intervals_overlap(&mut [(2, 5), (0, 2), (5, 6)], &resources).unwrap());
+        assert!(bar_intervals_overlap(&mut [(2, 5), (0, 3)], &resources).unwrap());
+    }
+
+    #[test]
+    fn linear_axis_deduplicates_many_labels_in_first_seen_order() {
+        let expected: Vec<_> = (0..1_000)
+            .rev()
+            .map(|index| format!("-1.{index:04}"))
+            .collect();
+        let mut plot = values_plot(XyChartPlotType::Line, 0);
+        plot.data = expected
+            .iter()
+            .chain(expected.iter().rev())
+            .map(|label| (label.clone(), Some(1.0)))
+            .collect();
+        let model = chart(linear_axis(0.0, 1.0), vec![plot]);
+        let mut resources = ResourceContext::new(AsciiResourcePolicy::for_profile(
+            ResourceProfile::Interactive,
+        ));
+        let cardinality = TerminalChartCardinality::measure(&model, &mut resources).unwrap();
+        let plan = TerminalChartPlan::build(&model, cardinality, true, &mut resources).unwrap();
+        let labels = plan.materialize_horizontal_axis_labels(&resources).unwrap();
+        assert_eq!(labels[0], expected.join(" / "));
+        assert_eq!(labels[1_999], "1");
+        assert!(resources.layout_work_used() < 200_000);
     }
 
     #[test]
@@ -2449,7 +2657,7 @@ mod tests {
             .vertical_plot_width(2, &resources)
             .expect("two linear slots should fit");
         let datum = |normalized_x| SeriesDatum {
-            x: Cow::Owned(String::new()),
+            x: Some(Cow::Borrowed("")),
             value: Some(0.0),
             has_point_label: false,
             authored_x: false,
@@ -2501,6 +2709,26 @@ mod tests {
     }
 
     #[test]
+    fn band_labels_admit_utf8_bytes_beyond_the_cell_capacity() {
+        let policy = default_resources();
+        let mut resources = ResourceContext::new(policy);
+        let mut checkpoints = XyChartCheckpointCursor::new(AsciiExecution::for_test(&policy));
+        let area = XyChartPlotArea::from_options(
+            &AsciiRenderOptions::ascii().with_xychart_category_band_width(2),
+        );
+        let labels = ["界"; 64];
+        let rendered = area
+            .band_labels(&labels, &mut resources, &mut checkpoints)
+            .unwrap();
+        assert_eq!(rendered, labels.join(" "));
+        assert_eq!(rendered.len(), 255);
+        assert_eq!(
+            display_width_with_profile(&rendered, area.width_profile),
+            191
+        );
+    }
+
+    #[test]
     fn fit_centered_obeys_cjk_ambiguous_width() {
         let resources = ResourceContext::new(default_resources());
         assert_eq!(
@@ -2532,18 +2760,24 @@ mod tests {
     #[test]
     fn band_axis_label_work_admission_is_exact() {
         let policy = default_resources()
-            .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, 4)
+            .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, 5)
             .expect("the exact band-label work limit should be valid");
         let mut resources = ResourceContext::new(policy);
         let axis = AxisPlan::Band {
             authored_category_count: 1,
         };
         let categories = vec!["A".to_string()];
-        let labels = axis_labels(&axis, &categories, 2, &mut resources)
-            .expect("the exact container and category-text admission should fit");
+        let labels = axis_labels(
+            &axis,
+            &categories,
+            2,
+            &mut OwnedLabelBudget::default(),
+            &mut resources,
+        )
+        .expect("the exact container, category text, and numeric fallback work should fit");
 
         assert_eq!(labels, ["A", "2"]);
-        assert_eq!(resources.layout_work_used(), 4);
+        assert_eq!(resources.layout_work_used(), 5);
     }
 
     #[test]
@@ -2556,8 +2790,14 @@ mod tests {
             authored_category_count: 1,
         };
         let categories = vec!["A".repeat(256 * 1_024)];
-        let error = axis_labels(&axis, &categories, 1, &mut resources)
-            .expect_err("the category scan must reject at the work boundary");
+        let error = axis_labels(
+            &axis,
+            &categories,
+            1,
+            &mut OwnedLabelBudget::default(),
+            &mut resources,
+        )
+        .expect_err("the category scan must reject at the work boundary");
 
         let AsciiError::ResourceLimitExceeded(details) = error else {
             panic!("expected a layout-work resource error, got {error:?}");
@@ -2578,8 +2818,14 @@ mod tests {
             authored_category_count: 1,
         };
         let categories = vec!["é".to_string()];
-        let error = axis_labels(&axis, &categories, 1, &mut resources)
-            .expect_err("the grapheme ceiling must reject the category");
+        let error = axis_labels(
+            &axis,
+            &categories,
+            1,
+            &mut OwnedLabelBudget::default(),
+            &mut resources,
+        )
+        .expect_err("the grapheme ceiling must reject the category");
 
         let AsciiError::ResourceLimitExceeded(details) = error else {
             panic!("expected a grapheme resource error, got {error:?}");
@@ -2602,8 +2848,14 @@ mod tests {
             authored_category_count: 1,
         };
         let categories = vec!["A".repeat(256 * 1_024)];
-        let error = axis_labels(&axis, &categories, 2, &mut resources)
-            .expect_err("cancellation must win over the container work ceiling");
+        let error = axis_labels(
+            &axis,
+            &categories,
+            2,
+            &mut OwnedLabelBudget::default(),
+            &mut resources,
+        )
+        .expect_err("cancellation must win over the container work ceiling");
 
         assert!(matches!(
             error,
@@ -2615,33 +2867,19 @@ mod tests {
     }
 
     #[test]
-    fn long_common_prefix_comparison_obeys_exact_work_admission() {
-        let prefix = "x".repeat(8_191);
-        let left = format!("{prefix}a");
-        let right = format!("{prefix}b");
-
-        let exact_policy = default_resources()
-            .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, left.len())
-            .expect("the exact comparison work limit should be valid");
-        let exact_resources = ResourceContext::new(exact_policy);
-        assert!(
-            !controlled_text_eq(&left, &right, &exact_resources)
-                .expect("the exact comparison work should fit")
-        );
-        assert_eq!(exact_resources.layout_work_used(), left.len());
-
-        let below_policy = default_resources()
-            .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, left.len() - 1)
-            .expect("the N-1 comparison work limit should be valid");
-        let below_resources = ResourceContext::new(below_policy);
-        let error = controlled_text_eq(&left, &right, &below_resources)
-            .expect_err("N-1 must reject the long common-prefix comparison");
-        let AsciiError::ResourceLimitExceeded(details) = error else {
-            panic!("expected a layout-work resource error, got {error:?}");
-        };
-        assert_eq!(details.limit, AsciiResourceLimitId::MaxLayoutWorkUnits);
-        assert_eq!(details.actual, left.len());
-        assert_eq!(details.max, left.len() - 1);
+    fn numeric_fallback_labels_share_an_aggregate_byte_limit() {
+        for (x_axis, ceiling) in [(band_axis(Vec::new()), 1), (linear_axis(1.0, 2.0), 7)] {
+            let model = chart(x_axis, vec![values_plot(XyChartPlotType::Bar, 2); 3]);
+            let policy = default_resources()
+                .with_limit(AsciiResourceLimitId::MaxOutputBytes, ceiling)
+                .unwrap();
+            let mut resources = ResourceContext::new(policy);
+            let cardinality = TerminalChartCardinality::measure(&model, &mut resources).unwrap();
+            let error =
+                TerminalChartPlan::build(&model, cardinality, false, &mut resources).unwrap_err();
+            assert!(matches!(error, AsciiError::ResourceLimitExceeded(details)
+                if details.limit == AsciiResourceLimitId::MaxOutputBytes && details.actual == ceiling + 1 && details.max == ceiling));
+        }
     }
 
     #[test]
@@ -2663,7 +2901,7 @@ mod tests {
                 resolved: ValueRange { min: 0.0, max: 1.0 },
             },
             series: Vec::new(),
-            category_labels: vec![category],
+            category_labels: vec![Cow::Owned(category)],
             horizontal_axis_labels: Vec::new(),
             slot_count: 1,
             bar_series_count: 0,
@@ -2900,10 +3138,10 @@ mod tests {
     #[test]
     fn band_category_hashmap_resolves_out_of_order_and_duplicate_categories() {
         let mut resources = ResourceContext::new(default_resources());
-        let labels = vec!["A".to_string(), "B".to_string(), "A".to_string()];
+        let labels = ["A", "B", "A"].map(Cow::Borrowed);
         let mut lookup = HashMap::new();
         for (idx, cat) in labels.iter().enumerate() {
-            lookup.entry(cat.as_str()).or_insert(idx);
+            lookup.entry(cat.as_ref()).or_insert(idx);
         }
         let axis = AxisPlan::Band {
             authored_category_count: labels.len(),

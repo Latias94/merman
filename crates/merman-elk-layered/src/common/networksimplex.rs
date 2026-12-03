@@ -96,7 +96,8 @@ pub struct NNode {
     pub incoming_edges: Vec<usize>,
     pub outgoing_edges: Vec<usize>,
     tree_node: bool,
-    unknown_cutvalues: Vec<usize>,
+    unknown_cutvalue_count: usize,
+    unknown_cutvalue_xor: usize,
 }
 
 impl NNode {
@@ -109,6 +110,16 @@ impl NNode {
             .iter()
             .chain(&self.outgoing_edges)
             .copied()
+    }
+
+    fn incident_edge_at(&self, cursor: usize) -> Option<usize> {
+        if cursor < self.incoming_edges.len() {
+            Some(self.incoming_edges[cursor])
+        } else {
+            self.outgoing_edges
+                .get(cursor - self.incoming_edges.len())
+                .copied()
+        }
     }
 }
 
@@ -416,8 +427,15 @@ impl<'a> NetworkSimplex<'a> {
     fn tight_tree_dfs(&mut self, node: usize) -> usize {
         let mut node_count = 1;
         self.graph.nodes[node].tree_node = true;
+        let mut stack = vec![(node, 0)];
 
-        for edge in self.graph.connected_edges(node) {
+        while let Some((node, cursor)) = stack.last_mut() {
+            let node = *node;
+            let Some(edge) = self.graph.nodes[node].incident_edge_at(*cursor) else {
+                stack.pop();
+                continue;
+            };
+            *cursor += 1;
             let edge_id = self.graph.edges[edge].internal_id;
             if self.edge_visited[edge_id] {
                 continue;
@@ -427,17 +445,20 @@ impl<'a> NetworkSimplex<'a> {
                 continue;
             };
 
-            if self.graph.edges[edge].tree_edge {
-                node_count += self.tight_tree_dfs(opposite);
-            } else if !self.graph.nodes[opposite].tree_node
-                && i64::from(self.graph.edges[edge].delta)
-                    == self.graph.edges[edge].target_layer(self.graph)
-                        - self.graph.edges[edge].source_layer(self.graph)
-            {
+            if !self.graph.edges[edge].tree_edge {
+                if self.graph.nodes[opposite].tree_node
+                    || i64::from(self.graph.edges[edge].delta)
+                        != self.graph.edges[edge].target_layer(self.graph)
+                            - self.graph.edges[edge].source_layer(self.graph)
+                {
+                    continue;
+                }
                 self.graph.edges[edge].tree_edge = true;
-                push_unique(&mut self.tree_edges, edge);
-                node_count += self.tight_tree_dfs(opposite);
+                self.tree_edges.push(edge);
             }
+            self.graph.nodes[opposite].tree_node = true;
+            node_count += 1;
+            stack.push((opposite, 0));
         }
 
         node_count
@@ -464,24 +485,28 @@ impl<'a> NetworkSimplex<'a> {
         min_slack_edge
     }
 
-    fn postorder_traversal(&mut self, node: usize) -> i32 {
-        let mut lowest = i32::MAX;
-        for edge in self.graph.connected_edges(node) {
+    fn postorder_traversal(&mut self, node: usize) {
+        let mut stack = vec![(node, 0, self.post_order)];
+        while let Some((node, cursor, first_post_order)) = stack.last_mut() {
+            let node = *node;
+            let Some(edge) = self.graph.nodes[node].incident_edge_at(*cursor) else {
+                let node_id = self.graph.nodes[node].internal_id;
+                self.po_id[node_id] = self.post_order;
+                self.lowest_po_id[node_id] = *first_post_order;
+                self.post_order += 1;
+                stack.pop();
+                continue;
+            };
+            *cursor += 1;
             let edge_id = self.graph.edges[edge].internal_id;
             if self.graph.edges[edge].tree_edge && !self.edge_visited[edge_id] {
                 self.edge_visited[edge_id] = true;
                 let opposite = self.graph.edges[edge]
                     .other(node)
                     .expect("tree edge should connect to current node");
-                lowest = lowest.min(self.postorder_traversal(opposite));
+                stack.push((opposite, 0, self.post_order));
             }
         }
-
-        let node_id = self.graph.nodes[node].internal_id;
-        self.po_id[node_id] = self.post_order;
-        self.lowest_po_id[node_id] = lowest.min(self.post_order);
-        self.post_order += 1;
-        self.lowest_po_id[node_id]
     }
 
     fn is_in_head(&self, node: usize, edge: usize) -> bool {
@@ -506,29 +531,31 @@ impl<'a> NetworkSimplex<'a> {
         let mut leafs = Vec::new();
 
         for node in self.graph.node_order.iter().copied() {
-            let mut tree_edge_count = 0usize;
-            self.graph.nodes[node].unknown_cutvalues.clear();
-            for edge in self.graph.connected_edges(node) {
+            let mut count = 0;
+            let mut edges_xor = 0;
+            for edge in self.graph.nodes[node].incident_edges() {
                 if self.graph.edges[edge].tree_edge {
-                    self.graph.nodes[node].unknown_cutvalues.push(edge);
-                    tree_edge_count += 1;
+                    count += 1;
+                    edges_xor ^= edge;
                 }
             }
-            if tree_edge_count == 1 {
+            self.graph.nodes[node].unknown_cutvalue_count = count;
+            self.graph.nodes[node].unknown_cutvalue_xor = edges_xor;
+            if count == 1 {
                 leafs.push(node);
             }
         }
 
         for start in leafs {
             let mut node = start;
-            while self.graph.nodes[node].unknown_cutvalues.len() == 1 {
-                let to_determine = self.graph.nodes[node].unknown_cutvalues[0];
+            while self.graph.nodes[node].unknown_cutvalue_count == 1 {
+                let to_determine = self.graph.nodes[node].unknown_cutvalue_xor;
                 let to_determine_id = self.graph.edges[to_determine].internal_id;
                 self.cutvalue[to_determine_id] = self.graph.edges[to_determine].weight;
                 let source = self.graph.edges[to_determine].source;
                 let target = self.graph.edges[to_determine].target;
 
-                for edge in self.graph.connected_edges(node) {
+                for edge in self.graph.nodes[node].incident_edges() {
                     if edge == to_determine {
                         continue;
                     }
@@ -557,14 +584,11 @@ impl<'a> NetworkSimplex<'a> {
                     }
                 }
 
-                remove_item(
-                    &mut self.graph.nodes[source].unknown_cutvalues,
-                    to_determine,
-                );
-                remove_item(
-                    &mut self.graph.nodes[target].unknown_cutvalues,
-                    to_determine,
-                );
+                for endpoint in [source, target] {
+                    let node = &mut self.graph.nodes[endpoint];
+                    node.unknown_cutvalue_count -= 1;
+                    node.unknown_cutvalue_xor ^= to_determine;
+                }
 
                 node = if source == node { target } else { source };
             }
@@ -611,7 +635,7 @@ impl<'a> NetworkSimplex<'a> {
         self.graph.edges[leave].tree_edge = false;
         remove_item(&mut self.tree_edges, leave);
         self.graph.edges[enter].tree_edge = true;
-        push_unique(&mut self.tree_edges, enter);
+        self.tree_edges.push(enter);
 
         let mut delta = self.graph.edges[enter].target_layer(self.graph)
             - self.graph.edges[enter].source_layer(self.graph)
@@ -750,15 +774,55 @@ fn remove_item<T: PartialEq>(items: &mut Vec<T>, item: T) {
     }
 }
 
-fn push_unique(items: &mut Vec<usize>, item: usize) {
-    if !items.contains(&item) {
-        items.push(item);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bipartite_tight_tree_preserves_incidence_and_postorder() {
+        let mut graph = NGraph::new();
+        let first = graph.add_node(None);
+        let second = graph.add_node(None);
+        let sink_count = 20_000;
+        for index in 0..sink_count {
+            let sink = graph.add_node(None);
+            graph.add_edge(None, first, sink, 1.0, 1).unwrap();
+            let weight = if index == 0 { sink_count as f64 } else { 1.0 };
+            graph.add_edge(None, second, sink, weight, 1).unwrap();
+        }
+        let mut simplex = NetworkSimplex::for_graph(&mut graph);
+        simplex.initialize();
+        simplex.layering_topological_numbering().unwrap();
+
+        assert_eq!(simplex.tight_tree_dfs(first), sink_count + 2);
+        assert!(
+            simplex.tree_edges.iter().copied().eq([0]
+                .into_iter()
+                .chain((0..sink_count).map(|index| 2 * index + 1)))
+        );
+        simplex.edge_visited.fill(false);
+        simplex.postorder_traversal(first);
+        assert_eq!(simplex.po_id[first], sink_count as i32 + 2);
+        assert_eq!(simplex.po_id[second], sink_count as i32);
+        assert_eq!(simplex.po_id[2], sink_count as i32 + 1);
+        assert_eq!(simplex.lowest_po_id[first], 1);
+        assert_eq!(simplex.lowest_po_id[second], 1);
+        assert_eq!(simplex.lowest_po_id[2], 1);
+        simplex.cutvalues();
+        assert_eq!(
+            simplex.cutvalue[simplex.graph.edges[0].internal_id],
+            sink_count as f64
+        );
+        assert_eq!(simplex.cutvalue[simplex.graph.edges[1].internal_id], 1.0);
+        for edge in (3..2 * sink_count).step_by(2) {
+            assert_eq!(simplex.cutvalue[simplex.graph.edges[edge].internal_id], 2.0);
+        }
+        assert!(simplex.leave_edge().is_none());
+        simplex.with_balancing(true).execute().unwrap();
+        assert_eq!(graph.nodes[first].layer, 0);
+        assert_eq!(graph.nodes[second].layer, 0);
+        assert!(graph.nodes[2..].iter().all(|node| node.layer == 1));
+    }
 
     #[test]
     fn node_coordinates_do_not_allocate_a_dense_layer_count() {
