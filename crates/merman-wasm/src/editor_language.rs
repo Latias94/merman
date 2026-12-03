@@ -2,7 +2,8 @@ use crate::binding_error_to_js;
 #[cfg(test)]
 use merman_analysis::AnalysisPayload;
 use merman_analysis::{
-    AnalysisOptions, AnalysisRejection, Analyzer, FenceTextIndexSource, SourceDescriptor, Summary,
+    AnalysisOptions, AnalysisRejection, AnalysisResourceLimit, Analyzer, FenceTextIndexSource,
+    SourceDescriptor, Summary,
 };
 use merman_bindings_core::{BindingError, BindingStatus};
 use merman_core::EditorSemanticKind;
@@ -718,23 +719,42 @@ fn build_editor_document_analysis(
     version: i32,
     options_json: Option<&str>,
 ) -> Result<DocumentAnalysisContext, BindingError> {
-    let options = parse_analysis_options(options_json)?;
+    let (options, effective_profile) = parse_analysis_options_with_profile(options_json)?;
     let analyzer = Analyzer::with_options(options);
     let kind = document_kind_for_uri(uri);
     let text = Arc::<str>::from(source);
     record_editor_document_context_build();
     analyze_document_context_with_shared_text(&analyzer, uri.to_string(), version, text, kind)
-        .map_err(editor_rejection_to_binding_error)
+        .map_err(|rejection| editor_rejection_to_binding_error(rejection, effective_profile))
 }
 
-fn editor_rejection_to_binding_error(rejection: AnalysisRejection) -> BindingError {
+fn editor_rejection_phase(limit: AnalysisResourceLimit) -> &'static str {
+    match limit {
+        AnalysisResourceLimit::SourceBytes { .. } => "source",
+        AnalysisResourceLimit::DocumentDiagrams { .. } => "document_scan",
+        _ => "analysis-admission",
+    }
+}
+
+fn editor_rejection_to_binding_error(
+    rejection: AnalysisRejection,
+    effective_profile: &'static str,
+) -> BindingError {
+    let limit = rejection.resource_limit();
     let message = rejection
         .payload()
         .diagnostics
         .first()
         .map(|diagnostic| diagnostic.message.clone())
-        .unwrap_or_else(|| rejection.resource_limit().to_string());
-    BindingError::new(BindingStatus::ResourceLimitExceeded, message)
+        .unwrap_or_else(|| limit.to_string());
+    BindingError::resource_limit(
+        editor_rejection_phase(limit),
+        limit.id(),
+        u64::try_from(limit.observed()).unwrap_or(u64::MAX),
+        u64::try_from(limit.maximum()).unwrap_or(u64::MAX),
+        effective_profile,
+        message,
+    )
 }
 
 fn editor_options_cache_key(options_json: Option<&str>) -> &str {
@@ -751,18 +771,25 @@ fn record_editor_document_context_build() {
     }
 }
 
-fn parse_analysis_options(options_json: Option<&str>) -> Result<AnalysisOptions, BindingError> {
+fn parse_analysis_options_with_profile(
+    options_json: Option<&str>,
+) -> Result<(AnalysisOptions, &'static str), BindingError> {
     let options_json = options_json
         .filter(|options_json| !options_json.trim().is_empty())
         .unwrap_or_default();
     let ceiling = crate::wasm_runtime_catalog()
         .resources
         .general_binding_default_profile;
-    merman_bindings_core::analysis_options_with_resource_ceiling(
+    merman_bindings_core::analysis_options_with_resource_ceiling_and_profile(
         options_json.as_bytes(),
         ceiling,
         &[],
     )
+}
+
+#[cfg(test)]
+fn parse_analysis_options(options_json: Option<&str>) -> Result<AnalysisOptions, BindingError> {
+    parse_analysis_options_with_profile(options_json).map(|(options, _)| options)
 }
 
 fn code_actions_for_diagnostics(
@@ -1518,5 +1545,149 @@ mod tests {
         assert!(edits[0].new_text.contains("theme: dark\n"));
         assert_eq!(edits[0].range.start, Position::new(0, 0));
         assert_eq!(edits[0].range.end, Position::new(1, 0));
+    }
+
+    #[test]
+    fn editor_rejection_to_binding_error_preserves_structured_resource_details() {
+        let catalog_limits = crate::wasm_runtime_catalog().resources.limits;
+        let catalog_phase = |limit_id: &str| {
+            catalog_limits
+                .iter()
+                .find(|limit| limit.id == limit_id)
+                .unwrap_or_else(|| panic!("missing runtime catalog limit `{limit_id}`"))
+                .phase
+        };
+
+        let source_options =
+            parse_analysis_options(Some(r#"{"resources":{"limits":{"max_source_bytes":16}}}"#))
+                .expect("tightened source options");
+        let source_rejection = Analyzer::with_options(source_options)
+            .analyze_generation("flowchart TD\nA-->B\nA-->C\n")
+            .into_ready()
+            .expect_err("oversized source must be rejected");
+        let direct_source_error =
+            editor_rejection_to_binding_error(source_rejection, "interactive");
+        assert_eq!(
+            direct_source_error.status(),
+            BindingStatus::ResourceLimitExceeded
+        );
+        let details = direct_source_error
+            .resource_details()
+            .expect("structured details.resource for max_source_bytes");
+        assert_eq!(details.limit_id, "max_source_bytes");
+        assert_eq!(details.phase, "source");
+        assert_eq!(details.phase, catalog_phase(details.limit_id));
+        assert_eq!(details.actual, "flowchart TD\nA-->B\nA-->C\n".len() as u64);
+        assert_eq!(details.max, 16);
+        assert_eq!(details.profile, "interactive");
+        assert_eq!(
+            details.cause,
+            merman_bindings_core::BindingResourceLimitCause::Ceiling
+        );
+        let json = merman_bindings_core::binding_error_js_details_json(&direct_source_error)
+            .expect("serialize binding error details")
+            .expect("non-null details");
+        assert_eq!(json["resource"]["limit_id"], "max_source_bytes");
+        assert_eq!(json["resource"]["phase"], "source");
+        assert_eq!(json["resource"]["profile"], "interactive");
+        assert_eq!(json["resource"]["cause"], "ceiling");
+
+        let diagram_options = parse_analysis_options(Some(
+            r#"{"resources":{"profile":"constrained","limits":{"max_document_diagrams":2}}}"#,
+        ))
+        .expect("constrained diagram options");
+        let diagram_rejection = analyze_document_context_with_shared_text(
+            &Analyzer::with_options(diagram_options),
+            "file:///tmp/reject.md".to_string(),
+            1,
+            Arc::from(markdown_with_mermaid_fences(3)),
+            DocumentKind::Markdown,
+        )
+        .expect_err("excessive document diagrams must be rejected");
+        let direct_diagram_error =
+            editor_rejection_to_binding_error(diagram_rejection, "constrained");
+        assert_eq!(
+            direct_diagram_error.status(),
+            BindingStatus::ResourceLimitExceeded
+        );
+        let details = direct_diagram_error
+            .resource_details()
+            .expect("structured details.resource for max_document_diagrams");
+        assert_eq!(details.limit_id, "max_document_diagrams");
+        assert_eq!(details.phase, "document_scan");
+        assert_eq!(details.phase, catalog_phase(details.limit_id));
+        assert_eq!(details.actual, 3);
+        assert_eq!(details.max, 2);
+        assert_eq!(details.profile, "constrained");
+        assert_eq!(
+            details.cause,
+            merman_bindings_core::BindingResourceLimitCause::Ceiling
+        );
+
+        // Verify end-to-end effective profile propagation across direct and wrapped envelopes.
+        for (options_json, expected_profile) in [
+            (
+                Some(r#"{"resources":{"limits":{"max_source_bytes":16}}}"#),
+                "interactive",
+            ),
+            (
+                Some(r#"{"resources":{"profile":"constrained","limits":{"max_source_bytes":16}}}"#),
+                "constrained",
+            ),
+            (
+                Some(
+                    r#"{"analysis":{"resources":{"profile":"constrained","limits":{"max_source_bytes":16}}}}"#,
+                ),
+                "constrained",
+            ),
+            (
+                Some(
+                    r#"{"merman":{"resources":{"profile":"constrained","limits":{"max_source_bytes":16}}}}"#,
+                ),
+                "constrained",
+            ),
+        ] {
+            let error = build_editor_document_analysis(
+                "flowchart TD\nA-->B\nA-->C\n",
+                "file:///tmp/profile.mmd",
+                1,
+                options_json,
+            )
+            .expect_err("source limit rejection");
+            assert_eq!(error.status(), BindingStatus::ResourceLimitExceeded);
+            let details = error.resource_details().expect("source resource details");
+            assert_eq!(details.limit_id, "max_source_bytes");
+            assert_eq!(details.phase, "source");
+            assert_eq!(details.phase, catalog_phase(details.limit_id));
+            assert_eq!(details.actual, "flowchart TD\nA-->B\nA-->C\n".len() as u64);
+            assert_eq!(details.max, 16);
+            assert_eq!(details.profile, expected_profile);
+            assert_eq!(
+                details.cause,
+                merman_bindings_core::BindingResourceLimitCause::Ceiling
+            );
+        }
+
+        let diagram_error = build_editor_document_analysis(
+            &markdown_with_mermaid_fences(3),
+            "file:///tmp/profile.md",
+            1,
+            Some(r#"{"analysis":{"resources":{"profile":"constrained","limits":{"max_document_diagrams":2}}}}"#),
+        )
+        .expect_err("document diagram limit rejection");
+        assert_eq!(diagram_error.status(), BindingStatus::ResourceLimitExceeded);
+        let details = diagram_error
+            .resource_details()
+            .expect("document diagram resource details");
+        assert_eq!(details.limit_id, "max_document_diagrams");
+        assert_eq!(details.phase, "document_scan");
+        assert_eq!(details.phase, catalog_phase(details.limit_id));
+        assert_eq!(details.actual, 3);
+        assert_eq!(details.max, 2);
+        assert_eq!(details.profile, "constrained");
+        assert_eq!(
+            details.cause,
+            merman_bindings_core::BindingResourceLimitCause::Ceiling
+        );
     }
 }
