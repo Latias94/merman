@@ -1,5 +1,5 @@
 use super::bounds::{RawBounds, raw_group_bounds_for_members};
-use super::{layout_work_allocation_failed, node_bounds, try_bool_slots};
+use super::{layout_work_allocation_failed, node_bounds};
 use crate::error::Result;
 use crate::graph::layout::GridCoord;
 use crate::graph::model::AsciiGraph;
@@ -7,6 +7,7 @@ use crate::graph::topology::{GraphEndpointIndex, GraphGroupTopology};
 use crate::options::GraphLayoutPolicy;
 use crate::resource::{AsciiResourceLimitId, ResourceContext};
 use crate::safe_text::try_clone_layout_text;
+use rustc_hash::FxHashSet as HashSet;
 
 pub(super) fn group_member_indices(
     topology: &GraphGroupTopology<'_>,
@@ -63,6 +64,7 @@ pub(super) fn group_placement_members(
     graph: &AsciiGraph,
     topology: &GraphGroupTopology<'_>,
     group_index: usize,
+    followers: &[usize],
     resources: &mut ResourceContext,
 ) -> Result<Vec<GroupPlacementMember>> {
     let Some(group) = graph.groups.get(group_index) else {
@@ -102,47 +104,36 @@ pub(super) fn group_placement_members(
         }
     }
 
-    include_side_constrained_group_followers(
-        graph,
-        topology,
-        group_index,
-        &mut members,
-        resources,
-    )?;
+    include_side_constrained_group_followers(graph, followers, &mut members, resources)?;
 
     Ok(members)
 }
 
 fn include_side_constrained_group_followers(
     graph: &AsciiGraph,
-    topology: &GraphGroupTopology<'_>,
-    group_index: usize,
+    followers: &[usize],
     members: &mut Vec<GroupPlacementMember>,
     resources: &mut ResourceContext,
 ) -> Result<()> {
-    let mut included_nodes = try_bool_slots(graph.nodes.len(), resources)?;
+    if followers.is_empty() {
+        return Ok(());
+    }
+    let mut included_nodes = HashSet::default();
     for member in members.iter() {
         resources.charge_layout_work(member.node_indices.len())?;
-        for node_index in &member.node_indices {
-            if let Some(included) = included_nodes.get_mut(*node_index) {
-                *included = true;
-            }
-        }
+        included_nodes
+            .try_reserve(member.node_indices.len())
+            .map_err(|_| layout_work_allocation_failed())?;
+        included_nodes.extend(member.node_indices.iter().copied());
     }
 
-    resources.charge_layout_work(graph.nodes.len())?;
-    for (node_index, node) in graph.nodes.iter().enumerate() {
-        if included_nodes.get(node_index).copied().unwrap_or(false) {
+    resources.charge_layout_work(followers.len())?;
+    for &node_index in followers {
+        resources.checkpoint()?;
+        if included_nodes.contains(&node_index) {
             continue;
         }
-        let Some(constraint) = node.semantics.side_constraint.as_ref() else {
-            continue;
-        };
-        let owner_groups =
-            topology.groups_containing_endpoint(constraint.anchor_id(), resources)?;
-        if !owner_groups.contains(&group_index) {
-            continue;
-        }
+        let node = &graph.nodes[node_index];
         resources.charge_layout_work(1)?;
         members
             .try_reserve(1)
@@ -276,8 +267,15 @@ mod tests {
         let topology = GraphGroupTopology::try_new(&graph, &mut topology_resources)
             .expect("state group topology should be valid");
         let mut measured_resources = ResourceContext::new(unbounded);
+        let constraints = super::super::side_constraints::SideConstraintIndex::try_new(
+            &graph,
+            &topology,
+            &mut topology_resources,
+        )
+        .unwrap();
+        let followers = constraints.followers(0);
         let measured_members =
-            group_placement_members(&graph, &topology, 0, &mut measured_resources)
+            group_placement_members(&graph, &topology, 0, followers, &mut measured_resources)
                 .expect("the production group-placement entry should succeed");
         let exact_work = measured_resources.layout_work_used();
         assert!(exact_work > 1);
@@ -293,8 +291,9 @@ mod tests {
             .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, exact_work)
             .expect("exact layout-work limit should be valid");
         let mut exact_resources = ResourceContext::new(exact_policy);
-        let exact_members = group_placement_members(&graph, &topology, 0, &mut exact_resources)
-            .expect("the production entry should accept its exact work budget");
+        let exact_members =
+            group_placement_members(&graph, &topology, 0, followers, &mut exact_resources)
+                .expect("the production entry should accept its exact work budget");
 
         assert_eq!(exact_members.len(), 2);
         assert_eq!(exact_resources.layout_work_used(), exact_work);
@@ -303,7 +302,7 @@ mod tests {
             .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, exact_work - 1)
             .expect("max-minus-one layout-work limit should be valid");
         let mut below_resources = ResourceContext::new(below_policy);
-        let error = group_placement_members(&graph, &topology, 0, &mut below_resources)
+        let error = group_placement_members(&graph, &topology, 0, followers, &mut below_resources)
             .expect_err("the production entry should reject at max-minus-one");
         let crate::AsciiError::ResourceLimitExceeded(details) = error else {
             panic!("expected a layout-work resource error, got {error:?}");

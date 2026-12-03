@@ -1,5 +1,32 @@
 use super::*;
 
+#[cfg(feature = "editor-facts")]
+#[test]
+fn block_targets_checkpoint_inside_one_observation() {
+    let text = "A, ".repeat(300);
+    let targets = BlockSpannedText {
+        span: SourceSpan::new(10, 10 + text.len()),
+        text,
+    };
+    let control = OperationControl::new();
+    control.cancel_after_checkpoints(1);
+    let mut facts = EditorSemanticFacts::new();
+    assert!(
+        project_block_observation(
+            &mut facts,
+            "",
+            BlockObservation::Targets {
+                text: &targets,
+                detail: "block style target"
+            },
+            &control,
+        )
+        .is_err()
+    );
+    assert_eq!(facts.symbols.len(), 128);
+    assert_eq!(facts.symbols[127].selection, SourceSpan::new(391, 392));
+}
+
 fn metadata() -> crate::SemanticMetadata {
     crate::SemanticMetadata {
         diagram_type: "block".to_string(),

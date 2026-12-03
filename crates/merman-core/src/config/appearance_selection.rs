@@ -1,3 +1,4 @@
+use super::config_values_equal;
 use crate::{MermaidConfig, MermaidThemeId, OperationControl, OperationControlResult, family};
 use serde_json::Value;
 use std::borrow::Cow;
@@ -59,13 +60,15 @@ pub(crate) fn resolve_semantic_appearance(
         };
         let value = value.as_ref();
         let section_has_key = effective.get_path(&[section, key]).is_some();
-        if effective.get(key) != Some(value) {
+        if !appearance_value_matches(effective.get(key), value, control)? {
             effective.set_value(
                 key,
                 crate::json_value::clone_value_nonrecursive_with_control(value, control)?,
             );
         }
-        if section_has_key && effective.get_path(&[section, key]) != Some(value) {
+        if section_has_key
+            && !appearance_value_matches(effective.get_path(&[section, key]), value, control)?
+        {
             effective.set_value(
                 &format!("{section}.{key}"),
                 crate::json_value::clone_value_nonrecursive_with_control(value, control)?,
@@ -73,6 +76,17 @@ pub(crate) fn resolve_semantic_appearance(
         }
     }
     control.checkpoint()
+}
+
+pub(super) fn appearance_value_matches(
+    current: Option<&Value>,
+    selected: &Value,
+    control: &OperationControl,
+) -> OperationControlResult<bool> {
+    match current {
+        Some(current) => config_values_equal(current, selected, Some(control)),
+        None => Ok(false),
+    }
 }
 
 fn read_appearance<'a>(layer: &'a MermaidConfig, section: &str, key: &str) -> Option<&'a Value> {

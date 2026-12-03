@@ -481,7 +481,7 @@ describe("export commands", () => {
       args,
       imagePath: env?.MERMAN_PNG_CLIPBOARD_PATH,
       shell: false,
-      stdio: usesStdin ? "pipe" : "ignore",
+      stdio: usesStdin ? ["pipe", "ignore", "ignore"] : "ignore",
       windowsHide: true,
     }]);
     assert.deepEqual(host.clipboardFileReads, usesStdin ? [clipboardPath] : []);
@@ -592,7 +592,10 @@ function loadExportModule(host: FakeExportHost): typeof import("../export.js") {
             windowsHide: options.windowsHide,
           });
           const child = new EventEmitter();
-          const stdin = options.stdio === "pipe" ? new PassThrough() : null;
+          const stdin =
+            options.stdio === "pipe" || (Array.isArray(options.stdio) && options.stdio[0] === "pipe")
+              ? new PassThrough()
+              : null;
           stdin?.on("data", (chunk: Buffer) => host.clipboardPngChunks.push(chunk));
           queueMicrotask(() => child.emit("close", host.clipboardExitCode, null));
           return Object.assign(child, { stdin });

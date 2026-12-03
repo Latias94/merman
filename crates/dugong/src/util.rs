@@ -5,7 +5,8 @@
 //! without crashing.
 
 use crate::graphlib::{Graph, GraphOptions};
-use crate::{EdgeLabel, GraphLabel, NodeLabel, Point};
+use crate::work::{checked_layer_count, try_vec_with_capacity};
+use crate::{EdgeLabel, GraphLabel, LayoutError, NodeLabel, Point, WorkError};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -195,14 +196,35 @@ pub fn intersect_rect(rect: Rect, point: Point) -> Point {
     }
 }
 
+/// Builds a dense layer matrix. Returns an empty matrix if its rank span exceeds the
+/// supported limit or its storage cannot be reserved. See [`try_build_layer_matrix`].
 pub fn build_layer_matrix<E, G>(g: &Graph<NodeLabel, E, G>) -> Vec<Vec<String>>
 where
     E: Default + 'static,
     G: Default,
 {
-    let mut min_rank: i32 = i32::MAX;
-    let mut max_rank: i32 = i32::MIN;
-    let mut entries: Vec<(i32, usize, String)> = Vec::new();
+    try_build_layer_matrix(g).unwrap_or_default()
+}
+
+/// Builds a dense matrix with nodes in stable `order` within each rank.
+///
+/// Negative ranks are shifted to start at zero. Nonnegative ranks keep their original indices,
+/// including leading empty layers. A matrix requiring more than 1,000,000 layers or a failed
+/// matrix reservation returns `LayoutError::Work(WorkError::AllocationLimit)`.
+pub fn try_build_layer_matrix<E, G>(
+    g: &Graph<NodeLabel, E, G>,
+) -> Result<Vec<Vec<String>>, LayoutError>
+where
+    E: Default + 'static,
+    G: Default,
+{
+    let Some((min_rank, max_rank)) = rank_bounds(g) else {
+        return Ok(Vec::new());
+    };
+    let shift = -i64::from(min_rank.min(0));
+    let len = checked_layer_count(i64::from(max_rank) + shift + 1)?;
+    let mut layers = try_vec_with_capacity::<Vec<(usize, String)>>(len)?;
+    layers.resize_with(len, Vec::new);
 
     for id in g.nodes() {
         let Some(node) = g.node(id) else {
@@ -211,33 +233,36 @@ where
         let Some(rank) = node.rank else {
             continue;
         };
-        min_rank = min_rank.min(rank);
-        max_rank = max_rank.max(rank);
-        entries.push((rank, node.order.unwrap_or(0), id.to_string()));
+        let idx = usize::try_from(i64::from(rank) + shift).expect("rank is within layer span");
+        let layer = &mut layers[idx];
+        layer
+            .try_reserve(1)
+            .map_err(|_| WorkError::AllocationLimit)?;
+        layer.push((node.order.unwrap_or(0), id.to_string()));
     }
 
-    if max_rank == i32::MIN {
-        return Vec::new();
+    let mut matrix = try_vec_with_capacity(len)?;
+    for mut layer in layers {
+        layer.sort_by_key(|(order, _)| *order);
+        let mut ids = try_vec_with_capacity(layer.len())?;
+        ids.extend(layer.into_iter().map(|(_, id)| id));
+        matrix.push(ids);
     }
+    Ok(matrix)
+}
 
-    let shift = if min_rank < 0 { -min_rank } else { 0 };
-    let len = (max_rank + shift + 1).max(0) as usize;
-    let mut layers: Vec<Vec<(usize, String)>> = vec![Vec::new(); len];
-
-    for (rank, order, id) in entries {
-        let idx = (rank + shift).max(0) as usize;
-        if idx < layers.len() {
-            layers[idx].push((order, id));
+fn rank_bounds<E, G>(g: &Graph<NodeLabel, E, G>) -> Option<(i32, i32)>
+where
+    E: Default + 'static,
+    G: Default,
+{
+    let mut bounds: Option<(i32, i32)> = None;
+    g.for_each_node(|_id, node| {
+        if let Some(rank) = node.rank {
+            bounds = Some(bounds.map_or((rank, rank), |(min, max)| (min.min(rank), max.max(rank))));
         }
-    }
-
-    layers
-        .into_iter()
-        .map(|mut layer| {
-            layer.sort_by_key(|(o, _)| *o);
-            layer.into_iter().map(|(_, id)| id).collect()
-        })
-        .collect()
+    });
+    bounds
 }
 
 pub fn normalize_ranks<E, G>(g: &mut Graph<NodeLabel, E, G>)
@@ -254,9 +279,31 @@ where
     if min_rank == i32::MAX {
         return;
     }
-    g.for_each_node_mut(|_id, n| {
-        if let Some(rank) = n.rank {
-            n.rank = Some(rank - min_rank);
+    shift_ranks(g, min_rank);
+}
+
+pub(crate) fn normalize_ranks_for_layout<E, G>(
+    g: &mut Graph<NodeLabel, E, G>,
+) -> Result<(), WorkError>
+where
+    E: Default + 'static,
+    G: Default,
+{
+    if let Some((min_rank, max_rank)) = rank_bounds(g) {
+        checked_layer_count(i64::from(max_rank) - i64::from(min_rank) + 1)?;
+        shift_ranks(g, min_rank);
+    }
+    Ok(())
+}
+
+fn shift_ranks<E, G>(g: &mut Graph<NodeLabel, E, G>, min_rank: i32)
+where
+    E: Default + 'static,
+    G: Default,
+{
+    g.for_each_node_mut(|_id, node| {
+        if let Some(rank) = node.rank {
+            node.rank = Some(rank - min_rank);
         }
     });
 }

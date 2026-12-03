@@ -3,6 +3,7 @@
 use super::{
     ArchitectureDiagramModel, ArchitectureEdgeModel, ArchitectureNodeKind, ArchitectureNodeModel,
 };
+use crate::json::{ManagedJson, clone_value_nonrecursive_with_control, drop_value_nonrecursive};
 use crate::presentation::compat::{CompatJsonMetadata, CompatProjectionError};
 use crate::{OperationControl, OperationControlResult};
 use serde_json::{Map, Value, json};
@@ -21,11 +22,15 @@ pub fn project_controlled(
     control: &OperationControl,
 ) -> OperationControlResult<Result<Value, CompatProjectionError>> {
     control.checkpoint()?;
-    let mut config = crate::json::clone_value_nonrecursive(meta.config.as_value());
+    let mut config = ManagedJson::from_value(clone_value_nonrecursive_with_control(
+        meta.config.as_value(),
+        control,
+    )?);
     if meta.authored_config.as_value().get("layout").is_none()
-        && let Some(obj) = config.as_object_mut()
+        && let Some(obj) = config.as_value_mut().as_object_mut()
+        && let Some(old) = obj.insert("layout".to_string(), Value::String("dagre".to_string()))
     {
-        obj.insert("layout".to_string(), Value::String("dagre".to_string()));
+        drop_value_nonrecursive(old);
     }
     control.checkpoint()?;
 
@@ -94,9 +99,10 @@ pub fn project_controlled(
     out.insert("junctions".to_string(), Value::Array(junctions));
     out.insert("edges".to_string(), Value::Array(edges));
     out.insert("layoutHints".to_string(), Value::Array(layout_hints));
-    out.insert("config".to_string(), config);
+    out.insert("config".to_string(), config.into_unmanaged_value());
+    let out = ManagedJson::from_value(Value::Object(out));
     control.checkpoint()?;
-    Ok(Ok(Value::Object(out)))
+    Ok(Ok(out.into_unmanaged_value()))
 }
 
 fn architecture_render_edge_to_compat_json(edge: &ArchitectureEdgeModel) -> Value {

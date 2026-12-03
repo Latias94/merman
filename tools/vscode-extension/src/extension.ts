@@ -12,6 +12,7 @@ import { getDiagnosticsSettings, getLanguageIntelligenceSettings } from "./confi
 import {
   applyLanguageClientTrace,
   createLanguageClient,
+  type LanguageClientWithLogger,
   type LspRuleCatalogEntry,
   fetchConfigSchema,
   fetchRuleCatalog,
@@ -39,33 +40,56 @@ import { registerPreview } from "./preview.js";
 import { runRestartLanguageServerCommand } from "./restart-command.js";
 import { runServerBackedCommand } from "./server-backed-command.js";
 
+interface ExtensionActivation {
+  deactivating: boolean;
+  deactivation?: Promise<void>;
+}
+
+interface OwnedLanguageClient extends LanguageClientWithLogger {
+  statusListener?: vscode.Disposable;
+  startupFailed: boolean;
+}
+
+let activation: ExtensionActivation | undefined;
+let clientOwner: OwnedLanguageClient | undefined;
 let client: LanguageClient | undefined;
 let analysisConfigContract: NegotiatedAnalysisConfig | undefined;
 let statusItem: vscode.StatusBarItem | undefined;
+let statusItemDisposable: vscode.Disposable | undefined;
 let lifecycleGeneration = 0;
 let lifecycleQueue: Promise<void> = Promise.resolve();
-let isDeactivating = false;
 let desiredLanguageIntelligenceSettings: LanguageIntelligenceSettings = { enabled: false };
 let stopRequired = false;
 let configurationRequired = false;
 let traceRequired = false;
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
-  isDeactivating = false;
+  while (activation) {
+    await deactivateActivation(activation);
+  }
+  const currentActivation: ExtensionActivation = { deactivating: false };
+  activation = currentActivation;
+  const isActive = () => activation === currentActivation && !currentActivation.deactivating;
+
+  context.subscriptions.push({
+    dispose: () => {
+      void deactivateActivation(currentActivation).catch(() => undefined);
+    },
+  });
   await setPngClipboardAvailabilityContext();
+  if (!isActive()) {
+    return;
+  }
   ensureStatusItem(context);
   registerPreview(context);
   registerExport(context);
   registerSourceCodeLens(context);
 
-  context.subscriptions.push({
-    dispose: () => {
-      void deactivate();
-    },
-  });
-
   context.subscriptions.push(
     vscode.commands.registerCommand("merman.restartLanguageServer", async () => {
+      if (!isActive()) {
+        return;
+      }
       return runRestartLanguageServerCommand({
         settings: getLanguageIntelligenceSettings(),
         updateDisabledStatus,
@@ -78,6 +102,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   context.subscriptions.push(
     vscode.commands.registerCommand("merman.showRuleCatalog", async () => {
+      if (!isActive()) {
+        return;
+      }
       await runServerBackedCommand({
         settings: getLanguageIntelligenceSettings(),
         client,
@@ -91,6 +118,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   context.subscriptions.push(
     vscode.commands.registerCommand("merman.showConfigSchema", async () => {
+      if (!isActive()) {
+        return;
+      }
       await runServerBackedCommand({
         settings: getLanguageIntelligenceSettings(),
         client,
@@ -104,7 +134,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration(async (event) => {
-      if (!event.affectsConfiguration("merman")) {
+      if (!isActive() || !event.affectsConfiguration("merman")) {
         return;
       }
 
@@ -139,6 +169,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   context.subscriptions.push(
     vscode.workspace.onDidGrantWorkspaceTrust(async () => {
+      if (!isActive()) {
+        return;
+      }
       await requestLanguageClientReconcile(
         context,
         languageClientWorkspaceTrustAction(getLanguageIntelligenceSettings(), Boolean(client)),
@@ -157,31 +190,54 @@ async function setPngClipboardAvailabilityContext(): Promise<void> {
   );
 }
 
-export async function deactivate(): Promise<void> {
-  isDeactivating = true;
+export function deactivate(): Promise<void> {
+  return activation ? deactivateActivation(activation) : Promise.resolve();
+}
+
+function deactivateActivation(currentActivation: ExtensionActivation): Promise<void> {
+  if (activation !== currentActivation) {
+    return Promise.resolve();
+  }
+  if (currentActivation.deactivation) {
+    return currentActivation.deactivation;
+  }
+  currentActivation.deactivating = true;
   lifecycleGeneration += 1;
-  await lifecycleQueue.catch(() => undefined);
-  await deactivateClient();
+  stopRequired = false;
+  configurationRequired = false;
+  traceRequired = false;
+  const deactivation = lifecycleQueue.then(deactivateClient).finally(() => {
+    disposeStatusItem();
+    currentActivation.deactivation = undefined;
+    if (!clientOwner) {
+      activation = undefined;
+    }
+  });
+  currentActivation.deactivation = deactivation;
+  return deactivation;
 }
 
 async function deactivateClient(): Promise<void> {
-  if (!client) {
+  const owner = clientOwner;
+  if (!owner) {
     return;
   }
-  const activeClient = client;
-  await stopClient(activeClient);
-}
-
-async function stopClient(activeClient: LanguageClient): Promise<void> {
-  if (client === activeClient) {
-    client = undefined;
-    analysisConfigContract = undefined;
+  try {
+    await owner.client.stop();
+  } catch (error) {
+    if (!isClientStopped(owner.client)) {
+      throw error;
+    }
   }
-  await stopClientInstance(activeClient);
+  clientOwner = undefined;
+  client = undefined;
+  analysisConfigContract = undefined;
+  owner.statusListener?.dispose();
+  owner.stateLogger.dispose();
 }
 
-async function stopClientInstance(activeClient: LanguageClient): Promise<void> {
-  await activeClient.stop();
+function isClientStopped(client: LanguageClient): boolean {
+  return client.state === State.Stopped || client.state === State.StartFailed;
 }
 
 function requestLanguageClientReconcile(
@@ -219,9 +275,9 @@ async function startClient(
     return;
   }
   ensureStatusItem(context);
-  let nextClient: LanguageClient;
+  let createdClient: LanguageClientWithLogger;
   try {
-    nextClient = await createLanguageClient(
+    createdClient = await createLanguageClient(
       context,
       ensureLanguageServerOutputChannel(context),
     );
@@ -233,16 +289,19 @@ async function startClient(
     throw error;
   }
   if (!isCurrentLifecycleGeneration(generation)) {
+    createdClient.stateLogger.dispose();
     return;
   }
+  const owner: OwnedLanguageClient = { ...createdClient, startupFailed: false };
+  clientOwner = owner;
   let pendingAnalysisConfigContract: NegotiatedAnalysisConfig | undefined;
   await startLanguageClientWithCleanup({
-    client: nextClient,
+    client: owner.client,
     generation,
     startingTooltip: tooltip,
     failedTooltip: "Merman language server failed to start.",
     isCurrentGeneration: isCurrentLifecycleGeneration,
-    wireClient: wireClientStatus,
+    wireClient: () => wireClientStatus(owner, generation),
     validateClient: async (activeClient) => {
       assertAnalysisConfigCapability(activeClient.initializeResult);
       pendingAnalysisConfigContract = negotiateAnalysisConfig(
@@ -258,6 +317,9 @@ async function startClient(
       await pushConfiguration(activeClient, contract);
     },
     assignClient: (activeClient) => {
+      if (owner.startupFailed) {
+        throw new Error("The client entered StartFailed during startup.");
+      }
       const contract = pendingAnalysisConfigContract;
       if (!contract) {
         throw new Error("Merman analysis config schema was not negotiated.");
@@ -265,17 +327,12 @@ async function startClient(
       client = activeClient;
       analysisConfigContract = contract;
     },
-    clearClientIfCurrent: (activeClient) => {
-      if (client === activeClient) {
-        client = undefined;
-        analysisConfigContract = undefined;
-      }
-    },
+    stopClient: deactivateClient,
     showStartError: (message) => {
       void vscode.window.showErrorMessage(message);
     },
     onStaleStartup: () => {
-      if (!isDeactivating) {
+      if (!activation?.deactivating) {
         void reconcileLanguageClient(context).catch(() => undefined);
       }
     },
@@ -283,12 +340,12 @@ async function startClient(
 }
 
 async function applyLanguageClientConfiguration(context: vscode.ExtensionContext): Promise<void> {
-  if (isDeactivating) {
+  if (activation?.deactivating) {
     return;
   }
   const generation = lifecycleGeneration;
   const restarting = stopRequired;
-  if (stopRequired || !desiredLanguageIntelligenceSettings.enabled) {
+  if (stopRequired || !desiredLanguageIntelligenceSettings.enabled || (clientOwner && (!client || isClientStopped(client)))) {
     stopRequired = false;
     try {
       await deactivateClient();
@@ -342,12 +399,27 @@ function updateDisabledStatus(): void {
   updateStatusBar("Disabled", languageIntelligenceDisabledMessage());
 }
 
-function wireClientStatus(activeClient: LanguageClient): void {
+function wireClientStatus(owner: OwnedLanguageClient, generation: number): void {
+  const activeClient = owner.client;
   updateStatusBar(serverStateLabel(activeClient.state));
-  activeClient.onDidChangeState((event: StateChangeEvent) => {
+  let startFailedNotified = false;
+  owner.statusListener = activeClient.onDidChangeState((event: StateChangeEvent) => {
+    const starting = client !== activeClient;
+    if (clientOwner !== owner || activation?.deactivating || (starting && !isCurrentLifecycleGeneration(generation))) {
+      return;
+    }
     updateStatusBar(serverStateLabel(event.newState));
+    if (event.newState === State.Running) {
+      startFailedNotified = false;
+      return;
+    }
     if (event.newState === State.StartFailed) {
-      void vscode.window.showErrorMessage("Merman language server failed to start.");
+      if (starting) {
+        owner.startupFailed = true;
+      } else if (!startFailedNotified) {
+        startFailedNotified = true;
+        void vscode.window.showErrorMessage("Merman language server failed to start.");
+      }
     }
   });
 }
@@ -357,10 +429,40 @@ function ensureStatusItem(context: vscode.ExtensionContext): void {
     statusItem.show();
     return;
   }
-  statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 20);
-  statusItem.command = "merman.restartLanguageServer";
-  statusItem.show();
-  context.subscriptions.push(statusItem);
+  const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 20);
+  item.command = "merman.restartLanguageServer";
+  item.show();
+  statusItem = item;
+  let disposed = false;
+  const disposable: vscode.Disposable = {
+    dispose: () => {
+      if (disposed) {
+        return;
+      }
+      disposed = true;
+      if (statusItem === item) {
+        statusItem = undefined;
+      }
+      if (statusItemDisposable === disposable) {
+        statusItemDisposable = undefined;
+      }
+      item.dispose();
+    },
+  };
+  statusItemDisposable = disposable;
+  context.subscriptions.push(disposable);
+}
+
+function disposeStatusItem(): void {
+  const disposable = statusItemDisposable;
+  statusItemDisposable = undefined;
+  if (disposable) {
+    disposable.dispose();
+    return;
+  }
+  const activeStatusItem = statusItem;
+  statusItem = undefined;
+  activeStatusItem?.dispose();
 }
 
 function updateStatusBar(stateLabel: string, tooltip?: string): void {

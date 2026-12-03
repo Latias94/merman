@@ -1,16 +1,21 @@
-use crate::MermaidConfig;
+use crate::json_value::{
+    ManagedJson, clone_value_nonrecursive, clone_value_nonrecursive_with_control,
+    drop_value_nonrecursive,
+};
 use crate::presentation::SourcePresentationConfig;
 use crate::theme_color::{self, ColorAdjustment, ColorError};
+use crate::{OperationCancelled, OperationControl, OperationControlResult};
 use merman_model::config::MermaidThemeId;
 use merman_model::presentation::ThemeEvaluationLimitExceeded;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+use std::ops::{Deref, DerefMut};
 use std::sync::OnceLock;
 
 mod staged;
-use staged::ThemeProgram;
+use staged::{ThemeProgram, ThemeState};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ThemeResolutionError {
@@ -18,13 +23,18 @@ pub(crate) enum ThemeResolutionError {
     Color(#[from] ColorError),
     #[error(transparent)]
     EvaluationLimit(#[from] ThemeEvaluationLimitExceeded),
+    #[error(transparent)]
+    Cancelled(#[from] OperationCancelled),
 }
+
+type ThemeResult<T> = Result<T, ThemeResolutionError>;
 
 impl From<ThemeResolutionError> for crate::Error {
     fn from(error: ThemeResolutionError) -> Self {
         match error {
             ThemeResolutionError::Color(error) => Self::ThemeColor(error),
             ThemeResolutionError::EvaluationLimit(error) => Self::ThemeEvaluationLimit(error),
+            ThemeResolutionError::Cancelled(error) => Self::from(error),
         }
     }
 }
@@ -153,7 +163,7 @@ fn decode_compact_entries(
         };
         let key = keys[*key_idx].as_ref().to_owned();
         let value = match value_token {
-            CompactToken::Index(val_idx) => values[*val_idx].clone(),
+            CompactToken::Index(val_idx) => clone_theme_value(&values[*val_idx]),
             CompactToken::Object(nested) => {
                 Value::Object(decode_compact_entries(nested, keys, values))
             }
@@ -181,7 +191,7 @@ impl CompactThemeMap<'_> {
         self.decoded.get_or_init(|| {
             let changes: CompactOverride = serde_json::from_str(self.encoded.get())
                 .expect("generated compact dark mode delta is valid");
-            let mut restored = base().clone();
+            let mut restored = clone_theme_map(base());
             for key_idx in changes.remove {
                 let key = keys[key_idx].as_ref();
                 assert!(
@@ -267,13 +277,82 @@ pub(crate) fn is_js_truthy(value: &Value) -> bool {
     }
 }
 
-fn required_color(map: &Map<String, Value>, key: &str) -> Result<String, ColorError> {
-    get_truthy_string(map, key).ok_or_else(|| ColorError::UnsupportedFormat {
-        input: map
-            .get(key)
-            .map(Value::to_string)
-            .unwrap_or_else(|| format!("missing theme color `{key}`")),
-    })
+fn required_color(
+    map: &Map<String, Value>,
+    key: &str,
+    control: &OperationControl,
+) -> ThemeResult<String> {
+    if let Some(color) = get_truthy_string(map, key) {
+        return Ok(color);
+    }
+    let input = match map.get(key) {
+        Some(value) => format_theme_input(value, control)?,
+        None => format!("missing theme color `{key}`"),
+    };
+    Err(ColorError::UnsupportedFormat { input }.into())
+}
+
+fn format_theme_input(value: &Value, control: &OperationControl) -> OperationControlResult<String> {
+    match value {
+        Value::Array(_) | Value::Object(_) => {
+            let value =
+                ManagedJson::from_value(clone_value_nonrecursive_with_control(value, control)?);
+            let mut bytes = Vec::new();
+            value
+                .write_json_controlled(&mut bytes, control)?
+                .expect("JSON can be written to a byte buffer");
+            Ok(String::from_utf8(bytes).expect("JSON is UTF-8"))
+        }
+        scalar => Ok(scalar.to_string()),
+    }
+}
+
+fn clone_theme_value(value: &Value) -> Value {
+    match value {
+        Value::Array(_) | Value::Object(_) => clone_value_nonrecursive(value),
+        scalar => scalar.clone(),
+    }
+}
+
+fn clone_theme_map(map: &Map<String, Value>) -> Map<String, Value> {
+    map.iter()
+        .map(|(key, value)| (key.clone(), clone_theme_value(value)))
+        .collect()
+}
+
+fn insert_theme_value(map: &mut Map<String, Value>, key: String, value: Value) {
+    if let Some(old) = map.insert(key, value) {
+        drop_value_nonrecursive(old);
+    }
+}
+
+#[derive(Default)]
+struct ManagedThemeMap(Map<String, Value>);
+
+impl ManagedThemeMap {
+    fn into_map(mut self) -> Map<String, Value> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl Deref for ManagedThemeMap {
+    type Target = Map<String, Value>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for ManagedThemeMap {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Drop for ManagedThemeMap {
+    fn drop(&mut self) {
+        drop_value_nonrecursive(Value::Object(std::mem::take(&mut self.0)));
+    }
 }
 
 fn value_is_missing(map: &Map<String, Value>, key: &str) -> bool {
@@ -282,7 +361,9 @@ fn value_is_missing(map: &Map<String, Value>, key: &str) -> bool {
 
 fn set_if_missing(map: &mut Map<String, Value>, key: &str, value: Value) {
     if value_is_missing(map, key) {
-        map.insert(key.to_string(), value);
+        insert_theme_value(map, key.to_string(), value);
+    } else {
+        drop_value_nonrecursive(value);
     }
 }
 
@@ -297,13 +378,14 @@ fn set_derived_string_unless_explicit(
     value: impl Into<String>,
 ) {
     if !explicit.contains_key(key) {
-        map.insert(key.to_string(), Value::String(value.into()));
+        insert_theme_value(map, key.to_string(), Value::String(value.into()));
     }
 }
 
-fn theme_variables_map(config: &MermaidConfig) -> Map<String, Value> {
+#[cfg(test)]
+fn theme_variables_map(config: &crate::MermaidConfig) -> Map<String, Value> {
     match config.get("themeVariables") {
-        Some(Value::Object(m)) => m.clone(),
+        Some(Value::Object(map)) => clone_theme_map(map),
         _ => Map::new(),
     }
 }
@@ -420,7 +502,7 @@ fn restore_theme_overrides(base: &Map<String, Value>, changes: Value) -> Map<Str
         changes.is_empty(),
         "unknown generated theme override fields"
     );
-    let mut restored = base.clone();
+    let mut restored = clone_theme_map(base);
     for key in removals {
         let key = key.as_str().expect("generated theme removal is a string");
         assert!(
@@ -480,13 +562,13 @@ fn merge_theme_variable_defaults(target: &mut Map<String, Value>, defaults: &Map
                 merge_theme_variable_defaults(target_map, default_map);
             }
             (Some(Value::Null), _) => {
-                target.insert(key.clone(), default_value.clone());
+                insert_theme_value(target, key.clone(), clone_theme_value(default_value));
             }
             (Some(Value::String(current)), _) if current.trim().is_empty() => {
-                target.insert(key.clone(), default_value.clone());
+                insert_theme_value(target, key.clone(), clone_theme_value(default_value));
             }
             (None, _) => {
-                target.insert(key.clone(), default_value.clone());
+                insert_theme_value(target, key.clone(), clone_theme_value(default_value));
             }
             _ => {}
         }
@@ -515,11 +597,11 @@ const XYCHART_TEXT_COLOR_KEYS: &[&str] = &[
 ];
 
 fn apply_quadrant_theme_defaults(
-    tv: &mut Map<String, Value>,
+    tv: &mut ThemeState<'_>,
     fill_base: &str,
     text_base: &str,
     border_base: &str,
-) -> Result<(), ColorError> {
+) -> ThemeResult<()> {
     set_string_if_missing(tv, "quadrant1Fill", fill_base);
     for (key, adjustment) in [
         ("quadrant2Fill", 5.0),
@@ -555,7 +637,7 @@ fn apply_quadrant_theme_defaults(
     // Upstream omits the amount argument. Khroma therefore preserves the hue and saturation but
     // serializes the lightness as NaN. Evaluate this even when the point color is explicit: the
     // JavaScript expression computes it during updateColors() before replaying explicit values.
-    let quadrant1_fill = required_color(tv, "quadrant1Fill")?;
+    let quadrant1_fill = tv.required_color("quadrant1Fill")?;
     let point_fill = if theme_color::is_dark(&quadrant1_fill)? {
         theme_color::lighten(&quadrant1_fill, f64::NAN)?
     } else {
@@ -645,13 +727,13 @@ const THEME_SCALE_LABEL_KEYS: [&str; 12] = [
     "cScaleLabel11",
 ];
 fn validate_explicit_git_transforms(
-    tv: &Map<String, Value>,
+    tv: &ThemeState<'_>,
     explicit: &Map<String, Value>,
     transform: ColorTransform,
-) -> Result<(), ColorError> {
+) -> ThemeResult<()> {
     for key in THEME_GIT_KEYS.iter().copied() {
         if explicit.contains_key(key) {
-            transform.apply(&required_color(tv, key)?)?;
+            transform.apply(&tv.required_color(key)?)?;
         }
     }
     Ok(())
@@ -660,26 +742,48 @@ fn validate_explicit_git_transforms(
 pub(crate) fn apply_theme_defaults(
     config: &mut SourcePresentationConfig,
 ) -> Result<(), ThemeResolutionError> {
+    apply_theme_defaults_controlled(config, &OperationControl::new())
+        .expect("a private operation control cannot be cancelled")
+}
+
+pub(crate) fn apply_theme_defaults_controlled(
+    config: &mut SourcePresentationConfig,
+    control: &OperationControl,
+) -> OperationControlResult<Result<(), ThemeResolutionError>> {
     let requested = config.get_str("theme").unwrap_or("default");
     // Mermaid's raw configuration runtime falls back to `default` for unknown strings. Typed
     // Merman theme APIs use `MermaidThemeId::parse` and never enter this compatibility branch.
     let theme = MermaidThemeId::parse(requested).unwrap_or_default();
-    let raw = theme_variables_map(config.as_config());
-    let resolved = ThemeProgram::resolve(theme).resolve_variables(raw)?;
-    config.set_computed_value("themeVariables", Value::Object(resolved));
-    Ok(())
+    let raw = config.get("themeVariables").and_then(Value::as_object);
+    let resolved = ThemeProgram::resolve(theme).resolve_variables_controlled(raw, control)?;
+    Ok(resolved.map(|resolved| {
+        config.set_computed_value("themeVariables", Value::Object(resolved.into_map()));
+    }))
 }
 
+#[cfg(test)]
 pub(crate) fn materialize_selected_theme(
-    mut effective_config: SourcePresentationConfig,
+    effective_config: SourcePresentationConfig,
     selected_theme: MermaidThemeId,
 ) -> Result<SourcePresentationConfig, ThemeResolutionError> {
+    materialize_selected_theme_controlled(
+        effective_config,
+        selected_theme,
+        &OperationControl::new(),
+    )
+    .expect("a private operation control cannot be cancelled")
+}
+
+pub(crate) fn materialize_selected_theme_controlled(
+    mut effective_config: SourcePresentationConfig,
+    selected_theme: MermaidThemeId,
+    control: &OperationControl,
+) -> OperationControlResult<Result<SourcePresentationConfig, ThemeResolutionError>> {
     #[cfg(test)]
     crate::config::record_config_work(|work| work.selected_theme_materializations += 1);
     effective_config
         .set_computed_value("theme", Value::String(selected_theme.as_str().to_string()));
-    apply_theme_defaults(&mut effective_config)?;
-    Ok(effective_config)
+    Ok(apply_theme_defaults_controlled(&mut effective_config, control)?.map(|()| effective_config))
 }
 
 #[cfg(test)]
