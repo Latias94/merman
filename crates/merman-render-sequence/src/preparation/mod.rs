@@ -5,7 +5,7 @@ use crate::frame::{
 use crate::model::{SequenceDiagramLayout, SequenceParticipantBoxLayout, SequenceTextLayout};
 use merman_model::OperationPhase;
 use merman_model::families::sequence::{
-    SequenceControlKind, SequenceDiagramModel, SequenceMessage,
+    SequenceControlKind, SequenceControlRole, SequenceDiagramModel, SequenceMessage,
 };
 use merman_model::presentation::PresentationConfig;
 #[cfg(test)]
@@ -250,6 +250,7 @@ impl SequencePreparedArtifact {
 struct SequenceLayoutWorkShape {
     actors: usize,
     messages: usize,
+    block_transitions: usize,
     boxes: usize,
     box_memberships: usize,
     popup_links: usize,
@@ -272,6 +273,7 @@ impl SequenceLayoutWorkShape {
                 self.messages
                     .checked_mul(SEQUENCE_MESSAGE_LAYOUT_WORK_UNITS)?,
             )?
+            .checked_add(self.block_transitions)?
             .checked_add(self.boxes.checked_mul(SEQUENCE_BOX_LAYOUT_WORK_UNITS)?)?
             .checked_add(
                 self.box_memberships
@@ -313,12 +315,13 @@ fn sequence_message_text_work_units(message: &SequenceMessage) -> Option<usize> 
     sequence_label_text_work_units(message.message_text().len(), message.wrap)
 }
 
-fn sequence_text_work_units_controlled(
+fn sequence_label_and_block_work_controlled(
     model: &SequenceDiagramModel,
     diagram_title: Option<&str>,
     checkpoints: SequenceLayoutCheckpoints<'_>,
-) -> Result<Option<usize>> {
+) -> Result<Option<(usize, usize)>> {
     let mut work_units = 0usize;
+    let mut block_transitions = 0usize;
     let mut label_index = 0usize;
     let mut include = |label_work: Option<usize>| -> Result<bool> {
         checkpoints.checkpoint_loop(label_index)?;
@@ -355,6 +358,14 @@ fn sequence_text_work_units_controlled(
         }
     }
     for message in &model.messages {
+        if message.control_semantics().is_some_and(|semantics| {
+            matches!(
+                semantics.role,
+                SequenceControlRole::Start | SequenceControlRole::End
+            )
+        }) {
+            block_transitions += 1;
+        }
         if !include(sequence_message_text_work_units(message))? {
             return Ok(None);
         }
@@ -373,7 +384,7 @@ fn sequence_text_work_units_controlled(
     }
 
     checkpoints.checkpoint()?;
-    Ok(Some(work_units))
+    Ok(Some((work_units, block_transitions)))
 }
 
 #[cfg(test)]
@@ -417,7 +428,8 @@ fn sequence_layout_work_units_controlled(
     }
     checkpoints.checkpoint()?;
 
-    let Some(text_work) = sequence_text_work_units_controlled(model, diagram_title, checkpoints)?
+    let Some((text_work, block_transitions)) =
+        sequence_label_and_block_work_controlled(model, diagram_title, checkpoints)?
     else {
         return Ok(None);
     };
@@ -425,6 +437,7 @@ fn sequence_layout_work_units_controlled(
     Ok(SequenceLayoutWorkShape {
         actors: model.actor_order.len(),
         messages: model.messages.len(),
+        block_transitions,
         boxes: model.boxes.len(),
         box_memberships,
         popup_links,
@@ -867,6 +880,7 @@ mod test_support {
 
 #[cfg(test)]
 mod resource_tests {
+    use super::orchestration::FRAME_HORIZONTAL_VISITS;
     use super::test_support::presentation_config;
     use super::{
         SEQUENCE_MESSAGE_LAYOUT_WORK_UNITS, SequenceLayoutWorkShape,
@@ -945,27 +959,112 @@ mod resource_tests {
 
     #[test]
     fn nested_sequence_frames_have_linear_layout_work() {
-        let flat = sequence_model("sequenceDiagram\nA->>B: hi\n");
-        let nested =
-            sequence_model("sequenceDiagram\nloop outer\nloop inner\nA->>B: hi\nend\nend\n");
-        let flat_text_work = flat
-            .messages
-            .iter()
-            .map(|message| sequence_message_text_work_units(message).unwrap())
-            .sum::<usize>();
-        let nested_text_work = nested
-            .messages
-            .iter()
-            .map(|message| sequence_message_text_work_units(message).unwrap())
-            .sum::<usize>();
+        const DEPTH: usize = 200;
+        const MESSAGES: usize = 2_000;
+        let signals = "A->>B: hi\n".repeat(MESSAGES);
+        let flat = sequence_model(&format!("sequenceDiagram\n{signals}"));
+        let flat_work = sequence_layout_work_units(&flat).unwrap();
+        let expected = flat_work
+            + DEPTH
+                * (2 * (SEQUENCE_MESSAGE_LAYOUT_WORK_UNITS + 1)
+                    + sequence_label_text_work_units("[nested]".len(), true).unwrap());
+        for (margin, opens, bottom) in [
+            (10.0, "loop nested\n".repeat(DEPTH), signals),
+            (
+                1e-20,
+                "loop nested\nA->>B: hi\n".repeat(DEPTH),
+                "A->>B: hi\n".repeat(MESSAGES - DEPTH),
+            ),
+        ] {
+            let nested = sequence_model(&format!(
+                "sequenceDiagram\n{opens}{bottom}{}",
+                "end\n".repeat(DEPTH)
+            ));
+            assert_eq!(nested.messages.len(), MESSAGES + 2 * DEPTH);
+            assert_eq!(sequence_layout_work_units(&nested), Some(expected));
 
-        assert_eq!(
-            sequence_layout_work_units(&nested).unwrap()
-                - sequence_layout_work_units(&flat).unwrap(),
-            (nested.messages.len() - flat.messages.len()) * SEQUENCE_MESSAGE_LAYOUT_WORK_UNITS
-                + nested_text_work
-                - flat_text_work
+            let config = presentation_config(json!({"sequence": {"boxMargin": margin}}));
+            let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, expected)
+                .unwrap();
+            let meter = Arc::new(OperationWorkMeter::new(policy));
+            FRAME_HORIZONTAL_VISITS.set(0);
+            let prepared = prepare_sequence_diagram_typed_with_title_and_work_meter(
+                &nested,
+                None,
+                &config,
+                None,
+                &DeterministicTextMeasurer::default(),
+                None,
+                Arc::clone(&meter),
+            )
+            .unwrap();
+            assert_eq!(meter.used(), expected);
+            assert_eq!(
+                FRAME_HORIZONTAL_VISITS.get(),
+                MESSAGES + DEPTH + (DEPTH - 1)
+            );
+            assert_eq!(prepared.layout().frames.len(), DEPTH);
+            assert_eq!(
+                prepared
+                    .layout()
+                    .edges
+                    .iter()
+                    .filter(|edge| edge.id.starts_with("msg-"))
+                    .count(),
+                MESSAGES,
+            );
+        }
+    }
+
+    #[test]
+    fn interleaved_typed_rect_close_preserves_legacy_frame_geometry_and_charges_visits() {
+        let mut model = sequence_model(
+            "sequenceDiagram\nloop Outer\nNote over A: note\nrect rgb(220,221,222)\nend\nend\n",
         );
+        let count = model.messages.len();
+        assert_eq!(count, 5);
+        model.messages.swap(count - 2, count - 1);
+        let base_work = sequence_layout_work_units(&model).unwrap();
+        let config = presentation_config(json!({}));
+        for limit in [base_work, base_work + 1] {
+            let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, limit)
+                .unwrap();
+            let meter = Arc::new(OperationWorkMeter::new(policy));
+            let result = prepare_sequence_diagram_typed_with_title_and_work_meter(
+                &model,
+                None,
+                &config,
+                None,
+                &DeterministicTextMeasurer::default(),
+                None,
+                Arc::clone(&meter),
+            );
+            if limit == base_work {
+                let Error::ResourceLimitExceeded(error) = result.unwrap_err() else {
+                    panic!("expected a legacy frame visit to exceed the budget");
+                };
+                assert_eq!(error.actual, base_work + 1);
+                assert_eq!(meter.used(), base_work);
+            } else {
+                let prepared = result.unwrap();
+                let [frame] = prepared.layout().frames.as_slice() else {
+                    panic!("expected one surviving control frame");
+                };
+                let note = prepared
+                    .layout()
+                    .nodes
+                    .iter()
+                    .find(|node| node.id.starts_with("note-"))
+                    .unwrap();
+                let left = note.x - note.width / 2.0;
+                let right = note.x + note.width / 2.0;
+                assert_eq!(frame.x, left - 10.0);
+                assert_eq!(frame.width, (right + 10.0) - (left - 10.0));
+                assert_eq!(meter.used(), base_work + 1);
+            }
+        }
     }
 
     #[test]
@@ -1221,6 +1320,7 @@ mod resource_tests {
                 SequenceLayoutWorkShape {
                     actors,
                     messages: 0,
+                    block_transitions: 0,
                     boxes: 0,
                     box_memberships: 0,
                     popup_links: 0,
@@ -1234,6 +1334,7 @@ mod resource_tests {
         let one_membership = SequenceLayoutWorkShape {
             actors: 2,
             messages: 0,
+            block_transitions: 0,
             boxes: 1,
             box_memberships: 1,
             popup_links: 0,
@@ -1244,6 +1345,7 @@ mod resource_tests {
         let many_memberships = SequenceLayoutWorkShape {
             actors: 2,
             messages: 0,
+            block_transitions: 0,
             boxes: 1,
             box_memberships: 65,
             popup_links: 0,
@@ -1259,6 +1361,7 @@ mod resource_tests {
         let popup_links = SequenceLayoutWorkShape {
             actors: 1,
             messages: 0,
+            block_transitions: 0,
             boxes: 0,
             box_memberships: 0,
             popup_links: 32,
@@ -1279,6 +1382,7 @@ mod resource_tests {
             SequenceLayoutWorkShape {
                 actors: usize::MAX,
                 messages: 0,
+                block_transitions: 0,
                 boxes: 0,
                 box_memberships: 0,
                 popup_links: 0,
