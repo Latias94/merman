@@ -1,5 +1,5 @@
 use crate::layout_config::FlowchartLayoutSettings;
-use crate::projection::{FlowchartEdgeKey, FlowchartRenderModelRef};
+use crate::projection::{FlowchartEdgeKey, FlowchartRenderModelRef, ProjectedFlowchartEdge};
 use merman_layout_elk as elk;
 use merman_model::families::flowchart::{FlowSubgraph, FlowchartModel};
 use merman_render_core::elk_adapter::{
@@ -32,6 +32,52 @@ pub fn project_layout(
     layout: elk::LayoutResult,
     mut work_control: Option<&mut OperationLayoutWorkControl>,
 ) -> Result<FlowchartElkProjection> {
+    let source_index_work = checked_adapter_add(
+        &work_control,
+        checked_adapter_add(&work_control, graph.nodes.len(), graph.edges.len())?,
+        model.nodes.len(),
+    )?;
+    charge_adapter_work(&mut work_control, source_index_work)?;
+    let occurrences: Vec<_> = model.projected_edges().collect();
+    project_layout_inner(
+        model,
+        settings,
+        graph,
+        &occurrences,
+        layout,
+        work_control,
+        false,
+    )
+}
+
+pub(super) fn project_layout_with_occurrences(
+    model: FlowchartRenderModelRef<'_>,
+    settings: FlowchartLayoutSettings,
+    graph: &elk::Graph,
+    projected_edges: &[(FlowchartEdgeKey, ProjectedFlowchartEdge<'_>)],
+    layout: elk::LayoutResult,
+    work_control: Option<&mut OperationLayoutWorkControl>,
+) -> Result<FlowchartElkProjection> {
+    project_layout_inner(
+        model,
+        settings,
+        graph,
+        projected_edges,
+        layout,
+        work_control,
+        true,
+    )
+}
+
+fn project_layout_inner(
+    model: FlowchartRenderModelRef<'_>,
+    settings: FlowchartLayoutSettings,
+    graph: &elk::Graph,
+    projected_edges: &[(FlowchartEdgeKey, ProjectedFlowchartEdge<'_>)],
+    layout: elk::LayoutResult,
+    mut work_control: Option<&mut OperationLayoutWorkControl>,
+    charge_source_index: bool,
+) -> Result<FlowchartElkProjection> {
     let FlowchartLayoutSettings {
         cluster_padding,
         title_margin_top,
@@ -39,18 +85,19 @@ pub fn project_layout(
         ..
     } = settings;
 
-    let source_index_work = checked_adapter_add(
-        &work_control,
-        checked_adapter_add(&work_control, graph.nodes.len(), graph.edges.len())?,
-        model.nodes.len(),
-    )?;
-    charge_adapter_work(&mut work_control, source_index_work)?;
+    if charge_source_index {
+        let source_index_work = checked_adapter_add(
+            &work_control,
+            checked_adapter_add(&work_control, graph.nodes.len(), graph.edges.len())?,
+            model.nodes.len(),
+        )?;
+        charge_adapter_work(&mut work_control, source_index_work)?;
+    }
     let source_node_by_id: HashMap<&str, &elk::Node> = graph
         .nodes
         .iter()
         .map(|node| (node.id.as_str(), node))
         .collect();
-    let projected_edges = model.projected_edges().collect::<Vec<_>>();
     if graph.edges.len() != projected_edges.len() {
         return Err(Error::InvalidModel {
             message: format!(
@@ -61,7 +108,7 @@ pub fn project_layout(
         });
     }
     let mut source_edge_by_transport_id = HashMap::with_capacity(graph.edges.len());
-    for (edge, (owner, projected)) in graph.edges.iter().zip(&projected_edges) {
+    for (edge, (owner, projected)) in graph.edges.iter().zip(projected_edges) {
         let semantic_index = owner.semantic_index();
         if edge.source != projected.from || edge.target != projected.to {
             return Err(Error::InvalidModel {
@@ -245,24 +292,6 @@ pub fn project_layout(
                 message: format!("ELK layout returned unknown edge {}", edge.id),
             });
         };
-        let Some(semantic_edge) = model.edges.get(owner.semantic_index()) else {
-            return Err(Error::InvalidModel {
-                message: format!(
-                    "ELK layout edge {} references missing semantic owner {}",
-                    edge.id,
-                    owner.semantic_index()
-                ),
-            });
-        };
-        if source.source != projected_edge.from || source.target != projected_edge.to {
-            return Err(Error::InvalidModel {
-                message: format!(
-                    "ELK transport edge {} endpoints do not match semantic owner {}",
-                    edge.id,
-                    owner.semantic_index()
-                ),
-            });
-        }
         let points = edge
             .points
             .into_iter()
@@ -278,7 +307,7 @@ pub fn project_layout(
                 .or_else(|| edge_label_position(&points, source_label))
         });
         out_edges.push(LayoutEdge {
-            id: semantic_edge.id.clone(),
+            id: projected_edge.semantic.id.clone(),
             from: projected_edge.from.to_owned(),
             to: projected_edge.to.to_owned(),
             from_cluster: endpoint_cluster(projected_edge.from, &layout_node_by_id),

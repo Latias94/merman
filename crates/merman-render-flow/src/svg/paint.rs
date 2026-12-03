@@ -540,47 +540,37 @@ pub fn prepare_edge_routes(
     render_edges: &[FlowchartRenderEdge<'_>],
     hierarchy: &FlowchartHierarchyPlan<'_>,
     measure_neo_length: bool,
-) -> Result<FxHashMap<crate::projection::FlowchartEdgeKey, FlowchartEdgePathCacheEntry>> {
+) -> Result<FlowchartEdgePathCache> {
     let phase = edge_paint_phase(ctx);
     ctx.work_meter.charge_work(render_edges.len(), phase)?;
-    let mut cache = FxHashMap::default();
-    cache
-        .try_reserve(render_edges.len())
-        .map_err(|_| Error::LayoutAllocationFailed {
-            backend: "flowchart SVG",
-        })?;
+    let mut cache = FlowchartEdgePathCache::new(&ctx.edge_slots, render_edges.len())?;
     let mut scratch = FlowchartEdgeDataPointsScratch::default();
     if ctx.uses_elk_adapter_dom {
         for (request, offsets, route) in
             prepare_elk_clipped_routes(ctx, render_edges, hierarchy, &mut scratch)?
         {
             if let Some(geom) = edge_geom::finish_edge_route(request, route, &mut scratch, false) {
-                cache.insert(
-                    request.key,
-                    FlowchartEdgePathCacheEntry {
-                        origin_x: offsets.origin_x,
-                        origin_y: offsets.origin_y,
-                        abs_top_transform: offsets.abs_top_transform,
-                        geom,
-                    },
-                );
+                let geometry = cache.arena.append(geom)?;
+                cache.insert(request.key, offsets, geometry);
             }
         }
     } else {
         for edge in render_edges {
             let (request, offsets) = charged_edge_route_request(ctx, edge.as_ref(), hierarchy)?;
+            #[cfg(feature = "canonical-edge-paint")]
+            if let FlowchartSvgRoute::CanonicalAxis(axis) = ctx.layout.route_contract {
+                if let Some(geometry) =
+                    edge_geom::paint_canonical_into(request, axis, &mut scratch, &mut cache.arena)?
+                {
+                    cache.insert(request.key, offsets, geometry);
+                }
+                continue;
+            }
             if let Some(geom) =
                 flowchart_compute_edge_path_geom(request, &mut scratch, measure_neo_length)?
             {
-                cache.insert(
-                    request.key,
-                    FlowchartEdgePathCacheEntry {
-                        origin_x: offsets.origin_x,
-                        origin_y: offsets.origin_y,
-                        abs_top_transform: offsets.abs_top_transform,
-                        geom,
-                    },
-                );
+                let geometry = cache.arena.append(geom)?;
+                cache.insert(request.key, offsets, geometry);
             }
         }
     }
@@ -658,7 +648,7 @@ pub(super) fn paints_rough_edges_first(
 pub(super) fn prepare_rough_edge_paths(
     ctx: &FlowchartRenderCtx<'_>,
     edges: &[super::render_input::FlowchartRenderEdgeRef<'_>],
-    cache: &mut FxHashMap<crate::projection::FlowchartEdgeKey, FlowchartEdgePathCacheEntry>,
+    cache: &mut FlowchartEdgePathCache,
 ) -> Result<Option<Bounds>> {
     let hand_drawn = ctx.compatibility.look.is_hand_drawn();
     let theme_sketch = uses_theme_sketch(ctx);
@@ -671,7 +661,7 @@ pub(super) fn prepare_rough_edge_paths(
         if !hand_drawn && has_authored_curve(ctx, edge.key) {
             continue;
         }
-        let Some(entry) = cache.get_mut(&edge.key) else {
+        let Some(entry) = cache.get(&edge.key) else {
             continue;
         };
         if (entry.geom.line_hop_applied && (canonical || !theme_sketch))
@@ -697,15 +687,8 @@ pub(super) fn prepare_rough_edge_paths(
             } else {
                 merman_render_core::rough_svg::constrained_rough_edge_with_short_shaft_split
             };
-            let (path, shaft) = paint_shaft(&entry.geom.d, markers, ctx.work_meter, &randomness)?;
+            let (path, shaft) = paint_shaft(entry.geom.d, markers, ctx.work_meter, &randomness)?;
             let bounds = kurbo::Shape::bounding_box(&shaft);
-            entry.geom.pb = Some(path_bounds::SvgPathBounds {
-                min_x: bounds.x0,
-                min_y: bounds.y0,
-                max_x: bounds.x1,
-                max_y: bounds.y1,
-            });
-            entry.geom.emitted_d_for_label = Some(path);
             let outset = ctx
                 .edge_style_plan
                 .stroke_outset_for(edge.key)?
@@ -719,15 +702,26 @@ pub(super) fn prepare_rough_edge_paths(
                 },
                 outset,
             )?;
+            let details = cache.details_mut(edge.key).expect("present occurrence");
+            details.pb = Some(path_bounds::SvgPathBounds {
+                min_x: bounds.x0,
+                min_y: bounds.y0,
+                max_x: bounds.x1,
+                max_y: bounds.y1,
+            });
+            details.emitted_d_for_label = Some(path);
             continue;
         }
-        entry.geom.emitted_d_for_label =
-            render::node::roughjs::roughjs_hand_drawn_stroke_path_for_svg_path(
-                &entry.geom.d,
-                0.3,
-                ctx.work_meter,
-                &ctx.hand_drawn_seed,
-            );
+        let path = render::node::roughjs::roughjs_hand_drawn_stroke_path_for_svg_path(
+            entry.geom.d,
+            0.3,
+            ctx.work_meter,
+            &ctx.hand_drawn_seed,
+        );
+        cache
+            .details_mut(edge.key)
+            .expect("present occurrence")
+            .emitted_d_for_label = path;
     }
     Ok(viewport.into_bounds())
 }
@@ -770,7 +764,7 @@ impl FlowchartEdgeLabels {
     pub fn prepare(
         ctx: &FlowchartRenderCtx<'_>,
         hierarchy: &FlowchartHierarchyPlan<'_>,
-        cache: &FxHashMap<crate::projection::FlowchartEdgeKey, FlowchartEdgePathCacheEntry>,
+        cache: &FlowchartEdgePathCache,
     ) -> Result<Self> {
         let mut result = Self {
             positions: FxHashMap::default(),
@@ -795,7 +789,7 @@ impl FlowchartEdgeLabels {
         &mut self,
         ctx: &FlowchartRenderCtx<'_>,
         hierarchy: &FlowchartHierarchyPlan<'_>,
-        cache: &FxHashMap<crate::projection::FlowchartEdgeKey, FlowchartEdgePathCacheEntry>,
+        cache: &FlowchartEdgePathCache,
         edges: &[super::render_input::FlowchartRenderEdgeRef<'_>],
     ) -> Result<()> {
         ctx.work_meter.charge(edges.len())?;
@@ -929,7 +923,7 @@ fn fallback_label_position(
 pub fn prepare_query_rough_paths(
     ctx: &FlowchartRenderCtx<'_>,
     hierarchy: &FlowchartHierarchyPlan<'_>,
-    routes: &mut FxHashMap<crate::projection::FlowchartEdgeKey, FlowchartEdgePathCacheEntry>,
+    routes: &mut FlowchartEdgePathCache,
     labels: &FlowchartEdgeLabels,
     services: &FlowchartSvgServices<'_>,
 ) -> Result<bool> {

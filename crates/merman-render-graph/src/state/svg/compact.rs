@@ -97,6 +97,7 @@ pub fn with_native_compact_scene<T>(
     let mut scratch = StateEdgePathScratch::default();
     let mut details = StateRenderDetails::default();
     let mut out = StructuralSvg;
+    let mut elk_bounds = None;
     for &pass in state_render_passes(&ctx) {
         render_state_roots(
             &mut out,
@@ -106,6 +107,7 @@ pub fn with_native_compact_scene<T>(
             options.timing,
             &mut details,
             &mut viewport,
+            &mut elk_bounds,
             &mut scratch,
             pass,
         )?;

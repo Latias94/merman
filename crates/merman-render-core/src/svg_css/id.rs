@@ -98,6 +98,12 @@ impl<'a> SvgId<'a> {
         self.projection = Some(projection);
         self
     }
+
+    pub(crate) fn admit_occurrence(self) -> Option<&'a str> {
+        self.projection
+            .is_none_or(|projection| projection.admit(self.value.len()))
+            .then_some(self.value)
+    }
 }
 
 impl fmt::Debug for SvgId<'_> {
@@ -111,12 +117,8 @@ impl fmt::Debug for SvgId<'_> {
 
 impl fmt::Display for SvgId<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(projection) = self.projection
-            && !projection.admit(self.value.len())
-        {
-            return Ok(());
-        }
-        formatter.write_str(self.value)
+        self.admit_occurrence()
+            .map_or(Ok(()), |value| formatter.write_str(value))
     }
 }
 

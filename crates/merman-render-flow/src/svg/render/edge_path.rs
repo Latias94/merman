@@ -19,7 +19,7 @@ pub(in crate::svg) fn render_flowchart_edge_path(
     origin_x: f64,
     origin_y: f64,
     scratch: &mut FlowchartEdgeDataPointsScratch,
-    edge_cache: &FxHashMap<crate::projection::FlowchartEdgeKey, FlowchartEdgePathCacheEntry>,
+    edge_cache: &FlowchartEdgePathCache,
 ) -> merman_render_core::Result<()> {
     let key = edge_ref.key;
     let edge = edge_ref.edge;
@@ -41,7 +41,7 @@ pub(in crate::svg) fn render_flowchart_edge_path(
     let cached_geom = edge_cache
         .get(&key)
         .filter(|c| (c.origin_x - origin_x).abs() <= 1e-9 && (c.origin_y - origin_y).abs() <= 1e-9)
-        .map(|c| &c.geom);
+        .map(|c| c.geom);
 
     // Trace collection recomputes the geometry before graph-wide postprocessing for diagnostics, but the emitted SVG
     // must still consume the post-processed cache. Enabling diagnostics must not alter rendering.
@@ -73,7 +73,7 @@ pub(in crate::svg) fn render_flowchart_edge_path(
         let Some(g) = owned_geom.as_ref() else {
             return Ok(());
         };
-        g
+        g.as_ref()
     };
     #[cfg(any(feature = "layout-grid", feature = "layout-layered"))]
     let after_paint_d = geom.after_paint_d.as_deref();
@@ -82,9 +82,9 @@ pub(in crate::svg) fn render_flowchart_edge_path(
     terminal.append_with_route_overrides(
         out,
         FlowchartEdgeSvgGeometry {
-            d: &geom.d,
+            d: geom.d,
             emitted_d_for_label: geom.emitted_d_for_label.as_deref(),
-            data_points: &geom.data_points,
+            data_points: geom.data_points,
             neo_length: geom.neo_length,
             pre_hop_dash_mask_length: geom.pre_hop_dash_mask_length,
             line_hop_applied: geom.line_hop_applied,

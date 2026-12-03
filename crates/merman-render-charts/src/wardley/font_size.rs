@@ -83,8 +83,8 @@ impl WardleyFontSize {
 }
 
 impl WardleyFontSizes {
-    pub(super) fn from_config(config: &Value) -> Self {
-        let config = &config["wardley-beta"];
+    pub(super) fn from_config(config: &PresentationConfig) -> Self {
+        let config = config.get("wardley-beta").unwrap_or(&Value::Null);
         let axis = config.get("axisFontSize").filter(|value| !value.is_null());
         let label = config.get("labelFontSize").filter(|value| !value.is_null());
         let axis_number = match axis {

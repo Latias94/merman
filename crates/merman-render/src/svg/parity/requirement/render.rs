@@ -128,8 +128,7 @@ pub(crate) fn render_requirement_diagram_svg_model(
 ) -> Result<root_svg::RootedSvg> {
     let diagram_id = options.diagram_id_or("requirement");
     let work_meter = options.work_meter();
-    let configured_seed =
-        graph::RequirementConfigView::new(sanitize_config.as_value()).hand_drawn_seed();
+    let configured_seed = graph::RequirementConfigView::new(sanitize_config).hand_drawn_seed();
     let randomness = options.rough_randomness(configured_seed, "render.requirement.roughjs");
     #[cfg(feature = "layout-shoal")]
     let canonical_routes = prepared.canonical_routes().map(|routes| {

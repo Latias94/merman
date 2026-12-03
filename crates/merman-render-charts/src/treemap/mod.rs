@@ -41,12 +41,7 @@ pub fn prepare_treemap_diagram(
     fallback_c_scale: &[&'static str; 12],
     work: &Arc<OperationWorkMeter>,
 ) -> Result<(TreemapDiagramLayout, TreemapStyle)> {
-    let layout = layout_treemap_diagram_typed_with_work_meter(
-        model,
-        title,
-        config.as_value(),
-        work.as_ref(),
-    )?;
+    let layout = layout_treemap_diagram_typed_with_work_meter(model, title, config, work.as_ref())?;
     let style = TreemapStyle::resolve(config, &layout, native, background, fallback_c_scale, work)?;
     Ok((layout, style))
 }

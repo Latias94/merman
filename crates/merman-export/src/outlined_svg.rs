@@ -295,7 +295,10 @@ pub fn svg_to_outlined_svg(
     svg: &ResvgCompatibleSvg,
     options: &OutlinedSvgOptions,
 ) -> Result<String> {
-    prepare_outlined_svg_controlled(svg, options, OperationControl::new())?.encode()
+    let control = OperationControl::new();
+    run_recursive_svg_backend(&control, |control| {
+        prepare_outlined_svg_controlled(svg, options, control.clone())?.encode()
+    })
 }
 
 #[cfg(test)]

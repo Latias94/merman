@@ -3,6 +3,7 @@ use crate::dagre::{
     charge_edge_endpoint_insertions, child_id_snapshot_work_upper_bound, copy_cluster,
     extract_descendants, flowchart_find_non_cluster_child, remove_node_work_upper_bound,
 };
+use dugong::graphlib::EdgeKey;
 use merman_model::families::flowchart::{FlowEdgeMarker, FlowEdgeStroke, FlowEdgeVisibility};
 use merman_model::{CancelReason, OperationControl, OperationPhase};
 use merman_render_core::resources::{RenderResourcePolicy, ResourceLimitId};
@@ -578,7 +579,7 @@ fn flowchart_third_self_loop_segment_uses_mermaid_11_16_graph_key() {
     };
 
     assert_eq!(
-        flowchart_layout_edge_key(&edge, Some(&meta)),
+        flowchart_layout_edge_key(&edge, Some(&meta)).as_ref(),
         "A-cyclic-special-2"
     );
 }

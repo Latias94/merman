@@ -10,8 +10,10 @@ use merman_render_core::svg_output::cutout::{self, CaptionCutouts};
 use merman_render_core::{
     config::{ConfigLookup, config_bool},
     number_format::canonicalize_number,
+    svg_bounds::svg_path_bounds_from_d,
     svg_edge_parity::line_hops::{LineHopEdge, elk_line_hop_paths},
     svg_output::XmlTextOutput,
+    svg_scan::{SvgTagScanner, end_tag_name, extract_exact_quoted_attr, start_tag_name},
     text::{svg_text_vertical_extents_px, svg_title_bbox_vertical_extents_px},
     theme_svg::viewport::{MeasuredTitle, TitleExtents},
 };
@@ -24,6 +26,139 @@ pub(super) enum StateRenderPass {
     Foreground,
 }
 
+#[derive(Default)]
+pub(super) struct FlatElkBounds {
+    bounds: Option<Bounds>,
+    translations: Vec<(f64, f64)>,
+}
+
+impl FlatElkBounds {
+    fn include(&mut self, mut bounds: Bounds, translation: (f64, f64)) {
+        for &(x, y) in std::iter::once(&translation).chain(self.translations.iter().rev()) {
+            bounds.min_x += x;
+            bounds.max_x += x;
+            bounds.min_y += y;
+            bounds.max_y += y;
+        }
+        if ![bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y]
+            .into_iter()
+            .all(f64::is_finite)
+            || (bounds.max_x - bounds.min_x < 1e-9 && bounds.max_y - bounds.min_y < 1e-9)
+        {
+            return;
+        }
+        if let Some(current) = &mut self.bounds {
+            current.min_x = current.min_x.min(bounds.min_x);
+            current.min_y = current.min_y.min(bounds.min_y);
+            current.max_x = current.max_x.max(bounds.max_x);
+            current.max_y = current.max_y.max(bounds.max_y);
+        } else {
+            self.bounds = Some(bounds);
+        }
+    }
+
+    fn include_fragment(&mut self, fragment: &str) -> Option<()> {
+        fn number(raw: &str) -> Option<f64> {
+            raw.trim()
+                .trim_end_matches("px")
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite())
+        }
+
+        let mut scanner = SvgTagScanner::new(fragment);
+        while let Some(tag) = scanner.next_tag() {
+            let raw = tag.raw();
+            if let Some(name) = end_tag_name(raw) {
+                if matches!(name, "g" | "a") {
+                    self.translations.pop()?;
+                }
+                continue;
+            }
+            let name = start_tag_name(raw)?;
+            let attr = |key| extract_exact_quoted_attr(raw, key);
+            let coord = |key| attr(key).and_then(number).unwrap_or(0.0);
+            let translation = if let Some(transform) = attr("transform") {
+                let (x, y) = transform
+                    .strip_prefix("translate(")?
+                    .strip_suffix(')')?
+                    .split_once(',')?;
+                (number(x)?, number(y)?)
+            } else {
+                (0.0, 0.0)
+            };
+            let (x0, y0, x1, y1) = match name {
+                "g" | "a" => {
+                    if !tag.is_self_closing() {
+                        self.translations.push(translation);
+                    }
+                    continue;
+                }
+                "rect" | "foreignObject" => {
+                    if name == "foreignObject" {
+                        scanner
+                            .matching_end_with_checkpoints(tag, &mut || {
+                                Ok::<(), std::convert::Infallible>(())
+                            })
+                            .ok()??;
+                    }
+                    let (x, y) = (coord("x"), coord("y"));
+                    (x, y, x + coord("width"), y + coord("height"))
+                }
+                "circle" => {
+                    let (x, y, radius) = (coord("cx"), coord("cy"), coord("r"));
+                    (x - radius, y - radius, x + radius, y + radius)
+                }
+                "line" => (coord("x1"), coord("y1"), coord("x2"), coord("y2")),
+                "path" => {
+                    let Some(path) = attr("d").and_then(svg_path_bounds_from_d) else {
+                        continue;
+                    };
+                    (path.min_x, path.min_y, path.max_x, path.max_y)
+                }
+                "text" | "tspan" => continue,
+                _ => return None,
+            };
+            if ![x0, y0, x1, y1].into_iter().all(f64::is_finite) {
+                continue;
+            }
+            self.include(
+                Bounds {
+                    min_x: x0.min(x1),
+                    min_y: y0.min(y1),
+                    max_x: x0.max(x1),
+                    max_y: y0.max(y1),
+                },
+                translation,
+            );
+        }
+        (self.translations.is_empty() && scanner.cursor() == fragment.len()).then_some(())
+    }
+
+    fn finish(self) -> Option<Bounds> {
+        self.bounds.filter(|bounds| {
+            (bounds.max_x - bounds.min_x).is_finite() && (bounds.max_y - bounds.min_y).is_finite()
+        })
+    }
+}
+
+fn include_elk_fragment(
+    bounds: &mut Option<FlatElkBounds>,
+    out: &impl SvgOutput,
+    start: usize,
+    viewport: &mut StateViewport<'_>,
+) -> Result<()> {
+    if let Some(geometry) = bounds {
+        let fragment = &out.as_str()[start..];
+        viewport.charge_classic_fragment_scan(fragment.len())?;
+        if geometry.include_fragment(fragment).is_none() {
+            *bounds = None;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn state_render_passes(ctx: &StateRenderCtx<'_>) -> &'static [StateRenderPass] {
     if ctx.has_node_shadows {
         &[StateRenderPass::Depth, StateRenderPass::Foreground]
@@ -31,7 +166,6 @@ pub(super) fn state_render_passes(ctx: &StateRenderCtx<'_>) -> &'static [StateRe
         &[StateRenderPass::Complete]
     }
 }
-
 #[cfg(feature = "layout-shoal")]
 fn prepare_state_caption_cutouts(
     ctx: &StateRenderCtx<'_>,
@@ -111,6 +245,28 @@ mod tests {
         text::DeterministicTextMeasurer,
     };
     use serde_json::json;
+
+    #[test]
+    fn flat_elk_fragments_match_the_compatibility_scan() {
+        let fragments = [
+            r#"<g transform="translate(10000000000000000, 1)"><g transform="translate(-10000000000000000, 2)"><rect x="0.25" y="-1" width="1" height="12"/></g></g>"#,
+            r#"<g><path d="M 20 25 C 50 0 70 70 90 5"/><circle r="7"/></g>"#,
+            r#"<g transform="translate(20, 16)"><foreignObject width="10" height="9"><svg><rect width="1000" height="1000"/></svg></foreignObject></g>"#,
+            r#"<g><text><tspan>Text &amp; caption</tspan></text></g>"#,
+        ];
+        let mut bounds = FlatElkBounds::default();
+        for fragment in fragments {
+            bounds.include_fragment(fragment).unwrap();
+        }
+        let expected =
+            merman_render_core::svg_bounds::svg_emitted_bounds_from_svg(&fragments.concat());
+        assert_eq!(bounds.finish(), expected);
+        assert!(
+            FlatElkBounds::default()
+                .include_fragment(r#"<g transform="rotate(45)"><rect width="1" height="1"/></g>"#)
+                .is_none()
+        );
+    }
 
     fn render_canonical_state_without_edges(
         layout: &StateDiagramLayout,
@@ -769,6 +925,9 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
     let bounds_scan_start = out.len();
     let mut detail = StateRenderDetails::default();
     let mut viewport = StateViewport::new(ctx.work_meter, ctx.uses_native_paint());
+    let mut elk_bounds =
+        (ctx.uses_elk_adapter_dom && !viewport.is_painted() && roots.keys().all(Option::is_none))
+            .then(FlatElkBounds::default);
     let mut edge_scratch = StateEdgePathScratch::default();
     // Unthemed/Clear output keeps Mermaid's single hierarchy. Body effects split the entire
     // hierarchy, rather than just each local root, to keep nested depth behind outer labels.
@@ -781,6 +940,7 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
             timing,
             &mut detail,
             &mut viewport,
+            &mut elk_bounds,
             &mut edge_scratch,
             pass,
         )?;
@@ -798,6 +958,9 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
     let _g_viewbox = timing.section(&mut timings.viewbox);
     let classic_bounds = if viewport.is_painted() {
         None
+    } else if let Some(bounds) = elk_bounds {
+        viewport.finish_incremental_classic_bounds()?;
+        bounds.finish()
     } else {
         let _g_scan = timing.section(&mut viewbox_svg_scan);
         viewport.classic_geometry_bounds(&out.as_str()[bounds_scan_start..bounds_scan_end])?
@@ -1011,6 +1174,7 @@ pub(super) fn render_state_roots(
     timing: super::timing::RenderTiming,
     details: &mut StateRenderDetails,
     viewport: &mut StateViewport<'_>,
+    elk_bounds: &mut Option<FlatElkBounds>,
     edge_scratch: &mut StateEdgePathScratch,
     pass: StateRenderPass,
 ) -> Result<()> {
@@ -1025,6 +1189,7 @@ pub(super) fn render_state_roots(
         timing,
         details,
         viewport,
+        elk_bounds,
         edge_scratch,
         pass,
     )?);
@@ -1042,6 +1207,7 @@ pub(super) fn render_state_roots(
                 timing,
                 details,
                 viewport,
+                elk_bounds,
                 edge_scratch,
                 pass,
             )?;
@@ -1077,6 +1243,7 @@ fn open_state_root<'bucket, 'model>(
     timing: super::timing::RenderTiming,
     details: &mut StateRenderDetails,
     viewport: &mut StateViewport<'_>,
+    elk_bounds: &mut Option<FlatElkBounds>,
     edge_scratch: &mut StateEdgePathScratch,
     pass: StateRenderPass,
 ) -> Result<StateRootFrame<'bucket, 'model>> {
@@ -1141,6 +1308,7 @@ fn open_state_root<'bucket, 'model>(
     if emits_svg {
         out.push_str(r#"<g class="clusters">"#);
     }
+    let cluster_start = out.len();
     if let Some(root_id) = root {
         render_state_cluster(out, ctx, root_id, origin_x, origin_y, pass, viewport)?;
         out.checkpoint()?;
@@ -1165,6 +1333,7 @@ fn open_state_root<'bucket, 'model>(
         }
     }
     if emits_svg {
+        include_elk_fragment(elk_bounds, out, cluster_start, viewport)?;
         out.push_str("</g>");
     }
     drop(_g_clusters);
@@ -1190,6 +1359,7 @@ fn open_state_root<'bucket, 'model>(
                     .map_or(layout_edge.points.len(), Vec::len);
                 ctx.work_meter.charge(original_path_work)?;
             }
+            let edge_start = out.len();
             render_state_edge_path(
                 out,
                 ctx,
@@ -1201,6 +1371,7 @@ fn open_state_root<'bucket, 'model>(
                 ordinal,
             )?;
             ctx.work_meter.checkpoint(OperationPhase::Emit)?;
+            include_elk_fragment(elk_bounds, out, edge_start, viewport)?;
         }
         if emits_svg {
             out.push_str("</g>");
@@ -1225,8 +1396,10 @@ fn open_state_root<'bucket, 'model>(
                         .map_or(layout_edge.points.len(), Vec::len);
                     ctx.work_meter.charge(original_path_work)?;
                 }
+                let label_start = out.len();
                 render_state_edge_label(out, ctx, edge, origin_x, origin_y, viewport)?;
                 out.checkpoint()?;
+                include_elk_fragment(elk_bounds, out, label_start, viewport)?;
             }
         }
         if emits_svg {
@@ -1244,8 +1417,10 @@ fn open_state_root<'bucket, 'model>(
     } else {
         let leaf_start = timing.start();
         for &(_, id) in &contents.leaves {
+            let node_start = out.len();
             render_state_node_svg(out, ctx, id, origin_x, origin_y, timing, details, viewport)?;
             out.checkpoint()?;
+            include_elk_fragment(elk_bounds, out, node_start, viewport)?;
         }
         if let Some(s) = leaf_start {
             details.leaf_nodes += s.elapsed();

@@ -384,15 +384,15 @@ fn finish_grid_validation<T>(
 }
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-fn parse_flowchart_ast_controlled<M: FlowchartMetadata>(
-    code: &str,
+fn parse_flowchart_ast_controlled<'source, M: FlowchartMetadata>(
+    code: &'source str,
     meta: &M,
     control: &OperationControl,
-) -> OperationControlResult<Result<(FlowchartAst, FlowchartAccessibility)>> {
+) -> OperationControlResult<Result<(FlowchartAst<&'source str>, FlowchartAccessibility)>> {
     control.checkpoint()?;
     let max_edges = flowchart_max_edges(meta);
     let mut lexer = controlled_flowchart_lexer(Lexer::new(code), control);
-    let parsed = parse_flowchart(lexer.by_ref(), control, max_edges, code.len())?;
+    let parsed = parse_flowchart(lexer.borrowed_events(), control, max_edges, code.len())?;
     Ok(parsed
         .map(|ast| (ast, lexer.into_accessibility()))
         .map_err(|error| {
@@ -469,7 +469,10 @@ fn flowchart_parse_diagnostic(error: FlowchartSyntaxDiagnostic) -> (ParseDiagnos
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 #[cfg(test)]
-fn parse_flowchart_ast<M: FlowchartMetadata>(code: &str, meta: &M) -> Result<FlowchartAst> {
+fn parse_flowchart_ast<'source, M: FlowchartMetadata>(
+    code: &'source str,
+    meta: &M,
+) -> Result<FlowchartAst<&'source str>> {
     parse_flowchart_ast_controlled(code, meta, &OperationControl::new())?.map(|(ast, _)| ast)
 }
 
@@ -592,7 +595,7 @@ fn construct_flowchart_token_trace(
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn editor_facts_from_flowchart_ast(
-    ast: &FlowchartAst,
+    ast: &FlowchartAst<impl AsRef<str>>,
     control: &OperationControl,
 ) -> OperationControlResult<EditorSemanticFacts> {
     let mut facts = EditorSemanticFacts::new();
@@ -916,7 +919,7 @@ fn collect_editor_fact_from_token(
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn collect_editor_facts_from_statements(
-    ast: &FlowchartAst,
+    ast: &FlowchartAst<impl AsRef<str>>,
     #[cfg(feature = "editor-facts")] facts: &mut EditorSemanticFacts,
     control: &OperationControl,
 ) -> OperationControlResult<()> {
@@ -937,7 +940,7 @@ fn collect_editor_facts_from_statements(
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn collect_editor_facts_from_statements_with_seen_edges(
-    ast: &FlowchartAst,
+    ast: &FlowchartAst<impl AsRef<str>>,
     #[cfg(feature = "editor-facts")] facts: &mut EditorSemanticFacts,
     emitted_edge_label_spans: &mut HashSet<(usize, usize)>,
     seen_edge_ids: &mut HashSet<String>,
@@ -957,16 +960,22 @@ fn collect_editor_facts_from_statements_with_seen_edges(
                 node_groups,
                 edge_segments,
             } => {
-                for (group_index, nodes) in node_groups.iter().enumerate() {
+                let edge_segments = ast.edge_segments(edge_segments.clone());
+                let mut previous_group = None;
+                for (group_index, nodes) in ast.node_groups(node_groups.clone()).enumerate() {
                     for (index, node) in nodes.iter().enumerate() {
                         if index % 128 == 0 {
                             control.checkpoint()?;
                         }
-                        if seen_edge_ids.contains(&node.id) {
-                            if !node.classes.is_empty() && seen_entities.contains(&node.id) {
+                        let id = node.id.as_ref();
+                        let attributes = ast.node_attributes(node);
+                        if seen_edge_ids.contains(id) {
+                            if attributes.is_some_and(|attributes| !attributes.classes.is_empty())
+                                && seen_entities.contains(id)
+                            {
                                 push_flowchart_span_symbol(
                                     facts,
-                                    &node.id,
+                                    id,
                                     "flowchart node",
                                     EditorSemanticKind::Module,
                                     node.id_span,
@@ -980,15 +989,11 @@ fn collect_editor_facts_from_statements_with_seen_edges(
                         } else {
                             FlowchartNodeOccurrence::RelationEndpoint
                         };
-                        push_flowchart_node_symbol(facts, node, seen_entities, occurrence);
+                        push_flowchart_node_symbol(facts, ast, node, seen_entities, occurrence);
                     }
-                    if let Some(segment_index) = group_index.checked_sub(1)
-                        && let Some(segment) = edge_segments.get(segment_index)
-                    {
-                        for (index, edge) in segment
-                            .edges(&node_groups[segment_index], nodes)
-                            .enumerate()
-                        {
+                    if let Some(previous) = previous_group {
+                        let segment = &edge_segments[group_index - 1];
+                        for (index, edge) in segment.edges(previous, nodes).enumerate() {
                             if index % 128 == 0 {
                                 control.checkpoint()?;
                             }
@@ -1002,21 +1007,29 @@ fn collect_editor_facts_from_statements_with_seen_edges(
                             }
                         }
                     }
+                    previous_group = Some(nodes);
                 }
             }
-            Stmt::Node(node) => {
-                if !seen_edge_ids.contains(&node.id) {
+            Stmt::Node(index) => {
+                let node = ast.node(*index);
+                let id = node.id.as_ref();
+                if !seen_edge_ids.contains(id) {
                     push_flowchart_node_symbol(
                         #[cfg(feature = "editor-facts")]
                         facts,
+                        ast,
                         node,
                         seen_entities,
                         FlowchartNodeOccurrence::Definition,
                     );
-                } else if !node.classes.is_empty() && seen_entities.contains(&node.id) {
+                } else if ast
+                    .node_attributes(node)
+                    .is_some_and(|attributes| !attributes.classes.is_empty())
+                    && seen_entities.contains(id)
+                {
                     push_flowchart_span_symbol(
                         facts,
-                        &node.id,
+                        id,
                         "flowchart node",
                         EditorSemanticKind::Module,
                         node.id_span,
@@ -1037,8 +1050,9 @@ fn collect_editor_facts_from_statements_with_seen_edges(
                 target_span,
                 ..
             } => {
+                let target = target.as_ref();
                 if !seen_edge_ids.contains(target) {
-                    seen_entities.insert(target.clone());
+                    seen_entities.insert(target.to_owned());
                     push_flowchart_span_symbol(
                         #[cfg(feature = "editor-facts")]
                         facts,
@@ -1058,20 +1072,22 @@ fn collect_editor_facts_from_statements_with_seen_edges(
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
-fn push_flowchart_node_symbol(
+fn push_flowchart_node_symbol<Text: AsRef<str>>(
     #[cfg(feature = "editor-facts")] facts: &mut EditorSemanticFacts,
-    node: &NodeAction,
+    ast: &FlowchartAst<Text>,
+    node: &NodeAction<Text>,
     seen_entities: &mut HashSet<String>,
     occurrence: FlowchartNodeOccurrence,
 ) {
     if let Some(span) = node.id_span {
+        let id = node.id.as_ref();
         let role = match occurrence {
             FlowchartNodeOccurrence::Definition => {
-                seen_entities.insert(node.id.clone());
+                seen_entities.insert(id.to_owned());
                 EditorSemanticRole::Entity
             }
             FlowchartNodeOccurrence::RelationEndpoint => {
-                if seen_entities.insert(node.id.clone()) {
+                if seen_entities.insert(id.to_owned()) {
                     EditorSemanticRole::Entity
                 } else {
                     EditorSemanticRole::Reference
@@ -1081,7 +1097,7 @@ fn push_flowchart_node_symbol(
         push_flowchart_span_symbol(
             #[cfg(feature = "editor-facts")]
             facts,
-            &node.id,
+            id,
             "flowchart node",
             EditorSemanticKind::Module,
             Some(span),
@@ -1089,7 +1105,10 @@ fn push_flowchart_node_symbol(
         );
     }
 
-    if let Some(label) = &node.label {
+    if let Some(label) = ast
+        .node_attributes(node)
+        .and_then(|attributes| attributes.label.as_ref())
+    {
         push_flowchart_labeled_payload_symbol(facts, label, None, "flowchart node label");
     }
 }
@@ -2522,7 +2541,7 @@ A -->|second &lt; owner| B
         assert!(matches!(
             ast.walk().next(),
             Some(StatementEvent::Enter(Stmt::Chain { node_groups, .. }))
-                if node_groups.iter().map(Vec::len).sum::<usize>() == 256
+                if ast.node_groups(node_groups.clone()).map(<[_]>::len).sum::<usize>() == 256
         ));
 
         let control = OperationControl::new();
@@ -2544,7 +2563,10 @@ A -->|second &lt; owner| B
         else {
             panic!("expected grouped edge chain");
         };
-        assert_eq!(edge_segments[0].edge_count(), 6);
+        assert_eq!(
+            at_limit.edge_segments(edge_segments.clone())[0].edge_count(),
+            6
+        );
 
         let over_limit = parse_flowchart_ast("flowchart TD\na & b --> c & d & e & f\n", &meta)
             .expect_err("an edge group over maxEdges should fail during parsing");

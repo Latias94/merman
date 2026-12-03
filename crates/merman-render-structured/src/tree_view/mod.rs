@@ -1,8 +1,8 @@
 //! Configuration, layout, and complete SVG emission for Tree View diagrams.
 
-use merman_model::MAX_DIAGRAM_NESTING_DEPTH;
 use merman_model::families::tree_view::{TreeViewDiagramModel, TreeViewNode};
 use merman_model::presentation::PresentationConfig;
+use merman_model::{MAX_DIAGRAM_NESTING_DEPTH, ManagedJson, json::clone_value_nonrecursive};
 use merman_render_core::{
     Bounds, Error, Result,
     text::{TextMeasurer, TextStyle},
@@ -44,11 +44,33 @@ pub fn prepare_tree_view_diagram(
     native: Option<&FamilyTheme>,
     measurer: &dyn TextMeasurer,
 ) -> Result<(TreeViewDiagramLayout, TreeViewCssBinding)> {
+    let copy = |path: &[&str]| {
+        config
+            .get_path(path)
+            .map_or(Value::Null, clone_value_nonrecursive)
+    };
+    let theme_variables: Value = [
+        ("treeView", copy(&["themeVariables", "treeView"])),
+        ("fontFamily", copy(&["themeVariables", "fontFamily"])),
+        ("fontSize", copy(&["themeVariables", "fontSize"])),
+    ]
+    .into_iter()
+    .collect();
+    let family_config = ManagedJson::from_value(
+        [
+            ("treeView", copy(&["treeView"])),
+            ("themeVariables", theme_variables),
+            ("fontFamily", copy(&["fontFamily"])),
+            ("fontSize", copy(&["fontSize"])),
+        ]
+        .into_iter()
+        .collect(),
+    );
     let theme = match native {
         Some(theme) => TreeViewCssBinding::for_native(config, theme),
-        None => TreeViewCssBinding::from_config(config.as_value()),
+        None => TreeViewCssBinding::from_config(family_config.as_value()),
     };
-    let layout = layout_tree_view_diagram_typed(model, config.as_value(), &theme, measurer)?;
+    let layout = layout_tree_view_diagram_typed(model, family_config.as_value(), &theme, measurer)?;
     Ok((layout, theme))
 }
 

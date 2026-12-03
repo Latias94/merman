@@ -60,11 +60,10 @@ pub(super) fn apply(style: &mut RailroadStyle, theme: &FamilyTheme, config: &Pre
     }
 
     let typography = &theme.typography;
-    let raw = config.as_value();
     let authored_family = [
         (
             "railroad.fontFamily",
-            railroad_config_value(raw, "fontFamily"),
+            railroad_config_value(config, "fontFamily"),
         ),
         ("fontFamily", config.get("fontFamily")),
     ]
@@ -78,7 +77,7 @@ pub(super) fn apply(style: &mut RailroadStyle, theme: &FamilyTheme, config: &Pre
     style.font_size = [
         (
             "railroad.fontSize",
-            railroad_config_value(raw, "fontSize"),
+            railroad_config_value(config, "fontSize"),
             true,
         ),
         ("fontSize", config.get("fontSize"), false),
@@ -100,7 +99,7 @@ pub(super) fn apply(style: &mut RailroadStyle, theme: &FamilyTheme, config: &Pre
 
     style.terminal_radius = theme.form.radius;
     let width_is_authored = config.explicit_config_owns_path("railroad.strokeWidth")
-        && parse_number_value(railroad_config_value(raw, "strokeWidth"))
+        && parse_number_value(railroad_config_value(config, "strokeWidth"))
             .is_some_and(|width| width.is_finite() && width >= 0.0);
     if !width_is_authored {
         style.stroke_width = theme.form.stroke_width;

@@ -1,8 +1,12 @@
 //! Venn geometry, preparation, theme binding, and SVG emission.
 
-use merman_model::{families::venn::VennDiagramModel, presentation::PresentationConfig};
+use merman_model::{
+    ManagedJson, families::venn::VennDiagramModel, json::clone_value_nonrecursive,
+    presentation::PresentationConfig,
+};
 use merman_render_core::{Result, resources::OperationWorkMeter};
 use merman_theme_contract::v2::{Color, FamilyTheme};
+use serde_json::Value;
 
 mod config;
 mod layout;
@@ -38,10 +42,17 @@ pub fn prepare_venn_diagram(
     export_backdrop: Option<Color>,
     work_meter: &OperationWorkMeter,
 ) -> Result<(VennDiagramLayout, VennStyle)> {
+    let layout_config = ManagedJson::from_value(Value::Object(
+        config
+            .get("venn")
+            .into_iter()
+            .map(|section| ("venn".to_owned(), clone_value_nonrecursive(section)))
+            .collect(),
+    ));
     let layout = layout_venn_diagram_typed_with_work_meter(
         model,
         diagram_title,
-        config.as_value(),
+        layout_config.as_value(),
         native_theme::native_font_size(theme, config),
         work_meter,
     )?;

@@ -108,11 +108,9 @@ impl SiteConfigInitialization {
 fn build_default_effective_config(
     site_config: &SourcePresentationConfig,
 ) -> ResolvedSiteAppearance {
-    let mut effective_config = site_config.clone();
+    let mut effective_config = site_config.clone().with_shared_sections();
     theme::apply_theme_defaults(&mut effective_config).map_err(Arc::new)?;
-    Ok(Arc::new(SiteAppearance::from_initialized(
-        effective_config.with_shared_sections(),
-    )))
+    Ok(Arc::new(SiteAppearance::from_initialized(effective_config)))
 }
 
 pub use crate::ParseOptions;

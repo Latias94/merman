@@ -13,7 +13,7 @@ impl HierarchyIndex<'_> {
     pub(super) fn complete_flat_hierarchy_edges(
         &self,
         scope: usize,
-        arena: &[Option<ScopeLayout>],
+        arena: &[Option<ScopeLayout<'_>>],
         output: &mut flat::FlatLayout,
         work: &mut dyn WorkControl,
     ) -> Result<()> {
@@ -146,7 +146,7 @@ impl HierarchyIndex<'_> {
 
 pub(super) fn flatten_scope_layouts(
     index: &HierarchyIndex<'_>,
-    mut arena: Vec<Option<ScopeLayout>>,
+    mut arena: Vec<Option<ScopeLayout<'_>>>,
     work_control: &mut dyn WorkControl,
 ) -> Result<LayoutResult> {
     // Charge the planning scan before reading per-scope output geometry. The detailed tranche is
@@ -269,7 +269,6 @@ pub(super) fn flatten_scope_layouts(
                     .get_or_insert_with(|| vec![None; segment.count]);
                 debug_assert_eq!(entry.len(), segment.count);
                 entry[segment.order] = Some(CompoundEdgeLayoutSegment {
-                    original_edge_id: edge.id.clone(),
                     segment: segment.segment,
                     model_order: segment.model_order,
                     edge,
@@ -419,15 +418,15 @@ fn source_graph_to_layout_result_with_ordering(graph: &LGraph, order_edges: bool
 }
 
 #[derive(Debug, Default)]
-struct SourceLayoutAccumulator {
+struct SourceLayoutAccumulator<'a> {
     nodes: Vec<NodeLayout>,
-    node_ids: HashSet<String>,
+    node_ids: HashSet<&'a str>,
     edges: Vec<OrderedEdgeLayout>,
-    compound_edges: HashMap<String, Vec<CompoundEdgeLayoutSegment>>,
+    compound_edges: HashMap<&'a str, Vec<CompoundEdgeLayoutSegment>>,
     add_unnecessary_bendpoints: bool,
 }
 
-impl SourceLayoutAccumulator {
+impl SourceLayoutAccumulator<'_> {
     fn into_layout_result(mut self, order_edges: bool) -> LayoutResult {
         for segments in self.compound_edges.values_mut() {
             order_compound_layout_segments(segments);
@@ -534,10 +533,10 @@ struct OrderedEdgeLayout {
     edge: EdgeLayout,
 }
 
-fn append_source_graph_layout(
-    graph: &LGraph,
+fn append_source_graph_layout<'a>(
+    graph: &'a LGraph,
     parent_origin: LPoint,
-    result: &mut SourceLayoutAccumulator,
+    result: &mut SourceLayoutAccumulator<'a>,
 ) {
     enum Frame<'a> {
         Enter {
@@ -577,7 +576,7 @@ fn append_source_graph_layout(
             .iter()
             .filter(|node| node.kind == LNodeKind::Normal)
         {
-            result.node_ids.insert(node.id.clone());
+            result.node_ids.insert(node.id.as_str());
             result.nodes.push(NodeLayout {
                 id: node.id.clone(),
                 x: graph_origin.x + node.position.x + node.size.width / 2.0,
@@ -604,47 +603,50 @@ fn append_source_graph_layout(
     }
 }
 
-fn append_source_graph_edges(
-    graph: &LGraph,
+fn append_source_graph_edges<'a>(
+    graph: &'a LGraph,
     graph_origin: LPoint,
-    result: &mut SourceLayoutAccumulator,
+    result: &mut SourceLayoutAccumulator<'a>,
 ) {
-    let mut compound_segments_by_edge: HashMap<usize, Vec<CompoundLayoutSegment>> = HashMap::new();
+    let mut compound_segments_by_edge: HashMap<usize, Vec<CompoundLayoutSegment<'_>>> =
+        HashMap::new();
     for segment in &graph.cross_hierarchy_edges {
         compound_segments_by_edge
             .entry(segment.edge)
             .or_default()
             .push(CompoundLayoutSegment {
-                original_edge_id: segment.original_edge_id.clone(),
+                original_edge_id: segment.original_edge_id.as_str(),
                 model_order: segment.original_model_order,
                 segment: segment.segment,
             });
     }
 
     for (edge_index, edge) in graph.edges.iter().enumerate() {
+        if !graph.edge_source_attached(edge_index) || !graph.edge_target_attached(edge_index) {
+            continue;
+        }
+        let (id, source_node_id, target_node_id) = graph.edge_original_ids(edge_index);
         let compound_segments = compound_segments_by_edge
             .remove(&edge_index)
             .or_else(|| {
                 edge.compound_segment.map(|segment| {
                     vec![CompoundLayoutSegment {
-                        original_edge_id: edge.id.clone(),
+                        original_edge_id: id,
                         model_order: edge.model_order,
                         segment,
                     }]
                 })
             })
             .unwrap_or_default();
-        if compound_segments.is_empty() {
-            if !edge_has_layout_endpoints(graph, result, edge_index, edge) {
-                continue;
-            }
-        } else if !graph.edge_source_attached(edge_index) || !graph.edge_target_attached(edge_index)
+        if compound_segments.is_empty()
+            && (!endpoint_has_layout(graph, result, edge.source, source_node_id)
+                || !endpoint_has_layout(graph, result, edge.target, target_node_id))
         {
             continue;
         }
 
         let edge_layout = EdgeLayout {
-            id: edge.id.clone(),
+            id: id.to_owned(),
             points: edge_points(graph, edge)
                 .into_iter()
                 .map(|point| Point {
@@ -657,19 +659,18 @@ fn append_source_graph_edges(
 
         if !compound_segments.is_empty() {
             for segment in compound_segments {
-                let original_edge_id = segment.original_edge_id.clone();
+                let original_edge_id = segment.original_edge_id;
                 let edge_layout = edge_layout_for_original_edge(
                     &edge_layout,
                     graph_origin,
                     edge,
-                    original_edge_id.as_str(),
+                    original_edge_id,
                 );
                 result
                     .compound_edges
                     .entry(original_edge_id)
                     .or_default()
                     .push(CompoundEdgeLayoutSegment {
-                        original_edge_id: segment.original_edge_id,
                         segment: segment.segment,
                         model_order: segment.model_order.or(edge.model_order),
                         edge: edge_layout,
@@ -690,10 +691,11 @@ fn edge_layout_for_original_edge(
     source_edge: &source_port::LayeredEdge,
     original_edge_id: &str,
 ) -> EdgeLayout {
-    let mut edge = edge.clone();
-    edge.id = original_edge_id.to_string();
-    edge.labels = edge_labels_for_original_edge(graph_origin, source_edge, original_edge_id);
-    edge
+    EdgeLayout {
+        id: original_edge_id.to_owned(),
+        points: edge.points.clone(),
+        labels: edge_labels_for_original_edge(graph_origin, source_edge, original_edge_id),
+    }
 }
 
 fn edge_labels_for_original_edge(
@@ -723,15 +725,14 @@ fn edge_labels_for_original_edge(
 }
 
 #[derive(Debug, Clone)]
-struct CompoundLayoutSegment {
-    original_edge_id: String,
+struct CompoundLayoutSegment<'a> {
+    original_edge_id: &'a str,
     model_order: Option<usize>,
     segment: source_port::CompoundEdgeSegment,
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct CompoundEdgeLayoutSegment {
-    pub(super) original_edge_id: String,
     pub(super) segment: source_port::CompoundEdgeSegment,
     pub(super) model_order: Option<usize>,
     pub(super) edge: EdgeLayout,
@@ -794,7 +795,7 @@ fn merge_compound_edge_segments(
     }
 
     Some(EdgeLayout {
-        id: first.original_edge_id.clone(),
+        id: first.edge.id.clone(),
         points,
         labels,
     })
@@ -822,23 +823,9 @@ fn push_distinct_point(points: &mut Vec<Point>, point: Point) {
     points.push(point);
 }
 
-fn edge_has_layout_endpoints(
-    graph: &LGraph,
-    result: &SourceLayoutAccumulator,
-    edge_index: usize,
-    edge: &source_port::LayeredEdge,
-) -> bool {
-    if !graph.edge_source_attached(edge_index) || !graph.edge_target_attached(edge_index) {
-        return false;
-    }
-
-    endpoint_has_layout(graph, result, edge.source, edge.source_node_id.as_str())
-        && endpoint_has_layout(graph, result, edge.target, edge.target_node_id.as_str())
-}
-
 fn endpoint_has_layout(
     graph: &LGraph,
-    result: &SourceLayoutAccumulator,
+    result: &SourceLayoutAccumulator<'_>,
     endpoint: PortRef,
     original_node_id: &str,
 ) -> bool {

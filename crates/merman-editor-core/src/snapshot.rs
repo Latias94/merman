@@ -174,9 +174,11 @@ impl DocumentSnapshot {
     pub fn fence_at_position(&self, position: Position) -> Option<&FenceSnapshot> {
         let offset = self.byte_offset_for_position(position)?;
 
-        self.fences()
-            .iter()
-            .find(|fence| fence.includes_document_offset(offset))
+        let fences = self.fences();
+        let end = fences.partition_point(|fence| fence.document_range().start <= offset);
+        fences[..end]
+            .last()
+            .filter(|fence| fence.includes_document_offset(offset))
     }
 }
 

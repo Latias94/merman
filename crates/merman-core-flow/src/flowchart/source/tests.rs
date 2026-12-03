@@ -407,7 +407,7 @@ fn semantic_flowchart_source_does_not_collect_render_only_sidecars() {
     let control = OperationControl::new();
     let ast =
         parse_ast("flowchart TD\nsubgraph G\nA[\"&nbsp;label&nbsp;\"]\nend\nG@{ view: collapsed }");
-    let source = build_flowchart_source(ast, None, None, &config, false, &control)
+    let source = build_flowchart_source(&ast, None, None, &config, false, &control)
         .expect("a private parse control cannot be cancelled")
         .expect("semantic source");
 
@@ -435,7 +435,7 @@ fn inline_class_before_shape_data_reduces_as_styled_vertex_with_shape() {
         "K:::white@{ shape: fr-rect } --> L\n",
     ));
     let source = build_flowchart_source(
-        ast,
+        &ast,
         None,
         None,
         &MermaidConfig::empty_object(),
@@ -487,7 +487,7 @@ fn same_id_shape_data_routes_to_subgraph_metadata_without_mutating_node() {
         "G@{ shape: stadium, label: \"Authored G\" }\n",
     ));
     let source = build_flowchart_source(
-        ast,
+        &ast,
         None,
         None,
         &MermaidConfig::empty_object(),
@@ -538,7 +538,7 @@ fn flowchart_source_strips_prototype_keys_from_subgraph_metadata() {
         "}\n",
     ));
     let source = build_flowchart_source(
-        ast,
+        &ast,
         None,
         None,
         &MermaidConfig::empty_object(),
@@ -604,7 +604,7 @@ fn single_large_chain_observes_cancellation_in_post_parse_projections() {
     assert!(matches!(
         ast.walk().next(),
         Some(StatementEvent::Enter(Stmt::Chain { node_groups, .. }))
-            if node_groups.iter().map(Vec::len).sum::<usize>() == 256
+            if ast.node_groups(node_groups.clone()).map(<[_]>::len).sum::<usize>() == 256
     ));
 
     let shape_data_control = OperationControl::new();
@@ -616,7 +616,7 @@ fn single_large_chain_observes_cancellation_in_post_parse_projections() {
 
     let config = MermaidConfig::empty_object();
     let semantic_source =
-        build_flowchart_source(ast, None, None, &config, false, &OperationControl::new())
+        build_flowchart_source(&ast, None, None, &config, false, &OperationControl::new())
             .expect("a private parse control cannot be cancelled")
             .expect("large node group should build");
     let render_control = OperationControl::new();

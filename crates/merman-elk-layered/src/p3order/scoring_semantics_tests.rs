@@ -157,13 +157,23 @@ fn first_attempt(
 ) -> (f64, GraphInfoHolder, JavaRandom) {
     initialize_crossing_minimization_port_ids(graph);
     let mut info = GraphInfoHolder::new(graph);
-    let distributor =
-        BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &info.current_node_order);
+    let distributor = BarycenterPortDistributor::new(
+        PortDistributorKind::NodeRelative,
+        graph,
+        &info.current_node_order,
+    );
     let mut heuristic = BarycenterHeuristic::new(graph, graph.random.clone(), distributor);
     let reorder = ReorderNodePortsWorkContext::new(graph).unwrap();
-    let score =
-        minimize_crossings_with_counter(graph, &mut info, &mut heuristic, true, control, &reorder)
-            .unwrap();
+    let score = minimize_crossings_with_counter(
+        graph,
+        &mut info,
+        &mut heuristic,
+        &mut CrossingsCounter::new(),
+        true,
+        control,
+        &reorder,
+    )
+    .unwrap();
     (score, info, heuristic.random)
 }
 
@@ -251,7 +261,12 @@ fn shared_score_includes_node_and_fixed_port_weights_and_retains_fractional_scor
             .consider_model_order_crossing_counter_node_influence = weight;
         let mut control = ScoringControl::new(usize::MAX);
         assert_eq!(
-            count_barycenter_crossing_score(&graph, &order, &mut control),
+            count_barycenter_crossing_score(
+                &mut CrossingsCounter::new(),
+                &graph,
+                &order,
+                &mut control
+            ),
             Ok(weight)
         );
         assert!(control.used() > 0);
@@ -264,7 +279,12 @@ fn shared_score_includes_node_and_fixed_port_weights_and_retains_fractional_scor
             1
         );
         assert_eq!(
-            count_barycenter_crossing_score(&graph, &order, &mut ScoringControl::new(usize::MAX)),
+            count_barycenter_crossing_score(
+                &mut CrossingsCounter::new(),
+                &graph,
+                &order,
+                &mut ScoringControl::new(usize::MAX)
+            ),
             Ok(2.0)
         );
     }
@@ -286,7 +306,12 @@ fn port_influence_alone_and_no_strategy_keep_the_geometry_counter_gate() {
             let mut control = ScoringControl::new(0);
             assert!(!use_node_port_order_crossing_counter(&graph));
             assert_eq!(
-                count_barycenter_crossing_score(&graph, &order, &mut control),
+                count_barycenter_crossing_score(
+                    &mut CrossingsCounter::new(),
+                    &graph,
+                    &order,
+                    &mut control
+                ),
                 Ok(1.0)
             );
             assert!(control.charges.is_empty());
@@ -298,7 +323,7 @@ fn port_influence_alone_and_no_strategy_keep_the_geometry_counter_gate() {
     let mut control = ScoringControl::new(0);
     assert!(use_node_port_order_crossing_counter(&graph));
     assert_eq!(
-        count_barycenter_crossing_score(&graph, &order, &mut control),
+        count_barycenter_crossing_score(&mut CrossingsCounter::new(), &graph, &order, &mut control),
         Ok(1.0)
     );
     assert!(control.charges.is_empty());
@@ -311,15 +336,19 @@ fn flat_attempt_keeps_a_nonzero_weighted_score_after_geometry_reaches_zero() {
     let (score, info, _) = first_attempt(&mut graph, &mut control);
     assert_eq!(score, 10.0);
     let best = info.currently_best_node_and_port_order.unwrap();
-    assert_eq!(best.node_order, vec![vec![0, 1], vec![3, 2]]);
+    let best_order = (0..best.layer_count())
+        .map(|layer| best.layer_nodes(layer).to_vec())
+        .collect::<Vec<_>>();
+    assert_eq!(best_order, vec![vec![0, 1], vec![3, 2]]);
     assert_eq!(
-        CrossingsCounter::new().count_all_crossings_in_order(&graph, &best.node_order),
+        CrossingsCounter::new().count_all_crossings_in_order(&graph, &best_order),
         0
     );
     assert_eq!(
         count_barycenter_crossing_score(
+            &mut CrossingsCounter::new(),
             &graph,
-            &best.node_order,
+            &best_order,
             &mut ScoringControl::new(usize::MAX)
         ),
         Ok(10.0)

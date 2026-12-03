@@ -27,6 +27,7 @@ thread_local! {
 #[cfg(test)]
 thread_local! {
     static KANBAN_NODE_SCAN_STEPS: Cell<usize> = const { Cell::new(0) };
+    static KANBAN_SECTION_NODE_VISITS: Cell<usize> = const { Cell::new(0) };
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -287,6 +288,9 @@ struct KanbanNode {
 struct KanbanDb {
     nodes: Vec<KanbanNode>,
     next_auto_id: i64,
+    section_level: Option<usize>,
+    latest_section: Option<usize>,
+    latest_shallower_node: Option<usize>,
 }
 
 #[cfg(feature = "presentation")]
@@ -409,36 +413,27 @@ impl<'a> KanbanLineCursor<'a> {
 }
 
 impl KanbanDb {
-    fn get_section_index(&self, level: usize) -> SyntaxResult<Option<usize>> {
-        if self.nodes.is_empty() {
+    fn section_for(&self, level: usize) -> SyntaxResult<Option<&KanbanNode>> {
+        if let Some(index) = self.latest_shallower_node {
+            let node = self.hierarchy_node(index);
+            return Err(KanbanSourceIssue::exact(
+                format!(
+                    "Items without section detected, found section (\"{}\")",
+                    node.label
+                ),
+                node.span,
+            ));
+        }
+        if self.section_level == Some(level) {
             return Ok(None);
         }
+        Ok(self.latest_section.map(|index| self.hierarchy_node(index)))
+    }
 
-        let section_level = self.nodes[0].level;
-        let mut last_section_idx: Option<usize> = None;
-        for (idx, node) in self.nodes.iter().enumerate().rev() {
-            if node.level == section_level && last_section_idx.is_none() {
-                last_section_idx = Some(idx);
-            }
-            if node.level < section_level {
-                return Err(KanbanSourceIssue::exact(
-                    format!(
-                        "Items without section detected, found section (\"{}\")",
-                        node.label
-                    ),
-                    node.span,
-                ));
-            }
-        }
-
-        let Some(last_section_idx) = last_section_idx else {
-            return Ok(None);
-        };
-
-        if level == self.nodes[last_section_idx].level {
-            return Ok(None);
-        }
-        Ok(Some(last_section_idx))
+    fn hierarchy_node(&self, index: usize) -> &KanbanNode {
+        #[cfg(test)]
+        KANBAN_SECTION_NODE_VISITS.set(KANBAN_SECTION_NODE_VISITS.get() + 1);
+        &self.nodes[index]
     }
 
     fn decorate_last(
@@ -498,8 +493,12 @@ impl KanbanDb {
             node.metadata = Some(document);
         }
 
-        if let Some(section_idx) = self.get_section_index(level)? {
-            node.parent_id = Some(self.nodes[section_idx].id.clone());
+        node.parent_id = self.section_for(level)?.map(|section| section.id.clone());
+        let section_level = *self.section_level.get_or_insert(level);
+        if level == section_level {
+            self.latest_section = Some(self.nodes.len());
+        } else if level < section_level {
+            self.latest_shallower_node = Some(self.nodes.len());
         }
         self.nodes.push(node);
         Ok(())
@@ -890,11 +889,8 @@ fn node_type_for(start: &str, end: &str) -> i32 {
 
 #[cfg(feature = "presentation")]
 fn get_i64(cfg: &MermaidConfig, dotted_path: &str) -> Option<i64> {
-    let mut cur = cfg.as_value();
-    for segment in dotted_path.split('.') {
-        cur = cur.as_object()?.get(segment)?;
-    }
-    cur.as_i64().or_else(|| cur.as_f64().map(|f| f as i64))
+    let value = cfg.get_dotted_path(dotted_path)?;
+    value.as_i64().or_else(|| value.as_f64().map(|f| f as i64))
 }
 
 #[cfg(feature = "editor-facts")]
@@ -1667,6 +1663,93 @@ pub fn project_kanban_render_model(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_ids_and_sibling_sections_keep_declaration_order() {
+        let config = MermaidConfig::empty_object();
+        let source = "kanban\n  same[First]\n    card[One]\n  other[Second]\n    card[Two]\n  same[Third]\n    card[Three]\n";
+        let parsed = KanbanSourceOptions::new(&config)
+            .parse_controlled(source, &OperationControl::new())
+            .unwrap()
+            .unwrap()
+            .into_semantic_model();
+        let nodes: Vec<_> = parsed
+            .nodes
+            .iter()
+            .map(|node| {
+                (
+                    node.id.as_str(),
+                    node.label.as_str(),
+                    node.parent_id.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            nodes,
+            [
+                ("same", "First", None),
+                ("card", "One", Some("same")),
+                ("other", "Second", None),
+                ("card", "Two", Some("other")),
+                ("same", "Third", None),
+                ("card", "Three", Some("same")),
+            ]
+        );
+    }
+
+    #[test]
+    fn shallower_indent_is_reported_at_the_next_declaration_after_metadata_validation() {
+        let config = MermaidConfig::empty_object();
+        let options = KanbanSourceOptions::new(&config);
+        let prefix = "kanban\r\n  section\r\n shallow[初]@{label: later}\r\n :::decorated\r\n";
+        let shallow_start = prefix.find("shallow").unwrap();
+        let shallow_span = SourceSpan::new(shallow_start, shallow_start + "shallow[初]".len());
+        let model = options
+            .parse_controlled(prefix, &OperationControl::new())
+            .unwrap()
+            .unwrap()
+            .into_semantic_model();
+        assert_eq!(model.nodes[1].span, shallow_span);
+        assert_eq!(model.nodes[1].parent_id.as_deref(), Some("section"));
+        assert_eq!(model.nodes[1].css_classes.as_deref(), Some("decorated"));
+
+        let next = format!("{prefix}  sibling\r\n");
+        let result = options
+            .parse_controlled(&next, &OperationControl::new())
+            .unwrap();
+        assert!(
+            matches!(result, Err(KanbanSourceIssue::Exact { message, span })
+            if message == "Items without section detected, found section (\"later\")"
+                && span == shallow_span)
+        );
+
+        let metadata = "@{shape: Upper}";
+        let invalid = format!("{prefix}  sibling{metadata}\r\n    card\r\n");
+        let start = invalid.rfind(metadata).unwrap();
+        let result = options
+            .parse_controlled(&invalid, &OperationControl::new())
+            .unwrap();
+        assert!(
+            matches!(result, Err(KanbanSourceIssue::Exact { message, span })
+            if message == "No such shape: Upper. Shape names should be lowercase."
+                && span == SourceSpan::new(start, start + metadata.len()))
+        );
+    }
+
+    #[test]
+    fn section_lookup_visits_one_node_per_item() {
+        for count in [200, 350, 500] {
+            let source = format!("kanban\n  section\n{}", "    card\n".repeat(count - 1));
+            let config = MermaidConfig::empty_object();
+            KANBAN_SECTION_NODE_VISITS.set(0);
+            let parsed = KanbanSourceOptions::new(&config)
+                .parse_controlled(&source, &OperationControl::new())
+                .unwrap()
+                .unwrap();
+            assert_eq!(parsed.db.nodes.len(), count);
+            assert_eq!(KANBAN_SECTION_NODE_VISITS.get(), count - 1);
+        }
+    }
 
     #[test]
     fn invalid_node_syntax_precedes_invalid_inline_metadata() {

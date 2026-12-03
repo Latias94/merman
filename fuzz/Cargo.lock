@@ -1084,6 +1084,7 @@ dependencies = [
  "merman-render",
  "merman-resvg",
  "merman-usvg",
+ "png",
  "quick-xml",
  "svgtypes",
  "thiserror 2.0.21",

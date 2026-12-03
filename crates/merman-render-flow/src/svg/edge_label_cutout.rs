@@ -84,21 +84,22 @@ pub(super) fn protects_group_titles(ctx: &FlowchartRenderCtx<'_>) -> bool {
 pub(super) fn write_definitions(
     out: &mut impl SvgOutput,
     ctx: &FlowchartRenderCtx<'_>,
-    cache: &FxHashMap<FlowchartEdgeKey, FlowchartEdgePathCacheEntry>,
+    cache: &FlowchartEdgePathCache,
     labels: &super::paint::FlowchartEdgeLabels,
     viewport: Rect,
     cuts_edge_labels: bool,
 ) -> Result<FxHashMap<FlowchartEdgeKey, FlowchartCaptionClip>> {
     let mut cutouts = FxHashMap::default();
     ctx.work_meter.charge(ctx.edge_order.len())?;
-    let label_bounds = |key, cached: &FlowchartEdgePathCacheEntry| {
+    let label_bounds = |key, cached: &FlowchartEdgePathCacheEntry<'_>| {
         let label = ctx.layout_edge(key)?.label()?;
         let position = labels.local_position(key, ctx, cached.origin_x, cached.origin_y)?;
         (label.width > 0.0 && label.height > 0.0)
             .then(|| Rect::from_center_size((position.x, position.y), (label.width, label.height)))
     };
-    let origin =
-        |cached: &FlowchartEdgePathCacheEntry| Vec2::new(cached.origin_x, cached.abs_top_transform);
+    let origin = |cached: &FlowchartEdgePathCacheEntry<'_>| {
+        Vec2::new(cached.origin_x, cached.abs_top_transform)
+    };
     let plate = automatic_caption(ctx, Color::TRANSPARENT);
     let titles = if protects_group_titles(ctx) {
         ctx.layout.clusters
@@ -122,8 +123,8 @@ pub(super) fn write_definitions(
         if super::label::flowchart_label_is_empty_for_render(text) {
             return None;
         }
-        let bounds = label_bounds(edge.key, cached)?;
-        Some(plate.map_or(bounds, |plate| plate.footprint(bounds)) + origin(cached))
+        let bounds = label_bounds(edge.key, &cached)?;
+        Some(plate.map_or(bounds, |plate| plate.footprint(bounds)) + origin(&cached))
     });
     let captions = cutout::CaptionCutouts::new(titles.chain(labels), ctx.work_meter)?;
     if captions.is_empty() {
@@ -146,7 +147,7 @@ pub(super) fn write_definitions(
         let painted = path.emitted_d_for_label.as_deref();
         #[cfg(any(feature = "layout-grid", feature = "layout-layered"))]
         let painted = path.after_paint_d.as_deref().or(painted);
-        let d = painted.unwrap_or(&path.d);
+        let d = painted.unwrap_or(path.d);
         let ink = if painted.is_some() {
             ctx.work_meter.charge_emit_work(d.len().div_ceil(16))?;
             path_bounds::svg_path_bounds_from_d(d)
@@ -155,7 +156,7 @@ pub(super) fn write_definitions(
         }
         .map(|ink| Rect::new(ink.min_x, ink.min_y, ink.max_x, ink.max_y));
         let stroke_outset = stroke_outset(ctx, key)?.unwrap_or(1.0);
-        let origin = origin(cached);
+        let origin = origin(&cached);
         let Some(ink) = ink else { continue };
         let holes = captions.shaft_holes(d, ink, stroke_outset, origin, ctx.work_meter)?;
         if holes.is_empty() {

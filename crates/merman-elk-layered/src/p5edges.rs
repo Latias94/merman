@@ -15,55 +15,48 @@ pub fn route_edges_orthogonal(graph: &mut LGraph) {
     let edge_node_spacing = graph.options.spacing.edge_node_between_layers;
 
     let mut xpos = 0.0;
-    let mut left_layer_nodes: Option<Vec<usize>> = None;
+    let mut left_layer_nodes = Vec::new();
+    let mut right_layer_nodes = Vec::new();
 
     for layer_index in 0..=graph.layers.len() {
-        let right_layer_nodes = graph
-            .layers
-            .get(layer_index)
-            .map(|layer| layer.nodes.clone());
+        let has_left = layer_index > 0;
+        let has_right = layer_index < graph.layers.len();
+        right_layer_nodes.clear();
+        if has_right {
+            right_layer_nodes.extend_from_slice(&graph.layers[layer_index].nodes);
+        }
 
-        if let Some(nodes) = left_layer_nodes.as_ref() {
-            place_nodes_horizontally(graph, nodes, xpos);
+        if has_left {
+            place_nodes_horizontally(graph, &left_layer_nodes, xpos);
             xpos += graph.layers[layer_index - 1].size.width;
         }
 
-        let start_pos = if left_layer_nodes.is_none() {
+        let start_pos = if !has_left {
             xpos
         } else {
             xpos + edge_node_spacing
         };
         let slots_count = orthogonal::route_edges_west_to_east(
             graph,
-            left_layer_nodes.as_deref(),
-            right_layer_nodes.as_deref(),
+            has_left.then_some(left_layer_nodes.as_slice()),
+            has_right.then_some(right_layer_nodes.as_slice()),
             start_pos,
             edge_edge_spacing,
         );
 
         let is_left_layer_external = left_layer_nodes
-            .as_deref()
-            .map(|nodes| {
-                nodes
-                    .iter()
-                    .all(|node| is_external_west_or_east_port(graph, *node))
-            })
-            .unwrap_or(true);
+            .iter()
+            .all(|&node| is_external_west_or_east_port(graph, node));
         let is_right_layer_external = right_layer_nodes
-            .as_deref()
-            .map(|nodes| {
-                nodes
-                    .iter()
-                    .all(|node| is_external_west_or_east_port(graph, *node))
-            })
-            .unwrap_or(true);
+            .iter()
+            .all(|&node| is_external_west_or_east_port(graph, node));
 
         if slots_count > 0 {
             let mut routing_width = (slots_count - 1) as f64 * edge_edge_spacing;
-            if left_layer_nodes.is_some() {
+            if has_left {
                 routing_width += edge_node_spacing;
             }
-            if right_layer_nodes.is_some() {
+            if has_right {
                 routing_width += edge_node_spacing;
             }
             if routing_width < node_node_spacing
@@ -77,7 +70,7 @@ pub fn route_edges_orthogonal(graph: &mut LGraph) {
             xpos += node_node_spacing;
         }
 
-        left_layer_nodes = right_layer_nodes;
+        std::mem::swap(&mut left_layer_nodes, &mut right_layer_nodes);
     }
 
     graph.size.width = xpos;

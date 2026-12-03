@@ -220,14 +220,16 @@ struct ScopedEdge {
 }
 
 #[derive(Debug)]
-struct ScopeLayout {
+struct ScopeLayout<'a> {
     layout: LayoutResult,
     size: source_port::LSize,
-    edge_metadata: HashMap<String, ScopeEdgeMetadata>,
+    edge_metadata: ScopeEdgeMetadataById<'a>,
     content_shifts: HashMap<String, Point>,
     size_constraints_active: bool,
     label_margin: source_port::LMargin,
 }
+
+type ScopeEdgeMetadataById<'a> = HashMap<&'a str, ScopeEdgeMetadata>;
 
 #[derive(Debug, Clone, Copy)]
 struct ScopeEdgeMetadata {
@@ -253,7 +255,7 @@ fn layout_scopes(
     work_control.charge(index.scopes.len())?;
     let mut arena = std::iter::repeat_with(|| None)
         .take(index.scopes.len())
-        .collect::<Vec<Option<ScopeLayout>>>();
+        .collect::<Vec<Option<ScopeLayout<'_>>>>();
 
     for &scope in &index.postorder {
         if index.scopes[scope].algorithm != Algorithm::Layered {
@@ -285,25 +287,16 @@ fn layout_scopes(
         }
         let (input, segments, edge_metadata) =
             index.materialize_scope(scope, &arena, work_control)?;
-        let mut lgraph = match operation_seed {
-            Some(operation_seed) => {
-                source_port::import_graph_with_operation_seed_at_seed_scope_and_segments_with_work_control(
-                    &input,
-                    operation_seed,
-                    &index.scopes[scope].seed_scope,
-                    &segments,
-                    work_control,
-                )
-            }
-            None => source_port::import_graph_at_seed_scope_and_segments_with_work_control(
-                &input,
+        let mut lgraph =
+            source_port::import_owned_graph_at_seed_scope_and_segments_with_work_control(
+                input,
+                operation_seed,
                 &index.scopes[scope].seed_scope,
                 &segments,
                 work_control,
-            ),
-        }
-        .map(OwnedLGraph::new)
-        .map_err(Error::SourceImport)?;
+            )
+            .map(OwnedLGraph::new)
+            .map_err(Error::SourceImport)?;
         if source_graph_requires_compound_pipeline(&lgraph) {
             source_port::execute_ported_compound_processors_with_work_control(
                 &mut lgraph,
@@ -317,9 +310,11 @@ fn layout_scopes(
         let export_work = output::source_graph_output_work_units(&lgraph)?;
         work_control.check(export_work)?;
         work_control.charge(export_work)?;
+        let layout = output::source_graph_to_layout_result(&lgraph);
         let size = output::actual_source_graph_size(&lgraph);
+        drop(lgraph);
         arena[scope] = Some(ScopeLayout {
-            layout: output::source_graph_to_layout_result(&lgraph),
+            layout,
             size,
             edge_metadata,
             content_shifts: HashMap::new(),

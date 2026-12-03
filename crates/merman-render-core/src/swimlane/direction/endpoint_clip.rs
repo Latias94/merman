@@ -1,9 +1,10 @@
-use super::super::working::WorkingLayout;
+use super::super::working::{WorkingLayout, WorkingNode};
 use super::geometry::{
-    EPSILON, RectBounds, dedupe_consecutive_points, orthogonalize_polyline, rect_of_node_bounds,
-    same_point, same_x, same_y, simplify_polyline,
+    EPSILON, RectBounds, orthogonalize_polyline, rect_of_node_bounds, same_point, same_x, same_y,
+    simplify_polyline,
 };
 use crate::LayoutPoint;
+use indexmap::IndexMap;
 use std::collections::HashMap;
 
 const INSIDE_EPSILON: f64 = 0.5;
@@ -48,7 +49,7 @@ fn segment_enter_point(
     }
 }
 
-fn clip_endpoint(points: &[LayoutPoint], rect: RectBounds, at_start: bool) -> Vec<LayoutPoint> {
+fn clip_endpoint(points: &mut Vec<LayoutPoint>, rect: RectBounds, at_start: bool) {
     let step: isize = if at_start { 1 } else { -1 };
     let mut outside_index = if at_start {
         0
@@ -62,12 +63,12 @@ fn clip_endpoint(points: &[LayoutPoint], rect: RectBounds, at_start: bool) -> Ve
         outside_index += step;
     }
     if outside_index < 0 || outside_index as usize >= points.len() {
-        return points.to_vec();
+        return;
     }
 
     let inside_index = outside_index - step;
     if inside_index < 0 || inside_index as usize >= points.len() {
-        return points.to_vec();
+        return;
     }
 
     let entry = segment_enter_point(
@@ -76,42 +77,37 @@ fn clip_endpoint(points: &[LayoutPoint], rect: RectBounds, at_start: bool) -> Ve
         rect,
     );
     if at_start {
-        let mut result = Vec::with_capacity(points.len() - outside_index as usize + 1);
-        result.push(entry);
-        result.extend_from_slice(&points[outside_index as usize..]);
-        result
+        points[inside_index as usize] = entry;
+        points.drain(..inside_index as usize);
     } else {
-        let mut result = points[..=outside_index as usize].to_vec();
-        result.push(entry);
-        result
+        points[inside_index as usize] = entry;
+        points.truncate(inside_index as usize + 1);
     }
 }
 
-fn node_rects(layout: &WorkingLayout) -> HashMap<String, RectBounds> {
-    layout
-        .nodes
+fn node_rects(nodes: &IndexMap<String, WorkingNode>) -> HashMap<&str, RectBounds> {
+    nodes
         .values()
-        .filter_map(|node| Some((node.id.clone(), rect_of_node_bounds(node)?)))
+        .filter_map(|node| Some((node.id.as_str(), rect_of_node_bounds(node)?)))
         .collect()
 }
 
 pub(super) fn clip_edge_endpoints_to_node_boundaries(layout: &mut WorkingLayout) {
-    let rects = node_rects(layout);
+    let rects = node_rects(&layout.nodes);
     for edge in &mut layout.original_edges {
         if edge.points.len() < 2 {
             continue;
         }
-        let source_rect = rects.get(&edge.from).copied();
-        let destination_rect = rects.get(&edge.to).copied();
-        let mut next = edge.points.clone();
+        let source_rect = rects.get(edge.from.as_str()).copied();
+        let destination_rect = rects.get(edge.to.as_str()).copied();
         if let Some(rect) = source_rect {
-            next = clip_endpoint(&next, rect, true);
+            clip_endpoint(&mut edge.points, rect, true);
         }
         if let Some(rect) = destination_rect {
-            next = clip_endpoint(&next, rect, false);
+            clip_endpoint(&mut edge.points, rect, false);
         }
-        next = simplify_polyline(&orthogonalize_polyline(&next));
-        next = clear_straight_endpoint_corner_connections(&next, source_rect, destination_rect);
+        let mut next = simplify_polyline(&orthogonalize_polyline(&edge.points));
+        clear_straight_endpoint_corner_connections(&mut next, source_rect, destination_rect);
         edge.points = simplify_polyline(&orthogonalize_polyline(&next));
     }
 }
@@ -284,7 +280,7 @@ fn clear_straight_endpoint_corner_axis(
     source_rect: Option<RectBounds>,
     destination_rect: Option<RectBounds>,
     horizontal: bool,
-) -> Option<Vec<LayoutPoint>> {
+) -> Option<[LayoutPoint; 2]> {
     let (low, high) =
         straight_clearance_range(start, end, source_rect, destination_rect, horizontal)?;
     let current = if horizontal { start.y } else { start.x };
@@ -293,7 +289,7 @@ fn clear_straight_endpoint_corner_axis(
         return None;
     }
     Some(if horizontal {
-        vec![
+        [
             LayoutPoint {
                 x: start.x,
                 y: next,
@@ -301,7 +297,7 @@ fn clear_straight_endpoint_corner_axis(
             LayoutPoint { x: end.x, y: next },
         ]
     } else {
-        vec![
+        [
             LayoutPoint {
                 x: next,
                 y: start.y,
@@ -312,36 +308,24 @@ fn clear_straight_endpoint_corner_axis(
 }
 
 fn clear_straight_endpoint_corner_connections(
-    points: &[LayoutPoint],
+    points: &mut [LayoutPoint],
     source_rect: Option<RectBounds>,
     destination_rect: Option<RectBounds>,
-) -> Vec<LayoutPoint> {
-    if points.len() != 2 {
-        return points.to_vec();
-    }
-    let start = &points[0];
-    let end = &points[1];
-    if same_y(start, end, EPSILON) {
-        return clear_straight_endpoint_corner_axis(
+) {
+    let [start, end] = points else { return };
+    let horizontal = same_y(start, end, EPSILON);
+    if (horizontal || same_x(start, end, EPSILON))
+        && let Some([first, last]) = clear_straight_endpoint_corner_axis(
             start,
             end,
             source_rect,
             destination_rect,
-            true,
+            horizontal,
         )
-        .unwrap_or_else(|| points.to_vec());
+    {
+        *start = first;
+        *end = last;
     }
-    if same_x(start, end, EPSILON) {
-        return clear_straight_endpoint_corner_axis(
-            start,
-            end,
-            source_rect,
-            destination_rect,
-            false,
-        )
-        .unwrap_or_else(|| points.to_vec());
-    }
-    points.to_vec()
 }
 
 fn corner_cleared_endpoint(
@@ -363,17 +347,16 @@ fn corner_cleared_endpoint(
 }
 
 fn move_collinear_endpoint_run(
-    points: &[LayoutPoint],
+    points: &mut [LayoutPoint],
     endpoint_index: usize,
     step: isize,
     endpoint: &LayoutPoint,
     adjusted: &LayoutPoint,
     horizontal_terminal: bool,
-) -> Vec<LayoutPoint> {
-    let mut next = points.to_vec();
+) {
     let mut index = endpoint_index as isize;
     while index >= 0 && (index as usize) < points.len() {
-        let point = &points[index as usize];
+        let point = &mut points[index as usize];
         if horizontal_terminal && !same_y(point, endpoint, EPSILON) {
             break;
         }
@@ -381,45 +364,40 @@ fn move_collinear_endpoint_run(
             break;
         }
         if horizontal_terminal {
-            next[index as usize].y = adjusted.y;
+            point.y = adjusted.y;
         } else {
-            next[index as usize].x = adjusted.x;
+            point.x = adjusted.x;
         }
         index += step;
     }
-    next
 }
 
-fn clear_endpoint_corner_connection(
-    points: &[LayoutPoint],
-    rect: RectBounds,
-    at_start: bool,
-) -> Vec<LayoutPoint> {
+fn clear_endpoint_corner_connection(points: &mut [LayoutPoint], rect: RectBounds, at_start: bool) {
     if points.len() < 2 {
-        return points.to_vec();
+        return;
     }
     let endpoint_index = if at_start { 0 } else { points.len() - 1 };
     let step = if at_start { 1 } else { -1 };
-    let endpoint = &points[endpoint_index];
+    let endpoint = points[endpoint_index].clone();
     let Some(adjacent) = first_distinct_adjacent(points, endpoint_index, step) else {
-        return points.to_vec();
+        return;
     };
-    let Some(side) = terminal_side_for_segment(endpoint, &adjacent, rect) else {
-        return points.to_vec();
+    let Some(side) = terminal_side_for_segment(&endpoint, &adjacent, rect) else {
+        return;
     };
     let horizontal_terminal = is_horizontal_side(side);
-    let adjusted = corner_cleared_endpoint(endpoint, rect, side);
-    if same_point(endpoint, &adjusted, EPSILON) {
-        return points.to_vec();
+    let adjusted = corner_cleared_endpoint(&endpoint, rect, side);
+    if same_point(&endpoint, &adjusted, EPSILON) {
+        return;
     }
     move_collinear_endpoint_run(
         points,
         endpoint_index,
         step,
-        endpoint,
+        &endpoint,
         &adjusted,
         horizontal_terminal,
-    )
+    );
 }
 
 fn border_side_for_segment(
@@ -461,88 +439,80 @@ fn leaves_outward(
     }
 }
 
-fn collapse_own_border_stub(
-    points: &[LayoutPoint],
-    rect: RectBounds,
-    at_start: bool,
-) -> Vec<LayoutPoint> {
+fn collapse_own_border_stub(points: &mut Vec<LayoutPoint>, rect: RectBounds, at_start: bool) {
     if points.len() < 3 {
-        return points.to_vec();
+        return;
     }
     if at_start {
         if let Some(side) = border_side_for_segment(&points[0], &points[1], rect)
             && leaves_outward(side, &points[1], &points[2], rect)
         {
-            return points[1..].to_vec();
+            points.remove(0);
         }
-        return points.to_vec();
+        return;
     }
 
     let last = points.len() - 1;
     if let Some(side) = border_side_for_segment(&points[last - 1], &points[last], rect)
         && leaves_outward(side, &points[last - 1], &points[last - 2], rect)
     {
-        return points[..last].to_vec();
+        points.pop();
     }
-    points.to_vec()
 }
 
 fn snap_and_collapse_endpoints(
-    points: &[LayoutPoint],
+    next: &mut Vec<LayoutPoint>,
     source_rect: Option<RectBounds>,
     destination_rect: Option<RectBounds>,
-) -> Vec<LayoutPoint> {
-    let mut next = points.to_vec();
+) {
     if let Some(rect) = source_rect {
-        if let Some(adjacent) = first_distinct_adjacent(&next, 0, 1) {
+        if let Some(adjacent) = first_distinct_adjacent(next, 0, 1) {
             next[0] = snap_endpoint_to_boundary(&adjacent, &next[0], rect, false);
         }
-        next = collapse_own_border_stub(&next, rect, true);
+        collapse_own_border_stub(next, rect, true);
     }
     if let Some(rect) = destination_rect {
         let last = next.len() - 1;
-        if let Some(adjacent) = first_distinct_adjacent(&next, last, -1) {
+        if let Some(adjacent) = first_distinct_adjacent(next, last, -1) {
             next[last] = snap_endpoint_to_boundary(&adjacent, &next[last], rect, true);
         }
-        next = collapse_own_border_stub(&next, rect, false);
+        collapse_own_border_stub(next, rect, false);
     }
 
-    let straight_cleared =
-        clear_straight_endpoint_corner_connections(&next, source_rect, destination_rect);
+    clear_straight_endpoint_corner_connections(next, source_rect, destination_rect);
     if next.len() == 2 {
-        return straight_cleared;
+        return;
     }
-    next = straight_cleared;
     if let Some(rect) = source_rect {
-        next = clear_endpoint_corner_connection(&next, rect, true);
+        clear_endpoint_corner_connection(next, rect, true);
     }
     if let Some(rect) = destination_rect {
-        next = clear_endpoint_corner_connection(&next, rect, false);
+        clear_endpoint_corner_connection(next, rect, false);
     }
-    next
 }
 
 pub(super) fn prepare_edge_endpoints_for_renderer(layout: &mut WorkingLayout) {
-    let rects = node_rects(layout);
+    let rects = node_rects(&layout.nodes);
     for edge in &mut layout.original_edges {
         if edge.points.len() < 2 {
             continue;
         }
-        let source_rect = rects.get(&edge.from).copied();
-        let destination_rect = rects.get(&edge.to).copied();
-        let input = dedupe_consecutive_points(&edge.points, EPSILON);
-        let new_points = snap_and_collapse_endpoints(&input, source_rect, destination_rect);
-        if new_points.len() < 3 {
-            edge.points = new_points;
-            continue;
+        let source_rect = rects.get(edge.from.as_str()).copied();
+        let destination_rect = rects.get(edge.to.as_str()).copied();
+        let mut kept = 1;
+        for index in 1..edge.points.len() {
+            if !same_point(&edge.points[kept - 1], &edge.points[index], EPSILON) {
+                edge.points.swap(kept, index);
+                kept += 1;
+            }
         }
-        let mut duplicated = Vec::with_capacity(new_points.len() + 2);
-        duplicated.push(new_points[0].clone());
-        duplicated.push(new_points[0].clone());
-        duplicated.extend_from_slice(&new_points[1..new_points.len() - 1]);
-        duplicated.push(new_points[new_points.len() - 1].clone());
-        duplicated.push(new_points[new_points.len() - 1].clone());
-        edge.points = duplicated;
+        edge.points.truncate(kept);
+        snap_and_collapse_endpoints(&mut edge.points, source_rect, destination_rect);
+        if edge.points.len() >= 3 {
+            edge.points.reserve(2);
+            edge.points.insert(0, edge.points[0].clone());
+            edge.points.push(edge.points.last().unwrap().clone());
+        }
     }
 }
 

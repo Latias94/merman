@@ -30,6 +30,7 @@ use merman_render_flow::edge_labels::HTML_EDGE_LABEL_INSET_PX;
 use merman_render_flow::node_geometry::contour as flow_contour;
 use merman_render_flow::projection::{FlowchartEdgeKey, ProjectedFlowchartEdge};
 use rustc_hash::FxHashMap;
+use serde::ser::{Serialize, SerializeSeq, Serializer};
 use std::collections::HashMap;
 
 struct BundleFace<'a> {
@@ -1076,23 +1077,72 @@ fn project_owned_edge(
     })
 }
 
-pub(crate) fn materialize_edges(
-    model: FlowchartRenderModelRef<'_>,
-    owners: &FlowchartEdgeOwners,
-    geometry: &[FlowchartSvgEdgeGeometry],
-) -> Result<Vec<LayoutEdge>> {
-    owners.validate_projected(geometry.len(), &model.edges)?;
-    owners
-        .iter()
-        .zip(geometry)
-        .map(|(key, geometry)| {
-            Ok(layout_edge(
-                project_owned_edge(model, key)?,
-                geometry.points.clone(),
-                geometry.label.clone(),
-            ))
+pub(crate) struct BorrowedLayoutEdges<'a> {
+    model: FlowchartRenderModelRef<'a>,
+    owners: &'a FlowchartEdgeOwners,
+    geometry: &'a [FlowchartSvgEdgeGeometry],
+}
+
+impl<'a> BorrowedLayoutEdges<'a> {
+    pub(crate) fn new(
+        model: FlowchartRenderModelRef<'a>,
+        owners: &'a FlowchartEdgeOwners,
+        geometry: &'a [FlowchartSvgEdgeGeometry],
+    ) -> Result<Self> {
+        owners.validate_projected(geometry.len(), &model.edges)?;
+        for key in owners.iter() {
+            project_owned_edge(model, key)?;
+        }
+        Ok(Self {
+            model,
+            owners,
+            geometry,
         })
-        .collect()
+    }
+}
+
+#[derive(serde::Serialize)]
+struct BorrowedLayoutEdge<'a> {
+    id: &'a str,
+    from: &'a str,
+    to: &'a str,
+    from_cluster: Option<&'a str>,
+    to_cluster: Option<&'a str>,
+    points: &'a [LayoutPoint],
+    label: Option<&'a LayoutLabel>,
+    start_label_left: Option<&'a LayoutLabel>,
+    start_label_right: Option<&'a LayoutLabel>,
+    end_label_left: Option<&'a LayoutLabel>,
+    end_label_right: Option<&'a LayoutLabel>,
+    start_marker: Option<&'a str>,
+    end_marker: Option<&'a str>,
+    stroke_dasharray: Option<&'a str>,
+}
+
+impl Serialize for BorrowedLayoutEdges<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let mut sequence = serializer.serialize_seq(Some(self.geometry.len()))?;
+        for (key, geometry) in self.owners.iter().zip(self.geometry) {
+            let edge = project_owned_edge(self.model, key).map_err(serde::ser::Error::custom)?;
+            sequence.serialize_element(&BorrowedLayoutEdge {
+                id: &edge.semantic.id,
+                from: edge.from,
+                to: edge.to,
+                from_cluster: None,
+                to_cluster: None,
+                points: &geometry.points,
+                label: geometry.label.as_ref(),
+                start_label_left: None,
+                start_label_right: None,
+                end_label_left: None,
+                end_label_right: None,
+                start_marker: None,
+                end_marker: None,
+                stroke_dasharray: None,
+            })?;
+        }
+        sequence.end()
+    }
 }
 
 #[cfg(all(test, feature = "diagram-flowchart"))]

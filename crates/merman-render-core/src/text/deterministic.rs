@@ -1,6 +1,8 @@
 //! Deterministic text measurement and wrapping fallback.
 
-use super::html_wrap::{HtmlWhiteSpace, NormalizedHtmlText, plan_html_lines};
+use super::html_wrap::{
+    HtmlWhiteSpace, NormalizedHtmlText, break_spaces_line, html_line_fits, plan_html_lines,
+};
 #[cfg(all(feature = "layout-shoal", feature = "resources"))]
 use super::is_monospace_font_family;
 #[cfg(feature = "svg-output")]
@@ -171,28 +173,30 @@ impl LineWidthModel<'_> {
         self.finish_builtin(width)
     }
 
-    fn single_plain_html_line_width(self, text: &str, max_width: Option<f64>) -> Option<f64> {
+    fn borrowed_html_line_widths(self, text: &str, max_width: Option<f64>) -> Option<(f64, f64)> {
         if !self.html_text
-            || !matches!(
-                self.source,
-                LineWidthSource::Heuristic(
-                    HeuristicTextWidth::Calibrated | HeuristicTextWidth::Monospace,
-                    _
-                )
-            )
-            || text.is_empty()
-            || !text.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            || matches!(self.source, LineWidthSource::Callback(_))
+            || text.contains(['<', '\n'])
         {
             return None;
         }
 
-        // An alphanumeric run survives break replacement, whitespace trimming, and the
-        // whole-line candidate unchanged. The planner measures that row with this width model.
-        let width = self.width_px(text);
+        let natural = self.width_px(text);
+        let raw = natural.max(0.0);
         let limit = wrap_width_limit(max_width);
-        // A positive finite width also survives the planner's maximum with zero bit for bit.
-        (width.is_finite() && width > 0.0 && limit.is_none_or(|limit| width <= limit))
-            .then_some(width)
+        if limit.is_none() {
+            return Some((raw, raw));
+        }
+        if !html_line_fits(raw, limit) {
+            return None;
+        }
+        let line = break_spaces_line(text, false);
+        let width = if line.len() == text.len() {
+            natural
+        } else {
+            self.width_px(line)
+        };
+        html_line_fits(width, limit).then_some((width.max(0.0), raw))
     }
 
     fn candidate_width_px(
@@ -1039,15 +1043,16 @@ impl DeterministicTextMeasurer {
             style,
             html_text: wrap_mode == WrapMode::HtmlLike,
         };
-        let single_line_width = width_model.single_plain_html_line_width(text, max_width);
-        let (mut metrics, raw_width) = if let Some(width) = single_line_width {
+        let (mut metrics, raw_width) = if let Some((width, raw_width)) =
+            width_model.borrowed_html_line_widths(text, max_width)
+        {
             (
                 TextMetrics {
                     width,
                     height: 0.0,
                     line_count: 1,
                 },
-                Some(width),
+                Some(raw_width),
             )
         } else {
             let layout = match wrapped_text_layout(text, max_width, wrap_mode, &mut width_model) {
@@ -1094,11 +1099,7 @@ fn wrapped_text_layout<W: LineWidthProvider>(
         if wrap_mode == WrapMode::HtmlLike
             && let Some(width) = max_width
         {
-            let line = if html_break_spaces_active {
-                line.as_str()
-            } else {
-                trim_html_collapsible_ascii_whitespace(&line)
-            };
+            let line = break_spaces_line(&line, html_break_spaces_active);
             let normalized = NormalizedHtmlText::single_mode(line, HtmlWhiteSpace::BreakSpaces);
             let builtin = width_model.begin_html_line_width();
             let planned = plan_html_lines(
@@ -1331,26 +1332,36 @@ mod tests {
                     style: &style,
                     html_text: true,
                 };
-                for text in ["N0", "N499", "AVWiffi12"] {
+                for text in [
+                    "N0",
+                    "N499",
+                    "AVWiffi12",
+                    "",
+                    "\t",
+                    " N0 ",
+                    "A  V",
+                    "A\tV",
+                    "A\rV",
+                    "A\u{a0}V",
+                    "inter\u{ad}face",
+                    "甲V",
+                    "👩‍🔬",
+                    "A&amp;B",
+                    "A<br/>V",
+                    "A\nV",
+                ] {
                     let width = width_model.width_px(text);
                     let below = width.next_down();
-                    for (limit, fits) in [
-                        (None, true),
-                        (Some(120.0), width <= 120.0),
-                        (Some(width), true),
-                        (Some(width.next_up()), true),
-                        (Some(below), below <= 0.0),
-                        (Some(-0.0), true),
-                        (Some(f64::NAN), true),
-                        (Some(f64::INFINITY), true),
+                    for limit in [
+                        None,
+                        Some(120.0),
+                        Some(width),
+                        Some(width.next_up()),
+                        Some(below),
+                        Some(-0.0),
+                        Some(f64::NAN),
+                        Some(f64::INFINITY),
                     ] {
-                        assert_eq!(
-                            width_model
-                                .single_plain_html_line_width(text, limit)
-                                .is_some(),
-                            width > 0.0 && fits,
-                            "{style:?}, {text:?}, {limit:?}"
-                        );
                         let mut full =
                             wrapped_text_layout(text, limit, WrapMode::HtmlLike, &mut width_model)
                                 .unwrap();
@@ -1374,7 +1385,7 @@ mod tests {
     }
 
     #[test]
-    fn calibrated_plain_html_line_refuses_structured_text_and_overflowing_width() {
+    fn borrowed_html_line_refuses_structured_text_and_overflowing_width() {
         let style = TextStyle::default();
         let model = LineWidthModel {
             font_size: style.font_size,
@@ -1382,23 +1393,9 @@ mod tests {
             style: &style,
             html_text: true,
         };
-        for text in [
-            "",
-            " N0",
-            "N0 ",
-            "A V",
-            "A\tV",
-            "A\r\nV",
-            "A<br/>V",
-            "<b>AV</b>",
-            "A&amp;V",
-            "A\u{00a0}V",
-            "A\u{00ad}V",
-            "A-V",
-            "甲V",
-        ] {
+        for text in ["A\r\nV", "A<br/>V", "<b>AV</b>"] {
             assert!(
-                model.single_plain_html_line_width(text, None).is_none(),
+                model.borrowed_html_line_widths(text, None).is_none(),
                 "{text:?}"
             );
         }
@@ -1408,7 +1405,7 @@ mod tests {
         };
         assert!(
             overflowing
-                .single_plain_html_line_width("WW", None)
+                .borrowed_html_line_widths("WW", Some(100.0))
                 .is_none()
         );
     }

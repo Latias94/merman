@@ -64,7 +64,7 @@ fn candidate_is_safe(
     edges: &[WorkingEdge],
     edge_index: usize,
     candidate: &[LayoutPoint],
-    current_crossings: usize,
+    baseline: &CrossingBaseline,
     real_node_rects: &[RectEntry],
     label_rects: &[RectEntry],
     work_budget: &mut LayoutWorkBudget,
@@ -88,17 +88,15 @@ fn candidate_is_safe(
         return Ok(false);
     }
     work_budget.charge(edges.len().saturating_sub(1))?;
-    for (other_index, other) in edges.iter().enumerate() {
+    for (other_index, other_segments) in baseline.segments.iter().enumerate() {
         if other_index == edge_index {
             continue;
         }
-        let other_segments = segments_for(&dedupe_consecutive_points(&other.points, EPSILON));
-        if shared_track_conflicts(&candidate_segments, &other_segments) {
+        if shared_track_conflicts(&candidate_segments, other_segments) {
             return Ok(false);
         }
     }
-    let replacements = ReplacementMap::from_iter([(edge_index, candidate.to_vec())]);
-    Ok(checked_strict_crossing_count(edges, &replacements, work_budget)? <= current_crossings)
+    Ok(baseline.checked_count_with_edge(edge_index, candidate, work_budget)? <= baseline.count)
 }
 
 pub(in crate::swimlane::direction) fn lift_obstacle_hugging_same_side_rails(
@@ -108,11 +106,7 @@ pub(in crate::swimlane::direction) fn lift_obstacle_hugging_same_side_rails(
     work_budget.charge(layout.nodes.len())?;
     let (real_node_rects, label_rects) = collect_node_rect_entries(layout);
     for _ in 0..MAX_ITERATIONS {
-        let current_crossings = checked_strict_crossing_count(
-            &layout.original_edges,
-            &ReplacementMap::new(),
-            work_budget,
-        )?;
+        let baseline = CrossingBaseline::checked(&layout.original_edges, work_budget)?;
         let mut replacement = None;
         work_budget.charge(layout.original_edges.len())?;
         for (edge_index, edge) in layout.original_edges.iter().enumerate() {
@@ -163,7 +157,7 @@ pub(in crate::swimlane::direction) fn lift_obstacle_hugging_same_side_rails(
                     &layout.original_edges,
                     edge_index,
                     &candidate,
-                    current_crossings,
+                    &baseline,
                     &real_node_rects,
                     &label_rects,
                     work_budget,

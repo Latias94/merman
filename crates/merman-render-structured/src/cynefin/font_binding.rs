@@ -62,26 +62,26 @@ fn admit_painter_font_size_px(css: &str, size: f64) -> Option<f64> {
 }
 
 impl CynefinFontBinding {
-    pub(super) fn new(config: &Value) -> Self {
+    pub(super) fn new(config: &(impl merman_render_core::config::ConfigLookup + ?Sized)) -> Self {
         // Match the already prepared common root rule, including its number canonicalization.
         let inherited_px = merman_render_core::number_format::canonicalize_number(
             merman_render_core::config::config_theme_font_size_css_or_root_number_px(config, 16.0),
         );
-        let values = &config["themeVariables"]["cynefin"];
-        let domain = FontOperand::new(values.get("domainFontSize"), 16.0);
-        let item = FontOperand::new(values.get("itemFontSize"), 12.0);
+        let value =
+            |key| merman_render_core::config::value_at(config, &["themeVariables", "cynefin", key]);
+        let domain = FontOperand::new(value("domainFontSize"), 16.0);
+        let item = FontOperand::new(value("itemFontSize"), 12.0);
         Self::from_operands(domain, item, inherited_px)
     }
 
     pub(super) fn native(config: &PresentationConfig, base_size: f64) -> Self {
-        let values = &config.as_value()["themeVariables"]["cynefin"];
         let domain = config
             .explicit_config_owns_path("themeVariables.cynefin.domainFontSize")
-            .then(|| values.get("domainFontSize"))
+            .then(|| config.get_path(&["themeVariables", "cynefin", "domainFontSize"]))
             .flatten();
         let item = config
             .explicit_config_owns_path("themeVariables.cynefin.itemFontSize")
-            .then(|| values.get("itemFontSize"))
+            .then(|| config.get_path(&["themeVariables", "cynefin", "itemFontSize"]))
             .flatten();
         Self::from_operands(
             FontOperand::new(domain, base_size + 4.0),

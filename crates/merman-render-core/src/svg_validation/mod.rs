@@ -18,6 +18,7 @@ use merman_model::OperationPhase;
 
 pub use id_rebase::SvgIdRebase;
 pub use resource_closure::SvgResourceClosure;
+pub(crate) use resource_closure::{CssReferenceScope, SvgResourceClosureBuilder};
 #[cfg(feature = "prepared-math-svg")]
 pub(crate) use terminal::plan_svg_occurrences_for_receipt_with_checkpoints;
 pub use terminal::{InlineRasterSources, SvgReferencePlan, TerminalSvgValidation};

@@ -1148,7 +1148,7 @@ pub(super) fn layout_c4_diagram_typed(
         ..
     } = preparation;
     work.checkpoint(OperationPhase::Layout)?;
-    let c4_cfg = C4ConfigView::new(config.as_value());
+    let c4_cfg = C4ConfigView::new(config);
     let mut conf = c4_cfg.layout_settings();
     if let Some(native) = typography.native_style() {
         conf.apply_density(native.density, Some(config));

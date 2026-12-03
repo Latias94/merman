@@ -1,12 +1,16 @@
 //! Radar layout, presentation bindings, and SVG emission.
 
-use merman_model::{families::radar::RadarDiagramModel, presentation::PresentationConfig};
+use merman_model::{
+    ManagedJson, families::radar::RadarDiagramModel, json::clone_value_nonrecursive,
+    presentation::PresentationConfig,
+};
 use merman_render_core::{
     Result,
     resources::OperationWorkMeter,
     text::{DeterministicTextMeasurer, TextMeasurer},
 };
 use merman_theme_contract::v2::FamilyTheme;
+use serde_json::Value;
 
 mod config;
 mod css_binding;
@@ -66,7 +70,14 @@ fn prepare_radar_with_style(
     work_meter: &OperationWorkMeter,
     resolve_style: impl FnOnce() -> RadarStyle,
 ) -> Result<(RadarDiagramLayout, RadarStyle)> {
-    let mut layout = layout::layout_radar_geometry(model, config.as_value(), work_meter)?;
+    let layout_config = ManagedJson::from_value(Value::Object(
+        config
+            .get("radar")
+            .into_iter()
+            .map(|section| ("radar".to_owned(), clone_value_nonrecursive(section)))
+            .collect(),
+    ));
+    let mut layout = layout::layout_radar_geometry(model, layout_config.as_value(), work_meter)?;
     let style = resolve_style();
     layout::fit_radar_legend(&mut layout, &style.typography, measurer, work_meter)?;
     Ok((layout, style))

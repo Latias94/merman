@@ -28,13 +28,11 @@ use std::ops::Range;
 use std::rc::Rc;
 use svgtypes::{FuncIRI, IRI, Length, SimplePathSegment, SimplifyingPathParser};
 
-use super::SvgValidation;
-use super::resource_closure::{SvgResourceClosure, SvgResourceClosureBuilder};
 use super::text_tracking::{SvgFontSeal, SvgTextContentTracker};
+use super::{CssReferenceScope, SvgResourceClosure, SvgResourceClosureBuilder, SvgValidation};
 use crate::svg_safety::{
     CssValidationError, is_data_url, matches_active_svg_element,
-    parsed_attribute_violates_resvg_contract, validate_resvg_css_declaration_list_with_checkpoints,
-    validate_resvg_css_stylesheet_with_checkpoints,
+    parsed_attribute_violates_resvg_contract,
 };
 use crate::svg_scan::checkpoint_loop;
 
@@ -461,7 +459,7 @@ fn validate_resvg_compatible_svg_after_xml_with_structure(
                 }
                 if is_empty {
                     if opens_style {
-                        validate_style_text("", &mut checkpoint)?;
+                        validate_style_text("", &mut resource_closure, &mut checkpoint)?;
                     }
                 } else {
                     depth += 1;
@@ -483,10 +481,8 @@ fn validate_resvg_compatible_svg_after_xml_with_structure(
                             "a <style> element contains nested XML elements",
                         ));
                     }
-                    validate_style_text(&style.css, &mut checkpoint)?;
-                    let saw_fragment = resource_closure
-                        .observe_stylesheet_urls(&style.css)
-                        .map_err(validation_error)?;
+                    let saw_fragment =
+                        validate_style_text(&style.css, &mut resource_closure, &mut checkpoint)?;
                     if saw_fragment
                         || contains_ascii_case_insensitive(&style.css, b"inherit")
                         || contains_ascii_case_insensitive(&style.css, b"context-")
@@ -1073,8 +1069,12 @@ fn validate_element_after_xml(
             dimension?;
         }
         if semantic_name == "style" {
-            match validate_resvg_css_declaration_list_with_checkpoints(&value, &mut checkpoint) {
-                Ok(()) => {}
+            match resource_closure.validate_css_urls(
+                &value,
+                CssReferenceScope::Concrete,
+                &mut checkpoint,
+            ) {
+                Ok(_) => {}
                 Err(CssValidationError::Invalid(error)) => {
                     checkpoint()?;
                     return Err(validation_error(format!(
@@ -1083,9 +1083,6 @@ fn validate_element_after_xml(
                 }
                 Err(CssValidationError::Checkpoint(error)) => return Err(error),
             }
-            resource_closure
-                .observe_inline_css_urls(&value)
-                .map_err(validation_error)?;
         } else if is_url_function_attribute(semantic_name) {
             resource_closure
                 .observe_inline_css_urls(&value)
@@ -3624,9 +3621,13 @@ fn reject_unknown_namespace(namespace: ResolveResult<'_>) -> Result<()> {
     }
 }
 
-fn validate_style_text(css: &str, checkpoint: &mut impl FnMut() -> Result<()>) -> Result<()> {
-    match validate_resvg_css_stylesheet_with_checkpoints(css, checkpoint) {
-        Ok(()) => Ok(()),
+fn validate_style_text(
+    css: &str,
+    resources: &mut SvgResourceClosureBuilder,
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<bool> {
+    match resources.validate_css_urls(css, CssReferenceScope::ConditionalStylesheet, checkpoint) {
+        Ok(saw_fragment) => Ok(saw_fragment),
         Err(CssValidationError::Invalid(error)) => {
             checkpoint()?;
             Err(validation_error(format!(

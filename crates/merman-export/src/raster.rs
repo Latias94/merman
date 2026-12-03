@@ -298,7 +298,7 @@ impl PreparedRaster {
             let limit = self.encoded_output_limit;
             let pixmap = self.into_pixmap(matte, control)?;
             export_checkpoint(control)?;
-            let bytes = pixmap.encode_png().map_err(|error| {
+            let bytes = encode_pixmap_png(pixmap).map_err(|error| {
                 ExportError::PngEncode(crate::operation::sanitized_backend_cause(error))
             });
             export_checkpoint(control)?;
@@ -421,6 +421,22 @@ impl PreparedRaster {
     ) -> Result<tiny_skia::Pixmap> {
         self.render_pixmap(matte, control)
     }
+}
+
+#[cfg(feature = "png")]
+fn encode_pixmap_png(
+    pixmap: tiny_skia::Pixmap,
+) -> std::result::Result<Vec<u8>, png::EncodingError> {
+    let (width, height) = (pixmap.width(), pixmap.height());
+    let rgba = pixmap.take_demultiplied();
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header()?.write_image_data(&rgba)?;
+    }
+    Ok(bytes)
 }
 
 /// Parses a sealed SVG once and prepares its bounded raster allocation plan.

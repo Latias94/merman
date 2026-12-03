@@ -12,7 +12,7 @@
 
 use super::options::{ContentAlignment, LayeringStrategy, PortConstraints};
 use crate::RandomSeedError;
-use crate::configurator::configure_graph_properties;
+use crate::configurator::{configure_graph_properties, validate_configuration_seeds};
 #[cfg(test)]
 use crate::graph::ReorderNodePortsWorkContext;
 use crate::graph::{LGraph, LNode, LNodeKind, LSize, PortSide};
@@ -317,15 +317,11 @@ pub fn execute_ported_processors_with_work_control(
     work_control: &mut dyn WorkControl,
 ) -> PipelineResult<Vec<ProcessorKind>> {
     let mut executed = Vec::new();
-    // The full runner promises to reject unsupported processors without mutating the caller's
-    // graph. Account for the validation copy before materializing it, then run the normal charged
-    // configuration path only after the copied graph has proved the processor list is supported.
     charge_hierarchy_work(graph, work_control)?;
-    let mut validation_graph = graph.copy_preserving_reference_domains();
-    configure_graph_properties(&mut validation_graph)?;
-    validate_ported_processors(&assemble_processors_for_graph(&validation_graph))?;
-    drop(validation_graph);
-    let processors = prepare_single_graph_processors(graph, work_control)?;
+    validate_configuration_seeds(graph)?;
+    let processors = assemble_processors_for_graph(graph);
+    validate_ported_processors(&processors)?;
+    configure_single_graph(graph, work_control)?;
 
     if let Some(mut components) = crate::components::split(graph, work_control)? {
         // ComponentsProcessor copies the configured properties shallowly. Its Java Random
@@ -365,13 +361,21 @@ fn prepare_single_graph_processors(
     graph: &mut LGraph,
     work_control: &mut dyn WorkControl,
 ) -> PipelineResult<Vec<ProcessorSlot>> {
+    configure_single_graph(graph, work_control)?;
+    Ok(assemble_processors_for_graph(graph))
+}
+
+fn configure_single_graph(
+    graph: &mut LGraph,
+    work_control: &mut dyn WorkControl,
+) -> PipelineResult<()> {
     // Processor execution below is root-local, but the source-backed GraphConfigurator walks every
     // nested graph to resolve options and random seeds. Charge that complete hierarchy atomically
     // before configuration mutates any graph; a root-only preflight would under-account this API.
     charge_hierarchy_work(graph, work_control)?;
     validate_node_size_minima(graph)?;
     configure_graph_properties(graph)?;
-    Ok(assemble_processors_for_graph(graph))
+    Ok(())
 }
 
 fn validate_node_size_minima(graph: &LGraph) -> PipelineResult<()> {

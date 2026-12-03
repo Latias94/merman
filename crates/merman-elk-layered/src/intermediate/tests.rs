@@ -1,5 +1,5 @@
 use super::*;
-use crate::graph::{InLayerConstraint, LLabel, LSize, PortType};
+use crate::graph::{InLayerConstraint, LLabel, LSize, LayeredEdge, PortType};
 use crate::importer::{ElkInputEdge, ElkInputGraph, ElkInputLabel, ElkInputNode, import_graph};
 use crate::options::{
     Alignment, ELK_DEFAULT_EDGE_THICKNESS, ElkDirection, LayerConstraint, LayeredOptions,

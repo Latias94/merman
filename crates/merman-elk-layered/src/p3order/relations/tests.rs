@@ -843,7 +843,12 @@ fn port_precharge_failure_preserves_facts_keys_and_scratch_before_graph_access()
         let mut work = TraceWork::new(budget);
         work.reject_charge = reject_charge;
         assert_eq!(
-            comparator.compare_with_work(40, 50, &mut work),
+            comparator.compare_with_work(
+                40,
+                50,
+                &mut super::super::PortReferenceOrders::default(),
+                &mut work
+            ),
             Err(WorkError::Interrupted),
         );
         assert_eq!(work.remaining, budget);
@@ -1037,8 +1042,9 @@ fn port_self_comparison_keeps_legacy_admission_and_non_equal_results() {
         false,
     );
     let mut rejected = TraceWork::new(2);
+    let mut references = super::super::PortReferenceOrders::default();
     assert_eq!(
-        comparator.compare_with_work(0, 0, &mut rejected),
+        comparator.compare_with_work(0, 0, &mut references, &mut rejected),
         Err(WorkError::Interrupted),
     );
     assert_eq!(rejected.events, [Check(3)]);
@@ -1046,14 +1052,14 @@ fn port_self_comparison_keeps_legacy_admission_and_non_equal_results() {
 
     let mut work = TraceWork::new(4);
     assert_eq!(
-        comparator.compare_with_work(0, 0, &mut work),
+        comparator.compare_with_work(0, 0, &mut references, &mut work),
         Ok(Ordering::Less),
     );
     let mut legacy = LegacyRelations::default();
     legacy.update(0, 0);
     assert_observations(&comparator.relations, &legacy, &[0]);
     assert_eq!(
-        comparator.compare_with_work(0, 0, &mut work),
+        comparator.compare_with_work(0, 0, &mut references, &mut work),
         Ok(Ordering::Greater),
     );
     assert_eq!(work.events, [Check(3), Charge(3), Check(1), Charge(1)]);

@@ -22,7 +22,7 @@ pub struct PreparedSource {
 }
 
 #[derive(Debug)]
-struct PreparedSourceState {
+pub(crate) struct PreparedSourceState {
     parsed: ParsedDiagramRender,
     parse_context: OperationContext,
     parse_options: ParseOptions,
@@ -30,7 +30,7 @@ struct PreparedSourceState {
     complexity: ModelComplexity,
 }
 
-impl PreparedSource {
+impl PreparedSourceState {
     pub(crate) fn new(
         parsed: ParsedDiagramRender,
         parse_context: OperationContext,
@@ -39,24 +39,72 @@ impl PreparedSource {
         complexity: ModelComplexity,
     ) -> Self {
         Self {
-            state: Arc::new(PreparedSourceState {
-                parsed,
-                parse_context,
-                parse_options,
-                source_bytes,
-                complexity,
-            }),
+            parsed,
+            parse_context,
+            parse_options,
+            source_bytes,
+            complexity,
         }
     }
 
+    pub(crate) fn metadata(&self) -> &PresentationMetadata {
+        self.parsed.metadata()
+    }
+
+    pub(crate) fn semantic_kind(&self) -> &'static str {
+        self.parsed.model().kind()
+    }
+
+    pub(crate) fn family_id(&self) -> Option<merman_model::family::DiagramFamilyId> {
+        self.parsed.family_id()
+    }
+
+    pub(crate) fn model_complexity(&self) -> ModelComplexity {
+        self.complexity
+    }
+
+    pub(crate) fn parsed(&self) -> &PresentationDiagram {
+        self.parsed.presentation()
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum OperationPreparedSource {
+    Fresh(Box<PreparedSourceState>),
+    Retained(PreparedSource),
+}
+
+impl OperationPreparedSource {
+    pub(crate) fn retain(self) -> PreparedSource {
+        match self {
+            Self::Fresh(state) => PreparedSource {
+                state: Arc::new(*state),
+            },
+            Self::Retained(source) => source,
+        }
+    }
+}
+
+impl std::ops::Deref for OperationPreparedSource {
+    type Target = PreparedSourceState;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Fresh(state) => state,
+            Self::Retained(source) => &source.state,
+        }
+    }
+}
+
+impl PreparedSource {
     pub fn metadata(&self) -> &PresentationMetadata {
-        self.state.parsed.metadata()
+        self.state.metadata()
     }
     pub fn semantic_kind(&self) -> &'static str {
-        self.state.parsed.model().kind()
+        self.state.semantic_kind()
     }
     pub fn family_id(&self) -> Option<merman_model::family::DiagramFamilyId> {
-        self.state.parsed.family_id()
+        self.state.family_id()
     }
     /// Returns the real operation context used to produce the frozen semantic facts.
     pub fn parse_context(&self) -> &OperationContext {
@@ -69,10 +117,7 @@ impl PreparedSource {
         self.state.source_bytes
     }
     pub fn model_complexity(&self) -> ModelComplexity {
-        self.state.complexity
-    }
-    pub(crate) fn parsed(&self) -> &PresentationDiagram {
-        self.state.parsed.presentation()
+        self.state.model_complexity()
     }
 }
 

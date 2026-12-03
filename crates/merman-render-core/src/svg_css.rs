@@ -58,6 +58,27 @@ pub use scoped_css::apply_scoped_css;
 #[doc(hidden)]
 #[macro_export]
 macro_rules! write_static_css {
+    (@slot $out:ident, [$id:expr]) => {
+        $crate::svg_output::SvgOutput::write_css_scope($out, $id)
+    };
+    (@slot $out:ident, $value:expr) => {
+        ::std::fmt::Write::write_fmt($out, ::std::format_args!("{}", $value))
+    };
+    ($out:expr, $first:literal $(, $value:tt => $following:literal)+ $(,)?) => {{
+        (|| -> ::std::fmt::Result {
+            let out = &mut *$out;
+            $crate::svg_output::SvgOutput::write_static_xml_text(out, const {
+                $crate::svg_output::StaticXmlText::new($first)
+            })?;
+            $(
+                $crate::write_static_css!(@slot out, $value)?;
+                $crate::svg_output::SvgOutput::write_static_xml_text(out, const {
+                    $crate::svg_output::StaticXmlText::new($following)
+                })?;
+            )+
+            Ok(())
+        })()
+    }};
     ($out:expr, $first:literal $(, $value:expr => $following:literal)+ $(,)?) => {{
         (|| -> ::std::fmt::Result {
             let out = &mut *$out;

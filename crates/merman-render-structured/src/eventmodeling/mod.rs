@@ -216,7 +216,6 @@ pub fn prepare_eventmodeling_diagram(
         }
 
         previous_frame = Some((target_box_idx, swimlane_props.index));
-        recalculate_swimlane_y(&mut swimlanes);
     }
 
     recalculate_swimlane_y(&mut swimlanes);
@@ -868,6 +867,50 @@ mod tests {
                 ("explicit", "return"),
                 ("explicit", "same_lane"),
             ]
+        );
+    }
+
+    #[test]
+    fn final_lane_heights_position_boxes_and_cross_category_relations() {
+        let mut frames = vec![
+            frame("first", "evt"),
+            frame("screen", "ui"),
+            frame("command", "cmd"),
+            frame("details", "ui"),
+        ];
+        for frame in &mut frames {
+            frame.entity_identifier = format!("Retail.{}", frame.name);
+        }
+        frames[3].entity_identifier = format!("Retail.{}", "wrapped label ".repeat(50).trim_end());
+        frames[3].source_frames = vec!["first".into()];
+        let (layout, _) = prepare(&EventModelingDiagramModel {
+            frames,
+            ..Default::default()
+        });
+
+        let [screen, command, event] = layout.swimlanes.as_slice() else {
+            panic!("expected one Retail lane per category");
+        };
+        assert_eq!([screen.index, command.index, event.index], [1, 101, 201]);
+        assert!(screen.height > command.height);
+        assert_eq!(command.y, screen.y + screen.height + SWIMLANE_GAP);
+        assert_eq!(event.y, command.y + command.height + SWIMLANE_GAP);
+        let [first, _, _, details] = layout.boxes.as_slice() else {
+            panic!("expected one box per frame");
+        };
+        assert_eq!(first.y, event.y + SWIMLANE_PADDING);
+        assert_eq!(details.y, screen.y + SWIMLANE_PADDING);
+        let relation = layout.relations.last().unwrap();
+        assert_eq!(
+            (
+                relation.source_frame.as_str(),
+                relation.target_frame.as_str()
+            ),
+            ("first", "details")
+        );
+        assert_eq!(
+            (relation.y1, relation.y2),
+            (first.y, details.y + details.height)
         );
     }
 

@@ -56,9 +56,9 @@ pub(crate) fn undo_controlled(
     // reading every live edge's point length, then admit all rankdir-specific mutation passes.
     charge_nonzero(work_control, g.edge_slot_count())?;
     let mut point_count = Ok(0usize);
-    g.for_each_edge(|_key, edge| {
+    for (_, _, _, edge) in g.edge_slots() {
         point_count = point_count.and_then(|total| checked_add(total, edge.points.len()));
-    });
+    }
     let mutation_work = checked_add(
         checked_mul(graph_scan_work_units(g)?, graph_scan_multiplier)?,
         checked_mul(point_count?, point_scan_multiplier)?,
@@ -83,9 +83,9 @@ fn swap_width_height(g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>) {
     g.for_each_node_mut(|_id, n| {
         (n.width, n.height) = (n.height, n.width);
     });
-    g.for_each_edge_mut(|_ek, e| {
+    for e in g.edge_labels_mut() {
         (e.width, e.height) = (e.height, e.width);
-    });
+    }
 }
 
 fn reverse_y(g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>) {
@@ -94,14 +94,14 @@ fn reverse_y(g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>) {
             n.y = Some(-y);
         }
     });
-    g.for_each_edge_mut(|_ek, e| {
+    for e in g.edge_labels_mut() {
         for p in &mut e.points {
             p.y = -p.y;
         }
         if let Some(y) = e.y {
             e.y = Some(-y);
         }
-    });
+    }
 }
 
 fn swap_xy(g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>) {
@@ -111,7 +111,7 @@ fn swap_xy(g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>) {
             n.y = Some(x);
         }
     });
-    g.for_each_edge_mut(|_ek, e| {
+    for e in g.edge_labels_mut() {
         for p in &mut e.points {
             (p.x, p.y) = (p.y, p.x);
         }
@@ -119,7 +119,7 @@ fn swap_xy(g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>) {
             e.x = Some(y);
             e.y = Some(x);
         }
-    });
+    }
 }
 
 #[cfg(test)]

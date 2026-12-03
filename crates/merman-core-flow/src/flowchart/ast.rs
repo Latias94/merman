@@ -5,6 +5,10 @@ use super::LexError;
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 use super::{LabeledText, LinkToken, SubgraphHeader};
 use merman_model::SourceSpan;
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+use std::num::NonZeroUsize;
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, Default)]
 #[cfg_attr(
@@ -150,11 +154,11 @@ pub struct LinkStyleStmt {
 
 #[derive(Debug, Clone)]
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-pub struct FlowchartAst {
+pub struct FlowchartAst<Text = String> {
     pub keyword: String,
     pub direction: Option<String>,
     pub header_span: SourceSpan,
-    pub(super) statements: StatementArena,
+    pub(super) statements: StatementArena<Text>,
     pub(super) root: StatementList,
 }
 
@@ -178,9 +182,15 @@ pub struct ShapeData {
 /// An authored node occurrence. Database defaults and mutations are applied during replay.
 #[derive(Debug, Clone)]
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-pub struct NodeAction {
-    pub id: String,
+pub struct NodeAction<Text = String> {
+    pub id: Text,
     pub id_span: Option<SourceSpan>,
+    attributes: Option<NonZeroUsize>,
+}
+
+#[derive(Debug, Clone)]
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+pub struct NodeAttributes {
     pub label: Option<LabeledText>,
     pub shape: Option<String>,
     pub shape_data: Option<ShapeData>,
@@ -188,24 +198,24 @@ pub struct NodeAction {
 }
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-impl NodeAction {
+impl<Text> NodeAction<Text> {
     pub fn is_explicit(&self) -> bool {
-        self.label.is_some() || self.shape_data.is_some() || !self.classes.is_empty()
+        self.attributes.is_some()
     }
 }
 
 /// One authored operator between adjacent node groups, with its admitted Cartesian count.
 #[derive(Debug, Clone)]
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-pub struct EdgeSegment {
-    pub(super) id: Option<String>,
-    pub(super) link: LinkToken,
+pub struct EdgeSegment<Text = String> {
+    pub(super) id: Option<Text>,
+    pub(super) link: LinkToken<Text>,
     pub(super) label: Option<LabeledText>,
     pub(super) edge_count: usize,
 }
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-impl EdgeSegment {
+impl<Text: AsRef<str>> EdgeSegment<Text> {
     pub fn edge_count(&self) -> usize {
         self.edge_count
     }
@@ -213,20 +223,20 @@ impl EdgeSegment {
     /// Replays the admitted pairs of the two adjacent groups in source expansion order.
     pub fn edges<'a>(
         &'a self,
-        from: &'a [NodeAction],
-        to: &'a [NodeAction],
-    ) -> impl Iterator<Item = EdgeAction<'a>> + 'a {
-        let named_source = from.last().map(|node| node.id.as_str());
-        let named_target = to.first().map(|node| node.id.as_str());
-        let id = self.id.as_deref();
+        from: &'a [NodeAction<Text>],
+        to: &'a [NodeAction<Text>],
+    ) -> impl Iterator<Item = EdgeAction<'a, Text>> + 'a {
+        let named_source = from.last().map(|node| node.id.as_ref());
+        let named_target = to.first().map(|node| node.id.as_ref());
+        let id = self.id.as_ref().map(AsRef::as_ref);
         let link = &self.link;
         let label = self.label.as_ref();
         from.iter().flat_map(move |source| {
-            let from = source.id.as_str();
+            let from = source.id.as_ref();
             // Any occurrence of a matching ID is eligible, including repeated endpoints.
             let id = id.filter(|_| Some(from) == named_source);
             to.iter().map(move |target| {
-                let to = target.id.as_str();
+                let to = target.id.as_ref();
                 EdgeAction {
                     from,
                     to,
@@ -242,23 +252,23 @@ impl EdgeSegment {
 /// A borrowed edge from an admitted Cartesian product.
 #[derive(Debug, Clone, Copy)]
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-pub struct EdgeAction<'a> {
+pub struct EdgeAction<'a, Text = String> {
     pub from: &'a str,
     pub to: &'a str,
     pub id: Option<&'a str>,
-    pub link: &'a LinkToken,
+    pub link: &'a LinkToken<Text>,
     pub label: Option<&'a LabeledText>,
 }
 
 #[derive(Debug, Clone)]
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-pub enum Stmt {
+pub enum Stmt<Text = String> {
     /// Segment `i` joins node groups `i` and `i + 1`.
     Chain {
-        node_groups: Vec<Vec<NodeAction>>,
-        edge_segments: Vec<EdgeSegment>,
+        node_groups: Range<usize>,
+        edge_segments: Range<usize>,
     },
-    Node(Box<NodeAction>),
+    Node(usize),
     Subgraph(SubgraphBlock),
     AccessibilityValue(String),
     Direction(String),
@@ -268,7 +278,7 @@ pub enum Stmt {
     Click(ClickStmt),
     LinkStyle(LinkStyleStmt),
     ShapeData {
-        target: String,
+        target: Text,
         target_span: Option<SourceSpan>,
         data: ShapeData,
     },
@@ -286,16 +296,21 @@ pub(super) struct StatementList {
 
 #[derive(Debug, Clone)]
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-struct StatementRecord {
-    statement: Stmt,
+struct StatementRecord<Text> {
+    statement: Stmt<Text>,
     next: Option<StatementId>,
 }
 
 /// Each parser fragment owns only IDs; the arena owns every statement exactly once.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-pub(super) struct StatementArena {
-    records: Vec<StatementRecord>,
+pub(super) struct StatementArena<Text> {
+    records: Vec<StatementRecord<Text>>,
+    pub(super) occurrences: Vec<NodeAction<Text>>,
+    node_attributes: Vec<NodeAttributes>,
+    pub(super) groups: Vec<Range<usize>>,
+    pub(super) segments: Vec<EdgeSegment<Text>>,
+    pub(super) edge_count: usize,
     construction_steps: usize,
     subgraph_count: usize,
     shape_data_chain_checkpoints: usize,
@@ -315,10 +330,10 @@ impl StatementListBuilder {
         self.list
     }
 
-    pub(super) fn push(
+    pub(super) fn push<Text>(
         &mut self,
-        statement: Stmt,
-        arena: &mut StatementArena,
+        statement: Stmt<Text>,
+        arena: &mut StatementArena<Text>,
         control: &merman_model::OperationControl,
     ) -> merman_model::OperationControlResult<()> {
         arena.checkpoint(control)?;
@@ -338,7 +353,46 @@ impl StatementListBuilder {
 }
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-impl StatementArena {
+impl<Text> StatementArena<Text> {
+    pub(super) fn new() -> Self {
+        Self {
+            records: Vec::new(),
+            occurrences: Vec::new(),
+            node_attributes: Vec::new(),
+            groups: Vec::new(),
+            segments: Vec::new(),
+            edge_count: 0,
+            construction_steps: 0,
+            subgraph_count: 0,
+            shape_data_chain_checkpoints: 0,
+            has_shape_data: false,
+        }
+    }
+
+    pub(super) fn push_occurrence(
+        &mut self,
+        id: Text,
+        span: SourceSpan,
+        attributes: NodeAttributes,
+    ) -> usize {
+        let attributes = if attributes.label.is_some()
+            || attributes.shape_data.is_some()
+            || !attributes.classes.is_empty()
+        {
+            self.node_attributes.push(attributes);
+            NonZeroUsize::new(self.node_attributes.len())
+        } else {
+            None
+        };
+        let index = self.occurrences.len();
+        self.occurrences.push(NodeAction {
+            id,
+            id_span: Some(span),
+            attributes,
+        });
+        index
+    }
+
     pub(super) fn mark_subgraph(&mut self) {
         self.subgraph_count += 1;
     }
@@ -364,7 +418,29 @@ impl StatementArena {
 }
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-impl FlowchartAst {
+impl<Text> FlowchartAst<Text> {
+    pub fn node(&self, index: usize) -> &NodeAction<Text> {
+        &self.statements.occurrences[index]
+    }
+
+    pub fn node_attributes(&self, node: &NodeAction<Text>) -> Option<&NodeAttributes> {
+        node.attributes
+            .map(|index| &self.statements.node_attributes[index.get() - 1])
+    }
+
+    pub fn node_groups(
+        &self,
+        groups: Range<usize>,
+    ) -> impl DoubleEndedIterator<Item = &[NodeAction<Text>]> + ExactSizeIterator + '_ {
+        self.statements.groups[groups]
+            .iter()
+            .map(|range| &self.statements.occurrences[range.clone()])
+    }
+
+    pub fn edge_segments(&self, segments: Range<usize>) -> &[EdgeSegment<Text>] {
+        &self.statements.segments[segments]
+    }
+
     pub(super) fn flat_statement_count(&self) -> Option<usize> {
         // A failed push aborts parsing and EOF publishes only when every frame is closed.
         // With no nested bodies, every arena record was linked into this root.
@@ -382,7 +458,7 @@ impl FlowchartAst {
         Some(event_checkpoints + self.statements.shape_data_chain_checkpoints + 1)
     }
 
-    pub fn walk(&self) -> impl Iterator<Item = StatementEvent<'_>> + '_ {
+    pub fn walk(&self) -> impl Iterator<Item = StatementEvent<'_, Text>> + '_ {
         StatementWalk {
             arena: &self.statements,
             frames: vec![StatementWalkFrame {
@@ -394,8 +470,8 @@ impl FlowchartAst {
 }
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-pub enum StatementEvent<'a> {
-    Enter(&'a Stmt),
+pub enum StatementEvent<'a, Text = String> {
+    Enter(&'a Stmt<Text>),
     Exit(&'a SubgraphBlock),
 }
 
@@ -406,14 +482,14 @@ struct StatementWalkFrame {
 }
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-pub(super) struct StatementWalk<'a> {
-    arena: &'a StatementArena,
+pub(super) struct StatementWalk<'a, Text> {
+    arena: &'a StatementArena<Text>,
     frames: Vec<StatementWalkFrame>,
 }
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-impl<'a> Iterator for StatementWalk<'a> {
-    type Item = StatementEvent<'a>;
+impl<'a, Text: 'a> Iterator for StatementWalk<'a, Text> {
+    type Item = StatementEvent<'a, Text>;
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
@@ -468,7 +544,7 @@ mod tests {
             let ids = ast
                 .walk()
                 .map(|event| match event {
-                    StatementEvent::Enter(Stmt::Node(node)) => node.id.clone(),
+                    StatementEvent::Enter(Stmt::Node(node)) => ast.node(*node).id.clone(),
                     _ => panic!("expected a flat node statement"),
                 })
                 .collect::<Vec<_>>();
@@ -492,7 +568,7 @@ mod tests {
                     format!("enter:{}", subgraph.header.raw_id)
                 }
                 StatementEvent::Exit(subgraph) => format!("exit:{}", subgraph.header.raw_id),
-                StatementEvent::Enter(Stmt::Node(node)) => node.id.clone(),
+                StatementEvent::Enter(Stmt::Node(node)) => ast.node(*node).id.clone(),
                 _ => panic!("unexpected statement"),
             })
             .collect::<Vec<_>>();
@@ -519,7 +595,7 @@ mod tests {
         use super::super::Tok;
         use std::cell::Cell;
 
-        let mut tokens = vec![Tok::Sep; 126];
+        let mut tokens = vec![Tok::<String>::Sep; 126];
         tokens.extend([Tok::KwFlowchart, Tok::Sep]);
         for _ in 0..512 {
             tokens.extend([Tok::KwSubgraph, Tok::Sep]);

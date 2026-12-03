@@ -3,6 +3,7 @@ use super::{
     replace_value_nonrecursive,
 };
 use crate::{OperationControl, OperationControlResult};
+use merman_model::config::SectionOverride;
 use merman_model::json::clone_value_nonrecursive;
 use merman_model::presentation::{
     FrozenPresentationConfigParts, PresentationConfig, PresentationConfigError,
@@ -233,6 +234,14 @@ impl SourcePresentationConfig {
 
     pub(crate) fn set_computed_value(&mut self, dotted_path: &str, value: Value) {
         self.inputs.set_value(dotted_path, value);
+    }
+
+    pub(crate) fn set_computed_shared_section(
+        &mut self,
+        key: &str,
+        section: &Arc<SectionOverride>,
+    ) {
+        self.inputs.set_shared_section(key, Arc::clone(section));
     }
 
     pub fn deep_merge(&mut self, other: &Value) {

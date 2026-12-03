@@ -3,7 +3,7 @@ use merman_markup::{sanitize::sanitize_text_controlled, url::format_url_with_che
 use merman_model::warnings::{DiagramWarningFact, FLOWCHART_UNKNOWN_STYLE_TARGET_WARNING_RULE_ID};
 use merman_model::{OperationControl, OperationControlResult, config::MermaidConfig};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use super::{
     ClickAction, Edge, EdgeDefaults, FlowNodeProvenance, FlowSubGraph, FlowchartAst, Node,
@@ -19,8 +19,8 @@ use crate::grid::InlineGridReplay;
 pub(super) struct FlowchartSemanticContext<'a, 'ast> {
     pub(super) nodes: &'a mut Vec<Node>,
     pub(super) node_index: HashMap<&'ast str, usize>,
-    pub(super) edges: &'a mut Vec<Edge>,
-    pub(super) first_edge_indices: HashMap<Cow<'ast, str>, usize>,
+    pub(super) edges: &'a mut [Edge<'ast>],
+    pub(super) first_edge_indices: &'a IndexMap<Cow<'ast, str>, usize>,
     pub(super) active_edge_count: usize,
     pub(super) retained: &'a mut RetainedMaterialization,
     pub(super) subgraphs: &'a mut Vec<FlowSubGraph>,
@@ -29,7 +29,7 @@ pub(super) struct FlowchartSemanticContext<'a, 'ast> {
     #[cfg(feature = "presentation")]
     pub(super) collapsed_subgraphs: Option<&'a mut rustc_hash::FxHashSet<String>>,
     pub(super) grid_replay: Option<&'a mut InlineGridReplay>,
-    pub(super) vertex_calls: &'a mut Vec<String>,
+    pub(super) vertex_calls: &'a mut Vec<usize>,
     pub(super) warning_facts: &'a mut Vec<DiagramWarningFact>,
     pub(super) class_defs: &'a mut IndexMap<String, Vec<String>>,
     pub(super) tooltips: &'a mut HashMap<String, String>,
@@ -42,16 +42,18 @@ pub(super) struct FlowchartSemanticContext<'a, 'ast> {
 }
 
 pub(super) fn apply_semantic_statements<'ast>(
-    ast: &'ast FlowchartAst,
+    ast: &'ast FlowchartAst<impl AsRef<str>>,
     ctx: &mut FlowchartSemanticContext<'_, 'ast>,
 ) -> OperationControlResult<Result<()>> {
     ctx.apply_statements(ast)
 }
 
 impl<'ast> FlowchartSemanticContext<'_, 'ast> {
-    fn apply_statements(&mut self, ast: &'ast FlowchartAst) -> OperationControlResult<Result<()>> {
+    fn apply_statements(
+        &mut self,
+        ast: &'ast FlowchartAst<impl AsRef<str>>,
+    ) -> OperationControlResult<Result<()>> {
         let mut active_subgraphs = HashMap::new();
-        let mut seen_vertex_ids = HashSet::new();
         let mut vertex_css: HashMap<String, Option<FlowSubgraphVertexStyle>> =
             HashMap::with_capacity(self.subgraphs.len());
         for (index, subgraph) in self.subgraphs.iter().enumerate() {
@@ -93,8 +95,9 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                     if let Err(error) = self.retained.charge(copies, bytes, s.styles.len()) {
                         return Ok(Err(error.into()));
                     }
-                    self.vertex_calls.push(s.target.clone());
-                    let is_new_vertex = seen_vertex_ids.insert(s.target.as_str());
+                    let idx = self.node_index[s.target.as_str()];
+                    self.vertex_calls.push(idx);
+                    let is_new_vertex = !std::mem::replace(&mut self.nodes[idx].seen, true);
                     if let Some(style) = vertex_css.get_mut(&s.target) {
                         extend_styles(
                             &mut style.get_or_insert_default().styles,
@@ -117,7 +120,7 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                     }
                     // Without metadata, addVertex also creates/updates the vertex whose ID
                     // belongs to a completed subgraph. Its separate CSS owner remains intact.
-                    let idx = self.ensure_authored_node(&s.target);
+                    self.nodes[idx].provenance = FlowNodeProvenance::Authored;
                     extend_styles(&mut self.nodes[idx].styles, &s.styles, self.control)?;
                 }
                 Stmt::ClassDef(c) => {
@@ -144,7 +147,6 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                     let copies = self.class_copy_count(
                         c.targets.iter().map(String::as_str),
                         &active_subgraphs,
-                        &seen_vertex_ids,
                         &vertex_css,
                     )?;
                     if let Err(error) = self.retained.charge(copies, c.class_name.len(), 1) {
@@ -157,12 +159,7 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                         if let Some(style) = vertex_css.get_mut(target).and_then(Option::as_mut) {
                             style.classes.push(c.class_name.clone());
                         }
-                        self.add_class_to_target(
-                            target,
-                            &c.class_name,
-                            &active_subgraphs,
-                            &seen_vertex_ids,
-                        )?;
+                        self.add_class_to_target(target, &c.class_name, &active_subgraphs)?;
                     }
                 }
                 Stmt::Click(c) => {
@@ -183,21 +180,15 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                         let (bytes, items) = tooltip
                             .as_ref()
                             .map_or((0, 0), |text| (text.len().saturating_add(id.len()), 1));
-                        let class_copies = self.class_destinations(
-                            id,
-                            &active_subgraphs,
-                            &seen_vertex_ids,
-                            &vertex_css,
-                        );
+                        let class_copies =
+                            self.class_destinations(id, &active_subgraphs, &vertex_css);
                         if let Err(error) = budget
                             .charge(1, bytes, items)
                             .and_then(|()| budget.charge(class_copies, "clickable".len(), 1))
                         {
                             return Ok(Err(error.into()));
                         }
-                        if seen_vertex_ids.contains(id.as_str())
-                            && self.node_index.contains_key(id.as_str())
-                        {
+                        if self.seen_node_index(id).is_some() {
                             link_count += 1;
                         }
                     }
@@ -228,27 +219,19 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                         if let Some(style) = vertex_css.get_mut(id).and_then(Option::as_mut) {
                             style.classes.push("clickable".to_string());
                         }
-                        self.add_class_to_target(
-                            id,
-                            "clickable",
-                            &active_subgraphs,
-                            &seen_vertex_ids,
-                        )?;
+                        self.add_class_to_target(id, "clickable", &active_subgraphs)?;
 
                         let id = id.as_str();
                         match &c.action {
                             ClickAction::Link { target, .. } => {
-                                if seen_vertex_ids.contains(id)
-                                    && let Some(&idx) = self.node_index.get(id)
-                                {
+                                if let Some(idx) = self.seen_node_index(id) {
                                     self.nodes[idx].link.clone_from(&link);
                                     self.nodes[idx].link_target = target.clone();
                                 }
                             }
                             ClickAction::Callback => {
                                 if self.security_level_loose
-                                    && seen_vertex_ids.contains(id)
-                                    && let Some(&idx) = self.node_index.get(id)
+                                    && let Some(idx) = self.seen_node_index(id)
                                 {
                                     self.nodes[idx].have_callback = true;
                                 }
@@ -317,9 +300,11 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                 }
                 Stmt::ShapeData { target, data, .. } => {
                     // The grammar first adds the bare vertex, then applies its metadata.
+                    let target = target.as_ref();
                     if self.active_edge_index(target).is_none() {
-                        self.vertex_calls.push(target.clone());
-                        seen_vertex_ids.insert(target.as_str());
+                        let idx = self.node_index[target];
+                        self.vertex_calls.push(idx);
+                        self.nodes[idx].seen = true;
                         if let Some(style) = vertex_css.get_mut(target) {
                             style.get_or_insert_default();
                         }
@@ -332,25 +317,24 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                     node_groups,
                     edge_segments,
                 } => {
-                    if let Some(first_group) = node_groups.first()
-                        && let Err(error) = self.observe_node_group(
-                            first_group,
-                            &active_subgraphs,
-                            &mut seen_vertex_ids,
-                            &mut vertex_css,
-                        )?
-                    {
+                    let mut node_groups = ast.node_groups(node_groups.clone());
+                    let edge_segments = ast.edge_segments(edge_segments.clone());
+                    let first_group = node_groups.next().expect("chain has a first group");
+                    if let Err(error) = self.observe_node_group(
+                        ast,
+                        first_group,
+                        &active_subgraphs,
+                        &mut vertex_css,
+                    )? {
                         return Ok(Err(error));
                     }
-                    for (segment_index, segment) in edge_segments.iter().enumerate() {
-                        if let Some(next_group) = node_groups.get(segment_index + 1)
-                            && let Err(error) = self.observe_node_group(
-                                next_group,
-                                &active_subgraphs,
-                                &mut seen_vertex_ids,
-                                &mut vertex_css,
-                            )?
-                        {
+                    for (next_group, segment) in node_groups.zip(edge_segments) {
+                        if let Err(error) = self.observe_node_group(
+                            ast,
+                            next_group,
+                            &active_subgraphs,
+                            &mut vertex_css,
+                        )? {
                             return Ok(Err(error));
                         }
                         if let Err(error) = self.activate_edges(segment.edge_count())? {
@@ -358,11 +342,11 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                         }
                     }
                 }
-                Stmt::Node(node) => {
+                Stmt::Node(index) => {
                     if let Err(error) = self.observe_node_group(
-                        std::slice::from_ref(node.as_ref()),
+                        ast,
+                        std::slice::from_ref(ast.node(*index)),
                         &active_subgraphs,
-                        &mut seen_vertex_ids,
                         &mut vertex_css,
                     )? {
                         return Ok(Err(error));
@@ -396,11 +380,11 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
         Ok(Ok(()))
     }
 
-    fn observe_node_group(
+    fn observe_node_group<Text: AsRef<str>>(
         &mut self,
-        nodes: &'ast [NodeAction],
+        ast: &'ast FlowchartAst<Text>,
+        nodes: &'ast [NodeAction<Text>],
         active_subgraphs: &HashMap<String, usize>,
-        seen_vertex_ids: &mut HashSet<&'ast str>,
         vertex_css: &mut HashMap<String, Option<FlowSubgraphVertexStyle>>,
     ) -> OperationControlResult<Result<()>> {
         let mut pending_shape_data: Option<(&'ast str, &ShapeData)> = None;
@@ -408,48 +392,44 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
             if index % 128 == 0 {
                 self.control.checkpoint()?;
             }
-            if self.active_edge_index(&node.id).is_none() {
-                self.vertex_calls.push(node.id.clone());
-                seen_vertex_ids.insert(node.id.as_str());
-                if let Some(style) = vertex_css.get_mut(&node.id) {
+            let id = node.id.as_ref();
+            let attributes = ast.node_attributes(node);
+            if self.active_edge_index(id).is_none() {
+                let idx = self.node_index[id];
+                self.vertex_calls.push(idx);
+                if let Some(style) = vertex_css.get_mut(id) {
                     style.get_or_insert_default();
                 }
 
-                let target = &mut self.nodes[self.node_index[node.id.as_str()]];
-                if let Some(label) = &node.label {
-                    target.label = Some(label.text.clone());
-                    target.label_type = label.kind.clone();
-                }
-                if node.shape.is_some() {
-                    target.shape.clone_from(&node.shape);
+                let target = &mut self.nodes[idx];
+                target.seen = true;
+                if let Some(attributes) = attributes {
+                    if let Some(label) = &attributes.label {
+                        target.label = Some(label.text.clone());
+                        target.label_type = label.kind.clone();
+                    }
+                    if attributes.shape.is_some() {
+                        target.shape.clone_from(&attributes.shape);
+                    }
                 }
             }
 
             // A styledVertex calls setClass after addVertex, even when addVertex routed
             // to an edge. Each comma-separated ID can also own a vertex and subgraph.
-            if !node.classes.is_empty() {
-                let copies = self.class_copy_count(
-                    node.id.split(','),
-                    active_subgraphs,
-                    seen_vertex_ids,
-                    vertex_css,
-                )?;
-                let (bytes, _) = style_size(&node.classes, self.control)?;
-                if let Err(error) = self.retained.charge(copies, bytes, node.classes.len()) {
+            let classes = attributes.map_or(&[][..], |attributes| attributes.classes.as_slice());
+            if !classes.is_empty() {
+                let copies = self.class_copy_count(id.split(','), active_subgraphs, vertex_css)?;
+                let (bytes, _) = style_size(classes, self.control)?;
+                if let Err(error) = self.retained.charge(copies, bytes, classes.len()) {
                     return Ok(Err(error.into()));
                 }
             }
-            for class_name in &node.classes {
-                for target in node.id.split(',') {
+            for class_name in classes {
+                for target in id.split(',') {
                     if let Some(style) = vertex_css.get_mut(target).and_then(Option::as_mut) {
                         style.classes.push(class_name.clone());
                     }
-                    self.add_class_to_target(
-                        target,
-                        class_name,
-                        active_subgraphs,
-                        seen_vertex_ids,
-                    )?;
+                    self.add_class_to_target(target, class_name, active_subgraphs)?;
                 }
             }
 
@@ -460,10 +440,9 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
             {
                 return Ok(Err(error));
             }
-            pending_shape_data = node
-                .shape_data
-                .as_ref()
-                .map(|data| (node.id.as_str(), data));
+            pending_shape_data = attributes
+                .and_then(|attributes| attributes.shape_data.as_ref())
+                .map(|data| (id, data));
         }
         if let Some((target, data)) = pending_shape_data
             && let Err(error) = self.apply_shape_data(target, data, active_subgraphs)?
@@ -503,8 +482,8 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
             return Ok(Ok(()));
         }
 
-        self.vertex_calls.push(target.to_string());
         let idx = self.ensure_authored_node(target);
+        self.vertex_calls.push(idx);
         if let Err(error) = apply_shape_data_value_to_node(&mut self.nodes[idx], document) {
             return Ok(Err(error));
         }
@@ -522,7 +501,6 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
         &self,
         targets: impl Iterator<Item = &'id str>,
         active_subgraphs: &HashMap<String, usize>,
-        seen_vertex_ids: &HashSet<&str>,
         vertex_css: &HashMap<String, Option<FlowSubgraphVertexStyle>>,
     ) -> OperationControlResult<usize> {
         let mut copies: usize = 0;
@@ -533,7 +511,6 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
             copies = copies.saturating_add(self.class_destinations(
                 target,
                 active_subgraphs,
-                seen_vertex_ids,
                 vertex_css,
             ));
         }
@@ -544,11 +521,10 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
         &self,
         target: &str,
         active_subgraphs: &HashMap<String, usize>,
-        seen_vertex_ids: &HashSet<&str>,
         vertex_css: &HashMap<String, Option<FlowSubgraphVertexStyle>>,
     ) -> usize {
         usize::from(active_subgraphs.contains_key(target))
-            + usize::from(seen_vertex_ids.contains(target) && self.node_index.contains_key(target))
+            + usize::from(self.seen_node_index(target).is_some())
             + usize::from(self.active_edge_index(target).is_some())
             + usize::from(vertex_css.get(target).is_some_and(Option::is_some))
     }
@@ -558,15 +534,12 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
         target: &str,
         class_name: &str,
         active_subgraphs: &HashMap<String, usize>,
-        seen_vertex_ids: &HashSet<&str>,
     ) -> OperationControlResult<()> {
         self.control.checkpoint()?;
         if let Some(&idx) = active_subgraphs.get(target) {
             self.subgraphs[idx].classes.push(class_name.to_string());
         }
-        if seen_vertex_ids.contains(target)
-            && let Some(&idx) = self.node_index.get(target)
-        {
+        if let Some(idx) = self.seen_node_index(target) {
             self.nodes[idx].classes.push(class_name.to_string());
         }
         if let Some(edge_index) = self.active_edge_index(target)
@@ -575,6 +548,13 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
             edge.classes.push(class_name.to_string());
         }
         Ok(())
+    }
+
+    fn seen_node_index(&self, id: &str) -> Option<usize> {
+        self.node_index
+            .get(id)
+            .copied()
+            .filter(|&slot| self.nodes[slot].seen)
     }
 
     fn active_edge_index(&self, id: &str) -> Option<usize> {
@@ -727,6 +707,7 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
         let idx = self.nodes.len();
         self.nodes.push(Node {
             id: id.to_string(),
+            seen: false,
             provenance: FlowNodeProvenance::Authored,
             label: None,
             label_type: TitleKind::Text,
@@ -753,6 +734,7 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
 mod tests {
     use super::super::{FlowchartBuildState, tests::parse_ast};
     use super::*;
+    use std::collections::HashSet;
 
     #[test]
     fn replay_edge_ids_follow_the_active_prefix_and_keep_the_first_slot() {
@@ -868,7 +850,7 @@ mod tests {
                 nodes: &mut nodes,
                 node_index,
                 edges: &mut edges,
-                first_edge_indices,
+                first_edge_indices: &first_edge_indices,
                 active_edge_count: 0,
                 retained: &mut RetainedMaterialization::default(),
                 subgraphs: &mut subgraphs,

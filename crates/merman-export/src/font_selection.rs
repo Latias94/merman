@@ -190,6 +190,26 @@ impl FontSelectionPolicy {
         self.query_generic(database, Family::Serif, weight, stretch, style)
     }
 
+    fn face_covers_character(&self, id: ID, character: char, database: &Database) -> bool {
+        // Query only the requested character directly over shared/verified backing bytes,
+        // avoiding full-cmap enumeration (including wide Format 13 ranges) and cross-export
+        // staleness while still reusing usvg's metadata-verified font byte cache.
+        if let Some((source, face_index)) = database.face_source(id)
+            && let Some(data) = usvg::load_shared_font_source(&source)
+        {
+            return ttf_parser::Face::parse((*data).as_ref(), face_index)
+                .ok()
+                .is_some_and(|face| covers_character(&face, character));
+        }
+        database
+            .with_face_data(id, |bytes, index| {
+                ttf_parser::Face::parse(bytes, index)
+                    .ok()
+                    .is_some_and(|face| covers_character(&face, character))
+            })
+            .unwrap_or(false)
+    }
+
     pub(crate) fn glyph_fallback(
         &self,
         character: char,
@@ -206,13 +226,7 @@ impl FontSelectionPolicy {
             {
                 return None;
             }
-            database
-                .with_face_data(face.id, |bytes, index| {
-                    ttf_parser::Face::parse(bytes, index)
-                        .ok()
-                        .is_some_and(|face| covers_character(&face, character))
-                })
-                .unwrap_or(false)
+            self.face_covers_character(face.id, character, database)
                 .then_some(face.id)
         })
     }
@@ -686,4 +700,27 @@ pub(crate) fn face_family_name(face: &FaceInfo) -> Option<String> {
         .find(|(_, language)| *language == usvg::fontdb::Language::English_UnitedStates)
         .or_else(|| face.families.first())
         .map(|(family, _)| family.clone())
+}
+
+#[cfg(all(test, feature = "bundled-fonts"))]
+#[test]
+fn face_coverage_direct_lookup_matches_ttf_parser_cmap() {
+    let bytes = include_bytes!("../assets/fonts/Cousine-Regular.ttf");
+    let mut database = Database::new();
+    database.load_font_data(bytes.to_vec());
+    let policy = FontSelectionPolicy::from_database(&database);
+    let face_id = database.faces().next().expect("bundled face loaded").id;
+    let face = ttf_parser::Face::parse(bytes, 0).expect("bundled Cousine parses");
+    for ch in [
+        'A', 'z', '0', ' ', '—', '✓', '中', '日', '😀', '\u{0000}', '\u{0378}',
+    ] {
+        assert_eq!(
+            policy.face_covers_character(face_id, ch, &database),
+            covers_character(&face, ch),
+            "coverage mismatch for U+{:04X}",
+            u32::from(ch)
+        );
+    }
+    assert!(policy.face_covers_character(face_id, 'A', &database));
+    assert!(!policy.face_covers_character(face_id, '中', &database));
 }

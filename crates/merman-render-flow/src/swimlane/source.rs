@@ -165,7 +165,7 @@ impl<'a> PreparedFlowSwimlane<'a> {
             #[cfg(feature = "layout-shoal")]
             SourceRouting::Canonical(_) => true,
         };
-        let config_view = FlowchartConfigView::new(effective_config.as_value());
+        let config_view = FlowchartConfigView::new(effective_config);
         let render_model = FlowchartRenderModelRef::new(model, request.render_context);
         let render_model = if canonical {
             render_model.with_shoal_svg_text(

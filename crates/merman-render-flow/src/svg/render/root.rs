@@ -21,8 +21,7 @@ pub(crate) struct FlowchartRootPaint<'a, 'data> {
     pub timing: RenderTiming,
     pub details: &'a mut FlowchartRenderDetails,
     pub node_label_div_style: String,
-    pub edge_cache:
-        &'a mut FxHashMap<crate::projection::FlowchartEdgeKey, FlowchartEdgePathCacheEntry>,
+    pub edge_cache: &'a mut FlowchartEdgePathCache,
     pub hierarchy_plan: &'a FlowchartHierarchyPlan<'data>,
     pub marker_plan: &'a FlowchartMarkerEmissionPlan<'a>,
     pub(in crate::svg) edge_fills: &'a FlowchartEdgeFillPlan,

@@ -1181,7 +1181,7 @@ pub fn render_mindmap_diagram_svg_for_target(
             e.thickness.trim(),
             e.classes.trim()
         );
-        let native_look = super::mindmap_node_look(&e.look, config.as_value());
+        let native_look = super::mindmap_node_look(&e.look, config);
         let look = binding.map_or_else(|| native_look.as_str(), |style| style.model_look(&e.look));
         let data_look_attr = mindmap_data_look_attr(look);
         let edge_dom_id = mindmap_dom_id(diagram_id, &e.id);
@@ -1240,7 +1240,7 @@ pub fn render_mindmap_diagram_svg_for_target(
         )?)
     };
     for (ordinal, n) in model.nodes.iter().enumerate() {
-        let max_node_width_px = super::mindmap_label_wrapping_width_px(n, config.as_value());
+        let max_node_width_px = super::mindmap_label_wrapping_width_px(n, config);
         let (x, y, w, h, label_w, label_h) = node_by_id
             .get(&n.id)
             .map(|ln| {
@@ -1259,7 +1259,7 @@ pub fn render_mindmap_diagram_svg_for_target(
         // The display policy cycles generated sections; authored class tokens stay literal.
         let node_classes = &n.css_classes;
         let class = format!("node {}", node_classes.trim());
-        let native_look = super::mindmap_node_look(&n.look, config.as_value());
+        let native_look = super::mindmap_node_look(&n.look, config);
         let look = binding.map_or_else(|| native_look.as_str(), |style| style.model_look(&n.look));
         let is_root = super::mindmap_node_is_root(n);
         let data_look_attr = mindmap_data_look_attr(look);
@@ -1357,9 +1357,8 @@ pub fn render_mindmap_diagram_svg_for_target(
                 (bbox_w, bbox_h)
             }
             "rect" => {
-                let (padding_w, padding_h) = super::mindmap_rect_label_padding_px(
-                    super::mindmap_node_look(&n.look, config.as_value()),
-                );
+                let (padding_w, padding_h) =
+                    super::mindmap_rect_label_padding_px(super::mindmap_node_look(&n.look, config));
                 let bbox_w = label_w.unwrap_or_else(|| (w - padding_w).max(0.0));
                 let bbox_h = label_h.unwrap_or_else(|| (h - padding_h).max(0.0));
                 let _ = write!(

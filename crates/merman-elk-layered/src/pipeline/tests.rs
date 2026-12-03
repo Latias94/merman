@@ -1443,12 +1443,12 @@ fn long_edge_splitter_work_accounts_for_repeated_head_label_moves() {
 
     let base = local_graph_work_units(&graph).unwrap();
     // Two splits: 16 structural units, four target-list rewrite units, and two complete
-    // clone/scan/move passes over the downstream head label.
-    assert_eq!(long_edge_splitter_work_units(&graph).unwrap() - base, 28);
+    // read/write passes over the downstream head label.
+    assert_eq!(long_edge_splitter_work_units(&graph).unwrap() - base, 24);
 }
 
 #[test]
-fn long_edge_splitter_work_accounts_for_quadratic_head_label_removals() {
+fn long_edge_splitter_work_accounts_for_linear_head_label_partitioning() {
     let mut head = ElkInputLabel::center("head-0", 20.0, 10.0);
     head.placement = crate::graph::EdgeLabelPlacement::Head;
     let mut labelled = edge("long", "A", "E");
@@ -1470,12 +1470,16 @@ fn long_edge_splitter_work_accounts_for_quadratic_head_label_removals() {
         graph.set_node_layer(node_index, node_index);
     }
 
-    assert_eq!(split_edge_payload_work_units(&graph.edges[0], 3), Ok(66));
+    graph.edges[0]
+        .bend_points
+        .push(crate::LPoint { x: 3.0, y: 5.0 });
+    let retained = crate::graph::LLabel::new("center", 20.0, 10.0);
+    graph.edges[0].labels.push(retained);
+    assert_eq!(split_edge_payload_work_units(&graph.edges[0], 3), Ok(26));
     let base = local_graph_work_units(&graph).unwrap();
-    // Three splits add 24 structural units and six target-list rewrite units. Four head labels
-    // add 22 units on the first split and on each later split: clone + scan + moves + 3+2+1
-    // shifted tail elements from repeated `Vec::remove(0)`.
-    assert_eq!(long_edge_splitter_work_units(&graph).unwrap() - base, 96);
+    // Three splits add 24 structural units and six target-list rewrite units. The first split
+    // reads and writes all five labels. The remaining two splits touch only the head labels.
+    assert_eq!(long_edge_splitter_work_units(&graph).unwrap() - base, 56);
 }
 
 #[test]
@@ -1826,6 +1830,49 @@ fn full_runner_charges_validation_before_rejecting_an_unported_processor() {
     assert_eq!(exact_graph, graph);
     assert_eq!(exact.charged, required);
     assert_eq!(exact.remaining, 0);
+}
+
+#[test]
+fn full_runner_validates_nested_seeds_before_processors_and_minima() {
+    let mut graph = LGraph::new(
+        "root",
+        LayeredOptions {
+            direction: ElkDirection::Undefined,
+            layering_strategy: LayeringStrategy::BreadthFirstModelOrder,
+            node_size_minimum: Some(LSize {
+                width: f64::INFINITY,
+                height: 1.0,
+            }),
+            ..Default::default()
+        },
+    );
+    let unseeded = LayeredOptions {
+        random_seed: 0,
+        ..Default::default()
+    };
+    let mut first = LNode::new("first", 1.0, 1.0, None);
+    let mut first_graph = LGraph::new("first", LayeredOptions::default());
+    let mut nested = LNode::new("nested", 1.0, 1.0, None);
+    nested.nested_graph = Some(Box::new(LGraph::new("nested", unseeded.clone())));
+    first_graph.layerless_nodes.push(nested);
+    first.nested_graph = Some(Box::new(first_graph));
+    let mut second = LNode::new("second", 1.0, 1.0, None);
+    second.nested_graph = Some(Box::new(LGraph::new("second", unseeded)));
+    graph.layerless_nodes.extend([first, second]);
+
+    let before = graph.clone();
+    let required = hierarchy_work_units(&graph).unwrap();
+    let mut exact = BudgetWorkControl::new(required);
+    assert_eq!(
+        execute_ported_processors_with_work_control(&mut graph, &mut exact),
+        Err(PipelineError::RandomSeed(
+            crate::RandomSeedError::Unresolved {
+                graph_path: "nested".into(),
+            }
+        )),
+    );
+    assert_eq!(exact.charged, required);
+    assert_eq!(graph, before);
 }
 
 #[test]

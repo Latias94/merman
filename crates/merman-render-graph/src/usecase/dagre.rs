@@ -144,10 +144,9 @@ struct TitleMargins {
     total: f64,
 }
 
-fn margins(config: &Value) -> TitleMargins {
+fn margins(config: &(impl merman_render_core::config::ConfigLookup + ?Sized)) -> TitleMargins {
     let value = |key| {
-        config
-            .pointer(&format!("/flowchart/subGraphTitleMargin/{key}"))
+        merman_render_core::config::value_at(config, &["flowchart", "subGraphTitleMargin", key])
             .and_then(Value::as_f64)
             .filter(|value| value.is_finite())
             .unwrap_or(0.0)
@@ -169,7 +168,12 @@ fn graph(label: GraphLabel) -> DagreGraph {
     graph
 }
 
-fn spacing(config: &Value, top: &str, local: &str, flowchart: &str) -> f64 {
+fn spacing(
+    config: &(impl merman_render_core::config::ConfigLookup + ?Sized),
+    top: &str,
+    local: &str,
+    flowchart: &str,
+) -> f64 {
     // The pinned wrapper uses JS `||`; zero falls through to the following source.
     let local_default = Value::from(50.0);
     [
@@ -193,7 +197,7 @@ fn spacing(config: &Value, top: &str, local: &str, flowchart: &str) -> f64 {
 
 pub(super) fn layout(
     model: &UsecaseDiagramModel,
-    config: &Value,
+    config: &(impl merman_render_core::config::ConfigLookup + ?Sized),
     plans: &[UsecaseNodePlan],
     edge_plans: &mut [UsecaseEdgePlan],
     work: &mut OperationLayoutWorkControl,

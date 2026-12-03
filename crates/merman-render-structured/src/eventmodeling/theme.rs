@@ -2,6 +2,7 @@ use merman_model::presentation::PresentationConfig;
 
 use merman_render_core::config::{config_css_number_or_string, config_font_family_css};
 use merman_theme_contract::v2::FamilyTheme;
+use serde_json::Value;
 
 use super::{EventModelingCssBinding, EventModelingNativeStyle};
 
@@ -16,14 +17,33 @@ pub(crate) struct EventModelingStyle {
 
 impl EventModelingStyle {
     pub(crate) fn resolve(config: &PresentationConfig, native: Option<&FamilyTheme>) -> Self {
-        let values = config.as_value();
-        let mut css_binding = EventModelingCssBinding::resolve(values);
+        let colors = config
+            .get("themeVariables")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter(|(key, value)| {
+                (key.starts_with("em") || *key == "textColor") && value.is_string()
+            })
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect::<Value>();
+        let padding = config
+            .get_path(&["eventmodeling", "padding"])
+            .filter(|value| value.is_number() || value.is_string());
+        let binding_config = serde_json::json!({
+            "eventmodeling": {
+                "padding": padding,
+                "useMaxWidth": config.get_bool("eventmodeling.useMaxWidth"),
+            },
+            "themeVariables": colors,
+        });
+        let mut css_binding = EventModelingCssBinding::resolve(&binding_config);
         let native = native.map(|theme| EventModelingNativeStyle::resolve(theme, &mut css_binding));
         Self {
             css_binding,
             native,
-            font_family_css: config_font_family_css(values),
-            font_size_css: config_css_number_or_string(values, &["themeVariables", "fontSize"]),
+            font_family_css: config_font_family_css(config),
+            font_size_css: config_css_number_or_string(config, &["themeVariables", "fontSize"]),
         }
     }
 

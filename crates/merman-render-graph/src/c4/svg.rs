@@ -34,9 +34,9 @@ use merman_theme_contract::v2::EdgeLabelBackground;
 use merman_theme_contract::v2::{Color, EdgeStyle};
 
 use super::{
-    C4_ELEMENT_TYPES, C4_FRAMED_FRAME_WIDTH, C4_ROUNDED_RADIUS, C4_TECHNOLOGY_GAP, C4BoundaryTree,
-    C4ConfigView, C4DiagramLayout, C4Look, C4NativeStyle, C4NodeShape, C4PersonOutline,
-    C4PreparedArtifact, C4ShapeLayout, C4TextBlockLayout, C4TypographyThemePlan,
+    C4_FRAMED_FRAME_WIDTH, C4_ROUNDED_RADIUS, C4_TECHNOLOGY_GAP, C4BoundaryTree, C4ConfigView,
+    C4DiagramLayout, C4Look, C4NativeStyle, C4NodeShape, C4PersonOutline, C4PreparedArtifact,
+    C4ShapeLayout, C4TextBlockLayout, C4TypographyThemePlan,
     boundary_tree::{allocation_error, try_vec_with_capacity},
     c4_cap_radius, c4_node_shape, c4_relation_markers, c4_relation_offset, c4_text_row_offset,
     geometry::C4TextRenderPlan,
@@ -125,10 +125,7 @@ fn write_c4_css_with_typography(
     // Mermaid's C4 stylesheet emits one type-specific label rule before the shared label rules.
     // The unified label renderer below relies on these selectors for the configured per-element
     // font family, size and weight; the inherited theme typography remains the root fallback.
-    for type_name in C4_ELEMENT_TYPES {
-        let style = typography
-            .element_style(type_name)
-            .expect("known prepared C4 type");
+    for (type_name, style) in typography.standard_element_styles() {
         let font = &style.font.measurement_style;
         let family = &style.font.css_font_family;
         let weight = font.font_weight.as_deref().unwrap_or("normal");

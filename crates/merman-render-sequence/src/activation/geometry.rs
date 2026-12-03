@@ -37,6 +37,7 @@ pub struct SequenceActivationGeometryBuilder {
     width: f64,
     stacks: BTreeMap<usize, Vec<usize>>,
     active: BTreeMap<usize, SequenceActivationStart>,
+    active_start_upper_bound: f64,
     groups: Vec<Option<(SequenceActivationLayout, usize)>>,
     group_by_start_id: FxHashMap<String, usize>,
     rect_count: usize,
@@ -48,6 +49,7 @@ impl SequenceActivationGeometryBuilder {
             width,
             stacks: BTreeMap::new(),
             active: BTreeMap::new(),
+            active_start_upper_bound: f64::NEG_INFINITY,
             groups: Vec::new(),
             group_by_start_id: FxHashMap::default(),
             rect_count: 0,
@@ -64,12 +66,18 @@ impl SequenceActivationGeometryBuilder {
     ) {
         let stack = self.stacks.entry(actor_index).or_default();
         let group_index = self.groups.len();
+        let starty = cursor_y + 2.0;
+        self.active_start_upper_bound = if starty.is_nan() {
+            f64::INFINITY
+        } else {
+            self.active_start_upper_bound.max(starty)
+        };
         self.active.insert(
             group_index,
             SequenceActivationStart {
                 actor: actor.to_owned(),
                 startx: sequence_activation_start_x(center_x, stack.len(), self.width),
-                starty: cursor_y + 2.0,
+                starty,
             },
         );
         stack.push(group_index);
@@ -82,6 +90,9 @@ impl SequenceActivationGeometryBuilder {
         let stack = self.stacks.get_mut(&actor_index)?;
         let group_index = stack.pop()?;
         let start = self.active.remove(&group_index)?;
+        if self.active.is_empty() {
+            self.active_start_upper_bound = f64::NEG_INFINITY;
+        }
         let mut starty = start.starty;
         let mut stop_y = cursor_y;
         if starty + 18.0 > stop_y {
@@ -110,6 +121,12 @@ impl SequenceActivationGeometryBuilder {
         // Overlapping activations can amplify the otherwise prepaid linear event traversal.
         // Admit this exact scan before mutating its envelopes.
         work_meter.charge(self.active.len())?;
+        if box_margin.is_finite() && box_margin >= 0.0 && top_y > self.active_start_upper_bound {
+            for _ in (0..self.active.len()).step_by(SEQUENCE_CHECKPOINT_INTERVAL) {
+                work_meter.checkpoint(OperationPhase::Layout)?;
+            }
+            return Ok(());
+        }
         // Mermaid visits activations after all sequence items in updateBounds. Their margin
         // multipliers are therefore 0, -1, -2, ... in activation creation order.
         for (index, start) in self.active.values_mut().enumerate() {
@@ -159,10 +176,51 @@ fn checkpoint_layout_iteration(work_meter: &OperationWorkMeter, index: usize) ->
 
 #[cfg(test)]
 mod tests {
+    use super::{SEQUENCE_CHECKPOINT_INTERVAL, SequenceActivationGeometryBuilder};
+    use merman_model::{OperationControl, OperationPhase};
     use merman_render_core::{
         Error,
         resources::{OperationWorkMeter, RenderResourcePolicy, ResourceLimitId},
     };
+
+    #[test]
+    fn inserted_top_respects_margin_sign_and_keeps_work_charges() {
+        for (margin, expected) in [(10.0, 102.0), (0.0, 102.0), (-10.0, 95.0)] {
+            let meter =
+                OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+            let mut builder = SequenceActivationGeometryBuilder::new(10.0);
+            builder.start("first", "A", 0, 50.0, 100.0);
+            builder.start("second", "B", 1, 100.0, 100.0);
+            builder.include_inserted_top(105.0, margin, &meter).unwrap();
+            assert_eq!(builder.end(0, 200.0).unwrap().y, 102.0);
+            assert_eq!(builder.end(1, 200.0).unwrap().y, expected);
+            assert_eq!(meter.used(), 2);
+        }
+    }
+
+    #[test]
+    fn no_op_envelopes_keep_the_same_cancellation_checkpoints() {
+        let run = |top| {
+            let control = OperationControl::new();
+            let meter = OperationWorkMeter::new_with_control(
+                RenderResourcePolicy::unbounded_for_trusted_input(),
+                control.clone(),
+            );
+            let mut builder = SequenceActivationGeometryBuilder::new(10.0);
+            for index in 0..=SEQUENCE_CHECKPOINT_INTERVAL {
+                builder.start(&index.to_string(), "A", 0, 50.0, 100.0);
+            }
+            control.cancel_after_checkpoints(2);
+            let Error::Cancelled(error) =
+                builder.include_inserted_top(top, 0.0, &meter).unwrap_err()
+            else {
+                panic!("expected the second envelope checkpoint to cancel");
+            };
+            assert_eq!(error.phase, OperationPhase::Layout);
+            (error, meter.used())
+        };
+        assert_eq!(run(102.0), run(103.0));
+    }
 
     #[test]
     fn activation_envelope_scans_exhaust_work_before_mutating_the_next_event() {

@@ -230,6 +230,10 @@ impl ConstraintGraph {
 struct SortScratch {
     entry_by_original: Vec<Option<usize>>,
     touched_originals: Vec<usize>,
+    conflicts: Vec<ConflictEntry>,
+    next_in_group: Vec<Option<usize>>,
+    sources: Vec<usize>,
+    processed: Vec<usize>,
     resolved: Vec<SortEntryIx>,
     group_members: Vec<usize>,
     sortable: Vec<usize>,
@@ -462,12 +466,12 @@ where
 
         match (g.is_directed(), relationship) {
             (true, Relationship::InEdges) => {
-                g.for_each_in_edge_ix(node_ix, None, |from_ix, _to_ix, _key, label| {
+                g.for_each_incoming_slot(node_ix, |from_ix, label| {
                     add(from_ix, label.weight());
                 });
             }
             (true, Relationship::OutEdges) => {
-                g.for_each_out_edge_ix(node_ix, None, |_from_ix, to_ix, _key, label| {
+                g.for_each_outgoing_slot(node_ix, |to_ix, label| {
                     add(to_ix, label.weight());
                 });
             }
@@ -771,8 +775,11 @@ fn resolve_conflicts(
     scratch.group_members.clear();
     scratch.resolved.clear();
     scratch.prepare_entries(node_slots);
-    let mut conflicts = Vec::with_capacity(entries.len());
-    let mut next_in_group = vec![None; entries.len()];
+    scratch.conflicts.clear();
+    scratch.conflicts.reserve(entries.len());
+    scratch.next_in_group.clear();
+    scratch.next_in_group.resize(entries.len(), None);
+    let conflicts = &mut scratch.conflicts;
     for (entry_ix, entry) in entries.iter().enumerate() {
         if let Some(original_ix) = layer.original_ix(entry.v_ix) {
             scratch.entry_by_original[original_ix] = Some(entry_ix);
@@ -814,14 +821,18 @@ fn resolve_conflicts(
     }
     scratch.clear_entries();
 
-    let mut sources = Vec::new();
+    let conflicts = &mut scratch.conflicts;
+    let next_in_group = &mut scratch.next_in_group;
+    let sources = &mut scratch.sources;
+    let processed = &mut scratch.processed;
+    sources.clear();
+    processed.clear();
     for (entry_ix, entry) in conflicts.iter().enumerate() {
         if entry.indegree == 0 {
             sources.push(entry_ix);
         }
     }
 
-    let mut processed = Vec::new();
     while let Some(entry_ix) = sources.pop() {
         processed.push(entry_ix);
         let ins = std::mem::take(&mut conflicts[entry_ix].ins);
@@ -837,7 +848,7 @@ fn resolve_conflicts(
                 (Some(incoming), Some(current)) => incoming >= current,
             };
             if should_merge {
-                merge_conflict_entries(&mut conflicts, &mut next_in_group, entry_ix, incoming);
+                merge_conflict_entries(conflicts, next_in_group, entry_ix, incoming);
             }
         }
 
@@ -851,7 +862,7 @@ fn resolve_conflicts(
         }
     }
 
-    for entry_ix in processed {
+    for &entry_ix in processed.iter() {
         let entry = &conflicts[entry_ix];
         if entry.merged {
             continue;

@@ -104,7 +104,7 @@ pub(super) fn destruct_labeled_end_link(s: &str) -> EndLinkSemantics {
 }
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-pub(super) fn compatibility_edge_type(link: &LinkToken) -> &'static str {
+pub(super) fn compatibility_edge_type(link: &LinkToken<&str>) -> &'static str {
     // An open START_LINK inherits the final LINK's aggregate type, including a pair
     // such as `o--o` captured at the end of `--No--o`. Keep the authored marker for ASCII.
     let start_marker = match link.start_marker {
@@ -123,7 +123,7 @@ pub(super) fn compatibility_edge_type(link: &LinkToken) -> &'static str {
 }
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-pub(super) const fn compatibility_stroke(link: &LinkToken) -> &'static str {
+pub(super) const fn compatibility_stroke(link: &LinkToken<&str>) -> &'static str {
     if matches!(link.visibility, FlowEdgeVisibility::Invisible) {
         return "invisible";
     }

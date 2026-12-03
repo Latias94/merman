@@ -23,7 +23,8 @@ use merman_model::{
     MermaidConfig, OperationCancelled, OperationControl, OperationControlResult, SourceSpan,
 };
 use serde_json::{Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::hash::{BuildHasher, RandomState};
 
 mod presentation;
 
@@ -204,6 +205,10 @@ struct Parser<'a> {
     nodes: Vec<AgentflowNode>,
     node_index: HashMap<String, usize>,
     edges: Vec<AgentflowEdge>,
+    edge_index: HashMap<u64, EdgeIdSlots>,
+    edge_id_hasher: RandomState,
+    edge_endpoints: HashMap<String, usize>,
+    edge_pair_counts: HashMap<(usize, usize), usize>,
     sub_graphs: Vec<AgentflowSubGraph>,
     sub_graph_index: HashMap<String, usize>,
     connectors: Vec<AgentflowConnector>,
@@ -215,6 +220,24 @@ struct Parser<'a> {
     in_frontmatter: bool,
     acc_title: Option<String>,
     acc_descr: Option<String>,
+}
+
+enum EdgeIdSlots {
+    One(usize),
+    Multiple(Vec<usize>),
+}
+
+impl EdgeIdSlots {
+    fn find(&self, id: &str, edges: &[AgentflowEdge]) -> Option<usize> {
+        let slots = match self {
+            Self::One(slot) => std::slice::from_ref(slot),
+            Self::Multiple(slots) => slots,
+        };
+        slots
+            .iter()
+            .copied()
+            .find(|&slot| edges[slot].id.as_deref() == Some(id))
+    }
 }
 
 impl<'a> Parser<'a> {
@@ -247,6 +270,10 @@ impl<'a> Parser<'a> {
             nodes: Vec::new(),
             node_index: HashMap::new(),
             edges: Vec::new(),
+            edge_index: HashMap::new(),
+            edge_id_hasher: RandomState::new(),
+            edge_endpoints: HashMap::new(),
+            edge_pair_counts: HashMap::new(),
             sub_graphs: Vec::new(),
             sub_graph_index: HashMap::new(),
             connectors: Vec::new(),
@@ -701,11 +728,8 @@ impl<'a> Parser<'a> {
             .or_insert_with(|| span_of(line_start, line, mapped_element.trim()));
         // The enclosing node group reduces metadata after parsing the next styled vertex.
         // AgentflowDB skips metadata counter increments for existing containers/connectors.
-        let vertex_call = id != "connectors"
-            && !self
-                .edges
-                .iter()
-                .any(|edge| edge.id.as_deref() == Some(&id));
+        let edge_index = self.edge_slot(&id);
+        let vertex_call = id != "connectors" && edge_index.is_none();
         let metadata_call = vertex_call
             && declaration.metadata_span.is_some()
             && !self.sub_graph_index.contains_key(&id)
@@ -715,10 +739,7 @@ impl<'a> Parser<'a> {
         }
         if declaration.metadata_span.is_some()
             && (self.sub_graph_index.contains_key(&id) || self.connector_index.contains_key(&id))
-            && !self
-                .edges
-                .iter()
-                .any(|edge| edge.id.as_deref() == Some(&id))
+            && edge_index.is_none()
         {
             self.upsert_node(Declaration {
                 id: id.clone(),
@@ -761,13 +782,9 @@ impl<'a> Parser<'a> {
             self.connectors[index].metadata.extend(declaration.metadata);
             #[cfg(feature = "editor-facts")]
             self.observe_identifier(&id, AgentflowIdentifierKind::NodeReference, id_span);
-        } else if let Some(edge) = self
-            .edges
-            .iter_mut()
-            .find(|edge| edge.id.as_deref() == Some(&id))
-        {
+        } else if let Some(index) = edge_index {
             presentation::attach_edge_metadata(&mut self.authored, &id, &declaration.metadata);
-            edge.metadata.extend(declaration.metadata);
+            self.edges[index].metadata.extend(declaration.metadata);
             #[cfg(feature = "editor-facts")]
             self.observe_identifier(&id, AgentflowIdentifierKind::NodeReference, id_span);
         } else {
@@ -908,7 +925,6 @@ impl<'a> Parser<'a> {
         }
         let limit = self
             .config
-            .as_value()
             .get("maxEdges")
             .and_then(Value::as_f64)
             .unwrap_or(500.0);
@@ -921,28 +937,54 @@ impl<'a> Parser<'a> {
                 span,
             ));
         }
-        edge.is_user_defined_id = edge.id.is_some();
-        if edge.id.as_ref().is_none_or(|id| {
-            self.edges
-                .iter()
-                .any(|existing| existing.id.as_ref() == Some(id))
-        }) {
-            edge.is_user_defined_id = false;
-            let count = self
-                .edges
-                .iter()
-                .filter(|existing| existing.start == edge.start && existing.end == edge.end)
-                .count();
-            let counter = if count == 0 { 0 } else { count + 1 };
+        let start = self.intern_edge_endpoint(&edge.start);
+        let end = self.intern_edge_endpoint(&edge.end);
+        edge.is_user_defined_id = edge
+            .id
+            .as_ref()
+            .is_some_and(|id| self.edge_slot(id).is_none());
+        let count = self.edge_pair_counts.entry((start, end)).or_default();
+        if !edge.is_user_defined_id {
+            let counter = if *count == 0 { 0 } else { *count + 1 };
             edge.id = Some(format!("L_{}_{}_{counter}", edge.start, edge.end));
         }
-        presentation::add_edge(
-            &mut self.authored,
-            edge.id.as_deref().expect("edge id is assigned above"),
-            label_type,
-        );
+        *count += 1;
+        let id = edge.id.as_ref().expect("edge id is assigned above");
+        presentation::add_edge(&mut self.authored, id, label_type);
+        let slot = self.edges.len();
+        match self.edge_index.entry(self.edge_id_hasher.hash_one(id)) {
+            Entry::Vacant(entry) => {
+                entry.insert(EdgeIdSlots::One(slot));
+            }
+            Entry::Occupied(mut entry) => {
+                let slots = entry.get_mut();
+                if slots.find(id, &self.edges).is_none() {
+                    match slots {
+                        EdgeIdSlots::One(first) => {
+                            *slots = EdgeIdSlots::Multiple(vec![*first, slot])
+                        }
+                        EdgeIdSlots::Multiple(collisions) => collisions.push(slot),
+                    }
+                }
+            }
+        }
         self.edges.push(edge);
         Ok(())
+    }
+
+    fn intern_edge_endpoint(&mut self, id: &str) -> usize {
+        if let Some(&index) = self.edge_endpoints.get(id) {
+            return index;
+        }
+        let index = self.edge_endpoints.len();
+        self.edge_endpoints.insert(id.to_owned(), index);
+        index
+    }
+
+    fn edge_slot(&self, id: &str) -> Option<usize> {
+        self.edge_index
+            .get(&self.edge_id_hasher.hash_one(id))?
+            .find(id, &self.edges)
     }
 
     fn record_vertex_call(&mut self, _id: &str) {
@@ -1074,8 +1116,7 @@ impl<'a> Parser<'a> {
         self.owned_nodes.extend(nodes.iter().cloned());
         let direction = context.direction.or_else(|| {
             self.config
-                .as_value()
-                .pointer("/flowchart/inheritDir")
+                .get_path(&["flowchart", "inheritDir"])
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
                 .then(|| self.direction.clone())
@@ -2554,6 +2595,44 @@ mod tests {
     fn agentflow_quoted_markdown_preserves_percent_signs() {
         let markdown = "[\"`one %% literal`\"]";
         assert_eq!(strip_label_comments(markdown), markdown);
+    }
+
+    #[test]
+    fn edge_ids_preserve_directed_counts_and_first_match_metadata() {
+        let source = concat!(
+            "agentflow LR\n",
+            "C L_A_B_0@--> D\n",
+            "A --> B\n",
+            "A L_A_B_0@--> B\n",
+            "A explicit@--> B\n",
+            "A explicit@--> B\n",
+            "B --> A\n",
+            "L_A_B_0@{label: edited}\n",
+        );
+        let control = OperationControl::new();
+        let config = MermaidConfig::empty_object();
+        let Ok(parsed) =
+            parse_agentflow_source_controlled(source, &config, None, &control).unwrap()
+        else {
+            panic!("expected valid edge declarations");
+        };
+        let edges = &parsed.model.edges;
+        assert_eq!(
+            edges
+                .iter()
+                .map(|edge| (edge.id.as_deref().unwrap(), edge.is_user_defined_id))
+                .collect::<Vec<_>>(),
+            [
+                ("L_A_B_0", true),
+                ("L_A_B_0", false),
+                ("L_A_B_2", false),
+                ("explicit", true),
+                ("L_A_B_4", false),
+                ("L_B_A_0", false),
+            ]
+        );
+        assert_eq!(edges[0].metadata.get("label"), Some(&json!("edited")));
+        assert!(edges[1].metadata.is_empty());
     }
 
     #[test]

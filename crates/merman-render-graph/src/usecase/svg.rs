@@ -795,7 +795,7 @@ pub fn render_usecase_diagram_svg_model(
     options: &UsecaseSvgContext<'_>,
 ) -> Result<root_svg::RootedSvg> {
     let diagram_id = options.diagram_id;
-    let cfg = config.as_value();
+    let cfg = config;
     let css_binding = &prepared.measured.css;
     let native = options.native_theme;
     let layout = prepared.layout();
@@ -1585,7 +1585,7 @@ pub fn render_usecase_diagram_svg_model(
                 elk_curve(edge)
             } else {
                 css_binding.native_curve().unwrap_or_else(|| {
-                    cfg.pointer("/flowchart/curve")
+                    cfg.get_path(&["flowchart", "curve"])
                         .and_then(serde_json::Value::as_str)
                         .unwrap_or("basis")
                 })

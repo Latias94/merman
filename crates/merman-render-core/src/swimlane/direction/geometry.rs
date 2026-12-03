@@ -131,10 +131,17 @@ pub(super) fn orthogonal_segments_for_points(
     points: &[LayoutPoint],
     epsilon: f64,
 ) -> Vec<OrthogonalSegment> {
+    orthogonal_segments(points, epsilon).collect()
+}
+
+pub(super) fn orthogonal_segments(
+    points: &[LayoutPoint],
+    epsilon: f64,
+) -> impl Iterator<Item = OrthogonalSegment> {
     points
         .windows(2)
         .enumerate()
-        .filter_map(|(index, pair)| {
+        .filter_map(move |(index, pair)| {
             let horizontal = is_horizontal_segment(&pair[0], &pair[1], epsilon);
             let vertical = is_vertical_segment(&pair[0], &pair[1], epsilon);
             (horizontal || vertical).then(|| OrthogonalSegment {
@@ -145,7 +152,6 @@ pub(super) fn orthogonal_segments_for_points(
                 vertical,
             })
         })
-        .collect()
 }
 
 pub(super) fn count_orthogonal_bends(points: &[LayoutPoint], epsilon: f64) -> usize {
@@ -164,6 +170,22 @@ pub(super) fn orthogonal_bend_points(
         .map(|pair| &pair[1].a)
 }
 
+pub(super) fn segments_touch_at_bend(
+    first: &[OrthogonalSegment],
+    second: &[OrthogonalSegment],
+    tolerance: f64,
+) -> bool {
+    let touches = |bends: &[OrthogonalSegment], segments: &[OrthogonalSegment]| {
+        orthogonal_bend_points(bends).any(|bend| {
+            segments
+                .iter()
+                .any(|segment| segment.distance_to_point(bend) < tolerance)
+        })
+    };
+    touches(first, second) || touches(second, first)
+}
+
+#[cfg(test)]
 pub(in crate::swimlane) fn routes_touch_at_bend(
     first: &[LayoutPoint],
     second: &[LayoutPoint],
@@ -172,18 +194,21 @@ pub(in crate::swimlane) fn routes_touch_at_bend(
     let first = orthogonal_segments_for_points(&dedupe_consecutive_points(first, EPSILON), EPSILON);
     let second =
         orthogonal_segments_for_points(&dedupe_consecutive_points(second, EPSILON), EPSILON);
-    let touches = |bends: &[OrthogonalSegment], segments: &[OrthogonalSegment]| {
-        orthogonal_bend_points(bends).any(|bend| {
-            segments
-                .iter()
-                .any(|segment| segment.distance_to_point(bend) < tolerance)
-        })
-    };
-    touches(&first, &second) || touches(&second, &first)
+    segments_touch_at_bend(&first, &second, tolerance)
 }
 
 pub(super) fn dedupe_consecutive_points(points: &[LayoutPoint], epsilon: f64) -> Vec<LayoutPoint> {
     let mut result = Vec::with_capacity(points.len());
+    dedupe_consecutive_points_into(points, epsilon, &mut result);
+    result
+}
+
+pub(super) fn dedupe_consecutive_points_into(
+    points: &[LayoutPoint],
+    epsilon: f64,
+    result: &mut Vec<LayoutPoint>,
+) {
+    result.clear();
     for point in points {
         if result
             .last()
@@ -192,7 +217,6 @@ pub(super) fn dedupe_consecutive_points(points: &[LayoutPoint], epsilon: f64) ->
             result.push(point.clone());
         }
     }
-    result
 }
 
 pub(super) fn classify_three_segment_route(
@@ -297,6 +321,26 @@ pub(super) fn build_orthogonal_port_path(
     anchor: f64,
     epsilon: f64,
 ) -> Option<Vec<LayoutPoint>> {
+    map_orthogonal_port_path(
+        source,
+        source_side,
+        destination,
+        destination_side,
+        anchor,
+        epsilon,
+        <[LayoutPoint]>::to_vec,
+    )
+}
+
+pub(super) fn map_orthogonal_port_path<T>(
+    source: &LayoutPoint,
+    source_side: RectSide,
+    destination: &LayoutPoint,
+    destination_side: RectSide,
+    anchor: f64,
+    epsilon: f64,
+    map: impl FnOnce(&[LayoutPoint]) -> T,
+) -> Option<T> {
     let source_horizontal = matches!(source_side, RectSide::Left | RectSide::Right);
     let destination_horizontal = matches!(destination_side, RectSide::Left | RectSide::Right);
 
@@ -309,10 +353,10 @@ pub(super) fn build_orthogonal_port_path(
                 && source.x > destination.x);
         if opposing_direction {
             if same_y(source, destination, epsilon) {
-                return Some(vec![source.clone(), destination.clone()]);
+                return Some(map(&[source.clone(), destination.clone()]));
             }
             let middle_x = (source.x + destination.x) / 2.0;
-            return Some(vec![
+            return Some(map(&[
                 source.clone(),
                 LayoutPoint {
                     x: middle_x,
@@ -323,7 +367,7 @@ pub(super) fn build_orthogonal_port_path(
                     y: destination.y,
                 },
                 destination.clone(),
-            ]);
+            ]));
         }
         if source_side == destination_side {
             if same_y(source, destination, epsilon) {
@@ -334,7 +378,7 @@ pub(super) fn build_orthogonal_port_path(
             } else {
                 source.x.max(destination.x) + anchor
             };
-            return Some(vec![
+            return Some(map(&[
                 source.clone(),
                 LayoutPoint {
                     x: intermediate_x,
@@ -345,7 +389,7 @@ pub(super) fn build_orthogonal_port_path(
                     y: destination.y,
                 },
                 destination.clone(),
-            ]);
+            ]));
         }
         return None;
     }
@@ -360,7 +404,7 @@ pub(super) fn build_orthogonal_port_path(
             } else {
                 source.y.max(destination.y) + anchor
             };
-            return Some(vec![
+            return Some(map(&[
                 source.clone(),
                 LayoutPoint {
                     x: source.x,
@@ -371,7 +415,7 @@ pub(super) fn build_orthogonal_port_path(
                     y: intermediate_y,
                 },
                 destination.clone(),
-            ]);
+            ]));
         }
         let same_direction = (source_side == RectSide::Bottom
             && destination_side == RectSide::Top
@@ -383,10 +427,10 @@ pub(super) fn build_orthogonal_port_path(
             return None;
         }
         if same_x(source, destination, epsilon) {
-            return Some(vec![source.clone(), destination.clone()]);
+            return Some(map(&[source.clone(), destination.clone()]));
         }
         let middle_y = (source.y + destination.y) / 2.0;
-        return Some(vec![
+        return Some(map(&[
             source.clone(),
             LayoutPoint {
                 x: source.x,
@@ -397,7 +441,7 @@ pub(super) fn build_orthogonal_port_path(
                 y: middle_y,
             },
             destination.clone(),
-        ]);
+        ]));
     }
 
     if source_horizontal {
@@ -407,14 +451,14 @@ pub(super) fn build_orthogonal_port_path(
             && source.y < destination.y)
             || (destination_side == RectSide::Bottom && source.y > destination.y);
         return (source_same_direction && destination_same_direction).then(|| {
-            vec![
+            map(&[
                 source.clone(),
                 LayoutPoint {
                     x: destination.x,
                     y: source.y,
                 },
                 destination.clone(),
-            ]
+            ])
         });
     }
 
@@ -424,14 +468,14 @@ pub(super) fn build_orthogonal_port_path(
         && source.x < destination.x)
         || (destination_side == RectSide::Right && source.x > destination.x);
     (source_same_direction && destination_same_direction).then(|| {
-        vec![
+        map(&[
             source.clone(),
             LayoutPoint {
                 x: source.x,
                 y: destination.y,
             },
             destination.clone(),
-        ]
+        ])
     })
 }
 
@@ -441,8 +485,17 @@ pub(super) fn build_same_side_track_path(
     destination: &LayoutPoint,
     track: f64,
 ) -> Vec<LayoutPoint> {
+    same_side_track_points(source, side, destination, track).into()
+}
+
+pub(super) fn same_side_track_points(
+    source: &LayoutPoint,
+    side: RectSide,
+    destination: &LayoutPoint,
+    track: f64,
+) -> [LayoutPoint; 4] {
     if matches!(side, RectSide::Left | RectSide::Right) {
-        vec![
+        [
             source.clone(),
             LayoutPoint {
                 x: track,
@@ -455,7 +508,7 @@ pub(super) fn build_same_side_track_path(
             destination.clone(),
         ]
     } else {
-        vec![
+        [
             source.clone(),
             LayoutPoint {
                 x: source.x,
@@ -717,29 +770,31 @@ fn is_collinear_intermediate(
     false
 }
 
-fn simplify_polyline_once(points: &[LayoutPoint]) -> (Vec<LayoutPoint>, bool) {
-    let mut changed = false;
-    let mut output = Vec::with_capacity(points.len());
-    let mut index = 0;
-    while index < points.len() {
-        let current = &points[index];
-        let next = points.get(index + 1);
-        if let (Some(previous), Some(next)) = (output.last(), next) {
+fn simplify_polyline_once(points: &mut Vec<LayoutPoint>) -> bool {
+    let mut read_index = 0;
+    let mut write_index = 0;
+    while read_index < points.len() {
+        let current = &points[read_index];
+        let next = points.get(read_index + 1);
+        if let (Some(previous), Some(next)) = (points[..write_index].last(), next) {
             if same_point(previous, next, EPSILON) {
-                index += 2;
-                changed = true;
+                read_index += 2;
                 continue;
             }
             if is_collinear_intermediate(previous, current, next) {
-                index += 1;
-                changed = true;
+                read_index += 1;
                 continue;
             }
         }
-        output.push(current.clone());
-        index += 1;
+        if read_index != write_index {
+            points.swap(read_index, write_index);
+        }
+        write_index += 1;
+        read_index += 1;
     }
-    (output, changed)
+    let changed = write_index != points.len();
+    points.truncate(write_index);
+    changed
 }
 
 pub(super) fn orthogonalize_polyline(points: &[LayoutPoint]) -> Vec<LayoutPoint> {
@@ -772,18 +827,20 @@ pub(super) fn orthogonalize_polyline(points: &[LayoutPoint]) -> Vec<LayoutPoint>
 }
 
 pub(in crate::swimlane) fn simplify_polyline(points: &[LayoutPoint]) -> Vec<LayoutPoint> {
+    let mut points = points.to_vec();
+    simplify_polyline_in_place(&mut points);
+    points
+}
+
+pub(super) fn simplify_polyline_in_place(points: &mut Vec<LayoutPoint>) {
     if points.len() < 3 {
-        return points.to_vec();
+        return;
     }
-    let mut work = points.to_vec();
     for _ in 0..32 {
-        let (next, changed) = simplify_polyline_once(&work);
-        work = next;
-        if !changed {
+        if !simplify_polyline_once(points) {
             break;
         }
     }
-    work
 }
 
 #[cfg(test)]

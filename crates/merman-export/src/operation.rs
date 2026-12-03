@@ -568,6 +568,78 @@ pub fn mark_current_thread_has_large_export_stack() {
 #[cfg(target_arch = "wasm32")]
 pub fn mark_current_thread_has_large_export_stack() {}
 
+/// Runs `job` on a thread guaranteed to have at least [`RECURSIVE_SVG_BACKEND_STACK_BYTES`]
+/// of stack space, reusing the current thread when it is already inside an export stack frame.
+pub fn run_on_export_stack<T, F>(control: &OperationControl, job: F) -> Result<T>
+where
+    T: Send,
+    F: FnOnce(&OperationControl) -> Result<T> + Send,
+{
+    run_recursive_svg_backend(control, job)
+}
+
+/// Runs a fallible outer operation on a thread guaranteed to have at least
+/// [`RECURSIVE_SVG_BACKEND_STACK_BYTES`] of stack space without running `ExportError` settlement
+/// over an already-settled inner `Err(E)`.
+pub fn run_on_export_stack_result<T, E, F>(
+    control: &OperationControl,
+    job: F,
+) -> Result<std::result::Result<T, E>>
+where
+    T: Send,
+    E: Send,
+    F: FnOnce(&OperationControl) -> std::result::Result<T, E> + Send,
+{
+    export_checkpoint(control)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if HAS_LARGE_EXPORT_STACK.with(std::cell::Cell::get) {
+            let outcome =
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(control))) {
+                    Ok(outcome) => outcome,
+                    Err(_) => return Err(ExportError::BackendWorkerPanic),
+                };
+            if outcome.is_ok() {
+                export_checkpoint(control)?;
+            }
+            return Ok(outcome);
+        }
+        let worker_control = control.clone();
+        std::thread::scope(|scope| {
+            let worker = std::thread::Builder::new()
+                .name("merman-svg-backend".to_string())
+                .stack_size(RECURSIVE_SVG_BACKEND_STACK_BYTES)
+                .spawn_scoped(scope, move || {
+                    mark_current_thread_has_large_export_stack();
+                    export_checkpoint(&worker_control)?;
+                    Ok(job(&worker_control))
+                });
+            let worker = match worker {
+                Ok(worker) => worker,
+                Err(_) => {
+                    export_checkpoint(control)?;
+                    return Err(ExportError::BackendWorkerSpawn);
+                }
+            };
+            let outcome = worker
+                .join()
+                .unwrap_or(Err(ExportError::BackendWorkerPanic))?;
+            if outcome.is_ok() {
+                export_checkpoint(control)?;
+            }
+            Ok(outcome)
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let outcome = job(control);
+        if outcome.is_ok() {
+            export_checkpoint(control)?;
+        }
+        Ok(outcome)
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn run_recursive_svg_backend<T, F>(control: &OperationControl, job: F) -> Result<T>
 where

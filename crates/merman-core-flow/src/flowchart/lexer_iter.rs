@@ -5,6 +5,20 @@ impl<'input> Iterator for Lexer<'input> {
     type Item = FlowchartLexicalEvent;
 
     fn next(&mut self) -> Option<Self::Item> {
+        self.next_borrowed()
+            .map(|item| item.map(|(start, token, end)| (start, token.map_text(str::to_owned), end)))
+    }
+}
+
+impl<'input> Lexer<'input> {
+    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    pub fn borrowed_events(
+        &mut self,
+    ) -> impl Iterator<Item = FlowchartLexicalEvent<&'input str>> + '_ {
+        std::iter::from_fn(|| self.next_borrowed())
+    }
+
+    fn next_borrowed(&mut self) -> Option<FlowchartLexicalEvent<&'input str>> {
         let item = self.next_token();
         self.after_vertex = matches!(
             &item,
@@ -21,10 +35,7 @@ impl<'input> Iterator for Lexer<'input> {
         }
         item
     }
-}
-
-impl Lexer<'_> {
-    fn next_token(&mut self) -> Option<std::result::Result<(usize, Tok, usize), LexError>> {
+    fn next_token(&mut self) -> Option<FlowchartLexicalEvent<&'input str>> {
         if let Some(tok) = self.pending.pop_front() {
             return Some(tok);
         }

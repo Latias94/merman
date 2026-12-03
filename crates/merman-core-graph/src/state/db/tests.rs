@@ -27,6 +27,33 @@ fn state_model(source: &str) -> StateDiagramModel {
 }
 
 #[test]
+fn typed_relations_keep_root_order_and_the_last_self_loop_label() {
+    let model = state_model(concat!(
+        "stateDiagram-v2\n",
+        "A --> A: first\nA --> B: middle\nB --> A\nA --> A: last\nA --> B: repeated\n",
+        "state Outer {\n  X --> Y: nested\n}\n",
+    ));
+    assert_eq!(
+        model
+            .relations
+            .iter()
+            .map(|relation| (
+                relation.id1.as_str(),
+                relation.id2.as_str(),
+                relation.relation_title.as_deref()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("A", "A", Some("last")),
+            ("A", "B", Some("middle")),
+            ("B", "A", None),
+            ("A", "B", Some("repeated")),
+        ]
+    );
+    assert_eq!(model.edges.len(), 6);
+}
+
+#[test]
 fn deep_repeated_state_relations_keep_the_exact_hierarchy() {
     use std::fmt::Write as _;
 
@@ -468,12 +495,6 @@ fn state_consuming_projection_moves_owned_payloads_without_copying() {
         .collect::<Vec<_>>();
     let note = ready.note.as_ref().unwrap();
     let note_payloads = (note.position.as_ref().unwrap().as_ptr(), note.text.as_ptr());
-    let relation = &db.relations[0];
-    let relation_payloads = (
-        relation.id1.as_ptr(),
-        relation.id2.as_ptr(),
-        relation.relation_title.as_ref().unwrap().as_ptr(),
-    );
     let class_payloads = db
         .style_classes
         .iter()
@@ -572,18 +593,6 @@ fn state_consuming_projection_moves_owned_payloads_without_copying() {
     );
     assert_eq!(note.position.as_deref(), Some("right of"));
     assert_eq!(note.text, "Owned note");
-    let relation = &model.relations[0];
-    assert_eq!(
-        (
-            relation.id1.as_ptr(),
-            relation.id2.as_ptr(),
-            relation.relation_title.as_ref().unwrap().as_ptr()
-        ),
-        relation_payloads
-    );
-    assert_eq!(relation.id1, "Ready");
-    assert_eq!(relation.id2, "Done");
-    assert_eq!(relation.relation_title.as_deref(), Some("Owned transition"));
     assert_eq!(
         model
             .relations

@@ -210,6 +210,14 @@ pub(crate) fn split(
         for (local, &original) in component.original_edges.iter().enumerate() {
             edge_map[original] = local;
         }
+        if graph.segment_origins.is_some() {
+            component.graph.segment_origins = Some(Vec::new());
+            for (local, &original) in component.original_edges.iter().enumerate() {
+                let origin =
+                    map_index(&edge_map, graph.segment_origin(original), "segment origin")?;
+                component.graph.set_segment_origin(local, origin);
+            }
+        }
         remap_references(&mut component.graph, &node_map, &edge_map)?;
         component.graph.clear_layers();
         for &original in &component.original_nodes {
@@ -474,6 +482,7 @@ pub(crate) fn combine(
     let mut replaced = Vec::new();
     let mut self_loops = Vec::new();
     let mut cyclic = false;
+    let mut combined_origins = target.segment_origins.as_ref().map(|_| Vec::new());
     for mut component in components {
         let graph = &mut component.graph;
         let mut node_map = mem::take(&mut component.original_nodes);
@@ -486,6 +495,17 @@ pub(crate) fn combine(
         next_edge += added_edges;
         graph.clear_layers();
         remap_references(graph, &node_map, &edge_map)?;
+        if let (Some(combined), Some(origins)) = (&mut combined_origins, &graph.segment_origins) {
+            for (segment, origin) in origins.iter().enumerate() {
+                if let Some(origin) = origin {
+                    let segment = edge_map[segment];
+                    if combined.len() <= segment {
+                        combined.resize(segment + 1, None);
+                    }
+                    combined[segment] = std::num::NonZeroUsize::new(edge_map[origin.get() - 1] + 1);
+                }
+            }
+        }
         for (index, node) in node_map
             .into_iter()
             .zip(mem::take(&mut graph.layerless_nodes))
@@ -513,6 +533,7 @@ pub(crate) fn combine(
             })
         })
         .collect::<Result<_, _>>()?;
+    target.segment_origins = combined_origins;
     target.layers.clear();
     target.hidden_nodes = hidden;
     target.replaced_external_port_dummies = replaced;

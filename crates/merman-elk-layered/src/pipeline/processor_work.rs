@@ -803,18 +803,6 @@ pub(super) fn marked_edge_restoration_work_units(graph: &LGraph) -> Result<usize
     checked_add(adjacency, payload)
 }
 
-fn checked_triangular(value: usize) -> Result<usize, WorkError> {
-    if value <= 1 {
-        return Ok(0);
-    }
-    let predecessor = value - 1;
-    if value.is_multiple_of(2) {
-        checked_mul(value / 2, predecessor)
-    } else {
-        checked_mul(value, predecessor / 2)
-    }
-}
-
 pub(super) fn split_edge_payload_work_units(
     edge: &crate::graph::LayeredEdge,
     split_count: usize,
@@ -823,35 +811,16 @@ pub(super) fn split_edge_payload_work_units(
         return Ok(0);
     }
 
-    let label_count = edge.labels.len();
-    let mut head_label_count = 0usize;
-    let mut first_removal_shifts = 0usize;
-    for (index, label) in edge.labels.iter().enumerate() {
-        if label.placement == crate::graph::EdgeLabelPlacement::Head {
-            head_label_count = checked_add(head_label_count, 1)?;
-            first_removal_shifts = checked_add(first_removal_shifts, label_count - index - 1)?;
-        }
-    }
-
-    // The first split clones every label and bend point, scans the old label vector, shifts the
-    // tail for each removed head label, then moves each head label through the temporary vector.
-    let first_split = checked_sum([
-        checked_mul(label_count, 2)?,
-        first_removal_shifts,
-        checked_mul(head_label_count, 2)?,
-        edge.bend_points.len(),
-    ])?;
-    if split_count == 1 {
-        return Ok(first_split);
-    }
-
-    // Later segments contain only head labels. Removing them from the front produces the exact
-    // triangular shift count on every downstream split, in addition to clone/scan/move passes.
-    let later_split = checked_add(
-        checked_mul(head_label_count, 4)?,
-        checked_triangular(head_label_count)?,
+    let head_label_count = edge
+        .labels
+        .iter()
+        .filter(|label| label.placement == crate::graph::EdgeLabelPlacement::Head)
+        .count();
+    let labels_visited = checked_add(
+        edge.labels.len(),
+        checked_mul(head_label_count, split_count - 1)?,
     )?;
-    checked_add(first_split, checked_mul(later_split, split_count - 1)?)
+    checked_mul(labels_visited, 2)
 }
 
 pub(super) fn greedy_cycle_breaker_work_units(graph: &LGraph) -> Result<usize, WorkError> {
@@ -939,8 +908,7 @@ pub(super) fn long_edge_splitter_work_units(graph: &LGraph) -> Result<usize, Wor
     }
 
     // Each split inserts one node, two ports, one edge, and their adjacency/layer memberships.
-    // The cloned segment also copies every label on the first split and the head labels that move
-    // to the downstream segment on every later split.
+    // Label partitioning visits the full label list once and only the head labels thereafter.
     checked_sum([
         base,
         checked_mul(split_count, 8)?,

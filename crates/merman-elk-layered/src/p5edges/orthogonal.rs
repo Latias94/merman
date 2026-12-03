@@ -81,10 +81,8 @@ pub struct HyperEdgeSegment {
     end_position: f64,
     pub incoming_connection_coordinates: Vec<f64>,
     pub outgoing_connection_coordinates: Vec<f64>,
-    pub outgoing_segment_dependencies: Vec<usize>,
     pub out_dep_weight: i32,
     pub critical_out_dep_weight: i32,
-    pub incoming_segment_dependencies: Vec<usize>,
     pub in_dep_weight: i32,
     pub critical_in_dep_weight: i32,
     pub split_partner: Option<usize>,
@@ -101,10 +99,8 @@ impl HyperEdgeSegment {
             end_position: f64::NAN,
             incoming_connection_coordinates: Vec::new(),
             outgoing_connection_coordinates: Vec::new(),
-            outgoing_segment_dependencies: Vec::new(),
             out_dep_weight: 0,
             critical_out_dep_weight: 0,
-            incoming_segment_dependencies: Vec::new(),
             in_dep_weight: 0,
             critical_in_dep_weight: 0,
             split_partner: None,
@@ -211,24 +207,139 @@ impl Default for HyperEdgeSegment {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Dependency {
+    ends: [usize; 2],
+    weight: i32,
+    kind: DependencyType,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DependencyDirection {
+    Forward,
+    Reversed,
+    Removed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DependencyPlacement {
+    direction: DependencyDirection,
+    outgoing_slot: u32,
+    incoming_slot: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct DependencyArena {
+    data: Vec<Dependency>,
+    placement: Vec<DependencyPlacement>,
+}
+
+impl DependencyArena {
+    fn endpoints(&self, id: usize) -> Option<(usize, usize)> {
+        let [source, target] = self.data[id].ends;
+        match self.placement[id].direction {
+            DependencyDirection::Forward => Some((source, target)),
+            DependencyDirection::Reversed => Some((target, source)),
+            DependencyDirection::Removed => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HyperEdgeSegmentDependency {
-    pub dependency_type: DependencyType,
-    pub source: Option<usize>,
-    pub target: Option<usize>,
-    pub weight: i32,
+enum DependencyIndices {
+    Compact(Vec<u32>),
+    Wide(Vec<usize>),
+}
+
+impl Default for DependencyIndices {
+    fn default() -> Self {
+        Self::Compact(Vec::new())
+    }
+}
+
+impl DependencyIndices {
+    fn len(&self) -> usize {
+        match self {
+            Self::Compact(ids) => ids.len(),
+            Self::Wide(ids) => ids.len(),
+        }
+    }
+
+    fn push(&mut self, id: usize) -> u32 {
+        let slot = u32::try_from(self.len()).unwrap_or(u32::MAX);
+        if let Self::Compact(ids) = self {
+            if let Ok(index) = u32::try_from(id)
+                && index != u32::MAX
+                && slot != u32::MAX
+            {
+                ids.push(index);
+                return slot;
+            }
+            *self = Self::Wide(ids.iter().map(|&id| Self::expand(id)).collect());
+        }
+        if let Self::Wide(ids) = self {
+            ids.push(id);
+        }
+        slot
+    }
+
+    fn expand(id: u32) -> usize {
+        if id == u32::MAX {
+            usize::MAX
+        } else {
+            id as usize
+        }
+    }
+
+    fn get(&self, slot: usize) -> Option<usize> {
+        let id = match self {
+            Self::Compact(ids) => Self::expand(ids[slot]),
+            Self::Wide(ids) => ids[slot],
+        };
+        (id != usize::MAX).then_some(id)
+    }
+
+    fn remove(&mut self, slot: u32, id: usize) {
+        match self {
+            Self::Compact(ids) => ids[slot as usize] = u32::MAX,
+            Self::Wide(ids) => {
+                let slot = if slot == u32::MAX {
+                    u32::MAX as usize
+                        + ids[u32::MAX as usize..]
+                            .iter()
+                            .position(|&entry| entry == id)
+                            .unwrap()
+                } else {
+                    slot as usize
+                };
+                ids[slot] = usize::MAX;
+            }
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.len()).filter_map(|slot| self.get(slot))
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct SegmentAdjacency {
+    outgoing: DependencyIndices,
+    incoming: DependencyIndices,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct HyperEdgeGraph {
     pub segments: Vec<HyperEdgeSegment>,
-    pub dependencies: Vec<HyperEdgeSegmentDependency>,
+    dependencies: DependencyArena,
+    adjacency: Vec<SegmentAdjacency>,
 }
 
 impl HyperEdgeGraph {
     pub fn add_segment(&mut self, segment: HyperEdgeSegment) -> usize {
         let index = self.segments.len();
         self.segments.push(segment);
+        self.adjacency.push(SegmentAdjacency::default());
         index
     }
 
@@ -252,62 +363,76 @@ impl HyperEdgeGraph {
         target: usize,
         weight: i32,
     ) -> usize {
-        let index = self.dependencies.len();
-        self.dependencies.push(HyperEdgeSegmentDependency {
-            dependency_type,
-            source: None,
-            target: None,
+        let id = self.dependencies.data.len();
+        self.dependencies.data.push(Dependency {
+            ends: [source, target],
             weight,
+            kind: dependency_type,
         });
-        self.set_dependency_source(index, Some(source));
-        self.set_dependency_target(index, Some(target));
-        index
+        let placement = self.attach_dependency(id, source, target, DependencyDirection::Forward);
+        self.dependencies.placement.push(placement);
+        id
     }
 
-    pub fn remove_dependency(&mut self, dependency: usize) {
-        self.set_dependency_source(dependency, None);
-        self.set_dependency_target(dependency, None);
-    }
-
-    pub fn reverse_dependency(&mut self, dependency: usize) {
-        let source = self.dependencies[dependency].source;
-        let target = self.dependencies[dependency].target;
-        self.set_dependency_source(dependency, target);
-        self.set_dependency_target(dependency, source);
-    }
-
-    fn set_dependency_source(&mut self, dependency: usize, new_source: Option<usize>) {
-        if let Some(source) = self.dependencies[dependency].source {
-            remove_value(
-                &mut self.segments[source].outgoing_segment_dependencies,
-                dependency,
-            );
-        }
-
-        self.dependencies[dependency].source = new_source;
-
-        if let Some(source) = new_source {
-            self.segments[source]
-                .outgoing_segment_dependencies
-                .push(dependency);
+    fn attach_dependency(
+        &mut self,
+        id: usize,
+        source: usize,
+        target: usize,
+        direction: DependencyDirection,
+    ) -> DependencyPlacement {
+        DependencyPlacement {
+            direction,
+            outgoing_slot: self.adjacency[source].outgoing.push(id),
+            incoming_slot: self.adjacency[target].incoming.push(id),
         }
     }
 
-    fn set_dependency_target(&mut self, dependency: usize, new_target: Option<usize>) {
-        if let Some(target) = self.dependencies[dependency].target {
-            remove_value(
-                &mut self.segments[target].incoming_segment_dependencies,
-                dependency,
-            );
-        }
+    fn detach_dependency(&mut self, id: usize, source: usize, target: usize) {
+        let placement = self.dependencies.placement[id];
+        self.adjacency[source]
+            .outgoing
+            .remove(placement.outgoing_slot, id);
+        self.adjacency[target]
+            .incoming
+            .remove(placement.incoming_slot, id);
+    }
 
-        self.dependencies[dependency].target = new_target;
-
-        if let Some(target) = new_target {
-            self.segments[target]
-                .incoming_segment_dependencies
-                .push(dependency);
+    fn remove_dependency(&mut self, id: usize) {
+        if let Some((source, target)) = self.dependencies.endpoints(id) {
+            self.detach_dependency(id, source, target);
+            self.dependencies.placement[id].direction = DependencyDirection::Removed;
         }
+    }
+
+    fn reverse_dependency(&mut self, id: usize) {
+        let Some((source, target)) = self.dependencies.endpoints(id) else {
+            return;
+        };
+        let direction = match self.dependencies.placement[id].direction {
+            DependencyDirection::Forward => DependencyDirection::Reversed,
+            DependencyDirection::Reversed => DependencyDirection::Forward,
+            DependencyDirection::Removed => unreachable!(),
+        };
+        self.detach_dependency(id, source, target);
+        self.dependencies.placement[id] = self.attach_dependency(id, target, source, direction);
+    }
+
+    pub(crate) fn outgoing_degree(&self, segment: usize) -> usize {
+        self.adjacency[segment].outgoing.iter().count()
+    }
+
+    pub(crate) fn incoming_degree(&self, segment: usize) -> usize {
+        self.adjacency[segment].incoming.iter().count()
+    }
+
+    pub(crate) fn incoming_slots(&self, segment: usize) -> usize {
+        self.adjacency[segment].incoming.len()
+    }
+
+    pub(crate) fn incoming_source(&self, segment: usize, slot: usize) -> Option<usize> {
+        let id = self.adjacency[segment].incoming.get(slot)?;
+        self.dependencies.endpoints(id).map(|(source, _)| source)
     }
 
     pub fn split_segment_at(&mut self, segment: usize, split_position: f64) -> usize {
@@ -324,14 +449,19 @@ impl HyperEdgeGraph {
 
         self.segments[segment].recompute_extent();
         partner.recompute_extent();
-        self.segments.push(partner);
+        self.add_segment(partner);
 
-        let incoming = self.segments[segment].incoming_segment_dependencies.clone();
-        let outgoing = self.segments[segment].outgoing_segment_dependencies.clone();
-
-        for dependency in incoming.into_iter().chain(outgoing) {
-            self.remove_dependency(dependency);
+        for slot in 0..self.adjacency[segment].incoming.len() {
+            if let Some(id) = self.adjacency[segment].incoming.get(slot) {
+                self.remove_dependency(id);
+            }
         }
+        for slot in 0..self.adjacency[segment].outgoing.len() {
+            if let Some(id) = self.adjacency[segment].outgoing.get(slot) {
+                self.remove_dependency(id);
+            }
+        }
+        self.adjacency[segment] = SegmentAdjacency::default();
 
         split_partner
     }
@@ -411,15 +541,22 @@ impl HyperEdgeGraph {
     }
 
     fn create_initial_dependencies(&mut self, thresholds: OrthogonalRoutingThresholds) -> usize {
-        if let Some(pairs) = initial_candidate_pairs(&self.segments, thresholds) {
-            return pairs
-                .into_iter()
-                .map(|(first, second)| {
-                    self.create_dependency_if_necessary(first, second, thresholds)
-                })
-                .sum();
+        let Some(candidates) = CandidateSpans::new(&self.segments, thresholds) else {
+            return self.create_initial_dependencies_all_pairs(thresholds);
+        };
+        let mut row = Vec::new();
+        if row.try_reserve(self.segments.len()).is_err() {
+            drop(candidates);
+            return self.create_initial_dependencies_all_pairs(thresholds);
         }
-        self.create_initial_dependencies_all_pairs(thresholds)
+        let mut critical = 0;
+        for first in 0..self.segments.len() {
+            candidates.collect_row(first, &mut row);
+            for second in row.drain(..) {
+                critical += self.create_dependency_if_necessary(first, second, thresholds);
+            }
+        }
+        critical
     }
 
     fn create_initial_dependencies_all_pairs(
@@ -484,70 +621,146 @@ impl OrthogonalRoutingThresholds {
     }
 }
 
-fn initial_candidate_pairs(
-    segments: &[HyperEdgeSegment],
-    thresholds: OrthogonalRoutingThresholds,
-) -> Option<Vec<(usize, usize)>> {
-    // The original loop is cheap on short corridors, which also avoid sorting scratch.
-    const MIN_SWEEP_SEGMENTS: usize = 16;
-    if segments.len() < MIN_SWEEP_SEGMENTS
-        || ![
-            thresholds.conflict_threshold,
-            thresholds.critical_conflict_threshold,
-        ]
-        .into_iter()
-        .all(|radius| radius.is_finite() && radius >= 0.0)
-    {
-        return None;
-    }
-    let radius = thresholds
-        .conflict_threshold
-        .max(thresholds.critical_conflict_threshold);
-    let mut spans = Vec::new();
-    for (id, segment) in segments.iter().enumerate() {
-        let start = segment.start_coordinate();
-        let end = segment.end_coordinate();
-        let incoming = &segment.incoming_connection_coordinates;
-        let outgoing = &segment.outgoing_connection_coordinates;
-        if !start.is_finite()
-            || !end.is_finite()
-            || start > end
-            || (incoming.is_empty() && outgoing.is_empty())
-            || !incoming
-                .iter()
-                .chain(outgoing)
-                .all(|position| (start..=end).contains(position))
+#[derive(Clone, Copy)]
+struct CandidateSpan {
+    id: usize,
+    start: f64,
+    end: f64,
+}
+
+struct CandidateSpans {
+    by_start: Vec<CandidateSpan>,
+    position: Vec<usize>,
+    right_exclusions: Vec<usize>,
+    max_end: Vec<f64>,
+    leaf_count: usize,
+    radius: f64,
+}
+
+impl CandidateSpans {
+    fn new(segments: &[HyperEdgeSegment], thresholds: OrthogonalRoutingThresholds) -> Option<Self> {
+        const MIN_SWEEP_SEGMENTS: usize = 16;
+        if segments.len() < MIN_SWEEP_SEGMENTS
+            || ![
+                thresholds.conflict_threshold,
+                thresholds.critical_conflict_threshold,
+            ]
+            .into_iter()
+            .all(|radius| radius.is_finite() && radius >= 0.0)
         {
             return None;
         }
-        if (start - end).abs() >= TOLERANCE {
-            spans.try_reserve(1).ok()?;
-            spans.push((start, end, id));
-        }
-    }
-    spans.sort_unstable_by(|left, right| left.0.total_cmp(&right.0).then(left.2.cmp(&right.2)));
-
-    // Bound scratch on dense corridors. No dependencies have been installed if planning stops.
-    let max_candidates = spans.len().saturating_mul(4);
-    let mut pairs = Vec::new();
-    for (index, &(_, end, first)) in spans.iter().enumerate() {
-        let end_with_radius = end + radius;
-        for &(start, _, second) in &spans[index + 1..] {
-            // Crossing ranges are inclusive. The two rounded conflict bounds come from the
-            // scorer's subtraction and addition, and neither implies the other at a boundary.
-            if end < start && end <= start - radius && end_with_radius <= start {
-                break;
-            }
-            if pairs.len() == max_candidates {
+        let radius = thresholds
+            .conflict_threshold
+            .max(thresholds.critical_conflict_threshold);
+        let mut by_start = Vec::new();
+        let mut min_end = f64::INFINITY;
+        let mut max_start = f64::NEG_INFINITY;
+        for (id, segment) in segments.iter().enumerate() {
+            let start = segment.start_coordinate();
+            let end = segment.end_coordinate();
+            let incoming = &segment.incoming_connection_coordinates;
+            let outgoing = &segment.outgoing_connection_coordinates;
+            if !start.is_finite()
+                || !end.is_finite()
+                || start > end
+                || (incoming.is_empty() && outgoing.is_empty())
+                || !incoming
+                    .iter()
+                    .chain(outgoing)
+                    .all(|position| (start..=end).contains(position))
+            {
                 return None;
             }
-            pairs.try_reserve(1).ok()?;
-            pairs.push((first.min(second), first.max(second)));
+            if (start - end).abs() >= TOLERANCE {
+                by_start.try_reserve(1).ok()?;
+                by_start.push(CandidateSpan { id, start, end });
+                min_end = min_end.min(end);
+                max_start = max_start.max(start);
+            }
         }
+        if !by_start.is_empty() && !spans_are_separated(min_end, max_start, radius) {
+            return None;
+        }
+        by_start.sort_unstable_by(|left, right| {
+            left.start
+                .total_cmp(&right.start)
+                .then(left.id.cmp(&right.id))
+        });
+        let mut position = Vec::new();
+        position.try_reserve_exact(segments.len()).ok()?;
+        position.resize(segments.len(), usize::MAX);
+        let mut right_exclusions = Vec::new();
+        right_exclusions.try_reserve_exact(by_start.len()).ok()?;
+        let leaf_count = by_start.len().checked_next_power_of_two()?;
+        let mut max_end = Vec::new();
+        let tree_size = leaf_count.checked_mul(2)?;
+        max_end.try_reserve_exact(tree_size).ok()?;
+        max_end.resize(tree_size, f64::NEG_INFINITY);
+        for (index, span) in by_start.iter().enumerate() {
+            position[span.id] = index;
+            max_end[leaf_count + index] = span.end;
+            let next = index + 1;
+            right_exclusions.push(
+                next + by_start[next..]
+                    .partition_point(|other| !spans_are_separated(span.end, other.start, radius)),
+            );
+        }
+        for node in (1..leaf_count).rev() {
+            max_end[node] = max_end[node * 2].max(max_end[node * 2 + 1]);
+        }
+        Some(Self {
+            by_start,
+            position,
+            right_exclusions,
+            max_end,
+            leaf_count,
+            radius,
+        })
     }
-    // Dependency insertion order feeds cycle breaking, including the order of random ties.
-    pairs.sort_unstable();
-    Some(pairs)
+
+    fn collect_row(&self, first: usize, row: &mut Vec<usize>) {
+        let index = self.position[first];
+        let Some(span) = self.by_start.get(index) else {
+            return;
+        };
+        row.extend(
+            self.by_start[index + 1..self.right_exclusions[index]]
+                .iter()
+                .map(|other| other.id)
+                .filter(|&second| second > first),
+        );
+        self.collect_left(1, 0, self.leaf_count, index, span, row);
+        row.sort_unstable();
+    }
+
+    fn collect_left(
+        &self,
+        node: usize,
+        start: usize,
+        end: usize,
+        limit: usize,
+        span: &CandidateSpan,
+        row: &mut Vec<usize>,
+    ) {
+        if start >= limit || spans_are_separated(self.max_end[node], span.start, self.radius) {
+            return;
+        }
+        if end - start == 1 {
+            let second = self.by_start[start].id;
+            if second > span.id {
+                row.push(second);
+            }
+            return;
+        }
+        let middle = start + (end - start) / 2;
+        self.collect_left(node * 2, start, middle, limit, span, row);
+        self.collect_left(node * 2 + 1, middle, end, limit, span, row);
+    }
+}
+
+fn spans_are_separated(end: f64, start: f64, radius: f64) -> bool {
+    end < start && end <= start - radius && end + radius <= start
 }
 
 pub fn route_edges_west_to_east(
@@ -813,21 +1026,14 @@ pub fn detect_cycles(
     critical_only: bool,
     random: &mut JavaRandom,
 ) -> Vec<usize> {
+    mark_cycle_order(graph, critical_only, random);
     let mut result = Vec::new();
-    let mut sources = VecDeque::new();
-    let mut sinks = VecDeque::new();
-
-    initialize_cycle_detector(graph, &mut sources, &mut sinks, critical_only);
-    compute_linear_ordering_marks(graph, &mut sources, &mut sinks, critical_only, random);
-
     for source in 0..graph.segments.len() {
-        for dependency in graph.segments[source].outgoing_segment_dependencies.clone() {
-            let dep = &graph.dependencies[dependency];
-            if dep.source.is_none() || dep.target.is_none() {
-                continue;
-            }
-            if (!critical_only || dep.dependency_type == DependencyType::Critical)
-                && graph.segments[source].mark > graph.segments[dep.target.unwrap()].mark
+        for dependency in graph.adjacency[source].outgoing.iter() {
+            let (_, target) = graph.dependencies.endpoints(dependency).unwrap();
+            if (!critical_only
+                || graph.dependencies.data[dependency].kind == DependencyType::Critical)
+                && graph.segments[source].mark > graph.segments[target].mark
             {
                 result.push(dependency);
             }
@@ -837,14 +1043,28 @@ pub fn detect_cycles(
     result
 }
 
-pub fn break_non_critical_cycles(graph: &mut HyperEdgeGraph, random: &mut JavaRandom) {
-    let cycle_dependencies = detect_cycles(graph, false, random);
+fn mark_cycle_order(graph: &mut HyperEdgeGraph, critical_only: bool, random: &mut JavaRandom) {
+    let mut sources = VecDeque::new();
+    let mut sinks = VecDeque::new();
+    initialize_cycle_detector(graph, &mut sources, &mut sinks, critical_only);
+    compute_linear_ordering_marks(graph, &mut sources, &mut sinks, critical_only, random);
+}
 
-    for dependency in cycle_dependencies {
-        if graph.dependencies[dependency].weight == 0 {
-            graph.remove_dependency(dependency);
-        } else {
-            graph.reverse_dependency(dependency);
+pub fn break_non_critical_cycles(graph: &mut HyperEdgeGraph, random: &mut JavaRandom) {
+    mark_cycle_order(graph, false, random);
+    for source in 0..graph.segments.len() {
+        for slot in 0..graph.adjacency[source].outgoing.len() {
+            let Some(dependency) = graph.adjacency[source].outgoing.get(slot) else {
+                continue;
+            };
+            let (_, target) = graph.dependencies.endpoints(dependency).unwrap();
+            if graph.segments[source].mark > graph.segments[target].mark {
+                if graph.dependencies.data[dependency].weight == 0 {
+                    graph.remove_dependency(dependency);
+                } else {
+                    graph.reverse_dependency(dependency);
+                }
+            }
         }
     }
 }
@@ -920,10 +1140,8 @@ fn decide_which_segments_to_split(
     let mut segments_to_split = Vec::new();
 
     for dependency in dependencies {
-        let Some(source_segment) = graph.dependencies[*dependency].source else {
-            continue;
-        };
-        let Some(target_segment) = graph.dependencies[*dependency].target else {
+        let Some((source_segment, target_segment)) = graph.dependencies.endpoints(*dependency)
+        else {
             continue;
         };
 
@@ -958,7 +1176,7 @@ fn split_segment(
 ) {
     let split_position = compute_position_to_split_and_update_free_areas(
         graph,
-        &graph.segments[segment],
+        segment,
         free_areas,
         thresholds.critical_conflict_threshold,
     );
@@ -995,10 +1213,11 @@ fn update_dependencies_after_split(
 
 fn compute_position_to_split_and_update_free_areas(
     graph: &HyperEdgeGraph,
-    segment: &HyperEdgeSegment,
+    segment_index: usize,
     free_areas: &mut Vec<FreeArea>,
     critical_conflict_threshold: f64,
 ) -> f64 {
+    let segment = &graph.segments[segment_index];
     let mut first_possible_area_index = None;
     let mut last_possible_area_index = None;
 
@@ -1016,7 +1235,7 @@ fn compute_position_to_split_and_update_free_areas(
     };
     let last_index = last_possible_area_index.unwrap_or(first_index);
     let best_area_index =
-        choose_best_area_index(graph, segment, free_areas, first_index, last_index);
+        choose_best_area_index(graph, segment_index, free_areas, first_index, last_index);
     let split_position = free_areas[best_area_index].center();
     use_area(free_areas, best_area_index, critical_conflict_threshold);
     split_position
@@ -1024,7 +1243,7 @@ fn compute_position_to_split_and_update_free_areas(
 
 fn choose_best_area_index(
     graph: &HyperEdgeGraph,
-    segment: &HyperEdgeSegment,
+    segment: usize,
     free_areas: &[FreeArea],
     from_index: usize,
     to_index: usize,
@@ -1032,7 +1251,7 @@ fn choose_best_area_index(
     let mut best_area_index = from_index;
 
     if from_index < to_index {
-        let (mut split_segment, mut split_partner) = segment.simulate_split();
+        let (mut split_segment, mut split_partner) = graph.segments[segment].simulate_split();
         let mut best_area = free_areas[best_area_index];
         let mut best_rating = rate_area(
             graph,
@@ -1068,7 +1287,7 @@ fn choose_best_area_index(
 
 fn rate_area(
     graph: &HyperEdgeGraph,
-    segment: &HyperEdgeSegment,
+    segment_index: usize,
     split_segment: &mut HyperEdgeSegment,
     split_partner: &mut HyperEdgeSegment,
     area: FreeArea,
@@ -1089,26 +1308,22 @@ fn rate_area(
 
     let mut rating = AreaRating::default();
 
-    for dependency in &segment.incoming_segment_dependencies {
-        let Some(other_segment) = graph.dependencies[*dependency].source else {
-            continue;
-        };
+    for dependency in graph.adjacency[segment_index].incoming.iter() {
+        let (other_segment, _) = graph.dependencies.endpoints(dependency).unwrap();
         let other_segment = &graph.segments[other_segment];
         update_considering_both_orderings(&mut rating, split_segment, other_segment);
         update_considering_both_orderings(&mut rating, split_partner, other_segment);
     }
 
-    for dependency in &segment.outgoing_segment_dependencies {
-        let Some(other_segment) = graph.dependencies[*dependency].target else {
-            continue;
-        };
+    for dependency in graph.adjacency[segment_index].outgoing.iter() {
+        let (_, other_segment) = graph.dependencies.endpoints(dependency).unwrap();
         let other_segment = &graph.segments[other_segment];
         update_considering_both_orderings(&mut rating, split_segment, other_segment);
         update_considering_both_orderings(&mut rating, split_partner, other_segment);
     }
 
     rating.dependencies += 2;
-    if let Some(split_by) = segment.split_by {
+    if let Some(split_by) = graph.segments[segment_index].split_by {
         let split_by_segment = &graph.segments[split_by];
         rating.crossings += count_crossings_for_single_ordering(split_segment, split_by_segment);
         rating.crossings += count_crossings_for_single_ordering(split_by_segment, split_partner);
@@ -1199,16 +1414,8 @@ pub fn topological_numbering(graph: &mut HyperEdgeGraph) {
     let mut rightward_targets = VecDeque::new();
 
     for node in 0..graph.segments.len() {
-        graph.segments[node].in_dep_weight = graph.segments[node]
-            .incoming_segment_dependencies
-            .iter()
-            .filter(|dependency| graph.dependencies[**dependency].source.is_some())
-            .count() as i32;
-        graph.segments[node].out_dep_weight = graph.segments[node]
-            .outgoing_segment_dependencies
-            .iter()
-            .filter(|dependency| graph.dependencies[**dependency].target.is_some())
-            .count() as i32;
+        graph.segments[node].in_dep_weight = graph.incoming_degree(node) as i32;
+        graph.segments[node].out_dep_weight = graph.outgoing_degree(node) as i32;
 
         if graph.segments[node].in_dep_weight == 0 {
             sources.push_back(node);
@@ -1226,10 +1433,8 @@ pub fn topological_numbering(graph: &mut HyperEdgeGraph) {
     let mut max_rank = -1;
 
     while let Some(node) = sources.pop_front() {
-        for dependency in graph.segments[node].outgoing_segment_dependencies.clone() {
-            let Some(target) = graph.dependencies[dependency].target else {
-                continue;
-            };
+        for dependency in graph.adjacency[node].outgoing.iter() {
+            let (_, target) = graph.dependencies.endpoints(dependency).unwrap();
             graph.segments[target].routing_slot = graph.segments[target]
                 .routing_slot
                 .max(graph.segments[node].routing_slot + 1);
@@ -1248,10 +1453,8 @@ pub fn topological_numbering(graph: &mut HyperEdgeGraph) {
         }
 
         while let Some(node) = rightward_targets.pop_front() {
-            for dependency in graph.segments[node].incoming_segment_dependencies.clone() {
-                let Some(source) = graph.dependencies[dependency].source else {
-                    continue;
-                };
+            for dependency in graph.adjacency[node].incoming.iter() {
+                let (source, _) = graph.dependencies.endpoints(dependency).unwrap();
                 if !graph.segments[source]
                     .incoming_connection_coordinates
                     .is_empty()
@@ -1284,12 +1487,12 @@ fn initialize_cycle_detector(
 
         let critical_in_weight = dependency_weight(
             graph,
-            &graph.segments[segment].incoming_segment_dependencies,
+            &graph.adjacency[segment].incoming,
             Some(DependencyType::Critical),
         );
         let critical_out_weight = dependency_weight(
             graph,
-            &graph.segments[segment].outgoing_segment_dependencies,
+            &graph.adjacency[segment].outgoing,
             Some(DependencyType::Critical),
         );
 
@@ -1297,16 +1500,8 @@ fn initialize_cycle_detector(
         let mut out_weight = critical_out_weight;
 
         if !critical_only {
-            in_weight = dependency_weight(
-                graph,
-                &graph.segments[segment].incoming_segment_dependencies,
-                None,
-            );
-            out_weight = dependency_weight(
-                graph,
-                &graph.segments[segment].outgoing_segment_dependencies,
-                None,
-            );
+            in_weight = dependency_weight(graph, &graph.adjacency[segment].incoming, None);
+            out_weight = dependency_weight(graph, &graph.adjacency[segment].outgoing, None);
         }
 
         graph.segments[segment].in_dep_weight = in_weight;
@@ -1400,16 +1595,13 @@ fn update_neighbors(
     sinks: &mut VecDeque<usize>,
     critical_only: bool,
 ) {
-    for dependency in graph.segments[node].outgoing_segment_dependencies.clone() {
-        let dep = graph.dependencies[dependency].clone();
-        if dep.source.is_none() || dep.target.is_none() {
-            continue;
-        }
-        if !critical_only || dep.dependency_type == DependencyType::Critical {
-            let target = dep.target.unwrap();
-            if graph.segments[target].mark < 0 && dep.weight > 0 {
+    for dependency in graph.adjacency[node].outgoing.iter() {
+        let dep = graph.dependencies.data[dependency];
+        if dep.weight > 0 && (!critical_only || dep.kind == DependencyType::Critical) {
+            let (_, target) = graph.dependencies.endpoints(dependency).unwrap();
+            if graph.segments[target].mark < 0 {
                 graph.segments[target].in_dep_weight -= dep.weight;
-                if dep.dependency_type == DependencyType::Critical {
+                if dep.kind == DependencyType::Critical {
                     graph.segments[target].critical_in_dep_weight -= dep.weight;
                 }
 
@@ -1422,16 +1614,13 @@ fn update_neighbors(
         }
     }
 
-    for dependency in graph.segments[node].incoming_segment_dependencies.clone() {
-        let dep = graph.dependencies[dependency].clone();
-        if dep.source.is_none() || dep.target.is_none() {
-            continue;
-        }
-        if !critical_only || dep.dependency_type == DependencyType::Critical {
-            let source = dep.source.unwrap();
-            if graph.segments[source].mark < 0 && dep.weight > 0 {
+    for dependency in graph.adjacency[node].incoming.iter() {
+        let dep = graph.dependencies.data[dependency];
+        if dep.weight > 0 && (!critical_only || dep.kind == DependencyType::Critical) {
+            let (source, _) = graph.dependencies.endpoints(dependency).unwrap();
+            if graph.segments[source].mark < 0 {
                 graph.segments[source].out_dep_weight -= dep.weight;
-                if dep.dependency_type == DependencyType::Critical {
+                if dep.kind == DependencyType::Critical {
                     graph.segments[source].critical_out_dep_weight -= dep.weight;
                 }
 
@@ -1447,16 +1636,15 @@ fn update_neighbors(
 
 fn dependency_weight(
     graph: &HyperEdgeGraph,
-    dependencies: &[usize],
+    dependencies: &DependencyIndices,
     dependency_type: Option<DependencyType>,
 ) -> i32 {
     dependencies
         .iter()
-        .filter_map(|dependency| graph.dependencies.get(*dependency))
-        .filter(|dependency| dependency.source.is_some() && dependency.target.is_some())
+        .map(|dependency| &graph.dependencies.data[dependency])
         .filter(|dependency| {
             dependency_type
-                .map(|kind| dependency.dependency_type == kind)
+                .map(|kind| dependency.kind == kind)
                 .unwrap_or(true)
         })
         .map(|dependency| dependency.weight)
@@ -1642,12 +1830,6 @@ fn sort_dedup_f64(values: &mut Vec<f64>) {
     values.dedup_by(|left, right| left == right);
 }
 
-fn remove_value(values: &mut Vec<usize>, value: usize) {
-    if let Some(index) = values.iter().position(|candidate| *candidate == value) {
-        values.remove(index);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1797,11 +1979,33 @@ mod tests {
         target: usize,
         dependency_type: DependencyType,
     ) -> bool {
-        graph.dependencies.iter().any(|dependency| {
-            dependency.source == Some(source)
-                && dependency.target == Some(target)
-                && dependency.dependency_type == dependency_type
+        graph.adjacency[source].outgoing.iter().any(|id| {
+            graph.dependencies.endpoints(id) == Some((source, target))
+                && graph.dependencies.data[id].kind == dependency_type
         })
+    }
+
+    fn candidate_pairs(
+        segments: &[HyperEdgeSegment],
+        thresholds: OrthogonalRoutingThresholds,
+    ) -> Option<Vec<(usize, usize)>> {
+        let spans = CandidateSpans::new(segments, thresholds)?;
+        let mut result = Vec::new();
+        let mut row = Vec::new();
+        for first in 0..segments.len() {
+            spans.collect_row(first, &mut row);
+            result.extend(row.drain(..).map(|second| (first, second)));
+        }
+        Some(result)
+    }
+
+    fn routing_graph(segments: Vec<HyperEdgeSegment>) -> HyperEdgeGraph {
+        let adjacency = vec![SegmentAdjacency::default(); segments.len()];
+        HyperEdgeGraph {
+            segments,
+            adjacency,
+            ..HyperEdgeGraph::default()
+        }
     }
 
     fn separated_segments(count: u32) -> Vec<HyperEdgeSegment> {
@@ -1819,7 +2023,7 @@ mod tests {
         segments.reverse();
         let thresholds =
             OrthogonalRoutingThresholds::from_edge_spacing_and_segments(10.0, &segments);
-        assert_eq!(initial_candidate_pairs(&segments, thresholds), Some(vec![]));
+        assert_eq!(candidate_pairs(&segments, thresholds), Some(vec![]));
     }
 
     #[test]
@@ -1840,16 +2044,8 @@ mod tests {
             conflict_threshold: 1.0,
             critical_conflict_threshold: 0.25,
         };
-        assert_eq!(
-            initial_candidate_pairs(&segments, thresholds)
-                .unwrap()
-                .len(),
-            17
-        );
-        let mut reference = HyperEdgeGraph {
-            segments,
-            dependencies: Vec::new(),
-        };
+        assert_eq!(candidate_pairs(&segments, thresholds).unwrap().len(), 17);
+        let mut reference = routing_graph(segments);
         let mut filtered = reference.clone();
         let reference_count = reference.create_initial_dependencies_all_pairs(thresholds);
         let filtered_count = filtered.create_initial_dependencies(thresholds);
@@ -1891,18 +2087,12 @@ mod tests {
         ] {
             let mut segments = separated_segments(18).split_off(2);
             segments.extend([first, second]);
-            assert_eq!(
-                initial_candidate_pairs(&segments, thresholds),
-                Some(vec![(16, 17)])
-            );
-            let mut reference = HyperEdgeGraph {
-                segments,
-                dependencies: Vec::new(),
-            };
+            assert_eq!(candidate_pairs(&segments, thresholds), Some(vec![(16, 17)]));
+            let mut reference = routing_graph(segments);
             let mut filtered = reference.clone();
             reference.create_initial_dependencies_all_pairs(thresholds);
             filtered.create_initial_dependencies(thresholds);
-            assert_eq!(reference.dependencies.len(), 1);
+            assert_eq!(reference.dependencies.data.len(), 1);
             assert_eq!(reference, filtered);
         }
     }
@@ -1914,10 +2104,10 @@ mod tests {
             critical_conflict_threshold: 0.5,
         };
         let dense = vec![HyperEdgeSegment::with_incoming_outgoing(vec![1.0], vec![10.0]); 32];
-        assert!(initial_candidate_pairs(&dense, thresholds).is_none());
+        assert!(candidate_pairs(&dense, thresholds).is_none());
         let mut abnormal = separated_segments(16);
         abnormal[1].end_position = f64::NAN;
-        assert!(initial_candidate_pairs(&abnormal, thresholds).is_none());
+        assert!(candidate_pairs(&abnormal, thresholds).is_none());
     }
 
     #[test]
@@ -1943,36 +2133,29 @@ mod tests {
         let b = graph.add_segment(segment(&[10.0], &[40.0]));
         let dependency = graph.add_regular_dependency(a, b, 7);
 
-        assert_eq!(
-            graph.segments[a].outgoing_segment_dependencies,
-            vec![dependency]
-        );
-        assert_eq!(
-            graph.segments[b].incoming_segment_dependencies,
-            vec![dependency]
-        );
+        assert!(graph.adjacency[a].outgoing.iter().eq([dependency]));
+        assert!(graph.adjacency[b].incoming.iter().eq([dependency]));
 
         graph.reverse_dependency(dependency);
 
-        assert_eq!(graph.dependencies[dependency].source, Some(b));
-        assert_eq!(graph.dependencies[dependency].target, Some(a));
-        assert!(graph.segments[a].outgoing_segment_dependencies.is_empty());
-        assert_eq!(
-            graph.segments[a].incoming_segment_dependencies,
-            vec![dependency]
-        );
-        assert_eq!(
-            graph.segments[b].outgoing_segment_dependencies,
-            vec![dependency]
-        );
-        assert!(graph.segments[b].incoming_segment_dependencies.is_empty());
+        assert_eq!(graph.dependencies.endpoints(dependency), Some((b, a)));
+        assert_eq!(graph.outgoing_degree(a), 0);
+        assert!(graph.adjacency[a].incoming.iter().eq([dependency]));
+        assert!(graph.adjacency[b].outgoing.iter().eq([dependency]));
+        assert_eq!(graph.incoming_degree(b), 0);
+
+        let newer = graph.add_regular_dependency(a, b, 9);
+        graph.reverse_dependency(dependency);
+        assert_eq!(graph.dependencies.endpoints(dependency), Some((a, b)));
+        assert!(graph.adjacency[a].outgoing.iter().eq([newer, dependency]));
+        assert!(graph.adjacency[b].incoming.iter().eq([newer, dependency]));
 
         graph.remove_dependency(dependency);
+        graph.remove_dependency(dependency);
 
-        assert!(graph.dependencies[dependency].source.is_none());
-        assert!(graph.dependencies[dependency].target.is_none());
-        assert!(graph.segments[a].incoming_segment_dependencies.is_empty());
-        assert!(graph.segments[b].outgoing_segment_dependencies.is_empty());
+        assert!(graph.dependencies.endpoints(dependency).is_none());
+        assert!(graph.adjacency[a].outgoing.iter().eq([newer]));
+        assert!(graph.adjacency[b].incoming.iter().eq([newer]));
     }
 
     #[test]
@@ -1988,13 +2171,9 @@ mod tests {
         let critical_count = graph.create_dependency_if_necessary(a, b, thresholds);
 
         assert_eq!(critical_count, 1);
-        assert_eq!(graph.dependencies.len(), 1);
-        assert_eq!(
-            graph.dependencies[0].dependency_type,
-            DependencyType::Critical
-        );
-        assert_eq!(graph.dependencies[0].source, Some(b));
-        assert_eq!(graph.dependencies[0].target, Some(a));
+        assert_eq!(graph.dependencies.data.len(), 1);
+        assert_eq!(graph.dependencies.data[0].kind, DependencyType::Critical);
+        assert_eq!(graph.dependencies.endpoints(0), Some((b, a)));
     }
 
     #[test]
@@ -2010,8 +2189,7 @@ mod tests {
 
         break_non_critical_cycles(&mut graph, &mut random);
 
-        assert_eq!(graph.dependencies[back_edge].source, Some(a));
-        assert_eq!(graph.dependencies[back_edge].target, Some(c));
+        assert_eq!(graph.dependencies.endpoints(back_edge), Some((a, c)));
     }
 
     #[test]
@@ -2053,8 +2231,8 @@ mod tests {
         );
         assert_eq!(graph.segments[a].split_partner, Some(partner));
         assert_eq!(graph.segments[partner].split_partner, Some(a));
-        assert!(graph.segments[a].outgoing_segment_dependencies.is_empty());
-        assert!(graph.segments[b].incoming_segment_dependencies.is_empty());
+        assert_eq!(graph.outgoing_degree(a), 0);
+        assert_eq!(graph.incoming_degree(b), 0);
     }
 
     #[test]

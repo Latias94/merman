@@ -299,10 +299,10 @@ fn deep_cross_scope_graph(depth: usize, edge_count: usize) -> Graph {
     graph
 }
 
-fn synthetic_scope_arena(
-    index: &HierarchyIndex<'_>,
+fn synthetic_scope_arena<'a>(
+    index: &HierarchyIndex<'a>,
     points_per_segment: usize,
-) -> Vec<Option<ScopeLayout>> {
+) -> Vec<Option<ScopeLayout<'a>>> {
     index
         .scopes
         .iter()
@@ -336,7 +336,7 @@ fn synthetic_scope_arena(
                         count: scoped.segment_count,
                     });
                     edge_metadata.insert(
-                        source.id.clone(),
+                        source.id.as_str(),
                         ScopeEdgeMetadata {
                             original: scoped.original,
                             segment,
@@ -488,7 +488,7 @@ fn separate_children_wrapper_work_is_linear_in_unique_items() {
         let index = HierarchyIndex::build(&graph, &mut work_control).unwrap();
         let arena = std::iter::repeat_with(|| None)
             .take(index.scopes.len())
-            .collect::<Vec<Option<ScopeLayout>>>();
+            .collect::<Vec<Option<ScopeLayout<'_>>>>();
         for scope in index.postorder.iter().copied() {
             index
                 .materialize_scope(scope, &arena, &mut work_control)
@@ -768,7 +768,7 @@ fn separate_children_segment_edge_order_is_unique_within_materialized_scope() {
     let nested_scope = index.child_scope_by_anchor[1].unwrap();
     let arena = std::iter::repeat_with(|| None)
         .take(index.scopes.len())
-        .collect::<Vec<Option<ScopeLayout>>>();
+        .collect::<Vec<Option<ScopeLayout<'_>>>>();
 
     let (_, segments, _) = index
         .materialize_scope(nested_scope, &arena, &mut work_control)
@@ -937,7 +937,7 @@ fn separate_children_cross_boundary_edges_keep_owner_model_order() {
     let index = HierarchyIndex::build(&graph, &mut work_control).unwrap();
     let arena = std::iter::repeat_with(|| None)
         .take(index.scopes.len())
-        .collect::<Vec<Option<ScopeLayout>>>();
+        .collect::<Vec<Option<ScopeLayout<'_>>>>();
     let (input, segments, _) = index
         .materialize_scope(0, &arena, &mut work_control)
         .unwrap();
@@ -1644,7 +1644,6 @@ fn source_graph_export_groups_compound_segments_by_original_edge_id() {
 #[test]
 fn compound_segment_counting_order_matches_elk_cross_hierarchy_order() {
     let segment = |segment| CompoundEdgeLayoutSegment {
-        original_edge_id: "edge".to_string(),
         segment,
         model_order: None,
         edge: EdgeLayout {

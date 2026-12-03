@@ -161,7 +161,9 @@ impl UsecaseNodePlan {
 }
 
 #[doc(hidden)]
-pub fn usecase_diagram_padding(config: &Value) -> f64 {
+pub fn usecase_diagram_padding(
+    config: &(impl merman_render_core::config::ConfigLookup + ?Sized),
+) -> f64 {
     merman_render_core::config::config_f64(config, &["usecase", "diagramPadding"])
         .unwrap_or(20.0)
         .max(0.0)
@@ -435,7 +437,7 @@ fn resolve_css(
     native: Option<&FamilyTheme>,
     canvas: Option<Color>,
 ) -> UsecaseCssBinding {
-    let mut css = UsecaseCssBinding::new(config.as_value());
+    let mut css = UsecaseCssBinding::new(config);
     css.canvas_background = canvas;
     if let Some(theme) = native {
         css.apply_native(config, theme, canvas);
@@ -446,7 +448,7 @@ fn resolve_css(
 #[cfg(feature = "layout-dagre")]
 fn layout_dagre(
     model: &UsecaseDiagramModel,
-    config: &Value,
+    config: &(impl merman_render_core::config::ConfigLookup + ?Sized),
     measured: &mut UsecaseMeasured,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<UsecaseDiagramLayout> {
@@ -462,7 +464,7 @@ fn layout_dagre(
 #[cfg(feature = "layout-dagre")]
 fn prepare_dagre(
     model: &UsecaseDiagramModel,
-    config: &Value,
+    config: &(impl merman_render_core::config::ConfigLookup + ?Sized),
     mut measured: UsecaseMeasured,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<UsecasePrepared> {

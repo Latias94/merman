@@ -63,7 +63,7 @@ struct Band {
     face_separation: f64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Span {
     from: f64,
     to: f64,
@@ -108,6 +108,7 @@ enum Track {
     Sweep { after: f64, before: f64 },
 }
 
+#[derive(Debug, Default)]
 struct Piece {
     span: Span,
     occupied: Span,
@@ -169,7 +170,7 @@ impl Piece {
 
 #[derive(Default)]
 struct Gap {
-    pieces: Vec<Piece>,
+    pieces: std::ops::Range<usize>,
     cursor: usize,
     upper_guard: f64,
     lower_guard: f64,
@@ -193,12 +194,14 @@ pub(super) struct RoutingScratch {
     delta: Vec<[i64; 2]>,
     rooms: Vec<Option<(f64, f64)>>,
     ids: Vec<usize>,
+    pieces: Vec<Piece>,
     pub(super) needs_final_clearance: bool,
 }
 
 crate::scratch::retention_weights! {
     Band => 64,
     EndRoom => 64,
+    Piece => 128,
 }
 
 impl RoutingScratch {
@@ -209,6 +212,7 @@ impl RoutingScratch {
             + capacity_bytes(&self.delta)
             + capacity_bytes(&self.rooms)
             + capacity_bytes(&self.ids)
+            + capacity_bytes(&self.pieces)
     }
 }
 
@@ -302,7 +306,7 @@ fn route_ranked(
     let mut gaps = collect_pieces(&ranked, graph, options, x, scratch, work)?;
     place_bands(
         &mut scratch.bands,
-        &mut gaps,
+        (&mut gaps, &mut scratch.pieces),
         options,
         &mut scratch.ids,
         work,
@@ -327,7 +331,7 @@ fn route_ranked(
         graph,
         options,
         x,
-        &mut gaps,
+        (&mut gaps, &mut scratch.pieces),
         clearance,
         &mut scratch.bands,
         &scratch.index,

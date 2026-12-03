@@ -384,34 +384,57 @@ impl OperationLayoutWorkControl {
         }
     }
 
+    fn take_rejection(&self) -> Option<Error> {
+        let rejection = self.rejection.borrow_mut().take();
+        rejection
+            .or_else(|| {
+                self.meter
+                    .checkpoint(merman_model::OperationPhase::Layout)
+                    .err()
+            })
+            .map(Error::from)
+    }
+
+    fn allocation_limit_error(&self, backend: &'static str) -> Error {
+        self.take_rejection()
+            .unwrap_or(Error::LayoutAllocationFailed { backend })
+    }
+
     /// Reserves storage for already admitted adapter rows and preserves cancellation precedence.
     #[doc(hidden)]
-    #[cfg(feature = "layout-shoal")]
     pub fn try_vec_with_capacity<T>(&self, len: usize) -> Result<Vec<T>> {
+        self.try_vec_with_capacity_for("shoal", len)
+    }
+
+    /// Reserves storage for an explicit layout backend without coupling error labels to features.
+    #[doc(hidden)]
+    pub fn try_vec_with_capacity_for<T>(
+        &self,
+        backend: &'static str,
+        len: usize,
+    ) -> Result<Vec<T>> {
         self.checkpoint()?;
         let mut values = Vec::new();
         values
             .try_reserve_exact(len)
-            .map_err(|_| self.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
+            .map_err(|_| self.allocation_limit_error(backend))?;
         Ok(values)
     }
 
     /// Reserves additional capacity on an existing vector when needed.
     #[doc(hidden)]
-    #[cfg(feature = "layout-shoal")]
     pub fn try_reserve_vec<T>(&self, values: &mut Vec<T>, additional: usize) -> Result<()> {
         if values.capacity() - values.len() < additional {
             self.checkpoint()?;
-            values.try_reserve(additional).map_err(|_| {
-                self.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
-            })?;
+            values
+                .try_reserve(additional)
+                .map_err(|_| self.allocation_limit_error("shoal"))?;
         }
         Ok(())
     }
 
     /// Copies a slice into a fallibly reserved vector.
     #[doc(hidden)]
-    #[cfg(feature = "layout-shoal")]
     pub fn try_copy_slice<T: Copy>(&self, slice: &[T]) -> Result<Vec<T>> {
         let mut values = self.try_vec_with_capacity(slice.len())?;
         values.extend_from_slice(slice);
@@ -420,19 +443,17 @@ impl OperationLayoutWorkControl {
 
     /// Copies text into a fallibly reserved string.
     #[doc(hidden)]
-    #[cfg(feature = "layout-shoal")]
     pub fn try_string(&self, text: &str) -> Result<String> {
         self.checkpoint()?;
         let mut copy = String::new();
         copy.try_reserve_exact(text.len())
-            .map_err(|_| self.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
+            .map_err(|_| self.allocation_limit_error("shoal"))?;
         copy.push_str(text);
         Ok(copy)
     }
 
     /// Initializes a fixed set of already admitted adapter rows.
     #[doc(hidden)]
-    #[cfg(feature = "layout-shoal")]
     pub fn try_filled<T: Clone>(&self, len: usize, value: T) -> Result<Vec<T>> {
         let mut values = self.try_vec_with_capacity(len)?;
         values.resize(len, value);
@@ -441,8 +462,21 @@ impl OperationLayoutWorkControl {
 
     /// Reserves a table for already admitted adapter rows.
     #[doc(hidden)]
-    #[cfg(feature = "layout-shoal")]
     pub fn try_hash_map<K, V, S>(&self, len: usize) -> Result<std::collections::HashMap<K, V, S>>
+    where
+        K: Eq + std::hash::Hash,
+        S: std::hash::BuildHasher + Default,
+    {
+        self.try_hash_map_for("shoal", len)
+    }
+
+    /// Reserves a table for an explicit layout backend without coupling error labels to features.
+    #[doc(hidden)]
+    pub fn try_hash_map_for<K, V, S>(
+        &self,
+        backend: &'static str,
+        len: usize,
+    ) -> Result<std::collections::HashMap<K, V, S>>
     where
         K: Eq + std::hash::Hash,
         S: std::hash::BuildHasher + Default,
@@ -450,13 +484,12 @@ impl OperationLayoutWorkControl {
         self.checkpoint()?;
         let mut map = std::collections::HashMap::with_hasher(S::default());
         map.try_reserve(len)
-            .map_err(|_| self.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
+            .map_err(|_| self.allocation_limit_error(backend))?;
         Ok(map)
     }
 
     /// Reserves a set for already admitted adapter rows.
     #[doc(hidden)]
-    #[cfg(feature = "layout-shoal")]
     pub fn try_hash_set<T, S>(&self, len: usize) -> Result<std::collections::HashSet<T, S>>
     where
         T: Eq + std::hash::Hash,
@@ -465,7 +498,7 @@ impl OperationLayoutWorkControl {
         self.checkpoint()?;
         let mut set = std::collections::HashSet::with_hasher(S::default());
         set.try_reserve(len)
-            .map_err(|_| self.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
+            .map_err(|_| self.allocation_limit_error("shoal"))?;
         Ok(set)
     }
 
@@ -474,11 +507,12 @@ impl OperationLayoutWorkControl {
         use merman_layout_shoal::{LayoutError, WorkError};
 
         match error {
-            LayoutError::Work(WorkError::Interrupted) => self
-                .take_shoal_rejection()
-                .unwrap_or_else(|| Error::InvalidModel {
-                    message: "Shoal interrupted without an operation failure".into(),
-                }),
+            LayoutError::Work(WorkError::Interrupted) => {
+                self.take_rejection()
+                    .unwrap_or_else(|| Error::InvalidModel {
+                        message: "Shoal interrupted without an operation failure".into(),
+                    })
+            }
             LayoutError::Work(WorkError::ArithmeticOverflow) => {
                 self.record_arithmetic_overflow().into()
             }
@@ -490,7 +524,7 @@ impl OperationLayoutWorkControl {
                 message: format!("Invalid Shoal graph: {detail}"),
             },
             LayoutError::AllocationLimit => self
-                .take_shoal_rejection()
+                .take_rejection()
                 .unwrap_or(Error::LayoutAllocationFailed { backend: "shoal" }),
             LayoutError::Precision(detail) => Error::InvalidModel {
                 message: format!("Shoal geometry exceeds precision: {detail}"),
@@ -502,18 +536,6 @@ impl OperationLayoutWorkControl {
                 message: format!("Shoal layout failed: {error}"),
             },
         }
-    }
-
-    #[cfg(feature = "layout-shoal")]
-    fn take_shoal_rejection(&self) -> Option<Error> {
-        let rejection = self.rejection.borrow_mut().take();
-        rejection
-            .or_else(|| {
-                self.meter
-                    .checkpoint(merman_model::OperationPhase::Layout)
-                    .err()
-            })
-            .map(Error::from)
     }
 
     #[cfg(feature = "layout-elk")]

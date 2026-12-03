@@ -5,11 +5,9 @@
 //! - https://github.com/eclipse-elk/elk/blob/62d5909f96fad541bc101ad52dabaece6b7eab7e/plugins/org.eclipse.elk.alg.layered/src/org/eclipse/elk/alg/layered/p3order/counting/CrossingsCounter.java
 //! - https://github.com/eclipse-elk/elk/blob/62d5909f96fad541bc101ad52dabaece6b7eab7e/plugins/org.eclipse.elk.alg.layered/src/org/eclipse/elk/alg/layered/p3order/counting/AllCrossingsCounter.java
 
-use std::collections::HashMap;
-
 use crate::graph::{LGraph, PortRef, PortSide};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub struct BinaryIndexedTree {
     binary_sums: Vec<usize>,
     nums_per_index: Vec<usize>,
@@ -17,12 +15,19 @@ pub struct BinaryIndexedTree {
 }
 
 impl BinaryIndexedTree {
+    #[cfg(test)]
     pub fn new(max_num: usize) -> Self {
-        Self {
-            binary_sums: vec![0; max_num + 1],
-            nums_per_index: vec![0; max_num],
-            size: 0,
-        }
+        let mut tree = Self::default();
+        tree.reset(max_num);
+        tree
+    }
+
+    fn reset(&mut self, max_num: usize) {
+        self.binary_sums.clear();
+        self.binary_sums.resize(max_num + 1, 0);
+        self.nums_per_index.clear();
+        self.nums_per_index.resize(max_num, 0);
+        self.size = 0;
     }
 
     pub fn add(&mut self, index: usize) -> bool {
@@ -74,9 +79,78 @@ impl BinaryIndexedTree {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
+pub(super) struct PortOffsets(Vec<usize>);
+
+impl PortOffsets {
+    pub(super) fn reset(&mut self, graph: &LGraph) {
+        self.0.clear();
+        self.0.reserve(graph.layerless_nodes.len() + 1);
+        self.0.push(0);
+        let mut end = 0;
+        for node in &graph.layerless_nodes {
+            end += node.ports.len();
+            self.0.push(end);
+        }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.0.last().copied().unwrap_or(0)
+    }
+
+    pub(super) fn index(&self, port: PortRef) -> Option<usize> {
+        let [start, end, ..] = self.0.get(port.node..)? else {
+            return None;
+        };
+        (port.port < end - start).then(|| start + port.port)
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct PortPositions {
+    positions: Vec<usize>,
+    touched: Vec<usize>,
+}
+
+impl PortPositions {
+    pub(super) fn reset(&mut self, offsets: &PortOffsets) {
+        for index in self.touched.drain(..) {
+            self.positions[index] = usize::MAX;
+        }
+        self.positions.resize(offsets.len(), usize::MAX);
+    }
+
+    pub(super) fn insert(&mut self, offsets: &PortOffsets, port: PortRef, position: usize) {
+        let index = offsets
+            .index(port)
+            .expect("positioned port is in the graph");
+        if self.positions[index] == usize::MAX {
+            self.touched.push(index);
+        }
+        self.positions[index] = position;
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.touched.len()
+    }
+
+    pub(super) fn get(&self, offsets: &PortOffsets, port: PortRef) -> Option<usize> {
+        let position = self.positions[offsets.index(port)?];
+        (position != usize::MAX).then_some(position)
+    }
+
+    pub(super) fn get_mut(&mut self, offsets: &PortOffsets, port: PortRef) -> Option<&mut usize> {
+        let position = &mut self.positions[offsets.index(port)?];
+        (*position != usize::MAX).then_some(position)
+    }
+}
+
+#[derive(Debug, Default)]
 pub struct CrossingsCounter {
-    port_positions: HashMap<PortRef, usize>,
+    offsets: PortOffsets,
+    positions: PortPositions,
+    ports: Vec<PortRef>,
+    scan: CrossingScan,
 }
 
 impl CrossingsCounter {
@@ -84,21 +158,15 @@ impl CrossingsCounter {
         Self::default()
     }
 
+    #[cfg(test)]
     pub fn count_crossings_between_layers(
         &mut self,
         graph: &LGraph,
         left_layer_nodes: &[usize],
         right_layer_nodes: &[usize],
     ) -> usize {
-        let ports =
-            self.init_port_positions_counter_clockwise(graph, left_layer_nodes, right_layer_nodes);
-        // An inversion between layers needs four distinct positions: two starts followed
-        // by two ends. Shared endpoints cannot contribute to the strict rank count.
-        if ports.len() < 4 {
-            return 0;
-        }
-        let mut index_tree = BinaryIndexedTree::new(ports.len());
-        self.count_crossings_on_ports(graph, &ports, &mut index_tree)
+        self.offsets.reset(graph);
+        self.count_between_layers(graph, left_layer_nodes, right_layer_nodes)
     }
 
     #[cfg(test)]
@@ -119,6 +187,7 @@ impl CrossingsCounter {
         if current_order.is_empty() {
             return 0;
         }
+        self.offsets.reset(graph);
 
         let mut crossings =
             self.count_in_layer_crossings_on_side(graph, &current_order[0], PortSide::West);
@@ -130,7 +199,7 @@ impl CrossingsCounter {
             );
         }
         for layer_index in 0..current_order.len().saturating_sub(1) {
-            crossings += self.count_crossings_between_layers(
+            crossings += self.count_between_layers(
                 graph,
                 &current_order[layer_index],
                 &current_order[layer_index + 1],
@@ -139,15 +208,49 @@ impl CrossingsCounter {
         crossings
     }
 
-    pub fn count_in_layer_crossings_on_side(
+    fn count_in_layer_crossings_on_side(
         &mut self,
         graph: &LGraph,
         nodes: &[usize],
         side: PortSide,
     ) -> usize {
-        let ports = self.init_port_positions_for_in_layer_crossings(graph, nodes, side);
-        let mut index_tree = BinaryIndexedTree::new(ports.len());
-        self.count_in_layer_crossings_on_ports(graph, &ports, &mut index_tree)
+        self.ports.clear();
+        self.positions.reset(&self.offsets);
+        for &node in nodes {
+            for port in ports_in_north_south_east_west_order(graph, node, side) {
+                self.push_port(port);
+            }
+        }
+        self.scan.count(
+            graph,
+            &self.ports,
+            &self.offsets,
+            &self.positions,
+            self.ports.len(),
+            true,
+        )
+    }
+
+    fn count_between_layers(
+        &mut self,
+        graph: &LGraph,
+        left_layer_nodes: &[usize],
+        right_layer_nodes: &[usize],
+    ) -> usize {
+        self.init_port_positions_counter_clockwise(graph, left_layer_nodes, right_layer_nodes);
+        // An inversion between layers needs four distinct positions: two starts followed
+        // by two ends. Shared endpoints cannot contribute to the strict rank count.
+        if self.ports.len() < 4 {
+            return 0;
+        }
+        self.scan.count(
+            graph,
+            &self.ports,
+            &self.offsets,
+            &self.positions,
+            self.ports.len(),
+            false,
+        )
     }
 
     fn init_port_positions_counter_clockwise(
@@ -155,129 +258,78 @@ impl CrossingsCounter {
         graph: &LGraph,
         left_layer_nodes: &[usize],
         right_layer_nodes: &[usize],
-    ) -> Vec<PortRef> {
-        let mut ports = Vec::new();
-        self.port_positions.clear();
-        self.init_positions(graph, left_layer_nodes, &mut ports, PortSide::East, true);
-        self.init_positions(graph, right_layer_nodes, &mut ports, PortSide::West, false);
-        ports
+    ) {
+        self.ports.clear();
+        self.positions.reset(&self.offsets);
+        self.init_positions(graph, left_layer_nodes, PortSide::East, true);
+        self.init_positions(graph, right_layer_nodes, PortSide::West, false);
     }
 
-    fn init_positions(
-        &mut self,
-        graph: &LGraph,
-        nodes: &[usize],
-        ports: &mut Vec<PortRef>,
-        side: PortSide,
-        top_down: bool,
-    ) {
+    fn init_positions(&mut self, graph: &LGraph, nodes: &[usize], side: PortSide, top_down: bool) {
         for node in in_direction(nodes.iter().copied(), top_down) {
             for port in ports_for_side(graph, node, side, top_down) {
-                let position = ports.len();
-                self.port_positions.insert(port, position);
-                ports.push(port);
+                self.push_port(port);
             }
         }
     }
 
-    fn count_crossings_on_ports(
-        &self,
+    fn push_port(&mut self, port: PortRef) {
+        self.positions.insert(&self.offsets, port, self.ports.len());
+        self.ports.push(port);
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct CrossingScan {
+    index_tree: BinaryIndexedTree,
+    ends: Vec<usize>,
+}
+
+impl CrossingScan {
+    pub(super) fn count(
+        &mut self,
         graph: &LGraph,
         ports: &[PortRef],
-        index_tree: &mut BinaryIndexedTree,
+        offsets: &PortOffsets,
+        positions: &PortPositions,
+        port_count: usize,
+        in_layer: bool,
     ) -> usize {
         let mut crossings = 0usize;
-        let mut ends = Vec::new();
+        self.index_tree.reset(port_count);
+        self.ends.clear();
 
-        for port in ports {
-            let Some(port_position) = self.position_of(*port) else {
+        for &port in ports {
+            let Some(port_position) = positions.get(offsets, port) else {
                 continue;
             };
-            index_tree.remove_all(port_position);
+            self.index_tree.remove_all(port_position);
+            let mut num_between_layer_edges = 0usize;
 
-            for edge in connected_edges(graph, *port) {
-                let Some(other_end) = other_end_of(graph, edge, *port) else {
+            for edge in connected_edges(graph, port) {
+                if in_layer && !is_in_layer_edge(graph, edge) {
+                    num_between_layer_edges += 1;
+                    continue;
+                }
+                let Some(other_end) = other_end_of(graph, edge, port) else {
                     continue;
                 };
-                let Some(end_position) = self.position_of(other_end) else {
+                let Some(end_position) = positions.get(offsets, other_end) else {
                     continue;
                 };
                 if end_position > port_position {
-                    crossings += index_tree.rank(end_position);
-                    ends.push(end_position);
+                    crossings += self.index_tree.rank(end_position);
+                    self.ends.push(end_position);
                 }
             }
 
-            while let Some(end) = ends.pop() {
-                index_tree.add(end);
+            crossings += self.index_tree.size() * num_between_layer_edges;
+            while let Some(end) = self.ends.pop() {
+                self.index_tree.add(end);
             }
         }
 
         crossings
-    }
-
-    fn init_port_positions_for_in_layer_crossings(
-        &mut self,
-        graph: &LGraph,
-        nodes: &[usize],
-        side: PortSide,
-    ) -> Vec<PortRef> {
-        let mut ports = Vec::new();
-        self.port_positions.clear();
-        for node in nodes {
-            for port in ports_in_north_south_east_west_order(graph, *node, side) {
-                let position = ports.len();
-                self.port_positions.insert(port, position);
-                ports.push(port);
-            }
-        }
-        ports
-    }
-
-    fn count_in_layer_crossings_on_ports(
-        &self,
-        graph: &LGraph,
-        ports: &[PortRef],
-        index_tree: &mut BinaryIndexedTree,
-    ) -> usize {
-        let mut crossings = 0usize;
-        let mut ends = Vec::new();
-
-        for port in ports {
-            let Some(port_position) = self.position_of(*port) else {
-                continue;
-            };
-            index_tree.remove_all(port_position);
-            let mut num_between_layer_edges = 0usize;
-
-            for edge in connected_edges(graph, *port) {
-                if is_in_layer_edge(graph, edge) {
-                    let Some(other_end) = other_end_of(graph, edge, *port) else {
-                        continue;
-                    };
-                    let Some(end_position) = self.position_of(other_end) else {
-                        continue;
-                    };
-                    if end_position > port_position {
-                        crossings += index_tree.rank(end_position);
-                        ends.push(end_position);
-                    }
-                } else {
-                    num_between_layer_edges += 1;
-                }
-            }
-
-            crossings += index_tree.size() * num_between_layer_edges;
-            while let Some(end) = ends.pop() {
-                index_tree.add(end);
-            }
-        }
-
-        crossings
-    }
-
-    fn position_of(&self, port: PortRef) -> Option<usize> {
-        self.port_positions.get(&port).copied()
     }
 }
 
@@ -514,7 +566,8 @@ mod tests {
 
         let mut counter = CrossingsCounter::new();
         let row = [0, 0, 1];
-        let ports = counter.init_port_positions_counter_clockwise(&graph, &row, &row);
+        counter.offsets.reset(&graph);
+        counter.init_port_positions_counter_clockwise(&graph, &row, &row);
 
         let expected = [
             (0, 1),
@@ -529,9 +582,15 @@ mod tests {
             (0, 2),
         ]
         .map(|(node, port)| PortRef { node, port });
-        assert_eq!(ports, expected);
-        assert_eq!(counter.position_of(expected[0]), Some(2));
-        assert_eq!(counter.position_of(expected[6]), Some(8));
+        assert_eq!(counter.ports, expected);
+        assert_eq!(
+            counter.positions.get(&counter.offsets, expected[0]),
+            Some(2)
+        );
+        assert_eq!(
+            counter.positions.get(&counter.offsets, expected[6]),
+            Some(8)
+        );
     }
 
     #[test]
@@ -556,8 +615,8 @@ mod tests {
             counter.count_crossings_between_layers(&graph, &[0, 0], &[1]),
             0
         );
-        assert_eq!(counter.position_of(source), Some(1));
-        assert_eq!(counter.position_of(target), Some(2));
+        assert_eq!(counter.positions.get(&counter.offsets, source), Some(1));
+        assert_eq!(counter.positions.get(&counter.offsets, target), Some(2));
     }
 
     #[test]
@@ -675,7 +734,11 @@ mod tests {
     }
 
     #[test]
-    fn crossing_counter_reuse_matches_a_fresh_counter_after_order_changes() {
+    fn crossing_counter_reuses_buffers_between_orders_and_graph_shapes() {
+        let smaller = graph(
+            vec![node("Start"), node("End")],
+            vec![edge("Start-End", "Start", "End")],
+        );
         let graph = graph(
             vec![node("Top"), node("Bottom"), node("Left"), node("Right")],
             vec![
@@ -711,6 +774,7 @@ mod tests {
             reused.count_all_crossings_in_order(&graph, &crossing_order),
             1
         );
+        assert_eq!(reused.count_all_crossings(&smaller), 0);
         assert_eq!(
             reused.count_all_crossings_in_order(&graph, &non_crossing_order),
             0

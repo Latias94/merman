@@ -8,6 +8,7 @@ use merman_render_core::{
     text::TextStyle,
 };
 use merman_theme_contract::v2::{Color, FamilyTheme};
+use serde_json::Value;
 
 use super::{
     WardleyLayoutOverrides,
@@ -40,7 +41,7 @@ pub(super) struct WardleyPaintBinding {
 }
 
 impl WardleyPaintBinding {
-    fn from_config(config: &serde_json::Value) -> Self {
+    fn from_config(config: &PresentationConfig) -> Self {
         let nested = |key, fallback: &str| {
             config_string(config, &["themeVariables", "wardley", key])
                 .unwrap_or_else(|| fallback.to_string())
@@ -85,17 +86,24 @@ impl WardleyPaintBinding {
 
     fn apply_native(&mut self, theme: &FamilyTheme, config: &PresentationConfig) -> String {
         let roles = &theme.roles;
-        let variables = &config.as_value()["themeVariables"];
         let authored_local = |key: &str| {
             config
                 .explicit_config_owns_path(&format!("themeVariables.wardley.{key}"))
-                .then(|| variables["wardley"][key].as_str())
+                .then(|| {
+                    config
+                        .get_path(&["themeVariables", "wardley", key])
+                        .and_then(Value::as_str)
+                })
                 .flatten()
         };
         let authored_root = |key: &str| {
             config
                 .explicit_config_owns_path(&format!("themeVariables.{key}"))
-                .then(|| variables[key].as_str())
+                .then(|| {
+                    config
+                        .get_path(&["themeVariables", key])
+                        .and_then(Value::as_str)
+                })
                 .flatten()
         };
         let paint = |key, root: Option<&str>, color: Color| {
@@ -177,9 +185,11 @@ struct WardleyNativeStyle {
 
 impl WardleyStyle {
     pub(super) fn resolve(config: &PresentationConfig, native: Option<&FamilyTheme>) -> Self {
-        let values = config.as_value();
-        let family_font =
-            accepted_font_family(values["themeVariables"]["wardley"]["fontFamily"].as_str());
+        let family_font = accepted_font_family(
+            config
+                .get_path(&["themeVariables", "wardley", "fontFamily"])
+                .and_then(Value::as_str),
+        );
         let root_font = [
             (
                 &["themeVariables", "fontFamily"][..],
@@ -189,7 +199,7 @@ impl WardleyStyle {
         ]
         .into_iter()
         .find_map(|(path, owner)| {
-            accepted_font_family(value_at(values, path).and_then(|v| v.as_str()))
+            accepted_font_family(value_at(config, path).and_then(Value::as_str))
                 .map(|font| (font, owner))
         });
         let write_font_family = family_font.is_some()
@@ -200,10 +210,10 @@ impl WardleyStyle {
             .or_else(|| root_font.map(|(font, _)| font))
             .unwrap_or_else(|| MERMAID_DEFAULT_FONT_FAMILY_CSS.to_owned());
         let mut style = Self {
-            paint_binding: WardleyPaintBinding::from_config(values),
+            paint_binding: WardleyPaintBinding::from_config(config),
             font_family_css: font_family_css.into_boxed_str(),
             write_font_family,
-            font_sizes: WardleyFontSizes::from_config(values),
+            font_sizes: WardleyFontSizes::from_config(config),
             native: None,
         };
         if let Some(theme) = native {
@@ -222,13 +232,12 @@ impl WardleyStyle {
             self.font_family_css = font_family_css(typography.stack(typography.body_family)).into();
         }
         self.write_font_family = true;
-        let values = config.as_value();
         let base_size = [
             (
                 "themeVariables.fontSize",
-                config_f64_css_absolute_px(values, &["themeVariables", "fontSize"]),
+                config_f64_css_absolute_px(config, &["themeVariables", "fontSize"]),
             ),
-            ("fontSize", config_f64(values, &["fontSize"])),
+            ("fontSize", config_f64(config, &["fontSize"])),
         ]
         .into_iter()
         .find_map(|(path, size)| size.filter(|size| owns(path) && size.is_finite() && *size >= 0.0))

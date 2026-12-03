@@ -16,7 +16,10 @@ use cssparser::{
     AtRuleParser, BasicParseErrorKind, CowRcStr, ParseError, Parser, ParserState,
     QualifiedRuleParser, StyleSheetParser, Token, parse_important,
 };
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+#[cfg(feature = "svg-fallback")]
+use std::ops::Range;
 use std::sync::Arc;
 
 const DEFAULT_FONT_SIZE: f64 = 16.0;
@@ -65,6 +68,8 @@ impl SourceElement {
         &self.local_name
     }
 }
+
+type SourcePath<'a> = [Cow<'a, SourceElement>];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SourceAttribute {
@@ -474,6 +479,8 @@ pub struct CascadeIndex {
     attribute_postings: HashMap<String, Vec<usize>>,
     universal_postings: Vec<usize>,
     budget: SelectorBudget,
+    candidates: Vec<usize>,
+    matcher: MatchScratch,
 }
 
 impl CascadeIndex {
@@ -491,6 +498,8 @@ impl CascadeIndex {
             attribute_postings: HashMap::new(),
             universal_postings: Vec::new(),
             budget,
+            candidates: Vec::new(),
+            matcher: MatchScratch::default(),
         };
         // Rules produced by one selector list share a source-order value. Admit each such
         // group atomically so a posting cap cannot retain only part of a CSS selector list.
@@ -573,15 +582,16 @@ impl CascadeIndex {
         Ok(index)
     }
 
-    fn candidate_rule_indices(&self, element: &SourceElement) -> Vec<usize> {
+    fn collect_candidate_rule_indices(&mut self, element: &SourceElement) {
         if self.budget.matching_exhausted {
-            return Vec::new();
+            return;
         }
         // Each branch is assigned exactly one primary rightmost posting when
         // indexed, so these buckets are disjoint and need no per-label
         // de-duplication. Candidate order is irrelevant because the cascade
         // compares the retained source-order tuple.
-        let mut candidates = self.universal_postings.clone();
+        let candidates = &mut self.candidates;
+        candidates.extend(&self.universal_postings);
         if let Some(id) = &element.id
             && let Some(postings) = self.id_postings.get(id)
         {
@@ -603,7 +613,6 @@ impl CascadeIndex {
                 candidates.extend(postings);
             }
         }
-        candidates
     }
 
     #[inline(always)]
@@ -623,27 +632,59 @@ impl CascadeIndex {
         checkpoint: DynCheckpoint<'_>,
         selector_limit: DynSelectorLimit<'_>,
     ) -> Result<Self, ()> {
+        let mut scanner = SvgTagScanner::new(svg);
+        let mut style_index = 0usize;
+        Self::from_stylesheets(
+            |checkpoint| {
+                while let Some(tag) = scanner.next_with_checkpoints_dyn(checkpoint)? {
+                    checkpoint_loop(style_index, checkpoint)?;
+                    style_index = style_index.saturating_add(1);
+                    if start_tag_name(tag.raw()) != Some("style") || tag.is_self_closing() {
+                        continue;
+                    }
+                    while let Some(candidate) = scanner.next_with_checkpoints_dyn(checkpoint)? {
+                        if end_tag_name(candidate.raw()) == Some("style") {
+                            return Ok(Some(&svg[tag.end()..candidate.start()]));
+                        }
+                    }
+                    break;
+                }
+                Ok(None)
+            },
+            checkpoint,
+            selector_limit,
+        )
+    }
+
+    #[cfg(feature = "svg-fallback")]
+    pub(crate) fn from_style_ranges<E>(
+        svg: &str,
+        style_ranges: &[Range<usize>],
+        checkpoint: &mut impl FnMut() -> Result<(), E>,
+        selector_limit: &mut impl FnMut(usize, usize) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let mut ranges = style_ranges.iter();
+        with_dyn_cascade_hooks(checkpoint, selector_limit, |checkpoint, selector_limit| {
+            Self::from_stylesheets(
+                |checkpoint| {
+                    checkpoint()?;
+                    Ok(ranges.next().map(|range| &svg[range.clone()]))
+                },
+                checkpoint,
+                selector_limit,
+            )
+        })
+    }
+
+    fn from_stylesheets<'a>(
+        mut next: impl FnMut(DynCheckpoint<'_>) -> Result<Option<&'a str>, ()>,
+        checkpoint: DynCheckpoint<'_>,
+        selector_limit: DynSelectorLimit<'_>,
+    ) -> Result<Self, ()> {
         let mut rules = Vec::new();
         let mut source_order = 0usize;
         let mut budget = SelectorBudget::default();
-        let mut scanner = SvgTagScanner::new(svg);
-        let mut style_index = 0usize;
-        while let Some(tag) = scanner.next_with_checkpoints_dyn(checkpoint)? {
-            checkpoint_loop(style_index, checkpoint)?;
-            style_index = style_index.saturating_add(1);
-            if start_tag_name(tag.raw()) != Some("style") || tag.is_self_closing() {
-                continue;
-            }
-            let content_start = scanner.cursor();
-            let mut close_tag = None;
-            while let Some(candidate) = scanner.next_with_checkpoints_dyn(checkpoint)? {
-                if end_tag_name(candidate.raw()) == Some("style") {
-                    close_tag = Some(candidate);
-                    break;
-                }
-            }
-            let Some(close_tag) = close_tag else { break };
-            let css = &svg[content_start..close_tag.start()];
+        while let Some(css) = next(checkpoint)? {
             if !budget.charge_stylesheet_bytes(css.len(), selector_limit)? {
                 break;
             }
@@ -755,10 +796,11 @@ impl CascadeIndex {
 
     fn candidate_rules_for_path(
         &mut self,
-        path: &[SourceElement],
+        path: &SourcePath<'_>,
         checkpoint: DynCheckpoint<'_>,
         selector_limit: DynSelectorLimit<'_>,
-    ) -> Result<Vec<usize>, ()> {
+    ) -> Result<(), ()> {
+        self.candidates.clear();
         let element = path.last().expect("source path is non-empty");
         let may_collect_candidates = self
             .budget
@@ -766,43 +808,40 @@ impl CascadeIndex {
             && self
                 .budget
                 .charge_match_work(element.selector_weight, selector_limit)?;
-        let candidate_rule_indices = if may_collect_candidates {
-            self.candidate_rule_indices(element)
-        } else {
-            Vec::new()
-        };
+        if may_collect_candidates {
+            self.collect_candidate_rule_indices(element);
+        }
         let path_source_weight = path
             .iter()
             .try_fold(0usize, |total, element| {
                 total.checked_add(element.selector_weight)
             })
             .unwrap_or(usize::MAX);
-        let match_work = candidate_rule_indices
-            .iter()
-            .fold(0usize, |total, rule_index| {
-                let rule = &self.rules[*rule_index];
-                let branch_work = rule
-                    .branch
-                    .selector_weight
-                    .checked_mul(path.len())
-                    .and_then(|work| {
-                        rule.branch
-                            .component_count
-                            .checked_mul(path_source_weight)
-                            .and_then(|source_work| work.checked_add(source_work))
-                    })
-                    .and_then(|work| work.checked_add(rule.declaration_match_weight))
-                    .unwrap_or(usize::MAX);
-                total.saturating_add(branch_work)
-            });
+        let match_work = self.candidates.iter().fold(0usize, |total, rule_index| {
+            let rule = &self.rules[*rule_index];
+            let branch_work = rule
+                .branch
+                .selector_weight
+                .checked_mul(path.len())
+                .and_then(|work| {
+                    rule.branch
+                        .component_count
+                        .checked_mul(path_source_weight)
+                        .and_then(|source_work| work.checked_add(source_work))
+                })
+                .and_then(|work| work.checked_add(rule.declaration_match_weight))
+                .unwrap_or(usize::MAX);
+            total.saturating_add(branch_work)
+        });
         if !self.budget.charge_match_work(match_work, selector_limit)? {
-            return Ok(Vec::new());
+            self.candidates.clear();
+            return Ok(());
         }
         // Attribute lookup hashes names. Only value predicates scan values; unrelated style,
         // geometry, and metadata payloads must not be charged for every branch. Charge the
         // general traversal first, then bound and checkpoint each additional value lookup.
         let mut iteration = 0usize;
-        for rule_index in &candidate_rule_indices {
+        for rule_index in &self.candidates {
             for selector in self.rules[*rule_index]
                 .branch
                 .compounds
@@ -819,12 +858,13 @@ impl CascadeIndex {
                         .and_then(Option::as_deref)
                         .map_or(0, str::len);
                     if !self.budget.charge_match_work(value_bytes, selector_limit)? {
-                        return Ok(Vec::new());
+                        self.candidates.clear();
+                        return Ok(());
                     }
                 }
             }
         }
-        Ok(candidate_rule_indices)
+        Ok(())
     }
 
     /// Reject projection when new SVG-only selectors can change the generated terminals.
@@ -860,7 +900,7 @@ impl CascadeIndex {
         checkpoint: DynCheckpoint<'_>,
         selector_limit: DynSelectorLimit<'_>,
     ) -> Result<bool, ()> {
-        let mut path = ancestors.to_vec();
+        let mut path: Vec<_> = ancestors.iter().map(Cow::Borrowed).collect();
         let mut scanner = SvgTagScanner::new(inner);
         let mut first = Some(foreign_object);
         loop {
@@ -891,10 +931,13 @@ impl CascadeIndex {
             {
                 return Ok(false);
             }
-            path.push(element);
-            for index in self.candidate_rules_for_path(&path, checkpoint, selector_limit)? {
+            path.push(Cow::Owned(element));
+            self.candidate_rules_for_path(&path, checkpoint, selector_limit)?;
+            for &index in &self.candidates {
                 let rule = &self.rules[index];
-                if matches_branch(&rule.branch, &path, checkpoint)?
+                if self
+                    .matcher
+                    .matches_branch(&rule.branch, &path, checkpoint)?
                     && (rule.projection_only
                         || rule.projection_uncertain
                         || rule.declarations.iter().any(|declaration| {
@@ -957,16 +1000,16 @@ impl CascadeIndex {
     ) -> Result<bool, ()> {
         let mut path = Vec::new();
         for element in ancestors {
-            path.push(element.clone());
+            path.push(Cow::Borrowed(element));
             if !self.source_projection_path_is_bounded(&path, checkpoint, selector_limit)? {
                 return Ok(false);
             }
         }
-        path.push(Self::source_element_dyn(
+        path.push(Cow::Owned(Self::source_element_dyn(
             foreign_object,
             Namespace::Svg,
             checkpoint,
-        )?);
+        )?));
         if !self.source_projection_path_is_bounded(&path, checkpoint, selector_limit)? {
             return Ok(false);
         }
@@ -982,11 +1025,11 @@ impl CascadeIndex {
                     path.pop();
                 }
             } else if start_tag_name(tag.raw()).is_some() {
-                path.push(Self::source_element_dyn(
+                path.push(Cow::Owned(Self::source_element_dyn(
                     tag.raw(),
                     Namespace::Xhtml,
                     checkpoint,
-                )?);
+                )?));
                 if !self.source_projection_path_is_bounded(&path, checkpoint, selector_limit)? {
                     return Ok(false);
                 }
@@ -1002,14 +1045,17 @@ impl CascadeIndex {
 
     fn source_projection_path_is_bounded(
         &mut self,
-        path: &[SourceElement],
+        path: &SourcePath<'_>,
         checkpoint: DynCheckpoint<'_>,
         selector_limit: DynSelectorLimit<'_>,
     ) -> Result<bool, ()> {
-        for index in self.candidate_rules_for_path(path, checkpoint, selector_limit)? {
+        self.candidate_rules_for_path(path, checkpoint, selector_limit)?;
+        for &index in &self.candidates {
             let rule = &self.rules[index];
             if (rule.projection_only || rule.projection_uncertain)
-                && matches_branch(&rule.branch, path, checkpoint)?
+                && self
+                    .matcher
+                    .matches_branch(&rule.branch, path, checkpoint)?
             {
                 return Ok(false);
             }
@@ -1044,7 +1090,7 @@ impl CascadeIndex {
         {
             return Ok(false);
         }
-        let mut path = ancestors.to_vec();
+        let mut path: Vec<_> = ancestors.iter().map(Cow::Borrowed).collect();
         let mut scanner = SvgTagScanner::new(fragment);
         while let Some(tag) = scanner.next_with_checkpoints_dyn(checkpoint)? {
             if end_tag_name(tag.raw()).is_some() {
@@ -1054,18 +1100,20 @@ impl CascadeIndex {
             if start_tag_name(tag.raw()).is_none() {
                 continue;
             }
-            path.push(Self::source_element_dyn(
+            path.push(Cow::Owned(Self::source_element_dyn(
                 tag.raw(),
                 Namespace::Svg,
                 checkpoint,
-            )?);
-            let candidates = self.candidate_rules_for_path(&path, checkpoint, selector_limit)?;
+            )?));
+            self.candidate_rules_for_path(&path, checkpoint, selector_limit)?;
             if self.budget.matching_exhausted {
                 return Ok(false);
             }
-            for index in candidates {
+            for &index in &self.candidates {
                 let rule = &self.rules[index];
-                if matches_branch(&rule.branch, &path, checkpoint)?
+                if self
+                    .matcher
+                    .matches_branch(&rule.branch, &path, checkpoint)?
                     && (rule.projection_only
                         || rule.projection_uncertain
                         || rule.declarations.iter().any(|declaration| {
@@ -1146,7 +1194,7 @@ impl CascadeIndex {
         {
             return Ok(true);
         }
-        let mut path = ancestors.to_vec();
+        let mut path: Vec<_> = ancestors.iter().map(Cow::Borrowed).collect();
         let mut scanner = SvgTagScanner::new(fragment);
         while let Some(tag) = scanner.next_with_checkpoints_dyn(checkpoint)? {
             if end_tag_name(tag.raw()).is_some() {
@@ -1156,20 +1204,21 @@ impl CascadeIndex {
             let Some(name) = start_tag_name(tag.raw()) else {
                 continue;
             };
-            path.push(Self::source_element_dyn(
+            path.push(Cow::Owned(Self::source_element_dyn(
                 tag.raw(),
                 Namespace::Svg,
                 checkpoint,
-            )?);
+            )?));
             if name == "tspan" {
-                let candidates =
-                    self.candidate_rules_for_path(&path, checkpoint, selector_limit)?;
+                self.candidate_rules_for_path(&path, checkpoint, selector_limit)?;
                 if self.budget.matching_exhausted {
                     return Ok(true);
                 }
-                for index in candidates {
+                for &index in &self.candidates {
                     let rule = &self.rules[index];
-                    if matches_branch(&rule.branch, &path, checkpoint)?
+                    if self
+                        .matcher
+                        .matches_branch(&rule.branch, &path, checkpoint)?
                         && (rule.projection_only
                             || rule.projection_uncertain
                             || rule.declarations.iter().any(|declaration| {
@@ -1192,7 +1241,7 @@ impl CascadeIndex {
 
     fn resolve_path(
         &mut self,
-        path: &[SourceElement],
+        path: &SourcePath<'_>,
         inherited: Option<&ResolvedStyle>,
         root_font_size: f64,
         checkpoint: DynCheckpoint<'_>,
@@ -1200,13 +1249,16 @@ impl CascadeIndex {
     ) -> Result<ResolvedStyle, ()> {
         let element = path.last().expect("source path is non-empty");
         let parent = inherited.cloned().unwrap_or_else(default_style);
-        let mut specified: HashMap<String, Specified> = HashMap::new();
-        let candidate_rule_indices =
-            self.candidate_rules_for_path(path, checkpoint, selector_limit)?;
-        for (candidate_index, rule_index) in candidate_rule_indices.into_iter().enumerate() {
+        let mut specified = HashMap::new();
+        self.candidate_rules_for_path(path, checkpoint, selector_limit)?;
+        for (candidate_index, &rule_index) in self.candidates.iter().enumerate() {
             checkpoint_loop(candidate_index, checkpoint)?;
             let rule = &self.rules[rule_index];
-            if rule.projection_only || !matches_branch(&rule.branch, path, checkpoint)? {
+            if rule.projection_only
+                || !self
+                    .matcher
+                    .matches_branch(&rule.branch, path, checkpoint)?
+            {
                 continue;
             }
             for declaration in rule.declarations.iter() {
@@ -1444,12 +1496,12 @@ impl CascadeIndex {
             .budget
             .check_ancestry_depth(next_depth, selector_limit)?
         {
-            path.extend_from_slice(svg_ancestors);
-            path.push(Self::source_element_dyn(
+            path.extend(svg_ancestors.iter().map(Cow::Borrowed));
+            path.push(Cow::Owned(Self::source_element_dyn(
                 foreign_object_tag,
                 Namespace::Svg,
                 checkpoint,
-            )?);
+            )?));
         }
         let base_depth = path.len();
         let mut computed_styles = Vec::with_capacity(base_depth);
@@ -1526,7 +1578,7 @@ impl CascadeIndex {
         let root = Self::source_element_dyn("<span>", Namespace::Xhtml, checkpoint)?;
         let resolved = cascade.resolve_html_content(
             html,
-            vec![root],
+            vec![Cow::Owned(root)],
             vec![base],
             DEFAULT_FONT_SIZE,
             checkpoint,
@@ -1539,7 +1591,7 @@ impl CascadeIndex {
     fn resolve_html_content(
         &mut self,
         html: &str,
-        mut path: Vec<SourceElement>,
+        mut path: Vec<Cow<'_, SourceElement>>,
         mut computed_styles: Vec<ResolvedStyle>,
         root_font_size: f64,
         checkpoint: DynCheckpoint<'_>,
@@ -1560,7 +1612,7 @@ impl CascadeIndex {
         let mut lists: Vec<HtmlList> = Vec::new();
         let mut skipped_lists = 0usize;
         let close_to = |depth: usize,
-                        path: &mut Vec<SourceElement>,
+                        path: &mut Vec<Cow<'_, SourceElement>>,
                         computed: &mut Vec<ResolvedStyle>,
                         nodes: &mut Vec<usize>| {
             let depth = base_depth.max(depth);
@@ -1709,7 +1761,7 @@ impl CascadeIndex {
                 {
                     let element = Self::source_element_dyn(tag, Namespace::Xhtml, checkpoint)?;
                     if !is_void_html_element(&element.local_name) && !self_closing {
-                        path.push(element);
+                        path.push(Cow::Owned(element));
                         node_path.push(next_node_id);
                         next_node_id = next_node_id.saturating_add(1);
                         let style = self.resolve_path(
@@ -2193,10 +2245,10 @@ fn source_selector_weight(
 }
 
 #[derive(Default)]
-struct TextTypographyObserver {
+struct TextTypographyObserver<'a> {
     first_style: Option<ResolvedStyle>,
     differing_styles: bool,
-    common_path: Vec<SourceElement>,
+    common_path: Vec<Cow<'a, SourceElement>>,
     common_styles: Vec<ResolvedStyle>,
 }
 
@@ -2224,8 +2276,8 @@ fn text_fragment_boundary_white_space(
     boundary
 }
 
-impl TextTypographyObserver {
-    fn observe(&mut self, path: &[SourceElement], computed_styles: &[ResolvedStyle]) {
+impl<'a> TextTypographyObserver<'a> {
+    fn observe(&mut self, path: &SourcePath<'a>, computed_styles: &[ResolvedStyle]) {
         let Some(style) = computed_styles.last() else {
             return;
         };
@@ -2298,9 +2350,9 @@ struct Specified {
     presentation: bool,
 }
 
-fn select_specified(
-    specified: &mut HashMap<String, Specified>,
-    declaration: &Declaration,
+fn select_specified<'a>(
+    specified: &mut HashMap<&'a str, Specified>,
+    declaration: &'a Declaration,
     priority: Priority,
     presentation: bool,
 ) {
@@ -2319,7 +2371,7 @@ fn select_specified(
         .is_none_or(|current| priority > current.priority)
     {
         specified.insert(
-            property.to_string(),
+            property,
             Specified {
                 priority,
                 value: declaration.value.clone(),
@@ -2535,9 +2587,9 @@ fn has_admitted_color_function_shape(value: &str, function: &str, open: usize) -
     matches!(component_count, 3 | 4)
 }
 
-struct ParsedQualifiedRule {
-    selector: String,
-    body: String,
+struct ParsedQualifiedRule<'a> {
+    selector: &'a str,
+    body: &'a str,
 }
 
 #[derive(Default)]
@@ -2557,8 +2609,8 @@ fn consume_css_parser_tokens(input: &mut Parser<'_>) -> Result<(), ParseError<()
 }
 
 impl<'i> QualifiedRuleParser<'i> for FallbackStylesheetParser {
-    type Prelude = String;
-    type QualifiedRule = Option<ParsedQualifiedRule>;
+    type Prelude = &'i str;
+    type QualifiedRule = Option<ParsedQualifiedRule<'i>>;
     type Error = ();
 
     fn parse_prelude(
@@ -2567,7 +2619,7 @@ impl<'i> QualifiedRuleParser<'i> for FallbackStylesheetParser {
     ) -> Result<Self::Prelude, ParseError<Self::Error>> {
         let start = input.position();
         consume_css_parser_tokens(input)?;
-        Ok(input.slice_from(start).trim().to_string())
+        Ok(input.slice_from(start).trim())
     }
 
     fn parse_block(
@@ -2580,14 +2632,14 @@ impl<'i> QualifiedRuleParser<'i> for FallbackStylesheetParser {
         consume_css_parser_tokens(input)?;
         Ok(Some(ParsedQualifiedRule {
             selector,
-            body: input.slice_from(start).trim().to_string(),
+            body: input.slice_from(start).trim(),
         }))
     }
 }
 
 impl<'i> AtRuleParser<'i> for FallbackStylesheetParser {
-    type Prelude = String;
-    type AtRule = Option<ParsedQualifiedRule>;
+    type Prelude = CowRcStr<'i>;
+    type AtRule = Option<ParsedQualifiedRule<'i>>;
     type Error = ();
 
     fn parse_prelude(
@@ -2596,7 +2648,7 @@ impl<'i> AtRuleParser<'i> for FallbackStylesheetParser {
         input: &mut Parser<'i>,
     ) -> Result<Self::Prelude, ParseError<Self::Error>> {
         consume_css_parser_tokens(input)?;
-        Ok(name.to_ascii_lowercase())
+        Ok(name)
     }
 
     fn rule_without_block(
@@ -2616,7 +2668,8 @@ impl<'i> AtRuleParser<'i> for FallbackStylesheetParser {
     ) -> Result<Self::AtRule, ParseError<Self::Error>> {
         consume_css_parser_tokens(input)?;
         // Native static rendering ignores keyframes; conditional/nested selectors are opaque.
-        self.unbounded_at_rule |= !matches!(prelude.as_str(), "keyframes" | "-webkit-keyframes");
+        self.unbounded_at_rule |= !prelude.eq_ignore_ascii_case("keyframes")
+            && !prelude.eq_ignore_ascii_case("-webkit-keyframes");
         Ok(None)
     }
 }
@@ -2645,12 +2698,12 @@ fn parse_stylesheet(
         if !budget.charge_qualified_rule(selector_limit)? {
             return Ok(false);
         }
-        let selector = trim_with_checkpoints_dyn(&parsed.selector, checkpoint)?;
+        let selector = trim_with_checkpoints_dyn(parsed.selector, checkpoint)?;
         if !budget.charge_selector_bytes(selector.len(), selector_limit)? {
             return Ok(false);
         }
         let parsed_declarations = parse_declarations_with_limit(
-            &parsed.body,
+            parsed.body,
             MAX_SELECTOR_DECLARATIONS_PER_RULE,
             checkpoint,
         )?;
@@ -3595,47 +3648,62 @@ fn is_css_identifier_character(character: char) -> bool {
         || !character.is_ascii()
 }
 
-fn matches_branch(
-    branch: &Branch,
-    path: &[SourceElement],
-    checkpoint: DynCheckpoint<'_>,
-) -> Result<bool, ()> {
-    let rightmost = branch.compounds.len() - 1;
-    if !matches_compound(
-        &branch.compounds[rightmost],
-        path.last().expect("path is non-empty"),
-    ) {
-        return Ok(false);
-    }
-    let mut states = vec![false; path.len()];
-    states[path.len() - 1] = true;
-    for selector_index in (0..rightmost).rev() {
-        let mut next = vec![false; path.len()];
-        match branch.combinators[selector_index] {
-            Combinator::Child => {
-                for path_index in 1..path.len() {
-                    checkpoint_loop(path_index, checkpoint)?;
-                    next[path_index - 1] = states[path_index]
-                        && matches_compound(
-                            &branch.compounds[selector_index],
-                            &path[path_index - 1],
-                        );
-                }
-            }
-            Combinator::Descendant => {
-                let mut has_descendant_match = false;
-                for path_index in (0..path.len()).rev() {
-                    checkpoint_loop(path_index, checkpoint)?;
-                    next[path_index] = has_descendant_match
-                        && matches_compound(&branch.compounds[selector_index], &path[path_index]);
-                    has_descendant_match |= states[path_index];
-                }
-            }
+#[derive(Debug, Default)]
+struct MatchScratch {
+    states: Vec<bool>,
+    next: Vec<bool>,
+}
+
+impl MatchScratch {
+    fn matches_branch(
+        &mut self,
+        branch: &Branch,
+        path: &SourcePath<'_>,
+        checkpoint: DynCheckpoint<'_>,
+    ) -> Result<bool, ()> {
+        let rightmost = branch.compounds.len() - 1;
+        if !matches_compound(
+            &branch.compounds[rightmost],
+            path.last().expect("path is non-empty"),
+        ) {
+            return Ok(false);
         }
-        states = next;
+        let Self { states, next } = self;
+        states.clear();
+        states.resize(path.len(), false);
+        states[path.len() - 1] = true;
+        for selector_index in (0..rightmost).rev() {
+            next.clear();
+            next.resize(path.len(), false);
+            match branch.combinators[selector_index] {
+                Combinator::Child => {
+                    for path_index in 1..path.len() {
+                        checkpoint_loop(path_index, checkpoint)?;
+                        next[path_index - 1] = states[path_index]
+                            && matches_compound(
+                                &branch.compounds[selector_index],
+                                &path[path_index - 1],
+                            );
+                    }
+                }
+                Combinator::Descendant => {
+                    let mut has_descendant_match = false;
+                    for path_index in (0..path.len()).rev() {
+                        checkpoint_loop(path_index, checkpoint)?;
+                        next[path_index] = has_descendant_match
+                            && matches_compound(
+                                &branch.compounds[selector_index],
+                                &path[path_index],
+                            );
+                        has_descendant_match |= states[path_index];
+                    }
+                }
+            }
+            std::mem::swap(states, next);
+        }
+        checkpoint()?;
+        Ok(states.iter().any(|&matched| matched))
     }
-    checkpoint()?;
-    Ok(states.into_iter().any(|matched| matched))
 }
 
 fn matches_compound(compound: &Compound, element: &SourceElement) -> bool {
@@ -4603,15 +4671,13 @@ mod tests {
                         &mut checkpoint,
                     )
                     .unwrap(),
-                ];
-                assert_eq!(
-                    with_dyn_cascade_hooks(&mut checkpoint, &mut selector_limit, |cp, sl| {
-                        cascade.candidate_rules_for_path(&path, cp, sl)
-                    })
-                    .unwrap()
-                    .len(),
-                    1
-                );
+                ]
+                .map(Cow::Owned);
+                with_dyn_cascade_hooks(&mut checkpoint, &mut selector_limit, |cp, sl| {
+                    cascade.candidate_rules_for_path(&path, cp, sl)
+                })
+                .unwrap();
+                assert_eq!(cascade.candidates.len(), 1);
                 work.push(cascade.budget.match_work);
             }
             if reads_payload {
@@ -4648,7 +4714,8 @@ mod tests {
             .unwrap(),
             CascadeIndex::source_element("<span class='hit'>", Namespace::Xhtml, &mut checkpoint)
                 .unwrap(),
-        ];
+        ]
+        .map(Cow::Owned);
         assert_eq!(
             with_dyn_cascade_hooks(&mut checkpoint, &mut selector_limit, |cp, sl| {
                 cascade.candidate_rules_for_path(&path, cp, sl)
@@ -4681,7 +4748,8 @@ mod tests {
                     &mut setup_checkpoint,
                 )
                 .unwrap(),
-            ];
+            ]
+            .map(Cow::Owned);
             if exhausted {
                 cascade.budget.match_work = MAX_SELECTOR_MATCH_WORK;
             }

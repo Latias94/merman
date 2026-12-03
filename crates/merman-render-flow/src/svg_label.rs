@@ -116,7 +116,7 @@ impl FlowchartSvgWrapping {
 
 #[derive(Debug)]
 pub struct FlowchartNodeSourceTypography {
-    style: TextStyle,
+    style: Arc<TextStyle>,
     _retained_reservation: Option<PreparedTextRetainedReservation>,
 }
 
@@ -125,16 +125,33 @@ impl FlowchartNodeSourceTypography {
         style: Cow<'_, TextStyle>,
         work: Option<&Arc<OperationWorkMeter>>,
     ) -> Result<Self, ResourceLimitExceeded> {
-        let retained_bytes = std::mem::size_of::<Self>()
-            .saturating_add(style.font_family.as_ref().map_or(0, String::len))
-            .saturating_add(style.font_weight.as_ref().map_or(0, String::len))
-            .saturating_add(style.font_style.as_ref().map_or(0, String::len))
-            .saturating_add(FLOWCHART_PREPARED_OWNER_SLOT_BYTES);
+        Self::prepare_with_shared(style, work, None)
+    }
+
+    fn prepare_with_shared(
+        style: Cow<'_, TextStyle>,
+        work: Option<&Arc<OperationWorkMeter>>,
+        shared: Option<&Arc<TextStyle>>,
+    ) -> Result<Self, ResourceLimitExceeded> {
+        let retained_bytes =
+            std::mem::size_of::<(TextStyle, Option<PreparedTextRetainedReservation>)>()
+                .saturating_add(style.font_family.as_ref().map_or(0, String::len))
+                .saturating_add(style.font_weight.as_ref().map_or(0, String::len))
+                .saturating_add(style.font_style.as_ref().map_or(0, String::len))
+                .saturating_add(FLOWCHART_PREPARED_OWNER_SLOT_BYTES);
         let reservation = work
             .map(|work| work.reserve_prepared_text_retained_bytes(retained_bytes))
             .transpose()?;
         Ok(Self {
-            style: style.into_owned(),
+            style: match shared.filter(|shared| {
+                shared.font_size.to_bits() == style.font_size.to_bits()
+                    && shared.font_family == style.font_family
+                    && shared.font_weight == style.font_weight
+                    && shared.font_style == style.font_style
+            }) {
+                Some(shared) => Arc::clone(shared),
+                None => Arc::new(style.into_owned()),
+            },
             _retained_reservation: reservation,
         })
     }

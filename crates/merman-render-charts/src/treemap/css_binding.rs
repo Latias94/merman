@@ -2,7 +2,7 @@ use merman_markup::theme_color::invert;
 use merman_render_core::{
     Result,
     config::{
-        config_css_number_or_string, config_string,
+        ConfigLookup, config_css_number_or_string, config_string,
         config_theme_font_size_css_or_root_number_px_opt, selected_config_string,
     },
     mermaid_style::{is_safe_css_interpolation_value, visit_style_declaration_boundaries},
@@ -33,7 +33,7 @@ pub(crate) struct TreemapCssBinding {
 
 impl TreemapCssBinding {
     pub(super) fn new(
-        config: &serde_json::Value,
+        config: &(impl ConfigLookup + ?Sized),
         font_family: &str,
         fallback_c_scale: &[&'static str; 12],
     ) -> Result<Self> {

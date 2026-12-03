@@ -236,15 +236,18 @@ impl DetectorRegistry {
 
     /// Builds the detector registry for the pinned Mermaid baseline.
     pub fn pinned_mermaid_baseline() -> Self {
-        Self {
-            detectors: Arc::new(
-                crate::family::detector_facts()
-                    .iter()
-                    .copied()
-                    .map(DetectorEntry::Builtin)
-                    .collect(),
-            ),
-        }
+        static PINNED: std::sync::OnceLock<DetectorRegistry> = std::sync::OnceLock::new();
+        PINNED
+            .get_or_init(|| Self {
+                detectors: Arc::new(
+                    crate::family::detector_facts()
+                        .iter()
+                        .copied()
+                        .map(DetectorEntry::Builtin)
+                        .collect(),
+                ),
+            })
+            .clone()
     }
 
     #[cfg(test)]

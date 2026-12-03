@@ -184,7 +184,7 @@ pub(super) fn apply_shape_data_value_to_node(
 }
 
 pub(super) fn prepare_flowchart_shape_data(
-    ast: &FlowchartAst,
+    ast: &FlowchartAst<impl AsRef<str>>,
     use_grid: bool,
     control: &OperationControl,
 ) -> OperationControlResult<HashMap<String, std::result::Result<ShapeDataDocument, String>>> {
@@ -207,11 +207,14 @@ pub(super) fn prepare_flowchart_shape_data(
 
         match statement {
             Stmt::Chain { node_groups, .. } => {
-                for (index, node) in node_groups.iter().flatten().enumerate() {
+                for (index, node) in ast.node_groups(node_groups.clone()).flatten().enumerate() {
                     if index % SHAPE_DATA_CHECKPOINT_INTERVAL == 0 {
                         control.checkpoint()?;
                     }
-                    if let Some(data) = &node.shape_data {
+                    if let Some(data) = ast
+                        .node_attributes(node)
+                        .and_then(|attributes| attributes.shape_data.as_ref())
+                    {
                         prepare_flowchart_shape_data_document(
                             &data.yaml,
                             use_grid,
@@ -221,8 +224,11 @@ pub(super) fn prepare_flowchart_shape_data(
                     }
                 }
             }
-            Stmt::Node(node) => {
-                if let Some(data) = &node.shape_data {
+            Stmt::Node(index) => {
+                if let Some(data) = ast
+                    .node_attributes(ast.node(*index))
+                    .and_then(|attributes| attributes.shape_data.as_ref())
+                {
                     prepare_flowchart_shape_data_document(
                         &data.yaml,
                         use_grid,

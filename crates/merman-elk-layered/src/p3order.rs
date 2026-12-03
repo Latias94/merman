@@ -71,8 +71,10 @@ pub(crate) fn initialize_crossing_minimization_port_ids_hierarchy(graph: &mut LG
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SweepCopy {
-    pub node_order: Vec<Vec<usize>>,
-    pub port_orders: Vec<Vec<Vec<PortOrderKey>>>,
+    nodes: Vec<usize>,
+    layer_offsets: Vec<usize>,
+    ports: Vec<PortOrderKey>,
+    port_offsets: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,28 +85,51 @@ pub enum PortOrderKey {
 
 impl SweepCopy {
     pub fn new(graph: &LGraph, node_order: &[Vec<usize>]) -> Self {
-        Self {
-            node_order: node_order.to_vec(),
-            port_orders: node_order
-                .iter()
-                .map(|layer| {
-                    layer
-                        .iter()
-                        .map(|node| {
-                            graph.layerless_nodes[*node]
-                                .ports
-                                .iter()
-                                .map(|port| match port.crossing_minimization_id {
-                                    // A saved crossing ID always looks up in the numeric namespace.
-                                    Some(id) => PortOrderKey::CrossingId(id),
-                                    None => PortOrderKey::FallbackId(port.id.clone()),
-                                })
-                                .collect()
-                        })
-                        .collect()
-                })
-                .collect(),
+        let node_count = node_order.iter().map(Vec::len).sum();
+        let port_count = node_order
+            .iter()
+            .flatten()
+            .map(|&node| graph.layerless_nodes[node].ports.len())
+            .sum();
+        let mut copy = Self {
+            nodes: Vec::with_capacity(node_count),
+            layer_offsets: Vec::with_capacity(node_order.len() + 1),
+            ports: Vec::with_capacity(port_count),
+            port_offsets: Vec::with_capacity(node_count + 1),
+        };
+        copy.layer_offsets.push(0);
+        copy.port_offsets.push(0);
+        for layer in node_order {
+            copy.nodes.extend_from_slice(layer);
+            copy.layer_offsets.push(copy.nodes.len());
+            for &node in layer {
+                copy.ports
+                    .extend(graph.layerless_nodes[node].ports.iter().map(|port| {
+                        match port.crossing_minimization_id {
+                            Some(id) => PortOrderKey::CrossingId(id),
+                            None => PortOrderKey::FallbackId(port.id.clone()),
+                        }
+                    }));
+                copy.port_offsets.push(copy.ports.len());
+            }
         }
+        copy
+    }
+
+    fn layer_count(&self) -> usize {
+        self.layer_offsets.len() - 1
+    }
+
+    fn layer_nodes(&self, layer: usize) -> &[usize] {
+        &self.nodes[self.layer_offsets[layer]..self.layer_offsets[layer + 1]]
+    }
+
+    fn node_port_orders(&self) -> impl Iterator<Item = (usize, &[PortOrderKey])> {
+        self.nodes.iter().copied().zip(
+            self.port_offsets
+                .windows(2)
+                .map(|offsets| &self.ports[offsets[0]..offsets[1]]),
+        )
     }
 
     pub fn transfer_node_and_port_orders_to_graph(
@@ -121,32 +146,33 @@ impl SweepCopy {
         set_port_constraints: bool,
         flat_remap: Option<&FlatPortRemap>,
     ) -> bool {
-        if self.node_order.len() != graph.layers.len() {
+        if self.layer_count() != graph.layers.len() {
             return false;
         }
 
-        for (layer_index, layer_order) in self.node_order.iter().enumerate() {
-            if layer_order.len() != graph.layers[layer_index].nodes.len() {
+        for (layer_index, layer) in graph.layers.iter().enumerate() {
+            if self.layer_nodes(layer_index).len() != layer.nodes.len() {
                 return false;
             }
         }
 
-        for (layer_index, layer_order) in self.node_order.iter().enumerate() {
-            graph.layers[layer_index].nodes = layer_order.clone();
-            for (position, node) in layer_order.iter().copied().enumerate() {
+        let mut lookup = SweepPortLookup::default();
+        let mut node_port_orders = self.node_port_orders();
+        for layer_index in 0..self.layer_count() {
+            let layer_order = self.layer_nodes(layer_index);
+            graph.layers[layer_index].nodes.copy_from_slice(layer_order);
+            for (node, keys) in node_port_orders.by_ref().take(layer_order.len()) {
                 graph.layerless_nodes[node].layer_index = Some(layer_index);
-                let Some(port_order) = self
-                    .port_orders
-                    .get(layer_index)
-                    .and_then(|layer| layer.get(position))
+                let Some(port_order) = lookup.order(&graph.layerless_nodes[node].ports, keys)
                 else {
                     return false;
                 };
-                let Some(port_order) = port_order_indices_by_id(graph, node, port_order) else {
-                    return false;
-                };
-                if graph
-                    .reorder_node_ports_with_remap(node, port_order, flat_remap)
+                if port_order.iter().copied().eq(0..port_order.len()) {
+                    for port in &mut graph.layerless_nodes[node].ports {
+                        port.node = node;
+                    }
+                } else if graph
+                    .reorder_node_ports_with_remap(node, port_order.iter().copied(), flat_remap)
                     .is_none()
                 {
                     return false;
@@ -165,22 +191,74 @@ impl SweepCopy {
     }
 }
 
-fn port_order_indices_by_id(
-    graph: &LGraph,
-    node: usize,
-    port_ids: &[PortOrderKey],
-) -> Option<Vec<usize>> {
-    let ports = graph.layerless_nodes.get(node)?.ports.as_slice();
-    if ports.len() != port_ids.len() {
-        return None;
+#[derive(Default)]
+struct SweepPortLookup {
+    reverse: Vec<usize>,
+    order: Vec<usize>,
+}
+
+impl SweepPortLookup {
+    fn order(&mut self, ports: &[LPort], keys: &[PortOrderKey]) -> Option<&[usize]> {
+        if ports.len() != keys.len() {
+            return None;
+        }
+        self.order.clear();
+        if ports.is_empty() {
+            return Some(&self.order);
+        }
+        let use_fallback_ids = keys
+            .iter()
+            .any(|key| matches!(key, PortOrderKey::FallbackId(_)));
+        if !use_fallback_ids && let Some(base) = self.index_dense_ids(ports) {
+            for key in keys {
+                let PortOrderKey::CrossingId(id) = key else {
+                    unreachable!()
+                };
+                let position = self.reverse.get_mut(id.checked_sub(base)?)?;
+                if *position == usize::MAX {
+                    return None;
+                }
+                self.order.push(std::mem::replace(position, usize::MAX));
+            }
+        } else {
+            match_port_order_ids(ports, keys, use_fallback_ids, &mut self.order)?;
+        }
+        Some(&self.order)
     }
 
-    let use_crossing_ids = port_ids
-        .iter()
-        .any(|key| matches!(key, PortOrderKey::CrossingId(_)));
-    let use_fallback_ids = port_ids
-        .iter()
-        .any(|key| matches!(key, PortOrderKey::FallbackId(_)));
+    fn index_dense_ids(&mut self, ports: &[LPort]) -> Option<usize> {
+        let (first, last) = ports
+            .iter()
+            .try_fold((usize::MAX, 0), |(first, last), port| {
+                let id = port.crossing_minimization_id?;
+                Some((first.min(id), last.max(id)))
+            })?;
+        if last - first != ports.len() - 1 {
+            return None;
+        }
+        self.reverse.clear();
+        self.reverse.resize(ports.len(), usize::MAX);
+        for (index, port) in ports.iter().enumerate() {
+            let position = &mut self.reverse[port.crossing_minimization_id? - first];
+            if *position != usize::MAX {
+                return None;
+            }
+            *position = index;
+        }
+        Some(first)
+    }
+}
+
+fn match_port_order_ids(
+    ports: &[LPort],
+    keys: &[PortOrderKey],
+    use_fallback_ids: bool,
+    order: &mut Vec<usize>,
+) -> Option<()> {
+    let use_crossing_ids = !use_fallback_ids
+        || keys
+            .iter()
+            .any(|key| matches!(key, PortOrderKey::CrossingId(_)));
     let mut by_crossing_id = HashMap::<usize, Vec<usize>>::new();
     let mut by_fallback_id = HashMap::<&str, Vec<usize>>::new();
     // Pop the smallest current index first, preserving the original first-unused match.
@@ -196,9 +274,8 @@ fn port_order_indices_by_id(
                 .push(index);
         }
     }
-    let mut order = Vec::with_capacity(port_ids.len());
     let mut used = vec![false; ports.len()];
-    for port_key in port_ids {
+    for port_key in keys {
         let candidates = match port_key {
             PortOrderKey::CrossingId(id) => by_crossing_id.get_mut(id)?,
             PortOrderKey::FallbackId(id) => by_fallback_id.get_mut(id.as_str())?,
@@ -212,7 +289,7 @@ fn port_order_indices_by_id(
         used[index] = true;
         order.push(index);
     }
-    Some(order)
+    Some(())
 }
 
 fn port_order_lookup_work_units(
@@ -495,6 +572,7 @@ fn sort_by_input_model_impl(
             previous_layer
         };
 
+        let mut references = PortReferenceOrders::default();
         for node in layer_nodes {
             let constraints = graph.layerless_nodes[node].port_constraints;
             if constraints != PortConstraints::FixedOrder
@@ -507,6 +585,7 @@ fn sort_by_input_model_impl(
                     &previous_layer,
                     &target_orders,
                     PortRanks(reorder_context.pending.as_ref()),
+                    &mut references,
                     work,
                 )?;
                 apply_port_order(graph, node, port_order, work, reorder_context)?;
@@ -803,6 +882,214 @@ fn sorted_ports_by_model_order(
     previous_layer: &[usize],
     target_node_model_order: &HashMap<usize, usize>,
     port_ranks: PortRanks<'_>,
+    references: &mut PortReferenceOrders,
+    work: &mut dyn WorkControl,
+) -> Result<Vec<usize>, WorkError> {
+    if let Some(keys) = try_scalar_port_keys(
+        graph,
+        node,
+        previous_layer,
+        target_node_model_order,
+        port_ranks,
+        references,
+        work,
+    )? {
+        return sorted_scalar_model_order_ports(&keys, work);
+    }
+    sorted_ports_with_relation_state(
+        graph,
+        node,
+        previous_layer,
+        target_node_model_order,
+        port_ranks,
+        references,
+        work,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct ScalarPortKey {
+    side_order: u8,
+    /// Outgoing-only ports (0) always sort strictly before incoming-only ports (1) on the same side.
+    role: u8,
+    primary: usize,
+    secondary: usize,
+}
+
+fn try_scalar_port_keys(
+    graph: &LGraph,
+    node: usize,
+    previous_layer: &[usize],
+    target_node_model_order: &HashMap<usize, usize>,
+    port_ranks: PortRanks<'_>,
+    references: &mut PortReferenceOrders,
+    work: &mut dyn WorkControl,
+) -> Result<Option<Vec<ScalarPortKey>>, WorkError> {
+    let ports = &graph.layerless_nodes[node].ports;
+    // Small port lists finish in a handful of relation comparisons with negligible overhead.
+    if ports.len() < 4 {
+        return Ok(None);
+    }
+    let strategy = graph.options.consider_model_order_strategy;
+    let port_model_order = graph.options.consider_model_order_port_model_order;
+    let node_layer = graph.layerless_nodes[node].layer_index;
+
+    // Pass 1: validate cheap per-port invariants before scanning `previous_layer` or allocating
+    // keys. Every port must be strictly incoming-only or outgoing-only, and outgoing ordering
+    // mode must be uniform per side so pairwise comparisons never depend on transitive ties.
+    let mut out_pmo_mode: [u8; 5] = [0; 5]; // bit 0 = saw Some(model_order), bit 1 = saw None
+    let mut incoming_per_side = [0usize; 5];
+    let mut seen_out_targets: Option<HashSet<(u8, usize)>> = None;
+    work.check(ports.len())?;
+    work.charge(ports.len())?;
+    for port in ports {
+        let has_in = !port.incoming_edges.is_empty();
+        let has_out = !port.outgoing_edges.is_empty();
+        if has_in == has_out {
+            return Ok(None);
+        }
+        let side_idx = port_side_order(port.side) as usize;
+        if has_in {
+            incoming_per_side[side_idx] += 1;
+            let source_node = graph.edges[port.incoming_edges[0]].source.node;
+            let source = &graph.layerless_nodes[source_node];
+            if source.kind == LNodeKind::LongEdge && source.layer_index == node_layer {
+                return Ok(None);
+            }
+        } else {
+            let target = port.long_edge_target_node;
+            if strategy == OrderingStrategy::PreferNodes {
+                let Some(target) = target else {
+                    return Ok(None);
+                };
+                if graph.layerless_nodes[target].model_order.is_none() {
+                    return Ok(None);
+                }
+            } else {
+                if port_model_order {
+                    let bit = if port.model_order.is_some() { 1 } else { 2 };
+                    out_pmo_mode[side_idx] |= bit;
+                    if out_pmo_mode[side_idx] == 3 {
+                        return Ok(None);
+                    }
+                }
+                if (!port_model_order || port.model_order.is_none())
+                    && let Some(target) = target
+                {
+                    let seen = seen_out_targets.get_or_insert_with(HashSet::new);
+                    if !seen.insert((side_idx as u8, target)) {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+    }
+
+    // Pass 2: materialize oriented scalar keys and verify strict uniqueness across all ports.
+    work.check(ports.len())?;
+    work.charge(ports.len())?;
+    let mut keys = Vec::with_capacity(ports.len());
+    let mut seen_keys = HashSet::with_capacity(ports.len());
+    for port in ports {
+        let side = port.side;
+        let side_order = port_side_order(side);
+        let key = if !port.incoming_edges.is_empty() && incoming_per_side[side_order as usize] == 1
+        {
+            ScalarPortKey {
+                side_order,
+                role: 1,
+                primary: 0,
+                secondary: 0,
+            }
+        } else if !port.incoming_edges.is_empty() {
+            let source = graph.edges[port.incoming_edges[0]].source;
+            let Some(prev_pos) =
+                references
+                    .previous
+                    .position_of(previous_layer, source.node, work)?
+            else {
+                return Ok(None);
+            };
+            let src_rank = port_ranks.rank(source);
+            let reverse = matches!(side, PortSide::West | PortSide::North | PortSide::South);
+            let (primary, secondary) = if reverse {
+                (usize::MAX - prev_pos, usize::MAX - src_rank)
+            } else {
+                (prev_pos, src_rank)
+            };
+            ScalarPortKey {
+                side_order,
+                role: 1,
+                primary,
+                secondary,
+            }
+        } else {
+            let reverse = matches!(side, PortSide::West | PortSide::South);
+            let target = port.long_edge_target_node;
+            let raw_order = if strategy == OrderingStrategy::PreferNodes {
+                let target = target.expect("validated PreferNodes target above");
+                graph.layerless_nodes[target]
+                    .model_order
+                    .expect("validated PreferNodes target model_order above")
+            } else if port_model_order && let Some(order) = port.model_order {
+                order
+            } else {
+                let edge_order = port
+                    .outgoing_edges
+                    .first()
+                    .and_then(|edge| graph.edges[*edge].model_order)
+                    .unwrap_or(0);
+                target
+                    .and_then(|target| target_node_model_order.get(&target).copied())
+                    .unwrap_or(edge_order)
+            };
+            let primary = if reverse {
+                usize::MAX - raw_order
+            } else {
+                raw_order
+            };
+            ScalarPortKey {
+                side_order,
+                role: 0,
+                primary,
+                secondary: 0,
+            }
+        };
+        if !seen_keys.insert(key) {
+            return Ok(None);
+        }
+        keys.push(key);
+    }
+
+    Ok(Some(keys))
+}
+
+fn sorted_scalar_model_order_ports(
+    keys: &[ScalarPortKey],
+    work: &mut dyn WorkControl,
+) -> Result<Vec<usize>, WorkError> {
+    // Every pair of distinct ports has a strictly unequal key, so `ModelOrderPortComparator`
+    // induces the exact same strict total order without transitive closure state.
+    let transfers = checked_mul(keys.len(), checked_add(2, ceil_log2(keys.len()))?)?;
+    work.check(transfers)?;
+    work.charge(transfers)?;
+    let mut order = (0..keys.len()).collect::<Vec<_>>();
+    sort_model_order(&mut order, |left, right| {
+        const COMPARISON_WORK: usize = 5;
+        work.check(COMPARISON_WORK)?;
+        work.charge(COMPARISON_WORK)?;
+        Ok(keys[left].cmp(&keys[right]))
+    })?;
+    Ok(order)
+}
+
+fn sorted_ports_with_relation_state(
+    graph: &LGraph,
+    node: usize,
+    previous_layer: &[usize],
+    target_node_model_order: &HashMap<usize, usize>,
+    port_ranks: PortRanks<'_>,
+    references: &mut PortReferenceOrders,
     work: &mut dyn WorkControl,
 ) -> Result<Vec<usize>, WorkError> {
     let mut order = (0..graph.layerless_nodes[node].ports.len()).collect::<Vec<_>>();
@@ -819,7 +1106,7 @@ fn sorted_ports_by_model_order(
     );
     comparator.port_ranks = port_ranks;
     sort_model_order(&mut order, |left, right| {
-        comparator.compare_with_work(left, right, work)
+        comparator.compare_with_work(left, right, references, work)
     })?;
     Ok(order)
 }
@@ -1079,13 +1366,14 @@ pub(super) fn count_model_order_port_changes(
     layers: &[Vec<usize>],
     work: &mut dyn WorkControl,
 ) -> Result<usize, WorkError> {
-    let mut previous_layer_index = None;
     let mut wrong_model_order = 0usize;
-    for layer in layers {
+    let mut references = PortReferenceOrders::default();
+    for (layer_index, layer) in layers.iter().enumerate() {
         work.check(0)?;
-        let previous_layer = previous_layer_index
-            .and_then(|index| layers.get(index))
-            .unwrap_or(&layers[0]);
+        let previous_layer = &layers[layer_index.saturating_sub(1)];
+        if layer_index > 1 {
+            references.previous = LayerPositionIndex::default();
+        }
         for node in layer {
             work.check(0)?;
             if graph.layerless_nodes[*node].ports.len() < 2 {
@@ -1103,13 +1391,14 @@ pub(super) fn count_model_order_port_changes(
             comparator.target_nodes = Some(&targets.nodes);
             for i in 0..graph.layerless_nodes[*node].ports.len() {
                 for j in (i + 1)..graph.layerless_nodes[*node].ports.len() {
-                    if comparator.compare_with_work(i, j, work)? == Ordering::Greater {
+                    if comparator.compare_with_work(i, j, &mut references, work)?
+                        == Ordering::Greater
+                    {
                         wrong_model_order += 1;
                     }
                 }
             }
         }
-        previous_layer_index = Some(previous_layer_index.map_or(0, |index| index + 1));
     }
     Ok(wrong_model_order)
 }
@@ -1122,6 +1411,7 @@ struct ModelOrderNodeComparator<'a> {
     port_ranks: PortRanks<'a>,
     long_edge_strategy: crate::options::LongEdgeOrderingStrategy,
     relations: ModelOrderRelations,
+    port_references: PortReferenceOrders,
 }
 
 fn admit_node_comparison(
@@ -1161,6 +1451,7 @@ impl<'a> ModelOrderNodeComparator<'a> {
             port_ranks: PortRanks::default(),
             long_edge_strategy: graph.options.consider_model_order_long_edge_strategy,
             relations: ModelOrderRelations::default(),
+            port_references: PortReferenceOrders::default(),
         }
     }
 
@@ -1392,6 +1683,7 @@ impl<'a> ModelOrderNodeComparator<'a> {
                         comparator.compare_with_work(
                             self.port_ranks.rank(first_source),
                             self.port_ranks.rank(second_source),
+                            &mut self.port_references,
                             work,
                         )?
                     } else if first_source_feedback && second_target_feedback {
@@ -1461,6 +1753,12 @@ struct ModelOrderPortComparator<'a> {
     relations: ModelOrderRelations,
 }
 
+#[derive(Default)]
+struct PortReferenceOrders {
+    previous: LayerPositionIndex,
+    same_layer: HashMap<usize, LayerPositionIndex>,
+}
+
 impl<'a> ModelOrderPortComparator<'a> {
     fn new(
         graph: &'a LGraph,
@@ -1487,6 +1785,7 @@ impl<'a> ModelOrderPortComparator<'a> {
         &mut self,
         original_p1: usize,
         original_p2: usize,
+        references: &mut PortReferenceOrders,
         work: &mut dyn WorkControl,
     ) -> Result<Ordering, WorkError> {
         let (units, cached) = self
@@ -1543,11 +1842,13 @@ impl<'a> ModelOrderPortComparator<'a> {
                     && second.kind == LNodeKind::LongEdge
                     && first.layer_index == second.layer_index
                     && first.layer_index == self.graph.layerless_nodes[self.node].layer_index
-                    && let Some(layer) = first
-                        .layer_index
-                        .and_then(|layer| self.graph.layers.get(layer))
-                    && let Some(order) =
-                        reference_layer_order(&layer.nodes, source1, source2, work)?
+                    && let Some(layer_index) = first.layer_index
+                    && let Some(layer) = self.graph.layers.get(layer_index)
+                    && let Some(order) = references
+                        .same_layer
+                        .entry(layer_index)
+                        .or_default()
+                        .order(&layer.nodes, source1, source2, work)?
                 {
                     if p1_side == PortSide::East {
                         reverse = !reverse;
@@ -1555,7 +1856,9 @@ impl<'a> ModelOrderPortComparator<'a> {
                     return Ok(self.order_ports(p1, p2, order, reverse));
                 }
                 if let Some(order) =
-                    reference_layer_order(self.previous_layer, source1, source2, work)?
+                    references
+                        .previous
+                        .order(self.previous_layer, source1, source2, work)?
                 {
                     return Ok(self.order_ports(p1, p2, order, reverse));
                 }
@@ -1730,25 +2033,73 @@ fn first_incoming_source_port(graph: &LGraph, node: usize) -> Option<PortRef> {
     })
 }
 
-fn reference_layer_order(
-    layer: &[usize],
-    first: usize,
-    second: usize,
-    work: &mut dyn WorkControl,
-) -> Result<Option<Ordering>, WorkError> {
-    let mut position = 0;
-    while position < layer.len() {
+#[derive(Default)]
+struct LayerPositionIndex {
+    positions: HashMap<usize, usize>,
+    indexed_prefix: usize,
+}
+
+impl LayerPositionIndex {
+    fn order(
+        &mut self,
+        layer: &[usize],
+        first: usize,
+        second: usize,
+        work: &mut dyn WorkControl,
+    ) -> Result<Option<Ordering>, WorkError> {
+        if layer.is_empty() {
+            return Ok(None);
+        }
+        work.check(2)?;
+        work.charge(2)?;
+        match (self.positions.get(&first), self.positions.get(&second)) {
+            (Some(first), Some(second)) if first > second => return Ok(Some(Ordering::Greater)),
+            (Some(_), _) => return Ok(Some(Ordering::Less)),
+            (None, Some(_)) => return Ok(Some(Ordering::Greater)),
+            (None, None) => {}
+        }
+
+        while let Some(&node) = layer.get(self.indexed_prefix) {
+            work.check(1)?;
+            work.charge(1)?;
+            self.positions.entry(node).or_insert(self.indexed_prefix);
+            self.indexed_prefix += 1;
+            if node == first {
+                return Ok(Some(Ordering::Less));
+            }
+            if node == second {
+                return Ok(Some(Ordering::Greater));
+            }
+        }
+        Ok(None)
+    }
+
+    fn position_of(
+        &mut self,
+        layer: &[usize],
+        target: usize,
+        work: &mut dyn WorkControl,
+    ) -> Result<Option<usize>, WorkError> {
+        if layer.is_empty() {
+            return Ok(None);
+        }
         work.check(1)?;
         work.charge(1)?;
-        let node = layer[position];
-        if node == first {
-            return Ok(Some(Ordering::Less));
-        } else if node == second {
-            return Ok(Some(Ordering::Greater));
+        if let Some(&position) = self.positions.get(&target) {
+            return Ok(Some(position));
         }
-        position += 1;
+        while let Some(&node) = layer.get(self.indexed_prefix) {
+            work.check(1)?;
+            work.charge(1)?;
+            let position = self.indexed_prefix;
+            self.positions.entry(node).or_insert(position);
+            self.indexed_prefix += 1;
+            if node == target {
+                return Ok(Some(position));
+            }
+        }
+        Ok(None)
     }
-    Ok(None)
 }
 
 fn first_outgoing_target_port(graph: &LGraph, node: usize) -> Option<PortRef> {
@@ -2001,8 +2352,14 @@ mod tests {
                 false,
             );
             let mut order = (0..length).collect::<Vec<_>>();
+            let mut references = PortReferenceOrders::default();
             sort_model_order(&mut order, |left, right| {
-                comparator.compare_with_work(left, right, &mut crate::work::NoopWorkControl)
+                comparator.compare_with_work(
+                    left,
+                    right,
+                    &mut references,
+                    &mut crate::work::NoopWorkControl,
+                )
             })
             .unwrap();
             assert_eq!(order, (0..length).collect::<Vec<_>>());
@@ -3085,8 +3442,8 @@ mod tests {
             key(None, "same"),
         ];
         assert_eq!(
-            port_order_indices_by_id(&graph, 0, &mixed),
-            Some(vec![0, 2, 1, 3])
+            SweepPortLookup::default().order(&graph.layerless_nodes[0].ports, &mixed),
+            Some([0, 2, 1, 3].as_slice())
         );
         let repeated = [
             key(Some(7), "ignored"),
@@ -3095,8 +3452,8 @@ mod tests {
             key(None, "same"),
         ];
         assert_eq!(
-            port_order_indices_by_id(&graph, 0, &repeated),
-            Some(vec![0, 2, 1, 3])
+            SweepPortLookup::default().order(&graph.layerless_nodes[0].ports, &repeated),
+            Some([0, 2, 1, 3].as_slice())
         );
         let missing = [
             key(Some(99), "same"),
@@ -3105,7 +3462,7 @@ mod tests {
             key(None, "same"),
         ];
         assert_eq!(
-            port_order_indices_by_id(&graph, 0, &missing),
+            SweepPortLookup::default().order(&graph.layerless_nodes[0].ports, &missing),
             None,
             "a saved numeric ID must never fall back to the external ID"
         );
@@ -3131,7 +3488,7 @@ mod tests {
             port.id = id.to_owned();
         }
         let copy = SweepCopy::new(&graph, &[vec![0]]).clone();
-        let keys = &copy.port_orders[0][0];
+        let (_, keys) = copy.node_port_orders().next().unwrap();
         assert!(matches!(keys[0], PortOrderKey::CrossingId(7)));
         assert!(matches!(&keys[1], PortOrderKey::FallbackId(id) if id == "fallback🦀"));
         assert!(graph.reorder_node_ports(0, [3, 2, 1, 0]));

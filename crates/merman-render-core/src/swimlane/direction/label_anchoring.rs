@@ -16,16 +16,9 @@ const LABEL_ENDPOINT_CLEARANCE: f64 = 12.0;
 const ALONG_SEGMENT_PARAMETERS: [f64; 9] = [0.5, 0.25, 0.75, 0.05, 0.95, 0.15, 0.85, 0.1, 0.9];
 
 #[derive(Debug, Clone)]
-struct RectEntry {
-    id: String,
+struct RectEntry<'a> {
+    id: &'a str,
     rect: RectBounds,
-}
-
-#[derive(Debug, Clone)]
-struct EdgeSegment {
-    edge_id: String,
-    start: LayoutPoint,
-    end: LayoutPoint,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,15 +42,15 @@ struct Anchor {
 }
 
 #[derive(Debug, Clone)]
-struct Placement {
-    lane_id: String,
+struct Placement<'a> {
+    lane_id: &'a str,
     anchor: Anchor,
     rect: RectBounds,
 }
 
 #[derive(Debug, Clone)]
-struct Choice {
-    lane_id: String,
+struct Choice<'a> {
+    lane_id: &'a str,
     anchor: Anchor,
 }
 
@@ -196,10 +189,11 @@ fn rank_segments(
 }
 
 struct AnchorSearch<'a> {
-    lane_groups: &'a [RectEntry],
-    foreign_node_rects: &'a [RectEntry],
-    all_edge_segments: &'a [EdgeSegment],
-    placed_label_rects: &'a [RectEntry],
+    lane_groups: &'a [RectEntry<'a>],
+    foreign_node_rects: &'a [RectEntry<'a>],
+    edge_paths: &'a [(&'a str, &'a [LayoutPoint])],
+    edge_segment_work: usize,
+    placed_label_rects: &'a [RectEntry<'a>],
     label_id: &'a str,
     edge_id: &'a str,
     points: &'a [LayoutPoint],
@@ -209,7 +203,7 @@ struct AnchorSearch<'a> {
     label_long_axis: SegmentOrientation,
 }
 
-impl AnchorSearch<'_> {
+impl<'a> AnchorSearch<'a> {
     fn anchor_at_parameter(&self, segment: SegmentCandidate, parameter: f64) -> Anchor {
         let start = &self.points[segment.index];
         let end = &self.points[segment.index + 1];
@@ -223,7 +217,7 @@ impl AnchorSearch<'_> {
         &self,
         rect: RectBounds,
         work_budget: &mut LayoutWorkBudget,
-    ) -> Result<Option<&RectEntry>> {
+    ) -> Result<Option<&RectEntry<'a>>> {
         work_budget.charge(self.lane_groups.len())?;
         Ok(self
             .lane_groups
@@ -235,12 +229,12 @@ impl AnchorSearch<'_> {
         &self,
         anchor: Anchor,
         work_budget: &mut LayoutWorkBudget,
-    ) -> Result<Option<Placement>> {
+    ) -> Result<Option<Placement<'a>>> {
         let centered_rect =
             RectBounds::from_center(anchor.x, anchor.y, self.label_width, self.label_height);
         if let Some(lane) = self.find_containing_lane(centered_rect, work_budget)? {
             return Ok(Some(Placement {
-                lane_id: lane.id.clone(),
+                lane_id: lane.id,
                 anchor,
                 rect: centered_rect,
             }));
@@ -273,8 +267,8 @@ impl AnchorSearch<'_> {
             self.label_height,
         );
         Ok(
-            point_inside_rect_inclusive(anchor, clamped_rect).then(|| Placement {
-                lane_id: containing_lane.id.clone(),
+            point_inside_rect_inclusive(anchor, clamped_rect).then_some(Placement {
+                lane_id: containing_lane.id,
                 anchor: clamped_anchor,
                 rect: clamped_rect,
             }),
@@ -336,10 +330,12 @@ impl AnchorSearch<'_> {
         work_budget: &mut LayoutWorkBudget,
     ) -> Result<bool> {
         let buffered = rect.inflated(LABEL_PLACEMENT_BUFFER);
-        work_budget.charge(self.all_edge_segments.len())?;
-        Ok(self.all_edge_segments.iter().any(|segment| {
-            segment.edge_id != self.edge_id
-                && segment_bounds_overlap_rect(&segment.start, &segment.end, buffered, 0.0)
+        work_budget.charge(self.edge_segment_work)?;
+        Ok(self.edge_paths.iter().any(|(id, points)| {
+            *id != self.edge_id
+                && points
+                    .windows(2)
+                    .any(|pair| segment_bounds_overlap_rect(&pair[0], &pair[1], buffered, 0.0))
         }))
     }
 
@@ -359,7 +355,7 @@ impl AnchorSearch<'_> {
         &self,
         pool: &[SegmentCandidate],
         work_budget: &mut LayoutWorkBudget,
-    ) -> Result<Option<Choice>> {
+    ) -> Result<Option<Choice<'a>>> {
         work_budget.charge(pool.len().saturating_add(unordered_pair_count(pool.len())))?;
         let ranked = rank_segments(
             pool,
@@ -405,7 +401,7 @@ impl AnchorSearch<'_> {
         require_endpoint_clearance: bool,
         allow_foreign_edge_overlap: bool,
         work_budget: &mut LayoutWorkBudget,
-    ) -> Result<Option<Choice>> {
+    ) -> Result<Option<Choice<'a>>> {
         work_budget.charge(pool.len().saturating_add(unordered_pair_count(pool.len())))?;
         let ranked = rank_segments(
             pool,
@@ -450,7 +446,7 @@ impl AnchorSearch<'_> {
         &self,
         middle_pool: &[SegmentCandidate],
         work_budget: &mut LayoutWorkBudget,
-    ) -> Result<Option<Choice>> {
+    ) -> Result<Option<Choice<'a>>> {
         if let Some(choice) = self.try_pool(middle_pool, work_budget)? {
             return Ok(Some(choice));
         }
@@ -485,18 +481,12 @@ pub(super) fn anchor_labels_to_polyline(
         total.saturating_add(edge.points.len().saturating_sub(1))
     });
     work_budget.charge(edge_segment_work)?;
-    let all_edge_segments = layout
+    let edge_paths: Vec<_> = layout
         .original_edges
         .iter()
-        .flat_map(|edge| {
-            edge.points.windows(2).map(|pair| EdgeSegment {
-                edge_id: edge.id.clone(),
-                start: pair[0].clone(),
-                end: pair[1].clone(),
-            })
-        })
-        .collect::<Vec<_>>();
-
+        .filter(|edge| edge.points.len() > 1)
+        .map(|edge| (edge.id.as_str(), edge.points.as_slice()))
+        .collect();
     let mut foreign_node_rects = Vec::new();
     let mut lane_groups = Vec::new();
     let lane_model = crate::swimlane::lanes::LaneModel::new(&layout.nodes);
@@ -505,7 +495,7 @@ pub(super) fn anchor_labels_to_polyline(
         if lane_model.is_lane(&node.id) {
             if let Some(rect) = rect_of_node_bounds(node) {
                 lane_groups.push(RectEntry {
-                    id: node.id.clone(),
+                    id: node.id.as_str(),
                     rect,
                 });
             }
@@ -516,19 +506,20 @@ pub(super) fn anchor_labels_to_polyline(
         }
         if let Some(rect) = rect_of_node_bounds(node) {
             foreign_node_rects.push(RectEntry {
-                id: node.id.clone(),
+                id: node.id.as_str(),
                 rect,
             });
         }
     }
 
     let mut placed_label_rects = Vec::<RectEntry>::new();
+    let mut placements = Vec::new();
     work_budget.charge(layout.original_edges.len())?;
     for edge in &layout.original_edges {
         let Some(label_id) = edge.label_node_id.as_deref() else {
             continue;
         };
-        let Some(label_node) = layout.nodes.get(label_id) else {
+        let Some((label_slot, _, label_node)) = layout.nodes.get_full(label_id) else {
             continue;
         };
         if edge.points.len() < 2 || label_node.width <= 0.0 || label_node.height <= 0.0 {
@@ -550,7 +541,7 @@ pub(super) fn anchor_labels_to_polyline(
                 .filter(|segment| segment.index > 0 && segment.index < segments.len() - 1)
                 .collect::<Vec<_>>()
         } else {
-            segments.clone()
+            Vec::new()
         };
         let middle_pool = if middle_segments.is_empty() {
             &segments
@@ -560,7 +551,8 @@ pub(super) fn anchor_labels_to_polyline(
         let search = AnchorSearch {
             lane_groups: &lane_groups,
             foreign_node_rects: &foreign_node_rects,
-            all_edge_segments: &all_edge_segments,
+            edge_paths: &edge_paths,
+            edge_segment_work,
             placed_label_rects: &placed_label_rects,
             label_id,
             edge_id: &edge.id,
@@ -579,12 +571,8 @@ pub(super) fn anchor_labels_to_polyline(
         };
 
         work_budget.charge(placed_label_rects.len())?;
-        if let Some(label_node) = layout.nodes.get_mut(label_id) {
-            label_node.x = choice.anchor.x;
-            label_node.y = choice.anchor.y;
-            label_node.parent_id = Some(choice.lane_id.clone());
-            label_node.top_lane_id = Some(choice.lane_id);
-        }
+        let lane_id = choice.lane_id.to_string();
+        placements.push((label_slot, choice.anchor, lane_id));
         let chosen_rect =
             RectBounds::from_center(choice.anchor.x, choice.anchor.y, label_width, label_height);
         if let Some(prior) = placed_label_rects
@@ -594,10 +582,20 @@ pub(super) fn anchor_labels_to_polyline(
             prior.rect = chosen_rect;
         } else {
             placed_label_rects.push(RectEntry {
-                id: label_id.to_string(),
+                id: label_id,
                 rect: chosen_rect,
             });
         }
+    }
+    for (slot, anchor, lane_id) in placements {
+        let (_, label) = layout
+            .nodes
+            .get_index_mut(slot)
+            .expect("stable working node slot");
+        label.x = anchor.x;
+        label.y = anchor.y;
+        label.parent_id = Some(lane_id.clone());
+        label.top_lane_id = Some(lane_id);
     }
     Ok(())
 }

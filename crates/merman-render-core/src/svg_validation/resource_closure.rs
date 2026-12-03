@@ -45,7 +45,7 @@ impl SvgResourceClosure {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct SvgResourceClosureBuilder {
+pub(crate) struct SvgResourceClosureBuilder {
     parsed_fragment_ids: BTreeSet<String>,
     parsed_fragment_references: BTreeSet<String>,
     raw_use_fragment_ids: BTreeSet<String>,
@@ -80,23 +80,27 @@ impl SvgResourceClosureBuilder {
             .map(|_| ())
     }
 
-    pub(super) fn observe_stylesheet_urls(&mut self, css: &str) -> Result<bool, String> {
-        self.observe_css_urls(css, CssReferenceScope::ConditionalStylesheet)
+    pub(crate) fn observe_decoded_css_url(&mut self, url: &str, scope: CssReferenceScope) -> bool {
+        let url = url.trim();
+        if let Some(fragment) = url
+            .strip_prefix('#')
+            .filter(|fragment| !fragment.is_empty())
+        {
+            self.observe_css_resource_url(CssResourceUrl::SameDocumentFragment(fragment), scope)
+        } else if url
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+        {
+            self.observe_css_resource_url(CssResourceUrl::DataScheme, scope)
+        } else {
+            false
+        }
     }
 
     fn observe_css_urls(&mut self, css: &str, scope: CssReferenceScope) -> Result<bool, String> {
         let mut saw_fragment = false;
-        visit_css_resource_urls(css, |url| match url {
-            CssResourceUrl::SameDocumentFragment(fragment) => {
-                saw_fragment = true;
-                match scope {
-                    CssReferenceScope::Concrete => self.observe_parsed_fragment_reference(fragment),
-                    CssReferenceScope::ConditionalStylesheet => {
-                        self.stylesheet_fragment_ids.insert(fragment.to_owned());
-                    }
-                }
-            }
-            CssResourceUrl::DataScheme => self.observe_inline_data_resource(),
+        visit_css_resource_urls(css, |url| {
+            saw_fragment |= self.observe_css_resource_url(url, scope);
         })
         .map_err(|error| {
             let context = if error.is_malformed_token() {
@@ -107,6 +111,28 @@ impl SvgResourceClosureBuilder {
             format!("failed to inventory terminal CSS resources at {error}{context}")
         })?;
         Ok(saw_fragment)
+    }
+
+    fn observe_css_resource_url(
+        &mut self,
+        url: CssResourceUrl<'_>,
+        scope: CssReferenceScope,
+    ) -> bool {
+        match url {
+            CssResourceUrl::SameDocumentFragment(fragment) => {
+                match scope {
+                    CssReferenceScope::Concrete => self.observe_parsed_fragment_reference(fragment),
+                    CssReferenceScope::ConditionalStylesheet => {
+                        self.stylesheet_fragment_ids.insert(fragment.to_owned());
+                    }
+                }
+                true
+            }
+            CssResourceUrl::DataScheme => {
+                self.observe_inline_data_resource();
+                false
+            }
+        }
     }
 
     pub(super) fn finish(self) -> Result<SvgResourceClosure, String> {
@@ -148,7 +174,7 @@ impl SvgResourceClosureBuilder {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CssReferenceScope {
+pub(crate) enum CssReferenceScope {
     Concrete,
     ConditionalStylesheet,
 }
@@ -156,6 +182,78 @@ enum CssReferenceScope {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::svg_safety::{
+        CssValidationError, validate_resvg_css_declaration_list_with_checkpoints,
+        validate_resvg_css_stylesheet_with_checkpoints,
+    };
+
+    #[test]
+    fn terminal_css_inventory_matches_the_independent_token_scan() {
+        let declarations = r##"--paint: nested(u\72l( '#p\61 int' )); --data:URL(DaTa:image/png;base64,AAAA); content:'url(#quoted)'; /* url(#comment) */"##;
+        let stylesheet = format!(
+            r##"<!-- @supports (fill:url(#conditional)) {{ .node:is([data-value="url(#selector)"]) {{ {declarations} }} }} -->"##
+        );
+        let at_depth_limit = format!("--paint:{}url(#paint){}", "f(".repeat(64), ")".repeat(64));
+        for (css, scope) in [
+            (
+                stylesheet.as_str(),
+                CssReferenceScope::ConditionalStylesheet,
+            ),
+            (declarations, CssReferenceScope::Concrete),
+            (&at_depth_limit, CssReferenceScope::Concrete),
+        ] {
+            let mut expected = SvgResourceClosureBuilder::default();
+            let mut observed = SvgResourceClosureBuilder::default();
+            expected.observe_parsed_fragment_id("paint");
+            observed.observe_parsed_fragment_id("paint");
+            let saw_fragment = expected.observe_css_urls(css, scope).unwrap();
+            let result = observed.validate_css_urls(css, scope, &mut || Ok::<(), ()>(()));
+            assert!(
+                matches!(result, Ok(value) if value == saw_fragment),
+                "{css}"
+            );
+            assert_eq!(
+                expected.finish().unwrap(),
+                observed.finish().unwrap(),
+                "{css}"
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_css_keeps_validation_errors_ahead_of_resource_inventory() {
+        let over_limit = format!("--paint:{}url(#missing){}", "f(".repeat(65), ")".repeat(65));
+        for (css, scope) in [
+            (
+                ".a{fill:url(#missing);opacity:var(--o)}",
+                CssReferenceScope::ConditionalStylesheet,
+            ),
+            (
+                "fill:url(#missing);opacity:var(--o)",
+                CssReferenceScope::Concrete,
+            ),
+            (&over_limit, CssReferenceScope::Concrete),
+        ] {
+            let mut checkpoint = || Ok::<(), ()>(());
+            let mut builder = SvgResourceClosureBuilder::default();
+            let expected = match scope {
+                CssReferenceScope::Concrete => {
+                    validate_resvg_css_declaration_list_with_checkpoints(css, &mut checkpoint)
+                }
+                CssReferenceScope::ConditionalStylesheet => {
+                    validate_resvg_css_stylesheet_with_checkpoints(css, &mut checkpoint)
+                }
+            };
+            let actual = builder.validate_css_urls(css, scope, &mut checkpoint);
+            assert!(
+                matches!(
+                    (expected, actual),
+                    (Err(CssValidationError::Invalid(before)), Err(CssValidationError::Invalid(after))) if before == after
+                ),
+                "{css}"
+            );
+        }
+    }
 
     #[test]
     fn css_inventory_handles_quoted_unquoted_and_nested_urls() {
@@ -222,7 +320,10 @@ mod tests {
     fn stylesheet_fragment_urls_do_not_require_selector_matching() {
         let mut resources = SvgResourceClosureBuilder::default();
         resources
-            .observe_stylesheet_urls(".optional{fill:url(#family-gradient)}")
+            .observe_css_urls(
+                ".optional{fill:url(#family-gradient)}",
+                CssReferenceScope::ConditionalStylesheet,
+            )
             .unwrap();
 
         let closure = resources.finish().unwrap();

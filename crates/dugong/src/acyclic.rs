@@ -3,32 +3,32 @@
 //! This mirrors Dagre's `acyclic.js`. Mermaid uses the default (DFS-based) variant by default,
 //! but can opt into the greedy strategy.
 
-use crate::graphlib::{EdgeKey, Graph};
-use crate::work::{ceil_log2, checked_add, checked_mul, checked_n_log_n};
+use crate::graphlib::{EdgeIx, EdgeName, Graph, NodeIx};
+use crate::work::{ceil_log2, checked_add, checked_mul, checked_n_log_n, try_vec_with_capacity};
 use crate::{EdgeLabel, GraphLabel, NodeLabel};
 use crate::{NoopWorkControl, WorkControl, WorkError};
-use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use rustc_hash::FxHashMap as HashMap;
 
 #[derive(Debug, Default)]
 struct ReverseNameGen {
-    next_by_endpoints: HashMap<(String, String), usize>,
+    next_by_endpoints: HashMap<(NodeIx, NodeIx), usize>,
 }
 
 impl ReverseNameGen {
     fn next(
         &mut self,
         g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
-        v: &str,
-        w: &str,
-    ) -> Result<String, WorkError> {
-        let endpoints = (v.to_string(), w.to_string());
+        v: NodeIx,
+        w: NodeIx,
+    ) -> Result<EdgeName, WorkError> {
+        let endpoints = (v, w);
         let mut next = self.next_by_endpoints.get(&endpoints).copied().unwrap_or(1);
         loop {
             let candidate = format!("rev{next}");
-            if !g.has_edge(v, w, Some(&candidate)) {
+            if g.edge_ix_by_nodes(v, w, Some(&candidate)).is_none() {
                 self.next_by_endpoints
                     .insert(endpoints, checked_add(next, 1)?);
-                return Ok(candidate);
+                return Ok(candidate.into());
             }
             next = checked_add(next, 1)?;
         }
@@ -58,6 +58,9 @@ pub(crate) fn run_controlled(
             }
             lbl.weight.round() as i64
         })
+        .into_iter()
+        .filter_map(|edge| g.edge_ix(&edge.v, &edge.w, edge.name.as_deref()))
+        .collect()
     } else {
         let plan = dfs_work_plan(g)?;
         work_control.charge(plan.work_units)?;
@@ -66,22 +69,26 @@ pub(crate) fn run_controlled(
             // after the complete slot-backed rebuild has been admitted.
             g.prepare_adjacency_cache();
         }
-        dfs_fas(g)
+        dfs_fas(g)?
     };
 
     let mut reverse_names = ReverseNameGen::default();
-    for e in fas.into_iter().filter(|e| e.v != e.w) {
-        let Some(label) = g.edge_by_key(&e).cloned() else {
+    for edge_ix in fas {
+        let Some((tail, head)) = g.edge_endpoints_by_ix(edge_ix) else {
             continue;
         };
-        let _ = g.remove_edge_key(&e);
-
-        let mut label = label;
-        label.forward_name = e.name.clone();
+        if tail == head {
+            continue;
+        }
+        let forward_name = g.edge_name_by_ix(edge_ix).map(|name| name.to_string());
+        let Some(mut label) = g.take_edge_by_ix(edge_ix) else {
+            continue;
+        };
+        label.forward_name = forward_name;
         label.reversed = true;
 
-        let name = reverse_names.next(g, &e.w, &e.v)?;
-        g.set_edge_named(e.w, e.v, Some(name), Some(label));
+        let name = reverse_names.next(g, head, tail)?;
+        g.set_edge_by_ix(head, tail, Some(name), label);
     }
     Ok(())
 }
@@ -111,7 +118,12 @@ fn dfs_work_plan(g: &Graph<NodeLabel, EdgeLabel, GraphLabel>) -> Result<DfsWorkP
     };
     let work_units = checked_add(
         checked_add(g.node_order_slot_count(), checked_mul(g.edge_count(), 2)?)?,
-        cold_csr_work,
+        if prepare_adjacency_cache {
+            cold_csr_work
+        } else {
+            g.node_slot_count()
+                .saturating_sub(g.node_order_slot_count())
+        },
     )?;
     Ok(DfsWorkPlan {
         work_units,
@@ -140,112 +152,95 @@ fn greedy_work_units(g: &Graph<NodeLabel, EdgeLabel, GraphLabel>) -> Result<usiz
 }
 
 pub fn undo(g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>) {
-    let edge_keys = g.edge_keys();
-    for e in edge_keys {
-        let Some(label) = g.edge_by_key(&e).cloned() else {
+    let reversed: Vec<_> = g
+        .edge_slots()
+        .filter_map(|(ix, _, _, label)| label.reversed.then_some(ix))
+        .collect();
+    for edge_ix in reversed {
+        let Some((tail, head)) = g.edge_endpoints_by_ix(edge_ix) else {
             continue;
         };
-        if !label.reversed {
+        if !g
+            .edge_label_by_ix(edge_ix)
+            .is_some_and(|label| label.reversed)
+        {
             continue;
         }
-        let _ = g.remove_edge_key(&e);
-
-        let mut label = label;
+        let Some(mut label) = g.take_edge_by_ix(edge_ix) else {
+            continue;
+        };
         let forward_name = label.forward_name.take();
         label.reversed = false;
         label.points.reverse();
-        g.set_edge_named(e.w, e.v, forward_name, Some(label));
+        g.set_edge_by_ix(head, tail, forward_name.map(Into::into), label);
     }
 }
 
-fn dfs_fas(g: &Graph<NodeLabel, EdgeLabel, GraphLabel>) -> Vec<EdgeKey> {
+fn dfs_fas(g: &Graph<NodeLabel, EdgeLabel, GraphLabel>) -> Result<Vec<EdgeIx>, WorkError> {
     // Ported from `dagre-d3-es 7.0.14`, the Dagre companion pinned by Mermaid 11.16.0.
-    let mut fas: Vec<EdgeKey> = Vec::new();
-    let mut stack: HashSet<String> = HashSet::default();
-    let mut visited: HashSet<String> = HashSet::default();
+    #[derive(Clone, Copy)]
+    enum Color {
+        Unseen,
+        Active,
+        Complete,
+    }
 
     struct DfsFrame {
-        v: String,
-        edges: Vec<EdgeKey>,
+        node: NodeIx,
         next_edge: usize,
     }
 
-    fn push_frame(
-        g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
-        v: String,
-        visited: &mut HashSet<String>,
-        stack: &mut HashSet<String>,
-        frames: &mut Vec<DfsFrame>,
-    ) {
-        visited.insert(v.clone());
-        stack.insert(v.clone());
+    let mut colors = try_vec_with_capacity(g.node_slot_count())?;
+    colors.resize(g.node_slot_count(), Color::Unseen);
+    let mut frames = Vec::new();
+    let mut fas = Vec::new();
+    for root in g.node_indices_in_object_key_order() {
+        if !matches!(colors[root], Color::Unseen) {
+            continue;
+        }
+        colors[root] = Color::Active;
         frames.push(DfsFrame {
-            edges: g.out_edges(&v, None),
-            v,
+            node: root,
             next_edge: 0,
         });
-    }
-
-    fn dfs_iterative(
-        g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
-        root: &str,
-        visited: &mut HashSet<String>,
-        stack: &mut HashSet<String>,
-        fas: &mut Vec<EdgeKey>,
-    ) {
-        if visited.contains(root) {
-            return;
-        }
-
-        let mut frames: Vec<DfsFrame> = Vec::new();
-        push_frame(g, root.to_string(), visited, stack, &mut frames);
-
-        while !frames.is_empty() {
-            let next = {
-                let frame = match frames.last_mut() {
-                    Some(frame) => frame,
-                    None => break,
-                };
-                if frame.next_edge < frame.edges.len() {
-                    let edge = frame.edges[frame.next_edge].clone();
-                    frame.next_edge += 1;
-                    Some(edge)
-                } else {
-                    None
+        while let Some(frame) = frames.last_mut() {
+            let edge = if g.is_directed() {
+                g.out_edge_slot_at(frame.node, frame.next_edge)
+            } else {
+                g.undirected_edge_slot_at(frame.node, frame.next_edge)
+            };
+            let Some((edge_ix, (tail, head))) =
+                edge.and_then(|ix| g.edge_endpoints_by_ix(ix).map(|ends| (ix, ends)))
+            else {
+                colors[frame.node] = Color::Complete;
+                frames.pop();
+                continue;
+            };
+            frame.next_edge += 1;
+            if tail == head {
+                continue;
+            }
+            match colors[head] {
+                Color::Active => fas.push(edge_ix),
+                Color::Unseen => {
+                    colors[head] = Color::Active;
+                    frames.push(DfsFrame {
+                        node: head,
+                        next_edge: 0,
+                    });
                 }
-            };
-
-            let Some(e) = next else {
-                let Some(frame) = frames.pop() else {
-                    break;
-                };
-                stack.remove(&frame.v);
-                continue;
-            };
-
-            if e.v == e.w {
-                continue;
-            }
-            if stack.contains(&e.w) {
-                fas.push(e);
-            } else if !visited.contains(&e.w) {
-                push_frame(g, e.w.clone(), visited, stack, &mut frames);
+                Color::Complete => {}
             }
         }
     }
 
-    // Dagre's `dfsFAS` iterates nodes in pinned Graphlib `g.nodes()` order. Graphlib delegates to
-    // JavaScript object-key enumeration, so array-index IDs precede ordinary creation-order IDs.
-    for v in g.nodes() {
-        dfs_iterative(g, v, &mut visited, &mut stack, &mut fas);
-    }
-    fas
+    Ok(fas)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graphlib::GraphOptions;
+    use crate::graphlib::{EdgeKey, GraphOptions};
 
     struct RecordingWorkControl {
         used: usize,
@@ -365,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn dfs_precharges_cold_csr_node_slots_but_not_warm_tombstones() {
+    fn dfs_precharges_dense_colors_even_with_a_warm_sparse_cache() {
         let dense = cycle_graph_with_numeric_nodes(false);
         let sparse = cycle_graph_with_numeric_nodes(true);
         assert_eq!(sparse.node_slot_count(), dense.node_slot_count() + 1);
@@ -383,11 +378,11 @@ mod tests {
         sparse.prepare_adjacency_cache();
         let dense_warm = dfs_work_plan(&dense).unwrap();
         let sparse_warm = dfs_work_plan(&sparse).unwrap();
-        assert_eq!(sparse_warm.work_units, dense_warm.work_units);
+        assert_eq!(sparse_warm.work_units, dense_warm.work_units + 1);
 
         let (dense_work, dense_edges) = run_and_measure(dense);
         let (sparse_work, sparse_edges) = run_and_measure(sparse);
-        assert_eq!(sparse_work, dense_work);
+        assert_eq!(sparse_work, dense_work + 1);
         assert_eq!(sparse_edges, dense_edges);
     }
 

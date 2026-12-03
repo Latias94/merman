@@ -26,7 +26,16 @@ pub(in crate::svg) fn missing_section_points(
         merman_render_core::LayoutPoint { x: end.x, y: end.y },
     ];
     let mut clipped = Vec::new();
-    sanitize_flowchart_elk_points(ctx, edge, origin_x, origin_y, &centers, false, &mut clipped);
+    sanitize_flowchart_elk_points(
+        ctx,
+        edge,
+        origin_x,
+        origin_y,
+        &centers,
+        false,
+        &mut Vec::new(),
+        &mut clipped,
+    );
     Some(clipped)
 }
 
@@ -56,9 +65,10 @@ pub(in crate::svg) fn apply_flowchart_elk_endpoint_cutter(
     origin_x: f64,
     origin_y: f64,
     base_points: &[merman_render_core::LayoutPoint],
+    input: &mut Vec<merman_render_core::LayoutPoint>,
     out: &mut Vec<merman_render_core::LayoutPoint>,
 ) {
-    sanitize_flowchart_elk_points(ctx, edge, origin_x, origin_y, base_points, true, out);
+    sanitize_flowchart_elk_points(ctx, edge, origin_x, origin_y, base_points, true, input, out);
 }
 
 // Adapt family-owned outlines to the shared source port; no provider points are mutated.
@@ -70,19 +80,20 @@ fn sanitize_flowchart_elk_points(
     origin_y: f64,
     base_points: &[merman_render_core::LayoutPoint],
     has_section: bool,
+    input: &mut Vec<merman_render_core::LayoutPoint>,
     out: &mut Vec<merman_render_core::LayoutPoint>,
 ) {
     use merman_render_core::elk_edge_geometry::{self as geometry, Outline, Shape};
-    out.clear();
-    out.extend_from_slice(base_points);
-    let Some(start_bounds) = boundary_for_node(ctx, &edge.from, origin_x, origin_y) else {
-        return;
-    };
-    let Some(end_bounds) = boundary_for_node(ctx, &edge.to, origin_x, origin_y) else {
+    let (Some(start_bounds), Some(end_bounds)) = (
+        boundary_for_node(ctx, &edge.from, origin_x, origin_y),
+        boundary_for_node(ctx, &edge.to, origin_x, origin_y),
+    ) else {
+        out.clear();
+        out.extend_from_slice(base_points);
         return;
     };
     let layout_node = |id: &str, bounds: &BoundaryNode| merman_render_core::LayoutNode {
-        id: id.to_owned(),
+        id: String::new(),
         x: bounds.x,
         y: bounds.y,
         width: bounds.width,
@@ -117,7 +128,7 @@ fn sanitize_flowchart_elk_points(
         outline: Outline::Rect,
         intersection: Some(&end_intersection),
     };
-    let mut input = Vec::with_capacity(base_points.len() + 2);
+    input.clear();
     if has_section && start_shape != Some("rect33") {
         input.push(merman_render_core::LayoutPoint {
             x: start_bounds.x,
@@ -131,7 +142,7 @@ fn sanitize_flowchart_elk_points(
             y: end_bounds.y,
         });
     }
-    *out = geometry::sanitize(&input, start, end);
+    geometry::sanitize_into(input, start, end, out);
     if has_section {
         adjust_marker_segments(out, start, end, edge.edge_type.as_deref());
     }

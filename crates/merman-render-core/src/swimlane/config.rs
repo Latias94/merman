@@ -1,7 +1,5 @@
+use crate::config::{ConfigLookup, config_bool, value_at};
 use merman_model::presentation::PresentationConfig;
-use serde_json::Value;
-
-use crate::config::{config_bool, value_at};
 
 pub const DEFAULT_LANE_ID: &str = "__swimlane_default__";
 pub const DEFAULT_LANE_PADDING: f64 = 20.0;
@@ -38,7 +36,7 @@ pub struct SwimlaneConfig {
     pub automatic_lane_ordering: bool,
 }
 
-fn number_at(root: &Value, path: &[&str]) -> Option<f64> {
+fn number_at(root: &(impl ConfigLookup + ?Sized), path: &[&str]) -> Option<f64> {
     let value = value_at(root, path)?;
     value
         .as_f64()
@@ -52,14 +50,13 @@ impl SwimlaneConfig {
     }
 
     pub fn from_config_with_spacing_provenance(config: &PresentationConfig) -> (Self, [bool; 2]) {
-        let root = config.as_value();
         // Mermaid reads Flowchart's 50/50 defaults from the merged config and keeps zero.
         let [(node_gap, node_explicit), (layer_gap, layer_explicit)] = [
             ("nodeSpacing", "flowchart.nodeSpacing", 40.0),
             ("rankSpacing", "flowchart.rankSpacing", 100.0),
         ]
         .map(|(key, path, fallback)| {
-            let gap = number_at(root, &["flowchart", key]);
+            let gap = number_at(config, &["flowchart", key]);
             (
                 gap.unwrap_or(fallback),
                 gap.is_some() && config.explicit_config_owns_path(path),
@@ -69,15 +66,18 @@ impl SwimlaneConfig {
             Self {
                 node_gap,
                 layer_gap,
-                ignore_cross_lane_edges: config_bool(root, &["swimlane", "ignoreCrossLaneEdges"])
+                ignore_cross_lane_edges: config_bool(config, &["swimlane", "ignoreCrossLaneEdges"])
                     .unwrap_or(true),
                 optimize_ranks_by_crossings: config_bool(
-                    root,
+                    config,
                     &["swimlane", "optimizeRanksByCrossings"],
                 )
                 .unwrap_or(true),
-                automatic_lane_ordering: config_bool(root, &["swimlane", "automaticLaneOrdering"])
-                    .unwrap_or(false),
+                automatic_lane_ordering: config_bool(
+                    config,
+                    &["swimlane", "automaticLaneOrdering"],
+                )
+                .unwrap_or(false),
             },
             [node_explicit, layer_explicit],
         )

@@ -33,7 +33,7 @@ use self::barycenter_work::{
     barycenter_snapshot_work, barycenter_sweep_scan_work, charge_barycenter_work,
     single_graph_barycenter_sweep_work,
 };
-use self::forster_constraints::resolve_forster_constraints;
+use self::forster_constraints::ForsterConstraints;
 use self::greedy_switch::GreedySwitchHeuristic;
 use self::port_distributor::{BarycenterPortDistributor, PortDistributorKind};
 
@@ -50,13 +50,14 @@ mod scoring_semantics_tests;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct GraphPath(Vec<usize>);
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct HierarchyGraphInfo {
     path: GraphPath,
     current_node_order: Vec<Vec<usize>>,
     currently_best_node_and_port_order: Option<SweepCopy>,
     best_node_and_port_order: Option<SweepCopy>,
     barycenter_heuristic: Option<BarycenterHeuristic>,
+    greedy_heuristic: Option<GreedySwitchHeuristic>,
     random: JavaRandom,
     child_paths: Vec<GraphPath>,
     parent_path: Option<GraphPath>,
@@ -136,15 +137,18 @@ impl HierarchyGraphInfo {
             BarycenterHeuristic::new(
                 graph,
                 random.clone(),
-                BarycenterPortDistributor::new(port_distributor_kind, &current_node_order),
+                BarycenterPortDistributor::new(port_distributor_kind, graph, &current_node_order),
             )
         });
+        let greedy_heuristic = (cross_min_type != CrossMinType::Barycenter)
+            .then(|| GreedySwitchHeuristic::new(graph, cross_min_type));
         Self {
             path,
             current_node_order,
             currently_best_node_and_port_order: None,
             best_node_and_port_order: None,
             barycenter_heuristic,
+            greedy_heuristic,
             random,
             child_paths: Vec::new(),
             parent_path: None,
@@ -190,6 +194,8 @@ struct HierarchySweep {
     infos: Vec<HierarchyGraphInfo>,
     index_by_path: HashMap<GraphPath, usize>,
     changed: HashSet<usize>,
+    crossings_counter: CrossingsCounter,
+    crossings_stack: Vec<usize>,
     random: JavaRandom,
     random_seed: i64,
     cross_min_type: CrossMinType,
@@ -238,7 +244,7 @@ fn create_port_distributor_kind(
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct BarycenterState {
     summed_weight: f64,
     degree: usize,
@@ -312,6 +318,8 @@ impl HierarchySweep {
             infos: Vec::new(),
             index_by_path: HashMap::new(),
             changed: HashSet::new(),
+            crossings_counter: CrossingsCounter::new(),
+            crossings_stack: Vec::new(),
             random,
             random_seed,
             cross_min_type,
@@ -481,21 +489,9 @@ impl HierarchySweep {
     fn minimize_no_counter(&mut self, root: &mut LGraph, info_index: usize) {
         let mut is_forward_sweep = self.random.next_bool();
         loop {
-            let mut heuristic = GreedySwitchHeuristic::new(self.cross_min_type);
-            let mut improved = {
-                let graph = graph_at_path(root, &self.infos[info_index].path);
-                heuristic.set_first_layer_order(
-                    graph,
-                    &mut self.infos[info_index].current_node_order,
-                    is_forward_sweep,
-                )
-            };
-            improved |= self.sweep_reducing_crossings_greedy(
-                root,
-                info_index,
-                &mut heuristic,
-                is_forward_sweep,
-            );
+            let mut improved =
+                self.set_first_layer_order_greedy(root, info_index, is_forward_sweep);
+            improved |= self.sweep_reducing_crossings_greedy(root, info_index, is_forward_sweep);
             if !improved {
                 break;
             }
@@ -506,21 +502,8 @@ impl HierarchySweep {
 
     fn minimize_with_counter(&mut self, root: &mut LGraph, info_index: usize) -> usize {
         let mut is_forward_sweep = self.random.next_bool();
-        {
-            let graph = graph_at_path(root, &self.infos[info_index].path);
-            let mut heuristic = GreedySwitchHeuristic::new(self.cross_min_type);
-            heuristic.set_first_layer_order(
-                graph,
-                &mut self.infos[info_index].current_node_order,
-                is_forward_sweep,
-            );
-            self.sweep_reducing_crossings_greedy(
-                root,
-                info_index,
-                &mut heuristic,
-                is_forward_sweep,
-            );
-        }
+        self.set_first_layer_order_greedy(root, info_index, is_forward_sweep);
+        self.sweep_reducing_crossings_greedy(root, info_index, is_forward_sweep);
 
         let mut crossings_in_graph = self.count_current_number_of_crossings(root, info_index);
         loop {
@@ -531,13 +514,7 @@ impl HierarchySweep {
 
             is_forward_sweep = !is_forward_sweep;
             let old_number_of_crossings = crossings_in_graph;
-            let mut heuristic = GreedySwitchHeuristic::new(self.cross_min_type);
-            self.sweep_reducing_crossings_greedy(
-                root,
-                info_index,
-                &mut heuristic,
-                is_forward_sweep,
-            );
+            self.sweep_reducing_crossings_greedy(root, info_index, is_forward_sweep);
             crossings_in_graph = self.count_current_number_of_crossings(root, info_index);
             if old_number_of_crossings <= crossings_in_graph {
                 return old_number_of_crossings;
@@ -740,10 +717,13 @@ impl HierarchySweep {
             );
         });
 
-        let first_layer =
-            self.infos[info_index].current_node_order[first_index(forward, length)].clone();
-        let mut improved =
-            self.sweep_in_hierarchical_nodes(root, info_index, &first_layer, forward, first_sweep);
+        let mut improved = self.sweep_in_hierarchical_nodes(
+            root,
+            info_index,
+            first_index(forward, length),
+            forward,
+            first_sweep,
+        );
         let mut index = first_free(forward, length);
         while is_not_end(length, index, forward) {
             let free_layer_index = index as usize;
@@ -753,7 +733,6 @@ impl HierarchySweep {
                 root,
                 info_index,
                 |heuristic, graph, order| -> Result<_, WorkError> {
-                    let graph_id = graph.id.clone();
                     let before = if should_debug {
                         Some(debug_barycenter_layer(
                             graph,
@@ -789,7 +768,7 @@ impl HierarchySweep {
                     Ok(before
                         .zip(after)
                         .map(|(before, after)| HierarchySweepLayerDebug {
-                            graph_id,
+                            graph_id: graph.id.clone(),
                             layer_index: free_layer_index,
                             forward,
                             is_first_sweep: first_sweep,
@@ -808,9 +787,13 @@ impl HierarchySweep {
             {
                 trace.layer_sweeps.push(layer_debug);
             }
-            let layer = self.infos[info_index].current_node_order[free_layer_index].clone();
-            improved |=
-                self.sweep_in_hierarchical_nodes(root, info_index, &layer, forward, first_sweep);
+            improved |= self.sweep_in_hierarchical_nodes(
+                root,
+                info_index,
+                free_layer_index,
+                forward,
+                first_sweep,
+            );
             index = next_index(index, forward);
         }
 
@@ -818,11 +801,24 @@ impl HierarchySweep {
         Ok(improved)
     }
 
+    fn set_first_layer_order_greedy(
+        &mut self,
+        root: &LGraph,
+        info_index: usize,
+        forward: bool,
+    ) -> bool {
+        let info = &mut self.infos[info_index];
+        let graph = graph_at_path(root, &info.path);
+        info.greedy_heuristic
+            .as_mut()
+            .expect("greedy graph info should own a heuristic")
+            .set_first_layer_order(graph, &mut info.current_node_order, forward)
+    }
+
     fn sweep_reducing_crossings_greedy(
         &mut self,
         root: &mut LGraph,
         info_index: usize,
-        heuristic: &mut GreedySwitchHeuristic,
         forward: bool,
     ) -> bool {
         let length = self.infos[info_index].current_node_order.len();
@@ -830,24 +826,37 @@ impl HierarchySweep {
             return false;
         }
 
-        let first_layer =
-            self.infos[info_index].current_node_order[first_index(forward, length)].clone();
-        let mut improved =
-            self.sweep_in_hierarchical_nodes(root, info_index, &first_layer, forward, false);
+        let mut improved = self.sweep_in_hierarchical_nodes(
+            root,
+            info_index,
+            first_index(forward, length),
+            forward,
+            false,
+        );
         let mut index = first_free(forward, length);
         while is_not_end(length, index, forward) {
             let free_layer_index = index as usize;
             {
-                let graph = graph_at_path(root, &self.infos[info_index].path);
-                improved |= heuristic.minimize_crossings(
-                    graph,
-                    &mut self.infos[info_index].current_node_order,
-                    free_layer_index,
-                    forward,
-                );
+                let info = &mut self.infos[info_index];
+                let graph = graph_at_path(root, &info.path);
+                improved |= info
+                    .greedy_heuristic
+                    .as_mut()
+                    .expect("greedy graph info should own a heuristic")
+                    .minimize_crossings(
+                        graph,
+                        &mut info.current_node_order,
+                        free_layer_index,
+                        forward,
+                    );
             }
-            let layer = self.infos[info_index].current_node_order[free_layer_index].clone();
-            improved |= self.sweep_in_hierarchical_nodes(root, info_index, &layer, forward, false);
+            improved |= self.sweep_in_hierarchical_nodes(
+                root,
+                info_index,
+                free_layer_index,
+                forward,
+                false,
+            );
             index = next_index(index, forward);
         }
 
@@ -859,21 +868,25 @@ impl HierarchySweep {
         &mut self,
         root: &mut LGraph,
         parent_info_index: usize,
-        layer: &[usize],
+        layer_index: usize,
         forward: bool,
         first_sweep: bool,
     ) -> bool {
+        if self.infos[parent_info_index].child_paths.is_empty() {
+            return false;
+        }
         let mut improved = false;
-        for node in layer {
-            let Some(child_index) = self.child_info_for_parent_node(parent_info_index, *node)
-            else {
+        let node_count = self.infos[parent_info_index].current_node_order[layer_index].len();
+        for position in 0..node_count {
+            let node = self.infos[parent_info_index].current_node_order[layer_index][position];
+            let Some(child_index) = self.child_info_for_parent_node(parent_info_index, node) else {
                 continue;
             };
             if self.infos[child_index].use_bottom_up {
                 continue;
             }
             improved |=
-                self.sweep_in_hierarchical_node(root, child_index, *node, forward, first_sweep);
+                self.sweep_in_hierarchical_node(root, child_index, node, forward, first_sweep);
         }
         improved
     }
@@ -921,7 +934,6 @@ impl HierarchySweep {
                 );
                 self.infos[child_info_index].current_node_order[start_index] = sorted;
             } else {
-                let child_graph = graph_at_path(root, &self.infos[child_info_index].path);
                 match self.cross_min_type {
                     CrossMinType::Barycenter => {
                         self.with_barycenter_heuristic(
@@ -934,12 +946,7 @@ impl HierarchySweep {
                         .expect("the compound processor prepaid child model-order work");
                     }
                     CrossMinType::OneSidedGreedySwitch | CrossMinType::TwoSidedGreedySwitch => {
-                        let mut heuristic = GreedySwitchHeuristic::new(self.cross_min_type);
-                        heuristic.set_first_layer_order(
-                            child_graph,
-                            &mut self.infos[child_info_index].current_node_order,
-                            forward,
-                        );
+                        self.set_first_layer_order_greedy(root, child_info_index, forward);
                     }
                 }
             }
@@ -957,13 +964,7 @@ impl HierarchySweep {
                 )
                 .expect("the compound processor prepaid child sweep work"),
             CrossMinType::OneSidedGreedySwitch | CrossMinType::TwoSidedGreedySwitch => {
-                let mut heuristic = GreedySwitchHeuristic::new(self.cross_min_type);
-                self.sweep_reducing_crossings_greedy(
-                    root,
-                    child_info_index,
-                    &mut heuristic,
-                    forward,
-                )
+                self.sweep_reducing_crossings_greedy(root, child_info_index, forward)
             }
         };
         self.sort_ports_by_dummy_positions_in_last_layer(root, child_info_index, forward);
@@ -1047,11 +1048,11 @@ impl HierarchySweep {
         sweep: &SweepCopy,
         on_right_most_layer: bool,
     ) {
-        if sweep.node_order.is_empty() {
+        if sweep.layer_count() == 0 {
             return;
         }
-        let end_index = first_index(!on_right_most_layer, sweep.node_order.len());
-        let last_layer = sweep.node_order[end_index].clone();
+        let end_index = first_index(!on_right_most_layer, sweep.layer_count());
+        let last_layer = sweep.layer_nodes(end_index);
         if last_layer.is_empty() {
             return;
         }
@@ -1074,7 +1075,7 @@ impl HierarchySweep {
         let parent_order = parent_port_order_by_dummy_layer(
             child_graph,
             parent_graph,
-            &last_layer,
+            last_layer,
             parent_node_index,
             on_right_most_layer,
         );
@@ -1093,21 +1094,18 @@ impl HierarchySweep {
         info_index: usize,
         action: impl FnOnce(&mut BarycenterHeuristic, &mut LGraph, &mut [Vec<usize>]) -> R,
     ) -> R {
-        let path = self.infos[info_index].path.clone();
-        let mut heuristic = self.infos[info_index]
+        let random = self.barycenter_random(info_index);
+        let info = &mut self.infos[info_index];
+        let heuristic = info
             .barycenter_heuristic
-            .take()
+            .as_mut()
             .expect("barycenter graph info should own a heuristic");
-        heuristic.random = self.barycenter_random(info_index);
+        heuristic.random = random;
 
-        let result = {
-            let graph = graph_mut_at_path(root, &path);
-            let order = &mut self.infos[info_index].current_node_order;
-            action(&mut heuristic, graph, order)
-        };
-
-        self.set_barycenter_random(info_index, heuristic.random.clone());
-        self.infos[info_index].barycenter_heuristic = Some(heuristic);
+        let graph = graph_mut_at_path(root, &info.path);
+        let result = action(heuristic, graph, &mut info.current_node_order);
+        let random = heuristic.random.clone();
+        self.set_barycenter_random(info_index, random);
         result
     }
 
@@ -1130,19 +1128,20 @@ impl HierarchySweep {
         self.infos[info_index].random = random;
     }
 
-    fn count_current_number_of_crossings(&self, root: &LGraph, info_index: usize) -> usize {
+    fn count_current_number_of_crossings(&mut self, root: &LGraph, info_index: usize) -> usize {
         let mut total = 0usize;
-        let mut stack = vec![info_index];
-        while let Some(current) = stack.pop() {
+        self.crossings_stack.push(info_index);
+        while let Some(current) = self.crossings_stack.pop() {
             let info = &self.infos[current];
             let graph = graph_at_path(root, &info.path);
-            total += CrossingsCounter::new()
+            total += self
+                .crossings_counter
                 .count_all_crossings_in_order(graph, &info.current_node_order);
             for child_path in &info.child_paths {
                 if let Some(child_index) = self.index_by_path.get(child_path).copied()
                     && !self.infos[child_index].use_bottom_up
                 {
-                    stack.push(child_index);
+                    self.crossings_stack.push(child_index);
                 }
             }
         }
@@ -1154,7 +1153,7 @@ impl HierarchySweep {
     }
 
     fn count_current_crossing_score(
-        &self,
+        &mut self,
         root: &LGraph,
         info_index: usize,
         use_node_port_order_counter: bool,
@@ -1168,16 +1167,22 @@ impl HierarchySweep {
     }
 
     fn count_current_number_of_crossings_node_port_order(
-        &self,
+        &mut self,
         root: &LGraph,
         info_index: usize,
         work: &mut dyn WorkControl,
     ) -> Result<f64, WorkError> {
         let info = &self.infos[info_index];
         let graph = graph_at_path(root, &info.path);
-        let mut total = count_barycenter_crossing_score(graph, &info.current_node_order, work)?;
+        let mut total = count_barycenter_crossing_score(
+            &mut self.crossings_counter,
+            graph,
+            &info.current_node_order,
+            work,
+        )?;
 
-        for child_path in &info.child_paths {
+        for child in 0..info.child_paths.len() {
+            let child_path = &self.infos[info_index].child_paths[child];
             if let Some(child_index) = self.index_by_path.get(child_path).copied()
                 && !self.infos[child_index].use_bottom_up
             {
@@ -1189,16 +1194,14 @@ impl HierarchySweep {
     }
 
     fn set_currently_best_node_orders(&mut self, root: &LGraph) {
-        let changed = self.changed.iter().copied().collect::<Vec<_>>();
-        for index in changed {
+        for &index in &self.changed {
             let graph = graph_at_path(root, &self.infos[index].path);
             self.infos[index].set_currently_best_node_and_port_order(graph);
         }
     }
 
     fn save_all_node_orders_of_changed_graphs(&mut self, allowance: &BarycenterSweepAllowance<'_>) {
-        let changed = self.changed.iter().copied().collect::<Vec<_>>();
-        for index in changed {
+        for &index in &self.changed {
             let info = &mut self.infos[index];
             // The controlled single graph restores from the promoted slot. Its next
             // completed attempt captures a fresh current snapshot before promotion.
@@ -1354,13 +1357,14 @@ impl LayerSweepTypeDecider {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct BarycenterHeuristic {
-    states: HashMap<usize, BarycenterState>,
+    states: Vec<BarycenterState>,
     random: JavaRandom,
     port_distributor: BarycenterPortDistributor,
     force_node_model_order: bool,
     relations: ModelOrderRelations,
+    forster: ForsterConstraints,
 }
 
 impl BarycenterHeuristic {
@@ -1371,18 +1375,13 @@ impl BarycenterHeuristic {
         random: JavaRandom,
         port_distributor: BarycenterPortDistributor,
     ) -> Self {
-        let states = graph
-            .layers
-            .iter()
-            .flat_map(|layer| layer.nodes.iter().copied())
-            .map(|node| (node, BarycenterState::default()))
-            .collect();
         Self {
-            states,
+            states: vec![BarycenterState::default(); graph.layerless_nodes.len()],
             random,
             port_distributor,
             force_node_model_order: graph.options.force_node_model_order,
             relations: ModelOrderRelations::default(),
+            forster: ForsterConstraints::default(),
         }
     }
 
@@ -1458,11 +1457,11 @@ impl BarycenterHeuristic {
                 self.insertion_sort_by_model_order(graph, layer, model_order_work)?;
             } else {
                 layer.sort_by(|left, right| {
-                    let left = self.states.get(left).and_then(|state| state.barycenter);
-                    let right = self.states.get(right).and_then(|state| state.barycenter);
+                    let left = self.states[*left].barycenter;
+                    let right = self.states[*right].barycenter;
                     compare_barycenters(left, right)
                 });
-                resolve_forster_constraints(graph, layer, &mut self.states);
+                self.forster.resolve(graph, layer, &mut self.states);
             }
         }
         Ok(())
@@ -1531,8 +1530,8 @@ impl BarycenterHeuristic {
             }
         }
 
-        let first_barycenter = self.states.get(&first).and_then(|state| state.barycenter);
-        let second_barycenter = self.states.get(&second).and_then(|state| state.barycenter);
+        let first_barycenter = self.state(first).barycenter;
+        let second_barycenter = self.state(second).barycenter;
         let ordering = compare_barycenters(first_barycenter, second_barycenter);
         self.update_model_order_associations(first, second, ordering, work)?;
         Ok(ordering)
@@ -1606,7 +1605,7 @@ impl BarycenterHeuristic {
                 {
                     if fixed_port.node != node {
                         self.calculate_barycenter(graph, fixed_port.node, forward);
-                        let fixed_state = self.state(fixed_port.node).clone();
+                        let fixed_state = *self.state(fixed_port.node);
                         let state = self.state_mut(node);
                         state.degree += fixed_state.degree;
                         state.summed_weight += fixed_state.summed_weight;
@@ -1620,12 +1619,12 @@ impl BarycenterHeuristic {
             }
         }
 
-        for associate in graph.layerless_nodes[node].barycenter_associates.clone() {
+        for &associate in &graph.layerless_nodes[node].barycenter_associates {
             if graph.layerless_nodes[associate].layer_index
                 == graph.layerless_nodes[node].layer_index
             {
                 self.calculate_barycenter(graph, associate, forward);
-                let associate_state = self.state(associate).clone();
+                let associate_state = *self.state(associate);
                 let state = self.state_mut(node);
                 state.degree += associate_state.degree;
                 state.summed_weight += associate_state.summed_weight;
@@ -1680,13 +1679,11 @@ impl BarycenterHeuristic {
     }
 
     fn state(&self, node: usize) -> &BarycenterState {
-        self.states
-            .get(&node)
-            .expect("barycenter state initialized for every layered node")
+        &self.states[node]
     }
 
     fn state_mut(&mut self, node: usize) -> &mut BarycenterState {
-        self.states.entry(node).or_default()
+        &mut self.states[node]
     }
 }
 
@@ -1802,15 +1799,13 @@ pub(crate) fn minimize_single_graph_hierarchical_barycenter_with_work_control(
     let transfer = sweep.infos[0].best_sweep_with_port_remap(sweep.cross_min_type);
     let mut transfer_work = snapshot;
     if let Some((best, remap)) = transfer {
-        for (nodes, port_orders) in best.node_order.iter().zip(&best.port_orders) {
-            for (&node, keys) in nodes.iter().zip(port_orders) {
-                let lookup_work = super::port_order_lookup_work_units(graph, node, keys)?;
-                let reorder_work = match remap {
-                    Some(remap) => remap.node_work(graph, node, &reorder),
-                    None => reorder.node_work(graph, node),
-                }?;
-                transfer_work = checked_sum([transfer_work, lookup_work, reorder_work])?;
-            }
+        for (node, keys) in best.node_port_orders() {
+            let lookup_work = super::port_order_lookup_work_units(graph, node, keys)?;
+            let reorder_work = match remap {
+                Some(remap) => remap.node_work(graph, node, &reorder),
+                None => reorder.node_work(graph, node),
+            }?;
+            transfer_work = checked_sum([transfer_work, lookup_work, reorder_work])?;
         }
     }
     work.charge(transfer_work)?;
@@ -1871,7 +1866,7 @@ fn debug_barycenter_layer(
         .iter()
         .copied()
         .map(|node| {
-            let state = heuristic.states.get(&node).cloned().unwrap_or_default();
+            let state = heuristic.state(node);
             HierarchySweepNodeDebug {
                 node_id: graph.layerless_nodes[node].id.clone(),
                 node_index: node,
@@ -1906,6 +1901,7 @@ fn use_node_port_order_crossing_counter(graph: &LGraph) -> bool {
 }
 
 fn count_barycenter_crossing_score(
+    counter: &mut CrossingsCounter,
     graph: &LGraph,
     order: &[Vec<usize>],
     work: &mut dyn WorkControl,
@@ -1928,10 +1924,7 @@ fn count_barycenter_crossing_score(
             .consider_model_order_crossing_counter_port_influence
             * count_model_order_port_changes(graph, order, work)? as f64;
     }
-    Ok(
-        CrossingsCounter::new().count_all_crossings_in_order(graph, order) as f64
-            + model_order_influence,
-    )
+    Ok(counter.count_all_crossings_in_order(graph, order) as f64 + model_order_influence)
 }
 
 fn minimize_barycenter(
@@ -1959,25 +1952,32 @@ fn minimize_barycenter(
     let first_try_with_initial_order =
         graph.options.consider_model_order_strategy != OrderingStrategy::None;
 
+    charge_barycenter_work(work_control, scan_work)?;
+    let port_distributor =
+        BarycenterPortDistributor::new(distributor_kind, graph, &graph_info.current_node_order);
+    let mut heuristic = BarycenterHeuristic::new(graph, random, port_distributor);
+    let mut crossings_counter = CrossingsCounter::new();
     for run_index in 0..thoroughness {
-        charge_barycenter_work(work_control, scan_work)?;
-        let port_distributor =
-            BarycenterPortDistributor::new(distributor_kind, &graph_info.current_node_order);
-        let mut heuristic = BarycenterHeuristic::new(graph, random.clone(), port_distributor);
+        if run_index > 0 {
+            charge_barycenter_work(work_control, scan_work)?;
+            heuristic.states.fill(BarycenterState::default());
+            heuristic
+                .port_distributor
+                .reset(&graph_info.current_node_order);
+        }
         let crossings = minimize_crossings_with_counter(
             graph,
             &mut graph_info,
             &mut heuristic,
+            &mut crossings_counter,
             first_try_with_initial_order && run_index == 0,
             work_control,
             &reorder_work,
         )?;
-        random = heuristic.random;
-
         if crossings < best_crossings {
             best_crossings = crossings;
             charge_barycenter_work(work_control, scan_work)?;
-            if let Some(copy) = graph_info.currently_best_node_and_port_order.clone() {
+            if let Some(copy) = graph_info.currently_best_node_and_port_order.take() {
                 graph_info.set_best_node_and_port_order(copy);
             }
             if best_crossings == 0.0 {
@@ -1986,19 +1986,17 @@ fn minimize_barycenter(
         }
     }
 
-    graph.random = random;
-    let Some(best_sweep) = graph_info.get_best_sweep().cloned() else {
+    graph.random = heuristic.random;
+    let Some(best_sweep) = graph_info.get_best_sweep() else {
         return Ok(false);
     };
     let mut transfer_work = scan_work;
-    for (nodes, port_orders) in best_sweep.node_order.iter().zip(&best_sweep.port_orders) {
-        for (&node, keys) in nodes.iter().zip(port_orders) {
-            transfer_work = checked_sum([
-                transfer_work,
-                super::port_order_lookup_work_units(graph, node, keys)?,
-                reorder_work.node_work(graph, node)?,
-            ])?;
-        }
+    for (node, keys) in best_sweep.node_port_orders() {
+        transfer_work = checked_sum([
+            transfer_work,
+            super::port_order_lookup_work_units(graph, node, keys)?,
+            reorder_work.node_work(graph, node)?,
+        ])?;
     }
     charge_barycenter_work(work_control, transfer_work)?;
     Ok(best_sweep.transfer_node_and_port_orders_to_graph(graph, true))
@@ -2006,7 +2004,7 @@ fn minimize_barycenter(
 
 fn minimize_two_sided_greedy_switch(graph: &mut LGraph) -> bool {
     let mut graph_info = GraphInfoHolder::new(graph);
-    let mut heuristic = GreedySwitchHeuristic::new(CrossMinType::TwoSidedGreedySwitch);
+    let mut heuristic = GreedySwitchHeuristic::new(graph, CrossMinType::TwoSidedGreedySwitch);
     let mut is_forward_sweep = graph.random.next_bool();
 
     loop {
@@ -2029,7 +2027,7 @@ fn minimize_two_sided_greedy_switch(graph: &mut LGraph) -> bool {
 
     graph_info.set_currently_best_node_and_port_order(graph);
 
-    let Some(best_sweep) = graph_info.get_best_sweep().cloned() else {
+    let Some(best_sweep) = graph_info.get_best_sweep() else {
         return false;
     };
     best_sweep.transfer_node_and_port_orders_to_graph(graph, true)
@@ -2037,14 +2035,15 @@ fn minimize_two_sided_greedy_switch(graph: &mut LGraph) -> bool {
 
 fn minimize_one_sided_greedy_switch(graph: &mut LGraph) -> bool {
     let mut graph_info = GraphInfoHolder::new(graph);
-    let mut heuristic = GreedySwitchHeuristic::new(CrossMinType::OneSidedGreedySwitch);
+    let mut heuristic = GreedySwitchHeuristic::new(graph, CrossMinType::OneSidedGreedySwitch);
+    let mut crossings_counter = CrossingsCounter::new();
     let mut is_forward_sweep = graph.random.next_bool();
 
     heuristic.set_first_layer_order(graph, &mut graph_info.current_node_order, is_forward_sweep);
     sweep_reducing_crossings_greedy(graph, &mut graph_info, &mut heuristic, is_forward_sweep);
 
     let mut crossings_in_graph =
-        CrossingsCounter::new().count_all_crossings_in_order(graph, &graph_info.current_node_order);
+        crossings_counter.count_all_crossings_in_order(graph, &graph_info.current_node_order);
     loop {
         graph_info.set_currently_best_node_and_port_order(graph);
         if crossings_in_graph == 0 {
@@ -2054,14 +2053,14 @@ fn minimize_one_sided_greedy_switch(graph: &mut LGraph) -> bool {
         is_forward_sweep = !is_forward_sweep;
         let old_number_of_crossings = crossings_in_graph;
         sweep_reducing_crossings_greedy(graph, &mut graph_info, &mut heuristic, is_forward_sweep);
-        crossings_in_graph = CrossingsCounter::new()
-            .count_all_crossings_in_order(graph, &graph_info.current_node_order);
+        crossings_in_graph =
+            crossings_counter.count_all_crossings_in_order(graph, &graph_info.current_node_order);
         if old_number_of_crossings <= crossings_in_graph {
             break;
         }
     }
 
-    let Some(best_sweep) = graph_info.get_best_sweep().cloned() else {
+    let Some(best_sweep) = graph_info.get_best_sweep() else {
         return false;
     };
     best_sweep.transfer_node_and_port_orders_to_graph(graph, true)
@@ -2071,6 +2070,7 @@ fn minimize_crossings_with_counter(
     graph: &mut LGraph,
     graph_info: &mut GraphInfoHolder,
     heuristic: &mut BarycenterHeuristic,
+    crossings_counter: &mut CrossingsCounter,
     first_try_with_initial_order: bool,
     work_control: &mut dyn WorkControl,
     reorder_work: &ReorderNodePortsWorkContext,
@@ -2079,8 +2079,12 @@ fn minimize_crossings_with_counter(
 
     let count_work = barycenter_crossing_count_work(graph)?;
     charge_barycenter_work(work_control, count_work)?;
-    let initial_crossings =
-        count_barycenter_crossing_score(graph, &graph_info.current_node_order, work_control)?;
+    let initial_crossings = count_barycenter_crossing_score(
+        crossings_counter,
+        graph,
+        &graph_info.current_node_order,
+        work_control,
+    )?;
     if initial_crossings == 0.0 && first_try_with_initial_order {
         charge_barycenter_work(work_control, barycenter_scan_work(graph)?)?;
         graph_info.set_currently_best_node_and_port_order(graph);
@@ -2119,8 +2123,12 @@ fn minimize_crossings_with_counter(
     )?;
 
     charge_barycenter_work(work_control, count_work)?;
-    let mut crossings_in_graph =
-        count_barycenter_crossing_score(graph, &graph_info.current_node_order, work_control)?;
+    let mut crossings_in_graph = count_barycenter_crossing_score(
+        crossings_counter,
+        graph,
+        &graph_info.current_node_order,
+        work_control,
+    )?;
     loop {
         charge_barycenter_work(work_control, barycenter_scan_work(graph)?)?;
         graph_info.set_currently_best_node_and_port_order(graph);
@@ -2140,8 +2148,12 @@ fn minimize_crossings_with_counter(
             reorder_work,
         )?;
         charge_barycenter_work(work_control, count_work)?;
-        crossings_in_graph =
-            count_barycenter_crossing_score(graph, &graph_info.current_node_order, work_control)?;
+        crossings_in_graph = count_barycenter_crossing_score(
+            crossings_counter,
+            graph,
+            &graph_info.current_node_order,
+            work_control,
+        )?;
         if old_number_of_crossings <= crossings_in_graph {
             return Ok(old_number_of_crossings);
         }
@@ -2259,27 +2271,24 @@ fn is_north_south_node(graph: &LGraph, node: usize) -> bool {
     graph.layerless_nodes[node].kind == LNodeKind::NorthSouthPort
 }
 
-fn connected_ports_for_sweep(graph: &LGraph, port: PortRef, forward: bool) -> Vec<PortRef> {
+fn connected_ports_for_sweep(
+    graph: &LGraph,
+    port: PortRef,
+    forward: bool,
+) -> impl Iterator<Item = PortRef> + '_ {
+    let port = &graph.layerless_nodes[port.node].ports[port.port];
     let edge_indices = if forward {
-        graph.layerless_nodes[port.node].ports[port.port]
-            .incoming_edges
-            .as_slice()
+        &port.incoming_edges
     } else {
-        graph.layerless_nodes[port.node].ports[port.port]
-            .outgoing_edges
-            .as_slice()
+        &port.outgoing_edges
     };
 
-    edge_indices
-        .iter()
-        .filter_map(|edge| {
-            if forward {
-                graph.edges.get(*edge).map(|edge| edge.source)
-            } else {
-                graph.edges.get(*edge).map(|edge| edge.target)
-            }
-        })
-        .collect()
+    edge_indices.iter().filter_map(move |index| {
+        graph
+            .edges
+            .get(*index)
+            .map(|edge| if forward { edge.source } else { edge.target })
+    })
 }
 
 fn graph_at_path<'a>(mut graph: &'a LGraph, path: &GraphPath) -> &'a LGraph {

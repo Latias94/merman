@@ -1,7 +1,6 @@
 use super::common::*;
 use crate::Result;
 use crate::swimlane::config::ROUTE_TOUCH_TOLERANCE;
-use crate::swimlane::direction::geometry::routes_touch_at_bend;
 use crate::swimlane::direction::{LayoutWorkBudget, unordered_pair_count};
 use indexmap::{IndexMap, IndexSet};
 
@@ -39,7 +38,6 @@ impl OutsideTracks {
 struct CrossingPair {
     first: usize,
     second: usize,
-    count: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -48,15 +46,25 @@ struct CrossingSnapshot {
     pairs: Vec<CrossingPair>,
     edge_set: IndexSet<usize>,
     edges: Vec<usize>,
+    base_segments: Vec<Vec<OrthogonalSegment>>,
+    crossings_by_edge: Vec<usize>,
 }
 
 #[derive(Debug, Clone)]
 struct PairCandidate {
     path: Vec<LayoutPoint>,
     segments: Vec<OrthogonalSegment>,
-    shared_track_conflicts: IndexSet<usize>,
+    shared_track_conflicts: ConflictSummary,
+    replacement_affected: usize,
     total_bends: usize,
     length: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ConflictSummary {
+    None,
+    Single(usize),
+    Multiple,
 }
 
 #[derive(Debug, Clone)]
@@ -66,8 +74,8 @@ struct PairOption {
 }
 
 #[derive(Debug, Clone)]
-struct PairReplacementScore {
-    replacements: ReplacementMap,
+struct PairReplacementScore<'a> {
+    paths: Option<[(usize, &'a [LayoutPoint]); 2]>,
     crossings: usize,
     bends: usize,
     length: f64,
@@ -76,8 +84,6 @@ struct PairReplacementScore {
 struct PairCandidateSearch<'a> {
     edges: &'a [WorkingEdge],
     current: &'a CrossingSnapshot,
-    base_segments: &'a IndexMap<usize, Vec<OrthogonalSegment>>,
-    crossing_count_by_edge: &'a IndexMap<usize, usize>,
     node_info_by_id: &'a IndexMap<String, NodeBoundsInfo>,
     real_node_rects: &'a [RectEntry],
     outside: OutsideTracks,
@@ -90,7 +96,6 @@ struct PairScoringContext<'a> {
     current_length: f64,
     base_bends: &'a IndexMap<usize, usize>,
     base_lengths: &'a IndexMap<usize, f64>,
-    base_segments: &'a IndexMap<usize, Vec<OrthogonalSegment>>,
 }
 
 fn outside_tracks(node_info_by_id: &IndexMap<String, NodeBoundsInfo>) -> Option<OutsideTracks> {
@@ -118,38 +123,36 @@ fn outside_tracks(node_info_by_id: &IndexMap<String, NodeBoundsInfo>) -> Option<
     })
 }
 
-fn outward_tracks_for_side(side: RectSide, outside: OutsideTracks) -> Vec<f64> {
+fn outward_tracks_for_side(
+    side: RectSide,
+    outside: OutsideTracks,
+) -> [f64; EXTRA_CHANNEL_COUNT + 1] {
     let outward = if matches!(side, RectSide::Left | RectSide::Top) {
         -1.0
     } else {
         1.0
     };
-    (0..=EXTRA_CHANNEL_COUNT)
-        .map(|channel| outside.for_side(side) + outward * ANCHOR * channel as f64)
-        .collect()
+    std::array::from_fn(|channel| outside.for_side(side) + outward * ANCHOR * channel as f64)
 }
 
-fn crossing_snapshot(edges: &[WorkingEdge], replacements: &ReplacementMap) -> CrossingSnapshot {
+fn crossing_snapshot(edges: &[WorkingEdge]) -> CrossingSnapshot {
+    let base_segments = segments_by_edge(edges);
     let mut count = 0;
     let mut pairs = Vec::new();
     let mut edge_set = IndexSet::new();
     let mut edge_order = Vec::new();
-    for first in 0..edges.len() {
-        let first_points = points_for(edges, first, replacements);
-        for second in first + 1..edges.len() {
-            let pair_count = crossing_count_between_paths(
-                &first_points,
-                &points_for(edges, second, replacements),
-            );
+    let mut crossings_by_edge = vec![0; edges.len()];
+    for (first, first_segments) in base_segments.iter().enumerate() {
+        for (offset, second_segments) in base_segments[first + 1..].iter().enumerate() {
+            let second = first + 1 + offset;
+            let pair_count = crossing_count_between_segments(first_segments, second_segments);
             if pair_count == 0 {
                 continue;
             }
             count += pair_count;
-            pairs.push(CrossingPair {
-                first,
-                second,
-                count: pair_count,
-            });
+            crossings_by_edge[first] += pair_count;
+            crossings_by_edge[second] += pair_count;
+            pairs.push(CrossingPair { first, second });
             if edge_set.insert(first) {
                 edge_order.push(first);
             }
@@ -164,32 +167,26 @@ fn crossing_snapshot(edges: &[WorkingEdge], replacements: &ReplacementMap) -> Cr
         pairs,
         edge_set,
         edges: edge_order,
+        base_segments,
+        crossings_by_edge,
     }
 }
 
 fn crossing_count_with_replaced_edge(
-    edges: &[WorkingEdge],
     current: &CrossingSnapshot,
     edge_index: usize,
-    candidate: &[LayoutPoint],
+    candidate_segments: &[OrthogonalSegment],
 ) -> usize {
-    let current_affected: usize = current
-        .pairs
-        .iter()
-        .filter(|pair| pair.first == edge_index || pair.second == edge_index)
-        .map(|pair| pair.count)
-        .sum();
-    let candidate_segments = segments_for(&dedupe_consecutive_points(candidate, EPSILON));
+    let current_affected = current.crossings_by_edge[edge_index];
     let mut replacement_affected = 0;
-    for (other_index, other) in edges.iter().enumerate() {
+    for (other_index, other_segments) in current.base_segments.iter().enumerate() {
         if other_index == edge_index {
             continue;
         }
-        let other_segments = segments_for(&dedupe_consecutive_points(&other.points, EPSILON));
         replacement_affected += if other_index < edge_index {
-            crossing_count_between_segments(&other_segments, &candidate_segments)
+            crossing_count_between_segments(other_segments, candidate_segments)
         } else {
-            crossing_count_between_segments(&candidate_segments, &other_segments)
+            crossing_count_between_segments(candidate_segments, other_segments)
         };
     }
     current.count - current_affected + replacement_affected
@@ -263,45 +260,34 @@ fn pair_search_groups(
     Ok(groups)
 }
 
-fn current_crossings_by_edge(snapshot: &CrossingSnapshot) -> IndexMap<usize, usize> {
-    let mut result = IndexMap::new();
-    for pair in &snapshot.pairs {
-        *result.entry(pair.first).or_default() += pair.count;
-        *result.entry(pair.second).or_default() += pair.count;
-    }
-    result
-}
-
 fn path_has_segment_conflict(
-    edges: &[WorkingEdge],
+    base_segments: &[Vec<OrthogonalSegment>],
     edge_index: usize,
-    path: &[LayoutPoint],
-    replacements: &ReplacementMap,
+    candidate_segments: &[OrthogonalSegment],
     work_budget: &mut LayoutWorkBudget,
 ) -> Result<bool> {
-    let candidate_segments = segments_for(path);
-    work_budget.charge(edges.len().saturating_sub(1))?;
-    Ok((0..edges.len()).any(|other_index| {
-        other_index != edge_index
-            && (shared_track_conflicts(
-                &candidate_segments,
-                &segments_for(&points_for(edges, other_index, replacements)),
-            ) || routes_touch_at_bend(
-                path,
-                &points_for(edges, other_index, replacements),
-                ROUTE_TOUCH_TOLERANCE,
-            ))
-    }))
+    work_budget.charge(base_segments.len().saturating_sub(1))?;
+    Ok(base_segments
+        .iter()
+        .enumerate()
+        .any(|(other_index, other_segments)| {
+            other_index != edge_index
+                && (shared_track_conflicts(candidate_segments, other_segments)
+                    || segments_touch_at_bend(
+                        candidate_segments,
+                        other_segments,
+                        ROUTE_TOUCH_TOLERANCE,
+                    ))
+        }))
 }
 
 fn path_hits_node(
     edge: &WorkingEdge,
-    path: &[LayoutPoint],
+    segments: &[OrthogonalSegment],
     real_node_rects: &[RectEntry],
     work_budget: &mut LayoutWorkBudget,
 ) -> Result<bool> {
     let excluded = endpoint_id_slices(edge);
-    let segments = segments_for(path);
     work_budget.charge(segments.len().saturating_mul(real_node_rects.len()))?;
     Ok(segments.iter().any(|segment| {
         segment_hits_any_rect(&segment.a, &segment.b, real_node_rects, &excluded, -2.0)
@@ -325,13 +311,13 @@ fn local_track_for_same_side(
     }
 }
 
-fn add_same_side_candidates(
-    candidates: &mut Vec<Vec<LayoutPoint>>,
+fn visit_same_side_candidates(
+    visit: &mut impl FnMut(&[LayoutPoint]) -> Result<()>,
     source: &LayoutPoint,
     source_side: RectSide,
     destination: &LayoutPoint,
     outside: OutsideTracks,
-) {
+) -> Result<()> {
     let outward = if matches!(source_side, RectSide::Left | RectSide::Top) {
         -1.0
     } else {
@@ -343,474 +329,472 @@ fn add_same_side_candidates(
     ];
     for seed in seeds {
         for channel in 0..=EXTRA_CHANNEL_COUNT {
-            push_orthogonal_candidate(
-                candidates,
-                build_same_side_track_path(
-                    source,
-                    source_side,
-                    destination,
-                    seed + outward * ANCHOR * channel as f64,
-                ),
-            );
+            visit(&same_side_track_points(
+                source,
+                source_side,
+                destination,
+                seed + outward * ANCHOR * channel as f64,
+            ))?;
         }
     }
+    Ok(())
 }
 
-fn add_horizontal_to_vertical_candidates(
-    candidates: &mut Vec<Vec<LayoutPoint>>,
+fn visit_horizontal_to_vertical_candidates(
+    visit: &mut impl FnMut(&[LayoutPoint]) -> Result<()>,
     source: &LayoutPoint,
     source_side: RectSide,
     destination: &LayoutPoint,
     destination_side: RectSide,
     outside: OutsideTracks,
-) {
+) -> Result<()> {
     for x_track in outward_tracks_for_side(source_side, outside) {
         for y_track in outward_tracks_for_side(destination_side, outside) {
-            push_orthogonal_candidate(
-                candidates,
-                vec![
+            visit(&[
+                source.clone(),
+                LayoutPoint {
+                    x: x_track,
+                    y: source.y,
+                },
+                LayoutPoint {
+                    x: x_track,
+                    y: y_track,
+                },
+                LayoutPoint {
+                    x: destination.x,
+                    y: y_track,
+                },
+                destination.clone(),
+            ])?;
+        }
+    }
+    Ok(())
+}
+
+fn visit_vertical_to_horizontal_candidates(
+    visit: &mut impl FnMut(&[LayoutPoint]) -> Result<()>,
+    source: &LayoutPoint,
+    source_side: RectSide,
+    destination: &LayoutPoint,
+    destination_side: RectSide,
+    outside: OutsideTracks,
+) -> Result<()> {
+    for y_track in outward_tracks_for_side(source_side, outside) {
+        for x_track in outward_tracks_for_side(destination_side, outside) {
+            visit(&[
+                source.clone(),
+                LayoutPoint {
+                    x: source.x,
+                    y: y_track,
+                },
+                LayoutPoint {
+                    x: x_track,
+                    y: y_track,
+                },
+                LayoutPoint {
+                    x: x_track,
+                    y: destination.y,
+                },
+                destination.clone(),
+            ])?;
+        }
+    }
+    Ok(())
+}
+
+fn visit_horizontal_pair_candidates(
+    visit: &mut impl FnMut(&[LayoutPoint]) -> Result<()>,
+    source: &LayoutPoint,
+    source_side: RectSide,
+    destination: &LayoutPoint,
+    destination_side: RectSide,
+    outside: OutsideTracks,
+) -> Result<()> {
+    let y_tracks =
+        [RectSide::Top, RectSide::Bottom].map(|side| outward_tracks_for_side(side, outside));
+    for source_track in outward_tracks_for_side(source_side, outside) {
+        for destination_track in outward_tracks_for_side(destination_side, outside) {
+            for &y_track in y_tracks.as_flattened() {
+                visit(&[
                     source.clone(),
                     LayoutPoint {
-                        x: x_track,
+                        x: source_track,
                         y: source.y,
                     },
                     LayoutPoint {
-                        x: x_track,
+                        x: source_track,
                         y: y_track,
                     },
                     LayoutPoint {
-                        x: destination.x,
-                        y: y_track,
-                    },
-                    destination.clone(),
-                ],
-            );
-        }
-    }
-}
-
-fn add_vertical_to_horizontal_candidates(
-    candidates: &mut Vec<Vec<LayoutPoint>>,
-    source: &LayoutPoint,
-    source_side: RectSide,
-    destination: &LayoutPoint,
-    destination_side: RectSide,
-    outside: OutsideTracks,
-) {
-    for y_track in outward_tracks_for_side(source_side, outside) {
-        for x_track in outward_tracks_for_side(destination_side, outside) {
-            push_orthogonal_candidate(
-                candidates,
-                vec![
-                    source.clone(),
-                    LayoutPoint {
-                        x: source.x,
+                        x: destination_track,
                         y: y_track,
                     },
                     LayoutPoint {
-                        x: x_track,
-                        y: y_track,
-                    },
-                    LayoutPoint {
-                        x: x_track,
+                        x: destination_track,
                         y: destination.y,
                     },
                     destination.clone(),
-                ],
-            );
-        }
-    }
-}
-
-fn add_horizontal_pair_candidates(
-    candidates: &mut Vec<Vec<LayoutPoint>>,
-    source: &LayoutPoint,
-    source_side: RectSide,
-    destination: &LayoutPoint,
-    destination_side: RectSide,
-    outside: OutsideTracks,
-) {
-    let y_tracks = outward_tracks_for_side(RectSide::Top, outside)
-        .into_iter()
-        .chain(outward_tracks_for_side(RectSide::Bottom, outside));
-    let y_tracks: Vec<_> = y_tracks.collect();
-    for source_track in outward_tracks_for_side(source_side, outside) {
-        for destination_track in outward_tracks_for_side(destination_side, outside) {
-            for &y_track in &y_tracks {
-                push_orthogonal_candidate(
-                    candidates,
-                    vec![
-                        source.clone(),
-                        LayoutPoint {
-                            x: source_track,
-                            y: source.y,
-                        },
-                        LayoutPoint {
-                            x: source_track,
-                            y: y_track,
-                        },
-                        LayoutPoint {
-                            x: destination_track,
-                            y: y_track,
-                        },
-                        LayoutPoint {
-                            x: destination_track,
-                            y: destination.y,
-                        },
-                        destination.clone(),
-                    ],
-                );
+                ])?;
             }
         }
     }
+    Ok(())
 }
 
-fn add_vertical_pair_candidates(
-    candidates: &mut Vec<Vec<LayoutPoint>>,
+fn visit_vertical_pair_candidates(
+    visit: &mut impl FnMut(&[LayoutPoint]) -> Result<()>,
     source: &LayoutPoint,
     source_side: RectSide,
     destination: &LayoutPoint,
     destination_side: RectSide,
     outside: OutsideTracks,
-) {
-    let x_tracks = outward_tracks_for_side(RectSide::Left, outside)
-        .into_iter()
-        .chain(outward_tracks_for_side(RectSide::Right, outside));
-    let x_tracks: Vec<_> = x_tracks.collect();
+) -> Result<()> {
+    let x_tracks =
+        [RectSide::Left, RectSide::Right].map(|side| outward_tracks_for_side(side, outside));
     for source_track in outward_tracks_for_side(source_side, outside) {
         for destination_track in outward_tracks_for_side(destination_side, outside) {
-            for &x_track in &x_tracks {
-                push_orthogonal_candidate(
-                    candidates,
-                    vec![
-                        source.clone(),
-                        LayoutPoint {
-                            x: source.x,
-                            y: source_track,
-                        },
-                        LayoutPoint {
-                            x: x_track,
-                            y: source_track,
-                        },
-                        LayoutPoint {
-                            x: x_track,
-                            y: destination_track,
-                        },
-                        LayoutPoint {
-                            x: destination.x,
-                            y: destination_track,
-                        },
-                        destination.clone(),
-                    ],
-                );
+            for &x_track in x_tracks.as_flattened() {
+                visit(&[
+                    source.clone(),
+                    LayoutPoint {
+                        x: source.x,
+                        y: source_track,
+                    },
+                    LayoutPoint {
+                        x: x_track,
+                        y: source_track,
+                    },
+                    LayoutPoint {
+                        x: x_track,
+                        y: destination_track,
+                    },
+                    LayoutPoint {
+                        x: destination.x,
+                        y: destination_track,
+                    },
+                    destination.clone(),
+                ])?;
             }
         }
     }
+    Ok(())
 }
 
-fn build_candidates_for_sides(
+fn visit_candidates_for_sides(
     source: &LayoutPoint,
     source_side: RectSide,
     destination: &LayoutPoint,
     destination_side: RectSide,
     outside: OutsideTracks,
-) -> Vec<Vec<LayoutPoint>> {
-    let mut candidates = Vec::new();
-    if let Some(base) = build_orthogonal_port_path(
+    visit: &mut impl FnMut(&[LayoutPoint]) -> Result<()>,
+) -> Result<()> {
+    if let Some(result) = map_orthogonal_port_path(
         source,
         source_side,
         destination,
         destination_side,
         ANCHOR,
         EPSILON,
+        &mut *visit,
     ) {
-        push_orthogonal_candidate(&mut candidates, base);
+        result?;
     }
     if source_side == destination_side {
-        add_same_side_candidates(&mut candidates, source, source_side, destination, outside);
+        visit_same_side_candidates(visit, source, source_side, destination, outside)?;
     }
     let source_horizontal = side_is_horizontal(source_side);
     let destination_horizontal = side_is_horizontal(destination_side);
     if source_horizontal && !destination_horizontal {
-        add_horizontal_to_vertical_candidates(
-            &mut candidates,
+        visit_horizontal_to_vertical_candidates(
+            visit,
             source,
             source_side,
             destination,
             destination_side,
             outside,
-        );
+        )
     } else if !source_horizontal && destination_horizontal {
-        add_vertical_to_horizontal_candidates(
-            &mut candidates,
+        visit_vertical_to_horizontal_candidates(
+            visit,
             source,
             source_side,
             destination,
             destination_side,
             outside,
-        );
+        )
     } else if source_horizontal {
-        add_horizontal_pair_candidates(
-            &mut candidates,
+        visit_horizontal_pair_candidates(
+            visit,
             source,
             source_side,
             destination,
             destination_side,
             outside,
-        );
+        )
     } else {
-        add_vertical_pair_candidates(
-            &mut candidates,
+        visit_vertical_pair_candidates(
+            visit,
             source,
             source_side,
             destination,
             destination_side,
             outside,
-        );
+        )
     }
-    dedupe_candidate_paths(candidates)
 }
 
-fn add_vertical_departure_outer_track_candidates(
-    candidates: &mut Vec<Vec<LayoutPoint>>,
+fn visit_vertical_departure_outer_track_candidates(
+    visit: &mut impl FnMut(&[LayoutPoint]) -> Result<()>,
     first: &LayoutPoint,
     departure: &LayoutPoint,
     destination_node: &NodeBoundsInfo,
     outside: OutsideTracks,
-) {
-    let external_x_tracks: Vec<_> = outward_tracks_for_side(RectSide::Left, outside)
-        .into_iter()
-        .chain(outward_tracks_for_side(RectSide::Right, outside))
-        .collect();
-    let external_y_tracks: Vec<_> = outward_tracks_for_side(RectSide::Top, outside)
-        .into_iter()
-        .chain(outward_tracks_for_side(RectSide::Bottom, outside))
-        .collect();
+) -> Result<()> {
+    let external_x_tracks =
+        [RectSide::Left, RectSide::Right].map(|side| outward_tracks_for_side(side, outside));
+    let external_y_tracks =
+        [RectSide::Top, RectSide::Bottom].map(|side| outward_tracks_for_side(side, outside));
     for side in SIDES {
         let destination = port_for_rect_side(destination_node, side);
-        let target_y_tracks = if matches!(side, RectSide::Top | RectSide::Bottom) {
-            outward_tracks_for_side(side, outside)
+        let side_tracks = outward_tracks_for_side(side, outside);
+        let target_y_tracks = if side_is_horizontal(side) {
+            external_y_tracks.as_flattened()
         } else {
-            external_y_tracks.clone()
+            side_tracks.as_slice()
         };
-        for &track in &external_x_tracks {
+        for &track in external_x_tracks.as_flattened() {
             if side_is_horizontal(side) {
-                push_orthogonal_candidate(
-                    candidates,
-                    vec![
-                        first.clone(),
-                        departure.clone(),
-                        LayoutPoint {
-                            x: track,
-                            y: departure.y,
-                        },
-                        LayoutPoint {
-                            x: track,
-                            y: destination.y,
-                        },
-                        destination.clone(),
-                    ],
-                );
+                visit(&[
+                    first.clone(),
+                    departure.clone(),
+                    LayoutPoint {
+                        x: track,
+                        y: departure.y,
+                    },
+                    LayoutPoint {
+                        x: track,
+                        y: destination.y,
+                    },
+                    destination.clone(),
+                ])?;
             }
-            for &target_track in &target_y_tracks {
-                push_orthogonal_candidate(
-                    candidates,
-                    vec![
-                        first.clone(),
-                        departure.clone(),
-                        LayoutPoint {
-                            x: track,
-                            y: departure.y,
-                        },
-                        LayoutPoint {
-                            x: track,
-                            y: target_track,
-                        },
-                        LayoutPoint {
-                            x: destination.x,
-                            y: target_track,
-                        },
-                        destination.clone(),
-                    ],
-                );
+            for &target_track in target_y_tracks {
+                visit(&[
+                    first.clone(),
+                    departure.clone(),
+                    LayoutPoint {
+                        x: track,
+                        y: departure.y,
+                    },
+                    LayoutPoint {
+                        x: track,
+                        y: target_track,
+                    },
+                    LayoutPoint {
+                        x: destination.x,
+                        y: target_track,
+                    },
+                    destination.clone(),
+                ])?;
             }
         }
     }
+    Ok(())
 }
 
-fn add_horizontal_departure_outer_track_candidates(
-    candidates: &mut Vec<Vec<LayoutPoint>>,
+fn visit_horizontal_departure_outer_track_candidates(
+    visit: &mut impl FnMut(&[LayoutPoint]) -> Result<()>,
     first: &LayoutPoint,
     departure: &LayoutPoint,
     destination_node: &NodeBoundsInfo,
     outside: OutsideTracks,
-) {
-    let external_x_tracks: Vec<_> = outward_tracks_for_side(RectSide::Left, outside)
-        .into_iter()
-        .chain(outward_tracks_for_side(RectSide::Right, outside))
-        .collect();
-    let external_y_tracks: Vec<_> = outward_tracks_for_side(RectSide::Top, outside)
-        .into_iter()
-        .chain(outward_tracks_for_side(RectSide::Bottom, outside))
-        .collect();
+) -> Result<()> {
+    let external_x_tracks =
+        [RectSide::Left, RectSide::Right].map(|side| outward_tracks_for_side(side, outside));
+    let external_y_tracks =
+        [RectSide::Top, RectSide::Bottom].map(|side| outward_tracks_for_side(side, outside));
     for side in SIDES {
         let destination = port_for_rect_side(destination_node, side);
-        let target_x_tracks = if matches!(side, RectSide::Left | RectSide::Right) {
-            outward_tracks_for_side(side, outside)
+        let side_tracks = outward_tracks_for_side(side, outside);
+        let target_x_tracks = if side_is_horizontal(side) {
+            side_tracks.as_slice()
         } else {
-            external_x_tracks.clone()
+            external_x_tracks.as_flattened()
         };
-        for &track in &external_y_tracks {
+        for &track in external_y_tracks.as_flattened() {
             if !side_is_horizontal(side) {
-                push_orthogonal_candidate(
-                    candidates,
-                    vec![
-                        first.clone(),
-                        departure.clone(),
-                        LayoutPoint {
-                            x: departure.x,
-                            y: track,
-                        },
-                        LayoutPoint {
-                            x: destination.x,
-                            y: track,
-                        },
-                        destination.clone(),
-                    ],
-                );
+                visit(&[
+                    first.clone(),
+                    departure.clone(),
+                    LayoutPoint {
+                        x: departure.x,
+                        y: track,
+                    },
+                    LayoutPoint {
+                        x: destination.x,
+                        y: track,
+                    },
+                    destination.clone(),
+                ])?;
             }
-            for &target_track in &target_x_tracks {
-                push_orthogonal_candidate(
-                    candidates,
-                    vec![
-                        first.clone(),
-                        departure.clone(),
-                        LayoutPoint {
-                            x: departure.x,
-                            y: track,
-                        },
-                        LayoutPoint {
-                            x: target_track,
-                            y: track,
-                        },
-                        LayoutPoint {
-                            x: target_track,
-                            y: destination.y,
-                        },
-                        destination.clone(),
-                    ],
-                );
+            for &target_track in target_x_tracks {
+                visit(&[
+                    first.clone(),
+                    departure.clone(),
+                    LayoutPoint {
+                        x: departure.x,
+                        y: track,
+                    },
+                    LayoutPoint {
+                        x: target_track,
+                        y: track,
+                    },
+                    LayoutPoint {
+                        x: target_track,
+                        y: destination.y,
+                    },
+                    destination.clone(),
+                ])?;
             }
         }
     }
+    Ok(())
 }
 
-fn terminal_preserving_outer_track_candidates(
+fn visit_terminal_preserving_outer_track_candidates(
     edge: &WorkingEdge,
-    node_info_by_id: &IndexMap<String, NodeBoundsInfo>,
+    destination_node: &NodeBoundsInfo,
     outside: OutsideTracks,
-) -> Vec<Vec<LayoutPoint>> {
+    visit: &mut impl FnMut(&[LayoutPoint]) -> Result<()>,
+) -> Result<()> {
     if edge.from.is_empty() {
-        return Vec::new();
+        return Ok(());
     }
-    let Some(destination_node) = node_info_by_id.get(&edge.to) else {
-        return Vec::new();
-    };
     let points = dedupe_consecutive_points(&edge.points, EPSILON);
     if points.len() < 4 {
-        return Vec::new();
+        return Ok(());
     }
     let first = &points[0];
     let departure = &points[1];
-    let mut candidates = Vec::new();
     if is_vertical_segment(first, departure, EPSILON) {
-        add_vertical_departure_outer_track_candidates(
-            &mut candidates,
+        visit_vertical_departure_outer_track_candidates(
+            visit,
             first,
             departure,
             destination_node,
             outside,
-        );
+        )?;
     } else if is_horizontal_segment(first, departure, EPSILON) {
-        add_horizontal_departure_outer_track_candidates(
-            &mut candidates,
+        visit_horizontal_departure_outer_track_candidates(
+            visit,
             first,
             departure,
             destination_node,
             outside,
-        );
+        )?;
     }
-    candidates
+    Ok(())
 }
 
-fn candidate_paths_for(
+#[derive(Default)]
+struct CandidateScratch {
+    points: Vec<LayoutPoint>,
+    segments: Vec<OrthogonalSegment>,
+}
+
+impl CandidateScratch {
+    fn normalize(&mut self, points: &[LayoutPoint]) -> bool {
+        dedupe_consecutive_points_into(points, EPSILON, &mut self.points);
+        simplify_polyline_in_place(&mut self.points);
+        self.segments.clear();
+        self.segments
+            .extend(orthogonal_segments(&self.points, EPSILON));
+        self.segments.len() == self.points.len().saturating_sub(1)
+    }
+}
+
+#[derive(Default)]
+struct CandidateDedupe {
+    seen: IndexSet<Vec<[u64; 2]>>,
+    key: Vec<[u64; 2]>,
+}
+
+impl CandidateDedupe {
+    fn insert(&mut self, points: &[LayoutPoint]) -> bool {
+        self.key.clear();
+        self.key.extend(candidate_key_coordinates(points));
+        !self.seen.contains(self.key.as_slice()) && self.seen.insert(self.key.clone())
+    }
+}
+
+fn visit_candidate_paths(
     edge: &WorkingEdge,
     node_info_by_id: &IndexMap<String, NodeBoundsInfo>,
     outside: OutsideTracks,
-) -> Vec<Vec<LayoutPoint>> {
+    mut visit: impl FnMut(&[LayoutPoint], &[OrthogonalSegment]) -> Result<()>,
+) -> Result<()> {
     let (Some(source_node), Some(destination_node)) = (
         node_info_by_id.get(&edge.from),
         node_info_by_id.get(&edge.to),
     ) else {
-        return Vec::new();
+        return Ok(());
     };
-    let mut candidates = Vec::new();
+    let mut scratch = CandidateScratch::default();
+    let mut dedupe = CandidateDedupe::default();
     for source_side in SIDES {
         let source_port = port_for_rect_side(source_node, source_side);
         for destination_side in SIDES {
-            candidates.extend(build_candidates_for_sides(
+            dedupe.seen.clear();
+            visit_candidates_for_sides(
                 &source_port,
                 source_side,
                 &port_for_rect_side(destination_node, destination_side),
                 destination_side,
                 outside,
-            ));
+                &mut |points| {
+                    if scratch.normalize(points)
+                        && scratch.points.len() >= 2
+                        && dedupe.insert(&scratch.points)
+                    {
+                        visit(&scratch.points, &scratch.segments)?;
+                    }
+                    Ok(())
+                },
+            )?;
         }
     }
-    candidates.extend(terminal_preserving_outer_track_candidates(
+    visit_terminal_preserving_outer_track_candidates(
         edge,
-        node_info_by_id,
+        destination_node,
         outside,
-    ));
-    candidates
-}
-
-fn current_segments_by_edge(edges: &[WorkingEdge]) -> IndexMap<usize, Vec<OrthogonalSegment>> {
-    (0..edges.len())
-        .map(|edge_index| {
-            (
-                edge_index,
-                segments_for(&points_for(edges, edge_index, &ReplacementMap::new())),
-            )
-        })
-        .collect()
+        &mut |points| {
+            if scratch.normalize(points) {
+                visit(&scratch.points, &scratch.segments)?;
+            }
+            Ok(())
+        },
+    )
 }
 
 fn shared_track_conflicts_for(
-    edges: &[WorkingEdge],
     edge_index: usize,
-    candidate_path: &[LayoutPoint],
     candidate_segments: &[OrthogonalSegment],
-    base_segments: &IndexMap<usize, Vec<OrthogonalSegment>>,
+    base_segments: &[Vec<OrthogonalSegment>],
     work_budget: &mut LayoutWorkBudget,
-) -> Result<IndexSet<usize>> {
-    work_budget.charge(edges.len().saturating_sub(1))?;
-    let mut conflicts = IndexSet::new();
-    for (other_index, other_edge) in edges.iter().enumerate() {
+) -> Result<ConflictSummary> {
+    work_budget.charge(base_segments.len().saturating_sub(1))?;
+    let mut conflicts = ConflictSummary::None;
+    for (other_index, other_segments) in base_segments.iter().enumerate() {
         if other_index == edge_index {
             continue;
         }
-        let fallback;
-        let other_segments = if let Some(segments) = base_segments.get(&other_index) {
-            segments
-        } else {
-            fallback = segments_for(&dedupe_consecutive_points(&other_edge.points, EPSILON));
-            &fallback
-        };
         if shared_track_conflicts(candidate_segments, other_segments)
-            || routes_touch_at_bend(candidate_path, &other_edge.points, ROUTE_TOUCH_TOLERANCE)
+            || segments_touch_at_bend(candidate_segments, other_segments, ROUTE_TOUCH_TOLERANCE)
         {
-            conflicts.insert(other_index);
+            conflicts = match conflicts {
+                ConflictSummary::None => ConflictSummary::Single(other_index),
+                ConflictSummary::Single(_) | ConflictSummary::Multiple => ConflictSummary::Multiple,
+            };
         }
     }
     Ok(conflicts)
@@ -826,57 +810,52 @@ fn pair_candidates_for(
         segments: Vec<OrthogonalSegment>,
         crossings: usize,
         bends: usize,
-        total_bends: usize,
         length: f64,
     }
 
     let edges = search.edges;
-    let mut seen = IndexSet::new();
+    let unaffected_crossings = search.current.count - search.current.crossings_by_edge[edge_index];
+    let mut dedupe = CandidateDedupe::default();
     let mut candidates = Vec::new();
-    for raw_candidate in
-        candidate_paths_for(&edges[edge_index], search.node_info_by_id, search.outside)
-    {
-        work_budget.charge(1)?;
-        let candidate = simplify_polyline(&dedupe_consecutive_points(&raw_candidate, EPSILON));
-        if path_hits_node(
-            &edges[edge_index],
-            &candidate,
-            search.real_node_rects,
-            work_budget,
-        )? || candidate.len() < 2
-            || !seen.insert(candidate_key(&candidate))
-        {
-            continue;
-        }
-        let candidate_segments = segments_for(&candidate);
-        work_budget.charge(edges.len().saturating_sub(1))?;
-        let replacement_affected: usize = (0..edges.len())
-            .filter(|&other_index| other_index != edge_index)
-            .map(|other_index| {
-                crossing_count_between_segments(
-                    &candidate_segments,
-                    &search.base_segments[&other_index],
-                )
-            })
-            .sum();
-        let crossings = search.current.count
-            - search
-                .crossing_count_by_edge
-                .get(&edge_index)
-                .copied()
-                .unwrap_or(0)
-            + replacement_affected;
-        if crossings <= search.current.count {
-            candidates.push(ScoredCandidate {
-                path: candidate.clone(),
-                segments: candidate_segments,
-                crossings,
-                bends: count_orthogonal_bends(&candidate, EPSILON),
-                total_bends: count_orthogonal_bends(&candidate, EPSILON),
-                length: manhattan_path_length(&candidate),
-            });
-        }
-    }
+    visit_candidate_paths(
+        &edges[edge_index],
+        search.node_info_by_id,
+        search.outside,
+        |candidate, candidate_segments| {
+            work_budget.charge(1)?;
+            if path_hits_node(
+                &edges[edge_index],
+                candidate_segments,
+                search.real_node_rects,
+                work_budget,
+            )? || candidate.len() < 2
+                || !dedupe.insert(candidate)
+            {
+                return Ok(());
+            }
+            work_budget.charge(edges.len().saturating_sub(1))?;
+            let replacement_affected: usize = (0..edges.len())
+                .filter(|&other_index| other_index != edge_index)
+                .map(|other_index| {
+                    crossing_count_between_segments(
+                        candidate_segments,
+                        &search.current.base_segments[other_index],
+                    )
+                })
+                .sum();
+            let crossings = unaffected_crossings + replacement_affected;
+            if crossings <= search.current.count {
+                candidates.push(ScoredCandidate {
+                    path: candidate.to_vec(),
+                    segments: candidate_segments.to_vec(),
+                    crossings,
+                    bends: orthogonal_bend_points(candidate_segments).count(),
+                    length: manhattan_path_length(candidate),
+                });
+            }
+            Ok(())
+        },
+    )?;
     candidates.sort_by(|first, second| {
         first
             .crossings
@@ -884,20 +863,19 @@ fn pair_candidates_for(
             .then_with(|| first.bends.cmp(&second.bends))
             .then_with(|| first.length.total_cmp(&second.length))
     });
-    let mut retained = Vec::new();
+    let mut retained = Vec::with_capacity(candidates.len().min(MAX_PAIR_CANDIDATES_PER_EDGE));
     for candidate in candidates.into_iter().take(MAX_PAIR_CANDIDATES_PER_EDGE) {
         retained.push(PairCandidate {
             shared_track_conflicts: shared_track_conflicts_for(
-                edges,
                 edge_index,
-                &candidate.path,
                 &candidate.segments,
-                search.base_segments,
+                &search.current.base_segments,
                 work_budget,
             )?,
             path: candidate.path,
             segments: candidate.segments,
-            total_bends: candidate.total_bends,
+            replacement_affected: candidate.crossings - unaffected_crossings,
+            total_bends: candidate.bends,
             length: candidate.length,
         });
     }
@@ -913,47 +891,36 @@ fn pair_crossing_count(
     work_budget: &mut LayoutWorkBudget,
 ) -> Result<usize> {
     work_budget.charge(context.current.pairs.len())?;
-    let current_affected: usize = context
-        .current
-        .pairs
-        .iter()
-        .filter(|pair| {
-            pair.first == first_edge
-                || pair.second == first_edge
-                || pair.first == second_edge
-                || pair.second == second_edge
-        })
-        .map(|pair| pair.count)
-        .sum();
+    let base = &context.current.base_segments;
+    let between = crossing_count_between_segments(
+        &base[first_edge.min(second_edge)],
+        &base[first_edge.max(second_edge)],
+    );
+    let current_affected = context.current.crossings_by_edge[first_edge] - between
+        + context.current.crossings_by_edge[second_edge];
     work_budget
         .charge(1usize.saturating_add(context.edges.len().saturating_sub(2).saturating_mul(2)))?;
-    let mut replacement_affected =
-        crossing_count_between_segments(&first_candidate.segments, &second_candidate.segments);
-    for other_index in 0..context.edges.len() {
-        if other_index == first_edge || other_index == second_edge {
-            continue;
-        }
-        replacement_affected += crossing_count_between_segments(
-            &first_candidate.segments,
-            &context.base_segments[&other_index],
-        ) + crossing_count_between_segments(
-            &second_candidate.segments,
-            &context.base_segments[&other_index],
-        );
-    }
+    let first_affected = first_candidate.replacement_affected
+        - crossing_count_between_segments(&first_candidate.segments, &base[second_edge]);
+    let second_affected = second_candidate.replacement_affected
+        - crossing_count_between_segments(&second_candidate.segments, &base[first_edge]);
+    let replacement_affected = first_affected
+        + second_affected
+        + crossing_count_between_segments(&first_candidate.segments, &second_candidate.segments);
     Ok(context.current.count - current_affected + replacement_affected)
 }
 
 fn conflicts_only_with(candidate: &PairCandidate, edge_index: usize) -> bool {
-    candidate
-        .shared_track_conflicts
-        .iter()
-        .all(|&conflict| conflict == edge_index)
+    match candidate.shared_track_conflicts {
+        ConflictSummary::None => true,
+        ConflictSummary::Single(conflict) => conflict == edge_index,
+        ConflictSummary::Multiple => false,
+    }
 }
 
 fn candidates_share_track(first: &PairCandidate, second: &PairCandidate) -> bool {
     shared_track_conflicts(&first.segments, &second.segments)
-        || routes_touch_at_bend(&first.path, &second.path, ROUTE_TOUCH_TOLERANCE)
+        || segments_touch_at_bend(&first.segments, &second.segments, ROUTE_TOUCH_TOLERANCE)
 }
 
 fn pair_candidates_are_compatible(
@@ -967,14 +934,14 @@ fn pair_candidates_are_compatible(
         && !candidates_share_track(first_candidate, second_candidate)
 }
 
-fn score_pair_replacement(
+fn score_pair_replacement<'a>(
     context: &PairScoringContext<'_>,
     first: &PairOption,
-    first_candidate: &PairCandidate,
+    first_candidate: &'a PairCandidate,
     second: &PairOption,
-    second_candidate: &PairCandidate,
+    second_candidate: &'a PairCandidate,
     work_budget: &mut LayoutWorkBudget,
-) -> Result<Option<PairReplacementScore>> {
+) -> Result<Option<PairReplacementScore<'a>>> {
     let crossings = pair_crossing_count(
         context,
         first.edge_index,
@@ -987,9 +954,9 @@ fn score_pair_replacement(
         return Ok(None);
     }
     Ok(Some(PairReplacementScore {
-        replacements: ReplacementMap::from_iter([
-            (first.edge_index, first_candidate.path.clone()),
-            (second.edge_index, second_candidate.path.clone()),
+        paths: Some([
+            (first.edge_index, &first_candidate.path),
+            (second.edge_index, &second_candidate.path),
         ]),
         crossings,
         bends: context.current_bends
@@ -1005,20 +972,23 @@ fn score_pair_replacement(
     }))
 }
 
-fn pair_score_is_better(candidate: &PairReplacementScore, best: &PairReplacementScore) -> bool {
+fn pair_score_is_better(
+    candidate: &PairReplacementScore<'_>,
+    best: &PairReplacementScore<'_>,
+) -> bool {
     candidate.crossings < best.crossings
         || (candidate.crossings == best.crossings
             && (candidate.bends < best.bends
                 || (candidate.bends == best.bends && candidate.length < best.length)))
 }
 
-fn best_score_for_option_pair(
+fn best_score_for_option_pair<'a>(
     context: &PairScoringContext<'_>,
-    first: &PairOption,
-    second: &PairOption,
-    mut best: PairReplacementScore,
+    first: &'a PairOption,
+    second: &'a PairOption,
+    mut best: PairReplacementScore<'a>,
     work_budget: &mut LayoutWorkBudget,
-) -> Result<PairReplacementScore> {
+) -> Result<PairReplacementScore<'a>> {
     for first_candidate in &first.candidates {
         for second_candidate in &second.candidates {
             work_budget.charge(1)?;
@@ -1059,9 +1029,7 @@ fn best_paired_replacement(
         .map(|edge_index| manhattan_path_length(&points_for(edges, edge_index, &empty)))
         .sum();
     work_budget.charge(edges.len())?;
-    let base_segments = current_segments_by_edge(edges);
     work_budget.charge(current.pairs.len())?;
-    let crossing_count_by_edge = current_crossings_by_edge(current);
     work_budget.charge(edges.len())?;
     let base_bends: IndexMap<_, _> = (0..edges.len())
         .map(|edge_index| {
@@ -1083,8 +1051,6 @@ fn best_paired_replacement(
     let candidate_search = PairCandidateSearch {
         edges,
         current,
-        base_segments: &base_segments,
-        crossing_count_by_edge: &crossing_count_by_edge,
         node_info_by_id,
         real_node_rects,
         outside,
@@ -1116,11 +1082,10 @@ fn best_paired_replacement(
         current_length,
         base_bends: &base_bends,
         base_lengths: &base_lengths,
-        base_segments: &base_segments,
     };
 
     let mut best = PairReplacementScore {
-        replacements: ReplacementMap::new(),
+        paths: None,
         crossings: current.count,
         bends: current_bends,
         length: current_length,
@@ -1149,7 +1114,12 @@ fn best_paired_replacement(
             }
         }
     }
-    Ok((!best.replacements.is_empty()).then_some(best.replacements))
+    Ok(best.paths.map(|paths| {
+        paths
+            .into_iter()
+            .map(|(edge_index, path)| (edge_index, path.to_vec()))
+            .collect()
+    }))
 }
 
 pub(in crate::swimlane::direction) fn resolve_rendered_orthogonal_crossings(
@@ -1165,73 +1135,64 @@ pub(in crate::swimlane::direction) fn resolve_rendered_orthogonal_crossings(
 
     for _ in 0..MAX_ITERATIONS {
         work_budget.charge(unordered_pair_count(layout.original_edges.len()))?;
-        let current = crossing_snapshot(&layout.original_edges, &ReplacementMap::new());
+        let current = crossing_snapshot(&layout.original_edges);
         if current.count == 0 {
             return Ok(());
         }
         let mut best_edge = None;
-        let mut best_path = None;
+        let mut best_path = Vec::new();
         let mut best_crossings = current.count;
         let mut best_bends = usize::MAX;
 
         for &edge_index in &current.edges {
-            let current_edge_bends = count_orthogonal_bends(
-                &dedupe_consecutive_points(&layout.original_edges[edge_index].points, EPSILON),
-                EPSILON,
-            );
-            for candidate in candidate_paths_for(
+            let current_edge_bends =
+                orthogonal_bend_points(&current.base_segments[edge_index]).count();
+            visit_candidate_paths(
                 &layout.original_edges[edge_index],
                 &node_info_by_id,
                 outside,
-            ) {
-                work_budget.charge(1)?;
-                let candidate_hits_node = path_hits_node(
-                    &layout.original_edges[edge_index],
-                    &candidate,
-                    &real_node_rects,
-                    work_budget,
-                )?;
-                let candidate_has_segment_conflict = if candidate_hits_node {
-                    false
-                } else {
-                    path_has_segment_conflict(
-                        &layout.original_edges,
-                        edge_index,
-                        &candidate,
-                        &ReplacementMap::new(),
+                |candidate, candidate_segments| {
+                    work_budget.charge(1)?;
+                    let rejected = path_hits_node(
+                        &layout.original_edges[edge_index],
+                        candidate_segments,
+                        &real_node_rects,
                         work_budget,
-                    )?
-                };
-                // Both scoring charges apply to every candidate, even one rejected for a conflict.
-                work_budget.charge(current.pairs.len())?;
-                work_budget.charge(unordered_pair_count(layout.original_edges.len()))?;
-                if candidate_hits_node || candidate_has_segment_conflict {
-                    continue;
-                }
-                let candidate_crossings = crossing_count_with_replaced_edge(
-                    &layout.original_edges,
-                    &current,
-                    edge_index,
-                    &candidate,
-                );
-                let candidate_bends = count_orthogonal_bends(&candidate, EPSILON);
-                let improves_current_edge = candidate_crossings < current.count
-                    || (candidate_crossings == current.count
-                        && candidate_bends < current_edge_bends);
-                if !improves_current_edge
-                    || candidate_crossings > best_crossings
-                    || (candidate_crossings == best_crossings && candidate_bends >= best_bends)
-                {
-                    continue;
-                }
-                best_edge = Some(edge_index);
-                best_path = Some(candidate);
-                best_crossings = candidate_crossings;
-                best_bends = candidate_bends;
-            }
+                    )? || path_has_segment_conflict(
+                        &current.base_segments,
+                        edge_index,
+                        candidate_segments,
+                        work_budget,
+                    )?;
+                    // Both scoring charges apply to every candidate, even one rejected for a conflict.
+                    work_budget.charge(current.pairs.len())?;
+                    work_budget.charge(unordered_pair_count(layout.original_edges.len()))?;
+                    if rejected {
+                        return Ok(());
+                    }
+                    let candidate_crossings =
+                        crossing_count_with_replaced_edge(&current, edge_index, candidate_segments);
+                    let candidate_bends = orthogonal_bend_points(candidate_segments).count();
+                    let improves_current_edge = candidate_crossings < current.count
+                        || (candidate_crossings == current.count
+                            && candidate_bends < current_edge_bends);
+                    if !improves_current_edge
+                        || candidate_crossings > best_crossings
+                        || (candidate_crossings == best_crossings && candidate_bends >= best_bends)
+                    {
+                        return Ok(());
+                    }
+                    best_edge = Some(edge_index);
+                    best_path.clear();
+                    best_path.extend_from_slice(candidate);
+                    best_crossings = candidate_crossings;
+                    best_bends = candidate_bends;
+                    Ok(())
+                },
+            )?;
         }
-        if let (Some(edge_index), Some(points)) = (best_edge, best_path) {
-            layout.original_edges[edge_index].points = points;
+        if let Some(edge_index) = best_edge {
+            layout.original_edges[edge_index].points = best_path;
             continue;
         }
 
@@ -1284,7 +1245,7 @@ mod budget_tests {
             ..edge("bent", 0.0)
         };
         let edges = [edge("top", 0.0), bent, edge("bottom", 10.0)];
-        let current = crossing_snapshot(&edges, &ReplacementMap::new());
+        let current = crossing_snapshot(&edges);
         assert_eq!(current.count, 3);
 
         for (edge_index, candidate, expected) in [
@@ -1298,21 +1259,25 @@ mod budget_tests {
             );
             assert_eq!(full, expected, "edge {edge_index}");
             assert_eq!(
-                crossing_count_with_replaced_edge(&edges, &current, edge_index, candidate),
+                crossing_count_with_replaced_edge(
+                    &current,
+                    edge_index,
+                    &segments_for(&dedupe_consecutive_points(candidate, EPSILON)),
+                ),
                 full,
                 "edge {edge_index}"
             );
         }
     }
 
-    fn pair_candidate(y: f64) -> PairCandidate {
-        let path = vec![LayoutPoint { x: 0.0, y }, LayoutPoint { x: 20.0, y }];
+    fn pair_candidate(path: Vec<LayoutPoint>, replacement_affected: usize) -> PairCandidate {
         PairCandidate {
             segments: segments_for(&path),
+            length: manhattan_path_length(&path),
+            total_bends: count_orthogonal_bends(&path, EPSILON),
             path,
-            shared_track_conflicts: IndexSet::new(),
-            total_bends: 0,
-            length: 20.0,
+            shared_track_conflicts: ConflictSummary::None,
+            replacement_affected,
         }
     }
 
@@ -1324,8 +1289,7 @@ mod budget_tests {
             edge("third", 20.0),
             edge("fourth", 30.0),
         ];
-        let current = crossing_snapshot(&edges, &ReplacementMap::new());
-        let base_segments = current_segments_by_edge(&edges);
+        let current = crossing_snapshot(&edges);
         let base_bends = (0..edges.len()).map(|index| (index, 0)).collect();
         let base_lengths = (0..edges.len()).map(|index| (index, 20.0)).collect();
         let context = PairScoringContext {
@@ -1335,18 +1299,17 @@ mod budget_tests {
             current_length: 80.0,
             base_bends: &base_bends,
             base_lengths: &base_lengths,
-            base_segments: &base_segments,
         };
         let first = PairOption {
             edge_index: 0,
-            candidates: vec![pair_candidate(0.0)],
+            candidates: vec![pair_candidate(edges[0].points.clone(), 0)],
         };
         let second = PairOption {
             edge_index: 1,
-            candidates: vec![pair_candidate(10.0)],
+            candidates: vec![pair_candidate(edges[1].points.clone(), 0)],
         };
         let best = PairReplacementScore {
-            replacements: ReplacementMap::new(),
+            paths: None,
             crossings: 1,
             bends: 0,
             length: 80.0,
@@ -1364,5 +1327,67 @@ mod budget_tests {
         assert_eq!(error.actual, 6);
         assert_eq!(error.max, 1);
         assert_eq!(budget.used(), 1);
+    }
+
+    #[test]
+    fn paired_crossing_count_matches_full_replacement_at_the_work_boundary() {
+        let vertical_path = |track| {
+            vec![
+                LayoutPoint { x: track, y: -10.0 },
+                LayoutPoint { x: track, y: 20.0 },
+            ]
+        };
+        let edges = [
+            edge("first", 0.0),
+            WorkingEdge {
+                points: vertical_path(10.0),
+                ..edge("second", 0.0)
+            },
+            edge("third", 5.0),
+            WorkingEdge {
+                points: vertical_path(15.0),
+                ..edge("fourth", 0.0)
+            },
+        ];
+        let current = crossing_snapshot(&edges);
+        let first_candidate = pair_candidate(edge("replacement", 10.0).points, 2);
+        let second_candidate = pair_candidate(vertical_path(5.0), 2);
+        let full = strict_crossing_count(
+            &edges,
+            &ReplacementMap::from_iter([
+                (0, first_candidate.path.clone()),
+                (1, second_candidate.path.clone()),
+            ]),
+        );
+        assert_eq!(full, 4);
+
+        let context = PairScoringContext {
+            edges: &edges,
+            current: &current,
+            current_bends: 0,
+            current_length: 100.0,
+            base_bends: &IndexMap::new(),
+            base_lengths: &IndexMap::new(),
+        };
+        let budget_at = |max| {
+            let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, max)
+                .unwrap();
+            LayoutWorkBudget::new(policy, 0).unwrap()
+        };
+        let score = |budget: &mut LayoutWorkBudget| {
+            pair_crossing_count(&context, 0, &first_candidate, 1, &second_candidate, budget)
+        };
+
+        let mut exact = budget_at(9);
+        assert_eq!(score(&mut exact).unwrap(), full);
+        assert_eq!(exact.used(), 9);
+        let mut short = budget_at(8);
+        let crate::Error::ResourceLimitExceeded(error) = score(&mut short).unwrap_err() else {
+            panic!("expected max_layout_work_units resource limit error");
+        };
+        assert_eq!(error.max, 8);
+        assert_eq!(error.actual, 9);
+        assert_eq!(short.used(), 4);
     }
 }

@@ -796,6 +796,43 @@ fn structural_projection_guards_never_enter_the_style_cascade() {
 }
 
 #[test]
+fn fallback_reuses_ancestors_without_leaking_sibling_classes_or_styles() {
+    let svg = r#"<svg class="root" xmlns="http://www.w3.org/2000/svg">
+<style>.lab\65 l{font-size:11px!important}.scoped .label{font-size:12px!important}.scoped .label{font-size:13px!important}</style>
+<g class="unused" style="font-size:99px"><rect/></g>
+<g class="root sc&#111;ped">
+<foreignObject class="item root" width="80" height="30"><div class="label" style="font-size:17px">Alpha</div></foreignObject>
+<foreignObject class="item" width="80" height="30"><div class="label">Beta</div></foreignObject>
+</g>
+<foreignObject class="item" width="80" height="30"><div class="label">Gamma</div></foreignObject>
+</svg>"#;
+    let output = foreign_object_label_fallback_svg_text(svg);
+    let document = xml_dom::Document::parse(&output).unwrap();
+    let classes: Vec<_> = document
+        .descendants()
+        .filter(|node| node.has_tag_name("g"))
+        .filter_map(|node| node.attribute("data-merman-source-classes"))
+        .collect();
+    assert_eq!(
+        classes,
+        [
+            "root scoped item label",
+            "root scoped item label",
+            "root item label"
+        ]
+    );
+    let styles: Vec<_> = document
+        .descendants()
+        .filter(|node| node.has_tag_name("text"))
+        .map(|node| node.attribute("style").unwrap())
+        .collect();
+    assert_eq!(styles.len(), 3);
+    for (style, size) in styles.into_iter().zip([13, 13, 16]) {
+        assert!(style.contains(&format!("font-size: {size}px")), "{style}");
+    }
+}
+
+#[test]
 fn isolated_fallback_accounts_for_definition_and_instance_bytes() {
     let svg = r##"<svg xmlns="http://www.w3.org/2000/svg"><g filter="url(#glow)"><g><foreignObject width="60" height="30">Alpha</foreignObject><foreignObject width="60" height="30">Beta</foreignObject></g></g><foreignObject width="60" height="30">Gamma</foreignObject></svg>"##;
     let mut projected_bytes = 0;
@@ -1970,7 +2007,7 @@ fn foreign_object_overlay_resolves_specified_values_before_inheritance_and_sourc
     );
 
     let source_order = r#"
-<svg xmlns="http://www.w3.org/2000/svg"><style>.nodeLabel{font-size:12px}.nodeLabel{font-size:14px}</style><g><foreignObject width="80" height="30"><div xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">Alpha</span></div></foreignObject></g></svg>"#;
+<svg xmlns="http://www.w3.org/2000/svg"><style>.nodeLabel{font-size:12px}</style><g><foreignObject width="80" height="30"><div xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">Alpha</span></div></foreignObject></g><style/><style><![CDATA[.nodeLabel{font-size:14px}]]></style></svg>"#;
     let out = foreign_object_label_fallback_svg_text(source_order);
     assert!(
         out.contains("font-size: 14px"),

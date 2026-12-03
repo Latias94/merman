@@ -66,9 +66,16 @@ mod viewbox_node_bounds;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support {
+    use super::render_input::FlowchartRenderEdge;
+    use super::*;
+    use crate::projection::FlowchartEdgeKey;
+    use std::{
+        cell::OnceCell,
+        ops::{Deref, DerefMut, Index},
+    };
+
     pub use super::paint::{
-        FlowchartEdgeLabels, prepare_edge_routes, prepare_query_rough_paths,
-        with_flowchart_paint_context,
+        FlowchartEdgeLabels, prepare_query_rough_paths, with_flowchart_paint_context,
     };
     pub use super::render::cluster::{
         advance_rough_geometry as advance_cluster_rough_geometry, render_flowchart_cluster,
@@ -83,6 +90,87 @@ pub mod test_support {
 
     #[cfg(all(feature = "diagram-flowchart", feature = "layout-dagre"))]
     pub use super::paint::prepare_dagre_linear_edge_route;
+
+    pub struct TestEdgePathCache {
+        routes: FlowchartEdgePathCache,
+        keys: Vec<FlowchartEdgeKey>,
+        snapshot: OnceCell<FxHashMap<FlowchartEdgeKey, TestEdgePathEntry>>,
+    }
+
+    pub struct TestEdgePathEntry {
+        pub geom: FlowchartEdgePathGeom,
+    }
+
+    impl TestEdgePathCache {
+        fn snapshot(&self) -> &FxHashMap<FlowchartEdgeKey, TestEdgePathEntry> {
+            self.snapshot.get_or_init(|| {
+                self.keys
+                    .iter()
+                    .filter_map(|key| {
+                        let view = self.routes.get(key)?.geom;
+                        Some((
+                            *key,
+                            TestEdgePathEntry {
+                                geom: FlowchartEdgePathGeom {
+                                    d: view.d.to_owned(),
+                                    data_points: view.data_points.to_vec(),
+                                    details: view.details.clone(),
+                                },
+                            },
+                        ))
+                    })
+                    .collect()
+            })
+        }
+
+        pub fn get(&self, key: &FlowchartEdgeKey) -> Option<&TestEdgePathEntry> {
+            self.snapshot().get(key)
+        }
+
+        pub fn contains_key(&self, key: &FlowchartEdgeKey) -> bool {
+            self.routes.get(key).is_some()
+        }
+
+        pub fn values(&self) -> impl Iterator<Item = &TestEdgePathEntry> {
+            self.snapshot().values()
+        }
+    }
+
+    impl Deref for TestEdgePathCache {
+        type Target = FlowchartEdgePathCache;
+
+        fn deref(&self) -> &Self::Target {
+            &self.routes
+        }
+    }
+
+    impl DerefMut for TestEdgePathCache {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            self.snapshot.take();
+            &mut self.routes
+        }
+    }
+
+    impl Index<&FlowchartEdgeKey> for TestEdgePathCache {
+        type Output = TestEdgePathEntry;
+
+        fn index(&self, key: &FlowchartEdgeKey) -> &Self::Output {
+            &self.snapshot()[key]
+        }
+    }
+
+    pub fn prepare_edge_routes(
+        ctx: &FlowchartRenderCtx<'_>,
+        edges: &[FlowchartRenderEdge<'_>],
+        hierarchy: &FlowchartHierarchyPlan<'_>,
+        measure_neo_length: bool,
+    ) -> Result<TestEdgePathCache> {
+        Ok(TestEdgePathCache {
+            routes: super::paint::prepare_edge_routes(ctx, edges, hierarchy, measure_neo_length)?,
+            keys: edges.iter().map(|edge| edge.key).collect(),
+            snapshot: OnceCell::new(),
+        })
+    }
 }
 
 #[cfg(all(

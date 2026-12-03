@@ -1,237 +1,200 @@
-//! Re-parent dummy chains in compound graphs.
-//!
-//! Dagre assigns dummy `"edge"` nodes to the most appropriate parent cluster based on the LCA
-//! between the edge endpoints and the cluster min/max ranks. This mirrors upstream behavior.
+//! Re-parent dummy chains using each endpoint's ancestor path to the LCA.
 
-use crate::graphlib::Graph;
-use crate::work::{checked_add, checked_mul};
-use crate::{EdgeLabel, GraphLabel, NodeLabel};
-use crate::{NoopWorkControl, WorkControl, WorkError};
-use rustc_hash::FxHashMap as HashMap;
+use crate::graphlib::{Graph, NodeIx};
+use crate::normalize::DummyChain;
+use crate::work::{checked_add, checked_mul, try_vec_with_capacity};
+use crate::{EdgeLabel, GraphLabel, NodeLabel, NoopWorkControl, WorkControl, WorkError};
 
-pub fn parent_dummy_chains(g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>) {
+type LayoutGraph = Graph<NodeLabel, EdgeLabel, GraphLabel>;
+
+pub fn parent_dummy_chains(g: &mut LayoutGraph) {
     let mut work_control = NoopWorkControl;
-    parent_dummy_chains_controlled(g, &mut work_control)
-        .expect("the checked no-op Dugong work control cannot reject dummy-chain work");
+    let result = (|| {
+        work_control.charge(base_work(g)?)?;
+        let chains: Vec<_> = g
+            .graph()
+            .dummy_chains
+            .iter()
+            .filter_map(|id| {
+                let start = g.node_ix(id)?;
+                let original = g.node_label_by_ix(start)?.dummy_edge.original()?;
+                let tail = g.node_ix(&original.key.v)?;
+                let head = g.node_ix(&original.key.w)?;
+                Some((start, tail, head))
+            })
+            .collect();
+        let order = postorder(g)?;
+        charge_paths(
+            &order,
+            chains.iter().map(|&(_, tail, head)| (tail, head)),
+            &mut work_control,
+        )?;
+        let mut path = ParentPath::default();
+        for (mut node, tail, head) in chains {
+            path.prepare(g, &order, tail, head);
+            while node != head {
+                path.reparent(g, node);
+                let Some(next) = g.first_successor_by_ix(node) else {
+                    break;
+                };
+                node = next;
+            }
+        }
+        Ok::<(), WorkError>(())
+    })();
+    result.expect("the checked no-op Dugong work control cannot reject dummy-chain work");
 }
 
-pub(crate) fn parent_dummy_chains_controlled(
-    g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>,
+pub(crate) fn parent_indexed_chains_controlled(
+    g: &mut LayoutGraph,
+    chains: &[DummyChain],
     work_control: &mut dyn WorkControl,
 ) -> Result<(), WorkError> {
-    work_control.charge(parent_dummy_chain_base_work_units(g)?)?;
-    work_control.charge(parent_dummy_chain_path_work_units(g)?)?;
-    let postorder_nums = postorder(g)?;
-
-    let chains = g.graph().dummy_chains.clone();
-    for mut v in chains {
-        let Some(node) = g.node(&v) else {
-            continue;
-        };
-        let Some(edge) = node.dummy_edge.original() else {
-            continue;
-        };
-        let edge_obj = edge.key.clone();
-
-        let path_data = find_path(g, &postorder_nums, &edge_obj.v, &edge_obj.w);
-        let path = path_data.path;
-        let lca = path_data.lca;
-
-        let mut path_idx: usize = 0;
-        let mut path_v = path.get(path_idx).cloned().unwrap_or(None);
-        let mut ascending = true;
-
-        while v != edge_obj.w {
-            let rank = g.node(&v).and_then(|n| n.rank).unwrap_or(0);
-
-            if ascending {
-                while path_v != lca
-                    && path_v
-                        .as_deref()
-                        .and_then(|pv| g.node(pv))
-                        .and_then(|node| node.compound.as_deref())
-                        .and_then(|compound| compound.max_rank)
-                        .unwrap_or(i32::MAX / 2)
-                        < rank
-                {
-                    path_idx += 1;
-                    path_v = path.get(path_idx).cloned().unwrap_or(None);
-                }
-
-                if path_v == lca {
-                    ascending = false;
-                }
-            }
-
-            if !ascending {
-                while path_idx + 1 < path.len()
-                    && path
-                        .get(path_idx + 1)
-                        .and_then(|p| p.as_ref())
-                        .and_then(|pv| g.node(pv))
-                        .and_then(|node| node.compound.as_deref())
-                        .and_then(|compound| compound.min_rank)
-                        .unwrap_or(i32::MIN / 2)
-                        <= rank
-                {
-                    path_idx += 1;
-                }
-                path_v = path.get(path_idx).cloned().unwrap_or(None);
-            }
-
-            match &path_v {
-                Some(parent) => {
-                    g.set_parent_ref(v.as_str(), parent.as_str());
-                }
-                None => {
-                    g.clear_parent(&v);
-                }
-            }
-
-            let Some(next) = g.first_successor(&v).map(|s| s.to_string()) else {
-                break;
-            };
-            v = next;
+    work_control.charge(base_work(g)?)?;
+    if chains.is_empty() {
+        return work_control.charge(0);
+    }
+    let order = postorder(g)?;
+    charge_paths(
+        &order,
+        chains.iter().map(|chain| (chain.tail, chain.head)),
+        work_control,
+    )?;
+    let mut path = ParentPath::default();
+    for chain in chains {
+        path.prepare(g, &order, chain.tail, chain.head);
+        for node in chain.nodes.clone() {
+            path.reparent(g, node);
         }
     }
     Ok(())
 }
 
-fn parent_dummy_chain_base_work_units(
-    g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
-) -> Result<usize, WorkError> {
+fn base_work(g: &LayoutGraph) -> Result<usize, WorkError> {
     checked_add(checked_mul(g.node_count(), 3)?, g.edge_count())
 }
 
-fn parent_dummy_chain_path_work_units(
-    g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
-) -> Result<usize, WorkError> {
-    let mut depths: HashMap<String, usize> = HashMap::default();
-    let mut stack: Vec<(String, usize)> = g
-        .children_root()
-        .into_iter()
-        .rev()
-        .map(|id| (id.to_string(), 0))
-        .collect();
-    while let Some((id, depth)) = stack.pop() {
-        depths.insert(id.clone(), depth);
-        let child_depth = checked_add(depth, 1)?;
-        stack.extend(
-            g.children(&id)
-                .into_iter()
-                .rev()
-                .map(|child| (child.to_string(), child_depth)),
-        );
-    }
-
-    let mut path_work = 0usize;
-    for chain in &g.graph().dummy_chains {
-        let Some(edge) = g.node(chain).and_then(|node| node.dummy_edge.original()) else {
-            continue;
-        };
-        let endpoint_depth = checked_add(
-            depths.get(&edge.key.v).copied().unwrap_or(0),
-            depths.get(&edge.key.w).copied().unwrap_or(0),
+fn charge_paths(
+    order: &[PostorderNum],
+    endpoints: impl IntoIterator<Item = (NodeIx, NodeIx)>,
+    work_control: &mut dyn WorkControl,
+) -> Result<(), WorkError> {
+    let mut work = 0usize;
+    for (tail, head) in endpoints {
+        work = checked_add(
+            work,
+            checked_add(checked_add(order[tail].depth, order[head].depth)?, 2)?,
         )?;
-        path_work = checked_add(path_work, checked_add(endpoint_depth, 2)?)?;
     }
-
-    Ok(path_work)
+    work_control.charge(work)
 }
 
+#[derive(Clone, Copy, Default)]
 struct PostorderNum {
     low: usize,
     lim: usize,
+    depth: usize,
 }
 
-struct PathData {
-    path: Vec<Option<String>>,
-    lca: Option<String>,
+#[derive(Default)]
+struct ParentPath {
+    path: Vec<Option<NodeIx>>,
+    lca: Option<NodeIx>,
+    cursor: usize,
+    ascending: bool,
 }
 
-fn find_path(
-    g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
-    postorder_nums: &HashMap<String, PostorderNum>,
-    v: &str,
-    w: &str,
-) -> PathData {
-    let v_po = &postorder_nums[v];
-    let w_po = &postorder_nums[w];
-    let low = v_po.low.min(w_po.low);
-    let lim = v_po.lim.max(w_po.lim);
-
-    // Traverse up from v to find the LCA.
-    let mut v_path: Vec<Option<String>> = Vec::new();
-    let mut parent = Some(v.to_string());
-    let lca: Option<String>;
-    loop {
-        parent = parent
-            .as_deref()
-            .and_then(|p| g.parent(p))
-            .map(|s| s.to_string());
-        v_path.push(parent.clone());
-        let Some(p) = parent.clone() else {
-            lca = None;
-            break;
+impl ParentPath {
+    fn prepare(&mut self, g: &LayoutGraph, order: &[PostorderNum], tail: NodeIx, head: NodeIx) {
+        let low = order[tail].low.min(order[head].low);
+        let lim = order[tail].lim.max(order[head].lim);
+        self.path.clear();
+        let mut parent = g.parent_by_ix(tail);
+        self.lca = loop {
+            self.path.push(parent);
+            match parent {
+                Some(ix) if order[ix].low > low || lim > order[ix].lim => {
+                    parent = g.parent_by_ix(ix);
+                }
+                _ => break parent,
+            }
         };
-        let po = &postorder_nums[&p];
-        if !(po.low > low || lim > po.lim) {
-            lca = Some(p);
-            break;
+
+        let descending_start = self.path.len();
+        parent = g.parent_by_ix(head);
+        while let Some(ix) = parent.filter(|_| parent != self.lca) {
+            self.path.push(Some(ix));
+            parent = g.parent_by_ix(ix);
         }
+        self.path[descending_start..].reverse();
+        self.cursor = 0;
+        self.ascending = true;
     }
 
-    // Traverse from w to LCA.
-    let mut w_path: Vec<Option<String>> = Vec::new();
-    let mut cur = w.to_string();
-    loop {
-        let p = g.parent(&cur).map(|s| s.to_string());
-        if p == lca {
-            break;
+    fn reparent(&mut self, g: &mut LayoutGraph, dummy: NodeIx) {
+        let rank = g
+            .node_label_by_ix(dummy)
+            .and_then(|node| node.rank)
+            .unwrap_or(0);
+        let mut parent = self.path[self.cursor];
+        if self.ascending {
+            while parent != self.lca
+                && parent
+                    .and_then(|ix| g.node_label_by_ix(ix))
+                    .and_then(|node| node.compound.as_deref())
+                    .and_then(|compound| compound.max_rank)
+                    .unwrap_or(i32::MAX / 2)
+                    < rank
+            {
+                self.cursor += 1;
+                parent = self.path[self.cursor];
+            }
+            self.ascending = parent != self.lca;
         }
-        if p.is_none() {
-            break;
+        if !self.ascending {
+            while self.cursor + 1 < self.path.len()
+                && self.path[self.cursor + 1]
+                    .and_then(|ix| g.node_label_by_ix(ix))
+                    .and_then(|node| node.compound.as_deref())
+                    .and_then(|compound| compound.min_rank)
+                    .unwrap_or(i32::MIN / 2)
+                    <= rank
+            {
+                self.cursor += 1;
+            }
+            parent = self.path[self.cursor];
         }
-        w_path.push(p.clone());
-        if let Some(p) = p {
-            cur = p;
+        if let Some(parent) = parent {
+            g.set_parent_ix(dummy, parent);
         } else {
-            break;
+            g.clear_parent_ix(dummy);
         }
     }
-
-    let mut path = v_path;
-    w_path.reverse();
-    path.extend(w_path);
-    PathData { path, lca }
 }
 
-fn postorder(
-    g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
-) -> Result<HashMap<String, PostorderNum>, WorkError> {
-    let mut result: HashMap<String, PostorderNum> = HashMap::default();
-    let mut lim: usize = 0;
-
-    let mut stack: Vec<(String, bool, usize)> = g
-        .children_root()
-        .into_iter()
-        .rev()
-        .map(|v| (v.to_string(), false, 0))
-        .collect();
-
-    while let Some((v, expanded, low)) = stack.pop() {
+fn postorder(g: &LayoutGraph) -> Result<Vec<PostorderNum>, WorkError> {
+    let mut order = try_vec_with_capacity(g.node_slot_count())?;
+    order.resize(g.node_slot_count(), PostorderNum::default());
+    let mut lim = 0usize;
+    let mut stack = Vec::new();
+    stack.extend(g.child_slots(None).map(|ix| (ix, false, 0usize)));
+    stack.reverse();
+    while let Some((ix, expanded, depth)) = stack.pop() {
         if expanded {
-            result.insert(v, PostorderNum { low, lim });
+            order[ix].lim = lim;
             lim = checked_add(lim, 1)?;
             continue;
         }
-
-        let low = lim;
-        stack.push((v.clone(), true, low));
-        for child in g.children(&v).into_iter().rev() {
-            stack.push((child.to_string(), false, 0));
-        }
+        order[ix].low = lim;
+        order[ix].depth = depth;
+        stack.push((ix, true, depth));
+        let child_depth = checked_add(depth, 1)?;
+        let first = stack.len();
+        stack.extend(
+            g.child_slots(Some(ix))
+                .map(|child| (child, false, child_depth)),
+        );
+        stack[first..].reverse();
     }
-
-    Ok(result)
+    Ok(order)
 }

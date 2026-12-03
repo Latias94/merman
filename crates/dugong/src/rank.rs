@@ -4,6 +4,7 @@
 //! (deterministic and defensive) to support headless diagram rendering.
 
 pub mod feasible_tree;
+mod input;
 pub mod network_simplex;
 pub mod tree;
 pub mod util;
@@ -108,13 +109,7 @@ pub(crate) fn rank_controlled(
 pub(crate) fn validate_rank_arithmetic(
     g: &crate::graphlib::Graph<crate::NodeLabel, crate::EdgeLabel, crate::GraphLabel>,
 ) -> Result<(), crate::WorkError> {
-    for edge in g.edges() {
-        let minlen = g.edge_by_key(edge).map_or(1, |label| label.minlen);
-        if minlen > i32::MAX as usize {
-            return Err(crate::WorkError::ArithmeticOverflow);
-        }
-    }
-    Ok(())
+    input::RankInput::validate_arcs(g)
 }
 
 #[cfg(test)]

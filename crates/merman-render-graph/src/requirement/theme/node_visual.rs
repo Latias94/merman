@@ -168,7 +168,6 @@ impl RequirementPaintThemePlan {
         config: &PresentationConfig,
         work: &OperationWorkMeter,
     ) -> merman_render_core::Result<Self> {
-        let config = config.as_value();
         let canonical = cfg!(feature = "layout-shoal")
             && config.get("layout").and_then(serde_json::Value::as_str) == Some("shoal");
         let html = merman_render_core::config::config_bool(config, &["htmlLabels"]).unwrap_or(true);

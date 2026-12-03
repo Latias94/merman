@@ -388,7 +388,7 @@ mod tests {
     #[test]
     fn usecase_samples_the_same_ordered_shape_style_that_svg_emits() {
         let config = PresentationConfig::default();
-        let mut paints = UsecaseCssBinding::new(config.as_value());
+        let mut paints = UsecaseCssBinding::new(&config);
         paints.source_css_cascade = true;
         let mut model: UsecaseDiagramModel = serde_json::from_value(serde_json::json!({
             "direction": "LR", "nodes": [], "boundaries": [], "relationships": [],

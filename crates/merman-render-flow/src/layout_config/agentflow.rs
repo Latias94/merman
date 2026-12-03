@@ -9,18 +9,14 @@ use merman_model::{OperationControl, OperationControlResult};
 use merman_render_core::config::json_value_is_truthy;
 use serde_json::{Value, json};
 
-pub(super) fn agentflow_spacing_source<'a>(
-    root: &'a Value,
-    key: &str,
-) -> Option<(bool, &'a Value)> {
-    root.get(key)
+fn agentflow_spacing_source<'a>(config: &'a PresentationConfig, key: &str) -> Option<&'a Value> {
+    config
+        .get(key)
         .filter(|value| json_value_is_truthy(value))
-        .map(|value| (true, value))
         .or_else(|| {
-            root.get("agentflow")?
-                .get(key)
+            config
+                .get_path(&["agentflow", key])
                 .filter(|value| json_value_is_truthy(value))
-                .map(|value| (false, value))
         })
 }
 
@@ -30,8 +26,7 @@ pub fn project_agentflow_flowchart_config(
     control: &OperationControl,
 ) -> OperationControlResult<Result<PresentationConfig, PresentationConfigError>> {
     let mut projected = config.as_config().clone();
-    let root = config.as_value();
-    let agentflow = root.get("agentflow").unwrap_or(&Value::Null);
+    let agentflow = config.get("agentflow").unwrap_or(&Value::Null);
     // Agentflow's renderer owns the root viewport. Defaults here mirror its `??`
     // expressions; normal MermaidEngine configuration already includes schema defaults.
     // Overwrite even absent family values so unrelated Flowchart settings cannot leak in.
@@ -51,9 +46,8 @@ pub fn project_agentflow_flowchart_config(
     // Our shared adapter reads Flowchart settings, so keep its default spacing for ELK.
     for key in ["nodeSpacing", "rankSpacing"] {
         let value = uses_family_spacing
-            .then(|| agentflow_spacing_source(root, key))
-            .flatten()
-            .map(|(_, value)| value);
+            .then(|| agentflow_spacing_source(config, key))
+            .flatten();
         projected.set_value(
             &format!("flowchart.{key}"),
             value

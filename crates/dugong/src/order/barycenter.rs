@@ -33,7 +33,7 @@ where
             let mut saw_edge = false;
             let mut sum: f64 = 0.0;
             let mut weight: f64 = 0.0;
-            g.for_each_in_edge_ix(v_ix, None, |u_ix, _w_ix, _ek, lbl| {
+            g.for_each_incoming_slot(v_ix, |u_ix, lbl| {
                 saw_edge = true;
                 let edge_weight = lbl.weight();
                 let u_order = g

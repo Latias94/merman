@@ -12,7 +12,7 @@ use super::{
 use indexmap::IndexMap;
 use merman_layout_elk as elk;
 use merman_model::families::requirement::RequirementRelationship;
-use merman_render_core::config::config_bool;
+use merman_render_core::config::{ConfigLookup, config_bool};
 use merman_render_core::elk_adapter::{
     apply_cyclic_entry_constraints,
     arrowheads::{Arrowhead, EdgeArrowheads},
@@ -25,13 +25,12 @@ use merman_render_core::layout_work::OperationLayoutWorkControl;
 use merman_render_core::text::TextMeasurer;
 use merman_render_core::{Error, Result};
 use merman_render_core::{LayoutLabel, LayoutNode, LayoutPoint};
-use serde_json::Value;
 use std::collections::HashMap;
 
 pub fn layout(
     relationships: &[RequirementRelationship],
     measured: RequirementMeasurements<'_>,
-    config: &Value,
+    config: &(impl ConfigLookup + ?Sized),
     text_measurer: &dyn TextMeasurer,
     algorithm: elk::Algorithm,
     operation_seed: elk::ElkOperationSeed,
@@ -210,7 +209,7 @@ pub fn layout(
 fn solve(
     input: &mut elk::Graph,
     edges: &[MeasuredRequirementEdge<'_>],
-    config: &Value,
+    config: &(impl ConfigLookup + ?Sized),
     algorithm: elk::Algorithm,
     operation_seed: elk::ElkOperationSeed,
     work: &mut OperationLayoutWorkControl,
@@ -266,7 +265,7 @@ fn node_object_order_key(id: &str) -> u32 {
 fn render_layout(
     layout: &RequirementDiagramLayout,
     label_sizes: Vec<Size>,
-    config: &Value,
+    config: &(impl ConfigLookup + ?Sized),
     work: &mut OperationLayoutWorkControl,
 ) -> Result<RequirementDiagramLayout> {
     let mut render = layout.clone();
@@ -303,11 +302,7 @@ fn render_layout(
         points.push(LayoutPoint { x: end.x, y: end.y });
         routes.push(clip_rect_route(&points, start, end));
     }
-    if config
-        .pointer("/elk/straightenEdges")
-        .and_then(Value::as_bool)
-        != Some(false)
-    {
+    if config_bool(config, &["elk", "straightenEdges"]) != Some(false) {
         work.charge_adapter(routes.len())?;
         let mut labelled_routes: Vec<_> = routes
             .iter_mut()

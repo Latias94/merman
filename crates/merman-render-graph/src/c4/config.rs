@@ -1,6 +1,6 @@
 use merman_render_core::config::{
-    DiagramLook, config_bool, config_css_number_or_string, config_diagram_look, config_f64,
-    config_f64_css_px, config_string,
+    ConfigLookup, DiagramLook, config_bool, config_css_number_or_string, config_diagram_look,
+    config_f64, config_f64_css_px, config_string,
 };
 use merman_render_core::mermaid_style::is_safe_css_interpolation_value;
 use merman_render_core::text::TextStyle;
@@ -8,8 +8,24 @@ use serde_json::Value;
 
 pub(crate) const C4_DEFAULT_FONT_FAMILY: &str = r#""Open Sans", sans-serif"#;
 
-/// Mermaid emits one CSS rule for every C4 element type, including external variants.
-pub(crate) const C4_ELEMENT_TYPES: &[&str] = &[
+pub(super) struct C4FontKeys<'a> {
+    pub(super) keys: [&'a str; 3],
+    pub(super) paths: [&'a str; 3],
+}
+
+macro_rules! element_font_keys {
+    ($($name:literal),+ $(,)?) => {
+        pub(crate) const C4_ELEMENT_TYPES: &[&str] = &[$($name),+];
+        pub(super) const C4_ELEMENT_FONT_KEYS: [C4FontKeys<'static>; C4_ELEMENT_TYPES.len()] = [$(
+            C4FontKeys {
+                keys: [concat!($name, "FontFamily"), concat!($name, "FontSize"), concat!($name, "FontWeight")],
+                paths: [concat!("c4.", $name, "FontFamily"), concat!("c4.", $name, "FontSize"), concat!("c4.", $name, "FontWeight")],
+            }
+        ),+];
+    };
+}
+
+element_font_keys!(
     "person",
     "external_person",
     "system",
@@ -30,7 +46,7 @@ pub(crate) const C4_ELEMENT_TYPES: &[&str] = &[
     "external_component_db",
     "component_queue",
     "external_component_queue",
-];
+);
 
 const DEFAULT_DIAGRAM_MARGIN_X: f64 = 50.0;
 const DEFAULT_DIAGRAM_MARGIN_Y: f64 = 10.0;
@@ -85,20 +101,20 @@ impl C4Look {
 }
 
 pub struct C4ConfigView<'a> {
-    effective_config: &'a Value,
+    look: C4Look,
     c4_config: &'a Value,
 }
 
 impl<'a> C4ConfigView<'a> {
-    pub fn new(effective_config: &'a Value) -> Self {
+    pub fn new(effective_config: &'a (impl ConfigLookup + ?Sized)) -> Self {
         Self {
-            effective_config,
+            look: C4Look::from_diagram_look(config_diagram_look(effective_config)),
             c4_config: effective_config.get("c4").unwrap_or(&Value::Null),
         }
     }
 
     pub(crate) fn look(&self) -> C4Look {
-        C4Look::from_diagram_look(config_diagram_look(self.effective_config))
+        self.look
     }
 
     pub(crate) fn shape_padding(&self) -> f64 {
@@ -198,42 +214,16 @@ impl<'a> C4ConfigView<'a> {
         }
     }
 
-    pub(crate) fn shape_font(&self, type_c4_shape: &str) -> TextStyle {
-        let key_weight = format!("{type_c4_shape}FontWeight");
-
-        TextStyle {
-            font_family: Some(self.shape_font_family_css(type_c4_shape)),
-            // Configured element sizes are interpreted once by C4ElementFontSize.
-            font_size: 14.0,
-            font_weight: self.font_weight(&key_weight),
-            font_style: None,
-        }
+    pub(super) fn element_font_value(&self, key: &str) -> Option<&'a Value> {
+        self.c4_config.get(key)
     }
 
-    pub(crate) fn shape_font_size_value(&self, type_c4_shape: &str) -> Option<&Value> {
-        let key = format!("{type_c4_shape}FontSize");
-        self.c4_config.get(&key)
-    }
-
-    pub(crate) fn shape_font_family_css(&self, type_c4_shape: &str) -> String {
-        let key = format!("{type_c4_shape}FontFamily");
-        let raw = match self.c4_config.get(&key) {
+    pub(super) fn element_font_family(&self, key: &str) -> &'a str {
+        match self.c4_config.get(key) {
             None => C4_DEFAULT_FONT_FAMILY,
             Some(Value::String(raw)) => raw.trim(),
-            Some(_) => return String::new(),
-        };
-        let Some(parsed) = merman_render_core::mermaid_style::parse_css_font_family_value(raw)
-        else {
-            return String::new();
-        };
-        // CSSOM receives the raw value and an empty priority, before normalization can remove
-        // invalid trailing syntax. A quoted "!important" remains part of a literal font name.
-        if !cssom_accepts_value_priority(parsed.value, parsed.important)
-            || (!parsed.important && parsed.value != raw)
-        {
-            return String::new();
+            Some(_) => "",
         }
-        merman_render_core::config::normalize_css_font_family(raw)
     }
 
     pub(crate) fn use_max_width(&self) -> bool {
@@ -261,6 +251,20 @@ impl<'a> C4ConfigView<'a> {
     fn c4_string(&self, key: &str) -> Option<String> {
         config_string(self.c4_config, &[key])
     }
+}
+
+pub(super) fn element_font_family_css(raw: &str) -> String {
+    let Some(parsed) = merman_render_core::mermaid_style::parse_css_font_family_value(raw) else {
+        return String::new();
+    };
+    // CSSOM receives the raw value and an empty priority, before normalization can remove
+    // invalid trailing syntax. A quoted "!important" remains part of a literal font name.
+    if !cssom_accepts_value_priority(parsed.value, parsed.important)
+        || (!parsed.important && parsed.value != raw)
+    {
+        return String::new();
+    }
+    merman_render_core::config::normalize_css_font_family(raw)
 }
 
 #[derive(Debug, Clone)]
@@ -492,13 +496,13 @@ mod tests {
             }
         });
         let view = C4ConfigView::new(&cfg);
-        let font = view.shape_font("person");
-
         assert_eq!(view.font_family("personFontFamily"), "Inter, sans-serif");
         assert_eq!(view.font_weight("personFontWeight").as_deref(), Some("700"));
         assert_eq!(view.font_size("personFontSize", 14.0), 18.0);
-        assert_eq!(font.font_family.as_deref(), Some(""));
-        assert_eq!(font.font_weight.as_deref(), Some("700"));
+        assert_eq!(
+            element_font_family_css(view.element_font_family("personFontFamily")),
+            ""
+        );
     }
 
     #[test]

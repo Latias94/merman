@@ -310,6 +310,13 @@ fn order_lanes(
     let mut lanes: Vec<ExteriorLane> = reserved(candidates.len())?;
     work.charge(order.ranks())?;
     let mut reservations = filled(order.ranks(), [0usize; 2])?;
+    let mixed =
+        orientation.reversed[candidates[0]] && !orientation.reversed[*candidates.last().unwrap()];
+    let linear_feedback =
+        candidates.len() <= 8 || candidates.len().saturating_mul(candidates.len()) <= order.ranks();
+    let mut feedback = (mixed && !linear_feedback)
+        .then(|| OverlapCounts::new(order.ranks(), work))
+        .transpose()?;
     for edge in candidates {
         let chain = &g.chains[edge];
         let position = |id: u32| {
@@ -328,17 +335,25 @@ fn order_lanes(
         let (first, last) = ranks(g, edge);
         let rows = first + 1..last;
         let bends_range = order.start[rows.start]..order.start[rows.end];
-        if !orientation.reversed[edge] {
-            let mut feedback = [0; 2];
-            work.visit(lanes.len())?;
-            for lane in &lanes {
-                let (a, b) = ranks(g, lane.edge);
-                if orientation.reversed[lane.edge] && first.max(a) < last.min(b) {
-                    feedback[usize::from(lane.right)] += 1;
+        if mixed && !orientation.reversed[edge] {
+            let [left, right_count] = if let Some(index) = &feedback {
+                index.overlaps(first, last, work)?
+            } else {
+                let mut counts = [0; 2];
+                for lane in &lanes {
+                    work.visit(1)?;
+                    if !orientation.reversed[lane.edge] {
+                        break;
+                    }
+                    let (lane_first, lane_last) = ranks(g, lane.edge);
+                    if lane_first < last && first < lane_last {
+                        counts[usize::from(lane.right)] += 1;
+                    }
                 }
-            }
-            if feedback[0] != feedback[1] {
-                right = feedback[1] < feedback[0];
+                counts
+            };
+            if left != right_count {
+                right = right_count < left;
             }
         }
         let mut best = None;
@@ -374,11 +389,57 @@ fn order_lanes(
             for reserved in &mut reservations[rows.clone()] {
                 reserved[usize::from(right)] += 1;
             }
+            if orientation.reversed[edge]
+                && let Some(index) = &mut feedback
+            {
+                index.insert(first, last, usize::from(right), work)?;
+            }
             lanes.push(ExteriorLane { edge, right });
         }
         order.restore_rows(&accepted, rows, &ports, work)?;
     }
     Ok((!lanes.is_empty()).then_some((order, lanes, count)))
+}
+
+struct OverlapCounts(Vec<[[usize; 2]; 2]>);
+
+impl OverlapCounts {
+    fn new(ranks: usize, work: &mut Work<'_>) -> LayoutResult<Self> {
+        work.charge(ranks)?;
+        Ok(Self(filled(ranks, [[0; 2]; 2])?))
+    }
+
+    fn insert(
+        &mut self,
+        first: usize,
+        last: usize,
+        side: usize,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        for (endpoint, mut rank) in [first, last].into_iter().enumerate() {
+            while rank < self.0.len() {
+                work.visit(1)?;
+                self.0[rank][endpoint][side] += 1;
+                rank |= rank + 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn overlaps(&self, first: usize, last: usize, work: &mut Work<'_>) -> LayoutResult<[usize; 2]> {
+        let mut counts = [[0; 2]; 2];
+        for (endpoint, mut end) in [last, first + 1].into_iter().enumerate() {
+            while end > 0 {
+                work.visit(1)?;
+                let [left, right] = self.0[end - 1][endpoint];
+                counts[endpoint][0] += left;
+                counts[endpoint][1] += right;
+                end &= end - 1;
+            }
+        }
+        let [[left_starts, right_starts], [left_ends, right_ends]] = counts;
+        Ok([left_starts - left_ends, right_starts - right_ends])
+    }
 }
 
 fn ranks(g: &Expanded, edge: usize) -> (usize, usize) {

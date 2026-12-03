@@ -6,12 +6,13 @@
 use rustc_hash::FxHashSet;
 
 use crate::graphlib;
+use crate::graphlib::{EdgeIx, NodeIx};
 use crate::work::{
     checked_add, checked_mul, checked_n_log_n, checked_ordered_key_updates,
-    checked_unparented_parent_batch_work,
+    checked_unparented_parent_batch_work, try_vec_with_capacity,
 };
 use crate::{
-    DummyEdge, DummyKind, EdgeLabel, GraphLabel, LabelPos, NodeLabel, Point, RankDir, acyclic,
+    DummyKind, EdgeLabel, GraphLabel, LabelPos, NodeLabel, Point, RankDir, acyclic,
     add_border_segments, coordinate_system, nesting_graph, normalize, order, parent_dummy_chains,
     position, rank, self_edges, util,
 };
@@ -36,9 +37,9 @@ pub fn layout_controlled(
     g: &mut graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>,
     work_control: &mut dyn WorkControl,
 ) -> Result<(), LayoutError> {
-    let mut layout_graph = build_layout_graph(g, work_control)?;
-    run_layout(&mut layout_graph, work_control)?;
-    update_input_graph(g, &layout_graph, work_control)?;
+    let mut layout = LayoutGraph::build(g, work_control)?;
+    run_layout(&mut layout.graph, work_control)?;
+    layout.commit(g, work_control)?;
     Ok(())
 }
 
@@ -63,7 +64,7 @@ pub(crate) fn rank_plan_controlled(
     input: &graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>,
     work_control: &mut dyn WorkControl,
 ) -> Result<rank::RankPlan, LayoutError> {
-    let mut ranked_graph = build_layout_graph(input, work_control)?;
+    let mut ranked_graph = LayoutGraph::build(input, work_control)?.graph;
 
     // Self-loops do not constrain ranks in Dagre. Remove them before cycle breaking exactly as the
     // complete pipeline does, but do not materialize positioning-only self-edge dummies.
@@ -87,16 +88,17 @@ pub(crate) fn rank_plan_controlled(
     // `acyclic::run`. Nesting edges are introduced after cycle breaking and are never caller-owned.
     work_control.charge(edge_snapshot_work_units(&ranked_graph)?)?;
     let mut reversed_edges = Vec::new();
-    for key in ranked_graph.edges() {
-        let Some(edge) = ranked_graph.edge_by_key(key) else {
-            continue;
-        };
+    for (_, tail, head, edge) in ranked_graph.edge_slots() {
         if !edge.reversed || edge.nesting_edge {
             continue;
         }
         reversed_edges.push(graphlib::EdgeKey::new(
-            key.w.clone(),
-            key.v.clone(),
+            ranked_graph
+                .node_id_by_ix(head)
+                .expect("live edge endpoint"),
+            ranked_graph
+                .node_id_by_ix(tail)
+                .expect("live edge endpoint"),
             edge.forward_name.clone(),
         ));
     }
@@ -145,9 +147,9 @@ fn run_rank_phases(
 ) -> Result<RankPhaseOutcome, LayoutError> {
     work_control.charge(g.node_order_slot_count())?;
     let mut has_compound_structure = false;
-    g.for_each_node(|id, _node| {
-        has_compound_structure |= g.parent(id).is_some() || g.children_iter(id).next().is_some();
-    });
+    for ix in g.node_indices_in_object_key_order() {
+        has_compound_structure |= g.parent_by_ix(ix).is_some() || g.child_count_by_ix(ix) != 0;
+    }
     let uses_network_simplex = !matches!(
         g.graph().ranker.as_deref(),
         Some("longest-path" | "tight-tree")
@@ -156,11 +158,6 @@ fn run_rank_phases(
         && g.edge_count() == 1
         && !has_compound_structure
         && uses_network_simplex;
-    let first_edge = if tiny_simple_chain {
-        g.edges().next().cloned()
-    } else {
-        None
-    };
 
     let ran_acyclic = if tiny_simple_chain || g.edge_count() <= 1 {
         false
@@ -178,15 +175,16 @@ fn run_rank_phases(
         // Network-simplex's simplify phase floors a simple edge `minlen` to one. Keep the same
         // semantics in the fixed-cost shortcut used by both complete and rank-only layout.
         g.for_each_node_mut(|_id, node| node.rank = Some(0));
-        if let Some(edge_key) = first_edge {
-            let minlen = g
-                .edge_by_key(&edge_key)
-                .map_or(1, |edge| edge.minlen.max(1));
+        let edge = g
+            .edge_slots()
+            .next()
+            .map(|(_, tail, head, edge)| (tail, head, edge.minlen.max(1)));
+        if let Some((tail, head, minlen)) = edge {
             let minlen = i32::try_from(minlen).map_err(|_| WorkError::ArithmeticOverflow)?;
-            if let Some(node) = g.node_mut(&edge_key.v) {
+            if let Some(node) = g.node_label_mut_by_ix(tail) {
                 node.rank = Some(0);
             }
-            if let Some(node) = g.node_mut(&edge_key.w) {
+            if let Some(node) = g.node_label_mut_by_ix(head) {
                 node.rank = Some(minlen);
             }
         }
@@ -225,295 +223,343 @@ fn run_rank_phases(
 // Dagre runs its mutating phases on a temporary graph built from a whitelist of layout inputs.
 // Keeping the same ownership boundary prevents rank doubling, dummy metadata, and other
 // algorithm-local state from leaking into a later layout of the caller's graph.
-fn build_layout_graph(
-    input: &graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>,
-    work_control: &mut dyn WorkControl,
-) -> Result<graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>, LayoutError> {
-    let numeric_adjacency_entry_count = if input.is_directed() {
-        input.directed_array_index_adjacency_entry_count()
-    } else {
-        // The layout copy is always directed. An undirected source has no maintained directed
-        // adjacency counter, so meter and inspect its edge slots before deriving the target's
-        // unique ordered endpoint entries.
-        work_control.charge(checked_mul(input.edge_slot_count(), 2)?)?;
-        directed_copy_array_index_adjacency_entry_count(input)?
-    };
-    // Pinned Dagre performs one `setNode` and one `setParent` operation per input node. The latter
-    // also recreates parentless ordinary root properties, which the optimized reconstruction
-    // replays after the atomic parent batch below.
-    let node_iteration_work = checked_mul(input.node_order_slot_count(), 2)?;
-    // Every numeric node is inserted into the temporary graph's global node order and root
-    // compound bucket. Parent-bucket moves are charged separately by the atomic batch owner.
-    let numeric_update_count = checked_mul(input.array_index_node_count(), 2)?;
-    let numeric_order_work = checked_ordered_key_updates(input.node_count(), numeric_update_count)?;
-    let numeric_adjacency_work =
-        checked_ordered_key_updates(input.node_count(), numeric_adjacency_entry_count)?;
-    let work = checked_add(
-        checked_add(
-            checked_add(1, node_iteration_work)?,
-            input.edge_slot_count(),
-        )?,
-        checked_add(numeric_order_work, numeric_adjacency_work)?,
-    )?;
-    work_control.charge(work)?;
+type DagreGraph = graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>;
 
-    let mut layout = graphlib::Graph::with_capacity(
-        graphlib::GraphOptions {
-            multigraph: true,
-            compound: true,
-            directed: true,
-        },
-        input.node_count(),
-        input.edge_count(),
-    );
-    let graph = input.graph();
-    for (field, value) in [
-        ("graph.nodesep", graph.nodesep),
-        ("graph.ranksep", graph.ranksep),
-        ("graph.edgesep", graph.edgesep),
-        ("graph.marginx", graph.marginx),
-        ("graph.marginy", graph.marginy),
-        ("graph.width", graph.width),
-        ("graph.height", graph.height),
-    ] {
-        require_finite(field, [value])?;
-    }
-    layout.set_graph(GraphLabel {
-        rankdir: graph.rankdir,
-        nodesep: graph.nodesep,
-        ranksep: graph.ranksep,
-        edgesep: graph.edgesep,
-        marginx: graph.marginx,
-        marginy: graph.marginy,
-        align: graph.align.clone(),
-        ranker: graph.ranker.clone(),
-        acyclicer: graph.acyclicer.clone(),
-        ..GraphLabel::default()
-    });
-    layout.set_default_node_label(NodeLabel::default);
-    layout.set_default_edge_label(EdgeLabel::default);
+struct LayoutGraph {
+    graph: DagreGraph,
+    input_nodes: Vec<NodeIx>,
+}
 
-    let mut parent_assignments = Vec::new();
-    let mut ordinary_root_replays = Vec::new();
-    let mut numeric_parent_assignments = 0usize;
-    let mut created_unseen_parent = false;
-    for id in input.nodes() {
-        let node = input.node(id).expect("a live node must have a label");
-        require_finite("node dimensions", [node.width, node.height])?;
-        require_finite("node position", node.x.into_iter().chain(node.y))?;
-        layout.set_node(
-            id,
-            NodeLabel {
+const NO_NODE: NodeIx = usize::MAX;
+
+impl LayoutGraph {
+    fn build(
+        input: &graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>,
+        work_control: &mut dyn WorkControl,
+    ) -> Result<Self, LayoutError> {
+        let numeric_adjacency_entry_count = if input.is_directed() {
+            input.directed_array_index_adjacency_entry_count()
+        } else {
+            // The layout copy is always directed. An undirected source has no maintained directed
+            // adjacency counter, so meter and inspect its edge slots before deriving the target's
+            // unique ordered endpoint entries.
+            work_control.charge(checked_mul(input.edge_slot_count(), 2)?)?;
+            directed_copy_array_index_adjacency_entry_count(input)?
+        };
+        // Pinned Dagre performs one `setNode` and one `setParent` operation per input node. The latter
+        // also recreates parentless ordinary root properties, which the optimized reconstruction
+        // replays after the atomic parent batch below.
+        let node_iteration_work = checked_add(
+            input.node_order_slot_count(),
+            input.node_order_slot_count().max(input.node_slot_count()),
+        )?;
+        // Every numeric node is inserted into the temporary graph's global node order and root
+        // compound bucket. Parent-bucket moves are charged separately by the atomic batch owner.
+        let numeric_update_count = checked_mul(input.array_index_node_count(), 2)?;
+        let numeric_order_work =
+            checked_ordered_key_updates(input.node_count(), numeric_update_count)?;
+        let numeric_adjacency_work =
+            checked_ordered_key_updates(input.node_count(), numeric_adjacency_entry_count)?;
+        let work = checked_add(
+            checked_add(
+                checked_add(1, node_iteration_work)?,
+                input.edge_slot_count(),
+            )?,
+            checked_add(numeric_order_work, numeric_adjacency_work)?,
+        )?;
+        work_control.charge(work)?;
+
+        let mut layout = graphlib::Graph::with_capacity(
+            graphlib::GraphOptions {
+                multigraph: true,
+                compound: true,
+                directed: true,
+            },
+            input.node_count(),
+            input.edge_count(),
+        );
+        let graph = input.graph();
+        for (field, value) in [
+            ("graph.nodesep", graph.nodesep),
+            ("graph.ranksep", graph.ranksep),
+            ("graph.edgesep", graph.edgesep),
+            ("graph.marginx", graph.marginx),
+            ("graph.marginy", graph.marginy),
+            ("graph.width", graph.width),
+            ("graph.height", graph.height),
+        ] {
+            require_finite(field, [value])?;
+        }
+        layout.set_graph(GraphLabel {
+            rankdir: graph.rankdir,
+            nodesep: graph.nodesep,
+            ranksep: graph.ranksep,
+            edgesep: graph.edgesep,
+            marginx: graph.marginx,
+            marginy: graph.marginy,
+            align: graph.align.clone(),
+            ranker: graph.ranker.clone(),
+            acyclicer: graph.acyclicer.clone(),
+            ..GraphLabel::default()
+        });
+        layout.set_default_node_label(NodeLabel::default);
+        layout.set_default_edge_label(EdgeLabel::default);
+
+        let mut input_nodes = try_vec_with_capacity(input.node_slot_count())?;
+        input_nodes.resize(input.node_slot_count(), NO_NODE);
+        let mut parent_assignments = Vec::new();
+        let mut ordinary_root_replays = Vec::new();
+        let mut numeric_parent_assignments = 0usize;
+        let mut created_unseen_parent = false;
+        for ix in input.node_indices_in_object_key_order() {
+            let node = input
+                .node_label_by_ix(ix)
+                .expect("a live node must have a label");
+            require_finite("node dimensions", [node.width, node.height])?;
+            require_finite("node position", node.x.into_iter().chain(node.y))?;
+            let label = NodeLabel {
                 width: node.width,
                 height: node.height,
                 ..NodeLabel::default()
-            },
-        );
-        if let Some(parent) = input.parent(id) {
-            // Pinned Dagre calls `setNode(v)` and then `setParent(v, parent(v))` in the same
-            // `nodes()` iteration. Graphlib's `setParent` creates an unseen parent immediately,
-            // so preserve that observable node order before batching the parent links themselves.
-            if !layout.has_node(parent) {
-                layout.set_node(parent, NodeLabel::default());
-                created_unseen_parent = true;
+            };
+            let child_ix = if input_nodes[ix] == NO_NODE {
+                layout.set_node_handle(
+                    input.node_id_handle(ix).expect("live input node").clone(),
+                    label,
+                )
+            } else {
+                let copied = input_nodes[ix];
+                *layout
+                    .node_label_mut_by_ix(copied)
+                    .expect("early parent slot is live") = label;
+                copied
+            };
+            input_nodes[ix] = child_ix;
+            let numeric = input.javascript_array_index_by_node_ix(ix).is_some();
+            if let Some(parent) = input.parent_by_ix(ix) {
+                // Pinned Dagre calls `setNode(v)` and then `setParent(v, parent(v))` in the same
+                // `nodes()` iteration. Graphlib's `setParent` creates an unseen parent immediately,
+                // so preserve that observable node order before batching the parent links themselves.
+                if input_nodes[parent] == NO_NODE {
+                    input_nodes[parent] = layout.set_node_handle(
+                        input
+                            .node_id_handle(parent)
+                            .expect("live input parent")
+                            .clone(),
+                        NodeLabel::default(),
+                    );
+                    created_unseen_parent = true;
+                }
+                parent_assignments.push((child_ix, input_nodes[parent]));
+                numeric_parent_assignments += usize::from(numeric);
+            } else if !numeric {
+                ordinary_root_replays.push(child_ix);
             }
-            let child_ix = layout
-                .node_ix(id)
-                .expect("every copied child must exist in the layout graph");
-            let parent_ix = layout
-                .node_ix(parent)
-                .expect("every copied parent must exist in the layout graph");
-            parent_assignments.push((child_ix, parent_ix));
-            numeric_parent_assignments += usize::from(graphlib::is_javascript_array_index(id));
-        } else if !graphlib::is_javascript_array_index(id) {
-            ordinary_root_replays.push(
-                layout
-                    .node_ix(id)
-                    .expect("every copied root must exist in the layout graph"),
+        }
+        // `layout` was created above and has not received any parent links yet. Graphlib still
+        // validates that construction-only contract atomically, while its work bound can use the
+        // exact zero existing-link count instead of treating every allocated slot as a forest edge.
+        let parent_work = checked_unparented_parent_batch_work(
+            layout.node_slot_count(),
+            0,
+            parent_assignments.len(),
+            numeric_parent_assignments,
+        )?;
+        // Without an implicitly created parent, removing all parented nodes from the completed root
+        // bucket already leaves ordinary roots in input order. Charge and replay only when the early
+        // parent insertion can make the official delete/recreate sequence observable.
+        let root_replay_work = if created_unseen_parent {
+            checked_mul(ordinary_root_replays.len(), 2)?
+        } else {
+            0
+        };
+        let relationship_work = checked_add(parent_work, root_replay_work)?;
+        if relationship_work != 0 {
+            work_control.charge(relationship_work)?;
+        }
+        if !parent_assignments.is_empty() {
+            layout
+                .try_set_unparented_parents_ix(&parent_assignments)
+                .expect("copying a valid graph's first parent assignments must remain acyclic");
+        }
+        // Pinned Mermaid's dagre-d3-es calls `setParent(v, undefined)` for every parentless node.
+        // Graphlib deletes and recreates that root property, so ordinary string roots follow input
+        // node order even when an earlier child caused its unseen parent to be created out of turn.
+        // Numeric roots need no replay because JavaScript always enumerates array-index keys in
+        // ascending numeric order. Applying all parent removals first and then replaying every final
+        // ordinary root in input order preserves the same observable root enumeration without an
+        // ancestor walk per parent assignment.
+        if created_unseen_parent {
+            for root_ix in ordinary_root_replays {
+                layout.clear_parent_ix(root_ix);
+            }
+        }
+        for (ix, tail, head, edge) in input.edge_slots() {
+            require_finite(
+                "edge label",
+                [edge.width, edge.height, edge.labeloffset, edge.weight],
+            )?;
+            require_finite("edge label position", edge.x.into_iter().chain(edge.y))?;
+            if !edge.points.is_empty() {
+                work_control.charge(edge.points.len())?;
+                require_finite(
+                    "edge route",
+                    edge.points.iter().flat_map(|point| [point.x, point.y]),
+                )?;
+            }
+            layout.set_edge_by_ix(
+                input_nodes[tail],
+                input_nodes[head],
+                input.edge_name_by_ix(ix).cloned(),
+                EdgeLabel {
+                    width: edge.width,
+                    height: edge.height,
+                    labelpos: edge.labelpos,
+                    labeloffset: edge.labeloffset,
+                    minlen: edge.minlen,
+                    weight: edge.weight,
+                    ..EdgeLabel::default()
+                },
             );
         }
+
+        Ok(Self {
+            graph: layout,
+            input_nodes,
+        })
     }
-    // `layout` was created above and has not received any parent links yet. Graphlib still
-    // validates that construction-only contract atomically, while its work bound can use the
-    // exact zero existing-link count instead of treating every allocated slot as a forest edge.
-    let parent_work = checked_unparented_parent_batch_work(
-        layout.node_slot_count(),
-        0,
-        parent_assignments.len(),
-        numeric_parent_assignments,
-    )?;
-    // Without an implicitly created parent, removing all parented nodes from the completed root
-    // bucket already leaves ordinary roots in input order. Charge and replay only when the early
-    // parent insertion can make the official delete/recreate sequence observable.
-    let root_replay_work = if created_unseen_parent {
-        checked_mul(ordinary_root_replays.len(), 2)?
-    } else {
-        0
-    };
-    let relationship_work = checked_add(parent_work, root_replay_work)?;
-    if relationship_work != 0 {
-        work_control.charge(relationship_work)?;
-    }
-    if !parent_assignments.is_empty() {
-        layout
-            .try_set_unparented_parents_ix(&parent_assignments)
-            .expect("copying a valid graph's first parent assignments must remain acyclic");
-    }
-    // Pinned Mermaid's dagre-d3-es calls `setParent(v, undefined)` for every parentless node.
-    // Graphlib deletes and recreates that root property, so ordinary string roots follow input
-    // node order even when an earlier child caused its unseen parent to be created out of turn.
-    // Numeric roots need no replay because JavaScript always enumerates array-index keys in
-    // ascending numeric order. Applying all parent removals first and then replaying every final
-    // ordinary root in input order preserves the same observable root enumeration without an
-    // ancestor walk per parent assignment.
-    if created_unseen_parent {
-        for root_ix in ordinary_root_replays {
-            layout.clear_parent_ix(root_ix);
-        }
-    }
-    for key in input.edges() {
-        let edge = input
-            .edge_by_key(key)
-            .expect("a live edge must have a label");
-        require_finite(
-            "edge label",
-            [edge.width, edge.height, edge.labeloffset, edge.weight],
+
+    fn commit(
+        self,
+        input: &mut graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>,
+        work_control: &mut dyn WorkControl,
+    ) -> Result<(), LayoutError> {
+        let Self {
+            graph: mut layout,
+            mut input_nodes,
+        } = self;
+        // Inspecting the derived point cardinality is itself an edge-slot scan. Charge that bounded
+        // preflight before traversing the temporary graph, then charge the complete mutation tranche
+        // before touching the caller-owned graph.
+        work_control.charge(layout.edge_slot_count())?;
+        let edge_point_work = layout.edge_slots().try_fold(
+            0usize,
+            |total, (_, _, _, edge)| -> Result<_, LayoutError> {
+                require_finite("edge label dimensions", [edge.width, edge.height])?;
+                require_finite("edge label position", edge.x.into_iter().chain(edge.y))?;
+                Ok(checked_add(total, edge.points.len())?)
+            },
         )?;
-        require_finite("edge label position", edge.x.into_iter().chain(edge.y))?;
-        if !edge.points.is_empty() {
-            work_control.charge(edge.points.len())?;
+        let node_snapshot_work = checked_add(
+            input.node_slot_count().max(input.node_order_slot_count()),
+            input.node_count(),
+        )?;
+        let edge_snapshot_work = checked_add(input.edge_slot_count(), input.edge_count())?;
+        let work = checked_add(
+            checked_add(checked_add(1, node_snapshot_work)?, edge_snapshot_work)?,
+            edge_point_work,
+        )?;
+        let validation_work = checked_add(
+            layout.node_order_slot_count(),
+            checked_add(layout.edge_slot_count(), edge_point_work)?,
+        )?;
+        work_control.charge(checked_add(work, validation_work)?)?;
+        require_finite(
+            "graph bounds",
+            [layout.graph().width, layout.graph().height],
+        )?;
+        for ix in layout.node_indices_in_object_key_order() {
+            let node = layout
+                .node_label_by_ix(ix)
+                .expect("a live node must have a label");
+            require_finite("node dimensions", [node.width, node.height])?;
+            require_finite("node position", node.x.into_iter().chain(node.y))?;
+        }
+        for (_, _, _, edge) in layout.edge_slots() {
             require_finite(
                 "edge route",
                 edge.points.iter().flat_map(|point| [point.x, point.y]),
             )?;
         }
-        layout.set_edge_key(
-            key.clone(),
-            EdgeLabel {
-                width: edge.width,
-                height: edge.height,
-                labelpos: edge.labelpos,
-                labeloffset: edge.labeloffset,
-                minlen: edge.minlen,
-                weight: edge.weight,
-                ..EdgeLabel::default()
-            },
-        );
-    }
 
-    Ok(layout)
+        for (ix, mapped) in input_nodes.iter_mut().enumerate() {
+            let Some(id) = input.node_id_handle(ix) else {
+                continue;
+            };
+            if !layout
+                .node_id_handle(*mapped)
+                .is_some_and(|copy| std::sync::Arc::ptr_eq(copy, id))
+            {
+                *mapped = layout.node_ix(id).unwrap_or(NO_NODE);
+            }
+            let Some(layout_node) = layout.node_label_by_ix(*mapped) else {
+                continue;
+            };
+            let is_compound = input.child_count_by_ix(ix) != 0;
+            let Some(input_node) = input.node_label_mut_by_ix(ix) else {
+                continue;
+            };
+            input_node.x = layout_node.x;
+            input_node.y = layout_node.y;
+            if is_compound {
+                input_node.width = layout_node.width;
+                input_node.height = layout_node.height;
+            }
+        }
+
+        for ix in 0..input.edge_slot_count() {
+            let Some((tail, head)) = input.edge_endpoints_by_ix(ix) else {
+                continue;
+            };
+            let Some(layout_ix) = layout.edge_ix_by_nodes(
+                input_nodes[tail],
+                input_nodes[head],
+                input.edge_name_by_ix(ix).map(|name| name.as_ref()),
+            ) else {
+                continue;
+            };
+            let (Some(input_edge), Some(layout_edge)) = (
+                input.edge_label_mut_by_ix(ix),
+                layout.edge_label_mut_by_ix(layout_ix),
+            ) else {
+                continue;
+            };
+            input_edge.points = std::mem::take(&mut layout_edge.points);
+            if layout_edge.x.is_some() {
+                input_edge.x = layout_edge.x;
+                input_edge.y = layout_edge.y;
+            }
+        }
+
+        input.graph_mut().width = layout.graph().width;
+        input.graph_mut().height = layout.graph().height;
+        Ok(())
+    }
 }
 
-fn directed_copy_array_index_adjacency_entry_count(
-    input: &graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>,
-) -> Result<usize, WorkError> {
+fn directed_copy_array_index_adjacency_entry_count(input: &DagreGraph) -> Result<usize, WorkError> {
     if input.is_directed() {
         return Ok(input.directed_array_index_adjacency_entry_count());
     }
 
     let mut endpoint_pairs = FxHashSet::default();
-    let mut entry_count = Some(0usize);
-    input.for_each_edge_ix(|v_ix, w_ix, _key, _edge| {
-        if entry_count.is_none() || !endpoint_pairs.insert((v_ix, w_ix)) {
-            return;
+    let mut entry_count = 0usize;
+    for (_, tail, head, _) in input.edge_slots() {
+        if endpoint_pairs.insert((tail, head)) {
+            let updates = usize::from(input.javascript_array_index_by_node_ix(tail).is_some())
+                + usize::from(input.javascript_array_index_by_node_ix(head).is_some());
+            entry_count = checked_add(entry_count, updates)?;
         }
-        let updates = usize::from(
-            input
-                .node_id_by_ix(v_ix)
-                .is_some_and(graphlib::is_javascript_array_index),
-        ) + usize::from(
-            input
-                .node_id_by_ix(w_ix)
-                .is_some_and(graphlib::is_javascript_array_index),
-        );
-        entry_count = entry_count.and_then(|total| total.checked_add(updates));
-    });
-    entry_count.ok_or(WorkError::ArithmeticOverflow)
+    }
+    Ok(entry_count)
 }
 
-fn update_input_graph(
-    input: &mut graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>,
-    layout: &graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>,
+#[cfg(test)]
+fn build_layout_graph(
+    input: &DagreGraph,
     work_control: &mut dyn WorkControl,
-) -> Result<(), LayoutError> {
-    // Inspecting the derived point cardinality is itself an edge-slot scan. Charge that bounded
-    // preflight before traversing the temporary graph, then charge the complete mutation tranche
-    // before touching the caller-owned graph.
-    work_control.charge(layout.edge_slot_count())?;
-    let edge_point_work =
-        layout
-            .edges()
-            .try_fold(0usize, |total, key| -> Result<_, LayoutError> {
-                let edge = layout
-                    .edge_by_key(key)
-                    .expect("a live edge must have a label");
-                require_finite("edge label dimensions", [edge.width, edge.height])?;
-                require_finite("edge label position", edge.x.into_iter().chain(edge.y))?;
-                Ok(checked_add(total, edge.points.len())?)
-            })?;
-    let node_snapshot_work = checked_add(input.node_order_slot_count(), input.node_count())?;
-    let edge_snapshot_work = checked_add(input.edge_slot_count(), input.edge_count())?;
-    let work = checked_add(
-        checked_add(checked_add(1, node_snapshot_work)?, edge_snapshot_work)?,
-        edge_point_work,
-    )?;
-    let validation_work = checked_add(
-        layout.node_order_slot_count(),
-        checked_add(layout.edge_slot_count(), edge_point_work)?,
-    )?;
-    work_control.charge(checked_add(work, validation_work)?)?;
-    require_finite(
-        "graph bounds",
-        [layout.graph().width, layout.graph().height],
-    )?;
-    for id in layout.nodes() {
-        let node = layout.node(id).expect("a live node must have a label");
-        require_finite("node dimensions", [node.width, node.height])?;
-        require_finite("node position", node.x.into_iter().chain(node.y))?;
-    }
-    for key in layout.edges() {
-        let edge = layout
-            .edge_by_key(key)
-            .expect("a live edge must have a label");
-        require_finite(
-            "edge route",
-            edge.points.iter().flat_map(|point| [point.x, point.y]),
-        )?;
-    }
-
-    for id in input.node_ids() {
-        let Some(layout_node) = layout.node(&id) else {
-            continue;
-        };
-        let is_compound = !input.children(&id).is_empty();
-        let Some(input_node) = input.node_mut(&id) else {
-            continue;
-        };
-        input_node.x = layout_node.x;
-        input_node.y = layout_node.y;
-        if is_compound {
-            input_node.width = layout_node.width;
-            input_node.height = layout_node.height;
-        }
-    }
-
-    for key in input.edge_keys() {
-        let Some(layout_edge) = layout.edge_by_key(&key) else {
-            continue;
-        };
-        let Some(input_edge) = input.edge_mut_by_key(&key) else {
-            continue;
-        };
-        input_edge.points.clone_from(&layout_edge.points);
-        if layout_edge.x.is_some() {
-            input_edge.x = layout_edge.x;
-            input_edge.y = layout_edge.y;
-        }
-    }
-
-    input.graph_mut().width = layout.graph().width;
-    input.graph_mut().height = layout.graph().height;
-    Ok(())
+) -> Result<DagreGraph, LayoutError> {
+    Ok(LayoutGraph::build(input, work_control)?.graph)
 }
 
 fn run_layout(
@@ -523,32 +569,24 @@ fn run_layout(
     // Mirror Dagre's `makeSpaceForEdgeLabels` so edge-label proxy ranks become integers
     // (we later materialize label nodes in `normalize::run`).
     work_control.charge(g.edge_count())?;
-    let spaced_minlens = g
-        .edges()
-        .map(|edge_key| {
-            let minlen = g.edge_by_key(edge_key).map_or(1, |edge| edge.minlen);
-            let minlen = checked_mul(minlen, 2)?;
-            if minlen > i32::MAX as usize {
-                return Err(WorkError::ArithmeticOverflow);
-            }
-            Ok((edge_key.clone(), minlen))
-        })
-        .collect::<Result<Vec<_>, WorkError>>()?;
-    g.graph_mut().ranksep /= 2.0;
-    let rankdir = g.graph().rankdir;
-    for (edge_key, minlen) in spaced_minlens {
-        if let Some(edge) = g.edge_mut_by_key(&edge_key) {
-            edge.minlen = minlen;
+    for (_, _, _, edge) in g.edge_slots() {
+        let minlen = edge.minlen;
+        let minlen = checked_mul(minlen, 2)?;
+        if minlen > i32::MAX as usize {
+            return Err(WorkError::ArithmeticOverflow.into());
         }
     }
-    g.for_each_edge_mut(|_ek, e| {
+    g.graph_mut().ranksep /= 2.0;
+    let rankdir = g.graph().rankdir;
+    for e in g.edge_labels_mut() {
+        e.minlen *= 2;
         if !matches!(e.labelpos, LabelPos::C) {
             match rankdir {
                 RankDir::TB | RankDir::BT => e.width += e.labeloffset,
                 RankDir::LR | RankDir::RL => e.height += e.labeloffset,
             }
         }
-    });
+    }
     // Dagre removes self-loops before ranking/normalization and re-inserts them during positioning
     // via dummy "selfedge" nodes. This avoids invalid rank constraints and gives self-loops a
     // deterministic, spacing-aware offset in BK positioning.
@@ -561,37 +599,35 @@ fn run_layout(
     // Mirror Dagre's `injectEdgeLabelProxies` / `removeEdgeLabelProxies` to compute label ranks.
     // These label ranks are used by `normalize::run` to materialize `edge-label` dummy nodes with
     // the correct width/height, letting BK positioning account for edge labels.
-    let mut edge_proxy_nodes: Vec<String> = Vec::new();
-    // Only clone edge keys when a proxy is actually needed.
-    let mut to_proxy: Vec<(graphlib::EdgeKey, i32)> = Vec::new();
+    let mut edge_proxy_nodes = Vec::new();
+    let mut to_proxy: Vec<(EdgeIx, i32)> = Vec::new();
     work_control.charge(g.edge_slot_count())?;
-    g.for_each_edge(|ek, edge| {
+    for (ix, tail, head, edge) in g.edge_slots() {
         if edge.width <= 0.0 || edge.height <= 0.0 {
-            return;
+            continue;
         }
-        let Some(v_rank) = g.node(&ek.v).and_then(|n| n.rank) else {
-            return;
+        let Some(v_rank) = g.node_label_by_ix(tail).and_then(|n| n.rank) else {
+            continue;
         };
-        let Some(w_rank) = g.node(&ek.w).and_then(|n| n.rank) else {
-            return;
+        let Some(w_rank) = g.node_label_by_ix(head).and_then(|n| n.rank) else {
+            continue;
         };
         let rank = (w_rank - v_rank) / 2 + v_rank;
-        to_proxy.push((ek.clone(), rank));
-    });
+        to_proxy.push((ix, rank));
+    }
 
     work_control.charge(to_proxy.len())?;
-    for (ek, rank) in to_proxy {
+    for (edge_ix, rank) in to_proxy {
         let id = util::unique_id("_ep");
-        edge_proxy_nodes.push(id.clone());
-        g.set_node(
-            id,
+        let proxy_ix = g.set_node_ref_ix(
+            &id,
             NodeLabel {
                 rank: Some(rank),
                 dummy: Some(DummyKind::EdgeProxy),
-                dummy_edge: DummyEdge::RankProxy(Box::new(ek)),
                 ..Default::default()
             },
         );
+        edge_proxy_nodes.push((proxy_ix, edge_ix));
     }
 
     work_control.charge(remove_empty_ranks_work_units(g)?)?;
@@ -608,14 +644,14 @@ fn run_layout(
 
     // Finish every label-rank writeback before the single graph-wide proxy retirement pass.
     charge_graph_scan(g, work_control)?;
-    remove_edge_label_proxies(g, edge_proxy_nodes);
+    retire_edge_label_proxies(g, &edge_proxy_nodes);
 
     assign_rank_min_max(g, work_control, tiny_simple_chain)?;
 
     let normalization_plan = prepare_normalization(g, work_control)?;
-    normalize::run_planned(g, normalization_plan);
+    let dummy_chains = normalize::run_indexed(g, normalization_plan)?;
     if g.options().compound && !tiny_simple_chain {
-        parent_dummy_chains::parent_dummy_chains_controlled(g, work_control)?;
+        parent_dummy_chains::parent_indexed_chains_controlled(g, &dummy_chains, work_control)?;
         add_border_segments::add_border_segments_controlled(g, work_control)?;
     }
     let mut layering = if tiny_simple_chain {
@@ -709,7 +745,7 @@ fn run_layout(
     }
 
     charge_graph_scan(g, work_control)?;
-    normalize::undo(g);
+    normalize::undo_indexed(g, dummy_chains)?;
     work_control.charge(g.edge_slot_count())?;
     fixup_edge_label_coords(g);
     coordinate_system::undo_controlled(g, work_control)?;
@@ -725,7 +761,6 @@ fn run_layout(
     let mut has_bounds = false;
     let mut translation_edge_work = Some(0usize);
     let mut edge_route_materialization_work = Some(0usize);
-    let mut edge_keys = Vec::with_capacity(g.edge_count());
     g.for_each_node(|_id, n| {
         let (Some(x), Some(y)) = (n.x, n.y) else {
             return;
@@ -736,8 +771,9 @@ fn run_layout(
         max_x = max_x.max(x + n.width / 2.0);
         max_y = max_y.max(y + n.height / 2.0);
     });
-    g.for_each_edge(|edge_key, lbl| {
-        edge_keys.push(edge_key.clone());
+    let mut live_edges = try_vec_with_capacity(g.edge_count())?;
+    for (ix, _, _, lbl) in g.edge_slots() {
+        live_edges.push(ix);
         translation_edge_work = translation_edge_work.and_then(|total| {
             total
                 .checked_add(1)
@@ -760,7 +796,7 @@ fn run_layout(
             max_x = max_x.max(x + lbl.width / 2.0);
             max_y = max_y.max(y + lbl.height / 2.0);
         }
-    });
+    }
     let translation_edge_work = translation_edge_work.ok_or(WorkError::ArithmeticOverflow)?;
     let edge_route_materialization_work =
         edge_route_materialization_work.ok_or(WorkError::ArithmeticOverflow)?;
@@ -789,7 +825,8 @@ fn run_layout(
                 n.y = Some(y + dy);
             }
         });
-        g.for_each_edge_mut(|_ek, lbl| {
+        for &ix in &live_edges {
+            let lbl = g.edge_label_mut_by_ix(ix).expect("live route edge");
             for p in &mut lbl.points {
                 p.x += dx;
                 p.y += dy;
@@ -800,33 +837,35 @@ fn run_layout(
             if let Some(y) = lbl.y {
                 lbl.y = Some(y + dy);
             }
-        });
+        }
         g.graph_mut().width = graph_width;
         g.graph_mut().height = graph_height;
     }
     // Match Dagre's `assignNodeIntersects`: preserve normalized internal points exactly, or aim
     // directly at the opposite node center when normalization produced none.
     work_control.charge(edge_route_materialization_work)?;
-    for e in edge_keys {
+    for ix in live_edges {
+        let Some((tail, head)) = g.edge_endpoints_by_ix(ix) else {
+            continue;
+        };
         let Some((sx, sy, sw, sh)) = g
-            .node(&e.v)
+            .node_label_by_ix(tail)
             .map(|n| (n.x.unwrap_or(0.0), n.y.unwrap_or(0.0), n.width, n.height))
         else {
             continue;
         };
         let Some((tx, ty, tw, th)) = g
-            .node(&e.w)
+            .node_label_by_ix(head)
             .map(|n| (n.x.unwrap_or(0.0), n.y.unwrap_or(0.0), n.width, n.height))
         else {
             continue;
         };
 
-        let Some(lbl) = g.edge_mut(&e.v, &e.w, e.name.as_deref()) else {
+        let Some(lbl) = g.edge_label_by_ix(ix) else {
             continue;
         };
 
-        let internal = lbl.points.clone();
-        let (first, last) = match (internal.first().copied(), internal.last().copied()) {
+        let (first, last) = match (lbl.points.first().copied(), lbl.points.last().copied()) {
             (Some(first), Some(last)) => (first, last),
             _ => (Point { x: tx, y: ty }, Point { x: sx, y: sy }),
         };
@@ -834,32 +873,41 @@ fn run_layout(
         // Mermaid's Dagre companion throws when either route point is exactly at the center of
         // its endpoint rectangle. Preserve that observable failure boundary, but keep the caller
         // graph transactional and return a typed Rust error.
-        if first.x == sx && first.y == sy {
+        let failed_endpoint = if first.x == sx && first.y == sy {
+            Some(tail)
+        } else if last.x == tx && last.y == ty {
+            Some(head)
+        } else {
+            None
+        };
+        if let Some(node) = failed_endpoint {
             return Err(LayoutError::DegenerateEdgeGeometry {
-                edge: e.clone(),
-                node: e.v.clone(),
-            });
-        }
-        if last.x == tx && last.y == ty {
-            return Err(LayoutError::DegenerateEdgeGeometry {
-                edge: e.clone(),
-                node: e.w.clone(),
+                edge: g.edge_key_by_ix(ix).expect("live route edge").clone(),
+                node: g
+                    .node_id_by_ix(node)
+                    .expect("live route endpoint")
+                    .to_owned(),
             });
         }
 
-        let mut pts: Vec<Point> = Vec::with_capacity(internal.len() + 2);
+        let lbl = g.edge_label_mut_by_ix(ix).expect("live route edge");
+        lbl.points
+            .try_reserve_exact(2)
+            .map_err(|_| WorkError::AllocationLimit)?;
 
-        pts.push(util::intersect_rect(
-            util::Rect {
-                x: sx,
-                y: sy,
-                width: sw,
-                height: sh,
-            },
-            first,
-        ));
-        pts.extend(internal);
-        pts.push(util::intersect_rect(
+        lbl.points.insert(
+            0,
+            util::intersect_rect(
+                util::Rect {
+                    x: sx,
+                    y: sy,
+                    width: sw,
+                    height: sh,
+                },
+                first,
+            ),
+        );
+        lbl.points.push(util::intersect_rect(
             util::Rect {
                 x: tx,
                 y: ty,
@@ -868,8 +916,6 @@ fn run_layout(
             },
             last,
         ));
-
-        lbl.points = pts;
 
         if (lbl.width > 0.0 || lbl.height > 0.0)
             && lbl.x.is_none()
@@ -913,25 +959,18 @@ fn assign_rank_min_max(
     }
 
     work_control.charge(node_snapshot_work_units(g)?)?;
-    let node_ids = g.node_ids();
-    for id in node_ids {
-        let Some(compound) = g.node(&id).and_then(|node| node.compound.as_deref()) else {
-            continue;
-        };
-        let (Some(border_top), Some(border_bottom)) = (
-            compound.border_top.as_deref(),
-            compound.border_bottom.as_deref(),
-        ) else {
-            continue;
-        };
-        let (Some(min_rank), Some(max_rank)) = (
-            g.node(border_top).and_then(|node| node.rank),
-            g.node(border_bottom).and_then(|node| node.rank),
-        ) else {
-            continue;
-        };
+    let rank_spans: Vec<_> = g
+        .node_indices_in_object_key_order()
+        .filter_map(|node_ix| {
+            let compound = g.node_label_by_ix(node_ix)?.compound.as_deref()?;
+            let min_rank = g.node(compound.border_top.as_deref()?)?.rank?;
+            let max_rank = g.node(compound.border_bottom.as_deref()?)?.rank?;
+            Some((node_ix, min_rank, max_rank))
+        })
+        .collect();
+    for (node_ix, min_rank, max_rank) in rank_spans {
         if let Some(compound) = g
-            .node_mut(&id)
+            .node_label_mut_by_ix(node_ix)
             .and_then(|node| node.compound.as_deref_mut())
         {
             compound.min_rank = Some(min_rank);
@@ -986,23 +1025,29 @@ fn edge_snapshot_work_units(
 fn prepare_normalization(
     g: &graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>,
     work_control: &mut dyn WorkControl,
-) -> Result<Vec<graphlib::EdgeKey>, WorkError> {
+) -> Result<Vec<EdgeIx>, WorkError> {
     // The stable edge snapshot is itself input-dependent work. Admit the slot scan and one key
     // clone per live edge before allocating the plan, then admit every planned edge mutation and
     // derived dummy node before normalization changes the temporary graph.
     work_control.charge(edge_snapshot_work_units(g)?)?;
     let mut to_normalize = Vec::new();
     let mut materialization_work = 0usize;
-    for edge in g.edges() {
-        let v_rank = g.node(&edge.v).and_then(|node| node.rank).unwrap_or(0);
-        let w_rank = g.node(&edge.w).and_then(|node| node.rank).unwrap_or(0);
+    for (ix, tail, head, _) in g.edge_slots() {
+        let v_rank = g
+            .node_label_by_ix(tail)
+            .and_then(|node| node.rank)
+            .unwrap_or(0);
+        let w_rank = g
+            .node_label_by_ix(head)
+            .and_then(|node| node.rank)
+            .unwrap_or(0);
         if w_rank == v_rank + 1 {
             continue;
         }
         let gap = usize::try_from((i64::from(w_rank) - i64::from(v_rank) - 1).max(0))
             .map_err(|_| WorkError::ArithmeticOverflow)?;
         materialization_work = checked_add(materialization_work, checked_add(1, gap)?)?;
-        to_normalize.push(edge.clone());
+        to_normalize.push(ix);
     }
     work_control.charge(materialization_work)?;
     Ok(to_normalize)
@@ -1015,91 +1060,29 @@ fn remove_empty_ranks_work_units(
 }
 
 /// Writes proxy ranks back before retiring every proxy through one graph-wide removal pass.
-///
-/// Generated proxies retain the upstream writeback order. Caller-provided defensive leftovers are
-/// processed afterwards in stable node order, matching the former two-loop behavior when multiple
-/// proxies target the same edge.
-fn remove_edge_label_proxies(
+fn retire_edge_label_proxies(
     g: &mut graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>,
-    generated_proxy_ids: Vec<String>,
+    proxies: &[(NodeIx, EdgeIx)],
 ) -> usize {
-    remove_edge_label_proxies_with(g, generated_proxy_ids, remove_nodes_batch)
-}
-
-fn remove_edge_label_proxies_with<F>(
-    g: &mut graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>,
-    mut generated_proxy_ids: Vec<String>,
-    retire_batch: F,
-) -> usize
-where
-    F: FnOnce(&mut graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>, &[String]) -> usize,
-{
-    for id in &generated_proxy_ids {
-        write_edge_label_proxy_rank(g, id);
-    }
-
-    let leftover_ids = {
-        let generated_ids: FxHashSet<&str> =
-            generated_proxy_ids.iter().map(String::as_str).collect();
-        let mut leftovers = Vec::new();
-        g.for_each_node(|id, node| {
-            if node.dummy == Some(DummyKind::EdgeProxy) && !generated_ids.contains(id) {
-                leftovers.push(id.to_string());
-            }
-        });
-        leftovers
-    };
-
-    for id in &leftover_ids {
-        write_edge_label_proxy_rank(g, id);
-    }
-    generated_proxy_ids.extend(leftover_ids);
-
-    if generated_proxy_ids.is_empty() {
-        return 0;
-    }
-
-    retire_batch(g, &generated_proxy_ids)
-}
-
-fn remove_nodes_batch(
-    g: &mut graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>,
-    ids: &[String],
-) -> usize {
-    g.remove_nodes(ids.iter().map(String::as_str))
-}
-
-fn write_edge_label_proxy_rank(
-    g: &mut graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>,
-    id: &str,
-) {
-    let writeback = g.node(id).and_then(|node| {
-        if node.dummy != Some(DummyKind::EdgeProxy) {
-            return None;
+    for &(proxy, edge) in proxies {
+        let rank = g.node_label_by_ix(proxy).and_then(|node| node.rank);
+        if let Some(label) = g.edge_label_mut_by_ix(edge) {
+            label.label_rank = rank;
         }
-        let DummyEdge::RankProxy(key) = &node.dummy_edge else {
-            return None;
-        };
-        Some((key.as_ref().clone(), node.rank))
-    });
-    let Some((edge_obj, rank)) = writeback else {
-        return;
-    };
-    if let Some(label) = g.edge_mut_by_key(&edge_obj) {
-        label.label_rank = rank;
     }
+    g.remove_nodes_by_ix(proxies.iter().map(|&(proxy, _)| proxy))
 }
 
 /// Restore non-centered edge-label geometry after `makeSpaceForEdgeLabels` and normalization.
 ///
 /// Source: `@dagrejs/dagre` `layout.js::fixupEdgeLabelCoords` at the pinned Dagre revision.
 fn fixup_edge_label_coords(graph: &mut graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>) {
-    graph.for_each_edge_mut(|_key, edge| {
+    for edge in graph.edge_labels_mut() {
         let Some(mut x) = edge.x else {
-            return;
+            continue;
         };
         match edge.labelpos {
-            LabelPos::C => return,
+            LabelPos::C => continue,
             LabelPos::L => {
                 edge.width -= edge.labeloffset;
                 x -= edge.width / 2.0 + edge.labeloffset;
@@ -1110,7 +1093,7 @@ fn fixup_edge_label_coords(graph: &mut graphlib::Graph<NodeLabel, EdgeLabel, Gra
             }
         }
         edge.x = Some(x);
-    });
+    }
 }
 
 #[cfg(test)]
@@ -1610,14 +1593,13 @@ mod tests {
             Some(EdgeLabel::default()),
         );
 
-        let target = graphlib::EdgeKey::new("a", "b", Some("target"));
-        let generated_target = graphlib::EdgeKey::new("e", "f", Some("generated_target"));
+        let target = graph.edge_ix("a", "b", Some("target")).unwrap();
+        let generated_target = graph.edge_ix("e", "f", Some("generated_target")).unwrap();
         graph.set_node(
             "generated",
             NodeLabel {
                 rank: Some(4),
                 dummy: Some(DummyKind::EdgeProxy),
-                dummy_edge: DummyEdge::RankProxy(Box::new(target.clone())),
                 ..Default::default()
             },
         );
@@ -1626,7 +1608,6 @@ mod tests {
             NodeLabel {
                 rank: Some(6),
                 dummy: Some(DummyKind::EdgeProxy),
-                dummy_edge: DummyEdge::RankProxy(Box::new(generated_target)),
                 ..Default::default()
             },
         );
@@ -1635,7 +1616,6 @@ mod tests {
             NodeLabel {
                 rank: Some(5),
                 dummy: Some(DummyKind::Other),
-                dummy_edge: DummyEdge::RankProxy(Box::new(target.clone())),
                 ..Default::default()
             },
         );
@@ -1644,7 +1624,6 @@ mod tests {
             NodeLabel {
                 rank: Some(7),
                 dummy: Some(DummyKind::EdgeProxy),
-                dummy_edge: DummyEdge::RankProxy(Box::new(target)),
                 ..Default::default()
             },
         );
@@ -1657,23 +1636,17 @@ mod tests {
             },
         );
 
-        let mut retirement_passes = 0;
-        let removed = remove_edge_label_proxies_with(
-            &mut graph,
-            vec![
-                "generated".to_string(),
-                "generated_only".to_string(),
-                "missing_generated".to_string(),
-                "generated_non_proxy".to_string(),
-            ],
-            |graph, ids| {
-                retirement_passes += 1;
-                remove_nodes_batch(graph, ids)
-            },
-        );
+        let proxies = [
+            ("generated", target),
+            ("generated_only", generated_target),
+            ("generated_non_proxy", usize::MAX),
+            ("caller_proxy", target),
+            ("orphan_proxy", usize::MAX),
+        ]
+        .map(|(id, edge)| (graph.node_ix(id).unwrap(), edge));
+        let removed = retire_edge_label_proxies(&mut graph, &proxies);
 
         assert_eq!(removed, 5);
-        assert_eq!(retirement_passes, 1);
         for removed_id in [
             "generated",
             "generated_only",
@@ -1704,7 +1677,7 @@ mod tests {
         assert_eq!(
             graph.edge("a", "b", Some("target")).unwrap().label_rank,
             Some(7),
-            "the caller-provided leftover must keep the former last-write-wins order",
+            "proxies writing the same edge must retain last-write-wins order",
         );
         assert_eq!(
             graph
@@ -1729,30 +1702,42 @@ mod tests {
         let mut graph = test_graph();
         graph.set_node("keep", NodeLabel::default());
 
-        let mut retirement_passes = 0;
-        assert_eq!(
-            remove_edge_label_proxies_with(&mut graph, Vec::new(), |graph, ids| {
-                retirement_passes += 1;
-                remove_nodes_batch(graph, ids)
-            }),
-            0
-        );
-        assert_eq!(retirement_passes, 0);
+        assert_eq!(retire_edge_label_proxies(&mut graph, &[]), 0);
         assert!(graph.has_node("keep"));
+    }
+
+    #[test]
+    fn edge_label_proxy_retirement_skips_empty_edge_slots() {
+        let (mut graph, proxies) = proxy_curve_graph(2);
+        let target = proxies[0].1;
+        graph.set_edge_named("a", "b", Some("replacement"), Some(EdgeLabel::default()));
+        let replacement = graph.edge_ix("a", "b", Some("replacement")).unwrap();
+        assert!(graph.remove_edge("a", "b", Some("target")));
+        assert!(target < replacement && graph.edge_label_by_ix(target).is_none());
+
+        assert_eq!(
+            retire_edge_label_proxies(&mut graph, &[proxies[0], (proxies[1].0, replacement)]),
+            2
+        );
+        assert_eq!(
+            graph.edge_label_by_ix(replacement).unwrap().label_rank,
+            Some(1)
+        );
+        assert!(graph.edge_label_by_ix(target).is_none());
     }
 
     fn proxy_curve_graph(
         count: usize,
     ) -> (
         graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>,
-        Vec<String>,
+        Vec<(NodeIx, EdgeIx)>,
     ) {
         let mut graph = test_graph();
         graph.set_node("a", NodeLabel::default());
         graph.set_node("b", NodeLabel::default());
         graph.set_edge_named("a", "b", Some("target"), Some(EdgeLabel::default()));
-        let target = graphlib::EdgeKey::new("a", "b", Some("target"));
-        let mut ids = Vec::with_capacity(count);
+        let target = graph.edge_ix("a", "b", Some("target")).unwrap();
+        let mut proxies = Vec::with_capacity(count);
         for index in 0..count {
             let id = format!("proxy_{index}");
             graph.set_node(
@@ -1760,37 +1745,30 @@ mod tests {
                 NodeLabel {
                     rank: Some(i32::try_from(index).unwrap()),
                     dummy: Some(DummyKind::EdgeProxy),
-                    dummy_edge: DummyEdge::RankProxy(Box::new(target.clone())),
                     ..Default::default()
                 },
             );
-            ids.push(id);
+            proxies.push((graph.node_ix(&id).unwrap(), target));
         }
-        (graph, ids)
+        (graph, proxies)
     }
 
     #[test]
     fn edge_label_proxy_retirement_curve_reduces_live_removals_to_one_graph_pass() {
         for count in [1, 2, 4, 8, 16, 32, 64, 128] {
-            let (mut sequential, ids) = proxy_curve_graph(count);
+            let (mut sequential, proxies) = proxy_curve_graph(count);
             let mut sequential_removals = 0;
-            for id in &ids {
-                write_edge_label_proxy_rank(&mut sequential, id);
-                if sequential.remove_node(id) {
-                    sequential_removals += 1;
-                }
+            for (proxy, edge) in proxies {
+                let rank = sequential.node_label_by_ix(proxy).unwrap().rank;
+                sequential.edge_label_mut_by_ix(edge).unwrap().label_rank = rank;
+                sequential_removals += sequential.remove_nodes_by_ix([proxy]);
             }
 
-            let (mut batched, ids) = proxy_curve_graph(count);
-            let mut graph_passes = 0;
-            let removed = remove_edge_label_proxies_with(&mut batched, ids, |graph, ids| {
-                graph_passes += 1;
-                remove_nodes_batch(graph, ids)
-            });
+            let (mut batched, proxies) = proxy_curve_graph(count);
+            let removed = retire_edge_label_proxies(&mut batched, &proxies);
 
             assert_eq!(sequential_removals, count);
             assert_eq!(removed, count);
-            assert_eq!(graph_passes, 1);
             assert_eq!(batched.node_ids(), sequential.node_ids());
             assert_eq!(batched.edge_keys(), sequential.edge_keys());
             assert_eq!(

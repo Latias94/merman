@@ -6,81 +6,89 @@
 //! - https://github.com/eclipse-elk/elk/blob/62d5909f96fad541bc101ad52dabaece6b7eab7e/plugins/org.eclipse.elk.alg.layered/src/org/eclipse/elk/alg/layered/intermediate/greedyswitch/BetweenLayerEdgeTwoNodeCrossingsCounter.java
 //! - https://github.com/eclipse-elk/elk/blob/62d5909f96fad541bc101ad52dabaece6b7eab7e/plugins/org.eclipse.elk.alg.layered/src/org/eclipse/elk/alg/layered/intermediate/greedyswitch/NorthSouthEdgeNeighbouringNodeCrossingsCounter.java
 
-use std::collections::{HashMap, HashSet};
-
 use crate::graph::{LGraph, LNodeKind, PortRef, PortSide};
-use crate::p3order::counting::{BinaryIndexedTree, ports_in_north_south_east_west_order};
+use crate::p3order::counting::{
+    CrossingScan, PortOffsets, PortPositions, ports_in_north_south_east_west_order,
+};
 
 use super::{CrossMinType, connected_edges, first_index, is_north_south_node, other_end_of_edge};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 struct Adjacency {
     position: usize,
     cardinality: usize,
-    current_cardinality: usize,
 }
 
-impl Adjacency {
-    fn new(position: usize) -> Self {
-        Self {
-            position,
-            cardinality: 1,
-            current_cardinality: 1,
-        }
-    }
-
-    fn reset(&mut self) {
-        self.current_cardinality = self.cardinality;
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 struct AdjacencyList {
-    adjacency_list: Vec<Adjacency>,
+    entries: Vec<Adjacency>,
     size: usize,
-    current_size: usize,
-    current_index: usize,
 }
 
 impl AdjacencyList {
-    fn new(graph: &LGraph, current_node_order: &[Vec<usize>], node: usize, side: PortSide) -> Self {
-        let mut adjacency_list = Vec::new();
-        let mut size = 0usize;
-        let port_positions =
-            neighboring_layer_port_positions(graph, current_node_order, node, side);
-
+    fn build(
+        &mut self,
+        graph: &LGraph,
+        node: usize,
+        side: PortSide,
+        offsets: &PortOffsets,
+        positions: &PortPositions,
+    ) {
         for port in ports_in_north_south_east_west_order(graph, node, side) {
-            for edge in edges_connected_to_side(graph, port, side) {
+            let port = &graph.layerless_nodes[port.node].ports[port.port];
+            let edges = if side == PortSide::West {
+                &port.incoming_edges
+            } else {
+                &port.outgoing_edges
+            };
+            for &edge in edges {
                 if !is_edge_self_loop(graph, edge) && !is_in_layer_edge(graph, edge) {
                     let adjacent_port = adjacent_port_of_side(graph, edge, side);
-                    if let Some(adjacent_port_position) = port_positions.get(&adjacent_port) {
-                        adjacency_list.push(Adjacency::new(*adjacent_port_position));
-                        size += 1;
+                    if let Some(position) = positions.get(offsets, adjacent_port) {
+                        self.entries.push(Adjacency {
+                            position,
+                            cardinality: 1,
+                        });
                     }
                 }
             }
         }
 
-        adjacency_list.sort_by_key(|adjacency| adjacency.position);
-        let adjacency_list = merge_equal_adjacencies(adjacency_list);
-        Self {
-            adjacency_list,
-            size,
-            current_size: size,
-            current_index: 0,
-        }
+        self.size = self.entries.len();
+        self.entries
+            .sort_unstable_by_key(|adjacency| adjacency.position);
+        self.entries.dedup_by(|later, earlier| {
+            if later.position != earlier.position {
+                return false;
+            }
+            earlier.cardinality += later.cardinality;
+            true
+        });
     }
 
-    fn reset(&mut self) {
-        self.current_index = 0;
-        self.current_size = self.size;
-        if !self.is_empty() {
-            self.current_adjacency_mut().reset();
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.size = 0;
+    }
+}
+
+struct AdjacencyCursor<'a> {
+    entries: &'a [Adjacency],
+    remaining: usize,
+    current_cardinality: usize,
+}
+
+impl<'a> AdjacencyCursor<'a> {
+    fn new(list: &'a AdjacencyList) -> Self {
+        Self {
+            entries: &list.entries,
+            remaining: list.size,
+            current_cardinality: list.entries.first().map_or(0, |entry| entry.cardinality),
         }
     }
 
     fn count_adjacencies_below_node_of_first_port(&self) -> usize {
-        self.current_size - self.current_adjacency().current_cardinality
+        self.remaining - self.current_cardinality
     }
 
     fn remove_first(&mut self) {
@@ -88,54 +96,51 @@ impl AdjacencyList {
             return;
         }
 
-        if self.current_adjacency().current_cardinality == 1 {
-            self.increment_current_index();
+        if self.current_cardinality == 1 {
+            self.entries = &self.entries[1..];
+            self.current_cardinality = self.entries.first().map_or(0, |entry| entry.cardinality);
         } else {
-            self.current_adjacency_mut().current_cardinality -= 1;
+            self.current_cardinality -= 1;
         }
 
-        self.current_size -= 1;
-    }
-
-    fn increment_current_index(&mut self) {
-        self.current_index += 1;
-        if self.current_index < self.adjacency_list.len() {
-            self.current_adjacency_mut().reset();
-        }
+        self.remaining -= 1;
     }
 
     fn is_empty(&self) -> bool {
-        self.current_size == 0
+        self.remaining == 0
     }
 
     fn first(&self) -> usize {
-        self.current_adjacency().position
-    }
-
-    fn current_size(&self) -> usize {
-        self.current_size
-    }
-
-    fn current_adjacency(&self) -> &Adjacency {
-        &self.adjacency_list[self.current_index]
-    }
-
-    fn current_adjacency_mut(&mut self) -> &mut Adjacency {
-        &mut self.adjacency_list[self.current_index]
+        self.entries[0].position
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
+struct LayerAdjacencies {
+    ready: bool,
+    lists: Vec<AdjacencyList>,
+}
+
+#[derive(Debug, Default)]
 struct BetweenLayerEdgeTwoNodeCrossingsCounter {
-    upper_lower_crossings: usize,
-    lower_upper_crossings: usize,
-    eastern_adjacencies: HashMap<usize, AdjacencyList>,
-    western_adjacencies: HashMap<usize, AdjacencyList>,
+    eastern: LayerAdjacencies,
+    western: LayerAdjacencies,
+    node_slots: Vec<usize>,
+    positions: PortPositions,
 }
 
 impl BetweenLayerEdgeTwoNodeCrossingsCounter {
-    fn new() -> Self {
-        Self::default()
+    fn reset(&mut self, graph: &LGraph, free_layer: &[usize]) {
+        self.invalidate();
+        self.node_slots.resize(graph.layerless_nodes.len(), 0);
+        for (slot, &node) in free_layer.iter().enumerate() {
+            self.node_slots[node] = slot;
+        }
+    }
+
+    fn invalidate(&mut self) {
+        self.eastern.ready = false;
+        self.western.ready = false;
     }
 
     fn count_crossings_in_both_orders(
@@ -143,128 +148,150 @@ impl BetweenLayerEdgeTwoNodeCrossingsCounter {
         graph: &LGraph,
         current_node_order: &[Vec<usize>],
         free_layer_index: usize,
-        upper_node: usize,
-        lower_node: usize,
+        [upper_node, lower_node]: [usize; 2],
         sides: &[PortSide],
+        offsets: &PortOffsets,
     ) -> (usize, usize) {
-        self.reset_crossing_count();
         if upper_node == lower_node {
             return (0, 0);
         }
+
+        let upper_slot = self.node_slots[upper_node];
+        let lower_slot = self.node_slots[lower_node];
+        let mut upper_lower = 0;
+        let mut lower_upper = 0;
         for &side in sides {
-            self.add_crossings(
-                graph,
-                current_node_order,
-                free_layer_index,
-                upper_node,
-                lower_node,
-                side,
+            if !neighboring_layer_exists(current_node_order, free_layer_index, side) {
+                continue;
+            }
+            let lists =
+                self.adjacencies(graph, current_node_order, free_layer_index, side, offsets);
+            let (before, after) = Self::count_crossings_by_merging_adjacency_lists(
+                AdjacencyCursor::new(&lists[upper_slot]),
+                AdjacencyCursor::new(&lists[lower_slot]),
             );
+            upper_lower += before;
+            lower_upper += after;
         }
-        (self.upper_lower_crossings, self.lower_upper_crossings)
+        (upper_lower, lower_upper)
     }
 
-    fn reset_crossing_count(&mut self) {
-        self.upper_lower_crossings = 0;
-        self.lower_upper_crossings = 0;
-    }
-
-    fn add_crossings(
+    fn adjacencies(
         &mut self,
         graph: &LGraph,
         current_node_order: &[Vec<usize>],
         free_layer_index: usize,
-        upper_node: usize,
-        lower_node: usize,
         side: PortSide,
-    ) {
-        if !neighboring_layer_exists(current_node_order, free_layer_index, side) {
-            return;
-        }
-
-        let (upper, lower) = match side {
-            PortSide::East => {
-                if self.eastern_adjacencies.is_empty() {
-                    self.eastern_adjacencies =
-                        build_adjacencies(graph, current_node_order, free_layer_index, side);
-                }
-                (
-                    self.eastern_adjacencies.get(&upper_node).cloned(),
-                    self.eastern_adjacencies.get(&lower_node).cloned(),
-                )
-            }
-            PortSide::West => {
-                if self.western_adjacencies.is_empty() {
-                    self.western_adjacencies =
-                        build_adjacencies(graph, current_node_order, free_layer_index, side);
-                }
-                (
-                    self.western_adjacencies.get(&upper_node).cloned(),
-                    self.western_adjacencies.get(&lower_node).cloned(),
-                )
-            }
-            _ => (None, None),
+        offsets: &PortOffsets,
+    ) -> &[AdjacencyList] {
+        let cache = if side == PortSide::East {
+            &mut self.eastern
+        } else {
+            &mut self.western
         };
-
-        let (Some(mut upper), Some(mut lower)) = (upper, lower) else {
-            return;
-        };
-        upper.reset();
-        lower.reset();
-        if upper.current_size() == 0 || lower.current_size() == 0 {
-            return;
+        if !cache.ready {
+            let free_layer = &current_node_order[free_layer_index];
+            cache.lists.resize_with(
+                cache.lists.len().max(free_layer.len()),
+                AdjacencyList::default,
+            );
+            let mut previous_neighbor = None;
+            for &node in free_layer {
+                let list = &mut cache.lists[self.node_slots[node]];
+                list.clear();
+                let Some(neighbor) = neighboring_layer(graph, current_node_order, node, side)
+                else {
+                    continue;
+                };
+                if previous_neighbor != Some(neighbor) {
+                    self.positions.reset(offsets);
+                    let ports = current_node_order[neighbor].iter().flat_map(|&node| {
+                        ports_in_north_south_east_west_order(graph, node, side.opposed())
+                    });
+                    for (position, port) in ports.enumerate() {
+                        self.positions.insert(offsets, port, position);
+                    }
+                    previous_neighbor = Some(neighbor);
+                }
+                list.build(graph, node, side, offsets, &self.positions);
+            }
+            cache.ready = true;
         }
-        self.count_crossings_by_merging_adjacency_lists(upper, lower);
+        &cache.lists
     }
 
     fn count_crossings_by_merging_adjacency_lists(
-        &mut self,
-        mut upper_adjacencies: AdjacencyList,
-        mut lower_adjacencies: AdjacencyList,
-    ) {
+        mut upper_adjacencies: AdjacencyCursor<'_>,
+        mut lower_adjacencies: AdjacencyCursor<'_>,
+    ) -> (usize, usize) {
+        let mut upper_lower_crossings = 0;
+        let mut lower_upper_crossings = 0;
         while !upper_adjacencies.is_empty() && !lower_adjacencies.is_empty() {
             if is_below(upper_adjacencies.first(), lower_adjacencies.first()) {
-                self.upper_lower_crossings += upper_adjacencies.current_size();
+                upper_lower_crossings += upper_adjacencies.remaining;
                 lower_adjacencies.remove_first();
             } else if is_below(lower_adjacencies.first(), upper_adjacencies.first()) {
-                self.lower_upper_crossings += lower_adjacencies.current_size();
+                lower_upper_crossings += lower_adjacencies.remaining;
                 upper_adjacencies.remove_first();
             } else {
-                self.upper_lower_crossings +=
+                upper_lower_crossings +=
                     upper_adjacencies.count_adjacencies_below_node_of_first_port();
-                self.lower_upper_crossings +=
+                lower_upper_crossings +=
                     lower_adjacencies.count_adjacencies_below_node_of_first_port();
                 upper_adjacencies.remove_first();
                 lower_adjacencies.remove_first();
             }
         }
+        (upper_lower_crossings, lower_upper_crossings)
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 struct InLayerCrossingCounter {
-    port_positions: HashMap<PortRef, usize>,
-    node_cardinalities: HashMap<usize, usize>,
+    port_positions: PortPositions,
+    node_cardinalities: Vec<usize>,
     side: PortSide,
 }
 
+#[derive(Debug, Default)]
+struct InLayerScratch {
+    ports: Vec<PortRef>,
+    seen: Vec<bool>,
+    scan: CrossingScan,
+}
+
+impl InLayerScratch {
+    fn include_port(&mut self, offsets: &PortOffsets, port: PortRef) {
+        if let Some(index) = offsets.index(port)
+            && !self.seen[index]
+        {
+            self.seen[index] = true;
+            self.ports.push(port);
+        }
+    }
+}
+
 impl InLayerCrossingCounter {
-    fn new(graph: &LGraph, free_layer: &[usize], side: PortSide) -> Self {
-        let mut port_positions = HashMap::new();
-        let mut node_cardinalities = HashMap::new();
-        let mut position = 0usize;
-        for node in free_layer {
-            let ports = ports_for_counter_side(graph, *node, side, true);
-            node_cardinalities.insert(*node, ports.len());
-            for port in ports {
-                port_positions.insert(port, position);
+    fn new(side: PortSide) -> Self {
+        Self {
+            port_positions: PortPositions::default(),
+            node_cardinalities: Vec::new(),
+            side,
+        }
+    }
+
+    fn reset(&mut self, graph: &LGraph, free_layer: &[usize], offsets: &PortOffsets) {
+        self.port_positions.reset(offsets);
+        self.node_cardinalities
+            .resize(graph.layerless_nodes.len(), 0);
+        let mut position = 0;
+        for &node in free_layer {
+            let start = position;
+            for port in ports_in_north_south_east_west_order(graph, node, self.side) {
+                self.port_positions.insert(offsets, port, position);
                 position += 1;
             }
-        }
-        Self {
-            port_positions,
-            node_cardinalities,
-            side,
+            self.node_cardinalities[node] = position - start;
         }
     }
 
@@ -273,105 +300,76 @@ impl InLayerCrossingCounter {
         graph: &LGraph,
         upper_node: usize,
         lower_node: usize,
+        offsets: &PortOffsets,
+        scratch: &mut InLayerScratch,
     ) -> (usize, usize) {
-        let mut ports =
-            self.connected_in_layer_ports_sorted_by_position(graph, upper_node, lower_node);
-        let upper_lower_crossings = self.count_in_layer_crossings_on_ports(graph, &ports);
-        self.switch_nodes(graph, upper_node, lower_node);
-        ports.sort_by_key(|port| self.position_of(*port));
-        let lower_upper_crossings = self.count_in_layer_crossings_on_ports(graph, &ports);
-        self.switch_nodes(graph, lower_node, upper_node);
-        (upper_lower_crossings, lower_upper_crossings)
-    }
-
-    fn switch_nodes(&mut self, graph: &LGraph, was_upper_node: usize, was_lower_node: usize) {
-        let lower_cardinality = *self.node_cardinalities.get(&was_lower_node).unwrap_or(&0);
-        for port in ports_in_north_south_east_west_order(graph, was_upper_node, self.side) {
-            if let Some(position) = self.port_positions.get_mut(&port) {
-                *position += lower_cardinality;
-            }
-        }
-
-        let upper_cardinality = *self.node_cardinalities.get(&was_upper_node).unwrap_or(&0);
-        for port in ports_in_north_south_east_west_order(graph, was_lower_node, self.side) {
-            if let Some(position) = self.port_positions.get_mut(&port) {
-                *position = position.saturating_sub(upper_cardinality);
-            }
-        }
-    }
-
-    fn connected_in_layer_ports_sorted_by_position(
-        &self,
-        graph: &LGraph,
-        upper_node: usize,
-        lower_node: usize,
-    ) -> Vec<PortRef> {
-        let mut ports = HashSet::new();
         for node in [upper_node, lower_node] {
             for port in ports_in_north_south_east_west_order(graph, node, self.side) {
                 for edge in connected_edges(graph, port) {
                     if is_edge_self_loop(graph, edge) {
                         continue;
                     }
-                    ports.insert(port);
+                    scratch.include_port(offsets, port);
                     if is_in_layer_edge(graph, edge)
                         && let Some(other) = other_end_of_edge(graph, edge, port)
                     {
-                        ports.insert(other);
+                        scratch.include_port(offsets, other);
                     }
                 }
             }
         }
 
-        let mut ports = ports.into_iter().collect::<Vec<_>>();
-        ports.sort_by_key(|port| self.position_of(*port));
-        ports
+        let upper_lower_crossings = self.count_in_layer_crossings(graph, offsets, scratch);
+        self.switch_nodes(graph, upper_node, lower_node, offsets);
+        let lower_upper_crossings = self.count_in_layer_crossings(graph, offsets, scratch);
+        self.switch_nodes(graph, lower_node, upper_node, offsets);
+        for port in scratch.ports.drain(..) {
+            if let Some(index) = offsets.index(port) {
+                scratch.seen[index] = false;
+            }
+        }
+        (upper_lower_crossings, lower_upper_crossings)
     }
 
-    fn count_in_layer_crossings_on_ports(&self, graph: &LGraph, ports: &[PortRef]) -> usize {
-        let mut crossings = 0usize;
-        let mut ends = Vec::new();
-        let mut index_tree = BinaryIndexedTree::new(self.port_positions.len());
-
-        for port in ports {
-            let Some(port_position) = self.position_of_checked(*port) else {
-                continue;
-            };
-            index_tree.remove_all(port_position);
-            let mut num_between_layer_edges = 0usize;
-
-            for edge in connected_edges(graph, *port) {
-                if is_in_layer_edge(graph, edge) {
-                    let Some(other_end) = other_end_of_edge(graph, edge, *port) else {
-                        continue;
-                    };
-                    let Some(end_position) = self.position_of_checked(other_end) else {
-                        continue;
-                    };
-                    if end_position > port_position {
-                        crossings += index_tree.rank(end_position);
-                        ends.push(end_position);
-                    }
-                } else {
-                    num_between_layer_edges += 1;
-                }
-            }
-
-            crossings += index_tree.size() * num_between_layer_edges;
-            while let Some(end) = ends.pop() {
-                index_tree.add(end);
+    fn switch_nodes(
+        &mut self,
+        graph: &LGraph,
+        was_upper_node: usize,
+        was_lower_node: usize,
+        offsets: &PortOffsets,
+    ) {
+        let lower_cardinality = self.node_cardinalities[was_lower_node];
+        for port in ports_in_north_south_east_west_order(graph, was_upper_node, self.side) {
+            if let Some(position) = self.port_positions.get_mut(offsets, port) {
+                *position += lower_cardinality;
             }
         }
 
-        crossings
+        let upper_cardinality = self.node_cardinalities[was_upper_node];
+        for port in ports_in_north_south_east_west_order(graph, was_lower_node, self.side) {
+            if let Some(position) = self.port_positions.get_mut(offsets, port) {
+                *position = position.saturating_sub(upper_cardinality);
+            }
+        }
     }
 
-    fn position_of(&self, port: PortRef) -> usize {
-        self.position_of_checked(port).unwrap_or(usize::MAX)
-    }
-
-    fn position_of_checked(&self, port: PortRef) -> Option<usize> {
-        self.port_positions.get(&port).copied()
+    fn count_in_layer_crossings(
+        &self,
+        graph: &LGraph,
+        offsets: &PortOffsets,
+        scratch: &mut InLayerScratch,
+    ) -> usize {
+        scratch.ports.sort_unstable_by_key(|&port| {
+            self.port_positions.get(offsets, port).unwrap_or(usize::MAX)
+        });
+        scratch.scan.count(
+            graph,
+            &scratch.ports,
+            offsets,
+            &self.port_positions,
+            self.port_positions.len(),
+            true,
+        )
     }
 }
 
@@ -441,7 +439,7 @@ impl NorthSouthEdgeNeighbouringNodeCrossingsCounter {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 struct SwitchDecider {
     free_layer_index: usize,
     between_layer_sides: &'static [PortSide],
@@ -449,42 +447,58 @@ struct SwitchDecider {
     between_layer_counter: BetweenLayerEdgeTwoNodeCrossingsCounter,
     left_in_layer_counter: InLayerCrossingCounter,
     right_in_layer_counter: InLayerCrossingCounter,
+    in_layer_scratch: InLayerScratch,
     north_south_counter: NorthSouthEdgeNeighbouringNodeCrossingsCounter,
 }
 
 impl SwitchDecider {
-    fn new(
-        graph: &LGraph,
-        current_node_order: &[Vec<usize>],
-        free_layer_index: usize,
-        between_layer_sides: &'static [PortSide],
-    ) -> Self {
-        let free_layer = &current_node_order[free_layer_index];
-        // A misplaced node can read the free row as its physical neighbor.
-        let reuse_between_layer_adjacencies = free_layer.iter().all(|&node| {
-            graph
-                .layerless_nodes
-                .get(node)
-                .is_some_and(|node| node.layer_index == Some(free_layer_index))
-        });
+    fn new() -> Self {
         Self {
-            free_layer_index,
-            between_layer_sides,
-            reuse_between_layer_adjacencies,
-            between_layer_counter: BetweenLayerEdgeTwoNodeCrossingsCounter::new(),
-            left_in_layer_counter: InLayerCrossingCounter::new(graph, free_layer, PortSide::West),
-            right_in_layer_counter: InLayerCrossingCounter::new(graph, free_layer, PortSide::East),
+            free_layer_index: 0,
+            between_layer_sides: &[],
+            reuse_between_layer_adjacencies: false,
+            between_layer_counter: BetweenLayerEdgeTwoNodeCrossingsCounter::default(),
+            left_in_layer_counter: InLayerCrossingCounter::new(PortSide::West),
+            right_in_layer_counter: InLayerCrossingCounter::new(PortSide::East),
+            in_layer_scratch: InLayerScratch::default(),
             north_south_counter: NorthSouthEdgeNeighbouringNodeCrossingsCounter::new(),
         }
     }
 
-    fn notify_of_switch(&mut self, graph: &LGraph, upper_node: usize, lower_node: usize) {
-        self.left_in_layer_counter
-            .switch_nodes(graph, upper_node, lower_node);
+    fn reset(
+        &mut self,
+        graph: &LGraph,
+        free_layer: &[usize],
+        free_layer_index: usize,
+        between_layer_sides: &'static [PortSide],
+        offsets: &PortOffsets,
+    ) {
+        self.free_layer_index = free_layer_index;
+        self.between_layer_sides = between_layer_sides;
+        // A misplaced node can read the free row as its physical neighbor.
+        self.reuse_between_layer_adjacencies = free_layer
+            .iter()
+            .all(|&node| graph.layerless_nodes[node].layer_index == Some(free_layer_index));
+        self.between_layer_counter.reset(graph, free_layer);
+        self.left_in_layer_counter.reset(graph, free_layer, offsets);
         self.right_in_layer_counter
-            .switch_nodes(graph, upper_node, lower_node);
+            .reset(graph, free_layer, offsets);
+        self.in_layer_scratch.seen.resize(offsets.len(), false);
+    }
+
+    fn notify_of_switch(
+        &mut self,
+        graph: &LGraph,
+        upper_node: usize,
+        lower_node: usize,
+        offsets: &PortOffsets,
+    ) {
+        self.left_in_layer_counter
+            .switch_nodes(graph, upper_node, lower_node, offsets);
+        self.right_in_layer_counter
+            .switch_nodes(graph, upper_node, lower_node, offsets);
         if !self.reuse_between_layer_adjacencies {
-            self.between_layer_counter = BetweenLayerEdgeTwoNodeCrossingsCounter::new();
+            self.between_layer_counter.invalidate();
         }
     }
 
@@ -494,6 +508,7 @@ impl SwitchDecider {
         current_node_order: &[Vec<usize>],
         upper_node_index: usize,
         lower_node_index: usize,
+        offsets: &PortOffsets,
     ) -> bool {
         if self.constraints_prevent_switch(
             graph,
@@ -510,10 +525,22 @@ impl SwitchDecider {
 
         let left_in_layer = self
             .left_in_layer_counter
-            .count_in_layer_crossings_between_nodes_in_both_orders(graph, upper_node, lower_node);
+            .count_in_layer_crossings_between_nodes_in_both_orders(
+                graph,
+                upper_node,
+                lower_node,
+                offsets,
+                &mut self.in_layer_scratch,
+            );
         let right_in_layer = self
             .right_in_layer_counter
-            .count_in_layer_crossings_between_nodes_in_both_orders(graph, upper_node, lower_node);
+            .count_in_layer_crossings_between_nodes_in_both_orders(
+                graph,
+                upper_node,
+                lower_node,
+                offsets,
+                &mut self.in_layer_scratch,
+            );
         self.north_south_counter
             .count_crossings(graph, upper_node, lower_node);
 
@@ -521,9 +548,9 @@ impl SwitchDecider {
             graph,
             current_node_order,
             self.free_layer_index,
-            upper_node,
-            lower_node,
+            [upper_node, lower_node],
             self.between_layer_sides,
+            offsets,
         );
         let upper_lower_crossings = between_layers.0
             + left_in_layer.0
@@ -551,14 +578,22 @@ impl SwitchDecider {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub(super) struct GreedySwitchHeuristic {
     greedy_switch_type: CrossMinType,
+    offsets: PortOffsets,
+    switch_decider: SwitchDecider,
 }
 
 impl GreedySwitchHeuristic {
-    pub(super) fn new(greedy_switch_type: CrossMinType) -> Self {
-        Self { greedy_switch_type }
+    pub(super) fn new(graph: &LGraph, greedy_switch_type: CrossMinType) -> Self {
+        let mut offsets = PortOffsets::default();
+        offsets.reset(graph);
+        Self {
+            greedy_switch_type,
+            offsets,
+            switch_decider: SwitchDecider::new(),
+        }
     }
 
     pub(super) fn minimize_crossings(
@@ -589,39 +624,26 @@ impl GreedySwitchHeuristic {
         forward: bool,
         repeat_until_stable: bool,
     ) -> bool {
+        if order[free_layer_index].len() < 2 {
+            return false;
+        }
         let between_layer_sides: &'static [PortSide] = match (self.greedy_switch_type, forward) {
             (CrossMinType::OneSidedGreedySwitch, true) => &[PortSide::West],
             (CrossMinType::OneSidedGreedySwitch, false) => &[PortSide::East],
             _ => &[PortSide::West, PortSide::East],
         };
-        let mut switch_decider =
-            SwitchDecider::new(graph, order, free_layer_index, between_layer_sides);
-
-        if repeat_until_stable {
-            self.continue_switching_until_no_improvement_in_layer(
-                graph,
-                order,
-                free_layer_index,
-                &mut switch_decider,
-            )
-        } else {
-            self.sweep_downward_in_layer(graph, order, free_layer_index, &mut switch_decider)
-        }
-    }
-
-    fn continue_switching_until_no_improvement_in_layer(
-        &mut self,
-        graph: &LGraph,
-        order: &mut [Vec<usize>],
-        free_layer_index: usize,
-        switch_decider: &mut SwitchDecider,
-    ) -> bool {
+        self.switch_decider.reset(
+            graph,
+            &order[free_layer_index],
+            free_layer_index,
+            between_layer_sides,
+            &self.offsets,
+        );
         let mut improved = false;
         loop {
-            let continue_switching =
-                self.sweep_downward_in_layer(graph, order, free_layer_index, switch_decider);
+            let continue_switching = self.sweep_downward_in_layer(graph, order, free_layer_index);
             improved |= continue_switching;
-            if !continue_switching {
+            if !repeat_until_stable || !continue_switching {
                 return improved;
             }
         }
@@ -632,21 +654,22 @@ impl GreedySwitchHeuristic {
         graph: &LGraph,
         order: &mut [Vec<usize>],
         layer_index: usize,
-        switch_decider: &mut SwitchDecider,
     ) -> bool {
         let mut continue_switching = false;
         let length_of_free_layer = order[layer_index].len();
         for upper_node_index in 0..length_of_free_layer.saturating_sub(1) {
             let lower_node_index = upper_node_index + 1;
-            if switch_decider.does_switch_reduce_crossings(
+            if self.switch_decider.does_switch_reduce_crossings(
                 graph,
                 order,
                 upper_node_index,
                 lower_node_index,
+                &self.offsets,
             ) {
                 let upper_node = order[layer_index][upper_node_index];
                 let lower_node = order[layer_index][lower_node_index];
-                switch_decider.notify_of_switch(graph, upper_node, lower_node);
+                self.switch_decider
+                    .notify_of_switch(graph, upper_node, lower_node, &self.offsets);
                 order[layer_index].swap(upper_node_index, lower_node_index);
                 continue_switching = true;
             }
@@ -655,71 +678,18 @@ impl GreedySwitchHeuristic {
     }
 }
 
-fn build_adjacencies(
-    graph: &LGraph,
-    current_node_order: &[Vec<usize>],
-    free_layer_index: usize,
-    side: PortSide,
-) -> HashMap<usize, AdjacencyList> {
-    current_node_order
-        .get(free_layer_index)
-        .into_iter()
-        .flatten()
-        .copied()
-        .map(|node| {
-            (
-                node,
-                AdjacencyList::new(graph, current_node_order, node, side),
-            )
-        })
-        .collect()
-}
-
-fn merge_equal_adjacencies(adjacencies: Vec<Adjacency>) -> Vec<Adjacency> {
-    let mut merged: Vec<Adjacency> = Vec::new();
-    for adjacency in adjacencies {
-        if let Some(last) = merged.last_mut()
-            && last.position == adjacency.position
-        {
-            last.cardinality += adjacency.cardinality;
-            last.current_cardinality += adjacency.current_cardinality;
-            continue;
-        }
-        merged.push(adjacency);
-    }
-    merged
-}
-
-fn neighboring_layer_port_positions(
+fn neighboring_layer(
     graph: &LGraph,
     current_node_order: &[Vec<usize>],
     node: usize,
     side: PortSide,
-) -> HashMap<PortRef, usize> {
-    let mut positions = HashMap::new();
-    let Some(layer_index) = graph.layerless_nodes[node].layer_index else {
-        return positions;
-    };
-    let neighbor = match side {
-        PortSide::West if layer_index > 0 => Some((layer_index - 1, PortSide::East)),
-        PortSide::East if layer_index + 1 < current_node_order.len() => {
-            Some((layer_index + 1, PortSide::West))
-        }
+) -> Option<usize> {
+    let layer_index = graph.layerless_nodes[node].layer_index?;
+    match side {
+        PortSide::West if layer_index > 0 => Some(layer_index - 1),
+        PortSide::East if layer_index + 1 < current_node_order.len() => Some(layer_index + 1),
         _ => None,
-    };
-    let Some((neighbor_index, neighbor_side)) = neighbor else {
-        return positions;
-    };
-
-    for (position, port) in current_node_order[neighbor_index]
-        .iter()
-        .copied()
-        .flat_map(|node| ports_in_north_south_east_west_order(graph, node, neighbor_side))
-        .enumerate()
-    {
-        positions.insert(port, position);
     }
-    positions
 }
 
 fn neighboring_layer_exists(
@@ -734,18 +704,6 @@ fn neighboring_layer_exists(
     }
 }
 
-fn edges_connected_to_side(graph: &LGraph, port: PortRef, side: PortSide) -> Vec<usize> {
-    match side {
-        PortSide::West => graph.layerless_nodes[port.node].ports[port.port]
-            .incoming_edges
-            .clone(),
-        PortSide::East => graph.layerless_nodes[port.node].ports[port.port]
-            .outgoing_edges
-            .clone(),
-        _ => connected_edges(graph, port).collect(),
-    }
-}
-
 fn adjacent_port_of_side(graph: &LGraph, edge: usize, side: PortSide) -> PortRef {
     if side == PortSide::West {
         graph.edges[edge].source
@@ -756,31 +714,6 @@ fn adjacent_port_of_side(graph: &LGraph, edge: usize, side: PortSide) -> PortRef
 
 fn is_below(first_port: usize, second_port: usize) -> bool {
     first_port > second_port
-}
-
-fn ports_for_counter_side(
-    graph: &LGraph,
-    node: usize,
-    side: PortSide,
-    top_down: bool,
-) -> Vec<PortRef> {
-    let mut ports = graph.layerless_nodes[node]
-        .ports
-        .iter()
-        .enumerate()
-        .filter_map(|(port_index, port)| {
-            (port.side == side).then_some(PortRef {
-                node,
-                port: port_index,
-            })
-        })
-        .collect::<Vec<_>>();
-    let preserve_order =
-        (side == PortSide::East && top_down) || (side == PortSide::West && !top_down);
-    if !preserve_order {
-        ports.reverse();
-    }
-    ports
 }
 
 fn is_edge_self_loop(graph: &LGraph, edge: usize) -> bool {

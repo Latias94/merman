@@ -7,7 +7,7 @@ use crate::graph::{StepBadgePlacement, StepBadges};
 pub(super) fn prepare_step_badges<'a>(
     ctx: &FlowchartRenderCtx<'a>,
     hierarchy: &FlowchartHierarchyPlan<'_>,
-    cache: &FxHashMap<crate::projection::FlowchartEdgeKey, FlowchartEdgePathCacheEntry>,
+    cache: &FlowchartEdgePathCache,
     labels: &super::paint::FlowchartEdgeLabels,
 ) -> merman_render_core::Result<StepBadges<'a>> {
     let mut placement = StepBadgePlacement::new(ctx.config, ctx.work_meter);
@@ -41,7 +41,7 @@ pub(super) fn prepare_step_badges<'a>(
             );
         }
         placement.push_arrow_obstacles(
-            &entry.geom.data_points,
+            entry.geom.data_points,
             edge.edge.edge_type.as_deref(),
             kurbo::Vec2::new(entry.origin_x, entry.abs_top_transform),
         );
@@ -61,9 +61,9 @@ pub(super) fn prepare_step_badges<'a>(
         let geom = &entry.geom;
         let origin = kurbo::Vec2::new(entry.origin_x, entry.abs_top_transform);
         let Some(point) = placement.place(
-            &geom.d,
+            geom.d,
             geom.emitted_d_for_label.as_deref(),
-            &geom.data_points,
+            geom.data_points,
             origin,
         )?
         else {

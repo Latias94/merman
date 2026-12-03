@@ -87,7 +87,10 @@ struct FlowchartEdgeSlot {
     layout: usize,
 }
 
-pub(super) struct FlowchartEdgeSlots(Option<FxHashMap<FlowchartEdgeKey, FlowchartEdgeSlot>>);
+#[derive(Clone)]
+pub(super) struct FlowchartEdgeSlots(
+    Option<std::sync::Arc<FxHashMap<FlowchartEdgeKey, FlowchartEdgeSlot>>>,
+);
 
 impl FlowchartEdgeSlots {
     pub(super) fn bind(
@@ -128,7 +131,7 @@ impl FlowchartEdgeSlots {
         for (layout, key) in owners.iter().enumerate() {
             slots.get_mut(&key).ok_or_else(mismatch)?.layout = layout;
         }
-        Ok(Self(Some(slots)))
+        Ok(Self(Some(std::sync::Arc::new(slots))))
     }
 
     fn get(&self, key: FlowchartEdgeKey) -> Option<FlowchartEdgeSlot> {
@@ -491,16 +494,22 @@ pub struct FlowchartEdgeDataPointsScratch {
     pub(in crate::svg) canonical_points: Vec<merman_render_core::route_types::RoutePoint>,
     #[cfg(feature = "canonical-edge-paint")]
     pub(in crate::svg) canonical_paint: merman_render_core::route_paint::RoutePaintScratch,
+    #[cfg(feature = "canonical-edge-paint")]
+    pub(in crate::svg) canonical_commands: Vec<merman_render_core::route_paint::RouteCommand>,
 }
 
 #[derive(Debug, Clone)]
 pub struct FlowchartEdgePathGeom {
     pub d: String,
+    pub data_points: Vec<merman_render_core::LayoutPoint>,
+    pub(in crate::svg) details: EdgePathDetails,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct EdgePathDetails {
     pub pb: Option<path_bounds::SvgPathBounds>,
     /// Centerline length rounded to the SVG DOM's float before any path rewrite.
     pub neo_length: Option<f64>,
-    /// Exact point list serialized into `data-points` by Mermaid's `insertEdge`.
-    pub data_points: Vec<merman_render_core::LayoutPoint>,
     #[cfg(feature = "layout-layered")]
     pub(in crate::svg) axes: Option<Vec<merman_render_core::route_types::Axis>>,
     /// Length of the displaced curve for an unanimated Neo dotted or dashed mask.
@@ -523,15 +532,226 @@ pub struct FlowchartEdgePathGeom {
 }
 
 impl FlowchartEdgePathGeom {
-    pub(in crate::svg) fn centerline_length(&self) -> Option<f64> {
-        self.neo_length.or_else(|| svg_path_length_from_d(&self.d))
+    pub(in crate::svg) fn as_ref(&self) -> EdgePathView<'_> {
+        EdgePathView {
+            d: &self.d,
+            data_points: &self.data_points,
+            details: &self.details,
+            #[cfg(feature = "layout-shoal")]
+            commands: &[],
+        }
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct FlowchartEdgePathCacheEntry {
+impl std::ops::Deref for FlowchartEdgePathGeom {
+    type Target = EdgePathDetails;
+
+    fn deref(&self) -> &Self::Target {
+        &self.details
+    }
+}
+
+impl std::ops::DerefMut for FlowchartEdgePathGeom {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.details
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::svg) struct EdgePathView<'a> {
+    pub d: &'a str,
+    pub data_points: &'a [merman_render_core::LayoutPoint],
+    pub details: &'a EdgePathDetails,
+    #[cfg(feature = "layout-shoal")]
+    pub commands: &'a [ShaftCommand],
+}
+
+impl std::ops::Deref for EdgePathView<'_> {
+    type Target = EdgePathDetails;
+
+    fn deref(&self) -> &Self::Target {
+        self.details
+    }
+}
+
+impl EdgePathView<'_> {
+    pub(in crate::svg) fn centerline_length(&self) -> Option<f64> {
+        self.neo_length.or_else(|| svg_path_length_from_d(self.d))
+    }
+}
+
+pub(in crate::svg) struct FlowchartEdgePathCacheEntry<'a> {
     pub(in crate::svg) origin_x: f64,
     pub(in crate::svg) origin_y: f64,
     pub(in crate::svg) abs_top_transform: f64,
-    pub geom: FlowchartEdgePathGeom,
+    pub geom: EdgePathView<'a>,
+}
+
+use std::ops::Range;
+
+#[derive(Default)]
+pub(in crate::svg) struct EdgePathArena {
+    pub d: String,
+    pub points: Vec<merman_render_core::LayoutPoint>,
+    #[cfg(feature = "layout-shoal")]
+    pub commands: Vec<ShaftCommand>,
+}
+
+#[cfg(feature = "layout-shoal")]
+#[derive(Clone, Copy)]
+pub(in crate::svg) struct ShaftCommand {
+    pub offset: usize,
+    pub end: kurbo::Point,
+    pub line: bool,
+}
+
+pub(in crate::svg) struct ArenaEdgePath {
+    pub d: Range<usize>,
+    pub points: Range<usize>,
+    pub details: EdgePathDetails,
+    #[cfg(feature = "layout-shoal")]
+    pub commands: Range<usize>,
+}
+
+pub(in crate::svg) fn route_cache_allocation_error(_: std::collections::TryReserveError) -> Error {
+    Error::LayoutAllocationFailed {
+        backend: "flowchart SVG",
+    }
+}
+
+impl EdgePathArena {
+    pub fn append_str(&mut self, d: &str) -> Result<Range<usize>> {
+        let start = self.d.len();
+        self.d
+            .try_reserve(d.len())
+            .map_err(route_cache_allocation_error)?;
+        self.d.push_str(d);
+        Ok(start..self.d.len())
+    }
+
+    pub fn append_points(
+        &mut self,
+        points: &[merman_render_core::LayoutPoint],
+    ) -> Result<Range<usize>> {
+        let start = self.points.len();
+        self.points
+            .try_reserve(points.len())
+            .map_err(route_cache_allocation_error)?;
+        self.points.extend_from_slice(points);
+        Ok(start..self.points.len())
+    }
+
+    pub fn append(&mut self, geometry: FlowchartEdgePathGeom) -> Result<ArenaEdgePath> {
+        let start = self.d.len();
+        let d = self.append_str(&geometry.d)?;
+        let points = self
+            .append_points(&geometry.data_points)
+            .inspect_err(|_| self.d.truncate(start))?;
+        Ok(ArenaEdgePath {
+            d,
+            points,
+            details: geometry.details,
+            #[cfg(feature = "layout-shoal")]
+            commands: 0..0,
+        })
+    }
+}
+
+struct EdgePathRow {
+    offsets: FlowchartRootOffsets,
+    geometry: ArenaEdgePath,
+}
+
+pub struct FlowchartEdgePathCache {
+    slots: FlowchartEdgeSlots,
+    rows: Vec<Option<EdgePathRow>>,
+    len: usize,
+    pub(in crate::svg) arena: EdgePathArena,
+}
+
+impl FlowchartEdgePathCache {
+    pub(in crate::svg) fn new(slots: &FlowchartEdgeSlots, count: usize) -> Result<Self> {
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(count)
+            .map_err(route_cache_allocation_error)?;
+        rows.resize_with(count, || None);
+        Ok(Self {
+            slots: slots.clone(),
+            rows,
+            len: 0,
+            arena: EdgePathArena::default(),
+        })
+    }
+
+    pub(in crate::svg) fn insert(
+        &mut self,
+        key: FlowchartEdgeKey,
+        offsets: FlowchartRootOffsets,
+        geometry: ArenaEdgePath,
+    ) {
+        let slot = self
+            .slots
+            .get(key)
+            .expect("validated render occurrence")
+            .render;
+        self.len += usize::from(
+            self.rows[slot]
+                .replace(EdgePathRow { offsets, geometry })
+                .is_none(),
+        );
+    }
+
+    fn row(&self, key: FlowchartEdgeKey) -> Option<&EdgePathRow> {
+        self.rows.get(self.slots.get(key)?.render)?.as_ref()
+    }
+
+    fn row_mut(&mut self, key: FlowchartEdgeKey) -> Option<&mut EdgePathRow> {
+        self.rows.get_mut(self.slots.get(key)?.render)?.as_mut()
+    }
+
+    pub(in crate::svg) fn get(
+        &self,
+        key: &FlowchartEdgeKey,
+    ) -> Option<FlowchartEdgePathCacheEntry<'_>> {
+        Some(Self::view(&self.arena, self.row(*key)?))
+    }
+
+    pub fn details_mut(&mut self, key: FlowchartEdgeKey) -> Option<&mut EdgePathDetails> {
+        Some(&mut self.row_mut(key)?.geometry.details)
+    }
+
+    pub fn replace_path(&mut self, key: FlowchartEdgeKey, d: &str) -> Result<()> {
+        if self.row(key).is_some() {
+            let d = self.arena.append_str(d)?;
+            self.row_mut(key).expect("present occurrence").geometry.d = d;
+        }
+        Ok(())
+    }
+
+    pub(in crate::svg) fn values(&self) -> impl Iterator<Item = FlowchartEdgePathCacheEntry<'_>> {
+        self.rows
+            .iter()
+            .flatten()
+            .map(|row| Self::view(&self.arena, row))
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    fn view<'a>(arena: &'a EdgePathArena, row: &'a EdgePathRow) -> FlowchartEdgePathCacheEntry<'a> {
+        let EdgePathRow { offsets, geometry } = row;
+        FlowchartEdgePathCacheEntry {
+            origin_x: offsets.origin_x,
+            origin_y: offsets.origin_y,
+            abs_top_transform: offsets.abs_top_transform,
+            geom: EdgePathView {
+                d: &arena.d[geometry.d.clone()],
+                data_points: &arena.points[geometry.points.clone()],
+                details: &geometry.details,
+                #[cfg(feature = "layout-shoal")]
+                commands: &arena.commands[geometry.commands.clone()],
+            },
+        }
+    }
 }

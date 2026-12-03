@@ -51,6 +51,13 @@ pub(crate) struct ControlledCrossCount {
     pub is_proven_minimum: bool,
 }
 
+#[derive(Default)]
+pub(crate) struct CrossCountScratch {
+    south_pos: HashMap<usize, usize>,
+    tree: Vec<f64>,
+    entries: Vec<SouthEntry>,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct ZeroCrossingDomain {
     all_weights_are_non_negative_and_finite: bool,
@@ -111,6 +118,7 @@ impl ZeroCrossingDomain {
 pub(crate) fn cross_count_ix_controlled<N, E, G>(
     g: &Graph<N, E, G>,
     layering: &[Vec<usize>],
+    scratch: &mut CrossCountScratch,
     work_control: &mut dyn WorkControl,
 ) -> Result<ControlledCrossCount, WorkError>
 where
@@ -119,6 +127,7 @@ where
     G: Default,
 {
     charge_nonzero(work_control, layering.len().saturating_sub(1))?;
+    scratch.south_pos.clear();
     let mut cc: f64 = 0.0;
     let mut zero_domain = ZeroCrossingDomain::default();
     for i in 1..layering.len() {
@@ -126,6 +135,7 @@ where
             g,
             &layering[i - 1],
             &layering[i],
+            scratch,
             &mut zero_domain,
             work_control,
         )?;
@@ -198,6 +208,7 @@ fn two_layer_cross_count_ix_controlled<N, E, G>(
     g: &Graph<N, E, G>,
     north: &[usize],
     south: &[usize],
+    scratch: &mut CrossCountScratch,
     zero_domain: &mut ZeroCrossingDomain,
     work_control: &mut dyn WorkControl,
 ) -> Result<f64, WorkError>
@@ -210,8 +221,12 @@ where
         return Ok(0.0);
     }
 
-    charge_nonzero(work_control, south.len())?;
-    let mut south_pos: HashMap<usize, usize> = HashMap::default();
+    charge_nonzero(work_control, checked_mul(south.len(), 2)?)?;
+    let CrossCountScratch {
+        south_pos,
+        tree,
+        entries,
+    } = scratch;
     for (i, &v_ix) in south.iter().enumerate() {
         if v_ix == EMPTY_LAYER_SLOT {
             continue;
@@ -228,11 +243,11 @@ where
         .ok_or(WorkError::ArithmeticOverflow)?;
     charge_nonzero(work_control, tree_size)?;
     first_index -= 1;
-    let mut tree: Vec<f64> = vec![0.0; tree_size];
+    tree.clear();
+    tree.resize(tree_size, 0.0);
 
     let tree_depth = ceil_log2(south.len());
     let mut cc: f64 = 0.0;
-    let mut entries: Vec<SouthEntry> = Vec::new();
     let mut participating_edge_count = Some(0usize);
     let mut maximum_weight = 0.0f64;
     charge_nonzero(work_control, north.len())?;
@@ -256,7 +271,7 @@ where
         };
         if g.is_directed() {
             charge_nonzero(work_control, g.out_edge_count_ix(v_ix))?;
-            g.for_each_out_edge_ix(v_ix, None, |_u_ix, target_ix, _ek, lbl| {
+            g.for_each_outgoing_slot(v_ix, |target_ix, lbl| {
                 push_entry(target_ix, lbl);
             });
         } else {
@@ -272,9 +287,12 @@ where
         }
         let entry_work = checked_mul(entries.len(), checked_add(tree_depth, 2)?)?;
         charge_nonzero(work_control, entry_work)?;
-        accumulate_crossings(&entries, &mut tree, first_index, &mut cc);
+        accumulate_crossings(entries, tree, first_index, &mut cc);
     }
     zero_domain.finish_layer(participating_edge_count, maximum_weight);
+    for node_ix in south {
+        south_pos.remove(node_ix);
+    }
 
     Ok(cc)
 }
@@ -289,10 +307,12 @@ mod tests {
     struct RecordingWorkControl {
         used: usize,
         max: usize,
+        attempted: Vec<usize>,
     }
 
     impl WorkControl for RecordingWorkControl {
         fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+            self.attempted.push(units);
             let next = self
                 .used
                 .checked_add(units)
@@ -343,7 +363,13 @@ mod tests {
             ..Default::default()
         };
 
-        let actual = cross_count_ix_controlled(&graph, &layering, &mut work_control).unwrap();
+        let actual = cross_count_ix_controlled(
+            &graph,
+            &layering,
+            &mut CrossCountScratch::default(),
+            &mut work_control,
+        )
+        .unwrap();
 
         // Moving the large equal-position edge after both unit edges changes the rounded sum.
         assert_eq!(public.to_bits(), 1e16f64.to_bits());
@@ -366,24 +392,72 @@ mod tests {
                 .to_vec(),
         ];
         let mut exact = RecordingWorkControl {
-            max: 32,
+            max: 35,
             ..Default::default()
         };
+        let mut scratch = CrossCountScratch::default();
 
-        let crossing_count = cross_count_ix_controlled(&graph, &layering, &mut exact).unwrap();
+        let crossing_count =
+            cross_count_ix_controlled(&graph, &layering, &mut scratch, &mut exact).unwrap();
 
         assert_eq!(crossing_count.value, 15.0);
-        assert_eq!(exact.used, 32);
+        assert_eq!(exact.used, 35);
 
         let mut below = RecordingWorkControl {
-            max: 31,
+            max: 34,
             ..Default::default()
         };
         assert_eq!(
-            cross_count_ix_controlled(&graph, &layering, &mut below),
+            cross_count_ix_controlled(&graph, &layering, &mut scratch, &mut below),
             Err(WorkError::Interrupted)
         );
-        assert_eq!(below.used, 28);
+        assert_eq!(below.used, 31);
+    }
+
+    #[test]
+    fn wide_then_narrow_layers_reset_crossing_scratch_without_moving_charges() {
+        let mut graph: Graph<(), WeightLabel, ()> = Graph::new(GraphOptions::default());
+        for (from, to, weight) in [
+            ("start", "wide-a", 2.0),
+            ("start", "wide-e", 3.0),
+            ("wide-a", "narrow-b", 5.0),
+            ("wide-a", "wide-e", 11.0),
+            ("wide-b", "narrow-a", 7.0),
+        ] {
+            graph.set_edge_with_label(from, to, weighted_edge(weight));
+        }
+        graph.set_node("wide-c", ()).set_node("wide-d", ());
+        let layering = [
+            &["start"][..],
+            &["wide-a", "wide-b", "wide-c", "wide-d", "wide-e"],
+            &["narrow-a", "narrow-b"],
+        ]
+        .map(|layer| {
+            layer
+                .iter()
+                .map(|node| graph.node_ix(node).unwrap())
+                .collect()
+        });
+        let mut scratch = CrossCountScratch::default();
+
+        for max in [63, 62, 63] {
+            let mut work = RecordingWorkControl {
+                max,
+                ..Default::default()
+            };
+            let result = cross_count_ix_controlled(&graph, &layering, &mut scratch, &mut work);
+            assert_eq!(
+                work.attempted,
+                [2, 10, 15, 1, 2, 2, 10, 4, 3, 5, 2, 3, 1, 3]
+            );
+            if max == 63 {
+                assert_eq!(result.unwrap().value, 35.0);
+                assert_eq!(work.used, 63);
+            } else {
+                assert_eq!(result, Err(WorkError::Interrupted));
+                assert_eq!(work.used, 60);
+            }
+        }
     }
 
     #[test]
@@ -404,7 +478,13 @@ mod tests {
             ..Default::default()
         };
 
-        let result = cross_count_ix_controlled(&graph, &layering, &mut work_control).unwrap();
+        let result = cross_count_ix_controlled(
+            &graph,
+            &layering,
+            &mut CrossCountScratch::default(),
+            &mut work_control,
+        )
+        .unwrap();
 
         assert_eq!(result.value, 0.0);
         assert!(!result.is_proven_minimum);
@@ -430,11 +510,17 @@ mod tests {
             ..Default::default()
         };
 
-        let initial =
-            cross_count_ix_controlled(&graph, &[non_crossing, south.clone()], &mut work_control)
-                .unwrap();
+        let mut scratch = CrossCountScratch::default();
+        let initial = cross_count_ix_controlled(
+            &graph,
+            &[non_crossing, south.clone()],
+            &mut scratch,
+            &mut work_control,
+        )
+        .unwrap();
         let reordered =
-            cross_count_ix_controlled(&graph, &[crossing, south], &mut work_control).unwrap();
+            cross_count_ix_controlled(&graph, &[crossing, south], &mut scratch, &mut work_control)
+                .unwrap();
 
         assert_eq!(initial.value, 0.0);
         assert!(!initial.is_proven_minimum);
@@ -465,8 +551,13 @@ mod tests {
             ..Default::default()
         };
 
-        let controlled =
-            cross_count_ix_controlled(&graph, &indexed_layering, &mut work_control).unwrap();
+        let controlled = cross_count_ix_controlled(
+            &graph,
+            &indexed_layering,
+            &mut CrossCountScratch::default(),
+            &mut work_control,
+        )
+        .unwrap();
 
         assert_eq!(cross_count(&graph, &public_layering), 1.0);
         assert_eq!(controlled.value, 1.0);

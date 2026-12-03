@@ -716,9 +716,39 @@ fn direct_paths_use_no_segments_and_reverse_paths_preserve_semantic_ports_and_ax
     assert_eq!(forward.edges[4], drawing.edges[4]);
 }
 
-fn gap(spans: &[(f64, f64)]) -> Gap {
-    Gap {
-        height: 50.,
+struct TestGap {
+    gap: Gap,
+    pieces: Vec<Piece>,
+}
+
+impl std::ops::Deref for TestGap {
+    type Target = Gap;
+
+    fn deref(&self) -> &Gap {
+        &self.gap
+    }
+}
+
+impl std::ops::DerefMut for TestGap {
+    fn deref_mut(&mut self) -> &mut Gap {
+        &mut self.gap
+    }
+}
+
+impl TestGap {
+    fn grade(&mut self, options: &Options, work: &mut Work<'_>) -> LayoutResult<()> {
+        self.gap
+            .grade(&mut self.pieces, options, &mut Vec::new(), work)
+    }
+}
+
+fn gap(spans: &[(f64, f64)]) -> TestGap {
+    TestGap {
+        gap: Gap {
+            height: 50.,
+            pieces: 0..spans.len(),
+            ..Gap::default()
+        },
         pieces: spans
             .iter()
             .map(|&(from, to)| {
@@ -738,7 +768,6 @@ fn gap(spans: &[(f64, f64)]) -> Gap {
                 }
             })
             .collect(),
-        ..Gap::default()
     }
 }
 
@@ -785,7 +814,7 @@ fn a_separated_curve_uses_its_own_runway_and_keeps_the_marker_lead() {
         points.clear();
         draw_piece(
             &mut points,
-            gap.next_piece(),
+            (gap.next_piece(&gap.pieces), &gap.pieces),
             &upper,
             &lower,
             &gap,
@@ -1827,8 +1856,12 @@ fn occupied_band_clearance_uses_the_local_sweep_and_falls_back_at_an_obstacle() 
 
 #[test]
 fn a_merged_sweep_reserves_the_path_it_uses_in_each_gap() {
-    let gaps = &mut [gap(&[(0., 40.), (-60., -60.)]), gap(&[(40., 100.)])];
-    gaps[0].upper_guard = 12.;
+    let mut first = gap(&[(0., 40.), (-60., -60.)]);
+    let mut second = gap(&[(40., 100.)]);
+    first.upper_guard = 12.;
+    second.gap.pieces = 2..3;
+    first.pieces.extend(second.pieces);
+    let gaps = [first.gap, second.gap];
     let bands = [
         Band {
             bottom: 10.,
@@ -1847,6 +1880,7 @@ fn a_merged_sweep_reserves_the_path_it_uses_in_each_gap() {
     let prove = |gaps: &[Gap], room| {
         prove_sweep(
             gaps,
+            &first.pieces,
             &bands,
             &[Some(room)],
             4.,
@@ -1856,7 +1890,7 @@ fn a_merged_sweep_reserves_the_path_it_uses_in_each_gap() {
         .expect("the original sweep fits")
     };
 
-    let open = prove(gaps, (1., 99.));
+    let open = prove(&gaps, (1., 99.));
     assert_eq!(open.sweep.start, 22.);
     assert_eq!(open.steps, 2);
     assert_eq!(open.occupied[0].lo(), 0.);

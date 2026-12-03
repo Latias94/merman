@@ -89,7 +89,7 @@ mod tests {
         let layout = layout_treemap_diagram_typed_with_work_meter(
             &merman_model::families::treemap::TreemapDiagramRenderModel::default(),
             None,
-            config.as_value(),
+            &config,
             &work,
         )
         .unwrap();

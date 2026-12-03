@@ -1,5 +1,6 @@
 //! Feasible tree construction used by the network simplex ranker.
 
+use super::input::{Direction, RankInput};
 use super::tree;
 use crate::graphlib::{Graph, GraphOptions};
 use crate::work::{checked_add, checked_mul, checked_ordered_key_updates};
@@ -37,26 +38,41 @@ trait FeasibleTreeOutput {
         position: usize,
     );
 
-    fn extend_roots(&self, g: &RankGraph, discovery_order: &[usize], roots: &mut Vec<usize>);
+    fn extend_roots(&self, discovery_order: &[usize], roots: &mut Vec<usize>);
 }
 
-impl FeasibleTreeOutput for SpanningGraph {
+struct GraphOutput {
+    graph: SpanningGraph,
+    graph_slots: Vec<usize>,
+}
+
+impl FeasibleTreeOutput for GraphOutput {
     fn insert_node(
         &mut self,
-        (_, id): (usize, &str),
+        (ix, id): (usize, &str),
         parent: Option<(usize, &str)>,
         _array_index: Option<u32>,
         _position: usize,
     ) {
-        if let Some((_, parent)) = parent {
-            self.set_edge(parent, id);
-        } else {
-            self.set_node(id, tree::TreeNodeLabel::default());
+        let slot = self
+            .graph
+            .set_node_ref_ix(id, tree::TreeNodeLabel::default());
+        debug_assert_eq!(slot, self.graph_slots.len());
+        self.graph_slots.push(ix);
+        if let Some((_, parent)) = parent
+            && let Some(parent_slot) = self.graph.node_ix(parent)
+        {
+            self.graph
+                .set_edge_by_ix(parent_slot, slot, None, tree::TreeEdgeLabel::default());
         }
     }
 
-    fn extend_roots(&self, g: &RankGraph, _discovery_order: &[usize], roots: &mut Vec<usize>) {
-        roots.extend(self.nodes().filter_map(|id| g.node_ix(id)));
+    fn extend_roots(&self, _discovery_order: &[usize], roots: &mut Vec<usize>) {
+        roots.extend(
+            self.graph
+                .node_indices_in_object_key_order()
+                .map(|ix| self.graph_slots[ix]),
+        );
     }
 }
 
@@ -78,7 +94,7 @@ impl FeasibleTreeOutput for FeasibleTreeSeed {
         }
     }
 
-    fn extend_roots(&self, _g: &RankGraph, discovery_order: &[usize], roots: &mut Vec<usize>) {
+    fn extend_roots(&self, discovery_order: &[usize], roots: &mut Vec<usize>) {
         roots.extend(
             self.numeric_positions
                 .values()
@@ -110,15 +126,15 @@ struct TightTreeScratch {
     frames: Vec<TightTreeFrame>,
 }
 
-fn tight_tree_frame(
-    g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
-    v_ix: usize,
-) -> Option<TightTreeFrame> {
+fn tight_tree_frame(g: &impl RankInput, v_ix: usize) -> Option<TightTreeFrame> {
     g.node_id_by_ix(v_ix)?;
     let (incoming_end, outgoing_end) = if g.is_directed() {
-        (g.in_edge_count_ix(v_ix), g.out_edge_count_ix(v_ix))
+        (
+            g.incident_count(v_ix, Direction::Incoming),
+            g.incident_count(v_ix, Direction::Outgoing),
+        )
     } else {
-        let incident = g.undirected_edge_count_ix(v_ix);
+        let incident = g.incident_count(v_ix, Direction::Undirected);
         (incident, incident)
     };
     Some(TightTreeFrame {
@@ -130,30 +146,25 @@ fn tight_tree_frame(
     })
 }
 
-fn next_tight_tree_edge(
-    g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
-    frame: &mut TightTreeFrame,
-) -> Option<TightTreeEdge> {
+fn next_tight_tree_edge(g: &impl RankInput, frame: &mut TightTreeFrame) -> Option<TightTreeEdge> {
+    let at = |direction, position| {
+        let arc = g.arc(g.incident_slot(frame.v_ix, direction, position)?)?;
+        Some(TightTreeEdge {
+            v_ix: arc.tail,
+            w_ix: arc.head,
+            minlen: arc.minlen as i128,
+        })
+    };
     if g.is_directed() {
         if frame.next_incoming < frame.incoming_end {
             let position = frame.next_incoming;
             frame.next_incoming += 1;
-            let (v_ix, w_ix, _key, label) = g.in_edge_entry_ix_at(frame.v_ix, position)?;
-            return Some(TightTreeEdge {
-                v_ix,
-                w_ix,
-                minlen: label.minlen as i128,
-            });
+            return at(Direction::Incoming, position);
         }
         if frame.next_outgoing < frame.outgoing_end {
             let position = frame.next_outgoing;
             frame.next_outgoing += 1;
-            let (v_ix, w_ix, _key, label) = g.out_edge_entry_ix_at(frame.v_ix, position)?;
-            return Some(TightTreeEdge {
-                v_ix,
-                w_ix,
-                minlen: label.minlen as i128,
-            });
+            return at(Direction::Outgoing, position);
         }
         return None;
     }
@@ -164,25 +175,17 @@ fn next_tight_tree_edge(
     while frame.next_incoming < frame.incoming_end {
         let position = frame.next_incoming;
         frame.next_incoming += 1;
-        let (v_ix, w_ix, _key, label) = g.undirected_edge_entry_ix_at(frame.v_ix, position)?;
-        if w_ix == frame.v_ix {
-            return Some(TightTreeEdge {
-                v_ix,
-                w_ix,
-                minlen: label.minlen as i128,
-            });
+        let edge = at(Direction::Undirected, position)?;
+        if edge.w_ix == frame.v_ix {
+            return Some(edge);
         }
     }
     while frame.next_outgoing < frame.outgoing_end {
         let position = frame.next_outgoing;
         frame.next_outgoing += 1;
-        let (v_ix, w_ix, _key, label) = g.undirected_edge_entry_ix_at(frame.v_ix, position)?;
-        if v_ix == frame.v_ix {
-            return Some(TightTreeEdge {
-                v_ix,
-                w_ix,
-                minlen: label.minlen as i128,
-            });
+        let edge = at(Direction::Undirected, position)?;
+        if edge.v_ix == frame.v_ix {
+            return Some(edge);
         }
     }
     None
@@ -200,16 +203,19 @@ pub(crate) fn feasible_tree_controlled(
     g: &mut RankGraph,
     work_control: &mut dyn WorkControl,
 ) -> Result<SpanningGraph, WorkError> {
-    let mut output = SpanningGraph::new(GraphOptions {
-        directed: false,
-        ..Default::default()
-    });
+    let mut output = GraphOutput {
+        graph: SpanningGraph::new(GraphOptions {
+            directed: false,
+            ..Default::default()
+        }),
+        graph_slots: Default::default(),
+    };
     grow_feasible_tree(g, &mut output, work_control)?;
-    Ok(output)
+    Ok(output.graph)
 }
 
 pub(super) fn feasible_tree_seed_controlled(
-    g: &mut RankGraph,
+    g: &mut impl RankInput,
     work_control: &mut dyn WorkControl,
 ) -> Result<FeasibleTreeSeed, WorkError> {
     let mut output = FeasibleTreeSeed::default();
@@ -218,44 +224,40 @@ pub(super) fn feasible_tree_seed_controlled(
 }
 
 fn grow_feasible_tree(
-    g: &mut RankGraph,
+    g: &mut impl RankInput,
     output: &mut impl FeasibleTreeOutput,
     work_control: &mut dyn WorkControl,
 ) -> Result<Vec<usize>, WorkError> {
     let prepare_adjacency_cache = !g.is_adjacency_cache_current();
     work_control.charge(feasible_tree_setup_work_units(g)?)?;
-    crate::rank::validate_rank_arithmetic(g)?;
+    g.validate_arcs()?;
     if prepare_adjacency_cache {
-        g.prepare_adjacency_cache();
+        g.prepare_adjacency()?;
     }
     let mut rank_by_ix: Vec<i128> = Vec::new();
-    g.for_each_node_ix(|ix, _id, lbl| {
+    for ix in g.node_slots() {
         if ix >= rank_by_ix.len() {
             rank_by_ix.resize(ix + 1, 0);
         }
-        rank_by_ix[ix] = i128::from(lbl.rank.unwrap_or(0));
-    });
+        rank_by_ix[ix] = i128::from(g.rank_at(ix).unwrap_or(0));
+    }
     let mut in_tree_by_ix: Vec<bool> = vec![false; rank_by_ix.len()];
     let mut tree_g_ixs: Vec<usize> = Vec::new();
 
     let mut tight_scratch = TightTreeScratch::default();
 
-    let Some(start) = g.nodes().next() else {
+    let Some(start) = g.node_slots().next() else {
         return Ok(tree_g_ixs);
     };
     let size = g.node_count();
-    if let Some(ix) = g.node_ix(start) {
+    if let Some(id) = g.node_id_by_ix(start) {
+        let ix = start;
         if ix >= in_tree_by_ix.len() {
             in_tree_by_ix.resize(ix + 1, false);
             rank_by_ix.resize(ix + 1, 0);
         }
         in_tree_by_ix[ix] = true;
-        output.insert_node(
-            (ix, start),
-            None,
-            g.javascript_array_index_by_node_ix(ix),
-            0,
-        );
+        output.insert_node((ix, id), None, g.javascript_array_index_by_node_ix(ix), 0);
         tree_g_ixs.push(ix);
     }
 
@@ -275,16 +277,9 @@ fn grow_feasible_tree(
         let Some((slack, in_v)) = find_min_slack_edge(g, &rank_by_ix, &in_tree_by_ix) else {
             // Disconnected graphs can occur in downstream usage. Dagre effectively works
             // per component; here we create a forest by starting a new component root.
-            let mut next_root = None;
-            g.for_each_node_ix(|ix, _id, _lbl| {
-                if next_root.is_some() {
-                    return;
-                }
-                if in_tree_by_ix.get(ix).copied().unwrap_or(false) {
-                    return;
-                }
-                next_root = Some(ix);
-            });
+            let next_root = g
+                .node_slots()
+                .find(|&ix| !in_tree_by_ix.get(ix).copied().unwrap_or(false));
             let Some(ix) = next_root else {
                 break;
             };
@@ -312,9 +307,7 @@ fn grow_feasible_tree(
     Ok(tree_g_ixs)
 }
 
-fn feasible_tree_setup_work_units(
-    g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
-) -> Result<usize, WorkError> {
+fn feasible_tree_setup_work_units(g: &impl RankInput) -> Result<usize, WorkError> {
     // Rank state and the owner-local DFS frame buffers use a bounded number of node-slot passes.
     let node_work = checked_mul(g.node_slot_count(), 10)?;
     // Rank validation scans every slot once. A stale shared CSR cache performs two additional slot
@@ -342,9 +335,7 @@ fn feasible_tree_setup_work_units(
     )
 }
 
-fn feasible_tree_iteration_work_units(
-    g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
-) -> Result<usize, WorkError> {
+fn feasible_tree_iteration_work_units(g: &impl RankInput) -> Result<usize, WorkError> {
     let node_work = checked_mul(g.node_count(), 4)?;
     let adjacency_work = checked_mul(g.edge_count(), if g.is_directed() { 2 } else { 4 })?;
     let edge_work = checked_add(g.edge_slot_count(), adjacency_work)?;
@@ -353,7 +344,7 @@ fn feasible_tree_iteration_work_units(
 
 fn tight_tree(
     output: &mut impl FeasibleTreeOutput,
-    g: &RankGraph,
+    g: &impl RankInput,
     rank_by_ix: &[i128],
     in_tree_by_ix: &mut [bool],
     tree_g_ixs: &mut Vec<usize>,
@@ -361,7 +352,7 @@ fn tight_tree(
 ) -> usize {
     let TightTreeScratch { roots, frames } = scratch;
     roots.clear();
-    output.extend_roots(g, tree_g_ixs, roots);
+    output.extend_roots(tree_g_ixs, roots);
     for &root_ix in roots.iter() {
         frames.clear();
         let Some(root_frame) = tight_tree_frame(g, root_ix) else {
@@ -412,33 +403,34 @@ fn tight_tree(
 }
 
 fn find_min_slack_edge(
-    g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
+    g: &impl RankInput,
     rank_by_ix: &[i128],
     in_tree_by_ix: &[bool],
 ) -> Option<(i128, bool)> {
     let mut best: Option<(i128, bool)> = None;
-    g.for_each_edge_ix(|v_ix, w_ix, _key, lbl| {
+    for (_, arc) in g.arcs() {
+        let (v_ix, w_ix) = (arc.tail, arc.head);
         let in_v = in_tree_by_ix.get(v_ix).copied().unwrap_or(false);
         let in_w = in_tree_by_ix.get(w_ix).copied().unwrap_or(false);
         if in_v == in_w {
-            return;
+            continue;
         }
 
         let v_rank = rank_by_ix.get(v_ix).copied().unwrap_or(0);
         let w_rank = rank_by_ix.get(w_ix).copied().unwrap_or(0);
-        let minlen = lbl.minlen as i128;
+        let minlen = arc.minlen as i128;
         let slack = w_rank - v_rank - minlen;
 
         match &best {
             Some((best_slack, _)) if slack >= *best_slack => {}
             _ => best = Some((slack, in_v)),
         }
-    });
+    }
     best
 }
 
 fn shift_ranks(
-    g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>,
+    g: &mut impl RankInput,
     rank_by_ix: &mut Vec<i128>,
     tree_g_ixs: &[usize],
     delta: i128,
@@ -454,9 +446,7 @@ fn shift_ranks(
     }
     for (ix, new_rank, new_rank_i32) in updates {
         rank_by_ix[ix] = new_rank;
-        if let Some(label) = g.node_label_mut_by_ix(ix) {
-            label.rank = Some(new_rank_i32);
-        }
+        g.set_rank_at(ix, new_rank_i32);
     }
     Ok(())
 }

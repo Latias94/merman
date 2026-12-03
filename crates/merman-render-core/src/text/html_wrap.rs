@@ -66,6 +66,18 @@ impl HtmlWhiteSpace {
     }
 }
 
+pub(super) fn html_line_fits(width: f64, limit: Option<f64>) -> bool {
+    limit.is_none_or(|limit| width <= limit)
+}
+
+pub(super) fn break_spaces_line(text: &str, overflow: bool) -> &str {
+    if overflow {
+        text
+    } else {
+        super::trim_html_collapsible_ascii_whitespace(text)
+    }
+}
+
 #[derive(Debug)]
 struct WhiteSpaceRun {
     range: Range<usize>,
@@ -573,7 +585,7 @@ fn plan_html_lines_with_ranges_dyn(
             measure,
             checkpoint,
         )?;
-        if limit.is_none_or(|limit| natural <= limit) {
+        if html_line_fits(natural, limit) {
             // Empty explicit rows still belong to their own source offset.
             whole.source_start.get_or_insert(base);
             lines.push(whole.finish(false, false, limit, measure, checkpoint)?);

@@ -535,7 +535,7 @@ pub(super) fn prepare_working_layout(
         default_lane_id_policy,
     } = preparation;
     let direction = normalize_direction(model.direction.as_deref());
-    let config_view = FlowchartConfigView::new(effective_config.as_value());
+    let config_view = FlowchartConfigView::new(effective_config);
     let swimlane_title_html_labels = config_view.swimlane_title_html_labels();
     let settings = svg_label_sidecar.map_or_else(
         || config_view.layout_settings(),

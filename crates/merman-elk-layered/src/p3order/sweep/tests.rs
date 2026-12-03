@@ -401,8 +401,8 @@ fn hierarchical_sweep_saves_currently_best_snapshot_not_current_order() {
         sweep.infos[0]
             .best_node_and_port_order
             .as_ref()
-            .map(|copy| copy.node_order.as_slice()),
-        Some([vec![0, 1]].as_slice())
+            .map(|copy| copy.layer_nodes(0)),
+        Some([0, 1].as_slice())
     );
 }
 
@@ -437,15 +437,15 @@ fn single_graph_sweep_moves_successive_winners_and_preserves_best_on_loss() {
             .currently_best_node_and_port_order
             .as_ref()
             .unwrap();
-        let storage = captured.node_order[0].as_ptr();
+        let storage = captured.layer_nodes(0).as_ptr();
 
         sweep.save_all_node_orders_of_changed_graphs(&computed);
 
         let info = &sweep.infos[0];
         let best = info.get_best_sweep(CrossMinType::Barycenter).unwrap();
         assert!(info.currently_best_node_and_port_order.is_none());
-        assert_eq!(best.node_order[0], order);
-        assert_eq!(best.node_order[0].as_ptr(), storage);
+        assert_eq!(best.layer_nodes(0), order);
+        assert_eq!(best.layer_nodes(0).as_ptr(), storage);
     }
 
     // A losing attempt captures another order without promoting it.
@@ -456,13 +456,13 @@ fn single_graph_sweep_moves_successive_winners_and_preserves_best_on_loss() {
         info.currently_best_node_and_port_order
             .as_ref()
             .unwrap()
-            .node_order[0],
+            .layer_nodes(0),
         [0, 1]
     );
     assert_eq!(
         info.get_best_sweep(CrossMinType::Barycenter)
             .unwrap()
-            .node_order[0],
+            .layer_nodes(0),
         [1, 0]
     );
 }
@@ -506,7 +506,7 @@ fn barycenter_orders_free_layer_by_fixed_layer_port_ranks() {
         .map(|layer| layer.nodes.clone())
         .collect::<Vec<_>>();
     let port_distributor =
-        BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &order);
+        BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &graph, &order);
     let mut heuristic = BarycenterHeuristic::new(&graph, JavaRandom::new(1), port_distributor);
 
     heuristic
@@ -520,7 +520,8 @@ fn barycenter_orders_free_layer_by_fixed_layer_port_ranks() {
 fn barycenter_cache_keeps_both_greater_facts_ahead_of_less_facts() {
     use std::cmp::Ordering::{Greater, Less};
     let graph = LGraph::new("relation-priority", LayeredOptions::default());
-    let port_distributor = BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &[]);
+    let port_distributor =
+        BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &graph, &[]);
     let mut heuristic = BarycenterHeuristic::new(&graph, JavaRandom::new(1), port_distributor);
     let expected = [
         None,
@@ -571,7 +572,7 @@ fn forced_model_order_clears_relations_after_each_insertion_sort() {
     graph.set_node_layer(1, 0);
     let order = vec![vec![0, 1]];
     let port_distributor =
-        BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &order);
+        BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &graph, &order);
     let mut heuristic = BarycenterHeuristic::new(&graph, JavaRandom::new(1), port_distributor);
     for _ in 0..2 {
         let mut layer = vec![0, 1];
@@ -623,7 +624,7 @@ fn forced_model_order_keeps_real_nodes_in_input_order() {
         .map(|layer| layer.nodes.clone())
         .collect::<Vec<_>>();
     let port_distributor =
-        BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &order);
+        BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &graph, &order);
     let mut heuristic = BarycenterHeuristic::new(&graph, JavaRandom::new(1), port_distributor);
 
     heuristic
@@ -654,7 +655,7 @@ fn forced_model_order_still_places_dummy_nodes_by_barycenter() {
     graph.set_node_layer(2, 0);
     let order = vec![vec![0, 1, 2]];
     let port_distributor =
-        BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &order);
+        BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &graph, &order);
     let mut heuristic = BarycenterHeuristic::new(&graph, JavaRandom::new(1), port_distributor);
     heuristic.state_mut(0).barycenter = Some(2.0);
     heuristic.state_mut(1).barycenter = Some(0.0);
@@ -720,7 +721,8 @@ fn forced_insertion_admits_placements_without_leaving_a_hole() {
             .push(LNode::new(id, 10.0, 10.0, Some(index)));
         graph.set_node_layer(index, 0);
     }
-    let distributor = BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &[]);
+    let distributor =
+        BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &graph, &[]);
     let mut heuristic = BarycenterHeuristic::new(&graph, JavaRandom::new(1), distributor);
 
     // Comparison, relation and placement for the first insertion. The second insertion
@@ -755,7 +757,8 @@ fn forced_relation_work_polls_before_atomic_publication() {
     use std::cmp::Ordering::{Greater, Less};
 
     let graph = LGraph::new("forced-relation", LayeredOptions::default());
-    let distributor = BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &[]);
+    let distributor =
+        BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &graph, &[]);
     let mut heuristic = BarycenterHeuristic::new(&graph, JavaRandom::new(1), distributor);
     for index in (0..64).chain(65..129) {
         heuristic.relations.update(index, index + 1);
@@ -928,7 +931,8 @@ fn barycenter_port_ranks_keep_same_id_ports_distinct() {
         .iter()
         .map(|layer| layer.nodes.clone())
         .collect::<Vec<_>>();
-    let mut distributor = BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &order);
+    let mut distributor =
+        BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &graph, &order);
     distributor.calculate_port_ranks(&graph, &order[0], PortType::Output);
     distributor.distribute_ports(&mut graph, free, PortSide::West, &order);
 
@@ -968,8 +972,11 @@ fn barycenter_port_ranks_persist_between_rank_calculations() {
         .iter()
         .position(|port| !port.outgoing_edges.is_empty())
         .unwrap();
-    let mut distributor =
-        BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &[vec![a], vec![b]]);
+    let mut distributor = BarycenterPortDistributor::new(
+        PortDistributorKind::NodeRelative,
+        &graph,
+        &[vec![a], vec![b]],
+    );
 
     distributor.calculate_port_ranks(&graph, &[a], PortType::Output);
     let before = distributor.rank_of(
@@ -1338,13 +1345,10 @@ fn north_south_hierarchical_ports_use_source_barycenter_keys() {
         })
         .unwrap();
 
-    let node_positions = graph.layers[0]
-        .nodes
-        .iter()
-        .copied()
-        .enumerate()
-        .map(|(position, node)| (node, position))
-        .collect::<HashMap<_, _>>();
+    let mut node_positions = vec![usize::MAX; graph.layerless_nodes.len()];
+    for (position, &node) in graph.layers[0].nodes.iter().enumerate() {
+        node_positions[node] = position;
+    }
     assert_eq!(
         north_south_port_barycenter_sum(&graph, &node_positions, north_input, 1, 7.0),
         Some(-0.0)
@@ -1362,9 +1366,7 @@ fn north_south_hierarchical_ports_use_source_barycenter_keys() {
         Some(3.5)
     );
 
-    let current_node_positions = [(3usize, 0usize), (2, 1), (1, 2)]
-        .into_iter()
-        .collect::<HashMap<_, _>>();
+    let current_node_positions = [usize::MAX, 2, 1, 0];
     assert_eq!(
         north_south_port_barycenter_sum(&graph, &current_node_positions, south_input, 1, 7.0),
         Some(5.0)
@@ -1435,6 +1437,7 @@ fn barycenter_sweep_distributes_free_and_fixed_layer_ports() {
     let mut graph_info = GraphInfoHolder::new(&graph);
     let port_distributor = BarycenterPortDistributor::new(
         PortDistributorKind::NodeRelative,
+        &graph,
         &graph_info.current_node_order,
     );
     let mut heuristic = BarycenterHeuristic::new(&graph, JavaRandom::new(1), port_distributor);
@@ -1605,7 +1608,7 @@ fn forster_constraints_restore_successor_order_after_barycenter_sort() {
         .map(|layer| layer.nodes.clone())
         .collect::<Vec<_>>();
     let port_distributor =
-        BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &order);
+        BarycenterPortDistributor::new(PortDistributorKind::NodeRelative, &graph, &order);
     let mut heuristic = BarycenterHeuristic::new(&graph, JavaRandom::new(1), port_distributor);
 
     heuristic
@@ -1617,33 +1620,70 @@ fn forster_constraints_restore_successor_order_after_barycenter_sort() {
 
 #[test]
 fn forster_single_node_groups_merge_by_current_barycenters() {
-    let mut states = HashMap::new();
-    states.insert(
-        0,
+    let mut states = [
         BarycenterState {
             summed_weight: 9.0,
             degree: 3,
             barycenter: Some(3.0),
             visited: false,
         },
-    );
-    states.insert(
-        1,
         BarycenterState {
             summed_weight: 1.0,
             degree: 1,
             barycenter: Some(1.0),
             visited: false,
         },
-    );
+    ];
     let first = ConstraintGroup::new(0);
     let second = ConstraintGroup::new(1);
 
-    let merged = merge_constraint_groups(&mut states, &first, &second);
+    let merged = merge_constraint_groups(&mut states, first, second);
 
     assert_eq!(merged.barycenter(&states), Some(2.0));
-    assert_eq!(states[&0].barycenter, Some(2.0));
-    assert_eq!(states[&1].barycenter, Some(2.0));
+    assert_eq!(states[0].barycenter, Some(2.0));
+    assert_eq!(states[1].barycenter, Some(2.0));
+}
+
+#[test]
+fn forster_reuses_layout_unit_scratch_without_retaining_previous_row_membership() {
+    let mut graph = LGraph::new("layout-units", LayeredOptions::default());
+    graph.layerless_nodes.extend(
+        [
+            "First",
+            "FirstPort",
+            "Second",
+            "SecondPort",
+            "Other",
+            "Last",
+        ]
+        .into_iter()
+        .map(|id| LNode::new(id, 10.0, 10.0, None)),
+    );
+    graph.in_layer_successor_constraints_between_non_dummies = true;
+    for (dummy, unit) in [(1, 0), (3, 2)] {
+        graph.layerless_nodes[dummy].kind = LNodeKind::NorthSouthPort;
+        graph.layerless_nodes[dummy].in_layer_layout_unit = Some(unit);
+    }
+    graph.layerless_nodes[5]
+        .in_layer_successor_constraints
+        .push(0);
+    let mut states = [0.0, 3.0, 1.0, 2.0, 1.0, 2.0].map(|barycenter| BarycenterState {
+        barycenter: Some(barycenter),
+        ..BarycenterState::default()
+    });
+
+    let mut constraints = ForsterConstraints::default();
+    let mut first_row = [0, 2, 3, 1];
+    constraints.resolve(&graph, &mut first_row, &mut states);
+    assert_eq!(first_row, [0, 2, 1, 3]);
+    assert_eq!(states[1].barycenter, Some(2.5));
+    assert_eq!(states[3].barycenter, Some(2.5));
+
+    let mut next_row = [4, 5];
+    constraints.resolve(&graph, &mut next_row, &mut states);
+    assert_eq!(next_row, [4, 5]);
+    assert_eq!(states[4].barycenter, Some(1.0));
+    assert_eq!(states[5].barycenter, Some(2.0));
 }
 
 #[test]
@@ -1709,10 +1749,13 @@ fn two_sided_greedy_switch_orders_layer_by_both_neighbors() {
         .iter()
         .map(|layer| layer.nodes.clone())
         .collect::<Vec<_>>();
-    let mut heuristic = GreedySwitchHeuristic::new(CrossMinType::TwoSidedGreedySwitch);
+    let mut heuristic = GreedySwitchHeuristic::new(&graph, CrossMinType::TwoSidedGreedySwitch);
 
     assert!(heuristic.minimize_crossings(&graph, &mut order, 1, true));
     assert_eq!(order[1], vec![middle_bottom, middle_top]);
+    order[2].reverse();
+    assert!(heuristic.minimize_crossings(&graph, &mut order, 2, false));
+    assert_eq!(order[2], [right_top, right_bottom]);
 
     graph.layers[1].nodes = order[1].clone();
     let after = CrossingsCounter::new().count_all_crossings(&graph);
@@ -1799,7 +1842,7 @@ fn greedy_switch_rebuilds_adjacency_for_an_owner_in_a_foreign_row() {
         .iter()
         .map(|layer| layer.nodes.clone())
         .collect();
-    let mut heuristic = GreedySwitchHeuristic::new(CrossMinType::OneSidedGreedySwitch);
+    let mut heuristic = GreedySwitchHeuristic::new(&graph, CrossMinType::OneSidedGreedySwitch);
 
     assert!(heuristic.minimize_crossings(&graph, &mut order, 1, true));
     // The A/M comparison ties after the first swap changes the west position M reads.

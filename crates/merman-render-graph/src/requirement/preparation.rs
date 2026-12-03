@@ -82,7 +82,7 @@ pub fn prepare_layout(
             GraphLayoutBackend::Elk(algorithm) if providers.elk => super::elk::layout(
                 &model.relationships,
                 measured,
-                request.config.as_value(),
+                request.config,
                 request.measurer,
                 algorithm.algorithm(),
                 merman_render_core::layout_backend::elk_operation_seed(providers.operation_context),

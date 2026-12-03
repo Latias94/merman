@@ -1,5 +1,6 @@
 //! Rank helpers (longest-path, slack).
 
+use super::input::{Direction, RankInput};
 use crate::graphlib::{EdgeKey, Graph};
 use crate::rank::RankError;
 use crate::work::{checked_add, checked_mul};
@@ -33,9 +34,7 @@ struct LongestPathWorkPlan {
     prepare_adjacency_cache: bool,
 }
 
-fn longest_path_work_plan(
-    g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
-) -> Result<LongestPathWorkPlan, crate::WorkError> {
+fn longest_path_work_plan(g: &impl RankInput) -> Result<LongestPathWorkPlan, crate::WorkError> {
     let prepare_adjacency_cache = !g.is_adjacency_cache_current();
     // The admitted algorithm scans Graphlib node order for sources, validates every edge slot,
     // visits each live node and outgoing edge, then commits the staged rank of each live node.
@@ -65,15 +64,15 @@ fn longest_path_work_plan(
     })
 }
 
-pub(crate) fn longest_path_controlled(
-    g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>,
+pub(super) fn longest_path_controlled(
+    g: &mut impl RankInput,
     work_control: &mut dyn crate::WorkControl,
 ) -> Result<(), RankError> {
     let plan = longest_path_work_plan(g)?;
     work_control.charge(plan.work_units)?;
-    crate::rank::validate_rank_arithmetic(g)?;
+    g.validate_arcs()?;
     if plan.prepare_adjacency_cache {
-        g.prepare_adjacency_cache();
+        g.prepare_adjacency()?;
     }
     struct Frame {
         v_ix: usize,
@@ -94,7 +93,11 @@ pub(crate) fn longest_path_controlled(
         });
     }
 
-    let directed = g.is_directed();
+    let direction = if g.is_directed() {
+        Direction::Outgoing
+    } else {
+        Direction::Undirected
+    };
     let mut visits: HashMap<usize, Visit> = HashMap::default();
     let mut staged_ranks = Vec::with_capacity(g.node_count());
     let mut stack = Vec::new();
@@ -112,15 +115,13 @@ pub(crate) fn longest_path_controlled(
         });
 
         while let Some(frame) = stack.last_mut() {
-            let edge = if directed {
-                g.out_edge_entry_ix_at(frame.v_ix, frame.next_edge)
-            } else {
-                // Match Graphlib's undirected out_edges: follow the canonical `w` endpoint.
-                g.undirected_edge_entry_ix_at(frame.v_ix, frame.next_edge)
-            };
-            if let Some((_, w_ix, _, label)) = edge {
+            let edge = g
+                .incident_slot(frame.v_ix, direction, frame.next_edge)
+                .and_then(|ix| g.arc(ix));
+            // Graphlib's undirected out_edges also follows the canonical head endpoint.
+            if let Some(label) = edge {
                 frame.next_edge += 1;
-                match visits.entry(w_ix) {
+                match visits.entry(label.head) {
                     Entry::Occupied(child) => match child.get() {
                         Visit::Active => return Err(RankError::RankTraversalCycle),
                         Visit::Complete(rank) => {
@@ -133,7 +134,7 @@ pub(crate) fn longest_path_controlled(
                     Entry::Vacant(child) => {
                         child.insert(Visit::Active);
                         stack.push(Frame {
-                            v_ix: w_ix,
+                            v_ix: label.head,
                             next_edge: 0,
                             rank: None,
                             incoming_minlen: label.minlen,
@@ -157,9 +158,7 @@ pub(crate) fn longest_path_controlled(
     }
 
     for (node_ix, rank) in staged_ranks {
-        if let Some(label) = g.node_label_mut_by_ix(node_ix) {
-            label.rank = Some(rank);
-        }
+        g.set_rank_at(node_ix, rank);
     }
     Ok(())
 }

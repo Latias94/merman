@@ -87,7 +87,7 @@ impl FlowchartEdgeFillPlan {
     pub(super) fn prepare(
         _ctx: &FlowchartRenderCtx<'_>,
         _hierarchy: &FlowchartHierarchyPlan<'_>,
-        _cache: &FxHashMap<FlowchartEdgeKey, FlowchartEdgePathCacheEntry>,
+        _cache: &FlowchartEdgePathCache,
         _services: &FlowchartSvgServices<'_>,
     ) -> Result<Self> {
         Ok(Self::default())
@@ -324,7 +324,7 @@ mod shoal {
         pub(in crate::svg) fn prepare(
             ctx: &FlowchartRenderCtx<'_>,
             hierarchy: &FlowchartHierarchyPlan<'_>,
-            cache: &FxHashMap<FlowchartEdgeKey, FlowchartEdgePathCacheEntry>,
+            cache: &FlowchartEdgePathCache,
             services: &FlowchartSvgServices<'_>,
         ) -> Result<Self> {
             Self::prepare_with_routes(ctx, hierarchy, services, |_, key| {
@@ -335,7 +335,7 @@ mod shoal {
                     .geom
                     .emitted_d_for_label
                     .as_deref()
-                    .unwrap_or(&cached.geom.d);
+                    .unwrap_or(cached.geom.d);
                 ctx.work_meter
                     .charge_work(d.len().div_ceil(16), ctx.work_phase)?;
                 let shaft = BezPath::from_svg(d).map_err(|error| Error::InvalidModel {
@@ -537,7 +537,7 @@ mod shoal {
         .all(|point| frame.contains(point))
     }
 
-    fn edge_tips(geom: &FlowchartEdgePathGeom) -> [Option<Point>; 2] {
+    fn edge_tips(geom: &EdgePathView<'_>) -> [Option<Point>; 2] {
         [geom.data_points.first(), geom.data_points.last()]
             .map(|point| point.map(|point| Point::new(point.x, point.y)))
     }
@@ -549,7 +549,7 @@ mod shoal {
                 merman_render_core::route_types::Marker,
                 merman_render_core::route_types::Marker,
             ),
-            geom: &FlowchartEdgePathGeom,
+            geom: &EdgePathView<'_>,
             offset: Vec2,
             half_width: f64,
         ) -> Self {

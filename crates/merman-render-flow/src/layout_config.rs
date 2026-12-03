@@ -324,9 +324,7 @@ impl FlowchartConfigView<'_, PresentationConfig> {
         self.effective_config.explicit_config_owns_path(path)
             && self
                 .effective_config
-                .as_value()
-                .get(owner)
-                .and_then(|section| section.get("diagramPadding"))
+                .get_path(&[owner, "diagramPadding"])
                 .and_then(config::json_f64)
                 .is_some()
     }
@@ -351,13 +349,9 @@ impl FlowchartConfigView<'_, PresentationConfig> {
             };
             #[cfg(feature = "diagram-agentflow")]
             if agentflow {
-                let raw = config.as_value();
                 let (path, value) = [
-                    (key, raw.get(key)),
-                    (
-                        agent_path,
-                        raw.get("agentflow").and_then(|value| value.get(key)),
-                    ),
+                    (key, config.get(key)),
+                    (agent_path, config.get_path(&["agentflow", key])),
                 ]
                 .into_iter()
                 .find_map(|(path, value)| {

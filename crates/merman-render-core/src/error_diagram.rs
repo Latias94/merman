@@ -208,7 +208,7 @@ impl ErrorTypographyThemePlan {
             500.0 + details.len() as f64 * 56.0
         };
         let family = config_font_family_css(effective_config);
-        let css_binding = PreparedCommonCss::new(effective_config.as_value(), Some(&family));
+        let css_binding = PreparedCommonCss::new(effective_config, Some(&family));
         let version = format!("mermaid version {UPSTREAM_MERMAID_VERSION}");
         let terminal_geometry = ErrorViewport::prepare(
             ERROR_BASELINE_VIEWBOX_WIDTH,

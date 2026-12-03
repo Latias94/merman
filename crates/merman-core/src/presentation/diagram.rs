@@ -168,12 +168,18 @@ impl DiagramRegistry {
 
     /// Builds the semantic parser registry for the repository's pinned Mermaid baseline.
     pub fn pinned_mermaid_baseline() -> Self {
-        let mut reg = Self::new();
-        for fact in crate::family::semantic_parser_facts() {
-            Arc::make_mut(&mut reg.builtins).insert(fact.id, fact.parser);
-        }
-
-        reg
+        static PINNED: std::sync::OnceLock<DiagramRegistry> = std::sync::OnceLock::new();
+        PINNED
+            .get_or_init(|| Self {
+                builtins: Arc::new(
+                    crate::family::semantic_parser_facts()
+                        .iter()
+                        .map(|fact| (fact.id, fact.parser))
+                        .collect(),
+                ),
+                overlays: Arc::new(HashMap::new()),
+            })
+            .clone()
     }
 
     #[cfg(all(test, feature = "all-diagrams"))]
@@ -740,12 +746,18 @@ impl RenderDiagramRegistry {
 
     /// Builds the typed render parser registry for the repository's pinned Mermaid baseline.
     pub fn pinned_mermaid_baseline() -> Self {
-        let mut reg = Self::new();
-        for fact in crate::family::render_parser_facts() {
-            Arc::make_mut(&mut reg.builtins).insert(fact.id, fact.parser);
-        }
-
-        reg
+        static PINNED: std::sync::OnceLock<RenderDiagramRegistry> = std::sync::OnceLock::new();
+        PINNED
+            .get_or_init(|| Self {
+                builtins: Arc::new(
+                    crate::family::render_parser_facts()
+                        .iter()
+                        .map(|fact| (fact.id, fact.parser))
+                        .collect(),
+                ),
+                overlays: Arc::new(HashMap::new()),
+            })
+            .clone()
     }
 
     #[cfg(all(test, feature = "all-diagrams"))]

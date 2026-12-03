@@ -1,19 +1,21 @@
 use super::{
-    Edge, EdgeAction, FlowNodeProvenance, FlowchartAst, Node, NodeAction, Result, StatementEvent,
-    Stmt, TitleKind,
+    Edge, EdgeAction, EdgeId, FlowNodeProvenance, FlowchartAst, Node, NodeAction, Result,
+    StatementEvent, Stmt, TitleKind,
 };
 use crate::flowchart::retained::RetainedMaterialization;
+use indexmap::{IndexMap, map::Entry};
 use merman_model::{OperationControl, OperationControlResult};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 
 pub(super) struct FlowchartBuildState<'ast> {
     pub(super) nodes: Vec<Node>,
     pub(super) node_index: HashMap<&'ast str, usize>,
-    pub(super) edges: Vec<Edge>,
+    pub(super) edges: Vec<Edge<'ast>>,
     pub(super) shared_edge_labels: Vec<(usize, usize)>,
     pub(super) retained: RetainedMaterialization,
-    pub(super) first_edge_indices: HashMap<Cow<'ast, str>, usize>,
+    pub(super) first_edge_indices: IndexMap<Cow<'ast, str>, usize>,
     pub(super) subgraph_ids: HashSet<String>,
     edge_pair_counts: HashMap<(&'ast str, &'ast str), usize>,
 }
@@ -26,7 +28,7 @@ impl<'ast> FlowchartBuildState<'ast> {
             edges: Vec::new(),
             shared_edge_labels: Vec::new(),
             retained: RetainedMaterialization::default(),
-            first_edge_indices: HashMap::new(),
+            first_edge_indices: IndexMap::new(),
             subgraph_ids,
             edge_pair_counts: HashMap::new(),
         }
@@ -34,7 +36,7 @@ impl<'ast> FlowchartBuildState<'ast> {
 
     pub(super) fn add_statements(
         &mut self,
-        ast: &'ast FlowchartAst,
+        ast: &'ast FlowchartAst<impl AsRef<str>>,
         control: &OperationControl,
     ) -> OperationControlResult<Result<()>> {
         for (visited, event) in ast.walk().enumerate() {
@@ -50,13 +52,12 @@ impl<'ast> FlowchartBuildState<'ast> {
                     node_groups,
                     edge_segments,
                 } => {
+                    let mut node_groups = ast.node_groups(node_groups.clone());
+                    let edge_segments = ast.edge_segments(edge_segments.clone());
                     let has_edges = !edge_segments.is_empty();
-                    if let Some(first_group) = node_groups.first() {
-                        self.reserve_group(first_group, has_edges, control)?;
-                    }
-                    for (groups, segment) in node_groups.windows(2).zip(edge_segments) {
-                        let from = &groups[0];
-                        let to = &groups[1];
+                    let mut from = node_groups.next().expect("chain has a first group");
+                    self.reserve_group(from, has_edges, control)?;
+                    for (to, segment) in node_groups.zip(edge_segments) {
                         if let Some(label) = &segment.label {
                             let count = segment.edge_count();
                             if let Err(error) = self.retained.charge(count, label.text.len(), 0) {
@@ -67,22 +68,27 @@ impl<'ast> FlowchartBuildState<'ast> {
                             }
                         }
                         self.reserve_group(to, true, control)?;
+                        control.checkpoint()?;
+                        let _ = self.edges.try_reserve(segment.edge_count());
                         for (edge_index, edge) in segment.edges(from, to).enumerate() {
-                            if edge_index % 128 == 0 {
+                            if edge_index != 0 && edge_index % 128 == 0 {
                                 control.checkpoint()?;
                             }
-                            self.push_edge(edge, edge_index == 0);
+                            self.push_edge(edge);
                         }
+                        from = to;
                     }
                 }
-                Stmt::Node(n) => {
-                    if self.first_edge_indices.contains_key(n.id.as_str()) {
+                Stmt::Node(index) => {
+                    let id = ast.node(*index).id.as_ref();
+                    if self.first_edge_indices.contains_key(id) {
                         continue;
                     }
-                    self.reserve_node(&n.id, FlowNodeProvenance::Authored);
+                    self.reserve_node(id, FlowNodeProvenance::Authored);
                 }
                 Stmt::ShapeData { target, .. } => {
-                    if !self.first_edge_indices.contains_key(target.as_str()) {
+                    let target = target.as_ref();
+                    if !self.first_edge_indices.contains_key(target) {
                         self.reserve_node(target, FlowNodeProvenance::Authored);
                     }
                 }
@@ -105,7 +111,7 @@ impl<'ast> FlowchartBuildState<'ast> {
 
     fn reserve_group(
         &mut self,
-        nodes: &'ast [NodeAction],
+        nodes: &'ast [NodeAction<impl AsRef<str>>],
         has_edges: bool,
         control: &OperationControl,
     ) -> OperationControlResult<()> {
@@ -113,16 +119,16 @@ impl<'ast> FlowchartBuildState<'ast> {
             if index % 128 == 0 {
                 control.checkpoint()?;
             }
-            if self.first_edge_indices.contains_key(node.id.as_str()) {
+            let id = node.id.as_ref();
+            if self.first_edge_indices.contains_key(id) {
                 continue;
             }
-            let provenance =
-                if has_edges && !node.is_explicit() && self.subgraph_ids.contains(&node.id) {
-                    FlowNodeProvenance::SubgraphAnchor
-                } else {
-                    FlowNodeProvenance::Authored
-                };
-            self.reserve_node(&node.id, provenance);
+            let provenance = if has_edges && !node.is_explicit() && self.subgraph_ids.contains(id) {
+                FlowNodeProvenance::SubgraphAnchor
+            } else {
+                FlowNodeProvenance::Authored
+            };
+            self.reserve_node(id, provenance);
         }
         Ok(())
     }
@@ -140,6 +146,7 @@ impl<'ast> FlowchartBuildState<'ast> {
         self.node_index.insert(id, idx);
         self.nodes.push(Node {
             id: id.to_string(),
+            seen: false,
             provenance,
             label: None,
             label_type: TitleKind::Text,
@@ -159,7 +166,7 @@ impl<'ast> FlowchartBuildState<'ast> {
         });
     }
 
-    fn push_edge(&mut self, edge: EdgeAction<'ast>, retain_label: bool) {
+    fn push_edge(&mut self, edge: EdgeAction<'ast, impl AsRef<str>>) {
         let EdgeAction {
             from,
             to,
@@ -178,30 +185,38 @@ impl<'ast> FlowchartBuildState<'ast> {
                 Entry::Occupied(_) => false,
             },
         );
-        let (id, is_user_defined_id) = if let Some(id) = id {
-            (id.to_owned(), true)
+        let (id, is_user_defined_id) = if id.is_some() {
+            (EdgeId::FirstInIndex, true)
         } else {
             let counter = if *count == 0 { 0 } else { *count + 1 };
-            let id = format!("L_{from}_{to}_{counter}");
-            self.first_edge_indices
-                .entry(Cow::Owned(id.clone()))
-                .or_insert(edge_index);
+            let digits = counter.max(1).ilog10() as usize + 1;
+            let mut id = String::with_capacity(4 + from.len() + to.len() + digits);
+            write!(id, "L_{from}_{to}_{counter}").expect("writing to a String is infallible");
+            let id = match self.first_edge_indices.entry(Cow::Owned(id)) {
+                Entry::Vacant(entry) => {
+                    entry.insert(edge_index);
+                    EdgeId::FirstInIndex
+                }
+                Entry::Occupied(entry) => EdgeId::Duplicate(entry.key().as_ref().to_owned()),
+            };
             (id, false)
         };
         *count += 1;
 
-        let mut link = link.clone();
-        link.length = link.length.min(10);
-        let (label, label_type) = label.map_or((None, TitleKind::Text), |label| {
-            (retain_label.then(|| label.text.clone()), label.kind.clone())
-        });
+        let link = super::LinkToken {
+            end: link.end.as_ref(),
+            start_marker: link.start_marker,
+            end_marker: link.end_marker,
+            stroke_kind: link.stroke_kind,
+            visibility: link.visibility,
+            length: link.length.min(10),
+        };
         self.edges.push(Edge {
-            from: from.to_owned(),
-            to: to.to_owned(),
-            id: Some(id),
+            from,
+            to,
+            id,
             link,
             label,
-            label_type,
             style: Vec::new(),
             classes: Vec::new(),
             interpolate: None,
@@ -243,7 +258,8 @@ mod tests {
             .map(|index| format!("n{index}"))
             .collect::<Vec<_>>()
             .join(" & ");
-        let ast = parse_ast(&format!("flowchart TB\na & b --> {targets}\n"));
+        let source = format!("flowchart TB\na & b --> {targets}\n");
+        let ast = parse_ast(&source);
         let mut build = FlowchartBuildState::new(HashSet::new());
         let control = OperationControl::new();
         // The statement, the two endpoint groups, and pair zero can proceed. Pair 128 cannot.
@@ -252,7 +268,7 @@ mod tests {
         assert!(build.add_statements(&ast, &control).is_err());
         assert_eq!(build.edges.len(), 128);
         let last = &build.edges[127];
-        assert_eq!((last.from.as_str(), last.to.as_str()), ("b", "n62"));
+        assert_eq!((last.from, last.to), ("b", "n62"));
     }
 
     #[test]
@@ -305,14 +321,11 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(build.shared_edge_labels, [(0, 484)]);
-        assert_eq!(
-            build
-                .edges
-                .iter()
-                .filter(|edge| edge.label.is_some())
-                .count(),
-            1
-        );
+        let shared_label = build.edges[0].label.unwrap();
+        assert!(build.edges[..484].iter().all(|edge| {
+            edge.label
+                .is_some_and(|label| std::ptr::eq(label, shared_label))
+        }));
         let control = OperationControl::new();
         control.cancel_after_checkpoints(5_000);
         let model = ast

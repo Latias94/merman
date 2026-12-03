@@ -441,6 +441,24 @@ fn parse_svg_word_lines(text: &str) -> Vec<SvgLine> {
     }
 
     let decoded = decode_mermaid_entities_for_render_text(text);
+    let plain = decoded.as_bytes();
+    if plain.first().is_some_and(u8::is_ascii_alphanumeric)
+        && plain.last().is_some_and(u8::is_ascii_alphanumeric)
+        && plain
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b' ')
+    {
+        return vec![
+            decoded
+                .split(' ')
+                .filter(|word| !word.is_empty())
+                .map(|word| SvgWord {
+                    content: word.to_owned(),
+                    word_type: SvgWordType::Normal,
+                })
+                .collect(),
+        ];
+    }
     let preprocessed = preprocess_svg_markdown(decoded.as_ref());
 
     let mut parsed_lines: Vec<SvgLine> = vec![Vec::new()];

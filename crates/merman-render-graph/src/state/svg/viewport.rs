@@ -18,6 +18,8 @@ pub(super) struct StateViewport<'a> {
     origin: Vec2,
     depth: usize,
     classic_scan_work: usize,
+    classic_scan_bytes: usize,
+    charged_classic_scan_work: usize,
     depth_filters: DepthFilters,
 }
 
@@ -31,6 +33,8 @@ impl<'a> StateViewport<'a> {
             origin: Vec2::ZERO,
             depth: 0,
             classic_scan_work: 0,
+            classic_scan_bytes: 0,
+            charged_classic_scan_work: 0,
             depth_filters: DepthFilters::default(),
         }
     }
@@ -193,6 +197,32 @@ impl<'a> StateViewport<'a> {
                 .map_or(bounds, |paint| backplate_footprint(bounds, paint.mode));
             self.include_rect(bounds + anchor, 0.0)?;
         }
+        Ok(())
+    }
+
+    pub(super) fn charge_classic_fragment_scan(&mut self, bytes: usize) -> Result<()> {
+        if self.is_painted() || bytes == 0 {
+            return Ok(());
+        }
+        let next_bytes = self.classic_scan_bytes.saturating_add(bytes);
+        let next_work = next_bytes.div_ceil(16).saturating_mul(self.depth.max(1));
+        let delta = next_work.saturating_sub(self.charged_classic_scan_work);
+        if delta > 0 {
+            self.work.charge_emit_work(delta)?;
+        }
+        self.classic_scan_bytes = next_bytes;
+        self.charged_classic_scan_work = next_work;
+        Ok(())
+    }
+
+    pub(super) fn finish_incremental_classic_bounds(&self) -> Result<()> {
+        let remaining = self
+            .classic_scan_work
+            .saturating_sub(self.charged_classic_scan_work);
+        if remaining > 0 {
+            self.work.charge_emit_work(remaining)?;
+        }
+        self.work.checkpoint(OperationPhase::Emit)?;
         Ok(())
     }
 
