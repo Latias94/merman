@@ -60,7 +60,7 @@ pub fn wrap_sequence_label_like_mermaid_lines(
     wrap_sequence_label_with_probe_credit(label, measurer, style, max_width_px, checkpoints, 0)
 }
 
-pub(super) fn wrap_prepaid_sequence_actor_label(
+pub(super) fn wrap_prepaid_sequence_label(
     label: &str,
     measurer: &dyn TextMeasurer,
     style: &TextStyle,

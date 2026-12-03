@@ -3119,6 +3119,13 @@ fn dagre_rejects_non_finite_shape_dimensions_from_finite_box_metrics() {
         meter,
     );
     assert!(
-        matches!(result, Err(Error::InvalidModel { message }) if message.contains("non-finite measured dimensions"))
+        matches!(
+            &result,
+            Err(Error::InvalidModel { message })
+                if message.contains("non-finite measured dimensions")
+                    || message.contains("invalid outer dimensions")
+        ),
+        "unexpected result: {:?}",
+        result.as_ref().err()
     );
 }

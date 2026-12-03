@@ -3,7 +3,7 @@ use super::constants::{SEQUENCE_ACTOR_POPUP_PANEL_BASE_HEIGHT, SEQUENCE_ACTOR_PO
 use super::message_metrics::{
     SequenceMessageBoundMetrics, SequenceMessageMetricSidecar, SequenceMessageOwner,
 };
-use super::metrics::wrap_prepaid_sequence_actor_label;
+use super::metrics::wrap_prepaid_sequence_label;
 use super::metrics::{
     SequenceMathHeightMode, measure_sequence_label_for_layout_with_prepared,
     measure_typed_actor_label_for_layout,
@@ -317,7 +317,7 @@ fn measure_actor_boxes(
         let description = if a.wrap {
             // calculateActorMargins measures the wrapped description before sizing the row.
             let wrap_w = (ctx.actor_width_min - 2.0 * ctx.wrap_padding).max(1.0);
-            let wrapped_lines = wrap_prepaid_sequence_actor_label(
+            let wrapped_lines = wrap_prepaid_sequence_label(
                 &a.description,
                 ctx.measurer,
                 ctx.actor_text_style,

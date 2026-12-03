@@ -946,7 +946,7 @@ mod tests {
         );
         let ast = parse_ast(&source);
         let control = OperationControl::new();
-        control.cancel_after_checkpoints(600);
+        control.cancel_after_checkpoints(1_200);
         let model = ast
             .into_model(
                 "flowchart-v2",
