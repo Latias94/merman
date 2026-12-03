@@ -104,7 +104,13 @@ const COMPILED_SVG_CAPABILITY_BITS: u64 = CapabilityKey::Svg.compact_bit()
 #[cfg(not(feature = "svg"))]
 const COMPILED_SVG_CAPABILITY_BITS: u64 = 0;
 
+#[cfg(feature = "outlined-svg")]
+const COMPILED_OUTLINED_SVG_BIT: u64 = CapabilityKey::OutlinedSvg.compact_bit();
+#[cfg(not(feature = "outlined-svg"))]
+const COMPILED_OUTLINED_SVG_BIT: u64 = 0;
+
 const COMPILED_CAPABILITY_BITS: u64 = COMPILED_SVG_CAPABILITY_BITS
+    | COMPILED_OUTLINED_SVG_BIT
     | if cfg!(feature = "native-fonts") {
         CapabilityKey::NativeFonts.compact_bit()
     } else {

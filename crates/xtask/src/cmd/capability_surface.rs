@@ -37,6 +37,7 @@ const CAPABILITY_BIT_IDS: &[&str] = &[
     "layout-dagre",
     "layout-grid",
     "layout-layered",
+    "outlined-svg",
 ];
 const GENERATED_OUTPUTS: &[(&str, ArtifactKind)] = &[
     (

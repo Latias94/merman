@@ -28,15 +28,24 @@ static projection. Select those consumer policies when an application requires p
 
 ## Outlined SVG
 
-Use `merman-cli render er.mmd -o er.svg --svg-outlines` to publish vector SVG as an image in
-browsers, Confluence, or other documentation tools. The CLI defaults to native text measurement
-and uses the same font context to outline glyphs. `--font-file` pins the font used during export.
+Use `merman-cli render er.mmd -o er.svg --svg-outlines` to publish an SVG for `<img>`,
+Confluence, or wikis. `merman-cli batch guide.md --svg-outlines` and
+`merman-cli mmdc -i er.mmd -o er.svg --svg-outlines` support the same mode. The CLI shares
+one native font context between text measurement and glyph outlining. Install a system font
+or pass `--font-file` or `--font-dir`. When using `--font-system off`, pass an explicit font
+source. Custom CLI builds can enable `bundled-fonts` to fall back to bundled fonts if system
+discovery finds no usable faces.
+
 The result has a responsive `viewBox`, preserves any validated root `--svg-id`, and keeps root
 title and description text. Vector glyphs are converted to `<path>` outlines, while bitmap-strike
 glyphs (such as CBDT or sbix color emoji) serialize as embedded `<image>` data URLs, so viewers
 can display labels without the original fonts installed. `--background` sets or overrides the
 canvas background (`transparent` clears a theme canvas). If you specify `--svg-pipeline`, select
 `resvg-safe`.
+
+Native bindings that advertise `outlined-svg` accept `{"svg":{"outlines":true}}` on `svg`.
+They use the engine's native font context or discover installed fonts when the artifact supports
+system font discovery. [Binding options](../bindings/OPTIONS_JSON.md#svg-options)
 
 In Rust, enable `outlined-svg`, `native-fonts`, and the diagram/layout features you need (for
 example `diagram-er` and `layout-dagre`). Supply a shared `NativeFontContext` backed by explicit
@@ -45,26 +54,29 @@ font resolution and portability evidence. Outlined labels cannot be selected as 
 
 ```rust
 use merman::svg::export::{NativeFontContext, OutlinedSvgOptions};
-use merman::{OperationControl, OutlinedSvgRequest, RenderOutput, RenderRequest, Renderer};
+use merman::{LayoutBackend, OperationControl, Renderer, SvgEnvironment};
 
-let control = OperationControl::new();
-let font_bytes = std::fs::read("path/to/font.ttf")?;
-let fonts = NativeFontContext::from_font_bytes([font_bytes], Default::default(), &control)?;
-let request = RenderRequest::outlined_svg(
-    "erDiagram\n    USER ||--o{ ORDER : places\n",
-    control,
-    OutlinedSvgRequest {
-        options: OutlinedSvgOptions::default().with_font_context(fonts),
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let control = OperationControl::new();
+    let font_bytes = std::fs::read("path/to/font.ttf")?;
+    let fonts = NativeFontContext::from_font_bytes([font_bytes], Default::default(), &control)?;
+    let renderer = Renderer::builder()
+        .with_default_layout(LayoutBackend::Dagre)
+        .with_svg_environment(SvgEnvironment::deterministic().with_native_font_context(fonts)?)
+        .build()?;
+    let request = renderer.default_outlined_svg_request().with_options(OutlinedSvgOptions {
+        matte: Some("white".to_owned()),
         ..Default::default()
-    },
-);
-
-if let RenderOutput::OutlinedSvg(Some(output)) = Renderer::new().render(request)? {
+    });
+    let source = "erDiagram\n    USER ||--o{ ORDER : places\n";
+    let output = renderer.render_outlined_svg_with(source, request, control)?;
     assert!(output.admission().status().is_portable());
-    let svg: &str = output.svg();
-    let _ = svg;
+    std::fs::write("er.svg", output.svg())?;
+    Ok(())
 }
 ```
+
+With the builder's defaults, use `renderer.render_outlined_svg(source)`.
 
 When reusing a single `RenderedDocument` across multiple targets, call
 `document.export_outlined_svg(&options, control)` (or `prepare_outlined_svg_export`) after

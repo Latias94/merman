@@ -280,6 +280,7 @@ svg = [
     "merman/svg",
 ]
 native-fonts = ["svg", "merman/native-fonts"]
+bundled-fonts = ["native-fonts", "merman/bundled-fonts"]
 system-fonts = ["native-fonts", "merman/system-fonts"]
 platform-system-font-query = ["system-fonts", "merman/experimental-system-font-query"]
 # Standard source and archive builds use the platform provider for native exports.

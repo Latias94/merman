@@ -236,6 +236,8 @@ impl PreparedOutlinedSvgExport<'_> {
             outlined_svg_admission(export_report, &document.portability, explicit_fonts);
         enforce_portability_requirement(&document.evidence, &admission)?;
         Ok(OutlinedSvgOutput {
+            #[cfg(feature = "layout-shoal")]
+            shoal_layout_frame: document.shoal_layout_frame.clone(),
             layout_adaptation: document.layout_adaptation,
             svg,
             evidence: Arc::clone(&document.evidence),
@@ -759,6 +761,8 @@ impl PdfOutput {
 #[cfg(feature = "outlined-svg")]
 #[derive(Debug, Clone)]
 pub struct OutlinedSvgOutput {
+    #[cfg(feature = "layout-shoal")]
+    shoal_layout_frame: Option<Arc<merman_render::ShoalLayoutFrame>>,
     layout_adaptation: Option<merman_render::LayoutAdaptationObservation>,
     svg: String,
     evidence: Arc<RenderEvidence>,
@@ -769,6 +773,11 @@ pub struct OutlinedSvgOutput {
 
 #[cfg(feature = "outlined-svg")]
 impl OutlinedSvgOutput {
+    #[cfg(feature = "layout-shoal")]
+    pub fn shoal_layout_frame(&self) -> Option<&merman_render::ShoalLayoutFrame> {
+        self.shoal_layout_frame.as_deref()
+    }
+
     pub const fn layout_adaptation(&self) -> Option<merman_render::LayoutAdaptationObservation> {
         self.layout_adaptation
     }

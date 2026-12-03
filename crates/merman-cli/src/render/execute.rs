@@ -307,14 +307,17 @@ fn execute_graphical_with_pipeline(
                                 .map(|bytes| (path.clone(), bytes)),
                             _ => None,
                         };
+                    let svg = output.into_svg();
+                    #[cfg(feature = "markdown")]
+                    let metadata = svg_metadata_for_document(&svg, writes_document);
                     Ok(MaterializedArtifact {
-                        payload: ArtifactPayload::Svg(output.into_svg()),
+                        payload: ArtifactPayload::Svg(svg),
                         #[cfg(feature = "layout-shoal")]
                         preview_frame,
                         #[cfg(feature = "markdown")]
-                        title: None,
+                        title: metadata.0,
                         #[cfg(feature = "markdown")]
-                        desc: None,
+                        desc: metadata.1,
                     })
                 }
                 #[cfg(feature = "outlined-svg")]

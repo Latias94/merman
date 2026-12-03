@@ -228,8 +228,8 @@ trusted-native\t'Local CLI and controlled native batch rendering'
 unbounded-for-trusted-input\t'Explicitly disable policy budgets while retaining hard backend capabilities'"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l resource-limit -d 'Override a resource budget as STABLE_ID=POSITIVE_U64. Can be repeated' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l operation-timeout-ms -d 'Cancel the complete command operation after this many milliseconds' -r
-complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l svg-outlines -d 'Convert text to vector outlines for font-independent SVG display'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l fit-width -d 'Fit Shoal or Kanban placement toward --width in CSS pixels when supported (experimental)'
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l svg-outlines -d 'Convert SVG text to vector paths for font-independent display in <img>, Confluence, and wikis'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -s q -l quiet -d 'Suppress non-error log output'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l raster-unbounded -d 'Disable raster size limits. Use only for trusted oversized exports'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l pdf-filter-images-unbounded -l pdf-filter-unbounded -d 'Disable the retained PDF filter-image pixel budget for trusted inputs'
@@ -308,6 +308,7 @@ trusted-native\t'Local CLI and controlled native batch rendering'
 unbounded-for-trusted-input\t'Explicitly disable policy budgets while retaining hard backend capabilities'"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l resource-limit -d 'Override a resource budget as STABLE_ID=POSITIVE_U64. Can be repeated' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l operation-timeout-ms -d 'Cancel the complete command operation after this many milliseconds' -r
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l svg-outlines -d 'Convert SVG text to vector paths for font-independent display in <img>, Confluence, and wikis'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -s q -l quiet -d 'Suppress non-error log output'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l raster-unbounded -d 'Disable raster size limits. Use only for trusted oversized exports'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l pdf-filter-images-unbounded -l pdf-filter-unbounded -d 'Disable the retained PDF filter-image pixel budget for trusted inputs'
@@ -475,6 +476,7 @@ trusted-native\t'Local CLI and controlled native batch rendering'
 unbounded-for-trusted-input\t'Explicitly disable policy budgets while retaining hard backend capabilities'"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l resource-limit -d 'Override a resource budget as STABLE_ID=POSITIVE_U64. Can be repeated' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l operation-timeout-ms -d 'Cancel the complete command operation after this many milliseconds' -r
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l svg-outlines -d 'Convert SVG text to vector paths for font-independent display in <img>, Confluence, and wikis'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -s f -l pdfFit -d 'Scale PDF to fit chart. Accepted for mmdc compatibility'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -s q -l quiet -d 'Suppress non-error log output'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l raster-unbounded -d 'Disable raster size limits. Use only for trusted oversized exports'

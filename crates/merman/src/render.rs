@@ -965,6 +965,21 @@ pub struct OutlinedSvgRequest {
     pub options: merman_export::OutlinedSvgOptions,
 }
 
+#[cfg(feature = "outlined-svg")]
+impl OutlinedSvgRequest {
+    /// Sets the layout and SVG generation request.
+    pub fn with_svg(mut self, svg: SvgRequest) -> Self {
+        self.svg = svg;
+        self
+    }
+
+    /// Sets the outlining and serialization options.
+    pub fn with_options(mut self, options: merman_export::OutlinedSvgOptions) -> Self {
+        self.options = options;
+        self
+    }
+}
+
 /// One source-to-target request. The control is cloneable so a host can retain a handle and cancel
 /// the synchronous worker from another task or thread.
 #[derive(Debug, Clone)]

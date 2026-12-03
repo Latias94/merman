@@ -99,6 +99,7 @@ diagram-xychart = ["merman-bindings-core/diagram-xychart", "merman/diagram-xycha
 diagram-zenuml = ["merman-bindings-core/diagram-zenuml", "merman/diagram-zenuml"]
 default = []
 native-runtime = ["merman-bindings-core/native-runtime"]
+outlined-svg = ["native-fonts", "merman-bindings-core/outlined-svg"]
 native-fonts = ["svg", "merman-bindings-core/native-fonts"]
 bundled-fonts = ["native-fonts", "dep:merman-export", "merman-export/bundled-fonts"]
 analysis = ["merman-bindings-core/analysis"]

@@ -576,6 +576,7 @@ fn compiled_capability_ids() -> Vec<&'static str> {
     include_capability!("math", "math");
     include_capability!("native-fonts", "native-fonts");
     include_capability!("network-icons", "network-icons");
+    include_capability!("outlined-svg", "outlined-svg");
     include_capability!("parallel-markdown", "parallel-markdown");
     include_capability!("pdf", "pdf");
     include_capability!("png", "png");

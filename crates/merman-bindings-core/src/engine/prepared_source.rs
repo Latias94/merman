@@ -147,6 +147,7 @@ impl BindingPreparedSource {
                 )?
             }
         };
+        config.validate_svg_outlines(operation.key(), &self.artifact)?;
         let output = config.materialize(services).render_prepared_output(
             &self.source,
             operation.key(),

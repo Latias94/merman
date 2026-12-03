@@ -25,6 +25,12 @@ pub(super) struct RenderRequestPlan {
     render_resources: merman::svg::RenderResourcePolicy,
     #[cfg(feature = "native-fonts")]
     native_font_context: Option<merman::svg::export::NativeFontContext>,
+    #[cfg(feature = "outlined-svg")]
+    outlines: bool,
+    #[cfg(feature = "outlined-svg")]
+    outline_matte: Option<String>,
+    #[cfg(feature = "outlined-svg")]
+    has_host_text_measurer: bool,
     #[cfg(any(feature = "png", feature = "jpeg"))]
     raster_options: merman::svg::export::RasterOptions,
     #[cfg(feature = "pdf")]
@@ -44,6 +50,9 @@ pub(super) struct RenderOperationConfig {
     layout: LayoutOptions,
     svg: merman::svg::SvgRenderOptions,
     pipeline: SvgPipeline,
+    outlines: bool,
+    #[cfg(feature = "outlined-svg")]
+    outline_matte: Option<String>,
     #[cfg(any(feature = "png", feature = "jpeg"))]
     raster_options: merman::svg::export::RasterOptions,
     #[cfg(feature = "pdf")]
@@ -106,6 +115,10 @@ impl RenderRequestPlan {
         if let Some(overlay) = overlay {
             request.options.diagram_id = overlay.diagram_id;
         }
+        #[cfg(feature = "outlined-svg")]
+        if self.outlines {
+            return self.render_outlined_svg_output(input, request, control, include_metadata);
+        }
         if !include_metadata {
             let svg = match input {
                 RenderInput::Source(source) => self
@@ -143,6 +156,78 @@ impl RenderRequestPlan {
             Some(theme_outcome),
         )
         .with_layout_adaptation(layout_adaptation);
+        #[cfg(feature = "layout-shoal")]
+        let output = output.with_shoal_layout_frame(shoal_layout_frame);
+        Ok(output)
+    }
+
+    #[cfg(feature = "outlined-svg")]
+    fn render_outlined_svg_output(
+        &self,
+        input: RenderInput<'_>,
+        #[allow(unused_mut)] mut svg: SvgRequest,
+        control: OperationControl,
+        include_metadata: bool,
+    ) -> Result<crate::operation::BindingOperationOutput, BindingError> {
+        use crate::operation::BindingOperationOutput;
+
+        if self.has_host_text_measurer {
+            return Err(BindingError::invalid_argument(
+                "svg.outlines requires shared native text measurement and glyph outlining; remove the host text measurer",
+            ));
+        }
+        if self.native_font_context.is_none() {
+            #[cfg(not(feature = "system-fonts"))]
+            return Err(BindingError::invalid_argument(
+                "svg.outlines requires a native font context; register font bytes with the engine or use an artifact with system font support",
+            ));
+            #[cfg(feature = "system-fonts")]
+            {
+                let context = merman::svg::export::NativeFontOptions::default()
+                    .with_system_fonts(true)
+                    .load(&control)
+                    .map_err(|error| match error {
+                        merman::svg::export::NativeFontError::EmptyFontSet => BindingError::new(
+                            BindingStatus::RenderError,
+                            "svg.outlines requires a font at render time; install a system font or register font bytes with the engine",
+                        ),
+                        other => classify_render_error(other.into(), self.resource_profile),
+                    })?;
+                svg.environment = svg
+                    .environment
+                    .with_native_font_context(context)
+                    .map_err(|error| classify_render_error(error.into(), self.resource_profile))?;
+            }
+        }
+        let RenderOutput::OutlinedSvg(output) = self.render_input(
+            input,
+            merman::RenderTarget::OutlinedSvg(merman::OutlinedSvgRequest {
+                svg,
+                options: merman::svg::export::OutlinedSvgOptions {
+                    matte: self.outline_matte.clone(),
+                    ..Default::default()
+                },
+            }),
+            control,
+        )?
+        else {
+            return Err(unexpected_render_output("outlined-svg"));
+        };
+        let output = output.ok_or_else(no_diagram_error)?;
+        if !include_metadata {
+            return Ok(BindingOperationOutput::svg(output.into_svg(), None));
+        }
+        let layout_adaptation = output.layout_adaptation();
+        let theme_outcome =
+            serde_json::to_value(output.theme_outcome()).map_err(internal_json_error)?;
+        #[cfg(feature = "layout-shoal")]
+        let shoal_layout_frame = output
+            .shoal_layout_frame()
+            .map(project_shoal_layout_frame)
+            .transpose()?
+            .flatten();
+        let output = BindingOperationOutput::svg(output.into_svg(), Some(theme_outcome))
+            .with_layout_adaptation(layout_adaptation);
         #[cfg(feature = "layout-shoal")]
         let output = output.with_shoal_layout_frame(shoal_layout_frame);
         Ok(output)
@@ -378,6 +463,10 @@ fn compile_for_test(
 }
 
 impl RenderOperationConfig {
+    pub(super) const fn outlines(&self) -> bool {
+        self.outlines
+    }
+
     pub(super) fn compile(
         options: &BindingOptions,
         runtime_policy: merman::model::runtime::RuntimePolicy,
@@ -487,6 +576,29 @@ impl RenderOperationConfig {
             }
         }
 
+        let outlines = options
+            .svg
+            .as_ref()
+            .and_then(|svg| svg.outlines)
+            .unwrap_or(false);
+        if outlines {
+            if options.text_measurement_selector_explicit {
+                return Err(BindingError::invalid_argument(
+                    "svg.outlines requires native text measurement; omit environment.text_measurement",
+                ));
+            }
+            if options
+                .svg
+                .as_ref()
+                .and_then(|svg| svg.pipeline.as_deref())
+                .is_some_and(|pipeline| normalize_option(pipeline) != "resvg-safe")
+            {
+                return Err(BindingError::invalid_argument(
+                    "svg.outlines requires svg.pipeline to be resvg-safe when specified",
+                ));
+            }
+            output.preset = merman::svg::SvgPipelinePreset::ResvgSafe;
+        }
         let mut svg_options = merman::svg::SvgRenderOptions::default();
         let mut generation = None;
         if let Some(svg) = options.svg.as_ref() {
@@ -523,6 +635,21 @@ impl RenderOperationConfig {
                 output.drop_native_duplicate_fallbacks = drop_native_duplicate_fallbacks;
             }
         }
+        #[cfg(feature = "outlined-svg")]
+        let outline_matte = if outlines {
+            let color = output.root_background_color.take();
+            if color
+                .as_deref()
+                .is_some_and(|color| merman::svg::export::ExportRgbaColor::parse(color).is_none())
+            {
+                return Err(BindingError::invalid_argument(
+                    "svg.root_background_color must be a solid CSS color when svg.outlines is enabled",
+                ));
+            }
+            color
+        } else {
+            None
+        };
         let pipeline = output.pipeline();
         let pipeline = if let Some(generation) = generation {
             pipeline.with_generation(generation)
@@ -550,6 +677,9 @@ impl RenderOperationConfig {
             layout,
             svg: svg_options,
             pipeline,
+            outlines,
+            #[cfg(feature = "outlined-svg")]
+            outline_matte,
             #[cfg(any(feature = "png", feature = "jpeg"))]
             raster_options,
             #[cfg(feature = "pdf")]
@@ -610,6 +740,12 @@ impl RenderOperationConfig {
             input_resources,
             resource_profile,
             render_resources: self.render_resources,
+            #[cfg(feature = "outlined-svg")]
+            outlines: self.outlines,
+            #[cfg(feature = "outlined-svg")]
+            outline_matte: self.outline_matte,
+            #[cfg(feature = "outlined-svg")]
+            has_host_text_measurer: services.host_text_measurer().is_some(),
             #[cfg(feature = "native-fonts")]
             native_font_context: services.native_font_context(),
             #[cfg(any(feature = "png", feature = "jpeg"))]
@@ -884,7 +1020,12 @@ fn classify_render_error(
             ))
         }
         merman::RenderError::RuntimePolicy(err) => runtime_policy_error(err),
-        #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+        #[cfg(any(
+            feature = "png",
+            feature = "jpeg",
+            feature = "pdf",
+            feature = "outlined-svg"
+        ))]
         merman::RenderError::Export(err) => match err.into_operation_terminal() {
             Ok(terminal) => classify_render_error(
                 merman::svg::RenderError::OperationResourceTerminal(terminal).into(),

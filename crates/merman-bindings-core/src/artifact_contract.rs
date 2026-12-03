@@ -112,6 +112,8 @@ macro_rules! native_sdk_artifact_contract {
             $crate::CapabilityKey::LayoutShoal,
             #[cfg(feature = "math")]
             $crate::CapabilityKey::Math,
+            #[cfg(all(feature = "outlined-svg", not(target_arch = "wasm32")))]
+            $crate::CapabilityKey::OutlinedSvg,
         ];
         // Optional font constructors are local features only on their implementing transports.
         #[allow(unexpected_cfgs)]

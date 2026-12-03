@@ -153,6 +153,28 @@ impl CachedRenderEngine {
 }
 
 impl RenderOperationConfig {
+    pub(crate) fn validate_svg_outlines(
+        &self,
+        operation: crate::OperationKey,
+        artifact: &crate::ValidatedArtifactContract,
+    ) -> Result<(), BindingError> {
+        if !self.plan.outlines() {
+            return Ok(());
+        }
+        if operation != crate::OperationKey::Svg {
+            return Err(BindingError::invalid_argument(
+                "svg.outlines applies only to the svg operation",
+            ));
+        }
+        if !artifact.exposes_capability(crate::CapabilityKey::OutlinedSvg) {
+            return Err(BindingError::missing_capability(
+                "outlined-svg",
+                "svg.outlines requires an artifact built with outlined-svg",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn compile(
         options: &BindingOptions,
         runtime_policy: merman::model::runtime::RuntimePolicy,
@@ -220,6 +242,118 @@ mod tests {
             .iter()
             .find(|task| task["id"].as_str() == Some(id))
             .unwrap_or_else(|| panic!("missing Gantt task {id} in {model}"))
+    }
+
+    const OUTLINE_OPTIONS: &[u8] = br#"{"svg":{"outlines":true}}"#;
+    const OUTLINE_SOURCE: &[u8] = b"flowchart TD\nA[Real outlined glyphs] --> B[Done]";
+
+    #[cfg(not(feature = "outlined-svg"))]
+    #[test]
+    fn outlines_reports_missing_capability_in_svg_only_artifact() {
+        let error = render_svg(OUTLINE_SOURCE, OUTLINE_OPTIONS).unwrap_err();
+        assert_eq!(error.kind(), crate::BindingErrorKind::MissingCapability);
+        assert_eq!(error.capability_id(), Some("outlined-svg"));
+    }
+
+    #[test]
+    fn outlines_rejects_incompatible_pipeline_and_other_operations() {
+        let error = render_svg(
+            OUTLINE_SOURCE,
+            br#"{"svg":{"outlines":true,"pipeline":"static"}}"#,
+        )
+        .unwrap_err();
+        assert_eq!(error.status(), BindingStatus::InvalidArgument);
+        assert!(error.message().contains("resvg-safe"));
+        for id in [
+            "png",
+            "jpeg",
+            "pdf",
+            "ascii",
+            "layout-json",
+            "svg-plan-json",
+        ] {
+            let request = crate::BindingOperationRequest::new(id, OUTLINE_SOURCE)
+                .with_options_json(OUTLINE_OPTIONS);
+            let error = crate::execute_once(request).unwrap_err();
+            assert_eq!(
+                error.status(),
+                BindingStatus::InvalidArgument,
+                "{id}: {error:?}"
+            );
+            assert!(error.message().contains("only to the svg operation"));
+        }
+        let engine = crate::BindingEngine::new(OUTLINE_OPTIONS).unwrap();
+        let error = engine.layout_json(OUTLINE_SOURCE).unwrap_err();
+        assert_eq!(error.status(), BindingStatus::InvalidArgument);
+    }
+
+    #[cfg(all(feature = "outlined-svg", feature = "diagram-flowchart"))]
+    #[test]
+    fn outlines_with_native_font_service_preserve_svg_metadata() {
+        let font = include_bytes!("../../merman-export/tests/fonts/Cousine-Regular.ttf");
+        let control = merman::OperationControl::new();
+        let services = crate::BindingEngineServices::from_strict_native_font_bytes(
+            vec![font.to_vec()],
+            Default::default(),
+            &control,
+        )
+        .unwrap();
+        let engine = crate::BindingEngine::from_options_and_services(
+            br#"{"theme":{"preset":"studio"}}"#,
+            services.clone(),
+        )
+        .unwrap();
+        let request = crate::BindingOperationRequest::new("svg", OUTLINE_SOURCE);
+        let result = engine
+            .execute(request.with_options_json(OUTLINE_OPTIONS))
+            .unwrap();
+        let svg = std::str::from_utf8(result.data()).unwrap();
+        let xml = roxmltree::Document::parse(svg).unwrap();
+        let root = xml.root_element();
+        assert!(root.attribute("viewBox").unwrap().starts_with("0 0 "));
+        assert!(root.descendants().any(|node| node.has_tag_name("path")));
+        assert!(
+            !root
+                .descendants()
+                .any(|node| node.has_tag_name("text") || node.has_tag_name("foreignObject"))
+        );
+        let metadata = result.metadata();
+        assert!(metadata.svg_viewport().is_some());
+        assert!(
+            metadata
+                .theme_outcome()
+                .is_some_and(|theme| !theme.is_null())
+        );
+        let prepared = engine
+            .prepare_source(OUTLINE_SOURCE, control.clone())
+            .unwrap();
+        assert_eq!(
+            prepared
+                .render_svg(OUTLINE_OPTIONS, control, &services)
+                .unwrap(),
+            result.data()
+        );
+
+        let engine = crate::BindingEngine::from_options_and_services(b"{}", services).unwrap();
+        let request = crate::BindingOperationRequest::new("svg", OUTLINE_SOURCE);
+        let painted = engine
+            .execute(request.with_options_json(
+                br##"{"svg":{"outlines":true,"root_background_color":"#123456"}}"##,
+            ))
+            .unwrap();
+        let xml = roxmltree::Document::parse(std::str::from_utf8(painted.data()).unwrap()).unwrap();
+        let root = xml.root_element();
+        assert_eq!(
+            root.children()
+                .filter(|node| {
+                    node.has_tag_name("rect")
+                        && node.attribute("width") == root.attribute("width")
+                        && node.attribute("height") == root.attribute("height")
+                        && node.attribute("fill") == Some("#123456")
+                })
+                .count(),
+            1
+        );
     }
 
     #[test]

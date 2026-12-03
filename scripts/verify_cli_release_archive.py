@@ -407,7 +407,6 @@ def _cli_release_runtime_ids(
         cargo_features,
         sorted([
             "all-diagrams",
-            "outlined-svg",
             "platform-system-font-default",
             "system-fonts",
             *runtime_ids,

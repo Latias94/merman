@@ -2,7 +2,7 @@
 // Source: capabilities/feature-surface-v1.json. Do not edit directly.
 
 pub const CAPABILITY_DESCRIPTOR_SCHEMA_VERSION: u32 = 1;
-pub const CAPABILITY_DESCRIPTOR_DIGEST: &str = "sha256:a8890daa18e827266f3c6608004c0b2fabdbb78cda285e82af5366bb6ed08429";
+pub const CAPABILITY_DESCRIPTOR_DIGEST: &str = "sha256:808050bfa6b3937d953f0159244e743b96a7f27a222d520ed095beccaf86da30";
 
 pub const TARGET_IDS: &[&str] = &[
     "native",
@@ -27,6 +27,7 @@ pub const CAPABILITY_IDS: &[&str] = &[
     "math",
     "native-fonts",
     "network-icons",
+    "outlined-svg",
     "parallel-markdown",
     "pdf",
     "png",
@@ -122,6 +123,7 @@ pub enum CapabilityKey {
     Math,
     NativeFonts,
     NetworkIcons,
+    OutlinedSvg,
     ParallelMarkdown,
     Pdf,
     Png,
@@ -152,6 +154,7 @@ impl CapabilityKey {
         Self::Math,
         Self::NativeFonts,
         Self::NetworkIcons,
+        Self::OutlinedSvg,
         Self::ParallelMarkdown,
         Self::Pdf,
         Self::Png,
@@ -182,6 +185,7 @@ impl CapabilityKey {
             "math" => Some(Self::Math),
             "native-fonts" => Some(Self::NativeFonts),
             "network-icons" => Some(Self::NetworkIcons),
+            "outlined-svg" => Some(Self::OutlinedSvg),
             "parallel-markdown" => Some(Self::ParallelMarkdown),
             "pdf" => Some(Self::Pdf),
             "png" => Some(Self::Png),
@@ -218,16 +222,17 @@ impl CapabilityKey {
             Self::Math => &CAPABILITIES[13],
             Self::NativeFonts => &CAPABILITIES[14],
             Self::NetworkIcons => &CAPABILITIES[15],
-            Self::ParallelMarkdown => &CAPABILITIES[16],
-            Self::Pdf => &CAPABILITIES[17],
-            Self::Png => &CAPABILITIES[18],
-            Self::Rustdoc => &CAPABILITIES[19],
-            Self::ShellCompletions => &CAPABILITIES[20],
-            Self::Svg => &CAPABILITIES[21],
-            Self::SystemClock => &CAPABILITIES[22],
-            Self::SystemRandom => &CAPABILITIES[23],
-            Self::SystemTimezone => &CAPABILITIES[24],
-            Self::SystemTiming => &CAPABILITIES[25],
+            Self::OutlinedSvg => &CAPABILITIES[16],
+            Self::ParallelMarkdown => &CAPABILITIES[17],
+            Self::Pdf => &CAPABILITIES[18],
+            Self::Png => &CAPABILITIES[19],
+            Self::Rustdoc => &CAPABILITIES[20],
+            Self::ShellCompletions => &CAPABILITIES[21],
+            Self::Svg => &CAPABILITIES[22],
+            Self::SystemClock => &CAPABILITIES[23],
+            Self::SystemRandom => &CAPABILITIES[24],
+            Self::SystemTimezone => &CAPABILITIES[25],
+            Self::SystemTiming => &CAPABILITIES[26],
         }
     }
 }
@@ -261,6 +266,7 @@ impl CapabilityKey {
             Self::LayoutDagre => 1_u64 << 23,
             Self::LayoutGrid => 1_u64 << 24,
             Self::LayoutLayered => 1_u64 << 25,
+            Self::OutlinedSvg => 1_u64 << 26,
         }
     }
 }
@@ -779,6 +785,14 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
         description: "Compile CLI network icon loading commands.",
         targets: &[TargetKey::Native, ],
         implications: &[],
+    },
+    CapabilityDescriptor {
+        key: CapabilityKey::OutlinedSvg,
+        id: "outlined-svg",
+        kind: "engine",
+        description: "Convert SVG text to outlines using the same native fonts as diagram layout.",
+        targets: &[TargetKey::Native, ],
+        implications: &[CapabilityKey::Svg, ],
     },
     CapabilityDescriptor {
         key: CapabilityKey::ParallelMarkdown,

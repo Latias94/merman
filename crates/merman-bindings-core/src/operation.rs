@@ -1431,6 +1431,8 @@ impl BindingEngine {
         control: OperationControl,
         include_metadata: bool,
     ) -> Result<BindingOperationOutput, BindingError> {
+        #[cfg(feature = "svg")]
+        self.validate_svg_outlines(admitted.operation().key())?;
         execute_controlled_output(&control, || match admitted.operation().key() {
             OperationKey::ExportThemePreset | OperationKey::ResolveTheme => {
                 unreachable!("theme operations own their request options")

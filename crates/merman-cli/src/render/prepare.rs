@@ -619,6 +619,10 @@ pub(crate) fn prepare_graphical_output(
                 options,
                 fonts.system,
                 &fonts.sources,
+                #[cfg(feature = "outlined-svg")]
+                matches!(output, PreparedGraphicalOutput::OutlinedSvg { .. }),
+                #[cfg(not(feature = "outlined-svg"))]
+                false,
                 control,
             )?)
         } else {

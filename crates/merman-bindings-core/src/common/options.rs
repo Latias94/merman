@@ -618,6 +618,17 @@ pub(super) fn validate_output_options_for_scope(
     let Some(options) = value.as_object() else {
         return Ok(());
     };
+    if scope != BindingResourceScope::Svg
+        && value
+            .get("svg")
+            .and_then(|svg| svg.get("outlines"))
+            .and_then(Value::as_bool)
+            == Some(true)
+    {
+        return Err(BindingError::invalid_argument(
+            "svg.outlines applies only to the svg operation",
+        ));
+    }
     for group in ["export_matte", "raster", "jpeg", "pdf"] {
         let accepted = match group {
             "export_matte" => matches!(

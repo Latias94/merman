@@ -52,6 +52,7 @@ const DEFAULT_CAPABILITIES: &[&str] = &[
     "layout-elk",
     "markdown",
     "native-fonts",
+    "outlined-svg",
     "parallel-markdown",
     "pdf",
     "png",
@@ -275,6 +276,8 @@ fn compiled_capabilities_for_auto_detection() -> Vec<&'static str> {
         "native-fonts",
         #[cfg(feature = "network-icons")]
         "network-icons",
+        #[cfg(feature = "outlined-svg")]
+        "outlined-svg",
         #[cfg(feature = "parallel-markdown")]
         "parallel-markdown",
         #[cfg(feature = "pdf")]
@@ -357,6 +360,10 @@ fn assert_capability_document(case: &str, payload: &Value) {
     assert_eq!(payload["schema_version"], 2);
     assert_eq!(payload["cli_contract_version"], 9);
     assert!(payload.get("theme_presets").is_none());
+    assert_eq!(
+        payload["outlined_svg"],
+        expected_id_set.contains("outlined-svg")
+    );
     assert_eq!(payload["package"]["name"], "merman-cli");
     assert_eq!(payload["package"]["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(

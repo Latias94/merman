@@ -44,6 +44,43 @@ fn render_svg_with_empty_fontdb(svg: &str) -> resvg::tiny_skia::Pixmap {
 }
 
 #[test]
+fn outlined_svg_renderer_helpers_use_builder_defaults_and_request_overrides() {
+    let control = OperationControl::new();
+    let renderer = Renderer::builder()
+        .with_default_layout(merman::LayoutBackend::Dagre)
+        .with_svg_environment(
+            SvgEnvironment::deterministic()
+                .with_native_font_context(cousine_context(&control))
+                .unwrap(),
+        )
+        .build()
+        .unwrap();
+    let output = renderer.render_outlined_svg(ISSUE_521_ER).unwrap();
+    assert!(output.admission().status().is_portable());
+    assert!(output.svg().contains("<path"));
+    assert!(!output.svg().contains("<text"));
+
+    let request = renderer.default_outlined_svg_request();
+    let mut svg = request.svg.clone();
+    svg.options.diagram_id = Some("inventory".into());
+    let request = request.with_svg(svg).with_options(OutlinedSvgOptions {
+        matte: Some("#123456".into()),
+        ..Default::default()
+    });
+    let output = renderer
+        .render_outlined_svg_with(ISSUE_521_ER, request, control)
+        .unwrap();
+    assert!(output.admission().status().is_portable());
+    let xml = roxmltree::Document::parse(output.svg()).unwrap();
+    assert_eq!(xml.root_element().attribute("id"), Some("inventory"));
+    assert!(
+        xml.root_element()
+            .children()
+            .any(|node| { node.has_tag_name("rect") && node.attribute("fill") == Some("#123456") })
+    );
+}
+
+#[test]
 fn outlined_er_is_portable_and_renders_with_an_empty_font_database() {
     let control = OperationControl::new();
     let fonts = cousine_context(&control);

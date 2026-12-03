@@ -797,6 +797,7 @@ does not depend on them.
 | `svg.diagram_id` | string | renderer default | Overrides the root SVG diagram id. |
 | `svg.viewbox_padding` / `svg.viewBoxPadding` | non-negative finite number | `8` | Extra CSS-pixel padding around the computed SVG viewBox. |
 | `svg.pipeline` | string | `parity` | `parity`, `static`, `readable`, or `resvg-safe`. |
+| `svg.outlines` | boolean | `false` | Convert SVG text to font-independent outlines. Requires the `outlined-svg` capability and selects `resvg-safe` when no pipeline is given. |
 | `svg.root_background_color` | string | none | Host-owned root `<svg>` inline `background-color` replacement when top-level `background` is omitted. |
 | `svg.drop_native_duplicate_fallbacks` | boolean | `false` | Adds generic duplicate fallback cleanup after readable or `resvg-safe` fallback generation. `resvg-safe` already removes generated fallback groups for native SVG `<switch>` text fallbacks, and this option covers additional native/fallback duplicate surfaces. |
 
@@ -826,6 +827,17 @@ Mermaid-compatible SVG and can include `<foreignObject>` HTML labels. Hosts that
 bytes into strict SVG renderers, rasterizers, or PDF converters should request `resvg-safe`
 explicitly instead of treating the default SVG as export-safe input.
 
+Use `{"svg":{"outlines":true}}` on the `svg` operation to embed an SVG as an image without
+requiring fonts in the viewer. Outlined text is no longer selectable. Layout and outlining
+share the engine's native font context. Supply font bytes through the native font constructor
+service, or use a build with system font discovery and at least one installed font. Omit
+`environment.text_measurement` and any host text measurer for this operation.
+
+If you specify `svg.pipeline`, select `resvg-safe`. Other pipelines and operations return
+`invalid_argument` when outlining is enabled. SVG-capable artifacts that omit `outlined-svg`,
+including lightweight WASM builds, return `missing_capability` with ID `outlined-svg`.
+The operation remains `svg` and returns SVG viewport and render metadata as usual.
+
 General bindings reject `svg.scoped_css`, `svg.scopedCss`, `svg.css_override_policy`, and
 `svg.cssOverridePolicy`. CSS acceptance and changes to existing cascade priority are host trust
 decisions and therefore remain limited to trusted Rust and native CLI integrations. This rejection
@@ -833,7 +845,8 @@ applies to one-shot options, reusable-engine constructors, and request-local ove
 
 With top-level `background` omitted, `svg.root_background_color` can set the root SVG's inline
 CSS background using a single declaration value. Native canvas paint is drawn over that CSS
-background. [Diagram theme options](#diagram-theme)
+background. Outlined SVG requires a solid CSS color here and writes it as a background rectangle.
+[Diagram theme options](#diagram-theme)
 
 ## Native Export Options
 

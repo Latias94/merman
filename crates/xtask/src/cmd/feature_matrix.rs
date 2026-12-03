@@ -109,6 +109,7 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
         &[
             "ascii-diagrams",
             "benchmark-stages",
+            "bundled-fonts",
             "dhat-heap",
             "complete-svg",
             "complete-svg-elk",
@@ -137,6 +138,7 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
     (
         "merman-cli",
         &[
+            "bundled-fonts",
             "outlined-svg",
             "system-fonts",
             "platform-system-font-query",
@@ -286,6 +288,21 @@ const FEATURE_FORWARDING_CONTRACTS: &[FeatureForwardingContract] = &[
     FeatureForwardingContract {
         package: "merman",
         dependency: "merman-export",
+        features: &["bundled-fonts", "outlined-svg"],
+    },
+    FeatureForwardingContract {
+        package: "merman-ffi",
+        dependency: "merman-bindings-core",
+        features: &["outlined-svg"],
+    },
+    FeatureForwardingContract {
+        package: "merman-uniffi",
+        dependency: "merman-bindings-core",
+        features: &["outlined-svg"],
+    },
+    FeatureForwardingContract {
+        package: "merman-node-candidate",
+        dependency: "merman-bindings-core",
         features: &["outlined-svg"],
     },
     FeatureForwardingContract {
@@ -342,6 +359,7 @@ const FEATURE_FORWARDING_CONTRACTS: &[FeatureForwardingContract] = &[
             "layout-shoal",
             "math",
             "native-fonts",
+            "outlined-svg",
             "pdf",
             "png",
             "svg",
@@ -353,6 +371,7 @@ const FEATURE_FORWARDING_CONTRACTS: &[FeatureForwardingContract] = &[
         dependency: "merman",
         features: &[
             "ascii",
+            "bundled-fonts",
             "jpeg",
             "layout-cytoscape",
             "layout-dagre",
@@ -1475,6 +1494,11 @@ impl FeatureGraph {
                 "merman",
                 vec!["outlined-svg".to_string()],
                 "facade-outlined-svg",
+            ),
+            (
+                "merman-bindings-core",
+                vec!["outlined-svg".to_string()],
+                "bindings-outlined-svg",
             ),
             (
                 "merman-export",
@@ -3782,6 +3806,7 @@ path = '../local crate'
             ("merman-export", vec!["outlined-svg"]),
             ("merman-export", vec!["outlined-svg", "system-fonts"]),
             ("merman", vec!["outlined-svg"]),
+            ("merman-bindings-core", vec!["outlined-svg"]),
         ] {
             assert!(
                 cases.iter().any(|case| case.package == pkg

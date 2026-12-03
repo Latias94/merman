@@ -292,8 +292,8 @@ trusted-native\:"Local CLI and controlled native batch rendering"
 unbounded-for-trusted-input\:"Explicitly disable policy budgets while retaining hard backend capabilities"))' \
 '*--resource-limit=[Override a resource budget as STABLE_ID=POSITIVE_U64. Can be repeated]:STABLE_ID=POSITIVE_U64:_default' \
 '--operation-timeout-ms=[Cancel the complete command operation after this many milliseconds]:MILLISECONDS:_default' \
-'--svg-outlines[Convert text to vector outlines for font-independent SVG display]' \
 '--fit-width[Fit Shoal or Kanban placement toward --width in CSS pixels when supported (experimental)]' \
+'--svg-outlines[Convert SVG text to vector paths for font-independent display in <img>, Confluence, and wikis]' \
 '-q[Suppress non-error log output]' \
 '--quiet[Suppress non-error log output]' \
 '(--raster-max-width --raster-max-height --raster-max-pixels)--raster-unbounded[Disable raster size limits. Use only for trusted oversized exports]' \
@@ -385,6 +385,7 @@ trusted-native\:"Local CLI and controlled native batch rendering"
 unbounded-for-trusted-input\:"Explicitly disable policy budgets while retaining hard backend capabilities"))' \
 '*--resource-limit=[Override a resource budget as STABLE_ID=POSITIVE_U64. Can be repeated]:STABLE_ID=POSITIVE_U64:_default' \
 '--operation-timeout-ms=[Cancel the complete command operation after this many milliseconds]:MILLISECONDS:_default' \
+'--svg-outlines[Convert SVG text to vector paths for font-independent display in <img>, Confluence, and wikis]' \
 '-q[Suppress non-error log output]' \
 '--quiet[Suppress non-error log output]' \
 '(--raster-max-width --raster-max-height --raster-max-pixels)--raster-unbounded[Disable raster size limits. Use only for trusted oversized exports]' \
@@ -590,6 +591,7 @@ trusted-native\:"Local CLI and controlled native batch rendering"
 unbounded-for-trusted-input\:"Explicitly disable policy budgets while retaining hard backend capabilities"))' \
 '*--resource-limit=[Override a resource budget as STABLE_ID=POSITIVE_U64. Can be repeated]:STABLE_ID=POSITIVE_U64:_default' \
 '--operation-timeout-ms=[Cancel the complete command operation after this many milliseconds]:MILLISECONDS:_default' \
+'--svg-outlines[Convert SVG text to vector paths for font-independent display in <img>, Confluence, and wikis]' \
 '-f[Scale PDF to fit chart. Accepted for mmdc compatibility]' \
 '--pdfFit[Scale PDF to fit chart. Accepted for mmdc compatibility]' \
 '-q[Suppress non-error log output]' \

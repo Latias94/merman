@@ -125,6 +125,7 @@ internal val MERMAN_BINDING_CAPABILITY_SPECS: Map<String, MermanBindingCapabilit
     MermanBindingCapabilitySpec("math", listOf("svg")),
     MermanBindingCapabilitySpec("native-fonts", listOf()),
     MermanBindingCapabilitySpec("network-icons", listOf()),
+    MermanBindingCapabilitySpec("outlined-svg", listOf("svg")),
     MermanBindingCapabilitySpec("parallel-markdown", listOf()),
     MermanBindingCapabilitySpec("pdf", listOf()),
     MermanBindingCapabilitySpec("png", listOf()),

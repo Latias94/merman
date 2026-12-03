@@ -27,6 +27,7 @@
 //! | Generate requested diagnostic fixes | `fixes` | `analysis::AnalysisOptions::with_fix_generation` |
 //! | Build parser-backed editor snapshots | `editor` | `editor::analyze_document_snapshot_with_shared_text` |
 //! | Render Mermaid-like SVG | `svg` | `Renderer::render_svg` |
+//! | Render font-independent SVG | `outlined-svg` | `Renderer::render_outlined_svg` |
 //! | Render terminal-friendly text | `ascii` | `Renderer::render_ascii` |
 //! | Render PNG from Rust | `png` | `Renderer::render_png` |
 //! | Render JPEG from Rust | `jpeg` | `Renderer::render_jpeg` |
@@ -54,6 +55,7 @@
 //! - `editor`: parser-backed editor snapshots and queries through `merman::editor`; this implies
 //!   `analysis`.
 //! - `svg`: layout plus SVG rendering through `merman::svg`.
+//! - `outlined-svg`: SVG export with glyph outlines for font-independent viewing. Implies `svg`.
 //! - `ascii`: ASCII/Unicode text rendering through `merman::ascii`.
 //! - `png`, `jpeg`, and `pdf`: bounded binary export through `merman::svg::export`; each
 //!   implies `svg` but does not imply either of the other binary formats.

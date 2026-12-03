@@ -191,6 +191,7 @@ def release_capabilities_subcontract(
     return {
         "capabilities": capabilities,
         "outputs": outputs,
+        "outlined_svg": "outlined-svg" in cargo_features,
         "native_fonts": {
             "default_policy_scope": "mermaid-svg-input",
             "default_measurement": "deterministic",

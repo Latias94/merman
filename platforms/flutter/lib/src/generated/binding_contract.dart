@@ -213,6 +213,12 @@ const Map<String, MermanBindingCapabilitySpec> mermanBindingCapabilitySpecs =
     id: "network-icons",
     implicationIds: <String>{},
   ),
+  "outlined-svg": MermanBindingCapabilitySpec(
+    id: "outlined-svg",
+    implicationIds: <String>{
+      "svg",
+    },
+  ),
   "parallel-markdown": MermanBindingCapabilitySpec(
     id: "parallel-markdown",
     implicationIds: <String>{},

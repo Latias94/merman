@@ -20,11 +20,6 @@ pub(crate) struct RenderArgs {
     )]
     pub(crate) output: Option<PathBuf>,
 
-    /// Convert text to vector outlines for font-independent SVG display.
-    #[cfg(feature = "outlined-svg")]
-    #[arg(long, help_heading = "SVG output")]
-    pub(crate) svg_outlines: bool,
-
     /// Fit Shoal or Kanban placement toward --width in CSS pixels when supported (experimental).
     #[cfg(all(
         feature = "svg",
@@ -44,7 +39,12 @@ pub(crate) struct RenderArgs {
     pub(crate) preview_frame_out: Option<PathBuf>,
 
     /// Interpret the input as Mermaid source or an existing SVG document.
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ))]
     #[arg(
         long = "input-kind",
         value_enum,
@@ -408,9 +408,24 @@ pub(crate) struct BatchRenderOptions {
     pub(crate) graphical: GraphicalRenderCliArgs,
 }
 
+#[cfg(feature = "outlined-svg")]
+#[derive(Debug, Clone, ClapArgs, Default)]
+pub(crate) struct SvgOutlineCliArgs {
+    /// Convert SVG text to vector paths for font-independent display in <img>, Confluence, and wikis.
+    ///
+    /// Outlined text is not selectable. Rendering still requires a system font or a font supplied
+    /// with --font-file or --font-dir.
+    #[arg(long, help_heading = "SVG output")]
+    pub(crate) svg_outlines: bool,
+}
+
 #[cfg(any(feature = "svg", feature = "ascii"))]
 #[derive(Debug, Clone, ClapArgs, Default)]
 pub(crate) struct GraphicalRenderCliArgs {
+    #[cfg(feature = "outlined-svg")]
+    #[command(flatten)]
+    pub(crate) outlines: SvgOutlineCliArgs,
+
     #[cfg(feature = "svg")]
     /// SVG consumer: parity (default), static for fixed markup, or resvg-safe for resvg/usvg.
     ///
@@ -1047,7 +1062,12 @@ pub(crate) fn native_only_render_format(value: &str) -> Option<RenderFormatSpec>
     render_format_spec(value).filter(|format| matches!(format.feature, "ascii" | "jpeg"))
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum RenderInputKind {
     Mermaid,
