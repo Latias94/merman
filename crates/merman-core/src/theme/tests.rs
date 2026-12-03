@@ -170,7 +170,9 @@ fn theme_replay_object_merge_is_shallow_and_retains_scalar_replacement() {
         })
         .as_object()
         .unwrap(),
-    );
+        &OperationControl::new(),
+    )
+    .unwrap();
     assert_eq!(
         variables["chart"],
         json!({
@@ -2574,7 +2576,7 @@ fn staged_theme_interface_matches_upstream_stage_oracles() {
                 .get(stage_name)
                 .and_then(Value::as_object)
                 .unwrap();
-            let actual = Value::Object(actual.clone());
+            let actual = Value::Object(clone_theme_map(actual));
             for (path, observation) in expected {
                 let state = observation.get("state").and_then(Value::as_str).unwrap();
                 let actual_value = value_at_path(&actual, path);
@@ -2620,7 +2622,7 @@ fn default_staged_resolution_preserves_intermediates_and_replay() {
     let resolution = staged::Resolution::execute(program, explicit).unwrap();
     let trace = resolution.trace();
     assert!(trace.constructor_prepared.is_empty());
-    assert_eq!(&trace.overrides_applied, explicit);
+    assert_eq!(&*trace.overrides_applied, explicit);
     assert_eq!(trace.after_update["border1"], json!("#9370DB"));
     assert_eq!(trace.after_update["actorBorder"], json!("#9370DB"));
     assert_eq!(
@@ -2640,7 +2642,7 @@ fn default_staged_resolution_preserves_intermediates_and_replay() {
     assert_eq!(trace.final_resolved["cScalePeer0"], baseline["cScalePeer0"]);
     assert_eq!(trace.final_resolved["actorLineColor"], json!("#9370DB"));
     assert_eq!(trace.final_resolved["taskTextColor"], json!("white"));
-    assert_eq!(trace.final_resolved, resolution.variables);
+    assert_eq!(*trace.final_resolved, *resolution.variables);
 }
 
 #[test]
