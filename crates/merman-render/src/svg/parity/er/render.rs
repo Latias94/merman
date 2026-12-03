@@ -76,11 +76,16 @@ pub(crate) fn render_er_diagram_svg_model(
     })
 }
 
+#[cfg(feature = "layout-shoal")]
+type ErTitleCutouts<'a> = &'a [kurbo::Rect];
+#[cfg(not(feature = "layout-shoal"))]
+type ErTitleCutouts<'a> = ();
+
 fn with_er_svg_context<T>(
     entity_theme: &ErEntityThemePlan,
     routes: &ErRoutes,
     options: &SvgExecution<'_>,
-    visit: impl FnOnce(&ErSvgContext<'_>, &[kurbo::Rect]) -> Result<T>,
+    visit: impl FnOnce(&ErSvgContext<'_>, ErTitleCutouts<'_>) -> Result<T>,
 ) -> Result<T> {
     let diagram_id = options.diagram_id_or("merman");
     let binding = entity_theme.css_binding();
@@ -88,9 +93,9 @@ fn with_er_svg_context<T>(
     #[cfg(feature = "layout-shoal")]
     let canonical_painter;
     #[cfg(feature = "layout-shoal")]
-    let title_cutouts: &[kurbo::Rect];
+    let title_cutouts: ErTitleCutouts<'_>;
     #[cfg(not(feature = "layout-shoal"))]
-    let title_cutouts: &[kurbo::Rect] = &[];
+    let title_cutouts: ErTitleCutouts<'_> = ();
     let route = match routes {
         ErRoutes::Prepared(plan) => {
             #[cfg(feature = "layout-shoal")]
@@ -166,7 +171,7 @@ pub(in crate::svg::parity) fn with_native_compact_scene<T>(
         theme,
         artifact.routes(),
         execution,
-        |context, title_cutouts| {
+        |context, _title_cutouts| {
             with_native_compact_scene(
                 ErCompactRequest {
                     layout: artifact.pair().layout().svg_layout(),
@@ -177,7 +182,8 @@ pub(in crate::svg::parity) fn with_native_compact_scene<T>(
                     native_theme: execution.native_family_theme(),
                     standard_debug,
                     trusted_theme_css: execution.family.session().allows_trusted_theme_css(),
-                    title_cutouts,
+                    #[cfg(feature = "layout-shoal")]
+                    title_cutouts: _title_cutouts,
                 },
                 execution.text_measurer(),
                 context,

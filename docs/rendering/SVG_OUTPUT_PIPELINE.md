@@ -185,7 +185,10 @@ let svg = Renderer::new().render_svg_with(
   `alt`/`else`, `opt`, `par`/`and`, `critical`/`option`, and `break` frames with prepared bounds and
   plain headings in both Mermaid and Theme v2. `rect` blocks keep their background order and
   accept resolved color or `none` fills. Plain visible titles reuse the prepared title placement.
-  `autonumber` badges share the parity counter and activation-aware anchor.
+  `autonumber` badges share the parity counter and activation-aware anchor. When `math` is enabled,
+  delimited math expressions in participant labels, notes, and messages project as native vector
+  glyph paths through RaTeX (`NativeMathFallbackPolicy` controls strict rejection vs. source-text
+  fallback when a formula cannot be projected as vectors).
 - With `diagram-flowchart`, Stage 1 draws 58 crisp, asset-free shape variants from the prepared
   node-local geometry. This includes all nine glyphless BPMN subkinds, text-only and label-less
   nodes, open braces, and multipart shapes such as Browser, Person, and Stacked Document.
@@ -194,8 +197,10 @@ let svg = Renderer::new().render_svg_with(
   Empty Dagre subgraphs, authored subgraph styles, and titles that need a route-overlap halo still
   require parity output. Use `look: classic` and set `htmlLabels` to `false`. Plain node labels may
   wrap between whole words. Literal edge labels use the prepared anchor, text rows, and background
-  paint. Hand-drawn and Neo looks, HTML, Markdown and math labels, external assets, BPMN glyphs,
-  relative CSS corner radii, and the layout-only Ellipse are explicitly rejected in Compact.
+  paint. When `math` is enabled, pure and mixed delimited math labels in nodes, subgraphs, and
+  edges project as native RaTeX vector glyph paths alongside plain text runs. Hand-drawn and Neo
+  looks, HTML and Markdown labels, external assets, BPMN glyphs, relative CSS corner radii, and
+  the layout-only Ellipse are explicitly rejected in Compact.
   Normal, dotted, and thick shafts support no arrowhead, a point at the end, or a point at each
   end. Other endpoint styles and authored edge paint still require parity output.
   Stadiums use a smooth capsule from the family's measured dimensions rather than the parity
@@ -214,13 +219,29 @@ let svg = Renderer::new().render_svg_with(
     with corner radii up to 10 px. Shoal uses resolved rectangle radii when reserving parallel contacts.
     Compact verifies that the prepared contact reaches the visible outline or open stroke and
     rejects mismatches it cannot paint without changing the route.
-- Both producers support Theme v2 arrow styles for their admitted edges and hard shadow layers
-  on rectangular nodes. Flowchart Compact uses the prepared closed silhouettes for hard shadows,
-  excluding open strokes, labels, and decorative details. Its viewport includes all visible
-  parts, including offset layers. A fully transparent canvas suppresses theme canvas textures.
-  A visible textured canvas or a blurred elevation still requires the parity producer. Flowchart
-  also rejects non-solid Theme v2 fills for subgraphs and emphasis shapes when those fills would
-  be used.
+- With `diagram-class`, the producer reuses the prepared class-diagram geometry for class boxes
+  (annotations, titles, dividers, attributes, methods, lollipops), namespaces, notes, plain titles,
+  UML relation markers (extension, composition, aggregation, dependency, lollipop), and edge/terminal
+  cardinality labels across Dagre, ELK, Shoal, Grid, and Layered layouts, plus click navigation and
+  tooltip metadata in DrawList. Hand-drawn looks, HTML/Markdown/math labels, authored CSS, and
+  non-flat blurred elevations remain explicitly rejected.
+- With `diagram-state`, the producer reuses the prepared state-diagram geometry for simple and
+  composite states, concurrent region dividers, start/end/fork/join/choice pseudostates, notes,
+  plain titles, and transition paths/labels across Dagre, ELK, Shoal, Grid, and Layered layouts,
+  including Theme v2 hard shadows. Hand-drawn looks, HTML/Markdown/math labels, authored CSS, and
+  blurred/textured materials remain explicitly rejected.
+- With `diagram-er`, the producer reuses the prepared ER geometry for entity boxes, 4-column
+  attribute tables, swimlanes/subgraphs, relationship paths and labels, and crow's-foot cardinality
+  markers (including compound markers and circular cutouts for zero-cardinality rings on transparent
+  canvases) across Dagre, ELK, Shoal, Grid, and Layered layouts. Hand-drawn looks, HTML/Markdown/math
+  labels, authored CSS, and gradient/textured/blurred materials remain explicitly rejected.
+- Supported producers accept Theme v2 arrow styles for their admitted edges and hard shadow layers
+  on rectangular or closed-silhouette nodes. Flowchart Compact uses the prepared closed silhouettes
+  for hard shadows, excluding open strokes, labels, and decorative details. Its viewport includes
+  all visible parts, including offset layers. A fully transparent canvas suppresses theme canvas
+  textures. A visible textured canvas or a blurred elevation still requires the parity producer.
+  Flowchart also rejects non-solid Theme v2 fills for subgraphs and emphasis shapes when those fills
+  would be used.
 
 The compact writer emits native SVG without Mermaid compatibility styles or `<foreignObject>`
 labels. Unsupported families, constructs, or transforms return an explicit error. The profile is
@@ -230,11 +251,11 @@ Ordinary requests still use `MermaidV12Parity`, including with Theme v2.
 ## Native DrawList v1
 
 Enable `native-compact` and the desired diagram and layout features. The Rust facade exports an
-owned [`DrawList`](../../crates/merman-render-core/src/paint_scene/draw_list.rs) for `flowchart`
-and `sequence` using the same geometry, resolved paint, and painter order as NativeCompact SVG.
-The compact profile's construct and theme admission also applies to DrawList. Flowchart click
-navigation and tooltips can be carried as inert metadata on the corresponding drawing group.
-Hosts decide whether to display tooltips or follow links.
+owned [`DrawList`](../../crates/merman-render-core/src/paint_scene/draw_list.rs) for `flowchart`,
+`sequence`, `class`, `state`, and `er` using the same geometry, resolved paint, and painter order
+as NativeCompact SVG. The compact profile's construct and theme admission also applies to DrawList.
+Flowchart and Class click navigation and tooltips can be carried as inert metadata on the
+corresponding drawing group. Hosts decide whether to display tooltips or follow links.
 
 ```rust
 use merman::{OperationControl, Renderer};
@@ -253,20 +274,28 @@ renderer.write_draw_list_json(
 ```
 
 Use `render_draw_list_with` or `render_draw_list_json_with` with a `DrawListRequest` to select
-layout options, Theme v2, a canvas override, or render limits. The compact family renderer
-determines viewport bounds and padding. Pass the operation control to the `_with` methods or
-the writer. Scene coordinates and font sizes are in diagram units. Text runs carry positions
-and baseline offsets. When available, `reservedBounds`
-describes the space reserved by layout and can be shared across lines of one label. The host
-shapes text using its own fonts and can compare its measurements with that reservation.
+layout options, Theme v2, a canvas override, marker expansion (`with_expand_markers(true)`), or
+render limits. `RenderTarget::DrawListJson` also enables DrawList JSON emission through
+`PreparedSource` and `Renderer::render_with`. The compact family renderer determines viewport bounds
+and padding. Pass the operation control to the `_with` methods or the writer. Scene coordinates and
+font sizes are in diagram units. Text runs carry positions and baseline offsets. When available,
+`reservedBounds` describes the space reserved by layout and can be shared across lines of one label.
+The host shapes text using its own fonts and can compare its measurements with that reservation.
+When `math` is enabled, Flowchart and Sequence delimited math expressions are projected into native
+vector `path` items in the same coordinate space, requiring no HTML or MathML engine on the host.
 
 JSON uses `schemaVersion: 1`, canonical family names, and camel-case fields. `kind` identifies
 drawing items and `op` identifies path commands. Paint the optional canvas first, then walk
 `groups` and their `items` in array order. Marker references are zero-based indices into
-`markers`. When `edgeLayers.paths` is populated, consume one row per item in each edge group.
-Replay each row immediately after its base path using the indexed surface clip, stroke color,
+`markers`, and compound markers may carry `extraParts` and `overflowVisible`. Stroke styles may
+specify optional `lineCap` and `lineJoin` values. Hosts that do not implement SVG2 marker placement
+can request `expand_markers` (or call `DrawList::into_expanded_markers`) to bake marker references
+directly into transformed world-space `path` items with `markers` cleared and optional `localClip`
+bounds preserved. When `edgeLayers.paths` is populated, consume one row per item in each edge
+group. Replay each row immediately after its base path using the indexed surface clip, stroke color,
 and marker overrides. A windowed path intersects the frame and subtracts the union of its
-cutouts. If `separateMarkers` is set, paint the endpoint markers without the shaft window.
+rectangular and circular (`circles`) cutouts. If `separateMarkers` is set, paint the endpoint
+markers without the shaft window.
 
 The JSON helpers enforce `RenderResourcePolicy::max_layout_json_bytes` and check cancellation
 at Emit before publishing any bytes. Once publication starts, only a caller writer failure can

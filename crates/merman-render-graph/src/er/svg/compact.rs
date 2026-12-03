@@ -37,6 +37,7 @@ pub struct ErCompactRequest<'a> {
     pub native_theme: Option<&'a FamilyTheme>,
     pub standard_debug: bool,
     pub trusted_theme_css: bool,
+    #[cfg(feature = "layout-shoal")]
     pub title_cutouts: &'a [Rect],
 }
 
