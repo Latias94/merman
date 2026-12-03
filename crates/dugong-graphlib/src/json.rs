@@ -96,12 +96,7 @@ where
     let mut graph = Graph::new(json.options);
     graph.set_graph(option_label_from_json(json.value.clone())?);
 
-    for node in &json.nodes {
-        graph.set_node(node.v.clone(), option_label_from_json(node.value.clone())?);
-        if let Some(parent) = node.parent.as_deref().filter(|parent| !parent.is_empty()) {
-            graph.set_parent_ref(&node.v, parent);
-        }
-    }
+    read_nodes(&mut graph, &json.nodes, option_label_from_json)?;
 
     for edge in &json.edges {
         graph
@@ -171,12 +166,7 @@ where
     let mut graph = Graph::new(json.options);
     graph.set_graph(default_label_from_json(json.value.clone())?);
 
-    for node in &json.nodes {
-        graph.set_node(node.v.clone(), default_label_from_json(node.value.clone())?);
-        if let Some(parent) = node.parent.as_deref().filter(|parent| !parent.is_empty()) {
-            graph.set_parent_ref(&node.v, parent);
-        }
-    }
+    read_nodes(&mut graph, &json.nodes, default_label_from_json)?;
 
     for edge in &json.edges {
         graph
@@ -190,6 +180,47 @@ where
     }
 
     Ok(graph)
+}
+
+fn read_nodes<N, E, G>(
+    graph: &mut Graph<N, E, G>,
+    nodes: &[GraphJsonNode],
+    read_label: impl Fn(Option<JsonValue>) -> Result<N, serde_json::Error>,
+) -> Result<(), serde_json::Error>
+where
+    N: Default + 'static,
+    E: Default + 'static,
+    G: Default,
+{
+    let mut parents = Vec::new();
+    for node in nodes {
+        graph.set_node(node.v.clone(), read_label(node.value.clone())?);
+        if graph.options().compound
+            && let Some(parent) = node.parent.as_deref().filter(|parent| !parent.is_empty())
+        {
+            graph.ensure_node_ref(parent);
+            parents.push((
+                graph.node_ix(&node.v).unwrap(),
+                graph.node_ix(parent).unwrap(),
+            ));
+        }
+    }
+
+    let parent_error = |err| {
+        graph_json_invariant_error(format!("Graph JSON read rejected parent mutation: {err}"))
+    };
+    match graph.try_set_unparented_parents_ix(&parents) {
+        Ok(_) => Ok(()),
+        Err(GraphError::ParentBatchRequiresUnparentedChild { .. }) => {
+            for (child_ix, parent_ix) in parents {
+                graph
+                    .try_set_parent_ix(child_ix, parent_ix)
+                    .map_err(parent_error)?;
+            }
+            Ok(())
+        }
+        Err(err) => Err(parent_error(err)),
+    }
 }
 
 fn graph_json_invariant_error(message: String) -> serde_json::Error {

@@ -1,8 +1,20 @@
 use super::OrderNodeRange;
+use crate::WorkError;
 use crate::graphlib::Graph;
+use crate::work::{checked_layer_count, try_vec_with_capacity};
 use rustc_hash::FxHashSet as HashSet;
 
+/// Assigns the initial order, returning an empty matrix if its rank span exceeds the layout limit.
 pub fn init_order<N, E, G>(g: &Graph<N, E, G>) -> Vec<Vec<String>>
+where
+    N: Default + OrderNodeRange + 'static,
+    E: Default + 'static,
+    G: Default,
+{
+    try_init_order(g).unwrap_or_default()
+}
+
+pub(super) fn try_init_order<N, E, G>(g: &Graph<N, E, G>) -> Result<Vec<Vec<String>>, WorkError>
 where
     N: Default + OrderNodeRange + 'static,
     E: Default + 'static,
@@ -24,11 +36,12 @@ where
         max_rank = max_rank.max(rank);
     }
 
-    if max_rank == i32::MIN {
-        return Vec::new();
+    let rank_count = checked_layer_count((i64::from(max_rank) + 1).max(0))?;
+    if rank_count == 0 {
+        return Ok(Vec::new());
     }
-
-    let mut layers: Vec<Vec<String>> = vec![Vec::new(); (max_rank + 1).max(0) as usize];
+    let mut layers: Vec<Vec<String>> = try_vec_with_capacity(rank_count)?;
+    layers.resize_with(rank_count, Vec::new);
 
     let mut ordered_vs = simple_nodes;
 
@@ -58,5 +71,5 @@ where
         }
     }
 
-    layers
+    Ok(layers)
 }

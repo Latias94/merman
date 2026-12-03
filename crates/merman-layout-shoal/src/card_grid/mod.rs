@@ -14,6 +14,9 @@ use crate::{
 
 pub(crate) const TITLE_INSET: f64 = 10.0;
 
+/// Radius for painting native card-grid routes requested with [`crate::RoutingStyle::Curved`].
+pub const CURVED_CORNER_RADIUS: f64 = 5.0;
+
 pub(crate) fn track_spacing(options: &Options) -> f64 {
     options.spacing.min_port_pitch.max(8.0)
 }

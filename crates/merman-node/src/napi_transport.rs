@@ -1,10 +1,13 @@
 use merman_bindings_core::{BindingEngine, BindingError, OperationControl};
 use napi::{
-    Env, JsString, Task,
-    bindgen_prelude::{AbortSignal, Either, PromiseRaw, ToNapiValue, TypeName},
+    Env, JsString, JsValue, Property, Status, Task, ValueType,
+    bindgen_prelude::{
+        Either, FnArgs, FromNapiValue, Function, FunctionRef, JsObjectValue, Object, PromiseRaw,
+        ToNapiValue, TypeName, Unknown, ValidateNapiValue,
+    },
 };
 use napi_derive::napi;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::wire;
 
@@ -24,29 +27,55 @@ pub struct SvgOperationFailure {
 }
 
 impl NativeEngine {
+    fn from_wire_options(options_json: &str, icon_packs_json: Option<&str>) -> napi::Result<Self> {
+        wire::create_engine_with_icon_packs(options_json, icon_packs_json)
+            .map(|engine| Self {
+                engine: Some(Arc::new(engine)),
+            })
+            .map_err(napi_binding_error)
+    }
+
     fn engine(&self) -> Result<&Arc<BindingEngine>, napi::Error> {
         self.engine
             .as_ref()
-            .ok_or_else(|| napi::Error::from_reason(wire::error_envelope(&wire::disposed_error())))
+            .ok_or_else(|| napi_binding_error(wire::disposed_error()))
     }
 
     fn admit_task<F>(
         &self,
-        signal: Option<AbortSignal>,
+        env: &Env,
+        signal: Option<Object<'_>>,
         timeout_ms: Option<u32>,
         execute: F,
     ) -> napi::Result<ExecuteTask<F>> {
         let engine = Arc::clone(self.engine()?);
         let control = wire::admitted_operation_control(timeout_ms);
         // Use cooperative cancellation so queued libuv work still computes the canonical error.
-        if let Some(signal) = signal.as_ref() {
-            let cancellation = control.clone();
-            signal.on_abort(move || cancellation.cancel());
-        }
+        let abort_cleanup = signal
+            .map(|signal| attach_abort_signal(env, signal, &control))
+            .transpose()?
+            .flatten();
         Ok(ExecuteTask {
             control,
             engine,
             execute,
+            abort_cleanup,
+        })
+    }
+
+    #[cfg(test)]
+    fn admit_task_without_signal<F>(
+        &self,
+        timeout_ms: Option<u32>,
+        execute: F,
+    ) -> napi::Result<ExecuteTask<F>> {
+        let engine = Arc::clone(self.engine()?);
+        let control = wire::admitted_operation_control(timeout_ms);
+        Ok(ExecuteTask {
+            control,
+            engine,
+            execute,
+            abort_cleanup: None,
         })
     }
 }
@@ -54,30 +83,42 @@ impl NativeEngine {
 #[napi]
 impl NativeEngine {
     #[napi(constructor)]
-    pub fn new(options_json: String, icon_packs_json: Option<String>) -> napi::Result<Self> {
-        wire::create_engine_with_icon_packs(&options_json, icon_packs_json.as_deref())
-            .map(|engine| Self {
-                engine: Some(Arc::new(engine)),
-            })
-            .map_err(|error| napi::Error::from_reason(wire::error_envelope(&error)))
+    pub fn new(
+        options_json: JsString<'_>,
+        icon_packs_json: Option<JsString<'_>>,
+    ) -> napi::Result<Self> {
+        let options_json = read_binding_options_json(options_json)?;
+        let icon_packs_json = icon_packs_json.map(read_icon_packs_json).transpose()?;
+        Self::from_wire_options(&options_json, icon_packs_json.as_deref())
     }
 
     #[napi]
     pub fn execute(
         &self,
         env: Env,
-        request_json: String,
-        signal: Option<AbortSignal>,
+        request_json: JsString<'_>,
+        signal: Option<Object<'_>>,
         timeout_ms: Option<u32>,
     ) -> napi::Result<PromiseRaw<'_, String>> {
+        self.engine()?;
+        let request_json = match read_request_json(request_json)? {
+            Ok(request_json) => request_json,
+            Err(error) => {
+                if let Some(signal) = signal.as_ref() {
+                    let _ = inspect_abort_signal(signal)?;
+                }
+                return PromiseRaw::resolve(&env, wire::error_envelope(&error));
+            }
+        };
         let task = self.admit_task(
+            &env,
             signal,
             timeout_ms,
             move |engine: &BindingEngine, control| {
                 wire::execute_wire_with_admitted_control(engine, &request_json, control, timeout_ms)
             },
         )?;
-        Ok(env.spawn(task)?.promise_object())
+        spawn_task(&env, task)
     }
 
     #[napi(js_name = "executeSvg")]
@@ -86,12 +127,13 @@ impl NativeEngine {
         env: Env,
         source: JsString<'_>,
         options_json: Option<JsString<'_>>,
-        signal: Option<AbortSignal>,
+        signal: Option<Object<'_>>,
         timeout_ms: Option<u32>,
     ) -> napi::Result<PromiseRaw<'_, Either<String, SvgOperationFailure>>> {
         self.engine()?;
         let (source, options_json) = read_svg_input(source, options_json)?;
         let task = self.admit_task(
+            &env,
             signal,
             timeout_ms,
             move |engine: &BindingEngine, control| {
@@ -104,7 +146,7 @@ impl NativeEngine {
                 )
             },
         )?;
-        Ok(env.spawn(task)?.promise_object())
+        spawn_task(&env, task)
     }
 
     #[napi(js_name = "executeSvgWithId")]
@@ -113,12 +155,13 @@ impl NativeEngine {
         env: Env,
         source: JsString<'_>,
         diagram_id: JsString<'_>,
-        signal: Option<AbortSignal>,
+        signal: Option<Object<'_>>,
         timeout_ms: Option<u32>,
     ) -> napi::Result<PromiseRaw<'_, Either<String, SvgOperationFailure>>> {
         self.engine()?;
         let (source, diagram_id) = read_svg_id_input(source, diagram_id)?;
         let task = self.admit_task(
+            &env,
             signal,
             timeout_ms,
             move |engine: &BindingEngine, control| {
@@ -131,30 +174,35 @@ impl NativeEngine {
                 )
             },
         )?;
-        Ok(env.spawn(task)?.promise_object())
+        spawn_task(&env, task)
     }
 
     #[napi(js_name = "runtimeCatalogJson")]
     pub fn runtime_catalog_json(&self) -> napi::Result<String> {
         self.engine()?;
-        wire::runtime_catalog_wire()
-            .map_err(|error| napi::Error::from_reason(wire::error_envelope(&error)))
+        wire::runtime_catalog_wire().map_err(napi_binding_error)
     }
 
     #[napi(js_name = "metadataJson")]
-    pub fn metadata_json(&self, id: String) -> napi::Result<String> {
-        wire::metadata_wire_for_engine(self.engine()?.as_ref(), &id)
-            .map_err(|error| napi::Error::from_reason(wire::error_envelope(&error)))
+    pub fn metadata_json(&self, id: JsString<'_>) -> napi::Result<String> {
+        let engine = self.engine()?;
+        let id = read_metadata_id(id)?;
+        wire::metadata_wire_for_engine(engine.as_ref(), &id).map_err(napi_binding_error)
     }
 
     #[napi(js_name = "executeSync")]
     pub fn execute_sync(
         &self,
-        request_json: String,
+        request_json: JsString<'_>,
         timeout_ms: Option<u32>,
     ) -> napi::Result<String> {
+        let engine = self.engine()?;
+        let request_json = match read_request_json(request_json)? {
+            Ok(request_json) => request_json,
+            Err(error) => return Ok(wire::error_envelope(&error)),
+        };
         Ok(wire::execute_wire_with_admitted_control(
-            self.engine()?.as_ref(),
+            engine.as_ref(),
             &request_json,
             wire::admitted_operation_control(timeout_ms),
             timeout_ms,
@@ -203,10 +251,184 @@ impl NativeEngine {
     }
 }
 
+type AbortListenerFn<'env> = Function<'env, (), ()>;
+type AddEventListenerFn<'env> =
+    Function<'env, FnArgs<(&'static str, AbortListenerFn<'env>, Object<'env>)>, Unknown<'env>>;
+type RemoveEventListenerFn<'env> =
+    Function<'env, FnArgs<(&'static str, AbortListenerFn<'env>)>, Unknown<'env>>;
+type BindRemoveEventListenerFn<'env> = Function<
+    'env,
+    FnArgs<(Object<'env>, &'static str, AbortListenerFn<'env>)>,
+    Function<'env, (), Unknown<'static>>,
+>;
+
+struct InspectedAbortSignal<'env> {
+    aborted: bool,
+    add_event_listener: AddEventListenerFn<'env>,
+    remove_event_listener: RemoveEventListenerFn<'env>,
+}
+
+struct AbortListenerCleanup {
+    detach: FunctionRef<(), Unknown<'static>>,
+}
+
+impl AbortListenerCleanup {
+    fn detach(self, env: &Env) {
+        if let Ok(detach_fn) = self.detach.borrow_back(env) {
+            let _ = detach_fn.call(());
+        }
+        // `self.detach` drops on the owning JS thread and deletes its `napi_ref`.
+    }
+}
+
+type AbortCleanupSlot = Arc<Mutex<Option<AbortListenerCleanup>>>;
+
+fn detach_abort_cleanup(env: &Env, slot: Option<&AbortCleanupSlot>) {
+    let Some(slot) = slot else {
+        return;
+    };
+    let cleanup = slot
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
+    if let Some(cleanup) = cleanup {
+        cleanup.detach(env);
+    }
+}
+
+fn inspect_abort_signal<'env>(signal: &Object<'env>) -> napi::Result<InspectedAbortSignal<'env>> {
+    let add_event_listener = get_abort_signal_property(signal, "addEventListener")?;
+    let remove_event_listener = get_abort_signal_property(signal, "removeEventListener")?;
+    let aborted = get_abort_signal_property(signal, "aborted")?;
+    Ok(InspectedAbortSignal {
+        aborted,
+        add_event_listener,
+        remove_event_listener,
+    })
+}
+
+fn get_abort_signal_property<T>(signal: &Object<'_>, name: &str) -> napi::Result<T>
+where
+    T: FromNapiValue + ValidateNapiValue,
+{
+    signal.get_named_property::<T>(name).map_err(|error| {
+        if error.status == Status::PendingException {
+            error
+        } else {
+            napi::Error::new(
+                Status::InvalidArg,
+                format!("Value is not an AbortSignal (invalid `{name}` property)"),
+            )
+        }
+    })
+}
+
+fn attach_abort_signal(
+    env: &Env,
+    signal: Object<'_>,
+    control: &OperationControl,
+) -> napi::Result<Option<AbortCleanupSlot>> {
+    let inspected = inspect_abort_signal(&signal)?;
+    if inspected.aborted {
+        control.cancel();
+        return Ok(None);
+    }
+
+    let cancellation = control.clone();
+    let listener: AbortListenerFn<'_> =
+        env.create_function_from_closure("mermanAbort", move |_ctx| {
+            cancellation.cancel();
+            Ok(())
+        })?;
+    let bind: BindRemoveEventListenerFn<'_> = inspected
+        .remove_event_listener
+        .get_named_property("bind")
+        .map_err(|error| {
+            if error.status == Status::PendingException {
+                error
+            } else {
+                napi::Error::new(
+                    Status::InvalidArg,
+                    "Value is not an AbortSignal (invalid `removeEventListener.bind` property)",
+                )
+            }
+        })?;
+    let detach_fn = bind.apply(
+        inspected.remove_event_listener,
+        (signal, "abort", listener).into(),
+    )?;
+    if detach_fn.to_unknown().get_type()? != ValueType::Function {
+        return Err(napi::Error::new(
+            Status::InvalidArg,
+            "Value is not an AbortSignal (`removeEventListener.bind` did not return a function)",
+        ));
+    }
+    let cleanup = AbortListenerCleanup {
+        detach: detach_fn.create_ref()?,
+    };
+
+    let mut options = Object::new(env)?;
+    // Define own properties directly so polluted `Object.prototype` accessors or defaults
+    // (`once`, `capture`, `passive`, `signal`) cannot hijack or suppress listener registration.
+    options.define_properties(&[
+        Property::new()
+            .with_utf8_name("once")?
+            .with_napi_value(env, true)?,
+        Property::new()
+            .with_utf8_name("capture")?
+            .with_napi_value(env, false)?,
+        Property::new()
+            .with_utf8_name("passive")?
+            .with_napi_value(env, false)?,
+        Property::new()
+            .with_utf8_name("signal")?
+            .with_napi_value(env, ())?,
+    ])?;
+    inspected
+        .add_event_listener
+        .apply(signal, ("abort", listener, options).into())?;
+
+    // Close the listener-registration race for custom or re-entrant signals that flip `aborted`
+    // while attaching the listener without invoking it.
+    match get_abort_signal_property::<bool>(&signal, "aborted") {
+        Ok(true) => {
+            control.cancel();
+            cleanup.detach(env);
+            Ok(None)
+        }
+        Ok(false) => Ok(Some(Arc::new(Mutex::new(Some(cleanup))))),
+        Err(error) => {
+            // Calling JS via `cleanup.detach` while a JS exception is pending fails or clears the
+            // original exception; skip detach on `PendingException` while `cleanup`'s `FunctionRef`
+            // still drops safely on the owning JS thread.
+            if error.status != Status::PendingException {
+                cleanup.detach(env);
+            }
+            Err(error)
+        }
+    }
+}
+
+fn spawn_task<'env, F, T>(env: &Env, task: ExecuteTask<F>) -> napi::Result<PromiseRaw<'env, T>>
+where
+    F: Fn(&BindingEngine, OperationControl) -> T + Send + 'static,
+    T: ToNapiValue + TypeName + Send + 'static,
+{
+    let abort_cleanup = task.abort_cleanup.clone();
+    match env.spawn(task) {
+        Ok(work) => Ok(work.promise_object()),
+        Err(error) => {
+            detach_abort_cleanup(env, abort_cleanup.as_ref());
+            Err(error)
+        }
+    }
+}
+
 struct ExecuteTask<F> {
     control: OperationControl,
     engine: Arc<BindingEngine>,
     execute: F,
+    abort_cleanup: Option<AbortCleanupSlot>,
 }
 
 impl<F, T> Task for ExecuteTask<F>
@@ -221,9 +443,140 @@ where
         Ok((self.execute)(self.engine.as_ref(), self.control.clone()))
     }
 
-    fn resolve(&mut self, _env: Env, output: Self::Output) -> napi::Result<Self::JsValue> {
+    fn resolve(&mut self, env: Env, output: Self::Output) -> napi::Result<Self::JsValue> {
+        detach_abort_cleanup(&env, self.abort_cleanup.as_ref());
         Ok(output)
     }
+
+    fn reject(&mut self, env: Env, err: napi::Error) -> napi::Result<Self::JsValue> {
+        detach_abort_cleanup(&env, self.abort_cleanup.as_ref());
+        Err(err)
+    }
+
+    fn finally(self, env: Env) -> napi::Result<()> {
+        detach_abort_cleanup(&env, self.abort_cleanup.as_ref());
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BoundedStringRejection {
+    LimitExceeded { bytes: usize, limit: usize },
+    IsolatedSurrogate,
+}
+
+fn check_utf16_byte_budget<E>(
+    utf16_units: usize,
+    limit: usize,
+    utf8_len: impl FnOnce() -> Result<usize, E>,
+) -> Result<Result<(), BoundedStringRejection>, E> {
+    // UTF-8 uses between one and three bytes per UTF-16 unit in aggregate, including
+    // replacement scalars. Query the exact size only when the bounds straddle the cap.
+    if utf16_units > limit / 3 {
+        let bytes = if utf16_units > limit {
+            // This lower bound is enough to trigger the limit error without scanning UTF-8 length.
+            utf16_units
+        } else {
+            utf8_len()?
+        };
+        if bytes > limit {
+            return Ok(Err(BoundedStringRejection::LimitExceeded { bytes, limit }));
+        }
+    }
+    Ok(Ok(()))
+}
+
+fn read_bounded_js_string(
+    value: JsString<'_>,
+    limit: usize,
+) -> napi::Result<Result<String, BoundedStringRejection>> {
+    let units = value.utf16_len()?;
+    if let Err(rejection) = check_utf16_byte_budget(units, limit, || value.utf8_len())? {
+        return Ok(Err(rejection));
+    }
+    // UTF-8 conversion in N-API can replace lone UTF-16 surrogates. Decode those units strictly,
+    // including for callers invoking the private addon without going through the facade.
+    match value.into_utf16()?.as_str() {
+        Ok(text) => Ok(Ok(text)),
+        Err(_) => Ok(Err(BoundedStringRejection::IsolatedSurrogate)),
+    }
+}
+
+fn map_field_options_rejection(field: &str, rejection: BoundedStringRejection) -> BindingError {
+    match rejection {
+        BoundedStringRejection::LimitExceeded { bytes, limit } => {
+            wire::caller_options_error(match wire::ensure_field_bytes(bytes, field, limit) {
+                Err(message) => message,
+                Ok(()) => format!("{field} exceeds the {limit}-byte field limit"),
+            })
+        }
+        BoundedStringRejection::IsolatedSurrogate => {
+            wire::caller_options_error(format!("{field} contains an isolated UTF-16 surrogate"))
+        }
+    }
+}
+
+fn map_request_document_rejection(rejection: BoundedStringRejection) -> BindingError {
+    match rejection {
+        BoundedStringRejection::LimitExceeded { bytes, limit } => wire::caller_options_error(
+            match wire::validate_document_bytes(bytes, "operation request", limit) {
+                Err(message) => message,
+                Ok(()) => format!("operation request exceeds the {limit}-byte wire limit"),
+            },
+        ),
+        BoundedStringRejection::IsolatedSurrogate => wire::caller_options_error(
+            "operation request contains an isolated UTF-16 surrogate".to_owned(),
+        ),
+    }
+}
+
+fn map_metadata_id_rejection(rejection: BoundedStringRejection) -> BindingError {
+    match rejection {
+        BoundedStringRejection::LimitExceeded { bytes, limit } => wire::caller_argument_error(
+            match wire::ensure_field_bytes(bytes, "metadata id", limit) {
+                Err(message) => message,
+                Ok(()) => format!("metadata id exceeds the {limit}-byte field limit"),
+            },
+        ),
+        BoundedStringRejection::IsolatedSurrogate => wire::caller_argument_error(
+            "metadata id contains an isolated UTF-16 surrogate".to_owned(),
+        ),
+    }
+}
+
+fn map_icon_packs_rejection(rejection: BoundedStringRejection) -> BindingError {
+    match rejection {
+        BoundedStringRejection::LimitExceeded { .. } => wire::icon_packs_envelope_limit_error(),
+        BoundedStringRejection::IsolatedSurrogate => BindingError::invalid_argument(
+            "icon pack JSON envelope contains an isolated UTF-16 surrogate",
+        ),
+    }
+}
+
+fn read_binding_options_json(value: JsString<'_>) -> napi::Result<String> {
+    let limit = wire::binding_options_max_bytes();
+    read_bounded_js_string(value, limit)?
+        .map_err(|rejection| map_field_options_rejection("binding options", rejection))
+        .map_err(napi_binding_error)
+}
+
+fn read_icon_packs_json(value: JsString<'_>) -> napi::Result<String> {
+    let limit = wire::icon_packs_envelope_max_bytes();
+    read_bounded_js_string(value, limit)?
+        .map_err(map_icon_packs_rejection)
+        .map_err(napi_binding_error)
+}
+
+fn read_request_json(value: JsString<'_>) -> napi::Result<Result<String, BindingError>> {
+    let limit = wire::operation_request_max_bytes();
+    Ok(read_bounded_js_string(value, limit)?.map_err(map_request_document_rejection))
+}
+
+fn read_metadata_id(value: JsString<'_>) -> napi::Result<String> {
+    let limit = wire::metadata_id_max_bytes();
+    read_bounded_js_string(value, limit)?
+        .map_err(map_metadata_id_rejection)
+        .map_err(napi_binding_error)
 }
 
 fn read_svg_input(
@@ -249,27 +602,9 @@ fn read_svg_id_input(
 }
 
 fn read_svg_text(value: JsString<'_>, field: &str, limit: usize) -> napi::Result<String> {
-    // UTF-8 uses between one and three bytes per UTF-16 unit in aggregate, including
-    // replacement scalars. Query the exact size only when the bounds straddle the cap.
-    let units = value.utf16_len()?;
-    if units > limit / 3 {
-        let bytes = if units > limit {
-            // This lower bound is enough to trigger the field limit error.
-            units
-        } else {
-            value.utf8_len()?
-        };
-        wire::ensure_field_bytes(bytes, field, limit)
-            .map_err(wire::caller_options_error)
-            .map_err(napi_binding_error)?;
-    }
-    // UTF-8 conversion in N-API can replace lone UTF-16 surrogates. Decode those units strictly,
-    // including for callers invoking the private addon without going through the facade.
-    value.into_utf16()?.as_str().map_err(|_| {
-        napi_binding_error(wire::caller_options_error(format!(
-            "{field} contains an isolated UTF-16 surrogate"
-        )))
-    })
+    read_bounded_js_string(value, limit)?
+        .map_err(|rejection| map_field_options_rejection(field, rejection))
+        .map_err(napi_binding_error)
 }
 
 fn napi_binding_error(error: BindingError) -> napi::Error {
@@ -300,20 +635,28 @@ fn execute_direct_svg(
 #[napi(js_name = "transportIdentityJson")]
 #[allow(dead_code)] // The N-API registration consumes this private-module export at load time.
 pub fn transport_identity_json() -> napi::Result<String> {
-    wire::transport_identity_wire(wire::NodeTransportKind::Napi)
-        .map_err(|error| napi::Error::from_reason(wire::error_envelope(&error)))
+    wire::transport_identity_wire(wire::NodeTransportKind::Napi).map_err(napi_binding_error)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BindingEngine, NativeEngine, wire::execute_wire_with_admitted_control};
+    use super::{
+        BindingEngine, BoundedStringRejection, NativeEngine, check_utf16_byte_budget,
+        map_field_options_rejection, map_icon_packs_rejection, map_metadata_id_rejection,
+        map_request_document_rejection,
+        wire::{
+            self, binding_options_max_bytes, execute_wire_with_admitted_control,
+            icon_packs_envelope_max_bytes, metadata_id_max_bytes, operation_request_max_bytes,
+        },
+    };
+    use merman_bindings_core::BindingStatus;
     #[cfg(feature = "diagram-flowchart")]
     use napi::Task;
     use std::sync::Arc;
 
     #[test]
     fn async_tasks_share_the_retained_engine_until_their_final_release() {
-        let mut engine = NativeEngine::new(String::new(), None).expect("construct NativeEngine");
+        let mut engine = NativeEngine::from_wire_options("", None).expect("construct NativeEngine");
         let retained = Arc::downgrade(engine.engine().unwrap());
         assert_eq!(retained.strong_count(), 1);
         let request =
@@ -321,7 +664,7 @@ mod tests {
         let execute = |engine: &BindingEngine, control| {
             execute_wire_with_admitted_control(engine, request, control, None)
         };
-        let admit = || engine.admit_task(None, None, execute);
+        let admit = || engine.admit_task_without_signal(None, execute);
         let first = admit().unwrap();
         let second = admit().unwrap();
         assert_eq!(retained.strong_count(), 3);
@@ -329,7 +672,7 @@ mod tests {
         assert!(Arc::ptr_eq(&second.engine, &first.engine));
 
         engine.dispose();
-        assert!(engine.admit_task(None, None, execute).is_err());
+        assert!(engine.admit_task_without_signal(None, execute).is_err());
         assert_eq!(retained.strong_count(), 2);
         drop(first);
         assert_eq!(retained.strong_count(), 1);
@@ -340,11 +683,11 @@ mod tests {
     #[cfg(feature = "diagram-flowchart")]
     #[test]
     fn accepted_tasks_compute_after_dispose_with_independent_controls() {
-        let mut engine = NativeEngine::new(String::new(), None).expect("construct NativeEngine");
+        let mut engine = NativeEngine::from_wire_options("", None).expect("construct NativeEngine");
         let request =
             r#"{"operation_id":"semantic-json","source":"flowchart TD\nA --> B","uri":null}"#;
         let admit = || {
-            engine.admit_task(None, None, |engine: &BindingEngine, control| {
+            engine.admit_task_without_signal(None, |engine: &BindingEngine, control| {
                 execute_wire_with_admitted_control(engine, request, control, None)
             })
         };
@@ -368,7 +711,7 @@ mod tests {
 
     #[test]
     fn dispose_is_idempotent_and_removes_the_engine() {
-        let mut engine = NativeEngine::new(String::new(), None).expect("construct NativeEngine");
+        let mut engine = NativeEngine::from_wire_options("", None).expect("construct NativeEngine");
         engine.dispose();
         engine.dispose();
         assert!(engine.engine.is_none());
@@ -379,6 +722,163 @@ mod tests {
         assert_eq!(
             payload["error"]["message"],
             "Node transport engine has been disposed"
+        );
+    }
+
+    #[test]
+    fn utf16_byte_budget_short_circuits_below_third_and_above_limit() {
+        let limit = 128;
+
+        // Units <= limit / 3 cannot exceed `limit` even at 3 UTF-8 bytes per unit.
+        assert_eq!(
+            check_utf16_byte_budget::<()>(limit / 3, limit, || {
+                panic!("utf8_len must not be queried below limit / 3")
+            }),
+            Ok(Ok(()))
+        );
+
+        // Units > limit always exceed `limit` even for ASCII, avoiding UTF-8 length scans.
+        assert_eq!(
+            check_utf16_byte_budget::<()>(limit + 1, limit, || {
+                panic!("utf8_len must not be queried above limit")
+            }),
+            Ok(Err(BoundedStringRejection::LimitExceeded {
+                bytes: limit + 1,
+                limit,
+            }))
+        );
+
+        // Units in (limit / 3, limit] consult exact UTF-8 byte length.
+        assert_eq!(
+            check_utf16_byte_budget::<()>(limit / 3 + 1, limit, || Ok(limit)),
+            Ok(Ok(()))
+        );
+        assert_eq!(
+            check_utf16_byte_budget::<()>(limit / 3 + 1, limit, || Ok(limit + 1)),
+            Ok(Err(BoundedStringRejection::LimitExceeded {
+                bytes: limit + 1,
+                limit,
+            }))
+        );
+
+        // Huge untrusted string lengths (e.g., 512 MiB) reject in O(1) without scanning.
+        let huge_units = 512 * 1024 * 1024;
+        for cap in [
+            binding_options_max_bytes(),
+            operation_request_max_bytes(),
+            metadata_id_max_bytes(),
+            icon_packs_envelope_max_bytes(),
+        ] {
+            assert_eq!(
+                check_utf16_byte_budget::<()>(huge_units, cap, || {
+                    panic!("utf8_len must not be queried for huge input")
+                }),
+                Ok(Err(BoundedStringRejection::LimitExceeded {
+                    bytes: huge_units,
+                    limit: cap,
+                }))
+            );
+        }
+    }
+
+    #[test]
+    fn bounded_js_string_rejections_preserve_wire_error_contracts() {
+        let options_limit = binding_options_max_bytes();
+        let options_over = map_field_options_rejection(
+            "binding options",
+            BoundedStringRejection::LimitExceeded {
+                bytes: options_limit + 1,
+                limit: options_limit,
+            },
+        );
+        assert_eq!(options_over.status(), BindingStatus::OptionsJsonError);
+        assert_eq!(
+            options_over.message(),
+            format!(
+                "invalid Node transport JSON: binding options exceeds the {options_limit}-byte field limit"
+            ),
+        );
+        let options_surrogate = map_field_options_rejection(
+            "binding options",
+            BoundedStringRejection::IsolatedSurrogate,
+        );
+        assert_eq!(options_surrogate.status(), BindingStatus::OptionsJsonError);
+        assert!(
+            options_surrogate
+                .message()
+                .contains("isolated UTF-16 surrogate")
+        );
+
+        let request_limit = operation_request_max_bytes();
+        let request_over = map_request_document_rejection(BoundedStringRejection::LimitExceeded {
+            bytes: request_limit + 1,
+            limit: request_limit,
+        });
+        assert_eq!(request_over.status(), BindingStatus::OptionsJsonError);
+        assert_eq!(
+            request_over.message(),
+            format!(
+                "invalid Node transport JSON: operation request exceeds the {request_limit}-byte wire limit"
+            ),
+        );
+        let request_envelope: serde_json::Value =
+            serde_json::from_str(&wire::error_envelope(&request_over)).expect("wire envelope");
+        assert_eq!(request_envelope["ok"], false);
+        assert_eq!(
+            request_envelope["error"]["code_name"],
+            "MERMAN_OPTIONS_JSON_ERROR"
+        );
+        let request_surrogate =
+            map_request_document_rejection(BoundedStringRejection::IsolatedSurrogate);
+        assert_eq!(request_surrogate.status(), BindingStatus::OptionsJsonError);
+        assert!(
+            request_surrogate
+                .message()
+                .contains("isolated UTF-16 surrogate")
+        );
+
+        let metadata_limit = metadata_id_max_bytes();
+        let metadata_over = map_metadata_id_rejection(BoundedStringRejection::LimitExceeded {
+            bytes: metadata_limit + 1,
+            limit: metadata_limit,
+        });
+        assert_eq!(metadata_over.status(), BindingStatus::InvalidArgument);
+        assert_eq!(
+            metadata_over.message(),
+            format!(
+                "invalid Node transport field: metadata id exceeds the {metadata_limit}-byte field limit"
+            ),
+        );
+        let metadata_surrogate =
+            map_metadata_id_rejection(BoundedStringRejection::IsolatedSurrogate);
+        assert_eq!(metadata_surrogate.status(), BindingStatus::InvalidArgument);
+        assert!(
+            metadata_surrogate
+                .message()
+                .contains("isolated UTF-16 surrogate")
+        );
+
+        let icon_packs_limit = icon_packs_envelope_max_bytes();
+        assert_eq!(icon_packs_limit, 201_333_282);
+        let icon_packs_over = map_icon_packs_rejection(BoundedStringRejection::LimitExceeded {
+            bytes: icon_packs_limit + 1,
+            limit: icon_packs_limit,
+        });
+        assert_eq!(icon_packs_over.status(), BindingStatus::InvalidArgument);
+        assert_eq!(
+            icon_packs_over.message(),
+            "icon pack JSON envelope exceeds the capacity derived from fixed registry limits",
+        );
+        let icon_packs_surrogate =
+            map_icon_packs_rejection(BoundedStringRejection::IsolatedSurrogate);
+        assert_eq!(
+            icon_packs_surrogate.status(),
+            BindingStatus::InvalidArgument
+        );
+        assert!(
+            icon_packs_surrogate
+                .message()
+                .contains("isolated UTF-16 surrogate")
         );
     }
 }
