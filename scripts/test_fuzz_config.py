@@ -187,18 +187,19 @@ class FuzzConfigTests(unittest.TestCase):
         self.assertIn("${inputs[@]}", regression_step)
         self.assertIn("profile != 'regression'", randomized_step)
 
-    def test_concurrency_keeps_discovery_runs_outside_push_cancellation(self) -> None:
+    def test_concurrency_scopes_prs_pushes_and_discovery_runs(self) -> None:
         text = FUZZ_WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn(
-            "group: fuzz-${{ github.workflow }}-${{ github.event_name }}-",
-            text,
+        concurrency = text.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
+        group, cancel = concurrency.rsplit("\n  cancel-in-progress: ", 1)
+        group = group.removeprefix("  group: >-\n")
+        self.assertEqual(
+            " ".join(group.split()),
+            "fuzz-${{ github.workflow }}-${{ github.event_name }}-${{ "
+            "github.event_name == 'push' && github.sha || "
+            "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.run_id || "
+            "github.ref }}",
         )
-        self.assertIn("github.event.pull_request.number", text)
-        self.assertIn("github.run_id", text)
-        self.assertIn(
-            "cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}",
-            text,
-        )
+        self.assertEqual(cancel, "${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}")
 
     def test_manual_inputs_are_enumerated_and_never_interpolated_into_shell(self) -> None:
         targets = list(fuzz_bins())

@@ -9,6 +9,7 @@ use merman_model::families::git_graph::{GitGraphCommit, GitGraphDiagramModel};
 use merman_render_core::{
     Bounds, Error, Result,
     config::{ConfigLookup, config_bool as cfg_bool, config_f64 as cfg_f64},
+    resources::OperationWorkMeter,
     text::{TextMeasurer, TextStyle, trim_ecmascript_whitespace, trim_start_ecmascript_whitespace},
 };
 
@@ -71,6 +72,7 @@ pub(super) fn gitgraph_lr_branch_spine_y(branch_pos: f64, use_redux_geometry: bo
 }
 
 type CommitPosition = Point2D<f64>;
+type BranchSequences<'a> = HashMap<&'a str, Vec<i64>>;
 
 fn find_closest_parent<'a>(
     parents: &'a [String],
@@ -155,9 +157,13 @@ fn should_reroute_arrow(
     commit_b: &GitGraphCommit,
     p1: CommitPosition,
     p2: CommitPosition,
-    all_commits: &HashMap<&str, &GitGraphCommit>,
+    branch_sequences: &BranchSequences<'_>,
     dir: &str,
-) -> bool {
+    work_meter: &OperationWorkMeter,
+) -> Result<bool> {
+    if commit_b.seq <= commit_a.seq.saturating_add(1) {
+        return Ok(false);
+    }
     let commit_b_is_furthest = if dir == "TB" || dir == "BT" {
         p1.x < p2.x
     } else {
@@ -169,29 +175,52 @@ fn should_reroute_arrow(
         commit_a.branch.as_str()
     };
 
-    all_commits.values().any(|commit_x| {
-        commit_x.branch == branch_to_get_curve
-            && commit_x.seq > commit_a.seq
-            && commit_x.seq < commit_b.seq
-    })
+    let Some(sequences) = branch_sequences.get(branch_to_get_curve) else {
+        return Ok(false);
+    };
+    work_meter.charge(sequences.len().next_power_of_two().trailing_zeros() as usize + 1)?;
+    let first = sequences.partition_point(|&seq| seq <= commit_a.seq);
+    Ok(sequences.get(first).is_some_and(|&seq| seq < commit_b.seq))
 }
 
-fn find_lane(y1: f64, y2: f64, lanes: &mut Vec<f64>, depth: usize) -> f64 {
+const ROUTING_WORK_BATCH: usize = 64;
+
+fn routing_any<T>(
+    items: &[T],
+    work_meter: &OperationWorkMeter,
+    mut predicate: impl FnMut(&T) -> bool,
+) -> Result<bool> {
+    for batch in items.chunks(ROUTING_WORK_BATCH) {
+        work_meter.charge(batch.len())?;
+        if batch.iter().any(&mut predicate) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn find_lane(
+    y1: f64,
+    y2: f64,
+    lanes: &mut Vec<f64>,
+    depth: usize,
+    work_meter: &OperationWorkMeter,
+) -> Result<f64> {
     let candidate = y1 + (y1 - y2).abs() / 2.0;
     if depth > 5 {
-        return candidate;
+        return Ok(candidate);
     }
 
-    let ok = lanes
-        .iter()
-        .all(|lane| (lane - candidate).abs() >= ARROW_LANE_GAP);
-    if ok {
+    if !routing_any(lanes, work_meter, |lane| {
+        let clear = (lane - candidate).abs() >= ARROW_LANE_GAP;
+        !clear
+    })? {
         lanes.push(candidate);
-        return candidate;
+        return Ok(candidate);
     }
 
     let diff = (y1 - y2).abs();
-    find_lane(y1, y2 - diff / 5.0, lanes, depth + 1)
+    find_lane(y1, y2 - diff / 5.0, lanes, depth + 1, work_meter)
 }
 
 struct ArrowRouting<'a> {
@@ -200,6 +229,7 @@ struct ArrowRouting<'a> {
     vertical_tags: Vec<Box2D<f64>>,
     direction: &'a str,
     typography: &'a GitGraphTypographyThemePlan,
+    work_meter: &'a OperationWorkMeter,
 }
 
 fn nearest_free_lane(
@@ -207,11 +237,20 @@ fn nearest_free_lane(
     min_x: f64,
     max_x: f64,
     blocked: &mut [(f64, f64)],
-) -> Option<f64> {
+    work_meter: &OperationWorkMeter,
+) -> Result<Option<f64>> {
+    let sort_work = blocked
+        .len()
+        .checked_mul((usize::BITS - blocked.len().saturating_sub(1).leading_zeros()) as usize)
+        .ok_or_else(|| work_meter.arithmetic_overflow())?;
+    work_meter.charge(sort_work)?;
     blocked.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     let mut best: Option<f64> = None;
     let mut start = min_x;
-    for (lo, hi) in blocked.iter().copied().chain([(max_x, max_x)]) {
+    for (index, (lo, hi)) in blocked.iter().copied().chain([(max_x, max_x)]).enumerate() {
+        if index % ROUTING_WORK_BATCH == 0 {
+            work_meter.charge((blocked.len() - index + 1).min(ROUTING_WORK_BATCH))?;
+        }
         let end = lo.min(max_x);
         if start <= end {
             let lane = preferred.clamp(start, end);
@@ -224,14 +263,15 @@ fn nearest_free_lane(
             break;
         }
     }
-    best
+    Ok(best)
 }
 
 fn native_vertical_bypass_lane(
     p1: CommitPosition,
     p2: CommitPosition,
     routing: &mut ArrowRouting<'_>,
-) -> f64 {
+) -> Result<f64> {
+    let work_meter = routing.work_meter;
     let (left, right) = if p1.x < p2.x { (p1, p2) } else { (p2, p1) };
     let top = left.y.min(right.y);
     let bottom = left.y.max(right.y);
@@ -239,43 +279,56 @@ fn native_vertical_bypass_lane(
     let mut min_x = left.x + ARROW_LANE_GAP;
     let mut max_x = right.x - ARROW_LANE_GAP;
     let mut blocked = Vec::new();
-    for tag in &routing.vertical_tags {
-        if tag.max.x <= left.x || tag.min.x >= right.x || tag.max.y <= top || tag.min.y >= bottom {
-            continue;
+    for batch in routing.vertical_tags.chunks(ROUTING_WORK_BATCH) {
+        work_meter.charge(batch.len())?;
+        for tag in batch {
+            if tag.max.x <= left.x
+                || tag.min.x >= right.x
+                || tag.max.y <= top
+                || tag.min.y >= bottom
+            {
+                continue;
+            }
+            // An obstacle on an endpoint row also limits that horizontal leg.
+            if tag.min.y < left.y && left.y < tag.max.y {
+                max_x = max_x.min(tag.min.x);
+            }
+            if tag.min.y < right.y && right.y < tag.max.y {
+                min_x = min_x.max(tag.max.x);
+            }
+            blocked.push((tag.min.x - bend, tag.max.x + bend));
         }
-        // An obstacle on an endpoint row also limits that horizontal leg.
-        if tag.min.y < left.y && left.y < tag.max.y {
-            max_x = max_x.min(tag.min.x);
-        }
-        if tag.min.y < right.y && right.y < tag.max.y {
-            min_x = min_x.max(tag.max.x);
-        }
-        blocked.push((tag.min.x - bend, tag.max.x + bend));
     }
 
     if blocked.is_empty() {
-        return find_lane(left.x, right.x, &mut routing.lanes, 0);
+        return find_lane(left.x, right.x, &mut routing.lanes, 0, work_meter);
     }
 
     let preferred = left.x.midpoint(right.x);
     let occupied = |axis: &f64| (axis - ARROW_LANE_GAP, axis + ARROW_LANE_GAP);
     let (branches, bypasses) = routing.lanes.split_at(routing.branch_lane_count);
-    blocked.extend(branches.iter().map(occupied));
-    let Some(clear_lane) = nearest_free_lane(preferred, min_x, max_x, &mut blocked) else {
-        return find_lane(left.x, right.x, &mut routing.lanes, 0);
+    for batch in branches.chunks(ROUTING_WORK_BATCH) {
+        work_meter.charge(batch.len())?;
+        blocked.extend(batch.iter().map(occupied));
+    }
+    let Some(clear_lane) = nearest_free_lane(preferred, min_x, max_x, &mut blocked, work_meter)?
+    else {
+        return find_lane(left.x, right.x, &mut routing.lanes, 0, work_meter);
     };
     // In a crowded gap, sharing a bypass lane keeps the tag and branch axes clear.
-    let lane = if bypasses
-        .iter()
-        .any(|axis| (axis - clear_lane).abs() < ARROW_LANE_GAP)
-    {
-        blocked.extend(bypasses.iter().map(occupied));
-        nearest_free_lane(preferred, min_x, max_x, &mut blocked).unwrap_or(clear_lane)
+    let lane = if routing_any(bypasses, work_meter, |axis| {
+        (axis - clear_lane).abs() < ARROW_LANE_GAP
+    })? {
+        for batch in bypasses.chunks(ROUTING_WORK_BATCH) {
+            work_meter.charge(batch.len())?;
+            blocked.extend(batch.iter().map(occupied));
+        }
+        nearest_free_lane(preferred, min_x, max_x, &mut blocked, work_meter)?.unwrap_or(clear_lane)
     } else {
         clear_lane
     };
     routing.lanes.push(lane);
-    lane
+    Ok(lane)
 }
 
 fn native_lr_tag_lead(native: &GitGraphNativeStyle, size: GitGraphTagSize) -> f64 {
@@ -290,19 +343,25 @@ fn native_arrow_path(
     lead: f64,
     vertical: bool,
     routing: &mut ArrowRouting<'_>,
-) -> String {
+) -> Result<String> {
     if p1.x == p2.x || p1.y == p2.y {
-        return format!("M {} {} L {} {}", p1.x, p1.y, p2.x, p2.y);
+        return Ok(format!("M {} {} L {} {}", p1.x, p1.y, p2.x, p2.y));
     }
 
     let entry_x = p2.x - lead;
     let points = if bypass {
         // Occupancy is a branch-axis coordinate in every orientation.
         if vertical {
-            let lane = native_vertical_bypass_lane(p1, p2, routing);
+            let lane = native_vertical_bypass_lane(p1, p2, routing)?;
             [p1, point2(lane, p1.y), point2(lane, p2.y), p2, p2]
         } else {
-            let lane = find_lane(p1.y.min(p2.y), p1.y.max(p2.y), &mut routing.lanes, 0);
+            let lane = find_lane(
+                p1.y.min(p2.y),
+                p1.y.max(p2.y),
+                &mut routing.lanes,
+                0,
+                routing.work_meter,
+            )?;
             [
                 p1,
                 point2(p1.x, lane),
@@ -351,21 +410,34 @@ fn native_arrow_path(
         );
     }
     let _ = write!(d, " L {} {}", p2.x, p2.y);
-    d
+    Ok(d)
 }
 
 fn draw_arrow(
     commit_a: &GitGraphCommit,
     commit_b: &GitGraphCommit,
-    all_commits: &HashMap<&str, &GitGraphCommit>,
+    branch_sequences: &BranchSequences<'_>,
     commit_pos: &HashMap<&str, CommitPosition>,
     branch_index: &HashMap<&str, usize>,
     routing: &mut ArrowRouting<'_>,
-) -> Option<GitGraphArrowLayout> {
+    tag_lead: f64,
+) -> Result<Option<GitGraphArrowLayout>> {
     let dir = routing.direction;
-    let p1 = *commit_pos.get(commit_a.id.as_str())?;
-    let p2 = *commit_pos.get(commit_b.id.as_str())?;
-    let arrow_needs_rerouting = should_reroute_arrow(commit_a, commit_b, p1, p2, all_commits, dir);
+    let (Some(&p1), Some(&p2)) = (
+        commit_pos.get(commit_a.id.as_str()),
+        commit_pos.get(commit_b.id.as_str()),
+    ) else {
+        return Ok(None);
+    };
+    let arrow_needs_rerouting = should_reroute_arrow(
+        commit_a,
+        commit_b,
+        p1,
+        p2,
+        branch_sequences,
+        dir,
+        routing.work_meter,
+    )?;
     let secondary_merge =
         commit_b.commit_type == COMMIT_TYPE_MERGE && commit_b.parents.first() != Some(&commit_a.id);
     let vertical = dir == "TB" || dir == "BT";
@@ -379,10 +451,9 @@ fn draw_arrow(
         .get(color_branch.as_str())
         .copied()
         .unwrap_or(0) as i64;
-    let d = if let Some(native) = routing.typography.native() {
-        let lead = if !vertical && towards_later_branch && !commit_b.tags.is_empty() {
-            let size = routing.typography.native_tag_stack_size(&commit_b.tags);
-            native_lr_tag_lead(native, size)
+    let d = if routing.typography.native().is_some() {
+        let lead = if !vertical && towards_later_branch {
+            tag_lead
         } else {
             0.0
         };
@@ -394,23 +465,21 @@ fn draw_arrow(
             lead,
             vertical,
             routing,
-        )
-    } else {
-        classic_arrow_path(
-            p1,
-            p2,
-            arrow_needs_rerouting,
-            secondary_merge,
-            &mut routing.lanes,
-            dir,
         )?
+    } else {
+        let Some(path) =
+            classic_arrow_path(p1, p2, arrow_needs_rerouting, secondary_merge, routing)?
+        else {
+            return Ok(None);
+        };
+        path
     };
-    Some(GitGraphArrowLayout {
+    Ok(Some(GitGraphArrowLayout {
         from: commit_a.id.clone(),
         to: commit_b.id.clone(),
         class_index,
         d,
-    })
+    }))
 }
 
 fn classic_arrow_path(
@@ -418,9 +487,11 @@ fn classic_arrow_path(
     p2: CommitPosition,
     arrow_needs_rerouting: bool,
     secondary_merge: bool,
-    lanes: &mut Vec<f64>,
-    dir: &str,
-) -> Option<String> {
+    routing: &mut ArrowRouting<'_>,
+) -> Result<Option<String>> {
+    let dir = routing.direction;
+    let lanes = &mut routing.lanes;
+    let work_meter = routing.work_meter;
     let mut line_def: Option<String> = None;
     if arrow_needs_rerouting {
         let arc = "A 10 10, 0, 0, 0,";
@@ -429,14 +500,14 @@ fn classic_arrow_path(
         let offset = 10.0;
 
         let line_y = if p1.y < p2.y {
-            find_lane(p1.y, p2.y, lanes, 0)
+            find_lane(p1.y, p2.y, lanes, 0, work_meter)?
         } else {
-            find_lane(p2.y, p1.y, lanes, 0)
+            find_lane(p2.y, p1.y, lanes, 0, work_meter)?
         };
         let line_x = if p1.x < p2.x {
-            find_lane(p1.x, p2.x, lanes, 0)
+            find_lane(p1.x, p2.x, lanes, 0, work_meter)?
         } else {
-            find_lane(p2.x, p1.x, lanes, 0)
+            find_lane(p2.x, p1.x, lanes, 0, work_meter)?
         };
 
         if dir == "TB" {
@@ -753,7 +824,7 @@ fn classic_arrow_path(
         }
     }
 
-    line_def
+    Ok(line_def)
 }
 
 pub(super) fn layout_gitgraph_diagram_typed(
@@ -761,6 +832,7 @@ pub(super) fn layout_gitgraph_diagram_typed(
     effective_config: &dyn ConfigLookup,
     typography_theme: &GitGraphTypographyThemePlan,
     measurer: &dyn TextMeasurer,
+    work_meter: &OperationWorkMeter,
 ) -> Result<GitGraphDiagramLayout> {
     let _ = model.diagram_type.as_str();
 
@@ -801,6 +873,7 @@ pub(super) fn layout_gitgraph_diagram_typed(
             .iter()
             .filter(|commit| !commit.tags.is_empty())
         {
+            work_meter.charge(commit.tags.len())?;
             let size = typography_theme.native_tag_stack_size(&commit.tags);
             let bounds =
                 size.native_vertical_stack_bounds(native, commit_offset, commit.tags.len());
@@ -852,13 +925,28 @@ pub(super) fn layout_gitgraph_diagram_typed(
         pos += branch_gap.max(tag_branch_gaps.get(b.name.as_str()).copied().unwrap_or(0.0));
     }
 
-    let commits_by_id: HashMap<&str, &GitGraphCommit> =
-        model.commits.iter().map(|c| (c.id.as_str(), c)).collect();
+    work_meter.preflight(model.commits.len())?;
+    let mut commits_by_id = HashMap::new();
+    let mut commit_order = Vec::with_capacity(model.commits.len());
+    for (index, commit) in model.commits.iter().enumerate() {
+        work_meter.charge(1)?;
+        commits_by_id.insert(commit.id.as_str(), index);
+        commit_order.push(index);
+    }
+    commit_order.sort_by_key(|&index| model.commits[index].seq);
+    let mut branch_sequences = BranchSequences::new();
+    for &index in &commit_order {
+        work_meter.charge(1)?;
+        let commit = &model.commits[index];
+        if index == commits_by_id[commit.id.as_str()] {
+            branch_sequences
+                .entry(commit.branch.as_str())
+                .or_default()
+                .push(commit.seq);
+        }
+    }
 
-    let mut commit_order: Vec<&GitGraphCommit> = model.commits.iter().collect();
-    commit_order.sort_by_key(|c| c.seq);
-
-    let mut sorted_keys: Vec<&str> = commit_order.iter().map(|c| c.id.as_str()).collect();
+    let mut position_order = commit_order.clone();
     let parent_direction = if mirror_parallel_bt_axis && native.is_some() {
         // The native BT pass still places commits in chronological order before mirroring.
         "TB"
@@ -866,19 +954,29 @@ pub(super) fn layout_gitgraph_diagram_typed(
         &direction
     };
     if direction == "BT" && !mirror_parallel_bt_axis {
-        sorted_keys.reverse();
+        position_order.reverse();
     }
 
     let mut commit_pos: HashMap<&str, CommitPosition> = HashMap::new();
     let mut lr_tag_right_edges: HashMap<&str, f64> = HashMap::new();
+    let mut lr_tag_sizes = HashMap::new();
     let mut commits: Vec<GitGraphCommitLayout> = Vec::new();
     let mut max_pos: f64 = 0.0;
     let mut cur_pos = commit_axis_start_pos(&direction);
 
-    for &id in &sorted_keys {
-        let Some(commit) = commits_by_id.get(id).copied() else {
-            continue;
-        };
+    if native.is_some() && !vertical {
+        for &index in &position_order {
+            let tags = &model.commits[index].tags;
+            if !tags.is_empty() {
+                work_meter.charge(tags.len())?;
+                lr_tag_sizes.insert(index, typography_theme.native_tag_stack_size(tags));
+            }
+        }
+    }
+
+    for index in position_order {
+        let resolved_index = commits_by_id[model.commits[index].id.as_str()];
+        let commit = &model.commits[resolved_index];
 
         if parallel_commits {
             if !commit.parents.is_empty() {
@@ -911,8 +1009,9 @@ pub(super) fn layout_gitgraph_diagram_typed(
             });
         };
 
-        if let Some(native) = native.filter(|_| !vertical && !commit.tags.is_empty()) {
-            let size = typography_theme.native_tag_stack_size(&commit.tags);
+        if let Some(native) = native
+            && let Some(&size) = lr_tag_sizes.get(&resolved_index)
+        {
             let lead = native_lr_tag_lead(native, size);
             let y = gitgraph_lr_branch_spine_y(branch_lane, use_redux_geometry);
             for parent in commit
@@ -950,6 +1049,16 @@ pub(super) fn layout_gitgraph_diagram_typed(
         };
         commit_pos.insert(commit.id.as_str(), point2(x, y));
 
+        let text_bytes = commit
+            .tags
+            .iter()
+            .try_fold(commit.message.len(), |bytes, tag| {
+                bytes.checked_add(tag.len())
+            })
+            .ok_or_else(|| work_meter.arithmetic_overflow())?;
+        if text_bytes != 0 {
+            work_meter.charge(text_bytes)?;
+        }
         commits.push(GitGraphCommitLayout {
             id: commit.id.clone(),
             message: commit.message.clone(),
@@ -1003,34 +1112,46 @@ pub(super) fn layout_gitgraph_diagram_typed(
     } else {
         Vec::new()
     };
-    let vertical_tags = relative_tag_bounds
-        .into_iter()
-        .filter_map(|(id, bounds)| Some(bounds.translate(commit_pos.get(id)?.to_vector())))
-        .collect();
+    let mut vertical_tags = Vec::new();
+    for batch in relative_tag_bounds.chunks(ROUTING_WORK_BATCH) {
+        work_meter.charge(batch.len())?;
+        vertical_tags.extend(
+            batch
+                .iter()
+                .filter_map(|(id, bounds)| Some(bounds.translate(commit_pos.get(id)?.to_vector()))),
+        );
+    }
     let mut routing = ArrowRouting {
         branch_lane_count: lanes.len(),
         lanes,
         vertical_tags,
         direction: &direction,
         typography: typography_theme,
+        work_meter,
     };
 
     let mut arrows: Vec<GitGraphArrowLayout> = Vec::new();
     // Mermaid draws arrows by iterating insertion order of the commits map. The DB inserts commits
     // in sequence order, so iterate by `seq` regardless of direction.
-    for commit_b in commit_order {
+    for index in commit_order {
+        let commit_b = &model.commits[index];
+        let tag_lead = native
+            .zip(lr_tag_sizes.get(&index))
+            .map_or(0.0, |(native, &size)| native_lr_tag_lead(native, size));
         for parent in &commit_b.parents {
-            let Some(commit_a) = commits_by_id.get(parent.as_str()).copied() else {
+            work_meter.charge(1)?;
+            let Some(&parent_index) = commits_by_id.get(parent.as_str()) else {
                 continue;
             };
             if let Some(mut a) = draw_arrow(
-                commit_a,
+                &model.commits[parent_index],
                 commit_b,
-                &commits_by_id,
+                &branch_sequences,
                 &commit_pos,
                 &branch_index,
                 &mut routing,
-            ) {
+                tag_lead,
+            )? {
                 if typography_theme.native().is_none() {
                     a.class_index = typography_theme
                         .css_binding()
@@ -1108,9 +1229,26 @@ pub(super) fn layout_gitgraph_diagram_typed(
 mod tests {
     use super::*;
     use merman_model::families::git_graph::{GitGraphBranch, GitGraphCommit, GitGraphDiagramModel};
+    use merman_model::{OperationControl, OperationPhase};
+    use merman_render_core::resources::{RenderResourcePolicy, ResourceLimitId};
     use merman_render_core::text::DeterministicTextMeasurer;
     use serde_json::json;
     use std::cell::RefCell;
+
+    fn layout_gitgraph_diagram_typed(
+        model: &GitGraphDiagramModel,
+        config: &dyn ConfigLookup,
+        typography: &GitGraphTypographyThemePlan,
+        measurer: &dyn TextMeasurer,
+    ) -> Result<GitGraphDiagramLayout> {
+        super::layout_gitgraph_diagram_typed(
+            model,
+            config,
+            typography,
+            measurer,
+            &OperationWorkMeter::new(RenderResourcePolicy::interactive()),
+        )
+    }
 
     fn commit(id: &str, seq: i64, parents: &[&str], branch: &str) -> GitGraphCommit {
         GitGraphCommit {
@@ -1126,8 +1264,248 @@ mod tests {
         }
     }
 
+    #[test]
+    fn arrow_reroute_uses_the_selected_branch_and_excludes_both_endpoints() {
+        let parent = commit("a", 1, &[], "main");
+        let child = commit("b", 5, &["a"], "side");
+        let index = BranchSequences::from([("main", vec![1, 2, 5]), ("side", vec![1, 5, 6])]);
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+        let start = point2(0.0, 0.0);
+        let end = point2(50.0, 90.0);
+        assert!(!should_reroute_arrow(&parent, &child, start, end, &index, "LR", &meter).unwrap());
+        assert!(should_reroute_arrow(&parent, &child, end, start, &index, "TB", &meter).unwrap());
+        let before = meter.used();
+        let adjacent = commit("next", 2, &["a"], "main");
+        assert!(
+            !should_reroute_arrow(&parent, &adjacent, start, end, &index, "LR", &meter).unwrap()
+        );
+        assert_eq!(meter.used(), before);
+    }
+
+    #[test]
+    fn single_branch_uses_linear_work_for_two_thousand_commits() {
+        let model_for = |count: i64| GitGraphDiagramModel {
+            diagram_type: "gitGraph".to_owned(),
+            branches: vec![GitGraphBranch {
+                name: "main".to_owned(),
+            }],
+            commits: (0..count)
+                .map(|seq| {
+                    let id = format!("C{seq}");
+                    let parent = format!("C{}", seq - 1);
+                    let parents = [parent.as_str()];
+                    let mut entry = commit(&id, seq, if seq == 0 { &[] } else { &parents }, "main");
+                    entry.message.clear();
+                    entry
+                })
+                .collect(),
+            current_branch: "main".to_owned(),
+            direction: "LR".to_owned(),
+            title: None,
+            acc_title: None,
+            acc_descr: None,
+            warning_facts: Vec::new(),
+        };
+        let config = super::super::test_config(json!({}));
+        let measurer = DeterministicTextMeasurer::default();
+        for count in [1000, 2000] {
+            let expected_work = 3 * count - 1;
+            let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, expected_work)
+                .unwrap();
+            let meter = OperationWorkMeter::new(policy);
+            let model = model_for(count as i64);
+            let (layout, _) = super::super::prepare_gitgraph_diagram_with_work_meter(
+                &model, &config, None, &measurer, &meter,
+            )
+            .unwrap();
+            assert_eq!(layout.arrows.len(), count - 1);
+            assert_eq!(meter.used(), expected_work);
+            assert!(
+                layout
+                    .arrows
+                    .iter()
+                    .enumerate()
+                    .all(|(index, arrow)| arrow.from == format!("C{index}")
+                        && arrow.to == format!("C{}", index + 1)
+                        && !arrow.d.contains('A'))
+            );
+
+            let control = OperationControl::new();
+            control.cancel_after_checkpoints(2 * count + 3);
+            let cancelled = OperationWorkMeter::new_with_control(policy, control);
+            let Err(Error::Cancelled(error)) =
+                super::super::prepare_gitgraph_diagram_with_work_meter(
+                    &model, &config, None, &measurer, &cancelled,
+                )
+            else {
+                panic!("expected cancellation in the edge pass");
+            };
+            assert_eq!(error.phase, OperationPhase::Layout);
+            assert_eq!(cancelled.used(), 2 * count + 1);
+        }
+    }
+
     fn typography_plan(config: &serde_json::Value) -> GitGraphTypographyThemePlan {
         GitGraphTypographyThemePlan::resolve(&super::super::test_config(config.clone()))
+    }
+
+    fn work_test_graph(commits: Vec<GitGraphCommit>) -> GitGraphDiagramModel {
+        GitGraphDiagramModel {
+            diagram_type: "gitGraph".into(),
+            commits,
+            branches: ["main", "side"]
+                .map(|name| GitGraphBranch { name: name.into() })
+                .into(),
+            current_branch: "main".into(),
+            direction: "LR".into(),
+            title: None,
+            acc_title: None,
+            acc_descr: None,
+            warning_facts: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn native_tag_stack_work_is_charged_once_for_multiple_incoming_edges() {
+        let mut tagged = commit("target", 1, &["parent-a", "parent-b"], "side");
+        tagged.tags = vec!["release".into(); 32];
+        let tag_count = tagged.tags.len();
+        let model = work_test_graph(vec![
+            commit("parent-a", 0, &[], "main"),
+            commit("parent-b", 0, &[], "main"),
+            tagged,
+        ]);
+        let text_bytes: usize = model
+            .commits
+            .iter()
+            .map(|commit| commit.message.len() + commit.tags.iter().map(String::len).sum::<usize>())
+            .sum();
+        let work = 2 * model.commits.len() + 2 + tag_count + text_bytes;
+        let meter = OperationWorkMeter::new(
+            RenderResourcePolicy::interactive()
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, work)
+                .unwrap(),
+        );
+        let layout = super::layout_gitgraph_diagram_typed(
+            &model,
+            &super::super::test_config(json!({})),
+            &native_typography_plan(),
+            &DeterministicTextMeasurer::default(),
+            &meter,
+        )
+        .unwrap();
+        assert_eq!(layout.arrows.len(), 2);
+        assert!(
+            layout
+                .arrows
+                .iter()
+                .all(|arrow| arrow.to == "target" && arrow.d.contains('A'))
+        );
+        assert_eq!(meter.used(), work);
+    }
+
+    #[test]
+    fn duplicate_commit_ids_charge_resolved_text_for_every_layout_record() {
+        let mut resolved = commit("same", 1, &[], "main");
+        resolved.message = "é".repeat(256);
+        resolved.tags = vec!["雪".repeat(128), "λ".to_owned()];
+        let text_bytes =
+            resolved.message.len() + resolved.tags.iter().map(String::len).sum::<usize>();
+        let model = work_test_graph(vec![commit("same", 0, &[], "main"), resolved]);
+        let work = 2 * model.commits.len() + 2 * text_bytes;
+        let prepare = |limit| {
+            let meter = OperationWorkMeter::new(
+                RenderResourcePolicy::interactive()
+                    .with_limit(ResourceLimitId::MaxLayoutWorkUnits, limit)
+                    .unwrap(),
+            );
+            let result = super::layout_gitgraph_diagram_typed(
+                &model,
+                &super::super::test_config(json!({})),
+                &typography_plan(&json!({})),
+                &DeterministicTextMeasurer::default(),
+                &meter,
+            );
+            (result, meter.used())
+        };
+        let (result, used) = prepare(work);
+        let layout = result.unwrap();
+        assert_eq!(layout.commits.len(), 2);
+        assert!(layout.commits.iter().all(|commit| {
+            commit.seq == 1
+                && commit.message == model.commits[1].message
+                && commit.tags == model.commits[1].tags
+        }));
+        assert_eq!(used, work);
+
+        let (result, used) = prepare(work - 1);
+        assert!(matches!(result, Err(Error::ResourceLimitExceeded(error)) if error.actual == work));
+        assert_eq!(used, work - text_bytes);
+    }
+
+    #[test]
+    fn detour_lane_scan_charges_batches_and_observes_cancellation() {
+        let policy = RenderResourcePolicy::interactive();
+        let control = OperationControl::new();
+        let meter = OperationWorkMeter::new_with_control(policy, control.clone());
+        let mut lanes = vec![1000.0; 2 * ROUTING_WORK_BATCH + 1];
+        control.cancel_after_checkpoints(1);
+        assert!(matches!(
+            find_lane(0.0, 100.0, &mut lanes, 0, &meter),
+            Err(Error::Cancelled(error)) if error.phase == OperationPhase::Layout
+        ));
+        assert_eq!(meter.used(), ROUTING_WORK_BATCH);
+        assert_eq!(lanes.len(), 2 * ROUTING_WORK_BATCH + 1);
+
+        let meter = OperationWorkMeter::new(policy);
+        assert_eq!(find_lane(0.0, 100.0, &mut lanes, 0, &meter).unwrap(), 50.0);
+        assert_eq!(meter.used(), 2 * ROUTING_WORK_BATCH + 1);
+    }
+
+    #[test]
+    fn native_vertical_detour_meters_obstacle_collection_and_sorting() {
+        let typography = native_typography_plan();
+        let obstacle_count = 2 * ROUTING_WORK_BATCH + 1;
+        let route = |meter: &OperationWorkMeter| {
+            let mut routing = ArrowRouting {
+                lanes: vec![0.0, 100.0],
+                branch_lane_count: 2,
+                vertical_tags: vec![
+                    Box2D::new(point2(45.0, 45.0), point2(55.0, 55.0));
+                    obstacle_count
+                ],
+                direction: "TB",
+                typography: &typography,
+                work_meter: meter,
+            };
+            native_vertical_bypass_lane(point2(0.0, 0.0), point2(100.0, 100.0), &mut routing)
+        };
+
+        let policy = RenderResourcePolicy::interactive();
+        let meter = OperationWorkMeter::new(policy);
+        assert_eq!(route(&meter).unwrap(), 45.0 - COMMIT_RADIUS);
+        let obstacle_list_len = obstacle_count + 2;
+        let sort_work = obstacle_list_len * 8;
+        assert!(meter.used() > obstacle_list_len + sort_work);
+
+        let tight = OperationWorkMeter::new(
+            policy
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, obstacle_list_len)
+                .unwrap(),
+        );
+        assert!(matches!(
+            route(&tight),
+            Err(Error::ResourceLimitExceeded(error))
+                if error.actual == obstacle_list_len + sort_work
+        ));
+        assert_eq!(tight.used(), obstacle_list_len);
+
+        let control = OperationControl::new();
+        let cancelled = OperationWorkMeter::new_with_control(policy, control.clone());
+        control.cancel_after_checkpoints(1);
+        assert!(matches!(route(&cancelled), Err(Error::Cancelled(_))));
+        assert_eq!(cancelled.used(), ROUTING_WORK_BATCH);
     }
 
     fn native_typography_plan() -> GitGraphTypographyThemePlan {

@@ -12,16 +12,84 @@ use serde_json::Value;
 use std::sync::Arc;
 
 fn solve(model: &ErDiagramModel, config: &Value) -> Result<ErDagreLayout> {
+    solve_metered(model, config).map(|(layout, _)| layout)
+}
+
+fn solve_metered(model: &ErDiagramModel, config: &Value) -> Result<(ErDagreLayout, usize)> {
     let settings = ErConfigView::new(config).layout_settings_for_test(&model.direction, false);
     let measurer = DeterministicTextMeasurer::default();
     let meter = Arc::new(OperationWorkMeter::new(
         RenderResourcePolicy::unbounded_for_trusted_input(),
     ));
-    let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
     let config = MermaidConfig::from_value(config.clone());
     let labels =
         ErPreparedLabels::prepare_for_layout(model, &measurer, &settings, &config, false, &meter)?;
-    layout(model, &measurer, settings, &labels, &mut work)
+    let layout = OperationLayoutWorkControl::scope(Arc::clone(&meter), |work| {
+        layout(model, &measurer, settings, &labels, work)
+    })?;
+    Ok((layout, meter.used()))
+}
+
+#[test]
+fn er_duplicate_subgraph_ids_preserve_the_first_header_and_direction() {
+    let model = ErDiagramModel {
+        direction: "TB".to_owned(),
+        subgraphs: vec![
+            ErSubgraph {
+                id: "shared".to_owned(),
+                title: "First title".to_owned(),
+                dir: Some("LR".to_owned()),
+                ..Default::default()
+            },
+            ErSubgraph {
+                id: "shared".to_owned(),
+                title: "A much wider title that must not win".to_owned(),
+                dir: Some("RL".to_owned()),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let actual = solve(&model, &Value::Null).unwrap();
+    let mut first_only = model.clone();
+    first_only.subgraphs.truncate(1);
+    let expected = solve(&first_only, &Value::Null).unwrap();
+    assert_eq!(actual.clusters.len(), 1);
+    assert_eq!(actual.clusters[0].title, "First title");
+    assert_eq!(actual.clusters[0].effective_dir, "LR");
+    assert_eq!(
+        serde_json::to_value(&actual.clusters).unwrap(),
+        serde_json::to_value(&expected.clusters).unwrap()
+    );
+}
+
+#[test]
+fn er_sibling_subgraph_projection_scales_with_graph_size() {
+    let run = |count: usize| {
+        let model = ErDiagramModel {
+            direction: "TB".to_owned(),
+            subgraphs: (0..count)
+                .rev()
+                .map(|index| ErSubgraph {
+                    id: format!("group{index:03}"),
+                    title: format!("Sibling {index:03}"),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let (layout, work) = solve_metered(&model, &Value::Null).unwrap();
+        assert_eq!(layout.clusters.len(), count);
+        for (index, cluster) in layout.clusters.iter().enumerate() {
+            assert_eq!(cluster.id, format!("group{index:03}"));
+            assert_eq!(cluster.title, format!("Sibling {index:03}"));
+            assert!(cluster.width >= cluster.title_label.width + 16.0);
+        }
+        work
+    };
+    let small = run(256);
+    let large = run(512);
+    assert!(large <= small * 5 / 2, "work grew from {small} to {large}");
 }
 
 fn er_cyclic_compound_model() -> ErDiagramModel {

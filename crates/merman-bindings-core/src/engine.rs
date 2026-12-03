@@ -14,6 +14,7 @@ use crate::operation::{AdmittedArtifactOperation, BindingOperationOutput};
 use crate::{
     BindingEngineServices, BindingError, BindingRuntimePolicy, RuntimePolicyExposure, common,
 };
+use merman::model::resources::InputResourcePolicy;
 use merman::{OperationControl, OperationPhase};
 #[cfg(feature = "analysis")]
 use merman_analysis::Analyzer;
@@ -28,6 +29,7 @@ pub struct BindingEngine {
     unchanged_request_validation: OnceLock<Result<(), BindingError>>,
     // Keep option validation eager; full engines are needed only by their output consumers.
     semantic_config: SemanticOperationConfig,
+    pub(crate) semantic_resources: InputResourcePolicy,
     semantic: OnceLock<SemanticOperationEngine>,
     #[cfg(feature = "analysis")]
     analyzer: Analyzer,
@@ -209,6 +211,7 @@ impl BindingEngine {
             base_options,
             unchanged_request_validation: OnceLock::new(),
             semantic_config: configs.semantic,
+            semantic_resources: configs.semantic_resources,
             semantic: OnceLock::new(),
             #[cfg(feature = "analysis")]
             analyzer: Analyzer::with_options(configs.analysis),
@@ -340,11 +343,14 @@ impl BindingEngine {
             crate::OperationKey::ExportThemePreset | crate::OperationKey::ResolveTheme => {
                 unreachable!("theme operations own their request options")
             }
-            crate::OperationKey::SemanticJson => configs
-                .semantic
-                .materialize()
-                .parse_json_controlled(source, &control)
-                .map(BindingOperationOutput::plain),
+            crate::OperationKey::SemanticJson => {
+                let control = control.with_input_resource_policy(configs.semantic_resources);
+                let result = configs
+                    .semantic
+                    .materialize()
+                    .parse_json_controlled(source, &control);
+                crate::operation::finish_semantic_json(result, &control)
+            }
             crate::OperationKey::AnalysisJson
             | crate::OperationKey::AnalysisFactsJson
             | crate::OperationKey::ValidationJson
@@ -798,6 +804,7 @@ fn validate_runtime_policy_exposure(
 
 pub(crate) struct BindingOperationConfigs {
     semantic: SemanticOperationConfig,
+    semantic_resources: InputResourcePolicy,
     #[cfg(feature = "analysis")]
     analysis: merman_analysis::AnalysisOptions,
     #[cfg(feature = "svg")]
@@ -814,6 +821,8 @@ impl BindingOperationConfigs {
     ) -> Result<Self, BindingError> {
         let runtime_policy = common::binding_runtime_policy_from(options, runtime_policy)?;
         let semantic = SemanticOperationConfig::compile(options, runtime_policy.clone())?;
+        let semantic_resources =
+            common::binding_input_resource_policy(options.analysis.resources.as_ref())?;
         #[cfg(feature = "analysis")]
         let analysis =
             common::artifact_analysis_options(options)?.with_runtime_policy(runtime_policy.clone());
@@ -831,6 +840,7 @@ impl BindingOperationConfigs {
 
         Ok(Self {
             semantic,
+            semantic_resources,
             #[cfg(feature = "analysis")]
             analysis,
             #[cfg(feature = "svg")]
@@ -843,3 +853,28 @@ impl BindingOperationConfigs {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, feature = "compat-json", feature = "diagram-radar"))]
+#[test]
+fn semantic_json_rejects_radar_before_materializing_the_third_axis() {
+    let source = b"radar-beta\naxis a,b,c";
+    let options = br#"{"parse":{"suppress_errors":true},"resources":{"profile":"constrained","limits":{"max_model_items":1}}}"#;
+    let engine = BindingEngine::new(options).unwrap();
+    let default_error = engine.parse_json(source).unwrap_err();
+    let override_error = BindingEngine::new(b"{}")
+        .unwrap()
+        .execute_data(
+            crate::BindingOperationRequest::new("semantic-json", source).with_options_json(options),
+        )
+        .unwrap_err();
+    for error in [default_error, override_error] {
+        assert_eq!(error.status(), crate::BindingStatus::ResourceLimitExceeded);
+        let details = error.resource_details().unwrap();
+        assert_eq!(details.limit_id, "max_model_items");
+        assert_eq!(details.phase, "layout_model");
+        assert_eq!(details.actual, 2);
+        assert_eq!(details.max, 1);
+        assert_eq!(details.profile, "constrained");
+        assert_eq!(details.cause, crate::BindingResourceLimitCause::Ceiling);
+    }
+}

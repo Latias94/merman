@@ -63,13 +63,14 @@ struct Node {
     index: usize,
     source_links: Vec<usize>,
     target_links: Vec<usize>,
-    value: f64,
+    weight: f64,
+    outgoing_relaxation_scale: f64,
+    incoming_relaxation_scale: f64,
     depth: usize,
     height: usize,
     layer: usize,
     x0: f64,
     x1: f64,
-    y0: f64,
     y1: f64,
 }
 
@@ -79,6 +80,7 @@ struct Link {
     source: usize,
     target: usize,
     value: f64,
+    weight: f64,
     width: f64,
     y0: f64,
     y1: f64,
@@ -86,6 +88,11 @@ struct Link {
 
 fn f64_cmp(a: f64, b: f64) -> Ordering {
     a.partial_cmp(&b).unwrap_or(Ordering::Equal)
+}
+
+fn weight_scale(values: impl Iterator<Item = f64>) -> f64 {
+    let largest = values.map(f64::abs).fold(0.0, f64::max);
+    f64::from_bits(largest.to_bits() & f64::INFINITY.to_bits()).max(f64::MIN_POSITIVE)
 }
 
 fn compute_node_depths(nodes: &mut [Node], links: &[Link]) -> Result<()> {
@@ -183,13 +190,14 @@ pub fn layout_sankey_diagram_typed(
             index: i,
             source_links: Vec::new(),
             target_links: Vec::new(),
-            value: 0.0,
+            weight: 0.0,
+            outgoing_relaxation_scale: 1.0,
+            incoming_relaxation_scale: 1.0,
             depth: 0,
             height: 0,
             layer: 0,
             x0: 0.0,
             x1: 0.0,
-            y0: 0.0,
             y1: 0.0,
         })
         .collect();
@@ -220,6 +228,7 @@ pub fn layout_sankey_diagram_typed(
             source,
             target,
             value,
+            weight: 0.0,
             width: 0.0,
             y0: 0.0,
             y1: 0.0,
@@ -229,12 +238,36 @@ pub fn layout_sankey_diagram_typed(
         nodes[target].target_links.push(i);
     }
 
-    for n in &mut nodes {
-        let out_sum: f64 = n.source_links.iter().map(|&li| links[li].value).sum();
-        let in_sum: f64 = n.target_links.iter().map(|&li| links[li].value).sum();
-        n.value = out_sum.max(in_sum);
+    let scale = weight_scale(links.iter().map(|link| link.value));
+    for link in &mut links {
+        link.weight = link.value / scale;
     }
-
+    let mut raw_node_values = Vec::with_capacity(nodes.len());
+    for node in &mut nodes {
+        let outgoing_values = node.source_links.iter().map(|&index| links[index].value);
+        let incoming_values = node.target_links.iter().map(|&index| links[index].value);
+        let raw_outgoing: f64 = outgoing_values.clone().sum();
+        let raw_incoming: f64 = incoming_values.clone().sum();
+        if !raw_outgoing.is_finite() || !raw_incoming.is_finite() {
+            return Err(Error::InvalidModel {
+                message: format!("Sankey node {} has a non-finite link value sum", node.id),
+            });
+        }
+        raw_node_values.push(raw_outgoing.max(raw_incoming));
+        node.outgoing_relaxation_scale = weight_scale(outgoing_values);
+        node.incoming_relaxation_scale = weight_scale(incoming_values);
+        let outgoing: f64 = node
+            .source_links
+            .iter()
+            .map(|&index| links[index].weight)
+            .sum();
+        let incoming: f64 = node
+            .target_links
+            .iter()
+            .map(|&index| links[index].weight)
+            .sum();
+        node.weight = outgoing.max(incoming);
+    }
     compute_node_depths(&mut nodes, &links)?;
     compute_node_heights(&mut nodes, &links)?;
 
@@ -302,7 +335,7 @@ pub fn layout_sankey_diagram_typed(
         if col.is_empty() {
             continue;
         }
-        let sum_values: f64 = col.iter().map(|&ni| nodes[ni].value).sum();
+        let sum_values: f64 = col.iter().map(|&ni| nodes[ni].weight).sum();
         if sum_values <= 0.0 {
             continue;
         }
@@ -329,22 +362,26 @@ pub fn layout_sankey_diagram_typed(
         });
     }
 
-    fn reorder_links(nodes: &mut [Node], links: &[Link], column: &[usize]) {
-        let node_y0 = nodes.iter().map(|n| n.y0).collect::<Vec<_>>();
+    fn reorder_links(nodes: &mut [Node], node_y0: &[f64], links: &[Link], column: &[usize]) {
         for &ni in column {
-            sort_source_links_by_target_y0(&node_y0, links, &mut nodes[ni].source_links);
-            sort_target_links_by_source_y0(&node_y0, links, &mut nodes[ni].target_links);
+            if nodes[ni].source_links.len() > 1 {
+                sort_source_links_by_target_y0(node_y0, links, &mut nodes[ni].source_links);
+            }
+            if nodes[ni].target_links.len() > 1 {
+                sort_target_links_by_source_y0(node_y0, links, &mut nodes[ni].target_links);
+            }
         }
     }
 
+    let mut node_y0 = vec![0.0; nodes.len()];
     for col in &columns {
         let mut y = 0.0;
         for &ni in col {
-            nodes[ni].y0 = y;
-            nodes[ni].y1 = y + nodes[ni].value * ky;
+            node_y0[ni] = y;
+            nodes[ni].y1 = y + nodes[ni].weight * ky;
             y = nodes[ni].y1 + py;
             for &li in &nodes[ni].source_links {
-                links[li].width = links[li].value * ky;
+                links[li].width = links[li].weight * ky;
             }
         }
         let n = col.len();
@@ -352,16 +389,23 @@ pub fn layout_sankey_diagram_typed(
             let offset = (height - y + py) / (n as f64 + 1.0);
             for (i, &ni) in col.iter().enumerate() {
                 let adj = offset * (i as f64 + 1.0);
-                nodes[ni].y0 += adj;
+                node_y0[ni] += adj;
                 nodes[ni].y1 += adj;
             }
-            reorder_links(&mut nodes, &links, col);
+            reorder_links(&mut nodes, &node_y0, &links, col);
         }
     }
 
-    fn target_top(nodes: &[Node], links: &[Link], py: f64, source: usize, target: usize) -> f64 {
+    fn target_top(
+        nodes: &[Node],
+        node_y0: &[f64],
+        links: &[Link],
+        py: f64,
+        source: usize,
+        target: usize,
+    ) -> f64 {
         let source_link_count = nodes[source].source_links.len() as f64;
-        let mut y = nodes[source].y0 - (source_link_count - 1.0) * py / 2.0;
+        let mut y = node_y0[source] - (source_link_count - 1.0) * py / 2.0;
         for &li in &nodes[source].source_links {
             let node = links[li].target;
             if node == target {
@@ -379,9 +423,16 @@ pub fn layout_sankey_diagram_typed(
         y
     }
 
-    fn source_top(nodes: &[Node], links: &[Link], py: f64, source: usize, target: usize) -> f64 {
+    fn source_top(
+        nodes: &[Node],
+        node_y0: &[f64],
+        links: &[Link],
+        py: f64,
+        source: usize,
+        target: usize,
+    ) -> f64 {
         let target_link_count = nodes[target].target_links.len() as f64;
-        let mut y = nodes[target].y0 - (target_link_count - 1.0) * py / 2.0;
+        let mut y = node_y0[target] - (target_link_count - 1.0) * py / 2.0;
         for &li in &nodes[target].target_links {
             let node = links[li].source;
             if node == source {
@@ -399,7 +450,7 @@ pub fn layout_sankey_diagram_typed(
         y
     }
 
-    fn reorder_node_links(nodes: &mut [Node], links: &[Link], node_idx: usize) {
+    fn reorder_node_links(nodes: &mut [Node], node_y0: &[f64], links: &[Link], node_idx: usize) {
         let needs_reorder = nodes[node_idx].target_links.iter().any(|&li| {
             let source = links[li].source;
             nodes[source].source_links.len() > 1
@@ -411,8 +462,6 @@ pub fn layout_sankey_diagram_typed(
             return;
         }
 
-        let node_y0 = nodes.iter().map(|n| n.y0).collect::<Vec<_>>();
-
         // A multigraph may contain many links between the same pair of nodes. Sorting the same
         // adjacency list once per parallel link turns one relaxation pass into O(E² log E).
         // Neighbor sets preserve the resulting order while making the work proportional to the
@@ -421,25 +470,26 @@ pub fn layout_sankey_diagram_typed(
         let target_links = nodes[node_idx].target_links.clone();
         for li in target_links {
             let source = links[li].source;
-            if !sorted_sources.insert(source) {
+            if nodes[source].source_links.len() <= 1 || !sorted_sources.insert(source) {
                 continue;
             }
-            sort_source_links_by_target_y0(&node_y0, links, &mut nodes[source].source_links);
+            sort_source_links_by_target_y0(node_y0, links, &mut nodes[source].source_links);
         }
 
         let mut sorted_targets = std::collections::HashSet::new();
         let source_links = nodes[node_idx].source_links.clone();
         for li in source_links {
             let target = links[li].target;
-            if !sorted_targets.insert(target) {
+            if nodes[target].target_links.len() <= 1 || !sorted_targets.insert(target) {
                 continue;
             }
-            sort_target_links_by_source_y0(&node_y0, links, &mut nodes[target].target_links);
+            sort_target_links_by_source_y0(node_y0, links, &mut nodes[target].target_links);
         }
     }
 
     fn resolve_collisions_top_to_bottom(
         nodes: &mut [Node],
+        node_y0: &mut [f64],
         column: &[usize],
         py: f64,
         mut y: f64,
@@ -448,9 +498,9 @@ pub fn layout_sankey_diagram_typed(
     ) {
         while i < column.len() as isize {
             let ni = column[i as usize];
-            let dy = (y - nodes[ni].y0) * alpha;
+            let dy = (y - node_y0[ni]) * alpha;
             if dy > 1e-6 {
-                nodes[ni].y0 += dy;
+                node_y0[ni] += dy;
                 nodes[ni].y1 += dy;
             }
             y = nodes[ni].y1 + py;
@@ -460,6 +510,7 @@ pub fn layout_sankey_diagram_typed(
 
     fn resolve_collisions_bottom_to_top(
         nodes: &mut [Node],
+        node_y0: &mut [f64],
         column: &[usize],
         py: f64,
         mut y: f64,
@@ -470,16 +521,17 @@ pub fn layout_sankey_diagram_typed(
             let ni = column[i as usize];
             let dy = (nodes[ni].y1 - y) * alpha;
             if dy > 1e-6 {
-                nodes[ni].y0 -= dy;
+                node_y0[ni] -= dy;
                 nodes[ni].y1 -= dy;
             }
-            y = nodes[ni].y0 - py;
+            y = node_y0[ni] - py;
             i -= 1;
         }
     }
 
     fn resolve_collisions(
         nodes: &mut [Node],
+        node_y0: &mut [f64],
         column: &[usize],
         py: f64,
         y0_extent: f64,
@@ -493,14 +545,16 @@ pub fn layout_sankey_diagram_typed(
         let subject = column[i];
         resolve_collisions_bottom_to_top(
             nodes,
+            node_y0,
             column,
             py,
-            nodes[subject].y0 - py,
+            node_y0[subject] - py,
             i as isize - 1,
             alpha,
         );
         resolve_collisions_top_to_bottom(
             nodes,
+            node_y0,
             column,
             py,
             nodes[subject].y1 + py,
@@ -509,13 +563,14 @@ pub fn layout_sankey_diagram_typed(
         );
         resolve_collisions_bottom_to_top(
             nodes,
+            node_y0,
             column,
             py,
             y1_extent,
             column.len() as isize - 1,
             alpha,
         );
-        resolve_collisions_top_to_bottom(nodes, column, py, y0_extent, 0, alpha);
+        resolve_collisions_top_to_bottom(nodes, node_y0, column, py, y0_extent, 0, alpha);
     }
 
     #[derive(Debug, Clone, Copy)]
@@ -529,6 +584,7 @@ pub fn layout_sankey_diagram_typed(
 
     fn relax_left_to_right(
         nodes: &mut [Node],
+        node_y0: &mut [f64],
         links: &[Link],
         columns: &mut [Vec<usize>],
         params: RelaxParams,
@@ -539,22 +595,23 @@ pub fn layout_sankey_diagram_typed(
                 let mut w = 0.0;
                 for &li in &nodes[target].target_links {
                     let source = links[li].source;
-                    let value = links[li].value;
+                    let value = links[li].value / nodes[target].incoming_relaxation_scale;
                     let v = value * (nodes[target].layer as f64 - nodes[source].layer as f64);
-                    y += target_top(nodes, links, params.py, source, target) * v;
+                    y += target_top(nodes, node_y0, links, params.py, source, target) * v;
                     w += v;
                 }
                 if w <= 0.0 {
                     continue;
                 }
-                let dy = (y / w - nodes[target].y0) * params.alpha;
-                nodes[target].y0 += dy;
+                let dy = (y / w - node_y0[target]) * params.alpha;
+                node_y0[target] += dy;
                 nodes[target].y1 += dy;
-                reorder_node_links(nodes, links, target);
+                reorder_node_links(nodes, node_y0, links, target);
             }
-            column.sort_by(|&a, &b| f64_cmp(nodes[a].y0, nodes[b].y0).then_with(|| a.cmp(&b)));
+            column.sort_by(|&a, &b| f64_cmp(node_y0[a], node_y0[b]).then_with(|| a.cmp(&b)));
             resolve_collisions(
                 nodes,
+                node_y0,
                 column,
                 params.py,
                 params.y0_extent,
@@ -566,6 +623,7 @@ pub fn layout_sankey_diagram_typed(
 
     fn relax_right_to_left(
         nodes: &mut [Node],
+        node_y0: &mut [f64],
         links: &[Link],
         columns: &mut [Vec<usize>],
         params: RelaxParams,
@@ -580,22 +638,23 @@ pub fn layout_sankey_diagram_typed(
                 let mut w = 0.0;
                 for &li in &nodes[source].source_links {
                     let target = links[li].target;
-                    let value = links[li].value;
+                    let value = links[li].value / nodes[source].outgoing_relaxation_scale;
                     let v = value * (nodes[target].layer as f64 - nodes[source].layer as f64);
-                    y += source_top(nodes, links, params.py, source, target) * v;
+                    y += source_top(nodes, node_y0, links, params.py, source, target) * v;
                     w += v;
                 }
                 if w <= 0.0 {
                     continue;
                 }
-                let dy = (y / w - nodes[source].y0) * params.alpha;
-                nodes[source].y0 += dy;
+                let dy = (y / w - node_y0[source]) * params.alpha;
+                node_y0[source] += dy;
                 nodes[source].y1 += dy;
-                reorder_node_links(nodes, links, source);
+                reorder_node_links(nodes, node_y0, links, source);
             }
-            column.sort_by(|&a, &b| f64_cmp(nodes[a].y0, nodes[b].y0).then_with(|| a.cmp(&b)));
+            column.sort_by(|&a, &b| f64_cmp(node_y0[a], node_y0[b]).then_with(|| a.cmp(&b)));
             resolve_collisions(
                 nodes,
+                node_y0,
                 column,
                 params.py,
                 params.y0_extent,
@@ -616,13 +675,25 @@ pub fn layout_sankey_diagram_typed(
             y0_extent: 0.0,
             y1_extent: height,
         };
-        relax_right_to_left(&mut nodes, &links, &mut columns_for_relax, params);
-        relax_left_to_right(&mut nodes, &links, &mut columns_for_relax, params);
+        relax_right_to_left(
+            &mut nodes,
+            &mut node_y0,
+            &links,
+            &mut columns_for_relax,
+            params,
+        );
+        relax_left_to_right(
+            &mut nodes,
+            &mut node_y0,
+            &links,
+            &mut columns_for_relax,
+            params,
+        );
     }
 
-    for node in &mut nodes {
-        let mut y0 = node.y0;
-        let mut y1 = node.y0;
+    for (node, &top) in nodes.iter().zip(&node_y0) {
+        let mut y0 = top;
+        let mut y1 = top;
         for &li in &node.source_links {
             links[li].y0 = y0 + links[li].width / 2.0;
             y0 += links[li].width;
@@ -635,16 +706,17 @@ pub fn layout_sankey_diagram_typed(
 
     let layout_nodes: Vec<SankeyNodeLayout> = nodes
         .iter()
-        .map(|n| SankeyNodeLayout {
+        .zip(node_y0.into_iter().zip(raw_node_values))
+        .map(|(n, (y0, value))| SankeyNodeLayout {
             id: n.id.clone(),
             index: n.index,
             depth: n.depth,
             height: n.height,
             layer: n.layer,
-            value: n.value,
+            value,
             x0: n.x0,
             x1: n.x1,
-            y0: n.y0,
+            y0,
             y1: n.y1,
         })
         .collect();
@@ -743,6 +815,148 @@ mod tests {
             hidden_values_layout.node_padding,
             sankey_node_padding_px_with_base(DEFAULT_NODE_PADDING_BASE_PX, false)
         );
+    }
+
+    #[test]
+    fn single_link_geometry_is_invariant_across_finite_weight_exponents() {
+        let config = super::super::test_support::presentation_config(json!({}));
+        let mut model = model();
+        let prepare = |model: &SankeyDiagramModel| {
+            let meter =
+                std::sync::Arc::new(OperationWorkMeter::new(RenderResourcePolicy::interactive()));
+            super::super::prepare_sankey_diagram(model, &config, None, None, &meter).unwrap()
+        };
+        let (baseline, _) = prepare(&model);
+        assert_eq!(baseline.links[0].width, baseline.height);
+        let close = |actual: f64, expected: f64| {
+            assert!((actual - expected).abs() < 1e-10, "{actual} != {expected}");
+        };
+        for (value, label) in [
+            (f64::from_bits(1), "0"),
+            (1e-307, "0"),
+            (1e300, "1e+300"),
+            (1e307, "1e+307"),
+        ] {
+            model.graph.links[0].value = json!(value);
+            let (layout, style) = prepare(&model);
+            for (node, expected) in layout.nodes.iter().zip(&baseline.nodes) {
+                assert_eq!(node.value, value);
+                close(node.x0, expected.x0);
+                close(node.x1, expected.x1);
+                close(node.y0, expected.y0);
+                close(node.y1, expected.y1);
+            }
+            let (link, expected) = (&layout.links[0], &baseline.links[0]);
+            assert_eq!(link.value, value);
+            close(link.width, expected.width);
+            close(link.y0, expected.y0);
+            close(link.y1, expected.y1);
+            assert_eq!(style.palette.labels()[0].text(), format!("A\n{label}"));
+        }
+    }
+
+    #[test]
+    fn mixed_scale_chain_aligns_the_tiny_link_in_both_relaxation_directions() {
+        for (incoming, outgoing, tiny_index) in [(1e300, 1e-307, 1), (1e-307, 1e300, 0)] {
+            let mut model = model();
+            model.graph.nodes.push(SankeyNode { id: "C".to_owned() });
+            model.graph.links[0].value = json!(incoming);
+            model.graph.links.push(SankeyLink {
+                source: "B".to_owned(),
+                target: "C".to_owned(),
+                value: json!(outgoing),
+            });
+            let meter = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+            let layout = layout_sankey_diagram_typed(&model, &json!({}), &meter).unwrap();
+            let link = &layout.links[tiny_index];
+            assert!((link.y0 - link.y1).abs() < 1.0, "{link:?}");
+        }
+    }
+
+    #[test]
+    fn nonfinite_raw_node_sums_are_rejected_before_label_preparation() {
+        for outgoing in [true, false] {
+            let mut model = SankeyDiagramModel {
+                graph: SankeyGraph {
+                    nodes: vec![SankeyNode {
+                        id: "hub".to_owned(),
+                    }],
+                    links: Vec::new(),
+                },
+            };
+            for index in 0..18 {
+                let leaf = format!("leaf-{index}");
+                model.graph.nodes.push(SankeyNode { id: leaf.clone() });
+                let hub = "hub".to_owned();
+                let (source, target) = if outgoing { (hub, leaf) } else { (leaf, hub) };
+                model.graph.links.push(SankeyLink {
+                    source,
+                    target,
+                    value: json!(1e307),
+                });
+            }
+            let meter = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+            let error = layout_sankey_diagram_typed(&model, &json!({}), &meter).unwrap_err();
+            assert!(matches!(error, Error::InvalidModel { message }
+                if message == "Sankey node hub has a non-finite link value sum"));
+        }
+    }
+
+    #[test]
+    fn branching_sankey_keeps_link_stacks_in_opposite_node_order() {
+        let model = SankeyDiagramModel {
+            graph: SankeyGraph {
+                nodes: ["A", "B", "C", "D", "E"]
+                    .map(|id| SankeyNode { id: id.to_owned() })
+                    .to_vec(),
+                links: [
+                    ("A", "D", 2),
+                    ("A", "C", 3),
+                    ("B", "C", 4),
+                    ("B", "D", 1),
+                    ("C", "E", 7),
+                    ("D", "E", 3),
+                ]
+                .map(|(source, target, value)| SankeyLink {
+                    source: source.to_owned(),
+                    target: target.to_owned(),
+                    value: json!(value),
+                })
+                .to_vec(),
+            },
+        };
+        let work_meter = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+        let layout = layout_sankey_diagram_typed(&model, &json!({}), &work_meter).unwrap();
+        for (first, second) in [(0, 1), (2, 3)] {
+            let (first, second) = (&layout.links[first], &layout.links[second]);
+            let top = |target: &str| {
+                layout
+                    .nodes
+                    .iter()
+                    .find(|node| node.id == target)
+                    .unwrap()
+                    .y0
+            };
+            assert_eq!(
+                first.y0 < second.y0,
+                top(&first.target) < top(&second.target)
+            );
+        }
+        for (first, second) in [(0, 3), (1, 2), (4, 5)] {
+            let (first, second) = (&layout.links[first], &layout.links[second]);
+            let top = |source: &str| {
+                layout
+                    .nodes
+                    .iter()
+                    .find(|node| node.id == source)
+                    .unwrap()
+                    .y0
+            };
+            assert_eq!(
+                first.y1 < second.y1,
+                top(&first.source) < top(&second.source)
+            );
+        }
     }
 
     #[test]
@@ -851,7 +1065,7 @@ mod tests {
     }
 
     #[test]
-    fn long_sankey_chain_uses_linear_topological_depth_and_height_propagation() {
+    fn long_sankey_chain_keeps_linear_work_and_full_height_links() {
         const NODE_COUNT: usize = 10_000;
         let nodes = (0..NODE_COUNT)
             .map(|index| SankeyNode {
@@ -877,5 +1091,7 @@ mod tests {
         assert_eq!(layout.nodes.last().unwrap().depth, NODE_COUNT - 1);
         assert_eq!(layout.nodes.first().unwrap().height, NODE_COUNT - 1);
         assert_eq!(layout.nodes.last().unwrap().height, 0);
+        assert!(work_meter.used() < 44 * NODE_COUNT);
+        assert!(layout.links.iter().all(|link| link.width == layout.height));
     }
 }

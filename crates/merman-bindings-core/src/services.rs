@@ -284,83 +284,378 @@ pub fn build_icon_registry<'a>(
 pub fn build_icon_registry_from_json(
     packs_json: &[u8],
 ) -> Result<BindingIconRegistry, BindingError> {
-    use crate::IconRegistryResourceLimitId as Limit;
-    use serde::de::{SeqAccess, Visitor};
-    use serde::{Deserialize, Deserializer};
+    icon_pack_wire::build(packs_json)
+}
 
-    // JSON escaping needs at most six bytes per input byte. Include only the bounded array,
-    // field names, registration names, and separators around the existing pack byte budget.
+#[cfg(feature = "svg")]
+mod icon_pack_wire {
+    use super::{BindingError, BindingIconRegistry, preflight_icon_pack_json_bytes};
+    use crate::{BindingStatus, IconPack, IconRegistryResourceLimitId as Limit};
+    use merman::svg::IconRegistryBuilder;
+    use serde::de::{DeserializeSeed, Error, SeqAccess, Visitor};
+    use serde::{Deserialize, Deserializer};
+    use serde_json::value::RawValue;
+    use std::borrow::Cow;
+
     const MAX_PACKS: usize = Limit::MaxPacks.fixed_value() as usize;
     const MAX_ENVELOPE_BYTES: usize = 6
         * (Limit::MaxInputBytes.fixed_value() as usize
             + MAX_PACKS * Limit::MaxPrefixBytes.fixed_value() as usize)
         + MAX_PACKS * br#"{"json":"","registrationName":""},"#.len()
         + 2;
-    if packs_json.len() > MAX_ENVELOPE_BYTES {
-        return Err(BindingError::invalid_argument(
-            "icon pack JSON envelope exceeds the capacity derived from fixed registry limits",
-        ));
-    }
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields, rename_all = "camelCase")]
-    struct JsonPack {
-        json: String,
-        registration_name: Option<String>,
+    struct JsonPack<'a> {
+        #[serde(borrow)]
+        json: JsonString<'a>,
+        #[serde(borrow)]
+        registration_name: Option<JsonString<'a>>,
     }
 
-    struct PacksVisitor<'a> {
-        exceeded: &'a std::cell::Cell<bool>,
+    struct JsonString<'a> {
+        raw: &'a str,
+        content: &'a str,
+        decoded_bytes: usize,
     }
-    impl<'de> Visitor<'de> for PacksVisitor<'_> {
-        type Value = Vec<JsonPack>;
+
+    impl<'de: 'a, 'a> Deserialize<'de> for JsonString<'a> {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let raw = <&RawValue>::deserialize(deserializer)?.get();
+            let content = raw
+                .strip_prefix('"')
+                .and_then(|value| value.strip_suffix('"'))
+                .ok_or_else(|| D::Error::custom("expected an icon pack string"))?;
+            let decoded_bytes = decoded_len(content)
+                .ok_or_else(|| D::Error::custom("invalid icon pack string escape"))?;
+            Ok(Self {
+                raw,
+                content,
+                decoded_bytes,
+            })
+        }
+    }
+
+    impl<'a> JsonString<'a> {
+        fn decode(&self) -> Result<Cow<'a, str>, serde_json::Error> {
+            if self.decoded_bytes == self.content.len() {
+                Ok(Cow::Borrowed(self.content))
+            } else {
+                serde_json::from_str(self.raw).map(Cow::Owned)
+            }
+        }
+    }
+
+    fn decoded_len(mut content: &str) -> Option<usize> {
+        let mut decoded_bytes = 0;
+        while let Some((literal, escape)) = content.split_once('\\') {
+            decoded_bytes += literal.len();
+            if let Some(digits) = escape.strip_prefix('u') {
+                let unit = unicode_unit(digits)?;
+                content = digits.get(4..)?;
+                if (0xd800..=0xdbff).contains(&unit) {
+                    let digits = content.strip_prefix("\\u")?;
+                    let low = unicode_unit(digits)?;
+                    if !(0xdc00..=0xdfff).contains(&low) {
+                        return None;
+                    }
+                    decoded_bytes += 4;
+                    content = digits.get(4..)?;
+                } else {
+                    decoded_bytes += char::from_u32(u32::from(unit))?.len_utf8();
+                }
+            } else {
+                decoded_bytes += 1;
+                content = escape.get(1..)?;
+            }
+        }
+        Some(decoded_bytes + content.len())
+    }
+
+    fn unicode_unit(digits: &str) -> Option<u16> {
+        u16::from_str_radix(digits.get(..4)?, 16).ok()
+    }
+
+    fn trim_json_whitespace(input: &str) -> &str {
+        input.trim_start_matches([' ', '\t', '\r', '\n'])
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    enum PackField {
+        Json,
+        RegistrationName,
+    }
+
+    fn object_key(input: &str) -> Result<(PackField, &str), &'static str> {
+        const MAX_KEY_BYTES: usize = 6 * "registrationName".len() + 2;
+
+        if !input.starts_with('"') {
+            return Err("expected an icon pack key string");
+        }
+        let bounded = &input[..input.floor_char_boundary(MAX_KEY_BYTES)];
+        let mut tokens = serde_json::Deserializer::from_str(bounded).into_iter::<&RawValue>();
+        let key = tokens
+            .next()
+            .and_then(Result::ok)
+            .ok_or("invalid or oversized icon pack key string")?;
+        let field = serde_json::from_str(key.get()).map_err(|_| "unknown icon pack field")?;
+        Ok((field, &input[tokens.byte_offset()..]))
+    }
+
+    fn shallow_value_tail(input: &str) -> Option<&str> {
+        if input.starts_with('"') {
+            let mut tokens = serde_json::Deserializer::from_str(input).into_iter::<&RawValue>();
+            tokens.next()?.ok()?;
+            Some(&input[tokens.byte_offset()..])
+        } else {
+            input.strip_prefix("null")
+        }
+    }
+
+    fn shallow_pack_tail(input: &str) -> Result<&str, &'static str> {
+        let (close, mut tail) = if let Some(tail) = input.strip_prefix('{') {
+            ('}', tail)
+        } else {
+            (
+                ']',
+                input.strip_prefix('[').ok_or("expected a flat icon pack")?,
+            )
+        };
+        tail = trim_json_whitespace(tail);
+        if let Some(rest) = tail.strip_prefix(close) {
+            return Ok(rest);
+        }
+
+        let mut seen_json = false;
+        let mut seen_registration_name = false;
+        loop {
+            if close == '}' {
+                let (field, rest) = object_key(tail)?;
+                let seen = match field {
+                    PackField::Json => &mut seen_json,
+                    PackField::RegistrationName => &mut seen_registration_name,
+                };
+                if std::mem::replace(seen, true) {
+                    return Err("duplicate icon pack field");
+                }
+                tail = trim_json_whitespace(rest)
+                    .strip_prefix(':')
+                    .map(trim_json_whitespace)
+                    .ok_or("expected a colon after the icon pack key")?;
+            }
+            let rest = shallow_value_tail(tail).ok_or("expected an icon pack string or null")?;
+            let rest = trim_json_whitespace(rest);
+            if let Some(tail) = rest.strip_prefix(close) {
+                return Ok(tail);
+            }
+            tail = trim_json_whitespace(rest.strip_prefix(',').ok_or("expected a separator")?);
+        }
+    }
+
+    enum Rejection {
+        Count,
+        Prefix(u64),
+        JsonBytes(usize),
+    }
+
+    struct PackSeed<'a, 'de> {
+        input: &'de str,
+        index: usize,
+        rejection: &'a mut Option<Rejection>,
+    }
+
+    impl<'de> DeserializeSeed<'de> for PackSeed<'_, 'de> {
+        type Value = (JsonPack<'de>, &'de str);
+
+        fn deserialize<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Self::Value, D::Error> {
+            if self.index == MAX_PACKS {
+                *self.rejection = Some(Rejection::Count);
+                return Err(D::Error::custom("too many icon packs"));
+            }
+            let tail = shallow_pack_tail(self.input).map_err(D::Error::custom)?;
+            Ok((JsonPack::deserialize(deserializer)?, tail))
+        }
+    }
+
+    struct PacksVisitor<'a, 'de> {
+        input: &'de str,
+        packs: &'a mut Vec<JsonPack<'de>>,
+        rejection: &'a mut Option<Rejection>,
+    }
+
+    impl<'de> Visitor<'de> for PacksVisitor<'_, 'de> {
+        type Value = ();
 
         fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             formatter.write_str("an array of already loaded icon packs")
         }
 
-        fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<Self::Value, A::Error> {
-            let mut packs = Vec::new();
-            while let Some(pack) = sequence.next_element()? {
-                packs.push(pack);
-                if packs.len() > MAX_PACKS {
-                    self.exceeded.set(true);
-                    return Err(serde::de::Error::custom(
-                        "icon pack count exceeds its fixed ceiling",
-                    ));
+        fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<(), A::Error> {
+            let mut tail = self.input;
+            let mut input_bytes = 0;
+            while let Some((pack, rest)) = sequence.next_element_seed(PackSeed {
+                input: tail,
+                index: self.packs.len(),
+                rejection: self.rejection,
+            })? {
+                let index = self.packs.len();
+                if let Some(name) = &pack.registration_name {
+                    let actual = name.decoded_bytes as u64;
+                    if actual > Limit::MaxPrefixBytes.fixed_value() {
+                        *self.rejection = Some(Rejection::Prefix(actual));
+                        return Err(A::Error::custom("icon pack registration name is too long"));
+                    }
                 }
+                let json_bytes = pack.json.decoded_bytes;
+                self.packs.push(pack);
+                match preflight_icon_pack_json_bytes(index, json_bytes, input_bytes) {
+                    Ok(next) => input_bytes = next,
+                    Err(_) => {
+                        *self.rejection = Some(Rejection::JsonBytes(json_bytes));
+                        return Err(A::Error::custom("icon pack byte limit exceeded"));
+                    }
+                }
+                let rest = trim_json_whitespace(rest);
+                tail = trim_json_whitespace(rest.strip_prefix(',').unwrap_or(rest));
             }
-            Ok(packs)
+            Ok(())
         }
     }
 
-    let invalid_envelope = |_| {
+    fn invalid_envelope() -> BindingError {
         BindingError::invalid_argument(
             "invalid icon pack JSON envelope; expected an array of {json, registrationName?}",
         )
-    };
-    let mut deserializer = serde_json::Deserializer::from_slice(packs_json);
-    let exceeded = std::cell::Cell::new(false);
-    let packs = deserializer.deserialize_seq(PacksVisitor {
-        exceeded: &exceeded,
-    });
-    if exceeded.get() {
-        return Err(BindingError::icon_registry_resource_limit(
-            Limit::MaxPacks,
-            (MAX_PACKS + 1) as u64,
-            Some(MAX_PACKS),
-            "icon pack count exceeds the fixed registry ceiling",
-        ));
     }
-    let packs = packs.map_err(invalid_envelope)?;
-    deserializer.end().map_err(invalid_envelope)?;
-    build_icon_registry(packs.iter().map(|pack| {
-        let icon_pack = crate::IconPack::new(pack.json.as_bytes());
-        match pack.registration_name.as_deref() {
-            Some(name) => icon_pack.with_registration_name(name),
-            None => icon_pack,
+
+    pub(super) fn build(packs_json: &[u8]) -> Result<BindingIconRegistry, BindingError> {
+        if packs_json.len() > MAX_ENVELOPE_BYTES {
+            return Err(BindingError::invalid_argument(
+                "icon pack JSON envelope exceeds the capacity derived from fixed registry limits",
+            ));
         }
-    }))
+        let input = std::str::from_utf8(packs_json).map_err(|error| {
+            BindingError::new(
+                BindingStatus::Utf8Error,
+                format!("invalid icon pack JSON envelope UTF-8: {error}"),
+            )
+        })?;
+        let tail = trim_json_whitespace(input)
+            .strip_prefix('[')
+            .ok_or_else(invalid_envelope)?;
+        let mut deserializer = serde_json::Deserializer::from_str(input);
+        let mut packs = Vec::new();
+        let mut rejection = None;
+        let parsed = deserializer.deserialize_seq(PacksVisitor {
+            input: trim_json_whitespace(tail),
+            packs: &mut packs,
+            rejection: &mut rejection,
+        });
+        match rejection {
+            Some(Rejection::Count) => {
+                return Err(BindingError::icon_registry_resource_limit(
+                    Limit::MaxPacks,
+                    (MAX_PACKS + 1) as u64,
+                    Some(MAX_PACKS),
+                    "icon pack count exceeds the fixed registry ceiling",
+                ));
+            }
+            None => {
+                parsed.map_err(|_| invalid_envelope())?;
+                deserializer.end().map_err(|_| invalid_envelope())?;
+            }
+            _ => {}
+        }
+
+        let pack_count = packs.len();
+        let mut builder = IconRegistryBuilder::new();
+        for (index, pack) in packs.into_iter().enumerate() {
+            let name = pack
+                .registration_name
+                .as_ref()
+                .map(JsonString::decode)
+                .transpose()
+                .map_err(|_| invalid_envelope())?;
+            let decoded;
+            let json = if let Some(Rejection::JsonBytes(bytes)) = rejection
+                && index + 1 == pack_count
+            {
+                pack.json
+                    .content
+                    .as_bytes()
+                    .get(..bytes)
+                    .ok_or_else(invalid_envelope)?
+            } else {
+                decoded = pack.json.decode().map_err(|_| invalid_envelope())?;
+                decoded.as_bytes()
+            };
+            let mut icon_pack = IconPack::new(json);
+            if let Some(name) = name.as_deref() {
+                icon_pack = icon_pack.with_registration_name(name);
+            }
+            builder = builder.add_pack(icon_pack).map_err(BindingError::from)?;
+        }
+
+        if let Some(Rejection::Prefix(actual)) = rejection {
+            let limit = Limit::MaxPrefixBytes;
+            return Err(BindingError::icon_registry_resource_limit(
+                limit,
+                actual,
+                Some(pack_count),
+                format!(
+                    "icon registry build failed (resource_limit_exceeded) in pack {pack_count}: registration name is not a valid Iconify prefix [{} actual={actual} max={}]",
+                    limit.stable_id(),
+                    limit.fixed_value(),
+                ),
+            ));
+        }
+        builder
+            .build()
+            .map(|inner| BindingIconRegistry { inner })
+            .map_err(BindingError::from)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn assert_key_rejected(pack: &str, reason: &str) {
+            assert_eq!(shallow_pack_tail(pack), Err(reason));
+            let wire = format!("[{pack}]");
+            assert_eq!(build(wire.as_bytes()).unwrap_err(), invalid_envelope());
+        }
+
+        #[test]
+        fn rejects_oversized_key_without_colon() {
+            let key = format!(r"{}\u0062", "a".repeat(64 * 1024));
+            let pack = format!(r#"{{"{key}"}}"#);
+            assert_key_rejected(&pack, "invalid or oversized icon pack key string");
+            assert_key_rejected(r#"{"json"}"#, "expected a colon after the icon pack key");
+        }
+
+        #[test]
+        fn rejects_unknown_and_duplicate_keys_before_values() {
+            let pack = format!(r#"{{"x":0{}}}"#, r#","json":"{}""#.repeat(4096));
+            assert_key_rejected(&pack, "unknown icon pack field");
+            for pack in [
+                r#"{"json":"{}","j\u0073on":0}"#,
+                r#"{"registrationName":null,"registration\u004eame":0,"json":"{}"}"#,
+            ] {
+                assert_key_rejected(pack, "duplicate icon pack field");
+            }
+        }
+
+        #[test]
+        fn accepts_fully_escaped_key_at_raw_byte_bound() {
+            let key = r"\u0072\u0065\u0067\u0069\u0073\u0074\u0072\u0061\u0074\u0069\u006f\u006e\u004e\u0061\u006d\u0065";
+            let wire = format!(r#"[{{"{key}":"fleet","json":"{{\"icons\":{{}}}}"}}]"#);
+            assert!(build(wire.as_bytes()).unwrap().is_empty());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -391,15 +686,36 @@ mod tests {
     fn json_icon_admission_rejects_envelope_shape_and_preserves_pack_errors() {
         for invalid in [
             r#"{}"#,
+            r#"[{}]"#,
             r#"[{"json":{}}]"#,
+            r#"[{"json":null}]"#,
+            r#"[{"json":"{}","registrationName":false}]"#,
             r#"[{"json":"{}","url":"https://example.invalid/pack.json"}]"#,
             r#"[{"json":"{}","json":"{}"}]"#,
+            r#"[{"json":"{}","registrationName":null,"registration\u004eame":"fleet"}]"#,
+            r#"[{"json":"\ud800"}]"#,
+            r#"[{"json":"{}","registrationName":"\udc00"}]"#,
             r#"[] true"#,
         ] {
             let error = build_icon_registry_from_json(invalid.as_bytes()).unwrap_err();
             assert_eq!(error.status(), crate::BindingStatus::InvalidArgument);
+            assert_eq!(
+                error.message(),
+                "invalid icon pack JSON envelope; expected an array of {json, registrationName?}"
+            );
         }
-        assert!(build_icon_registry_from_json(b"[]").unwrap().is_empty());
+        for valid in [
+            r#"[]"#,
+            r#"[{"j\u0073on":"{\"prefix\":\"test\",\"icons\":{}}","registrationName":null}]"#,
+            r#"[["{\"prefix\":\"test\",\"icons\":{}}",null]]"#,
+            r#"[{"json":"{\"prefix\":\"test\",\"icons\":{},\"info\":{\"name\":\"é\u263a\ud83d\ude80\"}}"}]"#,
+        ] {
+            assert!(
+                build_icon_registry_from_json(valid.as_bytes())
+                    .unwrap()
+                    .is_empty()
+            );
+        }
 
         for json in [
             r#"{"prefix":"test","icons":{"bad":{"body":"<path>"}}}"#,
@@ -439,27 +755,96 @@ mod tests {
                 Some(maximum as u64)
             );
         }
+        let invalid_seventeenth = format!(
+            "{},{{\"json\":",
+            std::str::from_utf8(&exact[..exact.len() - 1]).unwrap()
+        );
+        let error = build_icon_registry_from_json(invalid_seventeenth.as_bytes()).unwrap_err();
+        assert_eq!(error.status(), crate::BindingStatus::ResourceLimitExceeded);
+        assert_eq!(
+            error.resource_details().unwrap().actual,
+            (maximum + 1) as u64
+        );
 
         let maximum = crate::IconRegistryResourceLimitId::MaxPrefixBytes.fixed_value() as usize;
         for length in [maximum, maximum + 1] {
-            let wire = serde_json::to_vec(&serde_json::json!([{
-                "json": r#"{"icons":{}}"#, "registrationName": "a".repeat(length),
-            }]))
-            .unwrap();
-            let result = build_icon_registry_from_json(&wire);
-            if length == maximum {
-                assert!(result.unwrap().is_empty());
-            } else {
-                let error = result.unwrap_err();
-                assert_eq!(
-                    error.resource_details().unwrap().limit_id,
-                    "max_icon_registry_prefix_bytes"
+            let name = "a".repeat(length);
+            let escaped = r"\u0061".repeat(length);
+            for registration_name in [&name, &escaped] {
+                let wire = format!(
+                    r#"[{{"registrationName":"{registration_name}","json":"{{\"icons\":{{}}}}"}}]"#
                 );
-                assert_eq!(
-                    error.icon_registry_details().unwrap().registration_name,
-                    None
-                );
+                let result = build_icon_registry_from_json(wire.as_bytes());
+                if length == maximum {
+                    assert!(result.unwrap().is_empty());
+                } else {
+                    let error = result.unwrap_err();
+                    let direct = build_icon_registry([
+                        crate::IconPack::new(br#"{"icons":{}}"#).with_registration_name(&name)
+                    ])
+                    .unwrap_err();
+                    assert_eq!(error, direct);
+                    assert_eq!(error.status().code_name(), "MERMAN_RESOURCE_LIMIT_EXCEEDED");
+                }
             }
+        }
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn json_icon_admission_bounds_decoded_pack_and_aggregate_bytes() {
+        use crate::IconRegistryResourceLimitId::{MaxInputBytes, MaxPackBytes};
+
+        let maximum = MaxPackBytes.fixed_value() as usize;
+        let mut oversized = r#"[{"registrationName":"fleet","json":"\u0061"#.to_owned();
+        oversized.extend(std::iter::repeat_n('a', maximum + 4));
+        oversized.push_str(r#""},invalid tail"#);
+        let error = build_icon_registry_from_json(oversized.as_bytes()).unwrap_err();
+        let direct =
+            build_icon_registry([crate::IconPack::new(&oversized.as_bytes()[..maximum + 5])
+                .with_registration_name("fleet")])
+            .unwrap_err();
+        assert_eq!(error, direct);
+        assert_eq!(error.status().code_name(), "MERMAN_RESOURCE_LIMIT_EXCEEDED");
+        assert_eq!(
+            error.resource_details().unwrap().limit_id,
+            MaxPackBytes.stable_id()
+        );
+        assert_eq!(error.resource_details().unwrap().actual, maximum as u64 + 5);
+
+        let mut pack = br#"{"prefix":"test","icons":{}}"#.to_vec();
+        pack.resize(maximum, b' ');
+        let admitted = std::str::from_utf8(&pack).unwrap();
+        let admitted = serde_json::to_string(admitted).unwrap();
+        let wire = format!(
+            r#"[{{"json":{admitted}}},{{"json":{admitted}}},{{"json":"\u0061","registrationName":"fleet"}},invalid tail"#
+        );
+        let error = build_icon_registry_from_json(wire.as_bytes()).unwrap_err();
+        let direct = build_icon_registry([
+            crate::IconPack::new(&pack),
+            crate::IconPack::new(&pack),
+            crate::IconPack::new(b"a").with_registration_name("fleet"),
+        ])
+        .unwrap_err();
+        assert_eq!(error, direct);
+        assert_eq!(error.status().code_name(), "MERMAN_RESOURCE_LIMIT_EXCEEDED");
+        assert_eq!(
+            error.resource_details().unwrap().limit_id,
+            MaxInputBytes.stable_id()
+        );
+        assert_eq!(
+            error.resource_details().unwrap().actual,
+            MaxInputBytes.fixed_value() + 1
+        );
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn json_icon_admission_reports_invalid_utf8() {
+        for input in [b"\xff".as_slice(), b"[{\"json\":\"\xff\"}]", b"[]\xff"] {
+            let error = build_icon_registry_from_json(input).unwrap_err();
+            assert_eq!(error.status(), crate::BindingStatus::Utf8Error);
+            assert_eq!(error.status().code_name(), "MERMAN_UTF8_ERROR");
         }
     }
 

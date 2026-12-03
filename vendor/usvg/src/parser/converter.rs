@@ -72,6 +72,11 @@ pub struct Cache<'a> {
     mask_index: usize,
     filter_index: usize,
     image_index: usize,
+
+    pub(crate) limit_exceeded: bool,
+    conversion_work: usize,
+    conversion_depth: u32,
+    resource_depth: u32,
 }
 
 #[cfg(feature = "text")]
@@ -136,7 +141,78 @@ impl<'a> Cache<'a> {
             mask_index: 0,
             filter_index: 0,
             image_index: 0,
+
+            limit_exceeded: false,
+            conversion_work: 0,
+            conversion_depth: 0,
+            resource_depth: 0,
         }
+    }
+
+    const MAX_CONVERSION_WORK: usize = 1_000_000;
+    const MAX_RESOURCE_DEPTH: u32 = 64;
+
+    #[inline]
+    pub(crate) fn conversion_aborted(&self) -> bool {
+        if self.limit_exceeded {
+            return true;
+        }
+        #[cfg(feature = "text")]
+        if self.text_fonts_declined() {
+            return true;
+        }
+        false
+    }
+
+    #[inline]
+    pub(crate) fn charge_work(&mut self, units: usize) -> bool {
+        if self.limit_exceeded {
+            return false;
+        }
+        self.conversion_work = self.conversion_work.saturating_add(units);
+        if self.conversion_work > Self::MAX_CONVERSION_WORK {
+            self.limit_exceeded = true;
+            return false;
+        }
+        true
+    }
+
+    #[inline]
+    pub(crate) fn enter_conversion(&mut self, max_depth: u32) -> bool {
+        if !self.charge_work(1) {
+            return false;
+        }
+        if self.conversion_depth >= max_depth {
+            self.limit_exceeded = true;
+            return false;
+        }
+        self.conversion_depth += 1;
+        true
+    }
+
+    #[inline]
+    pub(crate) fn leave_conversion(&mut self) {
+        self.conversion_depth = self.conversion_depth.saturating_sub(1);
+    }
+
+    #[inline]
+    pub(crate) fn enter_resource(&mut self, max_depth: u32) -> bool {
+        if !self.charge_work(1) {
+            return false;
+        }
+        if self.conversion_depth >= max_depth || self.resource_depth >= Self::MAX_RESOURCE_DEPTH {
+            self.limit_exceeded = true;
+            return false;
+        }
+        self.conversion_depth += 1;
+        self.resource_depth += 1;
+        true
+    }
+
+    #[inline]
+    pub(crate) fn leave_resource(&mut self) {
+        self.conversion_depth = self.conversion_depth.saturating_sub(1);
+        self.resource_depth = self.resource_depth.saturating_sub(1);
     }
 
     #[cfg(feature = "text")]
@@ -443,6 +519,10 @@ pub(super) fn convert_doc_with_cache(cache: &mut Cache, opt: &Options) -> Result
         tree.root.children.push(Node::Group(Box::new(g)));
     }
 
+    if cache.limit_exceeded {
+        return Err(Error::ElementsLimitReached);
+    }
+
     #[cfg(feature = "text")]
     if cache.text_fonts_declined() {
         return Ok(tree);
@@ -461,6 +541,9 @@ pub(super) fn convert_doc_with_cache(cache: &mut Cache, opt: &Options) -> Result
         None,
         cache,
     );
+    if cache.limit_exceeded {
+        return Err(Error::ElementsLimitReached);
+    }
     tree.collect_paint_servers();
     tree.root.collect_clip_paths(&mut tree.clip_paths);
     tree.root.collect_masks(&mut tree.masks);
@@ -572,8 +655,7 @@ pub(crate) fn convert_children(
     parent: &mut Group,
 ) {
     for node in parent_node.children() {
-        #[cfg(feature = "text")]
-        if cache.text_fonts_declined() {
+        if cache.conversion_aborted() {
             break;
         }
         convert_element(node, state, cache, parent);
@@ -582,6 +664,14 @@ pub(crate) fn convert_children(
 
 #[inline(never)]
 pub(crate) fn convert_element(node: SvgNode, state: &State, cache: &mut Cache, parent: &mut Group) {
+    if !cache.enter_conversion(state.opt.max_depth) {
+        return;
+    }
+    convert_element_guarded(node, state, cache, parent);
+    cache.leave_conversion();
+}
+
+fn convert_element_guarded(node: SvgNode, state: &State, cache: &mut Cache, parent: &mut Group) {
     let tag_name = match node.tag_name() {
         Some(v) => v,
         None => return,
@@ -678,25 +768,28 @@ pub(crate) fn convert_clip_path_elements(
     parent: &mut Group,
 ) {
     for node in clip_node.children() {
-        #[cfg(feature = "text")]
-        if cache.text_fonts_declined() {
+        if cache.conversion_aborted() {
+            break;
+        }
+        if !cache.enter_conversion(state.opt.max_depth) {
             break;
         }
         let tag_name = match node.tag_name() {
             Some(v) => v,
-            None => continue,
+            None => {
+                cache.leave_conversion();
+                continue;
+            }
         };
 
-        if !tag_name.is_graphic() {
-            continue;
-        }
-
-        if !node.is_visible_element(state.opt) {
+        if !tag_name.is_graphic() || !node.is_visible_element(state.opt) {
+            cache.leave_conversion();
             continue;
         }
 
         if tag_name == EId::Use {
             super::use_node::convert(node, state, cache, parent);
+            cache.leave_conversion();
             continue;
         }
 
@@ -705,6 +798,7 @@ pub(crate) fn convert_clip_path_elements(
         }) {
             parent.children.push(Node::Group(Box::new(g)));
         }
+        cache.leave_conversion();
     }
 }
 
@@ -765,6 +859,10 @@ pub(crate) fn convert_group(
     parent: &mut Group,
     collect_children: &dyn Fn(&mut Cache, &mut Group),
 ) -> Option<Group> {
+    if cache.conversion_aborted() {
+        return None;
+    }
+
     // A `clipPath` child cannot have an opacity.
     let opacity = if state.parent_clip_path.is_none() {
         node.attribute::<Opacity>(AId::Opacity)
@@ -807,6 +905,9 @@ pub(crate) fn convert_group(
         ..Group::empty()
     };
     collect_children(cache, &mut g);
+    if cache.conversion_aborted() {
+        return None;
+    }
 
     let object_bbox = || g.bounding_box().and_then(|r| r.to_non_zero_rect());
 
@@ -882,6 +983,10 @@ pub(crate) fn convert_group(
 
         filters
     };
+
+    if cache.conversion_aborted() {
+        return None;
+    }
 
     let required = opacity.get().approx_ne_ulps(&1.0, 4)
         || clip_path.is_some()

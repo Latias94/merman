@@ -152,6 +152,13 @@ impl FlowchartShape {
         })
     }
 
+    pub(crate) fn is_icon(self) -> bool {
+        matches!(
+            self,
+            Self::Icon | Self::IconCircle | Self::IconRounded | Self::IconSquare
+        )
+    }
+
     /// Returns the first non-finite dimension used by this shape, in width then height order.
     pub fn non_finite_asset_dimension(
         self,
@@ -159,11 +166,8 @@ impl FlowchartShape {
         width: Option<f64>,
         height: Option<f64>,
     ) -> Option<&'static str> {
-        let uses_asset_dimensions = matches!(
-            self,
-            Self::Icon | Self::IconCircle | Self::IconRounded | Self::IconSquare
-        ) || (self == Self::ImageSquare
-            && image.is_some_and(|href| !href.trim().is_empty()));
+        let uses_asset_dimensions = self.is_icon()
+            || (self == Self::ImageSquare && image.is_some_and(|href| !href.trim().is_empty()));
         if !uses_asset_dimensions {
             return None;
         }

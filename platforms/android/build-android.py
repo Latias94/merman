@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import platform
 import re
@@ -483,6 +484,25 @@ def cargo_build_args(
     )
 
 
+def cargo_target_directory(env: dict[str, str] | None = None) -> Path:
+    if not (REPO_ROOT / "Cargo.toml").is_file():
+        return REPO_ROOT / "target"
+    metadata = subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
+        cwd=REPO_ROOT,
+        env=env,
+        text=True,
+        encoding="utf-8",
+    )
+    parsed = json.loads(metadata)
+    target_directory = (
+        parsed.get("target_directory") if isinstance(parsed, dict) else None
+    )
+    if not isinstance(target_directory, str) or not target_directory:
+        raise RuntimeError("cargo metadata is missing target_directory")
+    return Path(target_directory)
+
+
 def build_target(target: str, ndk: Path, recipe: CargoArtifactRecipe) -> None:
     abi = TARGET_TO_ABI.get(target)
     if abi is None:
@@ -497,7 +517,7 @@ def build_target(target: str, ndk: Path, recipe: CargoArtifactRecipe) -> None:
 
     profile_dir = recipe.cargo_profile
     filename = native_library_filename(recipe)
-    artifact = REPO_ROOT / "target" / target / profile_dir / filename
+    artifact = cargo_target_directory(env=env) / target / profile_dir / filename
     if not artifact.exists():
         raise RuntimeError(f"expected Android library not found: {artifact}")
 

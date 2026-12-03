@@ -208,10 +208,26 @@ impl ExportError {
         Self::SvgParse(sanitized_backend_cause(error))
     }
 
+    /// Extracts an operation-ledger terminal error regardless of downstream feature gates.
+    #[doc(hidden)]
+    pub fn into_operation_terminal(self) -> std::result::Result<OperationLedgerError, Self> {
+        match self {
+            Self::Cancelled(cancelled) => Ok(OperationLedgerError::Cancelled(cancelled)),
+            Self::OperationResourceTerminal(error) => Ok(error),
+            #[cfg(feature = "native-fonts")]
+            Self::NativeFont(NativeFontError::Operation(error)) => Ok(error),
+            other => Err(other),
+        }
+    }
+
     /// Returns transport-neutral resource metadata without exposing exporter-internal field names.
     #[must_use]
     pub fn resource_limit_details(&self) -> Option<ExportResourceLimitDetails> {
         let (limit_id, phase, actual, max, cause) = match self {
+            #[cfg(feature = "native-fonts")]
+            Self::NativeFont(NativeFontError::Operation(error)) => {
+                return operation_resource_limit_details(error);
+            }
             #[cfg(feature = "native-fonts")]
             Self::NativeFont(error) => {
                 let (id, actual, max) = error.resource_limit()?;
@@ -344,18 +360,25 @@ impl ExportError {
     #[must_use]
     pub fn resource_limit_provenance(&self) -> Option<OperationResourceProvenance> {
         match self {
-            Self::OperationResourceTerminal(OperationLedgerError::Cancelled(_)) => None,
-            Self::OperationResourceTerminal(OperationLedgerError::ResourceLimitExceeded(error)) => {
-                Some(error.provenance.clone())
+            Self::OperationResourceTerminal(error) => operation_resource_limit_provenance(error),
+            #[cfg(feature = "native-fonts")]
+            Self::NativeFont(NativeFontError::Operation(error)) => {
+                operation_resource_limit_provenance(error)
             }
-            Self::OperationResourceTerminal(OperationLedgerError::ArithmeticOverflow {
-                provenance,
-                ..
-            }) => Some(provenance.clone()),
             _ => self
                 .resource_limit_details()
                 .map(|details| export_operation_resource_provenance(details.limit_id)),
         }
+    }
+}
+
+fn operation_resource_limit_provenance(
+    error: &OperationLedgerError,
+) -> Option<OperationResourceProvenance> {
+    match error {
+        OperationLedgerError::Cancelled(_) => None,
+        OperationLedgerError::ResourceLimitExceeded(error) => Some(error.provenance.clone()),
+        OperationLedgerError::ArithmeticOverflow { provenance, .. } => Some(provenance.clone()),
     }
 }
 
@@ -623,5 +646,374 @@ mod stack_tests {
             })
             .expect("spawn large-stack test thread");
         handle.join().expect("join large-stack test thread");
+    }
+}
+
+#[cfg(all(test, feature = "native-fonts"))]
+mod native_font_operation_tests {
+    use super::*;
+    use merman_model::{CancelReason, OperationResourceOverride, resources::ResourceProfile};
+
+    #[test]
+    fn native_font_operation_errors_preserve_resource_details_and_provenance() {
+        let cancelled = ExportError::NativeFont(NativeFontError::Operation(
+            OperationLedgerError::Cancelled(OperationCancelled {
+                phase: OperationPhase::Layout,
+                reason: CancelReason::Requested,
+            }),
+        ));
+        assert_eq!(cancelled.resource_limit_details(), None);
+        assert_eq!(cancelled.resource_limit_provenance(), None);
+
+        let limit_provenance = OperationResourceProvenance::new(
+            OperationResourceDomain::Render,
+            Some(ResourceProfile::Constrained),
+            [OperationResourceOverride {
+                id: "native_font_measurements",
+                value: 64,
+            }],
+        );
+        let limited = ExportError::NativeFont(NativeFontError::Operation(
+            OperationResourceLimitExceeded {
+                id: "native_font_measurements",
+                phase: OperationPhase::Layout,
+                resource_phase: "native-font-measurement",
+                limit: 64,
+                consumed: 60,
+                requested: 5,
+                provenance: limit_provenance.clone(),
+            }
+            .into(),
+        ));
+        assert_eq!(
+            limited.resource_limit_details(),
+            Some(ExportResourceLimitDetails {
+                limit_id: "native_font_measurements",
+                phase: "native-font-measurement",
+                actual: 65,
+                max: 64,
+                cause: ExportResourceLimitCause::Ceiling,
+                detail_resource: None,
+            })
+        );
+        assert_eq!(limited.resource_limit_provenance(), Some(limit_provenance));
+
+        let overflow_provenance = OperationResourceProvenance::new(
+            OperationResourceDomain::Render,
+            Some(ResourceProfile::Interactive),
+            [OperationResourceOverride {
+                id: "max_svg_bytes",
+                value: 17,
+            }],
+        );
+        let overflow = ExportError::NativeFont(NativeFontError::Operation(
+            OperationLedgerError::ArithmeticOverflow {
+                id: "max_svg_bytes",
+                phase: OperationPhase::Postprocess,
+                resource_phase: "svg_postprocess",
+                actual: u64::MAX,
+                maximum: 17,
+                provenance: overflow_provenance.clone(),
+            },
+        ));
+        assert_eq!(
+            overflow.resource_limit_details(),
+            Some(ExportResourceLimitDetails {
+                limit_id: "max_svg_bytes",
+                phase: "svg_postprocess",
+                actual: u64::MAX,
+                max: 17,
+                cause: ExportResourceLimitCause::ArithmeticOverflow,
+                detail_resource: None,
+            })
+        );
+        assert_eq!(
+            overflow.resource_limit_provenance(),
+            Some(overflow_provenance)
+        );
+    }
+
+    #[test]
+    fn into_operation_terminal_extracts_cancelled_and_ledger_errors_without_downstream_cfg() {
+        let cancelled = OperationCancelled {
+            phase: OperationPhase::Layout,
+            reason: CancelReason::Requested,
+        };
+        assert_eq!(
+            ExportError::Cancelled(cancelled)
+                .into_operation_terminal()
+                .expect("direct cancelled"),
+            OperationLedgerError::Cancelled(cancelled)
+        );
+        assert_eq!(
+            ExportError::NativeFont(NativeFontError::Operation(OperationLedgerError::Cancelled(
+                cancelled
+            )))
+            .into_operation_terminal()
+            .expect("native-font cancelled"),
+            OperationLedgerError::Cancelled(cancelled)
+        );
+
+        let limit_terminal =
+            OperationLedgerError::ResourceLimitExceeded(OperationResourceLimitExceeded {
+                id: "native_font_measurements",
+                phase: OperationPhase::Layout,
+                resource_phase: "native-font-measurement",
+                limit: 64,
+                consumed: 60,
+                requested: 5,
+                provenance: OperationResourceProvenance::new(
+                    OperationResourceDomain::Render,
+                    Some(ResourceProfile::Constrained),
+                    [],
+                ),
+            });
+        assert_eq!(
+            ExportError::OperationResourceTerminal(limit_terminal.clone())
+                .into_operation_terminal()
+                .expect("direct operation terminal"),
+            limit_terminal
+        );
+        assert_eq!(
+            ExportError::NativeFont(NativeFontError::Operation(limit_terminal.clone()))
+                .into_operation_terminal()
+                .expect("native-font limit terminal"),
+            limit_terminal
+        );
+
+        let overflow_terminal = OperationLedgerError::ArithmeticOverflow {
+            id: "max_svg_bytes",
+            phase: OperationPhase::Postprocess,
+            resource_phase: "svg_postprocess",
+            actual: u64::MAX,
+            maximum: 17,
+            provenance: OperationResourceProvenance::new(
+                OperationResourceDomain::Render,
+                Some(ResourceProfile::Interactive),
+                [],
+            ),
+        };
+        assert_eq!(
+            ExportError::NativeFont(NativeFontError::Operation(overflow_terminal.clone()))
+                .into_operation_terminal()
+                .expect("native-font overflow terminal"),
+            overflow_terminal
+        );
+
+        assert!(matches!(
+            ExportError::NativeFont(NativeFontError::Limit {
+                resource: "font-bytes",
+                actual: 2,
+                limit: 1,
+            })
+            .into_operation_terminal(),
+            Err(ExportError::NativeFont(NativeFontError::Limit { .. }))
+        ));
+        assert!(matches!(
+            ExportError::svg_parse("bad").into_operation_terminal(),
+            Err(ExportError::SvgParse(_))
+        ));
+    }
+
+    #[cfg(all(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[test]
+    fn native_font_context_operation_terminals_survive_png_jpeg_and_pdf_export_with_live_request_control()
+     {
+        use crate::{
+            NativeFontContext, NativeFontLimits, PdfOptions, RasterOptions, svg_to_jpeg_controlled,
+            svg_to_pdf_controlled, svg_to_png_controlled,
+        };
+
+        let session = merman_render::environment::RenderEnvironment::deterministic()
+            .begin_session()
+            .expect("deterministic render session");
+        let svg = merman_render::svg::finalize_resvg_svg(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="24"><text x="4" y="16">Hello</text></svg>"#,
+            &session,
+        )
+        .expect("sealed SVG");
+        let font_bytes = include_bytes!("../tests/fonts/Cousine-Regular.ttf");
+
+        let new_context = |ctx_control: &OperationControl| {
+            NativeFontContext::from_font_bytes(
+                [font_bytes.to_vec()],
+                NativeFontLimits::default(),
+                ctx_control,
+            )
+            .expect("fixture native font context")
+        };
+
+        // Cancelled font context + live request control.
+        let c_ctx = OperationControl::new();
+        let ctx = new_context(&c_ctx);
+        c_ctx.cancel();
+        let png_req = OperationControl::new();
+        let jpeg_req = OperationControl::new();
+        let pdf_req = OperationControl::new();
+        let png_err = svg_to_png_controlled(
+            &svg,
+            &RasterOptions::default().with_font_context(ctx.clone()),
+            png_req,
+        )
+        .expect_err("cancelled font context must fail PNG export");
+        let jpeg_err = svg_to_jpeg_controlled(
+            &svg,
+            &RasterOptions::default().with_font_context(ctx.clone()),
+            jpeg_req,
+        )
+        .expect_err("cancelled font context must fail JPEG export");
+        let pdf_err =
+            svg_to_pdf_controlled(&svg, &PdfOptions::default().with_font_context(ctx), pdf_req)
+                .expect_err("cancelled font context must fail PDF export");
+        for err in [png_err, jpeg_err, pdf_err] {
+            assert!(matches!(
+                err,
+                ExportError::NativeFont(NativeFontError::Operation(
+                    OperationLedgerError::Cancelled(OperationCancelled {
+                        phase: OperationPhase::Layout,
+                        reason: CancelReason::Requested,
+                    })
+                ))
+            ));
+            assert_eq!(err.resource_limit_details(), None);
+            assert_eq!(err.resource_limit_provenance(), None);
+        }
+
+        // Resource-limit terminated font context + live request control.
+        let c_ctx = OperationControl::new();
+        let ctx = new_context(&c_ctx);
+        let limit_provenance = OperationResourceProvenance::new(
+            OperationResourceDomain::Render,
+            Some(ResourceProfile::Constrained),
+            [OperationResourceOverride {
+                id: "native_font_measurements",
+                value: 64,
+            }],
+        );
+        c_ctx.terminate_resource_limit(OperationResourceLimitExceeded {
+            id: "native_font_measurements",
+            phase: OperationPhase::Layout,
+            resource_phase: "native-font-measurement",
+            limit: 64,
+            consumed: 60,
+            requested: 5,
+            provenance: limit_provenance.clone(),
+        });
+        let png_req = OperationControl::new();
+        let jpeg_req = OperationControl::new();
+        let pdf_req = OperationControl::new();
+        let png_err = svg_to_png_controlled(
+            &svg,
+            &RasterOptions::default().with_font_context(ctx.clone()),
+            png_req.clone(),
+        )
+        .expect_err("resource-limited font context must fail PNG export");
+        let jpeg_err = svg_to_jpeg_controlled(
+            &svg,
+            &RasterOptions::default().with_font_context(ctx.clone()),
+            jpeg_req.clone(),
+        )
+        .expect_err("resource-limited font context must fail JPEG export");
+        let pdf_err = svg_to_pdf_controlled(
+            &svg,
+            &PdfOptions::default().with_font_context(ctx),
+            pdf_req.clone(),
+        )
+        .expect_err("resource-limited font context must fail PDF export");
+        for (err, req) in [(png_err, png_req), (jpeg_err, jpeg_req), (pdf_err, pdf_req)] {
+            assert_eq!(
+                err.resource_limit_details(),
+                Some(ExportResourceLimitDetails {
+                    limit_id: "native_font_measurements",
+                    phase: "native-font-measurement",
+                    actual: 65,
+                    max: 64,
+                    cause: ExportResourceLimitCause::Ceiling,
+                    detail_resource: None,
+                })
+            );
+            assert_eq!(
+                err.resource_limit_provenance(),
+                Some(limit_provenance.clone())
+            );
+            assert!(matches!(
+                req.terminal_checkpoint_at(OperationPhase::Export),
+                Err(OperationLedgerError::ResourceLimitExceeded(terminal))
+                    if terminal.id == "native_font_measurements"
+                        && terminal.resource_phase == "native-font-measurement"
+                        && terminal.limit == 64
+                        && terminal.consumed.saturating_add(terminal.requested) == 65
+                        && terminal.provenance == limit_provenance
+            ));
+        }
+
+        // Arithmetic-overflow terminated font context + live request control.
+        let c_ctx = OperationControl::new();
+        let ctx = new_context(&c_ctx);
+        let overflow_provenance = OperationResourceProvenance::new(
+            OperationResourceDomain::Render,
+            Some(ResourceProfile::Constrained),
+            [OperationResourceOverride {
+                id: "max_svg_bytes",
+                value: 17,
+            }],
+        );
+        c_ctx.terminate_resource_overflow(
+            "max_svg_bytes",
+            OperationPhase::Postprocess,
+            "svg_postprocess",
+            u64::MAX,
+            17,
+            overflow_provenance.clone(),
+        );
+        let png_req = OperationControl::new();
+        let jpeg_req = OperationControl::new();
+        let pdf_req = OperationControl::new();
+        let png_err = svg_to_png_controlled(
+            &svg,
+            &RasterOptions::default().with_font_context(ctx.clone()),
+            png_req.clone(),
+        )
+        .expect_err("overflow-terminated font context must fail PNG export");
+        let jpeg_err = svg_to_jpeg_controlled(
+            &svg,
+            &RasterOptions::default().with_font_context(ctx.clone()),
+            jpeg_req.clone(),
+        )
+        .expect_err("overflow-terminated font context must fail JPEG export");
+        let pdf_err = svg_to_pdf_controlled(
+            &svg,
+            &PdfOptions::default().with_font_context(ctx),
+            pdf_req.clone(),
+        )
+        .expect_err("overflow-terminated font context must fail PDF export");
+        for (err, req) in [(png_err, png_req), (jpeg_err, jpeg_req), (pdf_err, pdf_req)] {
+            assert_eq!(
+                err.resource_limit_details(),
+                Some(ExportResourceLimitDetails {
+                    limit_id: "max_svg_bytes",
+                    phase: "svg_postprocess",
+                    actual: u64::MAX,
+                    max: 17,
+                    cause: ExportResourceLimitCause::ArithmeticOverflow,
+                    detail_resource: None,
+                })
+            );
+            assert_eq!(
+                err.resource_limit_provenance(),
+                Some(overflow_provenance.clone())
+            );
+            assert!(matches!(
+                req.terminal_checkpoint_at(OperationPhase::Export),
+                Err(OperationLedgerError::ArithmeticOverflow {
+                    id: "max_svg_bytes",
+                    resource_phase: "svg_postprocess",
+                    actual: u64::MAX,
+                    maximum: 17,
+                    provenance,
+                    ..
+                }) if provenance == overflow_provenance
+            ));
+        }
     }
 }

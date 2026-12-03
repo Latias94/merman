@@ -8,6 +8,52 @@ use merman_render_core::text::{
 };
 
 #[test]
+fn class_rejects_oversized_host_text_dimensions() {
+    use merman_render_core::resources::{OperationWorkMeter, RenderResourcePolicy};
+    use merman_render_core::text::measurement::TextMeasurementPhase;
+    use std::sync::Arc;
+
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(
+            "classDiagram\nclass A[\"A title\"]",
+            ParseOptions::default(),
+        )
+        .unwrap()
+        .unwrap()
+        .into_presentation();
+    let RenderSemanticModel::Class(model) = parsed.model() else {
+        panic!("expected Class model");
+    };
+    let session = crate::test_support::oversized_text_dimensions_session();
+    for html_labels in [true, false] {
+        let config = crate::test_support::presentation_config(
+            serde_json::json!({"htmlLabels": html_labels}),
+        );
+        let typography = super::ClassTextThemePlan::resolve(None, &config);
+        let render_config = super::ClassRenderConfig::resolve(&config, &typography);
+        let meter = Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+        ));
+        let measurer = session.routed(&meter, TextMeasurementPhase::Layout, None);
+        let result = super::OperationLayoutWorkControl::scope(Arc::clone(&meter), |work| {
+            super::measured::measure_class_diagram(
+                model,
+                &config,
+                &measurer,
+                None,
+                &render_config,
+                false,
+                CreateTextLayoutPolicy::NominalImages,
+                Some(work),
+            )
+        });
+        assert!(
+            matches!(result, Err(merman_render_core::Error::InvalidModel { message }) if message.contains("text dimension"))
+        );
+    }
+}
+
+#[test]
 fn class_html_and_fallback_plans_enforce_retained_limits_and_release_partial_preparation() {
     use merman_render_core::resources::{
         OperationWorkMeter, RenderResourcePolicy, ResourceLimitId,
@@ -609,7 +655,8 @@ fn class_create_text_width_uses_shared_mermaid_dimensions() {
     };
 
     assert_eq!(
-        super::class_html_create_text_width_px("unseen label", &ClassProbeMeasurer, &style),
+        super::class_html_create_text_width_px("unseen label", &ClassProbeMeasurer, &style)
+            .unwrap(),
         130
     );
 }

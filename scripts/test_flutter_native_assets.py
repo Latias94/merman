@@ -3,15 +3,20 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 import copy
+from email.message import Message
 import gzip
 import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
 import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
+import urllib.request
+import urllib.response
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -84,11 +89,128 @@ class FlutterNativeAssetsTests(unittest.TestCase):
 
     def test_public_download_is_read_back_without_credentials_and_mismatch_fails(self):
         manifest = self.stage()
-        with mock.patch.object(native_assets, "urlopen", side_effect=self.open_public_asset):
+        with mock.patch.object(native_assets, "_open_public_url", side_effect=self.open_public_asset):
             verify_public(manifest)
             entry = manifest["targets"]["macos/arm64"]
             (self.root / "assets" / entry["asset"]).write_bytes(b"wrong frozen bytes")
             with self.assertRaisesRegex(NativeAssetsError, "digest|size"):
+                verify_public(manifest)
+
+    def test_verify_public_rejects_disallowed_redirect_before_fetching_target(self):
+        assets_dir = self.root / "assets"
+        redirect_target = {"location": ""}
+
+        class RedirectingHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path.startswith("/signed/"):
+                    filename = self.path.removeprefix("/signed/").split("?", 1)[0]
+                    data = (assets_dir / filename).read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                self.send_response(302)
+                location = redirect_target["location"]
+                if location == "__SIGNED__":
+                    filename = self.path.rsplit("/", 1)[-1]
+                    location = f"/signed/{filename}?sig=valid"
+                self.send_header("Location", location)
+                self.end_headers()
+
+            def log_message(self, *_args):
+                return
+
+        server = HTTPServer(("127.0.0.1", 0), RedirectingHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.shutdown)
+
+        manifest = self.stage(base_url=f"http://127.0.0.1:{port}/flutter-v0.9.3/")
+        first_entry = next(iter(manifest["targets"].values()))
+        original_http_open = urllib.request.HTTPHandler.http_open
+
+        for bad_location in (
+            "http://disallowed.invalid/asset.gz",
+            "http://169.254.169.254/latest/meta-data",
+            "file:///etc/passwd",
+            f"http://user:pass@127.0.0.1:{port}/signed/{first_entry['asset']}",
+            "https://[invalid",
+        ):
+            with self.subTest(location=bad_location):
+                redirect_target["location"] = bad_location
+                opened_urls: list[str] = []
+
+                def spy_http_open(handler_self, req):
+                    opened_urls.append(req.full_url)
+                    return original_http_open(handler_self, req)
+
+                with (
+                    mock.patch.object(urllib.request.HTTPHandler, "http_open", spy_http_open),
+                    mock.patch.object(
+                        urllib.request.FileHandler,
+                        "file_open",
+                        side_effect=AssertionError("file:// redirect must never be fetched"),
+                    ),
+                ):
+                    with self.assertRaisesRegex(NativeAssetsError, "redirected to an unsupported URL"):
+                        verify_public(manifest)
+                self.assertEqual(opened_urls, [first_entry["url"]])
+
+        redirect_target["location"] = "__SIGNED__"
+        verify_public(manifest)
+
+    def test_https_asset_rejects_loopback_http_redirect_and_malformed_location(self):
+        manifest = self.stage(base_url="https://github.com/Latias94/merman/releases/download/flutter-v0.9.3/")
+        first_entry = next(iter(manifest["targets"].values()))
+
+        for bad_location in (
+            "http://127.0.0.1:8080/secret",
+            "http://localhost/secret",
+            "http://[::1]:8080/secret",
+            "https://[invalid",
+        ):
+            with self.subTest(location=bad_location):
+                seen_urls: list[str] = []
+                bodies: list[io.BytesIO] = []
+
+                class FakeHttps302Handler(urllib.request.HTTPSHandler):
+                    def https_open(self, req):
+                        seen_urls.append(req.full_url)
+                        headers = Message()
+                        headers["Location"] = bad_location
+                        body = io.BytesIO(b"")
+                        bodies.append(body)
+                        response = urllib.response.addinfourl(body, headers, req.full_url, code=302)
+                        response.msg = "Found"
+                        return response
+
+                class FailHttpHandler(urllib.request.HTTPHandler):
+                    def http_open(self, req):
+                        raise AssertionError(f"unexpected HTTP downgrade fetch: {req.full_url}")
+
+                opener = urllib.request.build_opener(
+                    FakeHttps302Handler(),
+                    FailHttpHandler(),
+                    native_assets._PublicAssetRedirectHandler(),
+                )
+                with mock.patch.object(native_assets, "_open_public_url", side_effect=opener.open):
+                    with self.assertRaisesRegex(NativeAssetsError, "redirected to an unsupported URL"):
+                        verify_public(manifest)
+                self.assertEqual(seen_urls, [first_entry["url"]])
+                self.assertTrue(bodies and bodies[0].closed)
+
+        # Defense-in-depth post-response check also blocks https -> http loopback downgrade.
+        def downgraded_response(url, **_kwargs):
+            stream = (self.root / "assets" / url.rsplit("/", 1)[-1]).open("rb")
+            stream.url = "http://127.0.0.1:8080/downgraded"
+            return stream
+
+        with mock.patch.object(native_assets, "_open_public_url", side_effect=downgraded_response):
+            with self.assertRaisesRegex(NativeAssetsError, "redirected to an unsupported URL"):
                 verify_public(manifest)
 
     def test_local_asset_verification_rejects_changed_gzip(self):
@@ -268,7 +390,7 @@ class FlutterNativeAssetsTests(unittest.TestCase):
                     for field, value in (expected or {}).items():
                         arguments.extend([f"--{field.replace('_', '-')}", value])
                     output, error = io.StringIO(), io.StringIO()
-                    with mock.patch.object(native_assets, "urlopen", side_effect=self.open_public_asset):
+                    with mock.patch.object(native_assets, "_open_public_url", side_effect=self.open_public_asset):
                         with redirect_stdout(output), redirect_stderr(error):
                             result = native_assets.main(arguments)
                     self.assertEqual(result, 1 if mismatch else 0, error.getvalue())

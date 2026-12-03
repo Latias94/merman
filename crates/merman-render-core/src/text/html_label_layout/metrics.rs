@@ -574,11 +574,47 @@ pub fn flowchart_label_plain_text_for_layout(
                 );
 
                 let mut tag = String::new();
+                let has_attributes = !matches!(it.peek(), Some('!' | '?'));
+                enum TagState {
+                    TagName,
+                    BeforeName,
+                    Name,
+                    AfterName,
+                    BeforeValue,
+                    UnquotedValue,
+                    QuotedValue(char),
+                }
+                use TagState::*;
+                let mut state = TagName;
+                let mut closed = false;
                 for c in it.by_ref() {
-                    if c == '>' {
+                    if c == '>' && !matches!(state, QuotedValue(_)) {
+                        closed = true;
                         break;
                     }
+                    if has_attributes {
+                        let space = is_html_collapsible_ascii_whitespace(c);
+                        state = match state {
+                            QuotedValue(delimiter) if c == delimiter => BeforeName,
+                            QuotedValue(_) => state,
+                            BeforeValue if space => BeforeValue,
+                            BeforeValue if matches!(c, '"' | '\'') => QuotedValue(c),
+                            BeforeValue => UnquotedValue,
+                            UnquotedValue if space => BeforeName,
+                            UnquotedValue => UnquotedValue,
+                            TagName if space => BeforeName,
+                            TagName => TagName,
+                            Name | AfterName if c == '=' => BeforeValue,
+                            Name | AfterName if space => AfterName,
+                            BeforeName if space => BeforeName,
+                            _ if c == '/' => BeforeName,
+                            _ => Name,
+                        };
+                    }
                     tag.push(c);
+                }
+                if !closed {
+                    break;
                 }
                 let tag = trim_html_collapsible_ascii_whitespace(&tag);
                 let tag_lower = tag.to_ascii_lowercase();
@@ -685,6 +721,36 @@ pub fn flowchart_label_plain_text_for_layout(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn html_label_plain_text_ignores_quoted_tag_delimiters_before_decoding_entities() {
+        for (label, expected) in [
+            (r#"<span title="A > B">OK</span>"#, "OK"),
+            (
+                r#"<span title='A " > B' data-x="C ' > D">A &gt; B</span>"#,
+                "A > B",
+            ),
+            (r#"A<br title="&quot; > <br>">B"#, "A\nB"),
+            ("A<span data-owner=O'Brien>雪</span>B", "A雪B"),
+            (
+                r#"A<span data-owner=O='Brien data-x = "C > D">雪</span>B"#,
+                "A雪B",
+            ),
+            (
+                "&lt;span title=&quot;A &gt; B&quot;&gt;OK",
+                "<span title=\"A > B\">OK",
+            ),
+            ("OK<span title='unclosed > still attribute", "OK"),
+            ("OK<br", "OK"),
+            ("A<!-- it's a comment -->B", "AB"),
+        ] {
+            assert_eq!(
+                flowchart_label_plain_text_for_layout(label, "html", true),
+                expected,
+                "{label}"
+            );
+        }
+    }
 
     #[test]
     fn literal_html_paragraph_preserves_layout_whitespace_and_escape_projection() {

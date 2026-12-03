@@ -60,7 +60,14 @@ pub mod requirement;
 #[doc(hidden)]
 pub mod state;
 
-#[cfg(all(test, any(feature = "diagram-class", feature = "diagram-usecase")))]
+#[cfg(all(
+    test,
+    any(
+        feature = "diagram-class",
+        feature = "diagram-requirement",
+        feature = "diagram-usecase"
+    )
+))]
 mod test_support;
 
 #[cfg(feature = "diagram-usecase")]

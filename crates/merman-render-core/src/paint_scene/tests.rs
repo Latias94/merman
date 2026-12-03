@@ -1,3 +1,4 @@
+use super::draw_list::{DrawItem, DrawList, DrawPathCommand};
 use super::*;
 use crate::resources::{RenderResourcePolicy, ResourceLimitId, ResourceLimitPhase};
 use crate::svg_css::SvgDiagramIdProjection;
@@ -25,6 +26,124 @@ const LABEL: &str = "铅笔 <tag> &amp; ]]> \u{0}";
 
 fn scope() -> SvgId<'static> {
     SvgId::new("seq-main").unwrap()
+}
+
+#[test]
+fn owned_draw_list_retains_only_visible_text_and_validated_geometry() {
+    let draw = with_sequence_paint(|scene| {
+        DrawList::from_paint_scene(
+            "sequence",
+            scene,
+            SceneEdgeLayers::default(),
+            &OperationWorkMeter::new(RenderResourcePolicy::default()),
+        )
+        .unwrap()
+    });
+    assert_eq!(draw.groups().len(), 2);
+    let text = draw.groups()[0]
+        .items
+        .iter()
+        .find_map(|item| match item {
+            DrawItem::Text(text) => Some(text),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(text.text, LABEL.trim_end_matches('\0'));
+    assert_eq!(draw.metadata().title.as_deref(), Some("A & B"));
+    let meter = OperationWorkMeter::new(RenderResourcePolicy::default());
+    let json = draw.to_json_bounded(&meter).unwrap();
+    assert_eq!(json, serde_json::to_string(&draw).unwrap());
+}
+
+#[test]
+fn owned_draw_list_validates_rotated_arcs_and_marker_indices() {
+    let project = |rotation, marker| {
+        with_sequence_paint(|reference| {
+            let commands = [
+                ScenePathCommand::MoveTo([-0.0, 12.00000001]),
+                ScenePathCommand::ArcTo {
+                    radii: [10.00000001, 4.0],
+                    x_axis_rotation_deg: rotation,
+                    large_arc: true,
+                    clockwise: false,
+                    end: [24.0, 32.0],
+                },
+            ];
+            let items = [SceneItem::Path(ScenePath {
+                commands: &commands,
+                paint: ScenePaint::default(),
+                start_marker: None,
+                end_marker: Some(SceneMarkerRef(marker)),
+            })];
+            let groups = [SceneGroup {
+                items: &items,
+                ..reference.groups[2]
+            }];
+            DrawList::from_paint_scene(
+                "flowchart",
+                &scene(reference.markers, &groups),
+                SceneEdgeLayers::default(),
+                &OperationWorkMeter::new(RenderResourcePolicy::default()),
+            )
+        })
+    };
+    let draw = project(45.00000001, 0).unwrap();
+    let [DrawItem::Path(path)] = &draw.groups()[0].items[..] else {
+        panic!("expected one path")
+    };
+    assert_eq!(
+        path.commands,
+        [
+            DrawPathCommand::MoveTo { end: [0.0, 12.0] },
+            DrawPathCommand::ArcTo {
+                radii: [10.0, 4.0],
+                x_axis_rotation_deg: 45.0,
+                large_arc: true,
+                clockwise: false,
+                end: [24.0, 32.0]
+            },
+        ]
+    );
+    assert!(
+        !matches!(path.commands[0], DrawPathCommand::MoveTo { end } if end[0].is_sign_negative())
+    );
+    assert_eq!(path.end_marker, Some(0));
+    assert!(matches!(
+        project(f64::NAN, 0),
+        Err(Error::InvalidModel { .. })
+    ));
+    assert!(matches!(project(45.0, 1), Err(Error::InvalidModel { .. })));
+}
+
+#[test]
+fn owned_draw_list_observes_emit_work_and_prepublication_cancellation() {
+    with_sequence_paint(|scene| {
+        let policy = RenderResourcePolicy::default()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 1)
+            .unwrap();
+        let control = OperationControl::new();
+        let meter = OperationWorkMeter::new_with_control(policy, control.clone());
+        assert!(matches!(
+            DrawList::from_paint_scene("sequence", scene, SceneEdgeLayers::default(), &meter),
+            Err(Error::ResourceLimitExceeded(_))
+        ));
+        assert!(
+            matches!(control.terminal_checkpoint_at(OperationPhase::Parse), Err(merman_model::OperationLedgerError::ResourceLimitExceeded(details)) if details.phase == OperationPhase::Emit)
+        );
+
+        let control = OperationControl::new();
+        let meter =
+            OperationWorkMeter::new_with_control(RenderResourcePolicy::default(), control.clone());
+        let draw =
+            DrawList::from_paint_scene("sequence", scene, SceneEdgeLayers::default(), &meter)
+                .unwrap();
+        control.cancel();
+        let mut bytes = Vec::new();
+        assert!(
+            matches!(draw.write_draw_list_json(&mut bytes, &meter), Err(Error::Cancelled(error)) if error.phase == OperationPhase::Emit)
+        );
+        assert!(bytes.is_empty());
+    });
 }
 
 fn scene<'a>(markers: &'a [SceneMarker<'a>], groups: &'a [SceneGroup<'a>]) -> PaintScene<'a> {
@@ -89,6 +208,7 @@ fn with_sequence_paint<T>(run: impl FnOnce(&PaintScene<'_>) -> T) -> T {
             dy: 0.0,
             anchor: SceneTextAnchor::Middle,
             baseline: SceneTextBaseline::Central,
+            reserved_bounds: None,
             style: SceneTextStyle {
                 families: &families,
                 size: 14.0,
@@ -120,18 +240,21 @@ fn with_sequence_paint<T>(run: impl FnOnce(&PaintScene<'_>) -> T) -> T {
             id: SvgId::new("A"),
             role: SceneRole::Node,
             effects: None,
+            interaction: None,
             items: &node,
         },
         SceneGroup {
             id: None,
             role: SceneRole::EdgeLabel,
             effects: None,
+            interaction: None,
             items: &[],
         },
         SceneGroup {
             id: SvgId::new("A"),
             role: SceneRole::Edge,
             effects: None,
+            interaction: None,
             items: &edge,
         },
     ];
@@ -252,6 +375,7 @@ fn compact_scene_emits_typed_contours_under_the_element_and_work_limits() {
         id: None,
         role: SceneRole::Node,
         effects: None,
+        interaction: None,
         items: &items,
     }];
     let scene = scene(&[], &groups);
@@ -407,6 +531,7 @@ fn surface_overlays_reuse_the_shaft_window_and_preserve_both_marker_passes() {
             id: None,
             role: SceneRole::Edge,
             effects: None,
+            interaction: None,
             items: &items,
         }];
         let clips = [Some(SceneSurfaceClip {
@@ -424,6 +549,22 @@ fn surface_overlays_reuse_the_shaft_window_and_preserve_both_marker_passes() {
             paths: &[&overlays],
         };
         let scene = scene(reference.markers, &groups);
+        let draw = DrawList::from_paint_scene(
+            "flowchart",
+            &scene,
+            layers,
+            &OperationWorkMeter::new(RenderResourcePolicy::default()),
+        )
+        .unwrap();
+        let [DrawItem::WindowedPath { path, window }] = &draw.groups()[0].items[..] else {
+            panic!("expected one clipped shaft")
+        };
+        assert_eq!(path.end_marker, Some(0));
+        assert!(window.separate_markers);
+        assert_eq!(window.frame.min, [-5.0, -10.0]);
+        assert_eq!(window.cutouts[0].max, [30.0, 25.0]);
+        assert_eq!(draw.edge_layers().clips[0].unwrap().radius, 4.0);
+        assert_eq!(draw.edge_layers().paths[0][0].end_marker, Some(0));
         let render = |policy| {
             write_svg_with_edge_layers(&scene, scope(), &OperationWorkMeter::new(policy), layers)
         };
@@ -517,6 +658,7 @@ fn compact_scene_escapes_text_runs_and_subtracts_overlapping_windows_once() {
             anchor: SceneTextAnchor::Middle,
             baseline: SceneTextBaseline::Alphabetic,
             text_length: Some(82.5),
+            reserved_bounds: None,
             style: SceneTextStyle {
                 families: &[SceneFontFamily::Generic(GenericFontFamily::SansSerif)],
                 size: 14.0,
@@ -530,6 +672,7 @@ fn compact_scene_escapes_text_runs_and_subtracts_overlapping_windows_once() {
         id: None,
         role: SceneRole::EdgeLabel,
         effects: None,
+        interaction: None,
         items: &items,
     }];
     let meter = OperationWorkMeter::new(RenderResourcePolicy::default());
@@ -635,6 +778,7 @@ fn compact_scene_projects_group_effects_with_local_clip_and_exact_admission() {
         id: SvgId::new("cluster"),
         role: SceneRole::Cluster,
         effects,
+        interaction: None,
         items: &items,
     };
     let groups = [
@@ -649,6 +793,19 @@ fn compact_scene_projects_group_effects_with_local_clip_and_exact_admission() {
     let scene_value = scene(&[], &groups);
     let budget = RenderResourcePolicy::unbounded_for_trusted_input();
     let meter = OperationWorkMeter::new(budget);
+    let draw = DrawList::from_paint_scene(
+        "flowchart",
+        &scene_value,
+        SceneEdgeLayers::default(),
+        &OperationWorkMeter::new(budget),
+    )
+    .unwrap();
+    assert_eq!(draw.groups().len(), 3);
+    assert_eq!(draw.groups()[0].id.as_deref(), Some("cluster"));
+    let group = draw.groups()[0].effects.unwrap();
+    assert_eq!(group.transform.unwrap().columns, transform.columns);
+    assert_eq!(group.opacity, effects.opacity);
+    assert_eq!(group.clip.unwrap().width, clip.width);
     let svg = write_svg(&scene_value, scope(), &meter).unwrap();
     let without_empty = OperationWorkMeter::new(budget);
     assert_eq!(

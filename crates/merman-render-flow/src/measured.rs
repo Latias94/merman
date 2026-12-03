@@ -27,12 +27,6 @@ use merman_render_core::{
     },
 };
 
-#[cfg(any(
-    feature = "layout-grid",
-    feature = "layout-layered",
-    feature = "layout-shoal"
-))]
-use crate::style::flowchart_effective_text_style_for_classes_with_provenance;
 use crate::{
     bpmn,
     class_style::{
@@ -45,8 +39,7 @@ use crate::{
     },
     projection::{FlowchartEdgeKey, FlowchartRenderModelRef},
     style::{
-        FlowchartEdgeStylePlan, flowchart_apply_html_node_class_box_metrics,
-        flowchart_node_layout_style_with_observer,
+        FlowchartEdgeStylePlan, FlowchartLayoutClassStyles, validate_measured_node_dimensions,
     },
     svg_label::{
         FlowchartSvgLabelOwner, FlowchartSvgLabelSidecarBuilder, FlowchartSvgWrapping,
@@ -55,23 +48,25 @@ use crate::{
         measure_flowchart_svg_label_for_layout_with_wrapping,
     },
 };
+
+use crate::theme::FlowchartPreparedTheme;
 #[cfg(feature = "layout-shoal")]
 use crate::{
     node_geometry::PreparedFlowchartNodeGeometry,
+    style::compiled::FlowchartNodeClassStyles,
     style::node::{
         RectangleRadiusSources, prepare_shoal_rectangle_radii, stroke::NodeStrokeClassStyles,
     },
 };
+#[cfg(feature = "layout-shoal")]
 use crate::{
     node_inventory::flowchart_node_theme_ordinals,
     shapes::FlowchartShape,
     style::{
         FlowchartTerminalForeground, FlowchartTerminalForegroundProvenance,
-        compiled::FlowchartNodeClassStyles,
         flowchart_effective_node_class_names,
         node::{authored_fill_label_ink, label_over_node_fill},
     },
-    theme::FlowchartPreparedTheme,
 };
 
 pub struct MeasuredLabel {
@@ -114,8 +109,10 @@ pub struct FlowchartMeasurement<'a> {
     #[cfg(feature = "layout-shoal")]
     shoal_stroke_classes: std::cell::RefCell<NodeStrokeClassStyles<'a>>,
     #[cfg(feature = "layout-shoal")]
-    shoal_local_styles: std::cell::RefCell<FlowchartNodeClassStyles<'a>>,
+    local_styles: std::cell::RefCell<FlowchartNodeClassStyles<'a>>,
+    layout_styles: std::cell::RefCell<FlowchartLayoutClassStyles<'a>>,
     shoal_svg_node_wrapping: bool,
+    #[cfg(feature = "layout-shoal")]
     math_theme_ordinals: std::cell::OnceCell<rustc_hash::FxHashMap<&'a str, usize>>,
     pub settings: FlowchartLayoutSettings,
 }
@@ -151,10 +148,12 @@ impl<'a> FlowchartMeasurement<'a> {
                 class_defs.source(),
             )),
             #[cfg(feature = "layout-shoal")]
-            shoal_local_styles: std::cell::RefCell::new(FlowchartNodeClassStyles::new(
+            local_styles: std::cell::RefCell::new(FlowchartNodeClassStyles::new(
                 class_defs.source(),
             )),
+            layout_styles: std::cell::RefCell::default(),
             shoal_svg_node_wrapping: false,
+            #[cfg(feature = "layout-shoal")]
             math_theme_ordinals: Default::default(),
             settings,
         }
@@ -287,12 +286,14 @@ impl<'a> FlowchartMeasurement<'a> {
             .map_or(std::borrow::Cow::Borrowed(base), |structural| {
                 structural.apply_to_parent(std::borrow::Cow::Borrowed(base))
             });
-        let mut style = flowchart_effective_text_style_for_classes_with_provenance(
-            parent.as_ref(),
-            &self.model.class_defs,
+        let cascade = self.layout_styles.borrow_mut().prepare(
+            self.class_defs.source(),
             classes,
             styles,
-        );
+            false,
+            &mut charge,
+        )?;
+        let (mut style, _) = cascade.resolve(parent.as_ref(), |_| {}, &mut charge)?;
         if let Some(structural) = structural {
             structural.apply_to_content(&mut style.style);
         }
@@ -305,16 +306,12 @@ impl<'a> FlowchartMeasurement<'a> {
                 .svg_label_sidecar
                 .and_then(FlowchartSvgLabelSidecarBuilder::prepared_math_title_ink)
         {
-            let class_defs = self.class_defs.source();
-            for declaration in classes
-                .iter()
-                .filter_map(|class| class_defs.get(class))
-                .flatten()
-                .chain(styles)
-            {
-                charge(declaration.len().div_ceil(16).max(1))?;
-            }
-            let source = FlowchartNodeClassStyles::new(class_defs).compile(classes, styles, false);
+            let source = self.local_styles.borrow_mut().compile_with_charge(
+                classes,
+                styles,
+                false,
+                &mut charge,
+            )?;
             style.terminal_foreground = authored_fill_label_ink(&source, ink).map(|ink| {
                 FlowchartTerminalForeground::new(
                     ink,
@@ -340,14 +337,13 @@ impl<'a> FlowchartMeasurement<'a> {
             FlowchartSvgWidthMode::Bbox,
         );
         if collapsed && mode == WrapMode::HtmlLike && self.settings.edge_html_labels {
-            flowchart_apply_html_node_class_box_metrics(
-                &mut metrics,
-                title,
-                label_type,
-                style.as_ref(),
-                &self.model.class_defs,
+            self.layout_styles.borrow_mut().apply_box_metrics(
+                self.class_defs.source(),
                 classes,
-            );
+                (title, label_type, style.font_size),
+                &mut metrics,
+                &mut charge,
+            )?;
         }
         Ok(metrics)
     }
@@ -483,6 +479,7 @@ impl<'a> FlowchartMeasurement<'a> {
             measured.width += extra;
             measured.height += extra;
         }
+        validate_measured_node_dimensions(&node.id, measured.width, measured.height)?;
         Ok(ShoalMeasuredNode {
             node: measured,
             rectangle_radii,
@@ -502,16 +499,12 @@ impl<'a> FlowchartMeasurement<'a> {
         if defs.is_empty() && node.styles.is_empty() {
             return Ok(None);
         }
-        let assigned = flowchart_effective_node_class_names(defs, &node.classes)
-            .filter_map(|class| defs.get(class))
-            .flatten();
-        for style in assigned.chain(&node.styles) {
-            charge(style.len().div_ceil(16).max(1))?;
-        }
-        let local = self
-            .shoal_local_styles
-            .borrow_mut()
-            .compile(&node.classes, &node.styles, true);
+        let local = self.local_styles.borrow_mut().compile_with_charge(
+            &node.classes,
+            &node.styles,
+            true,
+            &mut charge,
+        )?;
         self.shoal_stroke_classes
             .borrow_mut()
             .shoal_pen(node, shape, &local, compatibility, charge)
@@ -560,14 +553,19 @@ impl<'a> FlowchartMeasurement<'a> {
         )?;
         let node_base = self.label_base_style(self.settings.node_wrap_mode);
         let node_parent = structural.apply_to_parent(std::borrow::Cow::Borrowed(node_base));
-        let (mut node_text_style, rectangle_size) = flowchart_node_layout_style_with_observer(
-            node_parent.as_ref(),
-            &self.model.class_defs,
+        let cascade = self.layout_styles.borrow_mut().prepare(
+            self.class_defs.source(),
             &node.classes,
             &node.styles,
-            observe_style,
-        );
+            true,
+            &mut charge,
+        )?;
+        let (mut node_text_style, rectangle_size) =
+            cascade.resolve(node_parent.as_ref(), observe_style, &mut charge)?;
         structural.apply_to_content(&mut node_text_style.style);
+        #[cfg(not(feature = "layout-shoal"))]
+        let _ = theme;
+        #[cfg(feature = "layout-shoal")]
         if let Some(theme) = theme
             && self.settings.node_wrap_mode == WrapMode::HtmlLike
             && self.svg_label_sidecar.is_some()
@@ -607,14 +605,13 @@ impl<'a> FlowchartMeasurement<'a> {
             wrapping,
         );
         if self.settings.node_wrap_mode == WrapMode::HtmlLike && self.settings.edge_html_labels {
-            flowchart_apply_html_node_class_box_metrics(
-                &mut metrics,
-                raw_label,
-                label_type,
-                node_text_style.as_ref(),
-                &self.model.class_defs,
+            self.layout_styles.borrow_mut().apply_box_metrics(
+                self.class_defs.source(),
                 &node.classes,
-            );
+                (raw_label, label_type, node_text_style.font_size),
+                &mut metrics,
+                &mut charge,
+            )?;
         }
 
         metrics = metrics.with_label_min_width(
@@ -665,6 +662,7 @@ impl<'a> FlowchartMeasurement<'a> {
             charge,
         )?;
 
+        validate_measured_node_dimensions(&node.id, width, height)?;
         Ok(MeasuredNode {
             width,
             height,
@@ -674,6 +672,7 @@ impl<'a> FlowchartMeasurement<'a> {
         })
     }
 
+    #[cfg(feature = "layout-shoal")]
     fn math_node_foreground(
         &self,
         node: &FlowNode,
@@ -723,18 +722,12 @@ impl<'a> FlowchartMeasurement<'a> {
         if label_over_node_fill(shape)
             && (!node.styles.is_empty() || classes.clone().next().is_some())
         {
-            for raw in classes
-                .filter_map(|name| class_defs.get(name))
-                .flatten()
-                .chain(&node.styles)
-            {
-                charge(raw.len().div_ceil(16).max(1))?;
-            }
-            let source = FlowchartNodeClassStyles::new(class_defs).compile(
+            let source = self.local_styles.borrow_mut().compile_with_charge(
                 &node.classes,
                 &node.styles,
                 true,
-            );
+                &mut charge,
+            )?;
             if let Some(ink) = authored_fill_label_ink(&source, default_ink) {
                 return Ok(Some(FlowchartTerminalForeground::new(ink, ThemeNode)));
             }

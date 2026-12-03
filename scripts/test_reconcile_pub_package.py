@@ -3,12 +3,16 @@
 
 from __future__ import annotations
 
+from email.message import Message
 import io
 import json
 from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
+import urllib.request
+import urllib.response
 
 from scripts import flutter_release_archive
 from scripts import reconcile_pub_package as reconcile
@@ -16,7 +20,8 @@ from scripts import reconcile_pub_package as reconcile
 
 class Response:
     def __init__(self, payload: dict | None = None, data: bytes | None = None):
-        self.payload = payload
+        if payload is not None:
+            data = json.dumps(payload).encode()
         self.data = data
 
     def __enter__(self):
@@ -26,8 +31,6 @@ class Response:
         return False
 
     def read(self, size: int = -1):
-        if self.payload is not None:
-            return json.dumps(self.payload).encode()
         if self.data is None:
             return b""
         if size < 0:
@@ -213,6 +216,202 @@ class PubPackageReconciliationTests(unittest.TestCase):
                     max_bytes=4,
                 )
             self.assertEqual(destination.read_bytes(), b"")
+
+    def test_rejects_non_https_and_malformed_archive_urls(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            archive = self.package_archive(Path(temp_dir))
+            for bad_url in (
+                "file:///etc/passwd",
+                "http://pub.dev/archive.tar.gz",
+                "ftp://pub.dev/archive.tar.gz",
+                "https://user:pass@pub.dev/archive.tar.gz",
+                "https://@pub.dev/archive.tar.gz",
+                "https:///archive.tar.gz",
+                "https://pub.dev/archive.tar.gz\r\nX-Injected: 1",
+            ):
+                with self.subTest(archive_url=bad_url):
+                    requested_urls: list[str] = []
+                    payload = {
+                        "versions": [
+                            {"version": "0.8.0-alpha.6", "archive_url": bad_url}
+                        ]
+                    }
+
+                    def opener(request, **_kwargs):
+                        requested_urls.append(request.full_url)
+                        return Response(payload=payload)
+
+                    with self.assertRaisesRegex(reconcile.PubReconciliationError, "HTTPS"):
+                        reconcile.reconcile(archive, "merman", "0.8.0-alpha.6", opener=opener)
+                    self.assertEqual(requested_urls, ["https://pub.dev/api/packages/merman"])
+
+    def test_rejects_non_https_redirect_before_fetching_target(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            archive = self.package_archive(root)
+            pub_bytes = self.repack_for_pub(archive, root / "pub.tar.gz")
+
+            for bad_location in (
+                "http://evil.example/archive.tar.gz",
+                "file:///etc/passwd",
+                "ftp://evil.example/archive.tar.gz",
+                "https://user:pass@pub.dev/archive.tar.gz",
+                "https://[invalid",
+            ):
+                with self.subTest(location=bad_location):
+                    seen_urls: list[str] = []
+                    bodies: list[io.BytesIO] = []
+
+                    class FakeHttpsHandler(urllib.request.HTTPSHandler):
+                        def https_open(self, req):
+                            seen_urls.append(req.full_url)
+                            headers = Message()
+                            headers["Location"] = bad_location
+                            body = io.BytesIO(b"")
+                            bodies.append(body)
+                            response = urllib.response.addinfourl(
+                                body, headers, req.full_url, code=302
+                            )
+                            response.msg = "Found"
+                            return response
+
+                    class FailDisallowedSchemeHandler(
+                        urllib.request.HTTPHandler,
+                        urllib.request.FileHandler,
+                        urllib.request.FTPHandler,
+                    ):
+                        def http_open(self, req):
+                            raise AssertionError(f"unexpected HTTP fetch: {req.full_url}")
+
+                        def file_open(self, req):
+                            raise AssertionError(f"unexpected file fetch: {req.full_url}")
+
+                        def ftp_open(self, req):
+                            raise AssertionError(f"unexpected FTP fetch: {req.full_url}")
+
+                    opener = urllib.request.build_opener(
+                        FakeHttpsHandler(),
+                        FailDisallowedSchemeHandler(),
+                        reconcile._HttpsRedirectHandler(),
+                    )
+                    with self.assertRaisesRegex(
+                        reconcile.PubReconciliationError, "HTTPS|valid URL"
+                    ):
+                        reconcile.reconcile(
+                            archive,
+                            "merman",
+                            "0.8.0-alpha.6",
+                            opener=opener.open,
+                        )
+                    self.assertEqual(seen_urls, ["https://pub.dev/api/packages/merman"])
+                    self.assertTrue(bodies and bodies[0].closed)
+
+            # Verify a relative HTTPS redirect is resolved and followed cleanly.
+            followed_urls: list[str] = []
+
+            class RelativeHttpsRedirectHandler(urllib.request.HTTPSHandler):
+                def https_open(self, req):
+                    followed_urls.append(req.full_url)
+                    if req.full_url == "https://pub.dev/api/packages/merman":
+                        body = json.dumps({
+                            "versions": [{
+                                "version": "0.8.0-alpha.6",
+                                "archive_url": "https://pub.dev/download/v1.tar.gz",
+                            }]
+                        }).encode()
+                        response = urllib.response.addinfourl(
+                            io.BytesIO(body), Message(), req.full_url, code=200
+                        )
+                        response.msg = "OK"
+                        return response
+                    if req.full_url == "https://pub.dev/download/v1.tar.gz":
+                        headers = Message()
+                        headers["Location"] = "/download/v2.tar.gz?token=signed"
+                        response = urllib.response.addinfourl(
+                            io.BytesIO(b""), headers, req.full_url, code=302
+                        )
+                        response.msg = "Found"
+                        return response
+                    response = urllib.response.addinfourl(
+                        io.BytesIO(pub_bytes), Message(), req.full_url, code=200
+                    )
+                    response.msg = "OK"
+                    return response
+
+            good_opener = urllib.request.build_opener(
+                RelativeHttpsRedirectHandler(),
+                reconcile._HttpsRedirectHandler(),
+            )
+            self.assertEqual(
+                reconcile.reconcile(archive, "merman", "0.8.0-alpha.6", opener=good_opener.open),
+                "exact",
+            )
+            self.assertEqual(
+                followed_urls,
+                [
+                    "https://pub.dev/api/packages/merman",
+                    "https://pub.dev/download/v1.tar.gz",
+                    "https://pub.dev/download/v2.tar.gz?token=signed",
+                ],
+            )
+
+    def test_rejects_oversized_json_metadata_response(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            archive = self.package_archive(Path(temp_dir))
+            oversized = json.dumps({"versions": [], "pad": "x" * 256}).encode()
+            with mock.patch.object(reconcile, "MAX_JSON_BYTES", 64):
+                with self.assertRaisesRegex(reconcile.PubReconciliationError, "size limit"):
+                    reconcile.reconcile(
+                        archive,
+                        "merman",
+                        "0.8.0-alpha.6",
+                        opener=lambda *_args, **_kwargs: Response(data=oversized),
+                    )
+
+    def test_rejects_gzip_bomb_tar_archive(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bomb = Path(temp_dir) / "bomb.tar.gz"
+            with tarfile.open(bomb, "w:gz", format=tarfile.PAX_FORMAT) as archive:
+                data = b"name: merman\nversion: 0.8.0-alpha.6\n"
+                info = tarfile.TarInfo("pubspec.yaml")
+                info.size = len(data)
+                info.pax_headers["comment"] = "x" * (64 * 1024)
+                archive.addfile(info, io.BytesIO(data))
+            tight_limits = flutter_release_archive.ArchiveLimits(
+                max_archive_bytes=1024 * 1024,
+                max_member_bytes=4096,
+                max_total_bytes=4096,
+                max_metadata_bytes=4096,
+                max_members=100,
+            )
+            with self.assertRaisesRegex(
+                reconcile.PubReconciliationError,
+                "decompressed tar exceeds its byte budget",
+            ):
+                reconcile._canonical_members(bomb, limits=tight_limits)
+
+    def test_rejects_non_positive_size_limits(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            archive = self.package_archive(Path(temp_dir))
+            destination = Path(temp_dir) / "registry.tar.gz"
+            for bad_limit in (0, -1, -2):
+                with self.subTest(max_json_bytes=bad_limit):
+                    with self.assertRaisesRegex(reconcile.PubReconciliationError, "positive integer"):
+                        reconcile.reconcile(
+                            archive,
+                            "merman",
+                            "0.8.0-alpha.6",
+                            opener=lambda *_args, **_kwargs: Response(payload={"versions": []}),
+                            max_json_bytes=bad_limit,
+                        )
+                with self.subTest(max_bytes=bad_limit):
+                    with self.assertRaisesRegex(reconcile.PubReconciliationError, "positive integer"):
+                        reconcile._download_with_opener(
+                            "https://pub.dev/archive.tar.gz",
+                            destination,
+                            lambda *_args, **_kwargs: Response(data=b"abc"),
+                            max_bytes=bad_limit,
+                        )
 
 
 if __name__ == "__main__":

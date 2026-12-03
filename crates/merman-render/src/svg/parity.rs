@@ -707,18 +707,54 @@ pub(crate) fn render_native_compact_family_artifact(
     options: &SvgRenderOptions,
     debug: &SvgDebugOptions,
 ) -> Result<String> {
-    let _ = metadata;
+    let session = family_execution.session();
+    let svg = with_native_compact_family_scene(
+        family,
+        metadata,
+        family_execution,
+        options,
+        debug,
+        false,
+        |scene, layers, id| {
+            merman_render_core::paint_scene::write_svg_with_edge_layers(
+                scene,
+                id,
+                session.work_meter(),
+                layers,
+            )
+        },
+    )?;
+    super::pipeline::validate_native_compact_svg(&svg, session)?;
+    Ok(svg)
+}
+
+#[cfg(feature = "native-compact")]
+pub(crate) fn with_native_compact_family_scene<T>(
+    family: &crate::family::BuiltinFamilyArtifact,
+    metadata: &merman_model::presentation::PresentationMetadata,
+    family_execution: FamilyExecutionView<'_>,
+    options: &SvgRenderOptions,
+    debug: &SvgDebugOptions,
+    include_interactions: bool,
+    visit: impl FnOnce(
+        &merman_render_core::paint_scene::PaintScene<'_>,
+        merman_render_core::paint_scene::SceneEdgeLayers<'_>,
+        SvgId<'_>,
+    ) -> Result<T>,
+) -> Result<T> {
+    let _ = (&metadata, &include_interactions, &visit);
     let execution = SvgExecution::new(options, debug, family_execution)?;
-    let svg: Result<String> = match family {
+    let result = match family {
         #[cfg(feature = "diagram-sequence")]
         crate::family::BuiltinFamilyArtifact::Sequence(pair) => {
-            use sequence::compact::{SequenceCompactError, render_sequence_compact};
+            use sequence::compact::{SequenceCompactError, with_sequence_compact_scene};
 
-            render_sequence_compact(
+            with_sequence_compact_scene(
                 pair.layout(),
                 pair.semantic(),
                 &metadata.effective_config,
                 &execution,
+                visit,
             )
             .map_err(|error| match error {
                 SequenceCompactError::Render(error) => error,
@@ -737,14 +773,18 @@ pub(crate) fn render_native_compact_family_artifact(
             )
         ))]
         crate::family::BuiltinFamilyArtifact::Flowchart(artifact) => {
-            flowchart::render_native_compact_flowchart_artifact(artifact, metadata, &execution)
+            flowchart::with_native_compact_flowchart_scene(
+                artifact,
+                metadata,
+                &execution,
+                include_interactions,
+                visit,
+            )
         }
         _ => Err(crate::family::compact_family_unavailable()),
     };
     execution.finish_diagram_id_projection()?;
-    let svg = svg?;
-    super::pipeline::validate_native_compact_svg(&svg, execution.family.session())?;
-    Ok(svg)
+    result
 }
 
 #[cfg(all(

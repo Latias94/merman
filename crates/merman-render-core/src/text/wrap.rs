@@ -2,6 +2,8 @@
 //!
 //! This module intentionally mirrors Mermaid behavior (including quirks) for parity.
 
+use super::deterministic::begin_builtin_svg_wrap_width;
+use super::measurement::BuiltinHtmlLineWidth;
 use super::{
     DeterministicTextMeasurer, TextMeasurer, TextStyle, split_html_br_lines,
     trim_end_html_collapsible_ascii_whitespace,
@@ -12,11 +14,12 @@ use unicode_segmentation::UnicodeSegmentation;
 thread_local! {
     // Explicit candidate content writes; excludes allocator moves and measurement callbacks.
     static CANDIDATE_WRITTEN_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static BUILTIN_WRAP_MEASURED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
 fn record_candidate_write(bytes: usize) {
-    CANDIDATE_WRITTEN_BYTES.with(|written| written.set(written.get() + bytes));
+    CANDIDATE_WRITTEN_BYTES.with(|written| written.set(written.get().saturating_add(bytes)));
 }
 
 pub fn ceil_to_1_64_px(v: f64) -> f64 {
@@ -159,6 +162,71 @@ fn split_graphemes_to_width<E>(
     })
 }
 
+/// Streaming width for `measure` after the outer wrapper removes explicit `<br>` breaks.
+/// Like unwrapped SVG measurement, it keeps internal blank rows and drops trailing blank rows.
+struct SvgWrapWidth {
+    line: BuiltinHtmlLineWidth,
+    count_soft_hyphens: bool,
+    completed_max: Option<f64>,
+    non_trailing_max: f64,
+    current_visible: bool,
+}
+
+impl SvgWrapWidth {
+    fn new(measurer: &dyn TextMeasurer, text: &str, style: &TextStyle) -> Option<Self> {
+        let (line, count_soft_hyphens) = begin_builtin_svg_wrap_width(measurer, text, style)?;
+        Some(Self {
+            line,
+            count_soft_hyphens,
+            completed_max: None,
+            non_trailing_max: 0.0,
+            current_visible: false,
+        })
+    }
+
+    fn reset(&mut self) {
+        self.line.reset();
+        self.completed_max = None;
+        self.non_trailing_max = 0.0;
+        self.current_visible = false;
+    }
+
+    fn append(&mut self, text: &str) {
+        #[cfg(test)]
+        BUILTIN_WRAP_MEASURED_BYTES.with(|bytes| bytes.set(bytes.get().saturating_add(text.len())));
+        for part in text.split_inclusive('\n') {
+            let row = part.strip_suffix('\n').unwrap_or(part);
+            if self.count_soft_hyphens && row.contains('\u{00ad}') {
+                self.line.push_text(&row.replace('\u{00ad}', "-"));
+            } else {
+                self.line.push_text(row);
+            }
+            self.current_visible |= !trim_end_html_collapsible_ascii_whitespace(row).is_empty();
+            if row.len() != part.len() {
+                let width = self
+                    .completed_max
+                    .unwrap_or_default()
+                    .max(self.line.width_px());
+                if self.current_visible || self.completed_max.is_none() {
+                    self.non_trailing_max = width;
+                }
+                self.completed_max = Some(width);
+                self.current_visible = false;
+                self.line.reset();
+            }
+        }
+    }
+
+    fn width_px(&self) -> f64 {
+        if !self.current_visible && self.completed_max.is_some() {
+            return self.non_trailing_max;
+        }
+        self.completed_max
+            .unwrap_or_default()
+            .max(self.line.width_px())
+    }
+}
+
 /// Wraps SVG-like text into lines using the provided [`TextMeasurer`] for width decisions.
 ///
 /// This mirrors Mermaid's `wrapLabel(...)` behavior at a high level (greedy word wrapping), but
@@ -186,8 +254,12 @@ pub fn wrap_text_lines_measurer(
         let mut out: Vec<String> = Vec::new();
         let mut cur = String::new();
         let mut trimmed_end = 0;
+        let mut builtin = SvgWrapWidth::new(measurer, line, style);
 
-        while let Some(tok) = tokens.pop_front() {
+        'tokens: while let Some(tok) = tokens.pop_front() {
+            if measurer.cancellation_requested() {
+                break;
+            }
             if cur.is_empty() && tok == " " {
                 continue;
             }
@@ -203,11 +275,20 @@ pub fn wrap_text_lines_measurer(
             cur.push_str(&tok);
             #[cfg(test)]
             record_candidate_write(tok.len());
-            if measurer.measure(&cur[..candidate_end], style).width <= max_width_px {
+            let width = if let Some(builtin) = builtin.as_mut() {
+                builtin.append(&cur[trimmed_end..candidate_end]);
+                builtin.width_px()
+            } else {
+                measurer.measure(&cur[..candidate_end], style).width
+            };
+            if width <= max_width_px {
                 trimmed_end = candidate_end;
                 continue;
             }
             cur.truncate(previous_len);
+            if let Some(builtin) = builtin.as_mut() {
+                builtin.reset();
+            }
 
             if trimmed_end != 0 {
                 out.push(cur[..trimmed_end].to_string());
@@ -224,8 +305,19 @@ pub fn wrap_text_lines_measurer(
             let visit = match visit_grapheme_lines_to_width(
                 &tok,
                 max_width_px,
-                |candidate, _, _| {
-                    Ok::<_, std::convert::Infallible>(measurer.measure(candidate, style).width)
+                |candidate, grapheme, new_line| {
+                    if measurer.cancellation_requested() {
+                        return Err(());
+                    }
+                    if let Some(builtin) = builtin.as_mut() {
+                        if new_line {
+                            builtin.reset();
+                        }
+                        builtin.append(grapheme);
+                        Ok(builtin.width_px())
+                    } else {
+                        Ok(measurer.measure(candidate, style).width)
+                    }
                 },
                 |line| {
                     out.push(line.to_string());
@@ -233,15 +325,25 @@ pub fn wrap_text_lines_measurer(
                 },
             ) {
                 Ok(visit) => visit,
-                Err(error) => match error {},
+                Err(()) => break 'tokens,
             };
             if !visit.tail.is_empty() {
-                if measurer.measure(visit.tail, style).width > max_width_px {
+                let tail_width = builtin.as_ref().map_or_else(
+                    || measurer.measure(visit.tail, style).width,
+                    SvgWrapWidth::width_px,
+                );
+                if let Some(builtin) = builtin.as_mut() {
+                    builtin.reset();
+                }
+                if tail_width > max_width_px {
                     out.push(visit.tail.to_string());
                 } else {
                     cur.clear();
                     cur.push_str(visit.tail);
                     trimmed_end = trim_end_html_collapsible_ascii_whitespace(visit.tail).len();
+                    if let Some(builtin) = builtin.as_mut() {
+                        builtin.append(&visit.tail[..trimmed_end]);
+                    }
                     #[cfg(test)]
                     record_candidate_write(visit.tail.len());
                 }
@@ -261,6 +363,9 @@ pub fn wrap_text_lines_measurer(
 
     let mut out: Vec<String> = Vec::new();
     for line in split_html_br_lines(text) {
+        if measurer.cancellation_requested() {
+            break;
+        }
         if let Some(w) = max_width_px {
             out.extend(wrap_line(line, measurer, style, w));
         } else {
@@ -432,6 +537,124 @@ mod tests {
                 line_count: 1,
             }
         }
+    }
+
+    fn assert_builtin_wrap_matches_full_prefixes(measurer: &dyn TextMeasurer, style: &TextStyle) {
+        let oracle = WidthProbe(|candidate: &str| measurer.measure(candidate, style).width);
+        for text in [
+            "  alpha,  beta!\t gamma.  \t ",
+            "中文、 日本語  结束\t  ",
+            "e\u{0301} \u{0301}a  👩‍🔬 🇨🇳  ☺️",
+            "  \t\r\n\t\t  x y\n\n z\n\t   ",
+            "\u{00ad} x\u{00ad} y\u{00a0}z <br /> end 👩‍🔬👨‍🔬",
+        ] {
+            let mut limits = vec![1.0, 10.0, 20.0, 40.0, 80.0];
+            for end in text
+                .char_indices()
+                .map(|(index, _)| index)
+                .chain([text.len()])
+            {
+                let candidate = super::trim_end_html_collapsible_ascii_whitespace(&text[..end]);
+                let width = measurer.measure(candidate, style).width;
+                limits.extend([width.next_down(), width, width.next_up()]);
+            }
+            for limit in limits {
+                let actual = wrap_text_lines_measurer(text, measurer, style, Some(limit));
+                let expected = wrap_text_lines_measurer(text, &oracle, style, Some(limit));
+                assert_eq!(actual, expected, "{text:?}, width={limit}");
+            }
+        }
+    }
+
+    #[test]
+    fn deterministic_wrapping_matches_full_prefixes_at_exact_width_boundaries() {
+        let style = TextStyle {
+            font_size: 17.3,
+            ..TextStyle::default()
+        };
+        for char_width_factor in [0.0, 0.37, -0.3, f64::INFINITY, f64::NAN] {
+            assert_builtin_wrap_matches_full_prefixes(
+                &DeterministicTextMeasurer {
+                    char_width_factor,
+                    ..Default::default()
+                },
+                &style,
+            );
+        }
+    }
+
+    #[test]
+    fn deterministic_wrapping_measures_2000_words_with_linear_work() {
+        let text = format!("{}{}", "ab,\t cd  文!  ".repeat(666), "a b  ");
+        assert_eq!(text.split_ascii_whitespace().count(), 2000);
+        let style = TextStyle::default();
+        let measurer = DeterministicTextMeasurer::default();
+        super::BUILTIN_WRAP_MEASURED_BYTES.with(|bytes| bytes.set(0));
+        let actual = wrap_text_lines_measurer(&text, &measurer, &style, Some(200_000.0));
+        let bytes = super::BUILTIN_WRAP_MEASURED_BYTES.with(Cell::get);
+        assert_eq!(bytes, text.trim_end().len());
+        let oracle = WidthProbe(|candidate: &str| measurer.measure(candidate, &style).width);
+        assert_eq!(
+            actual,
+            wrap_text_lines_measurer(&text, &oracle, &style, Some(200_000.0))
+        );
+    }
+
+    #[cfg(feature = "resources")]
+    #[test]
+    fn routed_wrapping_uses_the_measure_phase_and_preserves_host_callbacks() {
+        use crate::resources::{OperationWorkMeter, RenderResourcePolicy};
+        use crate::text::measurement::{
+            HostMeasurementResult, HostTextMeasurement, HostTextMeasurementRequest,
+            HostTextMeasurer, MeasurementProfileId, TextMeasurementPhase, TextMeasurementPolicy,
+            TextMeasurementProfileIdentity, TextMeasurementSession,
+        };
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct Host(Mutex<Vec<String>>);
+        impl HostTextMeasurer for Host {
+            fn measure(&self, request: HostTextMeasurementRequest<'_>) -> HostMeasurementResult {
+                self.0.lock().unwrap().push(request.text.to_owned());
+                Ok(Some(HostTextMeasurement::Metrics(TextMetrics {
+                    width: 1.0,
+                    height: 1.0,
+                    line_count: 1,
+                })))
+            }
+        }
+        let host = Arc::new(Host::default());
+        let identity = TextMeasurementProfileIdentity::new(
+            MeasurementProfileId::new("wrap-regression").unwrap(),
+            "1",
+        )
+        .unwrap();
+        let session = TextMeasurementSession::new(TextMeasurementPolicy::host_display(
+            identity,
+            host.clone(),
+            [TextMeasurementPhase::Layout],
+        ));
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let style = TextStyle::default();
+        let routed = session.routed(&meter, TextMeasurementPhase::Layout, None);
+        assert_eq!(
+            wrap_text_lines_measurer("a  b", &routed, &style, Some(1.0)),
+            ["a  b"]
+        );
+        assert_eq!(*host.0.lock().unwrap(), ["a", "a", "a", "a  b"]);
+
+        #[cfg(feature = "layout-shoal")]
+        let mut session = session;
+        #[cfg(feature = "layout-shoal")]
+        session.use_shoal_text_widths();
+        let routed = session.routed(&meter, TextMeasurementPhase::SvgBBox, None);
+        assert_builtin_wrap_matches_full_prefixes(&routed, &style);
+        super::BUILTIN_WRAP_MEASURED_BYTES.with(|bytes| bytes.set(0));
+        assert_eq!(
+            wrap_text_lines_measurer("a  b", &routed, &style, Some(100.0)),
+            ["a  b"]
+        );
+        assert_eq!(super::BUILTIN_WRAP_MEASURED_BYTES.with(Cell::get), 4);
     }
 
     #[test]

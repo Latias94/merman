@@ -55,6 +55,7 @@ struct Span<'a> {
     start: u64,
     end: u64,
     block: Option<&'a PacketBlock>,
+    inline_width: Option<usize>,
 }
 
 impl Span<'_> {
@@ -84,6 +85,7 @@ pub(super) fn write_grid(
     plan.try_reserve_exact(rows)
         .map_err(|_| AsciiError::allocation_failed("ascii_packet_grid"))?;
     let mut blocks = model.packet.iter().flatten().peekable();
+    let mut inline_width = None;
     for row in 0..rows {
         execution.checkpoint_loop(OperationPhase::Layout, row)?;
         let mut spans = Vec::new();
@@ -100,6 +102,25 @@ pub(super) fn write_grid(
                     None,
                 ),
             };
+            let span_width = if let Some(block) = block {
+                if cursor == block.start as u64 {
+                    let last = block.end as u64;
+                    let max_bits = match last / bits_per_row as u64 - row as u64 {
+                        0 => end - cursor,
+                        1 => (row_end - cursor).max(last % bits_per_row as u64 + 1),
+                        _ => bits_per_row as u64,
+                    };
+                    inline_width = inline_label_width(
+                        &block.label,
+                        max_bits as usize * CELLS_PER_BIT - 1,
+                        options,
+                        resources,
+                    )?;
+                }
+                inline_width
+            } else {
+                None
+            };
             spans
                 .try_reserve(1)
                 .map_err(|_| AsciiError::allocation_failed("ascii_packet_grid"))?;
@@ -107,6 +128,7 @@ pub(super) fn write_grid(
                 start: cursor,
                 end: end - 1,
                 block,
+                inline_width: span_width,
             });
             if block.is_some_and(|block| end > block.end as u64) {
                 blocks.next();
@@ -155,36 +177,21 @@ pub(super) fn write_grid(
             })?;
         }
         border(document, row, borders.top, borders.horizontal)?;
-        let mut labels = Vec::new();
-        labels
-            .try_reserve_exact(row.len())
-            .map_err(|_| AsciiError::allocation_failed("ascii_packet_labels"))?;
-        for span in row {
-            let (label, marker) = match span.block {
-                Some(block) => inline_label(
-                    &block.label,
-                    span.interior_width(),
-                    options,
-                    document.resources_mut(),
-                )?,
-                None => {
-                    has_gap = true;
-                    (".", false)
-                }
-            };
-            has_marker |= marker;
-            labels.push((
-                label,
-                display_width_with_profile(label, options.terminal_width_profile),
-            ));
-        }
         document.push_line_with(|line| {
             line.push_str(borders.vertical)?;
-            for (span, &(label, label_width)) in row.iter().zip(&labels) {
-                if span.block.is_none() {
-                    repeat(line, ".", span.interior_width())?;
+            for span in row {
+                let available = span.interior_width();
+                if let Some(block) = span.block {
+                    if let Some(label_width) = span.inline_width.filter(|width| *width <= available)
+                    {
+                        centered(line, &block.label, label_width, available)?;
+                    } else {
+                        has_marker = true;
+                        centered(line, "*", 1, available)?;
+                    }
                 } else {
-                    centered(line, label, label_width, span.interior_width())?;
+                    has_gap = true;
+                    repeat(line, ".", available)?;
                 }
                 line.push_str(borders.vertical)?;
             }
@@ -209,20 +216,19 @@ pub(super) fn write_grid(
     Ok(())
 }
 
-fn inline_label<'a>(
-    label: &'a str,
+fn inline_label_width(
+    label: &str,
     available: usize,
     options: &AsciiRenderOptions,
     resources: &ResourceContext,
-) -> Result<(&'a str, bool)> {
+) -> Result<Option<usize>> {
     if terminal_single_line_text_requires_normalization(label, resources)?
         || label.contains(['|', '│', '┌', '┬', '┐', '└', '┴', '┘', '├', '┼', '┤'])
-        || display_width_with_profile(label, options.terminal_width_profile) > available
     {
-        Ok(("*", true))
-    } else {
-        Ok((label, false))
+        return Ok(None);
     }
+    let width = display_width_with_profile(label, options.terminal_width_profile);
+    Ok((width <= available).then_some(width))
 }
 
 fn centered(

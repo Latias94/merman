@@ -6,7 +6,7 @@ use merman_core_preprocess::scan::{
     langium::{LangiumCommonField, parse_langium_common},
     physical_line_at,
 };
-use merman_markup::sanitize::sanitize_text;
+use merman_markup::sanitize::sanitize_text_controlled;
 use merman_model::families::tree_view::{
     TREE_VIEW_DIRECTORY_NODE_TYPE, TREE_VIEW_FILE_NODE_TYPE, TreeViewDiagramModel, TreeViewNode,
 };
@@ -323,7 +323,7 @@ fn parse_tree_view_source(
             continue;
         }
         saw_node = true;
-        let (parsed, next_offset) = parse_tree_view_node(code, offset, control)?;
+        let (parsed, next_offset) = parse_tree_view_node(code, offset, line_end, control)?;
         offset = next_offset;
         match parsed {
             Ok(node) => {
@@ -427,6 +427,17 @@ fn mark_tree_view_recovery(
 impl ParsedTreeView {
     /// Builds the ordered tree after the complete statement pass has succeeded.
     pub fn into_model(self, config: &MermaidConfig) -> Result<TreeViewDiagramModel, String> {
+        self.into_model_controlled(config, &OperationControl::new())
+            .map_err(|error| error.to_string())?
+    }
+
+    /// Builds the ordered tree while observing the caller's cancellation state.
+    pub fn into_model_controlled(
+        self,
+        config: &MermaidConfig,
+        control: &OperationControl,
+    ) -> OperationControlResult<Result<TreeViewDiagramModel, String>> {
+        control.checkpoint()?;
         let Self {
             title,
             acc_title,
@@ -445,6 +456,7 @@ impl ParsedTreeView {
         }];
         let mut stack = vec![0usize];
         for (next_id, flat) in (1i64..).zip(nodes) {
+            control.checkpoint()?;
             let level = flat.indent as i64;
             while stack
                 .last()
@@ -465,64 +477,58 @@ impl ParsedTreeView {
                 icon: flat.icon.map(|value| value.value),
                 description: flat
                     .description
-                    .map(|value| sanitize_text(&value.value, config)),
+                    .map(|value| sanitize_text_controlled(&value.value, config, control))
+                    .transpose()?,
                 children: Vec::new(),
             });
             arena[parent].children.push(idx);
             stack.push(idx);
             if stack.len().saturating_sub(1) > MAX_DIAGRAM_NESTING_DEPTH {
-                return Err(format!(
+                return Ok(Err(format!(
                     "treeView nesting depth exceeds {MAX_DIAGRAM_NESTING_DEPTH}"
-                ));
+                )));
             }
         }
 
-        Ok(TreeViewDiagramModel {
+        Ok(Ok(TreeViewDiagramModel {
             title,
             acc_title,
             acc_descr,
-            root: arena_node_to_model(&arena, 0),
-        })
+            root: arena_into_model(arena, control)?,
+        }))
     }
 }
 
-fn arena_node_to_model(arena: &[ArenaNode], idx: usize) -> TreeViewNode {
+fn arena_into_model(
+    arena: Vec<ArenaNode>,
+    control: &OperationControl,
+) -> OperationControlResult<TreeViewNode> {
+    control.checkpoint()?;
     let mut models: Vec<Option<TreeViewNode>> = vec![None; arena.len()];
-    let mut stack = vec![(idx, false)];
-
-    while let Some((node_idx, visited)) = stack.pop() {
-        let Some(node) = arena.get(node_idx) else {
-            continue;
-        };
-
-        if visited {
-            let children = node
-                .children
-                .iter()
-                .filter_map(|&child_idx| models.get_mut(child_idx).and_then(Option::take))
-                .collect();
-            models[node_idx] = Some(TreeViewNode {
-                id: node.id,
-                level: node.level,
-                name: node.name.clone(),
-                node_type: node.node_type.clone(),
-                css_class: node.css_class.clone(),
-                icon: node.icon.clone(),
-                description: node.description.clone(),
-                children,
-            });
-        } else {
-            stack.push((node_idx, true));
-            for &child_idx in node.children.iter().rev() {
-                stack.push((child_idx, false));
+    for (node_idx, node) in arena.into_iter().enumerate().rev() {
+        control.checkpoint()?;
+        let mut children = Vec::with_capacity(node.children.len());
+        for (index, child_idx) in node.children.into_iter().enumerate() {
+            if index % 128 == 0 {
+                control.checkpoint()?;
+            }
+            if let Some(child) = models[child_idx].take() {
+                children.push(child);
             }
         }
+        models[node_idx] = Some(TreeViewNode {
+            id: node.id,
+            level: node.level,
+            name: node.name,
+            node_type: node.node_type,
+            css_class: node.css_class,
+            icon: node.icon,
+            description: node.description,
+            children,
+        });
     }
-
-    models
-        .get_mut(idx)
-        .and_then(Option::take)
-        .unwrap_or_default()
+    control.checkpoint()?;
+    Ok(models[0].take().unwrap_or_default())
 }
 
 fn preprocess_tree_view_body(
@@ -738,6 +744,7 @@ fn normalize_tree_view_node_name(
 fn parse_tree_view_node(
     code: &str,
     offset: usize,
+    mut line_end: usize,
     control: &OperationControl,
 ) -> OperationControlResult<(Result<TreeViewNodeDetails, TreeViewParseIssue>, usize)> {
     let (indent, content) = split_ascii_indent(&code[offset..]);
@@ -890,8 +897,15 @@ fn parse_tree_view_node(
             pos = value_end;
         } else if code[token_start..].starts_with("icon(") {
             let value_start = token_start + "icon(".len();
-            let (payload_line, _) = physical_line_at(code, value_start);
-            let Some(close_rel) = payload_line.find(')') else {
+            if value_start > line_end {
+                let (line, _next_offset) = physical_line_at(code, value_start);
+                line_end = value_start + line.len();
+                #[cfg(test)]
+                TREE_VIEW_BODY_LINE_SCAN_BYTES.with(|bytes| {
+                    bytes.set(bytes.get() + _next_offset - value_start);
+                });
+            }
+            let Some(close_rel) = code[value_start..line_end].find(')') else {
                 return Ok(tree_view_node_failure(
                     code,
                     node_start,

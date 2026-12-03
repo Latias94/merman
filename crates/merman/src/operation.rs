@@ -10,11 +10,14 @@ use crate::render::{RenderError, ResourceLimitCause, ResourceLimitExceeded};
 use merman_core::MermaidEngine;
 use merman_core::{ParseOptions, SemanticParser};
 use merman_model::{
-    OperationControl, OperationLedgerError, OperationPhase, OperationResourceDomain,
-    OperationResourceLimitExceeded, OperationResourceOverride, OperationResourceProvenance,
-    ParsedSemanticDiagram, SemanticDiagramModel, SemanticMetadata,
+    OperationControl, OperationControlResult, OperationLedgerError, OperationPhase,
+    OperationResourceLimitExceeded, ParsedSemanticDiagram, SemanticDiagramModel, SemanticMetadata,
     resources::{InputResourceLimitExceeded, InputResourcePolicy, ModelComplexity},
     runtime::{OperationContext, RuntimePolicy},
+};
+#[cfg(test)]
+use merman_model::{
+    OperationResourceDomain, OperationResourceOverride, OperationResourceProvenance,
 };
 #[derive(Debug)]
 pub(crate) struct Operation {
@@ -50,7 +53,7 @@ impl Operation {
         let context = runtime.begin_operation().map_err(RenderError::from)?;
         checkpoint(&control, OperationPhase::Admission)?;
         Ok(Self {
-            control,
+            control: control.with_input_resource_policy(resources),
             context,
             resources,
         })
@@ -78,9 +81,8 @@ impl Operation {
                 &self.control,
                 &self.context,
             )
-        }
-        .map_err(RenderError::Cancelled)?
-        .map_err(RenderError::from)?;
+        };
+        let parsed = self.parse_result(parsed)?;
         let Some(parsed) = parsed else {
             return Ok(None);
         };
@@ -132,9 +134,8 @@ impl Operation {
                 &self.control,
                 &self.context,
             )
-        }
-        .map_err(RenderError::Cancelled)?
-        .map_err(RenderError::from)?;
+        };
+        let parsed = self.parse_result(parsed)?;
         let Some(parsed) = parsed else {
             return Ok(None);
         };
@@ -152,6 +153,21 @@ impl Operation {
             prepared,
             self.into_execution(),
         )))
+    }
+
+    fn parse_result<T>(
+        &self,
+        parsed: OperationControlResult<merman_core::Result<T>>,
+    ) -> Result<T, RenderError> {
+        match parsed {
+            Ok(Ok(parsed)) => Ok(parsed),
+            failed => {
+                checkpoint(&self.control, OperationPhase::Parse)?;
+                failed
+                    .map_err(RenderError::Cancelled)?
+                    .map_err(RenderError::from)
+            }
+        }
     }
 
     fn admit_model(&self, complexity: ModelComplexity) -> Result<(), RenderError> {
@@ -191,26 +207,8 @@ fn terminate_input_resource_error(
     error: InputResourceLimitExceeded,
 ) -> RenderError {
     let projected = ResourceLimitExceeded::from_input(error.clone());
-    let operation_error = OperationResourceLimitExceeded {
-        id: error.limit,
-        phase,
-        resource_phase: projected.phase,
-        limit: saturating_u64(error.max),
-        consumed: 0,
-        requested: saturating_u64(error.actual),
-        provenance: OperationResourceProvenance::new(
-            OperationResourceDomain::Input,
-            Some(error.profile),
-            error
-                .explicit_overrides
-                .iter()
-                .map(|override_| OperationResourceOverride {
-                    id: override_.id.as_str(),
-                    value: saturating_u64(override_.value),
-                }),
-        ),
-    };
-    let terminal = control.terminate_resource_limit(operation_error.clone());
+    let operation_error = OperationResourceLimitExceeded::from_input(phase, error.clone());
+    let terminal = control.terminate_input_resource_limit(phase, error);
     if terminal == OperationLedgerError::ResourceLimitExceeded(operation_error) {
         return RenderError::ResourceLimitExceeded(projected);
     }
@@ -248,10 +246,6 @@ pub(crate) fn operation_terminal_error(error: OperationLedgerError) -> RenderErr
             detail_resource: None,
         }),
     }
-}
-
-fn saturating_u64(value: usize) -> u64 {
-    u64::try_from(value).unwrap_or(u64::MAX)
 }
 
 /// Operation state that remains relevant after parsing has completed.
@@ -379,6 +373,183 @@ impl PresentationArtifact {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use merman_model::resources::{InputResourceLimitId, InputResourceLimitPhase, ResourceProfile};
+
+    #[test]
+    #[cfg(any(
+        feature = "diagram-block",
+        feature = "diagram-journey",
+        feature = "diagram-timeline",
+        feature = "diagram-radar",
+        feature = "diagram-wardley"
+    ))]
+    fn structured_model_resource_limits_replay_at_both_parse_boundaries() {
+        use InputResourceLimitId as Limit;
+
+        let cases: &[(&str, InputResourceLimitId, Option<u64>)] = &[
+            #[cfg(feature = "diagram-block")]
+            (
+                "block\nA B\nclass A,B warm\nclass A hot\n",
+                Limit::MaxModelItems,
+                Some(3),
+            ),
+            #[cfg(feature = "diagram-block")]
+            (
+                "block\nA B\nclass A,B warm\nclass A hot\n",
+                Limit::MaxModelTextBytes,
+                Some(11),
+            ),
+            #[cfg(feature = "diagram-block")]
+            ("block\nspace:3", Limit::MaxModelItems, Some(3)),
+            #[cfg(feature = "diagram-journey")]
+            (
+                "journey\nsection Plan\nPay: 4: Ana\nShip: 5: Bob\n",
+                Limit::MaxModelTextBytes,
+                None,
+            ),
+            #[cfg(feature = "diagram-timeline")]
+            (
+                "timeline\nsection Plan\nPay: Go\nShip: Done\n",
+                Limit::MaxModelTextBytes,
+                None,
+            ),
+            #[cfg(feature = "diagram-radar")]
+            (
+                "radar-beta\naxis a, a, a\ncurve small{1}, named{a:2}\n",
+                Limit::MaxModelItems,
+                Some(9),
+            ),
+            #[cfg(feature = "diagram-radar")]
+            (
+                "radar-beta\naxis a\ncurve n[\"北\"]{1}\n",
+                Limit::MaxModelTextBytes,
+                Some(6),
+            ),
+            #[cfg(feature = "diagram-wardley")]
+            (
+                "wardley-beta\ncomponent Service [0.5, 0.5]\npipeline Service {\ncomponent API [0.5]\n}\n",
+                Limit::MaxModelTextBytes,
+                Some(22),
+            ),
+            #[cfg(feature = "diagram-wardley")]
+            (
+                "wardley-beta\ncomponent Service [0.5, 0.5]\npipeline Service {\ncomponent API [0.5]\n}\nAPI --> API\n",
+                Limit::MaxModelTextBytes,
+                Some(44),
+            ),
+        ];
+        for &(source, id, early_actual) in cases {
+            let actual = early_actual.unwrap_or_else(|| {
+                let reference = SemanticParser::new().parse_diagram_sync(source).unwrap();
+                let full =
+                    merman_model::resources::model_complexity_from_semantic_model(&reference.model);
+                let later_text_bytes = match &reference.model {
+                    #[cfg(feature = "diagram-journey")]
+                    SemanticDiagramModel::Journey(model) => {
+                        ModelComplexity::from_serializable(&model.actors).text_bytes
+                    }
+                    #[cfg(feature = "diagram-timeline")]
+                    SemanticDiagramModel::Timeline(model) => {
+                        ModelComplexity::from_serializable(&model.direction).text_bytes
+                    }
+                    _ => 0,
+                };
+                (full.text_bytes - later_text_bytes) as u64
+            });
+            let maximum = actual - 1;
+            let resources = InputResourcePolicy::for_profile(ResourceProfile::Constrained)
+                .with_limit(id, maximum as usize)
+                .unwrap();
+            let new_operation = || {
+                Operation::begin(
+                    &RuntimePolicy::default(),
+                    source,
+                    OperationControl::new(),
+                    resources,
+                )
+                .unwrap()
+            };
+            let complexity = match id {
+                Limit::MaxModelItems => ModelComplexity::new(actual as usize, 0, 0),
+                Limit::MaxModelTextBytes => ModelComplexity::new(0, actual as usize, 0),
+                _ => unreachable!("expected a model materialization dimension"),
+            };
+            let RenderError::ResourceLimitExceeded(expected) =
+                new_operation().admit_model(complexity).unwrap_err()
+            else {
+                panic!("model admission should reject the same charge");
+            };
+            let verify = |error| {
+                let RenderError::ResourceLimitExceeded(details) = error else {
+                    panic!("expected materialization limit for {source:?}, got {error:?}");
+                };
+                assert_eq!(details, expected, "{source:?}");
+                assert_eq!(details.provenance, expected.provenance);
+                assert_eq!(details.detail_resource, expected.detail_resource);
+            };
+            for allow_missing in [false, true] {
+                verify(
+                    new_operation()
+                        .parse_semantic(
+                            &SemanticParser::new(),
+                            source,
+                            ParseOptions::default(),
+                            allow_missing,
+                        )
+                        .unwrap_err(),
+                );
+                #[cfg(feature = "presentation")]
+                verify(
+                    new_operation()
+                        .parse_presentation(
+                            &MermaidEngine::new(),
+                            source,
+                            ParseOptions::default(),
+                            allow_missing,
+                        )
+                        .unwrap_err(),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn parser_resource_terminal_preserves_prior_cancellation_and_overflow() {
+        use merman_model::operation::ModelMaterializationBudget;
+
+        let resources = InputResourcePolicy::for_profile(ResourceProfile::Constrained);
+        for cancel_first in [false, true] {
+            let control = OperationControl::new();
+            let operation =
+                Operation::begin(&RuntimePolicy::default(), "", control.clone(), resources)
+                    .unwrap();
+            if cancel_first {
+                control.cancel();
+            }
+            let terminal = ModelMaterializationBudget::new(&operation.control)
+                .charge(&operation.control, Some(0), None)
+                .unwrap_err();
+            let parser_error = merman_core::Error::diagram_parse_fallback("test", "parser stopped");
+            let error = operation
+                .parse_result::<()>(Ok(Err(parser_error)))
+                .unwrap_err();
+            if cancel_first {
+                assert!(matches!(terminal, OperationLedgerError::Cancelled(_)));
+                assert!(matches!(error, RenderError::Cancelled(_)));
+            } else {
+                assert_resource_error(
+                    error,
+                    "max_model_text_bytes",
+                    InputResourceLimitPhase::Model.as_str(),
+                    u64::MAX,
+                    resources
+                        .value(InputResourceLimitId::MaxModelTextBytes)
+                        .unwrap() as u64,
+                    ResourceLimitCause::ArithmeticOverflow,
+                );
+            }
+        }
+    }
 
     fn test_provenance(domain: OperationResourceDomain) -> OperationResourceProvenance {
         OperationResourceProvenance::new(

@@ -152,6 +152,67 @@ pub enum DecodedHtmlFragment<'a> {
     Scalar(char),
 }
 
+/// A matched HTML reference and the information needed to decode a truncated prefix.
+#[doc(hidden)]
+pub struct DecodedHtmlEntity<'a> {
+    source: &'a str,
+    expansion: HtmlEntityExpansion,
+}
+
+impl DecodedHtmlEntity<'_> {
+    pub fn source_len(&self) -> usize {
+        self.source.len()
+    }
+
+    pub fn push_decoded(&self, out: &mut String) {
+        self.expansion.push_to(out);
+    }
+
+    /// Appends the visible text for a strict prefix of this reference in isolation.
+    pub fn push_decoded_prefix(&self, len: usize, out: &mut String) {
+        if len == 0 {
+            return;
+        }
+        let prefix = &self.source[..len];
+        match self.expansion {
+            HtmlEntityExpansion::Numeric(numeric) if len > numeric.digits_start => {
+                let significant = numeric.significant_start.min(len);
+                out.push(numeric_html_entity_value(
+                    &prefix.as_bytes()[significant..],
+                    numeric.radix,
+                ));
+            }
+            HtmlEntityExpansion::Numeric(_) => out.push_str(prefix),
+            HtmlEntityExpansion::Static(_) => {
+                if let Some(entity) = match_html_entity(prefix.as_bytes()) {
+                    entity.expansion.push_to(out);
+                    out.push_str(&prefix[entity.consumed..]);
+                } else {
+                    out.push_str(prefix);
+                }
+            }
+        }
+    }
+}
+
+/// Finds decodable HTML references with their source byte offsets.
+#[doc(hidden)]
+pub fn decoded_html_entity_matches(
+    input: &str,
+) -> impl Iterator<Item = (usize, DecodedHtmlEntity<'_>)> {
+    input.match_indices('&').filter_map(move |(start, _)| {
+        let tail = &input[start..];
+        let entity = match_html_entity(tail.as_bytes())?;
+        Some((
+            start,
+            DecodedHtmlEntity {
+                source: &tail[..entity.consumed],
+                expansion: entity.expansion,
+            },
+        ))
+    })
+}
+
 /// Visits decoded HTML text while preserving scalar expansions as values rather than temporary
 /// string slices. This form is intended for borrowed render plans that must retain the replay
 /// recipe without copying authored text.
@@ -215,16 +276,7 @@ fn visit_decoded_html_entity_fragments_impl<'a, E>(
         if emitted < amp {
             visit(DecodedHtmlFragment::Borrowed(&input[emitted..amp]))?;
         }
-        match entity.expansion {
-            HtmlEntityExpansion::Static(bytes) => {
-                visit(DecodedHtmlFragment::Borrowed(
-                    std::str::from_utf8(bytes).expect("HTML entities expand to UTF-8"),
-                ))?;
-            }
-            HtmlEntityExpansion::Scalar(ch) => {
-                visit(DecodedHtmlFragment::Scalar(ch))?;
-            }
-        }
+        visit(entity.expansion.fragment())?;
         scan = amp + entity.consumed;
         emitted = scan;
     }
@@ -245,7 +297,33 @@ struct HtmlEntityMatch {
 #[derive(Debug, Clone, Copy)]
 enum HtmlEntityExpansion {
     Static(&'static [u8]),
-    Scalar(char),
+    Numeric(NumericHtmlEntity),
+}
+
+impl HtmlEntityExpansion {
+    fn fragment(self) -> DecodedHtmlFragment<'static> {
+        match self {
+            Self::Static(bytes) => DecodedHtmlFragment::Borrowed(
+                std::str::from_utf8(bytes).expect("HTML entities expand to UTF-8"),
+            ),
+            Self::Numeric(numeric) => DecodedHtmlFragment::Scalar(numeric.value),
+        }
+    }
+
+    fn push_to(self, out: &mut String) {
+        match self.fragment() {
+            DecodedHtmlFragment::Borrowed(text) => out.push_str(text),
+            DecodedHtmlFragment::Scalar(ch) => out.push(ch),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct NumericHtmlEntity {
+    value: char,
+    digits_start: usize,
+    significant_start: usize,
+    radix: u32,
 }
 
 fn match_html_entity(input: &[u8]) -> Option<HtmlEntityMatch> {
@@ -290,35 +368,43 @@ fn match_numeric_html_entity(input: &[u8]) -> Option<HtmlEntityMatch> {
         None => return None,
     };
     let mut digits_end = digits_start;
+    let mut significant_start = digits_start;
     while digits_end < input.len()
         && match radix {
             16 => input[digits_end].is_ascii_hexdigit(),
             _ => input[digits_end].is_ascii_digit(),
         }
     {
+        if digits_end == significant_start && input[digits_end] == b'0' {
+            significant_start += 1;
+        }
         digits_end += 1;
     }
     if digits_end == digits_start {
         return None;
     }
     let consumed = digits_end + usize::from(input.get(digits_end) == Some(&b';'));
-    let digits = std::str::from_utf8(&input[digits_start..digits_end])
-        .expect("numeric HTML entities contain only ASCII digits");
-    let expansion = match u32::from_str_radix(digits, radix) {
-        Ok(number) => corrected_numeric_html_entity(number),
-        Err(error) if matches!(error.kind(), std::num::IntErrorKind::PosOverflow) => {
-            HtmlEntityExpansion::Scalar('\u{fffd}')
-        }
-        Err(_) => return None,
-    };
     Some(HtmlEntityMatch {
         consumed,
-        expansion,
+        expansion: HtmlEntityExpansion::Numeric(NumericHtmlEntity {
+            value: numeric_html_entity_value(&input[significant_start..digits_end], radix),
+            digits_start,
+            significant_start,
+            radix,
+        }),
     })
 }
 
-fn corrected_numeric_html_entity(number: u32) -> HtmlEntityExpansion {
-    let corrected = match number {
+fn numeric_html_entity_value(significant_digits: &[u8], radix: u32) -> char {
+    let max_digits = if radix == 16 { 8 } else { 10 };
+    if significant_digits.len() > max_digits {
+        return '\u{fffd}';
+    }
+    let digits = std::str::from_utf8(significant_digits).expect("ASCII entity digits");
+    let Ok(number) = u32::from_str_radix(digits, radix) else {
+        return '\u{fffd}';
+    };
+    match number {
         0 | 0x11_0000.. | 0xD800..=0xDFFF => '\u{fffd}',
         0x80 => '\u{20ac}',
         0x82 => '\u{201a}',
@@ -348,8 +434,7 @@ fn corrected_numeric_html_entity(number: u32) -> HtmlEntityExpansion {
         0x9e => '\u{017e}',
         0x9f => '\u{0178}',
         value => char::from_u32(value).unwrap_or('\u{fffd}'),
-    };
-    HtmlEntityExpansion::Scalar(corrected)
+    }
 }
 
 #[cfg(test)]
@@ -500,5 +585,16 @@ mod tests {
             decode_mermaid_entity_placeholders("ticket&amp;value"),
             "ticket&amp;value"
         );
+    }
+
+    #[test]
+    fn decoded_entity_empty_prefix_is_a_noop() {
+        let matches: Vec<_> = super::decoded_html_entity_matches("&amp;&#65;").collect();
+        assert_eq!(matches.len(), 2);
+        let mut out = String::from("keep:");
+        for (_, entity) in matches {
+            entity.push_decoded_prefix(0, &mut out);
+        }
+        assert_eq!(out, "keep:");
     }
 }

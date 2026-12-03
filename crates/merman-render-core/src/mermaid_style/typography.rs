@@ -42,6 +42,8 @@ pub fn root_dependent_font_size<'a>(
                     let clears_root_dependency = super::parse_style_declaration(boundary.raw())
                         .is_some_and(|declaration| {
                             declaration.inherits_property_value()
+                                || (declaration.property() == "font-size"
+                                    && declaration.analysis().single_ident() == Some("initial"))
                                 || (size.ownership() == super::CssFontSizeOwnership::SourceOwned
                                     && (declaration
                                         .resolve_font_size_px(super::CssFontSizeContext::uniform(
@@ -257,6 +259,45 @@ mod tests {
             font_size: 24.0,
             font_weight: Some("600".to_owned()),
             font_style: Some("oblique".to_owned()),
+        }
+    }
+
+    #[test]
+    fn winning_font_size_initial_clears_only_overridden_root_dependencies() {
+        let base = parent_style();
+        let context = CssFontSizeContext::new(24.0, 20.0).with_medium_px(18.0);
+        for (first, second, winner, size) in [
+            ("font-size:2rem", "font-size:initial", None, 18.0),
+            ("font-size:2rem", r"font-size:\69nitial", None, 18.0),
+            (
+                "font-size:2rem!important",
+                "font-size:initial",
+                Some(0),
+                40.0,
+            ),
+            (
+                "font-size:2rem!important",
+                "font-size:initial!important",
+                None,
+                18.0,
+            ),
+            ("font-size:initial", "font-size:2rem", Some(1), 40.0),
+            ("font-size:initial!important", "font-size:2rem", None, 18.0),
+            ("font-size:2rem", "font-size:initial 12px", Some(0), 40.0),
+        ] {
+            let declarations = [first, second];
+            assert_eq!(
+                root_dependent_font_size(declarations, &OperationControl::new()).unwrap(),
+                winner.map(|index| (index, declarations[index])),
+                "{declarations:?}",
+            );
+            let mut cascade = TextStyleCascade::new(&base, context);
+            for raw in declarations {
+                visit_parsed_style_declarations(raw, |declaration| {
+                    cascade.observe_declaration(&declaration);
+                });
+            }
+            assert_eq!(cascade.finish().font_size, size, "{declarations:?}");
         }
     }
 

@@ -225,6 +225,7 @@ fn finish(
     work: &mut OperationLayoutWorkControl,
 ) -> Result<UsecaseDiagramLayout> {
     let by_id: HashMap<_, _> = nodes.iter().map(|node| (node.id.as_str(), node)).collect();
+    let plan_by_id: HashMap<_, _> = plans.iter().map(|plan| (plan.id.as_str(), plan)).collect();
     let edge_by_id: HashMap<_, _> = edge_plans
         .iter()
         .map(|plan| (plan.id.as_str(), plan))
@@ -243,7 +244,21 @@ fn finish(
             && let Some(label) = edge_by_id
                 .get(edge.id.as_str())
                 .and_then(|plan| plan.label.as_ref())
-            && let Some((x, y)) = route_midpoint(&edge_points(edge, &nodes, plans))
+            && let Some((x, y)) = route_midpoint(&edge_points(
+                edge,
+                (
+                    start,
+                    plan_by_id
+                        .get(start.id.as_str())
+                        .is_some_and(|plan| plan.ellipse),
+                ),
+                (
+                    end,
+                    plan_by_id
+                        .get(end.id.as_str())
+                        .is_some_and(|plan| plan.ellipse),
+                ),
+            ))
         {
             edge.label = Some(LayoutLabel {
                 x,

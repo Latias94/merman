@@ -424,6 +424,14 @@ impl FlowchartNeoEdgeMaskPlan {
         canonical_points: bool,
         work_meter: &OperationWorkMeter,
     ) -> Result<Self> {
+        if !path_length.is_finite() || path_length < 0.0 {
+            return Err(Error::InvalidModel {
+                message: format!(
+                    "Flowchart edge {} has invalid Neo mask path length",
+                    edge.id
+                ),
+            });
+        }
         let (arrow_type_start, arrow_type_end) = arrow_types_for_edge(edge.edge_type.as_deref());
         let offset = |arrow| {
             if canonical_points && arrow == Some("arrow_point") {
@@ -625,6 +633,24 @@ mod tests {
             style,
             "stroke-dasharray: 0 0 2 2 2 2 2 2 2 2 0; stroke-dashoffset: 0;"
         );
+    }
+
+    #[test]
+    fn neo_mask_rejects_invalid_path_lengths() {
+        let edge = edge("arrow_open", "normal");
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        for path_length in [f64::INFINITY, f64::NAN, -1.0] {
+            for line_hop_applied in [false, true] {
+                let plan = FlowchartNeoEdgeMaskPlan::prepare(
+                    path_length,
+                    &edge,
+                    line_hop_applied,
+                    false,
+                    &meter,
+                );
+                assert!(matches!(plan, Err(Error::InvalidModel { .. })), "{plan:?}");
+            }
+        }
     }
 
     #[test]

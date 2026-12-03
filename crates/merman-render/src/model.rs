@@ -1,3 +1,4 @@
+use merman_render_core::json_output::write_bounded_layout_json;
 #[cfg(any(
     feature = "diagram-flowchart",
     feature = "diagram-swimlane",
@@ -65,10 +66,9 @@ impl EdgePaintGeometryOutput {
     ) -> crate::Result<()> {
         let meter =
             crate::resources::OperationWorkMeter::new_with_control(resources, control.clone());
-        let mut output = BoundedJsonWriter {
+        let mut output = GeometryJsonWriter {
             writer,
             meter: &meter,
-            target: JsonOutput::EdgeGeometry,
             written: 0,
             terminal: None,
         };
@@ -119,56 +119,20 @@ pub(crate) fn write_layout_projection_json(
     })
 }
 
-fn write_bounded_layout_json(
-    mut writer: impl std::io::Write,
-    meter: &crate::resources::OperationWorkMeter,
-    serialize: impl FnOnce(&mut BoundedJsonWriter<'_, Vec<u8>>) -> crate::Result<()>,
-) -> crate::Result<()> {
-    let phase = merman_model::OperationPhase::Emit;
-    meter.checkpoint(phase)?;
-    let mut bytes = Vec::new();
-    let mut output = BoundedJsonWriter {
-        writer: &mut bytes,
-        meter,
-        target: JsonOutput::Layout,
-        written: 0,
-        terminal: None,
-    };
-    let result = serialize(&mut output);
-    if let Some(error) = output.terminal {
-        return Err(error.into());
-    }
-    result?;
-    meter.checkpoint(phase)?;
-    writer.write_all(&bytes).map_err(serde_json::Error::io)?;
-    Ok(())
-}
-
-enum JsonOutput {
-    EdgeGeometry,
-    Layout,
-}
-
-struct BoundedJsonWriter<'a, W> {
+struct GeometryJsonWriter<'a, W> {
     writer: &'a mut W,
     meter: &'a crate::resources::OperationWorkMeter,
-    target: JsonOutput,
     written: usize,
     terminal: Option<crate::resources::OperationWorkError>,
 }
 
-impl<W: std::io::Write> std::io::Write for BoundedJsonWriter<'_, W> {
+impl<W: std::io::Write> std::io::Write for GeometryJsonWriter<'_, W> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         for chunk in bytes.chunks(1024) {
-            let admitted = match self.target {
-                JsonOutput::Layout => self
-                    .meter
-                    .preflight_layout_json_bytes(self.written, chunk.len()),
-                JsonOutput::EdgeGeometry => self
-                    .meter
-                    .preflight_geometry_json_bytes(self.written, chunk.len()),
-            };
-            if let Err(error) = admitted {
+            if let Err(error) = self
+                .meter
+                .preflight_geometry_json_bytes(self.written, chunk.len())
+            {
                 self.terminal = Some(error);
                 return Err(std::io::Error::other("JSON output terminated"));
             }

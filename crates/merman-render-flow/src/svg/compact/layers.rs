@@ -1,9 +1,10 @@
 use merman_model::OperationPhase;
 use merman_render_core::{
     Result,
-    paint_scene::{SceneGroup, SceneItem, SceneRole},
+    paint_scene::{SceneGroup, SceneInteraction, SceneItem, SceneRole},
     resources::OperationWorkMeter,
 };
+use rustc_hash::FxHashMap;
 
 use super::{
     order::{PaintSpan, ProjectionOrder},
@@ -52,8 +53,83 @@ pub(super) fn scene_group<'a>(role: SceneRole, items: &'a [SceneItem<'a>]) -> Sc
         id: None,
         role,
         effects: None,
+        interaction: None,
         items,
     }
+}
+
+pub(super) type Interactions<'a> = FxHashMap<&'a str, SceneInteraction<'a>>;
+
+fn push_group<'a>(groups: &mut Vec<SceneGroup<'a>>, group: SceneGroup<'a>) -> Result<()> {
+    if !group.items.is_empty() {
+        reserve(groups, 1)?;
+        groups.push(group);
+    }
+    Ok(())
+}
+
+fn split_interactions<'a>(
+    group: SceneGroup<'a>,
+    spans: impl Iterator<Item = (&'a str, std::ops::Range<usize>)>,
+    interactions: &'a Interactions<'a>,
+    groups: &mut Vec<SceneGroup<'a>>,
+    meter: &OperationWorkMeter,
+) -> Result<()> {
+    let mut start = 0;
+    if !interactions.is_empty() {
+        for (id, span) in spans {
+            meter.charge_emit_work(1)?;
+            if let Some(interaction) = interactions.get(id) {
+                push_group(
+                    groups,
+                    SceneGroup {
+                        items: &group.items[start..span.start],
+                        ..group
+                    },
+                )?;
+                push_group(
+                    groups,
+                    SceneGroup {
+                        items: &group.items[span.clone()],
+                        interaction: Some(interaction),
+                        ..group
+                    },
+                )?;
+                start = span.end;
+            }
+        }
+    }
+    push_group(
+        groups,
+        SceneGroup {
+            items: &group.items[start..],
+            ..group
+        },
+    )
+}
+
+pub(super) fn with_flat_node_interactions<'a>(
+    flat: &[SceneGroup<'a>],
+    ids: &[&'a str],
+    offsets: &GroupOffsets,
+    interactions: &'a Interactions<'a>,
+    meter: &OperationWorkMeter,
+) -> Result<Vec<SceneGroup<'a>>> {
+    let mut groups = Vec::new();
+    for &group in flat {
+        if matches!(group.role, SceneRole::Node) {
+            let spans = ids.iter().copied().zip(
+                offsets
+                    .nodes
+                    .windows(2)
+                    .map(|pair| pair[0].foreground..pair[1].foreground),
+            );
+            split_interactions(group, spans, interactions, &mut groups, meter)?;
+        } else {
+            push_group(&mut groups, group)?;
+        }
+    }
+    Ok(groups)
 }
 
 pub(super) fn interleave_clusters<'a>(
@@ -91,30 +167,37 @@ pub(super) struct LayerItems<'a> {
 impl<'a> LayerItems<'a> {
     pub(super) fn grouped(
         self,
-        order: &ProjectionOrder<'_>,
+        order: &ProjectionOrder<'a>,
         offsets: &GroupOffsets,
         with_depth: bool,
+        interactions: &'a Interactions<'a>,
         meter: &OperationWorkMeter,
     ) -> Result<Vec<SceneGroup<'a>>> {
         let mut groups = Vec::new();
-        let mut push = |role, items: &'a [SceneItem<'a>]| -> Result<()> {
-            if !items.is_empty() {
-                reserve(&mut groups, 1)?;
-                groups.push(scene_group(role, items));
-            }
-            Ok(())
-        };
         if with_depth {
             for span in &order.spans {
                 meter.charge_emit_work(1)?;
                 match span {
                     PaintSpan::Root { clusters, .. } => {
-                        push(SceneRole::Cluster, &self.clusters[clusters.clone()])?;
+                        let spans = order.clusters[clusters.clone()]
+                            .iter()
+                            .enumerate()
+                            .map(|(index, (cluster, _))| (cluster.id.as_str(), index..index + 1));
+                        split_interactions(
+                            scene_group(SceneRole::Cluster, &self.clusters[clusters.clone()]),
+                            spans,
+                            interactions,
+                            &mut groups,
+                            meter,
+                        )?;
                     }
                     PaintSpan::Nodes(nodes) => {
                         let start = offsets.nodes[nodes.start].depth;
                         let end = offsets.nodes[nodes.end].depth;
-                        push(SceneRole::Depth, &self.depth[start..end])?;
+                        push_group(
+                            &mut groups,
+                            scene_group(SceneRole::Depth, &self.depth[start..end]),
+                        )?;
                     }
                 }
             }
@@ -126,22 +209,58 @@ impl<'a> LayerItems<'a> {
                     let start = offsets.titles[clusters.start];
                     let end = offsets.titles[clusters.end];
                     if with_depth {
-                        push(SceneRole::Annotation, &self.titles[start..end])?;
+                        push_group(
+                            &mut groups,
+                            scene_group(SceneRole::Annotation, &self.titles[start..end]),
+                        )?;
                     } else {
-                        push(
-                            SceneRole::Cluster,
-                            &self.clusters[clusters.start + start..clusters.end + end],
+                        let base = clusters.start + start;
+                        let spans = clusters.clone().map(|index| {
+                            (
+                                order.clusters[index].0.id.as_str(),
+                                index + offsets.titles[index] - base
+                                    ..index + 1 + offsets.titles[index + 1] - base,
+                            )
+                        });
+                        split_interactions(
+                            scene_group(
+                                SceneRole::Cluster,
+                                &self.clusters[base..clusters.end + end],
+                            ),
+                            spans,
+                            interactions,
+                            &mut groups,
+                            meter,
                         )?;
                     }
-                    push(SceneRole::Edge, &self.edges[edges.clone()])?;
+                    push_group(
+                        &mut groups,
+                        scene_group(SceneRole::Edge, &self.edges[edges.clone()]),
+                    )?;
                     let start = offsets.captions[edges.start];
                     let end = offsets.captions[edges.end];
-                    push(SceneRole::EdgeLabel, &self.captions[start..end])?;
+                    push_group(
+                        &mut groups,
+                        scene_group(SceneRole::EdgeLabel, &self.captions[start..end]),
+                    )?;
                 }
                 PaintSpan::Nodes(nodes) => {
                     let start = offsets.nodes[nodes.start].foreground;
                     let end = offsets.nodes[nodes.end].foreground;
-                    push(SceneRole::Node, &self.nodes[start..end])?;
+                    let spans = nodes.clone().map(|index| {
+                        (
+                            order.nodes[index].0,
+                            offsets.nodes[index].foreground - start
+                                ..offsets.nodes[index + 1].foreground - start,
+                        )
+                    });
+                    split_interactions(
+                        scene_group(SceneRole::Node, &self.nodes[start..end]),
+                        spans,
+                        interactions,
+                        &mut groups,
+                        meter,
+                    )?;
                 }
             }
         }

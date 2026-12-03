@@ -8,7 +8,9 @@ use std::fmt;
 use super::attr::is_unsafe_render_resource_url_value;
 use crate::mermaid_style::{css_token_has_explicit_end, parse_closed_css_block};
 use crate::resources::OperationWorkMeter;
-use crate::svg_css::id_suffix::{collect_tag_ids, lower_id_suffix_selectors, lower_selector_list};
+use crate::svg_css::id_suffix::{
+    IdSuffixIndex, collect_tag_ids, lower_id_suffix_selectors, lower_selector_list,
+};
 use crate::svg_css::postprocess::PostprocessWork;
 use crate::svg_scan::{
     SvgTagScanner, checkpoint_loop, decode_xml_style_text_with_checkpoints, find_with_checkpoints,
@@ -202,11 +204,11 @@ impl StyleElementRewriter {
             execution.checkpoint()?;
             return Ok(svg);
         }
-        let mut ids_collected = need_id_suffix;
-        if ids_collected {
-            ids.sort_unstable();
-            ids.dedup();
-        }
+        let mut id_index = if need_id_suffix {
+            Some(IdSuffixIndex::new(ids, execution)?)
+        } else {
+            None
+        };
 
         let mut out = String::with_capacity(svg.len());
         let mut cursor = 0usize;
@@ -219,23 +221,21 @@ impl StyleElementRewriter {
             )? {
                 let logical_css = normalize_stylesheet_line_endings(&logical_css, &mut checkpoint)?;
                 if self.lower_id_suffix_selectors
-                    && !ids_collected
+                    && id_index.is_none()
                     && find_with_checkpoints(&logical_css, "$=", &mut checkpoint)?.is_some()
                 {
                     let mut id_scanner = SvgTagScanner::new(&svg);
+                    let mut ids = Vec::new();
                     while let Some(tag) = id_scanner.next_with_checkpoints(&mut checkpoint)? {
                         if start_tag_name(tag.raw()).is_some() {
                             collect_tag_ids(tag.raw(), &mut ids, &mut checkpoint)?;
                         }
                     }
-                    ids.sort_unstable();
-                    ids.dedup();
-                    ids_collected = true;
+                    id_index = Some(IdSuffixIndex::new(ids, execution)?);
                 }
-                let lowerer = ids_collected.then_some(IdSuffixLowerer {
-                    ids: &ids,
-                    execution,
-                });
+                let lowerer = id_index
+                    .as_ref()
+                    .map(|ids| IdSuffixLowerer { ids, execution });
                 let sanitized =
                     sanitize_css_with_lowerer(&logical_css, lowerer, out.len(), execution)?;
                 append_xml_escaped_style_text(
@@ -813,7 +813,7 @@ enum AtRulePrelude {
 
 #[derive(Clone, Copy)]
 struct IdSuffixLowerer<'ids, 'work> {
-    ids: &'ids [String],
+    ids: &'ids IdSuffixIndex,
     execution: PostprocessWork<'work>,
 }
 

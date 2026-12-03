@@ -3,7 +3,7 @@ mod sweep;
 pub(super) use sweep::CorridorSeeds;
 
 pub(super) use crate::geom::Bounds;
-pub(super) use grid::{Grid, GridBuild, GridQuery, Node};
+pub(super) use grid::{Grid, GridBuild, GridQuery};
 
 use super::{OrthoSegment, project, sort, zero};
 use crate::geom::{Bvh, BvhEntry};

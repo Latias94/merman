@@ -9,7 +9,10 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use crate::resources::ResourceProfile;
+use crate::resources::{
+    InputResourceLimitExceeded, InputResourceLimitId, InputResourceLimitPhase, InputResourcePolicy,
+    ResourceProfile,
+};
 #[cfg(any(
     not(all(target_arch = "wasm32", target_os = "unknown")),
     feature = "operation-deadlines",
@@ -158,6 +161,7 @@ impl OperationState {
 pub struct OperationControl {
     state: Arc<OperationState>,
     default_phase: OperationPhase,
+    input_resources: Option<Arc<InputResourcePolicy>>,
 }
 
 impl Default for OperationControl {
@@ -180,6 +184,7 @@ impl OperationControl {
         Self {
             state: Arc::new(OperationState::new(None, clock)),
             default_phase: OperationPhase::Unknown,
+            input_resources: None,
         }
     }
 
@@ -200,6 +205,7 @@ impl OperationControl {
                 Arc::clone(&self.state.clock),
             )),
             default_phase: self.default_phase,
+            input_resources: self.input_resources.clone(),
         }
     }
 
@@ -208,7 +214,19 @@ impl OperationControl {
         Self {
             state: Arc::clone(&self.state),
             default_phase: phase,
+            input_resources: self.input_resources.clone(),
         }
+    }
+
+    /// Binds the effective input policy to this view and its descendants. The caller's other
+    /// views keep their own policies and still share this scope's sticky terminal and cancellation.
+    pub fn with_input_resource_policy(mut self, resources: InputResourcePolicy) -> Self {
+        self.input_resources = Some(Arc::new(resources));
+        self
+    }
+
+    pub fn input_resource_policy(&self) -> Option<&InputResourcePolicy> {
+        self.input_resources.as_deref()
     }
 
     /// Sets a relative monotonic deadline if one is not already configured.
@@ -432,6 +450,31 @@ impl OperationControl {
         self.latch_terminal_error(OperationLedgerError::ResourceLimitExceeded(error))
     }
 
+    /// Records an input limit with the same provenance for early materialization and admission.
+    pub fn terminate_input_resource_limit(
+        &self,
+        phase: OperationPhase,
+        error: InputResourceLimitExceeded,
+    ) -> OperationLedgerError {
+        if let Err(terminal) = self.resource_checkpoint_at(phase) {
+            return terminal;
+        }
+        self.terminate_resource_limit(OperationResourceLimitExceeded::from_input(phase, error))
+    }
+
+    fn resource_checkpoint_at(&self, phase: OperationPhase) -> Result<(), OperationLedgerError> {
+        if !self.state.attention_required() {
+            return Ok(());
+        }
+        if let Some(error) = self.state.terminal.get() {
+            return Err(error.clone());
+        }
+        if let Some(cancelled) = self.resolve_cancellation_at(phase) {
+            return Err(self.latch_terminal_error(OperationLedgerError::Cancelled(cancelled)));
+        }
+        self.state.terminal.get().cloned().map_or(Ok(()), Err)
+    }
+
     /// Records target-owned resource accounting overflow as this operation's first terminal outcome.
     pub fn terminate_resource_overflow(
         &self,
@@ -485,6 +528,120 @@ impl OperationControl {
         {
             false
         }
+    }
+}
+
+/// Parser-local accounting for model materialization. Charges are cumulative and transactional.
+/// Callers pass `None` for a dimension whose checked arithmetic overflowed.
+#[derive(Debug, Default)]
+pub struct ModelMaterializationBudget {
+    policy: Option<InputResourcePolicy>,
+    items: usize,
+    text_bytes: usize,
+}
+
+impl ModelMaterializationBudget {
+    pub fn new(control: &OperationControl) -> Self {
+        Self {
+            policy: control.input_resource_policy().copied(),
+            ..Self::default()
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.policy.is_some()
+    }
+
+    /// Removes previously charged items and text that the builder has discarded.
+    pub fn release(&mut self, items: usize, text_bytes: usize) {
+        if let Some(items) = self.items.checked_sub(items)
+            && let Some(text_bytes) = self.text_bytes.checked_sub(text_bytes)
+        {
+            self.items = items;
+            self.text_bytes = text_bytes;
+        }
+    }
+
+    pub fn charge(
+        &mut self,
+        control: &OperationControl,
+        items: Option<usize>,
+        text_bytes: Option<usize>,
+    ) -> Result<(), OperationLedgerError> {
+        control.resource_checkpoint_at(OperationPhase::Semantic)?;
+        let Some(policy) = &self.policy else {
+            return Ok(());
+        };
+        let items = Self::check(
+            control,
+            policy,
+            InputResourceLimitId::MaxModelItems,
+            self.items,
+            items,
+        )?;
+        let text_bytes = Self::check(
+            control,
+            policy,
+            InputResourceLimitId::MaxModelTextBytes,
+            self.text_bytes,
+            text_bytes,
+        )?;
+        self.items = items;
+        self.text_bytes = text_bytes;
+        Ok(())
+    }
+
+    fn check(
+        control: &OperationControl,
+        policy: &InputResourcePolicy,
+        id: InputResourceLimitId,
+        consumed: usize,
+        requested: Option<usize>,
+    ) -> Result<usize, OperationLedgerError> {
+        let phase = OperationPhase::Semantic;
+        let resource_phase = InputResourceLimitPhase::Model;
+        let maximum = policy.value(id);
+        if let Some(actual) = requested.and_then(|requested| consumed.checked_add(requested)) {
+            if let Some(max) = maximum.filter(|&max| actual > max) {
+                return Err(control.terminate_input_resource_limit(
+                    phase,
+                    InputResourceLimitExceeded {
+                        phase: resource_phase,
+                        limit: id.as_str(),
+                        actual,
+                        max,
+                        profile: policy.profile(),
+                        explicit_overrides: policy
+                            .explicit_overrides()
+                            .map(|(id, value)| crate::resources::InputResourceLimitOverride {
+                                id,
+                                value,
+                            })
+                            .collect(),
+                    },
+                ));
+            }
+            return Ok(actual);
+        }
+
+        control.resource_checkpoint_at(phase)?;
+        Err(control.terminate_resource_overflow(
+            id.as_str(),
+            phase,
+            resource_phase.as_str(),
+            u64::MAX,
+            maximum.map_or(u64::MAX, |max| max as u64),
+            OperationResourceProvenance::new(
+                OperationResourceDomain::Input,
+                Some(policy.profile()),
+                policy
+                    .explicit_overrides()
+                    .map(|(id, value)| OperationResourceOverride {
+                        id: id.as_str(),
+                        value: value as u64,
+                    }),
+            ),
+        ))
     }
 }
 
@@ -593,6 +750,30 @@ pub struct OperationResourceLimitExceeded {
     pub provenance: OperationResourceProvenance,
 }
 
+impl OperationResourceLimitExceeded {
+    pub fn from_input(phase: OperationPhase, error: InputResourceLimitExceeded) -> Self {
+        Self {
+            id: error.limit,
+            phase,
+            resource_phase: error.phase.as_str(),
+            limit: error.max as u64,
+            consumed: 0,
+            requested: error.actual as u64,
+            provenance: OperationResourceProvenance::new(
+                OperationResourceDomain::Input,
+                Some(error.profile),
+                error
+                    .explicit_overrides
+                    .into_iter()
+                    .map(|entry| OperationResourceOverride {
+                        id: entry.id.as_str(),
+                        value: entry.value as u64,
+                    }),
+            ),
+        }
+    }
+}
+
 /// Sticky terminal failure shared by operation controls and target-owned resource adapters.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OperationLedgerError {
@@ -629,6 +810,49 @@ mod tests {
     }
 
     #[test]
+    fn materialization_budget_captures_policy_and_releases_transactionally() {
+        let policy = InputResourcePolicy::for_profile(ResourceProfile::Constrained)
+            .with_limit(InputResourceLimitId::MaxModelItems, 2)
+            .unwrap();
+        let control = OperationControl::new().with_input_resource_policy(policy);
+        let mut budget = ModelMaterializationBudget::new(&control);
+        budget.charge(&control, Some(2), Some(2)).unwrap();
+        budget.release(1, 3);
+        assert_eq!((budget.items, budget.text_bytes), (2, 2));
+        budget.release(1, 1);
+        let other_view = control.with_input_resource_policy(InputResourcePolicy::for_profile(
+            ResourceProfile::UnboundedForTrustedInput,
+        ));
+        assert!(
+            matches!(budget.charge(&other_view, Some(2), Some(0)), Err(OperationLedgerError::ResourceLimitExceeded(error)) if error.limit == 2 && error.requested == 3)
+        );
+    }
+
+    #[test]
+    fn model_resource_termination_replays_cancellation_first() {
+        let policy = InputResourcePolicy::for_profile(ResourceProfile::Constrained)
+            .with_limit(InputResourceLimitId::MaxModelItems, 1)
+            .unwrap();
+        let control = OperationControl::new().with_input_resource_policy(policy);
+        let mut budget = ModelMaterializationBudget::new(&control);
+        control.cancel();
+        let expected = OperationLedgerError::Cancelled(
+            control.checkpoint_at(OperationPhase::Parse).unwrap_err(),
+        );
+        assert_eq!(
+            budget.charge(&control, Some(0), Some(0)),
+            Err(expected.clone())
+        );
+        let failure = policy
+            .check_model_complexity(crate::resources::ModelComplexity::new(2, 0, 0))
+            .unwrap_err();
+        assert_eq!(
+            control.terminate_input_resource_limit(OperationPhase::Semantic, failure),
+            expected
+        );
+    }
+
+    #[test]
     fn clones_and_children_observe_shared_cancellation() {
         let control = OperationControl::new();
         let clone = control.clone();
@@ -639,6 +863,26 @@ mod tests {
         control.cancel();
         assert!(clone.is_cancelled());
         assert!(child.checkpoint_at(OperationPhase::Parse).is_err());
+    }
+
+    #[test]
+    fn operation_input_policy_is_immutable_per_view() {
+        let control = OperationControl::new();
+        let constrained = InputResourcePolicy::for_profile(ResourceProfile::Constrained);
+        let trusted = InputResourcePolicy::for_profile(ResourceProfile::UnboundedForTrustedInput);
+        let first = control.clone().with_input_resource_policy(constrained);
+        let second = control.clone().with_input_resource_policy(trusted);
+        assert_eq!(
+            first
+                .for_phase(OperationPhase::Parse)
+                .input_resource_policy(),
+            Some(&constrained)
+        );
+        assert_eq!(second.child().input_resource_policy(), Some(&trusted));
+        assert_eq!(control.input_resource_policy(), None);
+        control.cancel();
+        assert!(first.checkpoint().is_err());
+        assert!(second.checkpoint().is_err());
     }
 
     #[test]

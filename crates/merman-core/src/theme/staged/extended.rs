@@ -7,10 +7,11 @@
 use super::super::{
     ColorTransform, THEME_GIT_KEYS, THEME_SCALE_INVERSE_KEYS, THEME_SCALE_KEYS,
     THEME_SCALE_LABEL_KEYS, THEME_SCALE_PEER_KEYS, apply_quadrant_theme_defaults,
-    get_truthy_string, is_js_truthy, merge_theme_variable_defaults, mk_border, required_color,
-    set_derived_string_unless_explicit, set_if_missing, value_is_missing,
+    clone_theme_value, get_truthy_string, insert_theme_value, is_js_truthy,
+    merge_theme_variable_defaults, mk_border, set_derived_string_unless_explicit, set_if_missing,
+    value_is_missing,
 };
-use super::{ColorAdjustment, ColorError, Map, ThemeState, Value, theme_color};
+use super::{ColorAdjustment, ColorError, Map, ThemeResult, ThemeState, Value, theme_color};
 
 mod dependencies;
 
@@ -68,16 +69,16 @@ pub(super) fn update(
     stage: &mut ThemeState,
     snapshot: &Map<String, Value>,
     explicit: &Map<String, Value>,
-) -> Result<(), ColorError> {
+) -> ThemeResult<()> {
     merge_theme_variable_defaults(&mut stage.variables, snapshot);
-    apply_visible_derivations(program, explicit, &mut stage.variables, snapshot)?;
+    apply_visible_derivations(program, explicit, stage, snapshot)?;
     match program {
-        Program::NeoDark => apply_darkened_scale_dependencies(explicit, &mut stage.variables)?,
+        Program::NeoDark => apply_darkened_scale_dependencies(explicit, stage)?,
         Program::ReduxDark => {
-            apply_darkened_scale_dependencies(explicit, &mut stage.variables)?;
-            apply_dynamic_git_dependencies(explicit, &mut stage.variables)?;
+            apply_darkened_scale_dependencies(explicit, stage)?;
+            apply_dynamic_git_dependencies(explicit, stage)?;
         }
-        Program::ReduxDarkColor => apply_dynamic_git_dependencies(explicit, &mut stage.variables)?,
+        Program::ReduxDarkColor => apply_dynamic_git_dependencies(explicit, stage)?,
         Program::Neo | Program::Redux | Program::ReduxColor => {}
     }
     dependencies::apply(program, explicit, stage)
@@ -103,38 +104,39 @@ const THEME_FILL_TYPE_KEYS: [&str; 8] = [
 fn apply_visible_derivations(
     theme: Program,
     explicit: &Map<String, Value>,
-    tv: &mut Map<String, Value>,
+    tv: &mut ThemeState,
     snapshot: &Map<String, Value>,
-) -> Result<(), ColorError> {
+) -> ThemeResult<()> {
     replay_khroma_operations(theme, explicit, tv)?;
 
     // Mermaid's extended themes run `calculate(overrides)`: copy user base variables, update
     // derived colors, then re-apply explicit user keys. Keep generated snapshots as the default
     // source of truth, but recompute visible derived keys that current renderers consume.
     if explicit.contains_key("primaryColor") {
-        let primary = required_color(tv, "primaryColor")?;
+        let primary = tv.required_color("primaryColor")?;
         set_derived_string_unless_explicit(tv, explicit, "nodeBkg", primary.clone());
         set_derived_string_unless_explicit(tv, explicit, "tagLabelBackground", primary.clone());
 
         if !theme.has_dark_palette() && !explicit.contains_key("secondaryColor") {
             let secondary = theme_color::adjust(&primary, ColorAdjustment::hsl(-120.0, 0.0, 0.0))?;
-            tv.insert("secondaryColor".to_string(), Value::String(secondary));
+            insert_theme_value(tv, "secondaryColor".to_string(), Value::String(secondary));
         }
     }
 
     // updateColors() resolves a falsy border before Agentflow reads it. The
     // explicit value is replayed only after all dependent colors are calculated.
     if value_is_missing(tv, "secondaryBorderColor") {
-        let secondary = required_color(tv, "secondaryColor")?;
+        let secondary = tv.required_color("secondaryColor")?;
         let dark_mode = tv.get("darkMode").is_some_and(is_js_truthy);
-        tv.insert(
+        insert_theme_value(
+            tv,
             "secondaryBorderColor".to_string(),
             Value::String(mk_border(&secondary, dark_mode)?),
         );
     }
 
     if explicit.contains_key("secondaryColor") || explicit.contains_key("primaryColor") {
-        let secondary = required_color(tv, "secondaryColor")?;
+        let secondary = tv.required_color("secondaryColor")?;
         let dark_mode = tv.get("darkMode").is_some_and(is_js_truthy);
         let label_background = if dark_mode {
             theme_color::darken(&secondary, 30.0)?
@@ -152,7 +154,7 @@ fn apply_visible_derivations(
     }
 
     if explicit.contains_key("mainBkg") {
-        let main_bkg = required_color(tv, "mainBkg")?;
+        let main_bkg = tv.required_color("mainBkg")?;
         for key in [
             "actorBkg",
             "labelBoxBkgColor",
@@ -165,7 +167,7 @@ fn apply_visible_derivations(
     }
 
     if explicit.contains_key("primaryColor") && theme.has_dark_palette() {
-        let primary = required_color(tv, "primaryColor")?;
+        let primary = tv.required_color("primaryColor")?;
         set_derived_string_unless_explicit(tv, explicit, "requirementBackground", primary.clone());
         if theme != Program::ReduxDarkColor {
             set_derived_string_unless_explicit(tv, explicit, "pie1", primary);
@@ -178,13 +180,13 @@ fn apply_visible_derivations(
         && explicit.contains_key("background")
         && !explicit.contains_key("rectBkgColor")
     {
-        let background = required_color(tv, "background")?;
+        let background = tv.required_color("background")?;
         let band = if theme_color::is_dark(&background)? {
             theme_color::lighten(&background, 4.0)?
         } else {
             theme_color::darken(&background, 4.0)?
         };
-        tv.insert("rectBkgColor".to_string(), Value::String(band));
+        insert_theme_value(tv, "rectBkgColor".to_string(), Value::String(band));
     }
     if theme.has_dark_palette() {
         let second_is_placeholder =
@@ -192,14 +194,15 @@ fn apply_visible_derivations(
         if (explicit.contains_key("mainBkg") && !explicit.contains_key("secondBkg"))
             || second_is_placeholder
         {
-            let second = theme_color::lighten(&required_color(tv, "mainBkg")?, 16.0)?;
-            tv.insert("secondBkg".to_string(), Value::String(second));
+            let second = theme_color::lighten(&tv.required_color("mainBkg")?, 16.0)?;
+            insert_theme_value(tv, "secondBkg".to_string(), Value::String(second));
         }
         if (explicit.contains_key("mainBkg") || explicit.contains_key("secondBkg"))
             && !explicit.contains_key("doneTaskBkgColor")
-            && let Some(second) = tv.get("secondBkg").cloned()
+            && let Some(second) = tv.get("secondBkg")
         {
-            tv.insert("doneTaskBkgColor".to_string(), second);
+            let second = tv.clone_value(second)?;
+            insert_theme_value(tv, "doneTaskBkgColor".to_string(), second);
         }
     }
     if theme.is_redux_color() {
@@ -208,7 +211,7 @@ fn apply_visible_derivations(
             if explicit.contains_key(scale) {
                 // Both Redux color themes use fixed categorical fallbacks in
                 // updateColors(). Consumers read that stage, not the final replay.
-                let fallback = snapshot[scale].clone();
+                let fallback = clone_theme_value(&snapshot[scale]);
                 set_if_missing(tv, scale, fallback);
             }
         }
@@ -232,9 +235,10 @@ fn apply_visible_derivations(
                         colors.get(index)
                     };
                     if let Some(color) = color {
-                        tv.insert(key.to_string(), color.clone());
-                    } else {
-                        tv.remove(key);
+                        let color = tv.clone_value(color)?;
+                        insert_theme_value(tv, key.to_string(), color);
+                    } else if let Some(old) = tv.remove(key) {
+                        crate::json_value::drop_value_nonrecursive(old);
                     }
                 }
             }
@@ -247,9 +251,9 @@ fn apply_visible_derivations(
         .zip(THEME_GIT_INVERSE_KEYS.iter().copied())
     {
         if explicit.contains_key(git_key) && !explicit.contains_key(git_inv_key) {
-            let git = required_color(tv, git_key)?;
+            let git = tv.required_color(git_key)?;
             let inv = theme_color::invert(&git)?;
-            tv.insert(git_inv_key.to_string(), Value::String(inv));
+            insert_theme_value(tv, git_inv_key.to_string(), Value::String(inv));
         }
     }
 
@@ -257,10 +261,10 @@ fn apply_visible_derivations(
     let quadrant_fill_base = if !theme.has_dark_palette() {
         "#ECECFE".to_string()
     } else {
-        required_color(tv, "primaryColor")?
+        tv.required_color("primaryColor")?
     };
-    let quadrant_text_base = required_color(tv, "primaryTextColor")?;
-    let quadrant_border_base = required_color(tv, "primaryBorderColor")?;
+    let quadrant_text_base = tv.required_color("primaryTextColor")?;
+    let quadrant_border_base = tv.required_color("primaryBorderColor")?;
     apply_quadrant_theme_defaults(
         tv,
         &quadrant_fill_base,
@@ -271,11 +275,11 @@ fn apply_visible_derivations(
 }
 
 fn apply_single_pass_git_palette(
-    tv: &mut Map<String, Value>,
+    tv: &mut ThemeState,
     explicit: &Map<String, Value>,
     bases: [String; 8],
     transform: ColorTransform,
-) -> Result<(), ColorError> {
+) -> ThemeResult<()> {
     for ((git_key, inverse_key), base) in THEME_GIT_KEYS
         .iter()
         .copied()
@@ -283,17 +287,18 @@ fn apply_single_pass_git_palette(
         .zip(bases)
     {
         let source = if explicit.contains_key(git_key) {
-            required_color(tv, git_key)?
+            tv.required_color(git_key)?
         } else {
             base
         };
         let transformed = transform.apply(&source)?;
         if !explicit.contains_key(git_key) {
-            tv.insert(git_key.to_string(), Value::String(transformed.clone()));
+            insert_theme_value(tv, git_key.to_string(), Value::String(transformed.clone()));
         }
 
         if !explicit.contains_key(inverse_key) {
-            tv.insert(
+            insert_theme_value(
+                tv,
                 inverse_key.to_string(),
                 Value::String(theme_color::invert(&transformed)?),
             );
@@ -302,38 +307,33 @@ fn apply_single_pass_git_palette(
     Ok(())
 }
 
-fn calculated_or_fallback_value(
-    explicit: &Map<String, Value>,
-    key: &str,
-    fallback: Value,
-) -> Value {
-    explicit
-        .get(key)
-        .filter(|value| is_js_truthy(value))
-        .cloned()
-        .unwrap_or(fallback)
-}
-
 fn apply_scale_label_dependencies(
     explicit: &Map<String, Value>,
-    tv: &mut Map<String, Value>,
+    tv: &mut ThemeState,
     fallback: Value,
-) {
-    let scale_label = calculated_or_fallback_value(explicit, "scaleLabelColor", fallback);
-    tv.insert("scaleLabelColor".to_string(), scale_label.clone());
+) -> ThemeResult<()> {
+    let fallback = crate::json_value::ManagedJson::from(fallback);
+    let scale_label = explicit
+        .get("scaleLabelColor")
+        .filter(|value| is_js_truthy(value))
+        .unwrap_or(&fallback);
+    let value = tv.clone_value(scale_label)?;
+    insert_theme_value(tv, "scaleLabelColor".to_string(), value);
     for key in THEME_SCALE_LABEL_KEYS.iter().copied() {
         if !explicit.contains_key(key) {
-            tv.insert(key.to_string(), scale_label.clone());
+            let value = tv.clone_value(scale_label)?;
+            insert_theme_value(tv, key.to_string(), value);
         }
     }
+    Ok(())
 }
 
-fn git_palette_bases(tv: &Map<String, Value>) -> Result<[String; 8], ColorError> {
-    let primary = required_color(tv, "primaryColor")?;
+fn git_palette_bases(tv: &ThemeState) -> ThemeResult<[String; 8]> {
+    let primary = tv.required_color("primaryColor")?;
     Ok([
         primary.clone(),
-        required_color(tv, "secondaryColor")?,
-        required_color(tv, "tertiaryColor")?,
+        tv.required_color("secondaryColor")?,
+        tv.required_color("tertiaryColor")?,
         theme_color::adjust(&primary, ColorAdjustment::hsl(-30.0, 0.0, 0.0))?,
         theme_color::adjust(&primary, ColorAdjustment::hsl(-60.0, 0.0, 0.0))?,
         theme_color::adjust(&primary, ColorAdjustment::hsl(-90.0, 0.0, 0.0))?,
@@ -344,8 +344,8 @@ fn git_palette_bases(tv: &Map<String, Value>) -> Result<[String; 8], ColorError>
 
 fn apply_dynamic_git_dependencies(
     explicit: &Map<String, Value>,
-    tv: &mut Map<String, Value>,
-) -> Result<(), ColorError> {
+    tv: &mut ThemeState,
+) -> ThemeResult<()> {
     let transform = if tv.get("darkMode").is_some_and(is_js_truthy) {
         ColorTransform::Lighten(25.0)
     } else {
@@ -354,12 +354,12 @@ fn apply_dynamic_git_dependencies(
     apply_single_pass_git_palette(tv, explicit, git_palette_bases(tv)?, transform)
 }
 
-fn darkened_scale_bases(tv: &Map<String, Value>) -> Result<[String; 12], ColorError> {
-    let primary = required_color(tv, "primaryColor")?;
+fn darkened_scale_bases(tv: &ThemeState) -> ThemeResult<[String; 12]> {
+    let primary = tv.required_color("primaryColor")?;
     Ok([
         primary.clone(),
-        required_color(tv, "secondaryColor")?,
-        required_color(tv, "tertiaryColor")?,
+        tv.required_color("secondaryColor")?,
+        tv.required_color("tertiaryColor")?,
         theme_color::adjust(&primary, ColorAdjustment::hsl(30.0, 0.0, 0.0))?,
         theme_color::adjust(&primary, ColorAdjustment::hsl(60.0, 0.0, 0.0))?,
         theme_color::adjust(&primary, ColorAdjustment::hsl(90.0, 0.0, 0.0))?,
@@ -374,8 +374,8 @@ fn darkened_scale_bases(tv: &Map<String, Value>) -> Result<[String; 12], ColorEr
 
 fn apply_darkened_scale_dependencies(
     explicit: &Map<String, Value>,
-    tv: &mut Map<String, Value>,
-) -> Result<(), ColorError> {
+    tv: &mut ThemeState,
+) -> ThemeResult<()> {
     let dark_mode = tv.get("darkMode").is_some_and(is_js_truthy);
     let transform = ColorTransform::Darken(if dark_mode { 75.0 } else { 25.0 });
     let bases = darkened_scale_bases(tv)?;
@@ -389,7 +389,7 @@ fn apply_darkened_scale_dependencies(
         let source = get_truthy_string(explicit, scale_key).unwrap_or(base);
         let scale = transform.apply(&source)?;
         if !explicit.contains_key(scale_key) {
-            tv.insert(scale_key.to_string(), Value::String(scale.clone()));
+            insert_theme_value(tv, scale_key.to_string(), Value::String(scale.clone()));
         }
         set_derived_string_unless_explicit(tv, explicit, inverse_key, theme_color::invert(&scale)?);
         let peer = if dark_mode {
@@ -402,20 +402,20 @@ fn apply_darkened_scale_dependencies(
 
     let label_text = tv
         .get("labelTextColor")
-        .cloned()
+        .map(|value| tv.clone_value(value))
+        .transpose()?
         .unwrap_or_else(|| Value::String("#e0dfdf".to_string()));
-    apply_scale_label_dependencies(explicit, tv, label_text);
-    Ok(())
+    apply_scale_label_dependencies(explicit, tv, label_text)
 }
 
 fn validate_explicit_operation(
-    tv: &Map<String, Value>,
+    tv: &ThemeState,
     explicit: &Map<String, Value>,
     key: &str,
     operation: impl FnOnce(&str) -> Result<String, ColorError>,
-) -> Result<(), ColorError> {
+) -> ThemeResult<()> {
     if explicit.contains_key(key) {
-        operation(&required_color(tv, key)?)?;
+        operation(&tv.required_color(key)?)?;
     }
     Ok(())
 }
@@ -423,8 +423,8 @@ fn validate_explicit_operation(
 fn replay_khroma_operations(
     theme: Program,
     explicit: &Map<String, Value>,
-    tv: &mut Map<String, Value>,
-) -> Result<(), ColorError> {
+    tv: &mut ThemeState,
+) -> ThemeResult<()> {
     let dark_mode = tv.get("darkMode").is_some_and(is_js_truthy);
     match theme {
         Program::Neo | Program::Redux | Program::ReduxColor => {
@@ -471,14 +471,15 @@ fn replay_khroma_operations(
             if !explicit.contains_key(scale_key) {
                 continue;
             }
-            let source = required_color(tv, scale_key)?;
+            let source = tv.required_color(scale_key)?;
             let calculated = match transform {
                 Some(transform) => transform.apply(&source)?,
                 None => source,
             };
 
             if !explicit.contains_key(inverse_key) {
-                tv.insert(
+                insert_theme_value(
+                    tv,
                     inverse_key.to_string(),
                     Value::String(theme_color::invert(&calculated)?),
                 );
@@ -489,10 +490,11 @@ fn replay_khroma_operations(
                 } else {
                     theme_color::darken(&calculated, 10.0)?
                 };
-                tv.insert(peer_key.to_string(), Value::String(peer));
+                insert_theme_value(tv, peer_key.to_string(), Value::String(peer));
             }
             if theme == Program::ReduxDarkColor && !explicit.contains_key(label_key) {
-                tv.insert(
+                insert_theme_value(
+                    tv,
                     label_key.to_string(),
                     Value::String(theme_color::darken(&calculated, 75.0)?),
                 );
@@ -523,8 +525,10 @@ fn discard_non_explicit_quadrant_snapshot_values(
         "quadrantExternalBorderStrokeFill",
         "quadrantTitleFill",
     ] {
-        if !explicit.contains_key(key) {
-            tv.remove(key);
+        if !explicit.contains_key(key)
+            && let Some(old) = tv.remove(key)
+        {
+            crate::json_value::drop_value_nonrecursive(old);
         }
     }
 }

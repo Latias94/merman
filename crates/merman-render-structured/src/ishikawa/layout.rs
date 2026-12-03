@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use merman_model::families::ishikawa::{IshikawaDiagramModel, IshikawaNode};
+use merman_model::text::is_ecmascript_whitespace;
 use merman_render_core::text::{TextMeasurer, TextStyle};
 use merman_render_core::{Bounds, Error, Result};
 
@@ -625,11 +626,8 @@ fn text_layout(
     let horizontal = ishikawa_text_bbox_x(ctx, &lines, measure_style, class_name, anchor);
     let width = horizontal.left + horizontal.right;
     let single_height = ishikawa_text_bbox_height_px(class_name, measure_style.font_size);
-    let compatibility_height = if lines.is_empty() {
-        single_height
-    } else {
-        (((lines.len() - 1) as f64 * line_height) + single_height).max(single_height)
-    };
+    let compatibility_height =
+        (((lines.len() - 1) as f64 * line_height) + single_height).max(single_height);
 
     let min_x = x - horizontal.left;
     let compatibility_min_y = match vertical_mode {
@@ -822,34 +820,44 @@ fn draw_line(
     }
 }
 
-fn wrap_text(text: &str, max_chars: usize) -> String {
-    if text.len() <= max_chars {
+fn wrap_text(text: &str, max_units: usize) -> String {
+    if text.encode_utf16().count() <= max_units {
         return text.to_string();
     }
 
     let mut lines: Vec<String> = Vec::new();
-    for word in text.split_whitespace() {
+    let mut line_units = 0;
+    let mut rest = Some(text);
+    let words = std::iter::from_fn(|| {
+        let text = rest.take()?;
+        if let Some(end) = text.find(is_ecmascript_whitespace) {
+            rest = Some(text[end..].trim_start_matches(is_ecmascript_whitespace));
+            Some(&text[..end])
+        } else {
+            Some(text)
+        }
+    });
+    for word in words {
+        let word_units = word.encode_utf16().count();
         if let Some(last) = lines.last_mut()
-            && last.len() + 1 + word.len() <= max_chars
+            && line_units + 1 + word_units <= max_units
         {
             last.push(' ');
             last.push_str(word);
+            line_units += 1 + word_units;
             continue;
         }
         lines.push(word.to_string());
+        line_units = word_units;
     }
 
-    if lines.is_empty() {
-        text.to_string()
-    } else {
-        lines.join("\n")
-    }
+    lines.join("\n")
 }
 
 fn split_lines(text: &str) -> Vec<String> {
     text.replace("<br/>", "\n")
         .replace("<br>", "\n")
-        .lines()
+        .split('\n')
         .map(str::to_string)
         .collect()
 }
@@ -916,6 +924,33 @@ impl BoundsAcc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ishikawa_wrap_counts_utf16_units_instead_of_utf8_bytes() {
+        assert_eq!(wrap_text("设备维护 流程", 15), "设备维护 流程");
+        assert_eq!(
+            wrap_text("设备维护 流程 检查设备并记录 复查", 15),
+            "设备维护 流程 检查设备并记录\n复查"
+        );
+        assert_eq!(wrap_text("1234567890123 😀", 15), "1234567890123\n😀");
+    }
+
+    #[test]
+    fn ishikawa_wrap_preserves_empty_words_at_whitespace_run_boundaries() {
+        assert_eq!(wrap_text(" 123456789012345", 15), "\n123456789012345");
+        assert_eq!(
+            split_lines(&wrap_text("123456789012345\u{feff}\u{3000}", 15)),
+            ["123456789012345", ""]
+        );
+        assert_eq!(
+            wrap_text("1234567\u{feff}\u{00a0}8901234", 15),
+            "1234567 8901234"
+        );
+        assert_eq!(
+            wrap_text("1234567\u{0085}89012345", 15),
+            "1234567\u{0085}89012345"
+        );
+    }
 
     #[test]
     fn multiline_vertical_geometry_uses_profile_bbox_offsets_and_actual_row_spacing() {

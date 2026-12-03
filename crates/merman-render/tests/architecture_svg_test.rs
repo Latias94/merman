@@ -1615,6 +1615,70 @@ fn architecture_svg_uses_the_session_measurement_route() {
 }
 
 #[test]
+fn classic_architecture_group_and_edge_wrap_enforce_emit_work_budget() {
+    use merman_model::{OperationControl, OperationPhase};
+    use merman_render::resources::{RenderResourcePolicy, ResourceLimitId};
+
+    struct LongWrapProbe;
+
+    impl HostTextMeasurer for LongWrapProbe {
+        fn measure(&self, request: HostTextMeasurementRequest<'_>) -> HostMeasurementResult {
+            Ok(
+                (request.operation == TextMeasurementOperation::ComputedLength
+                    && request.text.starts_with('W'))
+                .then_some(HostTextMeasurement::Length(1_000_000.0)),
+            )
+        }
+    }
+
+    for (group_title, edge_title) in [
+        ("W".repeat(2048), "edge".to_owned()),
+        ("group".to_owned(), "W".repeat(2048)),
+    ] {
+        let source = format!(
+            "%%{{init: {{\"architecture\": {{\"numIter\": 1, \"randomize\": false}}}}}}%%\narchitecture-beta\ngroup grp[{group_title}]\nservice api[API] in grp\nservice db[DB] in grp\napi:R -[{edge_title}]- L:db\n"
+        );
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let identity = TextMeasurementProfileIdentity::new(
+            MeasurementProfileId::new("test.architecture-emit-wrap-budget").unwrap(),
+            "1",
+        )
+        .unwrap();
+        let control = OperationControl::new();
+        let session = RenderEnvironment::deterministic()
+            .with_resource_policy(
+                RenderResourcePolicy::unbounded_for_trusted_input()
+                    .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 100_000)
+                    .unwrap(),
+            )
+            .with_text_measurement_policy(TextMeasurementPolicy::host_display(
+                identity,
+                Arc::new(LongWrapProbe),
+                TextMeasurementPhase::ALL,
+            ))
+            .begin_session_with_control(control.clone())
+            .unwrap();
+        let artifact = family::prepare(&parsed, &LayoutOptions::headless_svg_defaults(), session)
+            .expect("classic layout must complete before title wrapping at emit");
+        let error = artifact
+            .render_svg(&Default::default(), &Default::default())
+            .err()
+            .expect("prefix probes must exceed the emit work budget");
+        assert!(
+            matches!(error, merman_render::Error::ResourceLimitExceeded(limit) if limit.limit == "max_layout_work_units")
+        );
+        assert!(
+            matches!(control.terminal_checkpoint_at(OperationPhase::Layout),
+            Err(merman_model::OperationLedgerError::ResourceLimitExceeded(limit)) if limit.phase == OperationPhase::Emit)
+        );
+    }
+}
+
+#[test]
 fn architecture_zero_seed_consumes_the_operation_stream_without_rerun_reset() {
     fn render_with_seed(source: &str, ambient_seed: u64) -> (ArchitectureDiagramLayout, String) {
         let session = RenderEnvironment::deterministic()

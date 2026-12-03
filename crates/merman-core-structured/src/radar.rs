@@ -7,7 +7,8 @@ use merman_core_preprocess::scan::langium::{
     parse_langium_string, strip_langium_inline_comment,
 };
 use merman_model::families::radar::{RadarAxis, RadarCurve, RadarDiagramModel, RadarOptions};
-use merman_model::{OperationControl, OperationControlResult, SourceSpan};
+use merman_model::operation::ModelMaterializationBudget;
+use merman_model::{OperationControl, OperationControlResult, OperationLedgerError, SourceSpan};
 
 /// The header scan distinguishes empty source from a header-only model.
 pub enum RadarHeader<'source> {
@@ -109,7 +110,7 @@ struct SpannedRadarValue {
     span: SourceSpan,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct RadarDb {
     title: Option<String>,
     acc_title: Option<String>,
@@ -117,6 +118,7 @@ struct RadarDb {
     axes: Vec<RadarAxis>,
     curves: Vec<RadarCurve>,
     options: RadarOptions,
+    budget: ModelMaterializationBudget,
 }
 
 impl RadarDb {
@@ -128,6 +130,7 @@ impl RadarDb {
             axes: Vec::new(),
             curves: Vec::new(),
             options: RadarOptions::default(),
+            budget: ModelMaterializationBudget::default(),
         }
     }
 
@@ -135,11 +138,16 @@ impl RadarDb {
         &mut self,
         axes: Vec<AxisAst>,
         control: &OperationControl,
-    ) -> OperationControlResult<()> {
-        let mut rendered = Vec::with_capacity(axes.len());
+    ) -> Result<(), OperationLedgerError> {
         for axis in axes {
             control.checkpoint()?;
-            rendered.push(RadarAxis {
+            let label = axis.label.as_ref().unwrap_or(&axis.name);
+            self.budget.charge(
+                control,
+                Some(1),
+                axis.name.text.len().checked_add(label.text.len()),
+            )?;
+            self.axes.push(RadarAxis {
                 label: axis
                     .label
                     .map(|label| label.text)
@@ -147,7 +155,6 @@ impl RadarDb {
                 name: axis.name.text,
             });
         }
-        self.axes = rendered;
         Ok(())
     }
 
@@ -156,14 +163,31 @@ impl RadarDb {
         curves: Vec<CurveAst>,
         control: &OperationControl,
     ) -> OperationControlResult<Result<(), RadarBodyIssue>> {
-        let mut rendered = Vec::with_capacity(curves.len());
         for curve in curves {
             control.checkpoint()?;
-            let label = curve
-                .label
-                .as_ref()
-                .map(|label| label.text.clone())
-                .unwrap_or_else(|| curve.name.text.clone());
+            let value_count = if curve
+                .entries
+                .first()
+                .is_some_and(|entry| entry.axis.is_some())
+            {
+                self.axes.len()
+            } else {
+                curve.entries.len()
+            };
+            let label = curve.label.as_ref().unwrap_or(&curve.name);
+            if let Err(error) = self.budget.charge(
+                control,
+                value_count.checked_add(1),
+                curve.name.text.len().checked_add(label.text.len()),
+            ) {
+                return match error {
+                    OperationLedgerError::Cancelled(cancelled) => Err(cancelled),
+                    resource => Ok(Err(RadarBodyIssue::Curve {
+                        message: resource.to_string(),
+                        span: curve.span,
+                    })),
+                };
+            }
             let entries =
                 match compute_curve_entries_controlled(&self.axes, &curve.entries, control)? {
                     Ok(entries) => entries,
@@ -174,13 +198,14 @@ impl RadarDb {
                         }));
                     }
                 };
-            rendered.push(RadarCurve {
+            self.curves.push(RadarCurve {
+                label: curve
+                    .label
+                    .map_or_else(|| curve.name.text.clone(), |label| label.text),
                 name: curve.name.text,
-                label,
                 entries,
             });
         }
-        self.curves = rendered;
         Ok(Ok(()))
     }
 
@@ -446,7 +471,24 @@ fn compute_curve_entries_controlled(
         return Ok(Ok(values));
     }
 
-    if axes.is_empty() {
+    let mut values = Vec::with_capacity(axes.len());
+    Ok(project_radar_reference_entries(
+        axes.iter()
+            .map(|axis| (axis.name.as_str(), axis.label.as_str())),
+        entries,
+        control,
+        |value| values.push(value),
+    )?
+    .map(|()| values))
+}
+
+fn project_radar_reference_entries<'source>(
+    axes: impl ExactSizeIterator<Item = (&'source str, &'source str)>,
+    entries: &[EntryAst],
+    control: &OperationControl,
+    mut project: impl FnMut(f64),
+) -> OperationControlResult<Result<(), String>> {
+    if axes.len() == 0 {
         return Ok(Err(
             "Axes must be populated before curves for reference entries".to_string(),
         ));
@@ -460,15 +502,14 @@ fn compute_curve_entries_controlled(
         }
     }
 
-    let mut values = Vec::with_capacity(axes.len());
-    for axis in axes {
+    for (name, label) in axes {
         control.checkpoint()?;
-        let Some(found) = entries_by_axis.get(axis.name.as_str()) else {
-            return Ok(Err(format!("Missing entry for axis {}", axis.label)));
+        let Some(found) = entries_by_axis.get(name) else {
+            return Ok(Err(format!("Missing entry for axis {label}")));
         };
-        values.push(found.value.value);
+        project(found.value.value);
     }
-    Ok(Ok(values))
+    Ok(Ok(()))
 }
 
 impl RadarBody<'_> {
@@ -509,6 +550,10 @@ impl RadarBody<'_> {
         let mut curves = Vec::new();
         let mut options = Vec::new();
         let mut first_issue = None;
+        #[cfg(feature = "editor-facts")]
+        let diagnose_curves = observe.is_some();
+        #[cfg(not(feature = "editor-facts"))]
+        let diagnose_curves = false;
 
         while offset < code.len() {
             control.checkpoint()?;
@@ -525,7 +570,9 @@ impl RadarBody<'_> {
                 if let Some(observe) = observe.as_deref_mut().filter(|_| capture_fields) {
                     observe(RadarObservation::Common(&parsed.fact));
                 }
-                common.push(parsed.fact);
+                if first_issue.is_none() {
+                    common.push(parsed.fact);
+                }
                 offset += parsed.consumed;
                 continue;
             }
@@ -547,13 +594,18 @@ impl RadarBody<'_> {
                         if let Some(observe) = observe.as_deref_mut().filter(|_| capture_fields) {
                             observe_radar_statement(&event, observe, control)?;
                         }
-                        apply_radar_statement_controlled(
-                            event,
-                            &mut axes,
-                            &mut curves,
-                            &mut options,
-                            control,
-                        )?;
+                        if first_issue.is_none()
+                            || (diagnose_curves
+                                && !matches!(event, RadarStatementEvent::Options(_)))
+                        {
+                            apply_radar_statement_controlled(
+                                event,
+                                &mut axes,
+                                &mut curves,
+                                &mut options,
+                                control,
+                            )?;
+                        }
                     }
                 }
                 Err(message) => {
@@ -574,26 +626,65 @@ impl RadarBody<'_> {
             }
         }
 
+        if let Some(issue) = first_issue {
+            #[cfg(feature = "editor-facts")]
+            if let Some(observe) = observe {
+                for curve in &curves {
+                    control.checkpoint()?;
+                    if curve
+                        .entries
+                        .first()
+                        .is_none_or(|entry| entry.axis.is_none())
+                    {
+                        continue;
+                    }
+                    let axes = axes.iter().map(|axis| {
+                        let label = axis.label.as_ref().unwrap_or(&axis.name);
+                        (axis.name.text.as_str(), label.text.as_str())
+                    });
+                    if let Err(message) =
+                        project_radar_reference_entries(axes, &curve.entries, control, |_| {})?
+                    {
+                        observe(RadarObservation::Issue(&RadarBodyIssue::Curve {
+                            message,
+                            span: curve.span,
+                        }));
+                        break;
+                    }
+                }
+            }
+            return Ok(Err(issue));
+        }
+
         let common = LangiumCommonDbFields::from_facts(&common);
-        let mut db = RadarDb::new();
+        let mut db = RadarDb {
+            budget: ModelMaterializationBudget::new(control),
+            ..RadarDb::new()
+        };
         db.title = common.title;
         db.acc_title = common.acc_title;
         db.acc_descr = common.acc_descr;
-        db.set_axes_controlled(axes, control)?;
+        if let Err(error) = db.set_axes_controlled(axes, control) {
+            return match error {
+                OperationLedgerError::Cancelled(cancelled) => Err(cancelled),
+                resource => Ok(Err(RadarBodyIssue::Statement {
+                    message: resource.to_string(),
+                    #[cfg(feature = "editor-facts")]
+                    span: SourceSpan::new(offset, offset),
+                })),
+            };
+        }
         if let Err(issue) = db.set_curves_controlled(curves, control)? {
             #[cfg(feature = "editor-facts")]
             if let Some(observe) = observe {
                 observe(RadarObservation::Issue(&issue));
             }
-            first_issue.get_or_insert(issue);
+            return Ok(Err(issue));
         }
         db.set_options_controlled(options, control)?;
         control.checkpoint()?;
 
-        match first_issue {
-            Some(issue) => Ok(Err(issue)),
-            None => Ok(Ok(db.into_model())),
-        }
+        Ok(Ok(db.into_model()))
     }
 }
 
@@ -648,63 +739,29 @@ fn radar_statement_at(
     control: &OperationControl,
 ) -> OperationControlResult<(String, usize, usize)> {
     control.checkpoint()?;
-    let (line, mut next_offset) = physical_line(code, offset);
-    let visible = strip_langium_inline_comment(line);
-    let trimmed = visible.trim();
-    let stmt_start = offset + visible.find(trimmed).unwrap_or(0);
-    if trimmed.is_empty() {
+    let (line, next_offset) = physical_line(code, offset);
+    let trimmed = line.trim_start();
+    let stmt_start = offset + line.len() - trimmed.len();
+    if trimmed.is_empty() || trimmed.starts_with("%%") {
         return Ok((String::new(), stmt_start, next_offset));
     }
-    let mut stmt = mask_radar_inline_comments(&code[stmt_start..next_offset], control)?;
-    let mut brace_balance = RadarBraceBalance::default();
-    brace_balance.scan(&stmt, control)?;
-
-    if stmt.trim_start().starts_with("curve")
-        && brace_balance.saw_opening_brace
-        && !brace_balance.is_balanced()
-    {
-        while next_offset < code.len() {
-            control.checkpoint()?;
-            let segment_start = next_offset;
-            let (_, after_next) = physical_line(code, next_offset);
-            next_offset = after_next;
-            let segment = mask_radar_inline_comments(&code[segment_start..next_offset], control)?;
-            brace_balance.scan(&segment, control)?;
-            stmt.push_str(&segment);
-            if brace_balance.is_balanced() {
-                break;
-            }
-        }
-    }
-
-    Ok((stmt, stmt_start, next_offset))
-}
-
-fn mask_radar_inline_comments(
-    source: &str,
-    control: &OperationControl,
-) -> OperationControlResult<String> {
-    let mut masked = source.as_bytes().to_vec();
-    let mut line_start = 0usize;
-    while line_start < source.len() {
+    let mut stmt = String::new();
+    let mut scan = RadarStatementScan::default();
+    let is_curve = trimmed.starts_with("curve");
+    let mut line_start = stmt_start;
+    loop {
         control.checkpoint()?;
-        let line_end = source[line_start..]
-            .find('\n')
-            .map_or(source.len(), |newline| line_start + newline);
-        let content_end = if line_end > line_start && source.as_bytes()[line_end - 1] == b'\r' {
-            line_end - 1
-        } else {
-            line_end
-        };
-        let line = &source[line_start..content_end];
-        let visible = strip_langium_inline_comment(line);
-        if visible.len() < line.len() {
-            masked[line_start + visible.len()..content_end].fill(b' ');
+        let (line, next_offset) = physical_line(code, line_start);
+        let visible = scan.visible_len(line, control)?;
+        stmt.push_str(&line[..visible]);
+        stmt.extend(std::iter::repeat_n(' ', line.len() - visible));
+        stmt.push_str(&code[line_start + line.len()..next_offset]);
+        if next_offset == code.len() || (scan.in_quote.is_none() && (!is_curve || scan.depth <= 0))
+        {
+            return Ok((stmt, stmt_start, next_offset));
         }
-        line_start = (line_end + usize::from(line_end < source.len())).min(source.len());
+        line_start = next_offset;
     }
-    Ok(String::from_utf8(masked)
-        .expect("comment masking preserves UTF-8 before the comment marker"))
 }
 
 fn trim_start_with_source_offset(input: &str, input_start: usize) -> (&str, usize) {
@@ -725,25 +782,28 @@ fn physical_line(source: &str, offset: usize) -> (&str, usize) {
 }
 
 #[derive(Default)]
-struct RadarBraceBalance {
+struct RadarStatementScan {
     in_quote: Option<char>,
-    escaped: bool,
     depth: i64,
-    saw_opening_brace: bool,
 }
 
-impl RadarBraceBalance {
-    fn scan(&mut self, source: &str, control: &OperationControl) -> OperationControlResult<()> {
+impl RadarStatementScan {
+    fn visible_len(
+        &mut self,
+        source: &str,
+        control: &OperationControl,
+    ) -> OperationControlResult<usize> {
+        let mut escaped = false;
         for (offset, ch) in source.char_indices() {
             if offset % 4096 < ch.len_utf8() {
                 control.checkpoint()?;
             }
-            if self.escaped {
-                self.escaped = false;
+            if escaped {
+                escaped = false;
                 continue;
             }
             if ch == '\\' && self.in_quote.is_some() {
-                self.escaped = true;
+                escaped = true;
                 continue;
             }
             if let Some(quote) = self.in_quote {
@@ -756,18 +816,16 @@ impl RadarBraceBalance {
                 self.in_quote = Some(ch);
                 continue;
             }
+            if ch == '%' && source[offset..].starts_with("%%") {
+                return Ok(offset);
+            }
             if ch == '{' {
-                self.saw_opening_brace = true;
                 self.depth += 1;
             } else if ch == '}' {
                 self.depth -= 1;
             }
         }
-        Ok(())
-    }
-
-    fn is_balanced(&self) -> bool {
-        self.depth == 0
+        Ok(source.len())
     }
 }
 
@@ -1345,3 +1403,87 @@ impl<'input> TokenParser<'input> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod audit_regressions {
+    use super::*;
+    use merman_model::resources::{InputResourceLimitId, InputResourcePolicy, ResourceProfile};
+
+    fn radar_model(
+        source: &str,
+        control: &OperationControl,
+    ) -> Result<RadarDiagramModel, RadarBodyIssue> {
+        let RadarHeader::Body(body) = radar_body_start_controlled(source, control).unwrap() else {
+            panic!("expected radar body");
+        };
+        body.parse_controlled(control).unwrap()
+    }
+
+    #[test]
+    fn radar_charges_projected_values_for_each_curve_kind() {
+        let policy = InputResourcePolicy::for_profile(ResourceProfile::Constrained)
+            .with_limit(InputResourceLimitId::MaxModelItems, 8)
+            .unwrap();
+        let source = "radar-beta\naxis a, a, a\ncurve small{7}, named{a:1, a:2}\n";
+        let control = OperationControl::new().with_input_resource_policy(policy);
+        assert!(matches!(
+            radar_model(source, &control),
+            Err(RadarBodyIssue::Curve { .. })
+        ));
+        assert!(
+            matches!(control.terminal_checkpoint_at(merman_model::OperationPhase::Semantic),
+                Err(OperationLedgerError::ResourceLimitExceeded(error))
+                    if error.id == "max_model_items" && error.requested == 9 && error.limit == 8
+            )
+        );
+        let admitted = radar_model(
+            source,
+            &OperationControl::new().with_input_resource_policy(
+                policy
+                    .with_limit(InputResourceLimitId::MaxModelItems, 9)
+                    .unwrap(),
+            ),
+        )
+        .unwrap();
+        assert_eq!(admitted.curves[0].entries, [7.0]);
+        assert_eq!(admitted.curves[1].entries, [1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn radar_multiline_labels_keep_quotes_and_comment_markers_in_their_payload() {
+        let source = concat!(
+            "radar-beta\r\naxis a[\"North \\\"\r\n",
+            "%% América\"], b %% ignored\r\n",
+            "curve c['First\r\nSecond']{1, 2}\r\n"
+        );
+        let model = radar_model(source, &OperationControl::new()).unwrap();
+        assert_eq!(model.axes[0].label, "North \"\r\n%% América");
+        assert_eq!(model.axes[1].label, "b");
+        assert_eq!(model.curves[0].label, "First\r\nSecond");
+        assert_eq!(model.curves[0].entries, [1.0, 2.0]);
+    }
+
+    #[test]
+    fn radar_keeps_the_first_statement_error_under_a_tight_budget() {
+        let policy = InputResourcePolicy::for_profile(ResourceProfile::Constrained)
+            .with_limit(InputResourceLimitId::MaxModelItems, 1)
+            .unwrap();
+        let control = OperationControl::new().with_input_resource_policy(policy);
+        assert!(
+            matches!(radar_model("radar-beta\ninvalid\naxis a,b,c\n", &control), Err(RadarBodyIssue::Statement { message, .. }) if message.contains("invalid"))
+        );
+        assert!(
+            control
+                .terminal_checkpoint_at(merman_model::OperationPhase::Semantic)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn radar_continuation_checks_cancellation_on_empty_lines() {
+        let source = format!("axis a[\"north\n{}south\"]", "\n".repeat(40));
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(12);
+        assert!(radar_statement_at(&source, 0, &control).is_err());
+    }
+}

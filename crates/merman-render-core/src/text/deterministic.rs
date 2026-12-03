@@ -5,6 +5,7 @@ use super::html_wrap::{HtmlWhiteSpace, NormalizedHtmlText, plan_html_lines};
 use super::is_monospace_font_family;
 #[cfg(feature = "svg-output")]
 use super::measurement::BuiltinSvgComputedLength;
+use super::measurement::TRUSTED_MEASUREMENT;
 use super::measurement::{BuiltinHtmlLineWidth, TrustedMeasurementQuery};
 #[cfg(test)]
 use super::wrap::GraphemeSplitStats as LongWordSplitStats;
@@ -66,6 +67,83 @@ impl DeterministicMode {
             }
         }
     }
+}
+
+pub(super) fn begin_builtin_svg_wrap_width(
+    measurer: &dyn TextMeasurer,
+    text: &str,
+    style: &TextStyle,
+) -> Option<(BuiltinHtmlLineWidth, bool)> {
+    #[cfg(feature = "resources")]
+    if let Some(mode) = routed_measure_mode(measurer) {
+        return Some((BuiltinHtmlLineWidth::with_mode(style, 0.0, mode), false));
+    }
+
+    let width = measurer.begin_html_line_width(TRUSTED_MEASUREMENT, style)?;
+    #[cfg(feature = "resources")]
+    if measurer
+        .builtin_operation_carrier(
+            TRUSTED_MEASUREMENT,
+            super::measurement::TextMeasurementOperation::Wrapped,
+        )
+        .is_some()
+    {
+        return None;
+    }
+    if text.contains('\u{00ad}') {
+        let unit_style = TextStyle {
+            font_size: 1.0,
+            ..TextStyle::default()
+        };
+        let factor = measurer.measure("\u{00ad}", &unit_style).width;
+        if factor > 0.0 {
+            return Some((BuiltinHtmlLineWidth::deterministic(style, factor), true));
+        }
+    }
+    Some((width, false))
+}
+
+#[cfg(feature = "resources")]
+fn routed_measure_mode(measurer: &dyn TextMeasurer) -> Option<DeterministicMode> {
+    use super::measurement::{
+        MeasurementReuseKey, TextMeasurementOperation, TextMeasurementPhase, TextMeasurementPolicy,
+        TextMeasurementSession, measurement_reuse_key,
+    };
+    use crate::resources::{OperationWorkMeter, RenderResourcePolicy};
+    use std::sync::OnceLock;
+
+    type RouteKeys = [MeasurementReuseKey; TextMeasurementPhase::ALL.len()];
+    static MODES: OnceLock<Vec<(DeterministicMode, RouteKeys)>> = OnceLock::new();
+    let key = measurement_reuse_key(measurer, TextMeasurementOperation::Measure)?;
+    MODES
+        .get_or_init(|| {
+            let meter =
+                OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+            let session = TextMeasurementSession::new(TextMeasurementPolicy::deterministic());
+            let keys = |session: &TextMeasurementSession| {
+                TextMeasurementPhase::ALL.map(|phase| {
+                    measurement_reuse_key(
+                        &session.routed(&meter, phase, None),
+                        TextMeasurementOperation::Measure,
+                    )
+                    .expect("built-in measurement profile")
+                })
+            };
+            let compatibility = keys(&session);
+            #[cfg(feature = "layout-shoal")]
+            {
+                let mut session = session;
+                session.use_shoal_text_widths();
+                vec![
+                    (DeterministicMode::Compatibility, compatibility),
+                    (DeterministicMode::Calibrated, keys(&session)),
+                ]
+            }
+            #[cfg(not(feature = "layout-shoal"))]
+            vec![(DeterministicMode::Compatibility, compatibility)]
+        })
+        .iter()
+        .find_map(|(mode, keys)| keys.contains(&key).then_some(*mode))
 }
 
 struct LongWordSplitResult<'a> {

@@ -111,10 +111,18 @@ fn services(
     #[cfg(feature = "bundled-fonts")]
     if config.bundled_fonts {
         for bytes in merman_export::bundled_font_data() {
+            if fonts.len() >= font_limits.max_files {
+                return Err(limit_error(
+                    "wasi-font-count",
+                    fonts.len() + 1,
+                    font_limits.max_files,
+                    "bundled fonts exceed the engine font count limit",
+                ));
+            }
             total = total
                 .checked_add(bytes.len())
                 .ok_or_else(|| BindingError::invalid_argument("font byte length overflow"))?;
-            if total > font_limits.max_bytes || fonts.len() >= font_limits.max_files {
+            if total > font_limits.max_bytes {
                 return Err(limit_error(
                     "wasi-font-bytes",
                     total,

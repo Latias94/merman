@@ -138,7 +138,18 @@ impl SanitizeOutputSink for StringOutputSink<'_> {
     }
 }
 
+const ESCAPE_CHECKPOINT_BYTES: usize = 1024;
+
+#[cfg(test)]
 fn mermaid_line_break_tag_end(input: &str, start: usize) -> Option<usize> {
+    mermaid_line_break_tag_end_checked(input, start, &STRING_SINK).unwrap_or(None)
+}
+
+fn mermaid_line_break_tag_end_checked<S: SanitizeOutputSink>(
+    input: &str,
+    start: usize,
+    sink: &S,
+) -> Result<Option<usize>, SanitizeFailure<S::Error>> {
     let bytes = input.as_bytes();
     if bytes.get(start) != Some(&b'<')
         || !bytes
@@ -148,12 +159,19 @@ fn mermaid_line_break_tag_end(input: &str, start: usize) -> Option<usize> {
             .get(start + 2)
             .is_some_and(|b| b.eq_ignore_ascii_case(&b'r'))
     {
-        return None;
+        return Ok(None);
     }
 
     let mut cursor = start + 3;
+    let mut next_checkpoint = cursor.saturating_add(ESCAPE_CHECKPOINT_BYTES);
     while cursor < input.len() {
-        let ch = input[cursor..].chars().next()?;
+        if cursor >= next_checkpoint {
+            sink.checkpoint().map_err(SanitizeFailure::Output)?;
+            next_checkpoint = cursor.saturating_add(ESCAPE_CHECKPOINT_BYTES);
+        }
+        let Some(ch) = input[cursor..].chars().next() else {
+            return Ok(None);
+        };
         if !is_js_regex_whitespace(ch) {
             break;
         }
@@ -164,7 +182,7 @@ fn mermaid_line_break_tag_end(input: &str, start: usize) -> Option<usize> {
         cursor += 1;
     }
 
-    (bytes.get(cursor) == Some(&b'>')).then_some(cursor + 1)
+    Ok((bytes.get(cursor) == Some(&b'>')).then_some(cursor + 1))
 }
 
 fn is_js_regex_whitespace(ch: char) -> bool {
@@ -198,9 +216,14 @@ fn escape_html_preserving_breaks<S: SanitizeOutputSink>(
 ) -> Result<String, SanitizeFailure<S::Error>> {
     let mut output_len = 0usize;
     let mut cursor = 0usize;
+    let mut next_checkpoint = 0usize;
     while cursor < text.len() {
+        if cursor >= next_checkpoint {
+            sink.checkpoint().map_err(SanitizeFailure::Output)?;
+            next_checkpoint = cursor.saturating_add(ESCAPE_CHECKPOINT_BYTES);
+        }
         if text.as_bytes()[cursor] == b'<'
-            && let Some(end) = mermaid_line_break_tag_end(text, cursor)
+            && let Some(end) = mermaid_line_break_tag_end_checked(text, cursor, sink)?
         {
             output_len = sink
                 .checked_output_len(output_len, "<br/>".len())
@@ -228,9 +251,14 @@ fn escape_html_preserving_breaks<S: SanitizeOutputSink>(
         .string_with_capacity(output_len)
         .map_err(SanitizeFailure::Output)?;
     cursor = 0;
+    next_checkpoint = 0;
     while cursor < text.len() {
+        if cursor >= next_checkpoint {
+            sink.checkpoint().map_err(SanitizeFailure::Output)?;
+            next_checkpoint = cursor.saturating_add(ESCAPE_CHECKPOINT_BYTES);
+        }
         if text.as_bytes()[cursor] == b'<'
-            && let Some(end) = mermaid_line_break_tag_end(text, cursor)
+            && let Some(end) = mermaid_line_break_tag_end_checked(text, cursor, sink)?
         {
             out.push_str("<br/>");
             cursor = end;
@@ -789,7 +817,9 @@ fn dompurify_is_valid_attribute(
     value.is_empty()
 }
 
-fn decode_attr_html_entities(input: &str) -> String {
+/// Decodes one layer of HTML character references using attribute-value semantics.
+#[doc(hidden)]
+pub fn decode_attr_html_entities(input: &str) -> String {
     // Serialized SVG callers decode exactly one layer. Parsed HTML attributes already contain
     // DOM values and do not pass through this helper.
     htmlize::unescape_attribute(input).into_owned()
@@ -1068,11 +1098,10 @@ fn sanitize_label<S: SanitizeOutputSink, const EXTENDED_PARAGRAPHS: bool>(
     output: LabelOutput,
 ) -> Result<String, SanitizeFailure<S::Error>> {
     let xhtml = matches!(output, LabelOutput::Xhtml);
-    if xhtml {
-        sink.checkpoint().map_err(SanitizeFailure::Output)?;
-    } else if text.is_empty() {
+    if !xhtml && text.is_empty() {
         return Ok(String::new());
     }
+    sink.checkpoint().map_err(SanitizeFailure::Output)?;
     if xhtml || text.as_bytes().contains(&b'<') {
         charge_dompurify_config(config, sink)?;
     }
@@ -1107,26 +1136,33 @@ fn sanitize_label<S: SanitizeOutputSink, const EXTENDED_PARAGRAPHS: bool>(
     )
 }
 
+/// Sanitizes a JSON string or iteratively flattens and sanitizes arbitrarily nested arrays of
+/// strings.
+///
+/// `serde_json::Value::Object` fields and other non-string/non-array JSON values are cloned
+/// verbatim without traversal, matching Mermaid's upstream `sanitizeTextOrArray` behavior.
 pub fn sanitize_text_or_array(
     value: &serde_json::Value,
     config: &MermaidConfig,
 ) -> serde_json::Value {
     match value {
         serde_json::Value::String(s) => serde_json::Value::String(sanitize_text(s, config)),
-        serde_json::Value::Array(arr) => serde_json::Value::Array(
-            arr.iter()
-                .flat_map(|v| match v {
-                    serde_json::Value::Array(inner) => inner.to_vec(),
-                    _ => vec![v.clone()],
-                })
-                .map(|v| match v {
-                    serde_json::Value::String(s) => {
-                        serde_json::Value::String(sanitize_text(&s, config))
+        serde_json::Value::Array(arr) => {
+            let mut out = Vec::with_capacity(arr.len());
+            let mut stack: Vec<&serde_json::Value> = arr.iter().rev().collect();
+            while let Some(item) = stack.pop() {
+                match item {
+                    serde_json::Value::Array(inner) => {
+                        stack.extend(inner.iter().rev());
                     }
-                    other => other,
-                })
-                .collect(),
-        ),
+                    serde_json::Value::String(s) => {
+                        out.push(serde_json::Value::String(sanitize_text(s, config)));
+                    }
+                    other => out.push(other.clone()),
+                }
+            }
+            serde_json::Value::Array(out)
+        }
         other => other.clone(),
     }
 }
@@ -2398,5 +2434,294 @@ mod tests {
             sanitize_xhtml_controlled("<p><b>label</b></p>", &config, &emit_control),
             Err(cancelled),
         );
+    }
+
+    #[test]
+    fn sanitize_text_or_array_flattens_and_sanitizes_nested_arrays() {
+        let cfg = cfg_strict();
+
+        assert_eq!(
+            sanitize_text_or_array(&json!("<script>alert(1)</script><b>ok</b>"), &cfg),
+            json!("<b>ok</b>")
+        );
+        for unchanged in [json!(42), json!(true), json!(null), json!({"k": "v"})] {
+            assert_eq!(sanitize_text_or_array(&unchanged, &cfg), unchanged);
+        }
+
+        // 1-level array
+        assert_eq!(
+            sanitize_text_or_array(&json!(["<script>alert(1)</script>a", "<b>b</b>"]), &cfg),
+            json!(["a", "<b>b</b>"])
+        );
+
+        // 2-level array
+        assert_eq!(
+            sanitize_text_or_array(
+                &json!(["a", ["<script>alert(1)</script>b", "c"], "d"]),
+                &cfg
+            ),
+            json!(["a", "b", "c", "d"])
+        );
+
+        // 3-level nested arrays must not bypass sanitization
+        assert_eq!(
+            sanitize_text_or_array(&json!([[["<script>alert(1)</script>"]]]), &cfg),
+            json!([""])
+        );
+        assert_eq!(
+            sanitize_text_or_array(&json!([[["<script>alert(1)</script>safe"]]]), &cfg),
+            json!(["safe"])
+        );
+
+        // Mixed nested arrays preserve left-to-right order, flatten empty arrays, and keep
+        // non-array / non-string items unchanged while sanitizing all nested strings.
+        assert_eq!(
+            sanitize_text_or_array(
+                &json!([
+                    "first",
+                    [],
+                    [
+                        1,
+                        true,
+                        null,
+                        {"raw": 2},
+                        ["<img src=x onerror=alert(1)>", [[]], ["<b>last</b>"]]
+                    ]
+                ]),
+                &cfg,
+            ),
+            json!([
+                "first",
+                1,
+                true,
+                null,
+                {"raw": 2},
+                r#"<img src="x">"#,
+                "<b>last</b>"
+            ])
+        );
+    }
+
+    #[test]
+    fn sanitize_text_or_array_handles_deeply_nested_arrays_without_stack_overflow() {
+        let stack_bytes = if cfg!(debug_assertions) {
+            512 * 1024
+        } else {
+            64 * 1024
+        };
+        std::thread::Builder::new()
+            .stack_size(stack_bytes)
+            .spawn(|| {
+                let cfg = cfg_strict();
+                let mut deep = json!("<script>alert(1)</script>deep");
+                for _ in 0..2_000 {
+                    deep = serde_json::Value::Array(vec![deep]);
+                }
+
+                let sanitized = sanitize_text_or_array(&deep, &cfg);
+                assert_eq!(sanitized, json!(["deep"]));
+
+                // Unwrap iteratively so serde_json::Value's recursive Drop cannot overflow the
+                // constrained test stack.
+                while let serde_json::Value::Array(mut items) = deep {
+                    deep = items.pop().unwrap_or(serde_json::Value::Null);
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct TestCancelError;
+
+    struct CountingCancelSink {
+        checkpoints: std::cell::Cell<usize>,
+        checkpoints_after_alloc: std::cell::Cell<usize>,
+        checked_len_calls: std::cell::Cell<usize>,
+        allocations: std::cell::Cell<usize>,
+        cancel_at_checkpoint: Option<usize>,
+        cancel_after_alloc_checkpoint: Option<usize>,
+    }
+
+    impl CountingCancelSink {
+        fn cancel_at(checkpoint: usize) -> Self {
+            Self {
+                checkpoints: std::cell::Cell::new(0),
+                checkpoints_after_alloc: std::cell::Cell::new(0),
+                checked_len_calls: std::cell::Cell::new(0),
+                allocations: std::cell::Cell::new(0),
+                cancel_at_checkpoint: Some(checkpoint),
+                cancel_after_alloc_checkpoint: None,
+            }
+        }
+
+        fn cancel_after_alloc(checkpoint: usize) -> Self {
+            Self {
+                checkpoints: std::cell::Cell::new(0),
+                checkpoints_after_alloc: std::cell::Cell::new(0),
+                checked_len_calls: std::cell::Cell::new(0),
+                allocations: std::cell::Cell::new(0),
+                cancel_at_checkpoint: None,
+                cancel_after_alloc_checkpoint: Some(checkpoint),
+            }
+        }
+    }
+
+    impl SanitizeOutputSink for CountingCancelSink {
+        type Error = TestCancelError;
+
+        fn checkpoint(&self) -> Result<(), Self::Error> {
+            let count = self.checkpoints.get() + 1;
+            self.checkpoints.set(count);
+            if self.cancel_at_checkpoint == Some(count) {
+                return Err(TestCancelError);
+            }
+            if self.allocations.get() > 0 {
+                let after = self.checkpoints_after_alloc.get() + 1;
+                self.checkpoints_after_alloc.set(after);
+                if self.cancel_after_alloc_checkpoint == Some(after) {
+                    return Err(TestCancelError);
+                }
+            }
+            Ok(())
+        }
+
+        fn checked_output_len(
+            &self,
+            current: usize,
+            additional: usize,
+        ) -> Result<usize, Self::Error> {
+            self.checked_len_calls.set(self.checked_len_calls.get() + 1);
+            current.checked_add(additional).ok_or(TestCancelError)
+        }
+
+        fn string_with_capacity(&self, capacity: usize) -> Result<String, Self::Error> {
+            self.allocations.set(self.allocations.get() + 1);
+            Ok(String::with_capacity(capacity))
+        }
+
+        fn output_buffer(&self, input_len: usize) -> Result<Vec<u8>, Self::Error> {
+            Ok(Vec::with_capacity(input_len))
+        }
+
+        fn push_output_chunk(&self, output: &mut Vec<u8>, chunk: &[u8]) -> Result<(), Self::Error> {
+            output.extend_from_slice(chunk);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn escape_html_preserving_breaks_stops_promptly_on_cancellation_in_both_passes() {
+        let long_label = "a=b<br/>".repeat(512);
+        assert_eq!(long_label.len(), 4_096);
+
+        // Pass 1 cancellation via sanitize_text_with_sink under htmlLabels: true + unknown/missing
+        // securityLevel stops before allocating the output string or scanning the full label.
+        for cfg_json in [
+            json!({ "htmlLabels": true, "securityLevel": "custom" }),
+            json!({ "htmlLabels": true }),
+        ] {
+            let cfg = MermaidConfig::from_value(cfg_json);
+            // Checkpoint 1: sanitize_label entry; 2: pass 1 cursor == 0; 3: pass 1 cursor >= 1024.
+            let sink = CountingCancelSink::cancel_at(3);
+            assert_eq!(
+                sanitize_text_with_sink(&long_label, &cfg, &sink),
+                Err(SanitizeFailure::Output(TestCancelError)),
+            );
+            assert_eq!(sink.allocations.get(), 0);
+            assert!(
+                sink.checked_len_calls.get() < 1_500,
+                "expected pass 1 to stop around 1024 bytes, checked {} items",
+                sink.checked_len_calls.get(),
+            );
+        }
+
+        // Pass 2 cancellation stops promptly after string_with_capacity without finishing the
+        // 4,096-byte scan (which would otherwise reach at least 4 checkpoints in pass 2).
+        let pass2_sink = CountingCancelSink::cancel_after_alloc(2);
+        assert_eq!(
+            escape_html_preserving_breaks(&long_label, true, &pass2_sink),
+            Err(SanitizeFailure::Output(TestCancelError)),
+        );
+        assert_eq!(pass2_sink.allocations.get(), 1);
+        assert_eq!(pass2_sink.checkpoints_after_alloc.get(), 2);
+
+        // Long whitespace inside a `<br ...>` tag also observes cancellation in pass 1.
+        let padded_br = format!("<br{}>", " ".repeat(4_096));
+        let br_sink = CountingCancelSink::cancel_at(2);
+        assert_eq!(
+            escape_html_preserving_breaks(&padded_br, true, &br_sink),
+            Err(SanitizeFailure::Output(TestCancelError)),
+        );
+        assert_eq!(br_sink.allocations.get(), 0);
+        assert_eq!(br_sink.checked_len_calls.get(), 0);
+
+        // Controlled API propagates cancellation under htmlLabels: true + missing securityLevel.
+        let control = OperationControl::new();
+        control.cancel();
+        let cancelled = control.checkpoint().unwrap_err();
+        let missing_level_cfg = MermaidConfig::from_value(json!({ "htmlLabels": true }));
+        assert_eq!(
+            sanitize_text_controlled(&long_label, &missing_level_cfg, &control),
+            Err(cancelled),
+        );
+    }
+
+    #[test]
+    fn sanitize_label_checks_cancellation_before_non_xhtml_fast_path_owned_output() {
+        let cases = [
+            ("<p>ASCII 123 Label</p>", cfg_strict()),
+            ("plain label", cfg_strict()),
+            (
+                "<b>label</b>",
+                MermaidConfig::from_value(json!({ "htmlLabels": false })),
+            ),
+            (
+                "plain loose",
+                MermaidConfig::from_value(json!({ "securityLevel": "loose" })),
+            ),
+        ];
+
+        for (input, cfg) in &cases {
+            let sink = CountingCancelSink::cancel_at(1);
+            assert_eq!(
+                sanitize_text_with_sink(input, cfg, &sink),
+                Err(SanitizeFailure::Output(TestCancelError)),
+                "input={input:?}",
+            );
+            assert_eq!(sink.checkpoints.get(), 1, "input={input:?}");
+            assert_eq!(sink.checked_len_calls.get(), 0, "input={input:?}");
+            assert_eq!(sink.allocations.get(), 0, "input={input:?}");
+        }
+
+        let svg_sink = CountingCancelSink::cancel_at(1);
+        assert_eq!(
+            sanitize_xhtml_in_svg_context_with_sink("plain", &cfg_strict(), &svg_sink),
+            Err(SanitizeFailure::Output(TestCancelError)),
+        );
+        assert_eq!(svg_sink.checkpoints.get(), 1);
+        assert_eq!(svg_sink.checked_len_calls.get(), 0);
+        assert_eq!(svg_sink.allocations.get(), 0);
+
+        // Empty non-XHTML input still returns early without allocating.
+        let empty_sink = CountingCancelSink::cancel_at(1);
+        assert_eq!(
+            sanitize_text_with_sink("", &cfg_strict(), &empty_sink),
+            Ok(String::new()),
+        );
+        assert_eq!(empty_sink.allocations.get(), 0);
+
+        // Controlled string wrapper observes cancellation on non-XHTML fast paths too.
+        let control = OperationControl::new();
+        control.cancel();
+        let cancelled = control.checkpoint().unwrap_err();
+        for (input, cfg) in &cases {
+            assert_eq!(
+                sanitize_text_controlled(input, cfg, &control),
+                Err(cancelled),
+                "input={input:?}",
+            );
+        }
     }
 }

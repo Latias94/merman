@@ -55,6 +55,8 @@ pub use ergonomic::{LayoutBackend, RendererBuilder, RendererBuilderError};
 pub use evidence::NativeFontDiagnostics;
 #[cfg(feature = "svg")]
 pub use evidence::RenderEvidence;
+#[cfg(feature = "native-compact")]
+pub use merman_render::draw_list::{DRAW_LIST_SCHEMA_VERSION, DrawList};
 
 /// Identifies the canonical facade path that produced a completed render artifact.
 #[cfg(feature = "svg")]
@@ -458,12 +460,9 @@ fn map_ascii_error(error: AsciiError) -> RenderError {
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 impl From<ExportError> for RenderError {
     fn from(error: ExportError) -> Self {
-        match error {
-            ExportError::OperationResourceTerminal(error) => {
-                crate::operation_runner::operation_terminal_error(error)
-            }
-            ExportError::Cancelled(cancelled) => Self::Cancelled(cancelled),
-            other => match other.resource_limit_details() {
+        match error.into_operation_terminal() {
+            Ok(terminal) => crate::operation_runner::operation_terminal_error(terminal),
+            Err(other) => match other.resource_limit_details() {
                 Some(details) => match other.resource_limit_provenance() {
                     Some(provenance) => {
                         Self::from(ResourceLimitExceeded::from_export(details, provenance))
@@ -763,6 +762,55 @@ impl SvgRequest {
     pub fn with_background(mut self, color: crate::theme::Color) -> Self {
         self.environment.background = Some(color);
         self
+    }
+}
+
+/// Layout and rendering inputs for a native DrawList render.
+///
+/// The compact family renderer determines viewport bounds and padding.
+#[cfg(feature = "native-compact")]
+#[derive(Debug, Clone)]
+pub struct DrawListRequest {
+    pub environment: SvgEnvironment,
+    pub layout: LayoutOptions,
+}
+
+#[cfg(feature = "native-compact")]
+impl Default for DrawListRequest {
+    fn default() -> Self {
+        SvgRequest::default().into()
+    }
+}
+
+#[cfg(feature = "native-compact")]
+impl From<SvgRequest> for DrawListRequest {
+    fn from(request: SvgRequest) -> Self {
+        Self {
+            environment: request.environment,
+            layout: request.layout,
+        }
+    }
+}
+
+#[cfg(feature = "native-compact")]
+impl DrawListRequest {
+    /// Selects a native theme for the drawing.
+    pub fn with_native_theme(mut self, theme: crate::theme::ThemeSelection) -> Self {
+        self.environment.native_theme = Some(theme);
+        self
+    }
+
+    /// Overrides the canvas background.
+    pub fn with_background(mut self, color: crate::theme::Color) -> Self {
+        self.environment.background = Some(color);
+        self
+    }
+
+    fn into_compact_request(self) -> SvgRequest {
+        let mut request = SvgRequest::for_environment(self.environment)
+            .with_output_profile(SvgOutputProfile::NativeCompact);
+        request.layout = self.layout;
+        request
     }
 }
 
@@ -1212,6 +1260,119 @@ impl Renderer {
             unreachable!("SVG data request retains its target during admission");
         };
         render_svg_data_target(semantic, request).map(Some)
+    }
+
+    /// Renders an owned DrawList for an admitted Flowchart or Sequence diagram.
+    #[cfg(feature = "native-compact")]
+    pub fn render_draw_list(&self, source: &str) -> Result<DrawList, RenderError> {
+        self.render_draw_list_with(
+            source,
+            self.default_draw_list_request(),
+            OperationControl::new(),
+        )
+    }
+
+    /// Renders a DrawList with explicit layout, theme, resources, and cancellation.
+    #[cfg(feature = "native-compact")]
+    pub fn render_draw_list_with(
+        &self,
+        source: &str,
+        request: DrawListRequest,
+        control: OperationControl,
+    ) -> Result<DrawList, RenderError> {
+        self.with_draw_list(source, request, control, |draw_list, _| Ok(draw_list))
+    }
+
+    /// Renders compact DrawList JSON under the configured layout JSON byte ceiling.
+    #[cfg(feature = "native-compact")]
+    pub fn render_draw_list_json(&self, source: &str) -> Result<String, RenderError> {
+        self.render_draw_list_json_with(
+            source,
+            self.default_draw_list_request(),
+            OperationControl::new(),
+        )
+    }
+
+    #[cfg(feature = "native-compact")]
+    pub fn render_draw_list_json_with(
+        &self,
+        source: &str,
+        request: DrawListRequest,
+        control: OperationControl,
+    ) -> Result<String, RenderError> {
+        self.with_draw_list(source, request, control, |draw_list, meter| {
+            Ok(draw_list.to_json_bounded(meter)?)
+        })
+    }
+
+    /// Writes compact JSON after byte admission and cancellation checks. Once writing starts,
+    /// only a writer failure can interrupt publication. The writer is left unflushed.
+    #[cfg(feature = "native-compact")]
+    pub fn write_draw_list_json(
+        &self,
+        source: &str,
+        request: DrawListRequest,
+        control: OperationControl,
+        writer: impl std::io::Write,
+    ) -> Result<(), RenderError> {
+        self.with_draw_list(source, request, control, |draw_list, meter| {
+            Ok(draw_list.write_draw_list_json(writer, meter)?)
+        })
+    }
+
+    #[cfg(feature = "native-compact")]
+    fn with_draw_list<T>(
+        &self,
+        source: &str,
+        request: DrawListRequest,
+        control: OperationControl,
+        project: impl FnOnce(
+            DrawList,
+            &merman_render::resources::OperationWorkMeter,
+        ) -> Result<T, RenderError>,
+    ) -> Result<T, RenderError> {
+        let request = self.with_ergonomic_input_defaults(RenderRequest::svg(
+            source,
+            control,
+            request.into_compact_request(),
+        ));
+        let (semantic, target) = self.parse_presentation_request(request)?;
+        let semantic = semantic.ok_or(RenderError::NoDiagram)?;
+        let RenderTarget::Svg(request) = semantic.admit_target(target)? else {
+            unreachable!("a DrawList request retains its compact preparation options");
+        };
+        crate::operation_runner::checkpoint(semantic.control(), OperationPhase::Layout)?;
+        if request.environment.theme_portability_requirement()
+            == ThemePortabilityRequirement::RequirePortable
+        {
+            return Err(RenderError::PortabilityUnavailableForTarget {
+                target: "draw-list",
+            });
+        }
+        #[cfg(feature = "native-fonts")]
+        request.environment.check_native_fonts()?;
+        let (parsed, operation) = semantic.into_parts();
+        let session = request.environment.begin_session_in_context(
+            parsed.metadata(),
+            operation.context,
+            operation.control.clone(),
+        )?;
+        let resources = session.resource_policy();
+        let artifact = merman_render::family::prepare(parsed.parsed(), &request.layout, session);
+        #[cfg(feature = "native-fonts")]
+        request.environment.check_native_font_discovery()?;
+        let draw_list = artifact?.render_draw_list(&request.options);
+        #[cfg(feature = "native-fonts")]
+        request.environment.check_native_fonts()?;
+        let meter = merman_render::resources::OperationWorkMeter::new_with_control(
+            resources,
+            operation.control,
+        );
+        let draw_list = draw_list?;
+        meter
+            .checkpoint(OperationPhase::Emit)
+            .map_err(merman_render::Error::from)?;
+        project(draw_list, &meter)
     }
 
     /// Writes one [`RenderTarget::LayoutJson`] request as compact or pretty JSON.
@@ -2343,5 +2504,274 @@ mod tests {
             panic!("render-environment cancellation must use the common cancelled variant");
         };
         assert_eq!(mapped, cancelled);
+    }
+
+    #[cfg(all(
+        feature = "native-fonts",
+        any(feature = "png", feature = "jpeg", feature = "pdf")
+    ))]
+    #[test]
+    fn export_native_font_operation_errors_map_to_canonical_render_terminals() {
+        use merman_export::{ExportError, NativeFontError};
+        use merman_model::{
+            CancelReason, OperationCancelled, OperationLedgerError, OperationPhase,
+            OperationResourceDomain, OperationResourceLimitExceeded, OperationResourceOverride,
+            OperationResourceProvenance, resources::ResourceProfile,
+        };
+
+        let cancelled = OperationCancelled {
+            phase: OperationPhase::Layout,
+            reason: CancelReason::Requested,
+        };
+        let mapped_cancelled = RenderError::from(ExportError::NativeFont(
+            NativeFontError::Operation(OperationLedgerError::Cancelled(cancelled)),
+        ));
+        assert!(matches!(mapped_cancelled, RenderError::Cancelled(actual) if actual == cancelled));
+
+        let limit_provenance = OperationResourceProvenance::new(
+            OperationResourceDomain::Render,
+            Some(ResourceProfile::Constrained),
+            [OperationResourceOverride {
+                id: "native_font_measurements",
+                value: 64,
+            }],
+        );
+        let mapped_limit = RenderError::from(ExportError::NativeFont(NativeFontError::Operation(
+            OperationResourceLimitExceeded {
+                id: "native_font_measurements",
+                phase: OperationPhase::Layout,
+                resource_phase: "native-font-measurement",
+                limit: 64,
+                consumed: 60,
+                requested: 5,
+                provenance: limit_provenance.clone(),
+            }
+            .into(),
+        )));
+        assert!(matches!(
+            mapped_limit,
+            RenderError::ResourceLimitExceeded(limit)
+                if limit.id == "native_font_measurements"
+                    && limit.phase == "native-font-measurement"
+                    && limit.actual == 65
+                    && limit.maximum == 64
+                    && limit.cause == super::ResourceLimitCause::Ceiling
+                    && limit.provenance == Some(limit_provenance)
+        ));
+
+        let overflow_provenance = OperationResourceProvenance::new(
+            OperationResourceDomain::Render,
+            Some(ResourceProfile::Interactive),
+            [OperationResourceOverride {
+                id: "max_svg_bytes",
+                value: 17,
+            }],
+        );
+        let mapped_overflow = RenderError::from(ExportError::NativeFont(
+            NativeFontError::Operation(OperationLedgerError::ArithmeticOverflow {
+                id: "max_svg_bytes",
+                phase: OperationPhase::Postprocess,
+                resource_phase: "svg_postprocess",
+                actual: u64::MAX,
+                maximum: 17,
+                provenance: overflow_provenance.clone(),
+            }),
+        ));
+        assert!(matches!(
+            mapped_overflow,
+            RenderError::ResourceLimitExceeded(limit)
+                if limit.id == "max_svg_bytes"
+                    && limit.phase == "svg_postprocess"
+                    && limit.actual == u64::MAX
+                    && limit.maximum == 17
+                    && limit.cause == super::ResourceLimitCause::ArithmeticOverflow
+                    && limit.provenance == Some(overflow_provenance)
+        ));
+    }
+
+    #[cfg(all(
+        feature = "native-fonts",
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf"
+    ))]
+    #[test]
+    fn png_jpeg_and_pdf_export_with_terminated_native_font_context_return_canonical_render_errors()
+    {
+        use merman_export::{
+            NativeFontContext, NativeFontLimits, PdfOptions, RasterOptions, svg_to_jpeg_controlled,
+            svg_to_pdf_controlled, svg_to_png_controlled,
+        };
+        use merman_model::{
+            CancelReason, OperationControl, OperationPhase, OperationResourceDomain,
+            OperationResourceLimitExceeded, OperationResourceOverride, OperationResourceProvenance,
+            resources::ResourceProfile,
+        };
+
+        let session = crate::svg::RenderEnvironment::deterministic()
+            .begin_session()
+            .expect("deterministic render session");
+        let svg = crate::svg::finalize_resvg_svg(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="24"><text x="4" y="16">Hello</text></svg>"#,
+            &session,
+        )
+        .expect("sealed SVG");
+        let font_bytes = include_bytes!("../../merman-export/tests/fonts/Cousine-Regular.ttf");
+
+        let new_context = |c_ctx: &OperationControl| {
+            NativeFontContext::from_font_bytes(
+                [font_bytes.to_vec()],
+                NativeFontLimits::default(),
+                c_ctx,
+            )
+            .expect("fixture native font context")
+        };
+
+        let c_ctx = OperationControl::new();
+        let ctx = new_context(&c_ctx);
+        c_ctx.cancel();
+        let png_err = RenderError::from(
+            svg_to_png_controlled(
+                &svg,
+                &RasterOptions::default().with_font_context(ctx.clone()),
+                OperationControl::new(),
+            )
+            .expect_err("cancelled font context must fail PNG export"),
+        );
+        let jpeg_err = RenderError::from(
+            svg_to_jpeg_controlled(
+                &svg,
+                &RasterOptions::default().with_font_context(ctx.clone()),
+                OperationControl::new(),
+            )
+            .expect_err("cancelled font context must fail JPEG export"),
+        );
+        let pdf_err = RenderError::from(
+            svg_to_pdf_controlled(
+                &svg,
+                &PdfOptions::default().with_font_context(ctx),
+                OperationControl::new(),
+            )
+            .expect_err("cancelled font context must fail PDF export"),
+        );
+        for err in [png_err, jpeg_err, pdf_err] {
+            assert!(matches!(
+                err,
+                RenderError::Cancelled(cancelled)
+                    if cancelled.phase == OperationPhase::Layout
+                        && cancelled.reason == CancelReason::Requested
+            ));
+        }
+
+        let c_ctx = OperationControl::new();
+        let ctx = new_context(&c_ctx);
+        let limit_provenance = OperationResourceProvenance::new(
+            OperationResourceDomain::Render,
+            Some(ResourceProfile::Constrained),
+            [OperationResourceOverride {
+                id: "native_font_measurements",
+                value: 64,
+            }],
+        );
+        c_ctx.terminate_resource_limit(OperationResourceLimitExceeded {
+            id: "native_font_measurements",
+            phase: OperationPhase::Layout,
+            resource_phase: "native-font-measurement",
+            limit: 64,
+            consumed: 60,
+            requested: 5,
+            provenance: limit_provenance.clone(),
+        });
+        let png_err = RenderError::from(
+            svg_to_png_controlled(
+                &svg,
+                &RasterOptions::default().with_font_context(ctx.clone()),
+                OperationControl::new(),
+            )
+            .expect_err("resource-limited font context must fail PNG export"),
+        );
+        let jpeg_err = RenderError::from(
+            svg_to_jpeg_controlled(
+                &svg,
+                &RasterOptions::default().with_font_context(ctx.clone()),
+                OperationControl::new(),
+            )
+            .expect_err("resource-limited font context must fail JPEG export"),
+        );
+        let pdf_err = RenderError::from(
+            svg_to_pdf_controlled(
+                &svg,
+                &PdfOptions::default().with_font_context(ctx),
+                OperationControl::new(),
+            )
+            .expect_err("resource-limited font context must fail PDF export"),
+        );
+        for err in [png_err, jpeg_err, pdf_err] {
+            assert!(matches!(
+                err,
+                RenderError::ResourceLimitExceeded(limit)
+                    if limit.id == "native_font_measurements"
+                        && limit.phase == "native-font-measurement"
+                        && limit.actual == 65
+                        && limit.maximum == 64
+                        && limit.cause == super::ResourceLimitCause::Ceiling
+                        && limit.provenance == Some(limit_provenance.clone())
+            ));
+        }
+
+        let c_ctx = OperationControl::new();
+        let ctx = new_context(&c_ctx);
+        let overflow_provenance = OperationResourceProvenance::new(
+            OperationResourceDomain::Render,
+            Some(ResourceProfile::Constrained),
+            [OperationResourceOverride {
+                id: "max_svg_bytes",
+                value: 17,
+            }],
+        );
+        c_ctx.terminate_resource_overflow(
+            "max_svg_bytes",
+            OperationPhase::Postprocess,
+            "svg_postprocess",
+            u64::MAX,
+            17,
+            overflow_provenance.clone(),
+        );
+        let png_err = RenderError::from(
+            svg_to_png_controlled(
+                &svg,
+                &RasterOptions::default().with_font_context(ctx.clone()),
+                OperationControl::new(),
+            )
+            .expect_err("overflow-terminated font context must fail PNG export"),
+        );
+        let jpeg_err = RenderError::from(
+            svg_to_jpeg_controlled(
+                &svg,
+                &RasterOptions::default().with_font_context(ctx.clone()),
+                OperationControl::new(),
+            )
+            .expect_err("overflow-terminated font context must fail JPEG export"),
+        );
+        let pdf_err = RenderError::from(
+            svg_to_pdf_controlled(
+                &svg,
+                &PdfOptions::default().with_font_context(ctx),
+                OperationControl::new(),
+            )
+            .expect_err("overflow-terminated font context must fail PDF export"),
+        );
+        for err in [png_err, jpeg_err, pdf_err] {
+            assert!(matches!(
+                err,
+                RenderError::ResourceLimitExceeded(limit)
+                    if limit.id == "max_svg_bytes"
+                        && limit.phase == "svg_postprocess"
+                        && limit.actual == u64::MAX
+                        && limit.maximum == 17
+                        && limit.cause == super::ResourceLimitCause::ArithmeticOverflow
+                        && limit.provenance == Some(overflow_provenance.clone())
+            ));
+        }
     }
 }

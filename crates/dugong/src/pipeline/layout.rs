@@ -20,6 +20,7 @@ use crate::{LayoutError, NoopWorkControl, WorkControl, WorkError};
 /// Runs the canonical Mermaid-compatible Dagre pipeline transactionally.
 ///
 /// The caller graph is updated only after the temporary layout graph completes successfully.
+/// Non-finite geometry in layout inputs or results returns [`LayoutError::NonFiniteGeometry`].
 pub fn layout(
     g: &mut graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>,
 ) -> Result<(), LayoutError> {
@@ -39,6 +40,17 @@ pub fn layout_controlled(
     run_layout(&mut layout_graph, work_control)?;
     update_input_graph(g, &layout_graph, work_control)?;
     Ok(())
+}
+
+fn require_finite(
+    field: &'static str,
+    values: impl IntoIterator<Item = f64>,
+) -> Result<(), LayoutError> {
+    if values.into_iter().all(f64::is_finite) {
+        Ok(())
+    } else {
+        Err(LayoutError::NonFiniteGeometry { field })
+    }
 }
 
 /// Runs the source-backed Dagre ranking phases without ordering or coordinate assignment.
@@ -216,7 +228,7 @@ fn run_rank_phases(
 fn build_layout_graph(
     input: &graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>,
     work_control: &mut dyn WorkControl,
-) -> Result<graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>, WorkError> {
+) -> Result<graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>, LayoutError> {
     let numeric_adjacency_entry_count = if input.is_directed() {
         input.directed_array_index_adjacency_entry_count()
     } else {
@@ -255,6 +267,17 @@ fn build_layout_graph(
         input.edge_count(),
     );
     let graph = input.graph();
+    for (field, value) in [
+        ("graph.nodesep", graph.nodesep),
+        ("graph.ranksep", graph.ranksep),
+        ("graph.edgesep", graph.edgesep),
+        ("graph.marginx", graph.marginx),
+        ("graph.marginy", graph.marginy),
+        ("graph.width", graph.width),
+        ("graph.height", graph.height),
+    ] {
+        require_finite(field, [value])?;
+    }
     layout.set_graph(GraphLabel {
         rankdir: graph.rankdir,
         nodesep: graph.nodesep,
@@ -274,7 +297,10 @@ fn build_layout_graph(
     let mut ordinary_root_replays = Vec::new();
     let mut numeric_parent_assignments = 0usize;
     let mut created_unseen_parent = false;
-    input.for_each_node(|id, node| {
+    for id in input.nodes() {
+        let node = input.node(id).expect("a live node must have a label");
+        require_finite("node dimensions", [node.width, node.height])?;
+        require_finite("node position", node.x.into_iter().chain(node.y))?;
         layout.set_node(
             id,
             NodeLabel {
@@ -306,7 +332,7 @@ fn build_layout_graph(
                     .expect("every copied root must exist in the layout graph"),
             );
         }
-    });
+    }
     // `layout` was created above and has not received any parent links yet. Graphlib still
     // validates that construction-only contract atomically, while its work bound can use the
     // exact zero existing-link count instead of treating every allocated slot as a forest edge.
@@ -345,7 +371,22 @@ fn build_layout_graph(
             layout.clear_parent_ix(root_ix);
         }
     }
-    input.for_each_edge(|key, edge| {
+    for key in input.edges() {
+        let edge = input
+            .edge_by_key(key)
+            .expect("a live edge must have a label");
+        require_finite(
+            "edge label",
+            [edge.width, edge.height, edge.labeloffset, edge.weight],
+        )?;
+        require_finite("edge label position", edge.x.into_iter().chain(edge.y))?;
+        if !edge.points.is_empty() {
+            work_control.charge(edge.points.len())?;
+            require_finite(
+                "edge route",
+                edge.points.iter().flat_map(|point| [point.x, point.y]),
+            )?;
+        }
         layout.set_edge_key(
             key.clone(),
             EdgeLabel {
@@ -358,7 +399,7 @@ fn build_layout_graph(
                 ..EdgeLabel::default()
             },
         );
-    });
+    }
 
     Ok(layout)
 }
@@ -394,24 +435,51 @@ fn update_input_graph(
     input: &mut graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>,
     layout: &graphlib::Graph<NodeLabel, EdgeLabel, GraphLabel>,
     work_control: &mut dyn WorkControl,
-) -> Result<(), WorkError> {
+) -> Result<(), LayoutError> {
     // Inspecting the derived point cardinality is itself an edge-slot scan. Charge that bounded
     // preflight before traversing the temporary graph, then charge the complete mutation tranche
     // before touching the caller-owned graph.
     work_control.charge(layout.edge_slot_count())?;
-    let edge_point_work = layout.edges().try_fold(0usize, |total, key| {
-        checked_add(
-            total,
-            layout.edge_by_key(key).map_or(0, |edge| edge.points.len()),
-        )
-    })?;
+    let edge_point_work =
+        layout
+            .edges()
+            .try_fold(0usize, |total, key| -> Result<_, LayoutError> {
+                let edge = layout
+                    .edge_by_key(key)
+                    .expect("a live edge must have a label");
+                require_finite("edge label dimensions", [edge.width, edge.height])?;
+                require_finite("edge label position", edge.x.into_iter().chain(edge.y))?;
+                Ok(checked_add(total, edge.points.len())?)
+            })?;
     let node_snapshot_work = checked_add(input.node_order_slot_count(), input.node_count())?;
     let edge_snapshot_work = checked_add(input.edge_slot_count(), input.edge_count())?;
     let work = checked_add(
         checked_add(checked_add(1, node_snapshot_work)?, edge_snapshot_work)?,
         edge_point_work,
     )?;
-    work_control.charge(work)?;
+    let validation_work = checked_add(
+        layout.node_order_slot_count(),
+        checked_add(layout.edge_slot_count(), edge_point_work)?,
+    )?;
+    work_control.charge(checked_add(work, validation_work)?)?;
+    require_finite(
+        "graph bounds",
+        [layout.graph().width, layout.graph().height],
+    )?;
+    for id in layout.nodes() {
+        let node = layout.node(id).expect("a live node must have a label");
+        require_finite("node dimensions", [node.width, node.height])?;
+        require_finite("node position", node.x.into_iter().chain(node.y))?;
+    }
+    for key in layout.edges() {
+        let edge = layout
+            .edge_by_key(key)
+            .expect("a live edge must have a label");
+        require_finite(
+            "edge route",
+            edge.points.iter().flat_map(|point| [point.x, point.y]),
+        )?;
+    }
 
     for id in input.node_ids() {
         let Some(layout_node) = layout.node(&id) else {
@@ -536,7 +604,7 @@ fn run_layout(
     }
 
     work_control.charge(checked_mul(g.node_order_slot_count(), 2)?)?;
-    util::normalize_ranks(g);
+    util::normalize_ranks_for_layout(g)?;
 
     // Finish every label-rank writeback before the single graph-wide proxy retirement pass.
     charge_graph_scan(g, work_control)?;
@@ -654,6 +722,7 @@ fn run_layout(
     let mut min_y: f64 = f64::INFINITY;
     let mut max_x: f64 = f64::NEG_INFINITY;
     let mut max_y: f64 = f64::NEG_INFINITY;
+    let mut has_bounds = false;
     let mut translation_edge_work = Some(0usize);
     let mut edge_route_materialization_work = Some(0usize);
     let mut edge_keys = Vec::with_capacity(g.edge_count());
@@ -661,6 +730,7 @@ fn run_layout(
         let (Some(x), Some(y)) = (n.x, n.y) else {
             return;
         };
+        has_bounds = true;
         min_x = min_x.min(x - n.width / 2.0);
         min_y = min_y.min(y - n.height / 2.0);
         max_x = max_x.max(x + n.width / 2.0);
@@ -684,6 +754,7 @@ fn run_layout(
         // the rendered path remains within the viewBox because `curveBasis` does not pass through
         // those interior points.
         if let (Some(x), Some(y)) = (lbl.x, lbl.y) {
+            has_bounds = true;
             min_x = min_x.min(x - lbl.width / 2.0);
             min_y = min_y.min(y - lbl.height / 2.0);
             max_x = max_x.max(x + lbl.width / 2.0);
@@ -694,7 +765,8 @@ fn run_layout(
     let edge_route_materialization_work =
         edge_route_materialization_work.ok_or(WorkError::ArithmeticOverflow)?;
 
-    if min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite() {
+    if has_bounds {
+        require_finite("graph bounds", [min_x, min_y, max_x, max_y])?;
         let translation_work = checked_add(g.node_count(), translation_edge_work)?;
         work_control.charge(translation_work)?;
         // Dagre shifts the graph by `-(min - margin)` so the smallest x/y becomes `margin`.
@@ -706,6 +778,7 @@ fn run_layout(
         min_y -= margin_y;
         let graph_width = max_x - min_x + margin_x;
         let graph_height = max_y - min_y + margin_y;
+        require_finite("graph bounds", [graph_width, graph_height])?;
         let dx = -min_x;
         let dy = -min_y;
         g.for_each_node_mut(|_id, n| {
@@ -1143,7 +1216,7 @@ mod tests {
             let mut below = RecordingWorkControl::with_limit(expected - 1);
             assert!(matches!(
                 build_layout_graph(&graph, &mut below),
-                Err(WorkError::Interrupted)
+                Err(LayoutError::Work(WorkError::Interrupted))
             ));
             assert_eq!(below.charges, vec![expected]);
 
@@ -1194,7 +1267,7 @@ mod tests {
         let mut below = RecordingWorkControl::with_limit(exact - 1);
         assert!(matches!(
             build_layout_graph(&input, &mut below),
-            Err(WorkError::Interrupted)
+            Err(LayoutError::Work(WorkError::Interrupted))
         ));
         assert_eq!(below.charges, [scan_work, initial_work]);
         assert_eq!(below.remaining, Some(initial_work - 1));
@@ -1342,7 +1415,7 @@ mod tests {
             let mut below = RecordingWorkControl::with_limit(expected - 1);
             assert!(matches!(
                 build_layout_graph(&graph, &mut below),
-                Err(WorkError::Interrupted)
+                Err(LayoutError::Work(WorkError::Interrupted))
             ));
             assert_eq!(below.charges, vec![expected]);
 
@@ -1386,7 +1459,7 @@ mod tests {
             let mut below = RecordingWorkControl::with_limit(exact - 1);
             assert!(matches!(
                 build_layout_graph(&graph, &mut below),
-                Err(WorkError::Interrupted)
+                Err(LayoutError::Work(WorkError::Interrupted))
             ));
             assert_eq!(below.charges, vec![planning_work, reconstruction_work]);
 
@@ -1441,7 +1514,7 @@ mod tests {
             let mut below = RecordingWorkControl::with_limit(exact - 1);
             assert!(matches!(
                 build_layout_graph(&graph, &mut below),
-                Err(WorkError::Interrupted)
+                Err(LayoutError::Work(WorkError::Interrupted))
             ));
             assert_eq!(below.charges, vec![initial_work, parent_work]);
 
@@ -1878,7 +1951,7 @@ mod tests {
         let mut below = RecordingWorkControl::with_limit(exact - 1);
         assert!(matches!(
             build_layout_graph(&input, &mut below),
-            Err(WorkError::Interrupted)
+            Err(LayoutError::Work(WorkError::Interrupted))
         ));
         assert_eq!(below.charges, [initial_work, relationship_work]);
 
