@@ -885,6 +885,201 @@ fn sorted_ports_by_model_order(
     references: &mut PortReferenceOrders,
     work: &mut dyn WorkControl,
 ) -> Result<Vec<usize>, WorkError> {
+    if let Some(keys) = try_scalar_port_keys(
+        graph,
+        node,
+        previous_layer,
+        target_node_model_order,
+        port_ranks,
+        references,
+        work,
+    )? {
+        return sorted_scalar_model_order_ports(&keys, work);
+    }
+    sorted_ports_with_relation_state(
+        graph,
+        node,
+        previous_layer,
+        target_node_model_order,
+        port_ranks,
+        references,
+        work,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct ScalarPortKey {
+    side_order: u8,
+    /// Outgoing-only ports (0) always sort strictly before incoming-only ports (1) on the same side.
+    role: u8,
+    primary: usize,
+    secondary: usize,
+}
+
+fn try_scalar_port_keys(
+    graph: &LGraph,
+    node: usize,
+    previous_layer: &[usize],
+    target_node_model_order: &HashMap<usize, usize>,
+    port_ranks: PortRanks<'_>,
+    references: &mut PortReferenceOrders,
+    work: &mut dyn WorkControl,
+) -> Result<Option<Vec<ScalarPortKey>>, WorkError> {
+    let ports = &graph.layerless_nodes[node].ports;
+    // Small port lists finish in a handful of relation comparisons with negligible overhead.
+    if ports.len() < 4 {
+        return Ok(None);
+    }
+    let strategy = graph.options.consider_model_order_strategy;
+    let port_model_order = graph.options.consider_model_order_port_model_order;
+    let node_layer = graph.layerless_nodes[node].layer_index;
+
+    // Pass 1: validate cheap per-port invariants before scanning `previous_layer` or allocating
+    // keys. Every port must be strictly incoming-only or outgoing-only, and outgoing ordering
+    // mode must be uniform per side so pairwise comparisons never depend on transitive ties.
+    let mut out_pmo_mode: [u8; 5] = [0; 5]; // bit 0 = saw Some(model_order), bit 1 = saw None
+    let mut seen_out_targets: Option<HashSet<(u8, usize)>> = None;
+    work.check(ports.len())?;
+    work.charge(ports.len())?;
+    for port in ports {
+        let has_in = !port.incoming_edges.is_empty();
+        let has_out = !port.outgoing_edges.is_empty();
+        if has_in == has_out {
+            return Ok(None);
+        }
+        let side_idx = port_side_order(port.side) as usize;
+        if has_in {
+            let source_node = graph.edges[port.incoming_edges[0]].source.node;
+            let source = &graph.layerless_nodes[source_node];
+            if source.kind == LNodeKind::LongEdge && source.layer_index == node_layer {
+                return Ok(None);
+            }
+        } else {
+            let target = port.long_edge_target_node;
+            if strategy == OrderingStrategy::PreferNodes {
+                let Some(target) = target else {
+                    return Ok(None);
+                };
+                if graph.layerless_nodes[target].model_order.is_none() {
+                    return Ok(None);
+                }
+            } else {
+                if port_model_order {
+                    let bit = if port.model_order.is_some() { 1 } else { 2 };
+                    out_pmo_mode[side_idx] |= bit;
+                    if out_pmo_mode[side_idx] == 3 {
+                        return Ok(None);
+                    }
+                }
+                if (!port_model_order || port.model_order.is_none())
+                    && let Some(target) = target
+                {
+                    let seen = seen_out_targets.get_or_insert_with(HashSet::new);
+                    if !seen.insert((side_idx as u8, target)) {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+    }
+
+    // Pass 2: materialize oriented scalar keys and verify strict uniqueness across all ports.
+    let mut keys = Vec::with_capacity(ports.len());
+    let mut seen_keys = HashSet::with_capacity(ports.len());
+    for port in ports {
+        let side = port.side;
+        let side_order = port_side_order(side);
+        let key = if !port.incoming_edges.is_empty() {
+            let source = graph.edges[port.incoming_edges[0]].source;
+            let Some(prev_pos) =
+                references
+                    .previous
+                    .position_of(previous_layer, source.node, work)?
+            else {
+                return Ok(None);
+            };
+            let src_rank = port_ranks.rank(source);
+            let reverse = matches!(side, PortSide::West | PortSide::North | PortSide::South);
+            let (primary, secondary) = if reverse {
+                (usize::MAX - prev_pos, usize::MAX - src_rank)
+            } else {
+                (prev_pos, src_rank)
+            };
+            ScalarPortKey {
+                side_order,
+                role: 1,
+                primary,
+                secondary,
+            }
+        } else {
+            let reverse = matches!(side, PortSide::West | PortSide::South);
+            let target = port.long_edge_target_node;
+            let raw_order = if strategy == OrderingStrategy::PreferNodes {
+                let target = target.expect("validated PreferNodes target above");
+                graph.layerless_nodes[target]
+                    .model_order
+                    .expect("validated PreferNodes target model_order above")
+            } else if port_model_order && let Some(order) = port.model_order {
+                order
+            } else {
+                let edge_order = port
+                    .outgoing_edges
+                    .first()
+                    .and_then(|edge| graph.edges[*edge].model_order)
+                    .unwrap_or(0);
+                target
+                    .and_then(|target| target_node_model_order.get(&target).copied())
+                    .unwrap_or(edge_order)
+            };
+            let primary = if reverse {
+                usize::MAX - raw_order
+            } else {
+                raw_order
+            };
+            ScalarPortKey {
+                side_order,
+                role: 0,
+                primary,
+                secondary: 0,
+            }
+        };
+        if !seen_keys.insert(key) {
+            return Ok(None);
+        }
+        keys.push(key);
+    }
+
+    Ok(Some(keys))
+}
+
+fn sorted_scalar_model_order_ports(
+    keys: &[ScalarPortKey],
+    work: &mut dyn WorkControl,
+) -> Result<Vec<usize>, WorkError> {
+    // Every pair of distinct ports has a strictly unequal key, so `ModelOrderPortComparator`
+    // induces the exact same strict total order without transitive closure state.
+    let transfers = checked_mul(keys.len(), checked_add(2, ceil_log2(keys.len()))?)?;
+    work.check(transfers)?;
+    work.charge(transfers)?;
+    let mut order = (0..keys.len()).collect::<Vec<_>>();
+    sort_model_order(&mut order, |left, right| {
+        const COMPARISON_WORK: usize = 5;
+        work.check(COMPARISON_WORK)?;
+        work.charge(COMPARISON_WORK)?;
+        Ok(keys[left].cmp(&keys[right]))
+    })?;
+    Ok(order)
+}
+
+fn sorted_ports_with_relation_state(
+    graph: &LGraph,
+    node: usize,
+    previous_layer: &[usize],
+    target_node_model_order: &HashMap<usize, usize>,
+    port_ranks: PortRanks<'_>,
+    references: &mut PortReferenceOrders,
+    work: &mut dyn WorkControl,
+) -> Result<Vec<usize>, WorkError> {
     let mut order = (0..graph.layerless_nodes[node].ports.len()).collect::<Vec<_>>();
     // ELK's comparator records transitive relations while it compares, including equal-order
     // cases. Keep one comparator for this stable sort: key sorting, unstable sorting, or rebuilding
@@ -1862,6 +2057,33 @@ impl LayerPositionIndex {
             }
             if node == second {
                 return Ok(Some(Ordering::Greater));
+            }
+        }
+        Ok(None)
+    }
+
+    fn position_of(
+        &mut self,
+        layer: &[usize],
+        target: usize,
+        work: &mut dyn WorkControl,
+    ) -> Result<Option<usize>, WorkError> {
+        if layer.is_empty() {
+            return Ok(None);
+        }
+        work.check(1)?;
+        work.charge(1)?;
+        if let Some(&position) = self.positions.get(&target) {
+            return Ok(Some(position));
+        }
+        while let Some(&node) = layer.get(self.indexed_prefix) {
+            work.check(1)?;
+            work.charge(1)?;
+            let position = self.indexed_prefix;
+            self.positions.entry(node).or_insert(position);
+            self.indexed_prefix += 1;
+            if node == target {
+                return Ok(Some(position));
             }
         }
         Ok(None)

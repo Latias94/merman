@@ -710,3 +710,193 @@ fn hierarchy_scoring_preserves_graph_state_and_random_streams_with_work_control(
         assert_eq!(graph, expected, "nested: {nested}");
     }
 }
+
+#[test]
+fn scalar_port_sort_matches_relation_comparator_across_sides_and_strategies() {
+    let sides = [
+        PortSide::North,
+        PortSide::East,
+        PortSide::South,
+        PortSide::West,
+    ];
+    for strategy in [
+        OrderingStrategy::NodesAndEdges,
+        OrderingStrategy::PreferNodes,
+    ] {
+        for port_model_order in [false, true] {
+            for side in sides {
+                let options = LayeredOptions {
+                    consider_model_order_strategy: strategy,
+                    consider_model_order_port_model_order: port_model_order,
+                    ..LayeredOptions::default()
+                };
+                let mut graph = LGraph::new("scalar-port-diff", options);
+
+                for i in 0..6usize {
+                    graph
+                        .layerless_nodes
+                        .push(LNode::new(format!("src_{i}"), 10.0, 10.0, Some(i)));
+                    graph
+                        .add_port(i, PortType::Output, PortSide::East, LPoint::default())
+                        .unwrap();
+                    graph
+                        .add_port(i, PortType::Output, PortSide::East, LPoint::default())
+                        .unwrap();
+                }
+                let hub_idx = graph.layerless_nodes.len();
+                graph
+                    .layerless_nodes
+                    .push(LNode::new("hub", 20.0, 20.0, Some(10)));
+                let target_base = graph.layerless_nodes.len();
+                for i in 0..4usize {
+                    graph.layerless_nodes.push(LNode::new(
+                        format!("dst_{i}"),
+                        10.0,
+                        10.0,
+                        Some(100 - i * 7),
+                    ));
+                    graph
+                        .add_port(
+                            target_base + i,
+                            PortType::Input,
+                            PortSide::West,
+                            LPoint::default(),
+                        )
+                        .unwrap();
+                }
+
+                for &src in &[4usize, 1, 5, 0, 3, 2] {
+                    graph.set_node_layer(src, 0);
+                }
+                graph.set_node_layer(hub_idx, 1);
+                for i in 0..4usize {
+                    graph.set_node_layer(target_base + i, 2);
+                }
+
+                let mut target_orders = HashMap::new();
+                for (k, &(src, src_port)) in [(0, 0), (1, 1), (2, 0), (1, 0), (5, 0), (3, 0)]
+                    .iter()
+                    .enumerate()
+                {
+                    let target = graph
+                        .add_port(hub_idx, PortType::Input, side, LPoint::default())
+                        .unwrap();
+                    if port_model_order {
+                        graph.layerless_nodes[hub_idx].ports[target.port].model_order =
+                            Some(30 - k);
+                    }
+                    graph
+                        .add_edge(LayeredEdge {
+                            id: format!("e_in_{k}"),
+                            source: crate::graph::PortRef {
+                                node: src,
+                                port: src_port,
+                            },
+                            target,
+                            source_node_id: format!("src_{src}"),
+                            target_node_id: "hub".into(),
+                            labels: Vec::new(),
+                            minlen: 1,
+                            reversed: false,
+                            bend_points: Vec::new(),
+                            model_order: Some(k),
+                            priority_direction: 0,
+                            priority_shortness: 0,
+                            priority_straightness: 0,
+                            thickness: 1.0,
+                            original_opposite_port: None,
+                            compound_segment: None,
+                        })
+                        .unwrap();
+                }
+                for k in 0..4usize {
+                    let target_node = target_base + ((k * 3 + 1) % 4);
+                    let out_side = if k % 2 == 0 { side } else { PortSide::East };
+                    let source = graph
+                        .add_port(hub_idx, PortType::Output, out_side, LPoint::default())
+                        .unwrap();
+                    let hub_port = &mut graph.layerless_nodes[hub_idx].ports[source.port];
+                    hub_port.long_edge_target_node = Some(target_node);
+                    if port_model_order {
+                        hub_port.model_order = Some(20 - k * 3);
+                    }
+                    graph
+                        .add_edge(LayeredEdge {
+                            id: format!("e_out_{k}"),
+                            source,
+                            target: crate::graph::PortRef {
+                                node: target_node,
+                                port: 0,
+                            },
+                            source_node_id: "hub".into(),
+                            target_node_id: format!("dst_{k}"),
+                            labels: Vec::new(),
+                            minlen: 1,
+                            reversed: false,
+                            bend_points: Vec::new(),
+                            model_order: Some(50 - k * 5),
+                            priority_direction: 0,
+                            priority_shortness: 0,
+                            priority_straightness: 0,
+                            thickness: 1.0,
+                            original_opposite_port: None,
+                            compound_segment: None,
+                        })
+                        .unwrap();
+                    target_orders.insert(target_node, 10 + (3 - k) * 4);
+                }
+
+                let prev = graph.layers[0].nodes.clone();
+                let mut scalar_work = ScoringWork::new(usize::MAX);
+                let scalar = sorted_ports_by_model_order(
+                    &graph,
+                    hub_idx,
+                    &prev,
+                    &target_orders,
+                    PortRanks::default(),
+                    &mut PortReferenceOrders::default(),
+                    &mut scalar_work,
+                )
+                .unwrap();
+                let mut ref_work = ScoringWork::new(usize::MAX);
+                let reference = sorted_ports_with_relation_state(
+                    &graph,
+                    hub_idx,
+                    &prev,
+                    &target_orders,
+                    PortRanks::default(),
+                    &mut PortReferenceOrders::default(),
+                    &mut ref_work,
+                )
+                .unwrap();
+                assert_eq!(
+                    scalar, reference,
+                    "strategy={strategy:?}, port_model_order={port_model_order}, side={side:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn scalar_port_sort_bounds_500_port_west_fan_in_work() {
+    const LEAVES: usize = 499;
+    let graph = fan_in_graph(LEAVES);
+    let hub = LEAVES;
+    let prev = graph.layers[0].nodes.clone();
+    let empty = HashMap::new();
+    let mut scalar_work = ScoringWork::new(40_000);
+    let actual = sorted_ports_by_model_order(
+        &graph,
+        hub,
+        &prev,
+        &empty,
+        PortRanks::default(),
+        &mut PortReferenceOrders::default(),
+        &mut scalar_work,
+    )
+    .expect("500-port West fan-in should sort well within 40,000 units");
+    let expected: Vec<usize> = (0..LEAVES).rev().collect();
+    assert_eq!(actual, expected);
+    assert!(40_000 - scalar_work.remaining < 40_000);
+}
