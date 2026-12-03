@@ -1191,15 +1191,18 @@ fn analysis_commands_reject_irrelevant_output_and_input_options() {
 }
 
 #[test]
-fn mmdc_accepts_jobs_as_an_upstream_single_render_noop() {
-    let output = run_with_stdin(
-        &["mmdc", "-i", "-", "-o", "-", "--jobs", "2"],
-        "flowchart LR\nA-->B\n",
-    );
+fn mmdc_rejects_explicit_jobs_for_single_diagrams() {
+    for input in ["-", "missing.mmd"] {
+        let output = run_with_stdin(&["mmdc", "-i", input, "-o", "-", "--jobs", "1"], "");
 
-    assert!(output.status.success(), "stderr: {:?}", output.stderr);
-    let stdout = String::from_utf8(output.stdout).expect("stdout should be utf8");
-    assert!(stdout.trim_start().starts_with("<svg"), "{stdout}");
+        assert_eq!(support::exit_code(output.status), 2);
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).expect("stderr should be utf8");
+        assert!(
+            stderr.contains("--jobs requires Markdown input"),
+            "{stderr}"
+        );
+    }
 }
 
 #[test]

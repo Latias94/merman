@@ -977,12 +977,25 @@ fn expanded_use_tree_is_rejected_before_usvg_parsing() {
 
 #[test]
 fn expanded_use_data_urls_count_toward_the_aggregate_before_usvg_parsing() {
-    let href = png_data_uri_with_declared_size(1, 1);
+    let href = png_data_uri_with_declared_size(2, 3);
     let svg = compatible_svg(&branching_data_image_use_svg(4, &href));
     let one_source_resource =
         plan_embedded_data_resources(svg.as_str(), EmbeddedImageLimit::unbounded())
             .unwrap()
             .total_bytes;
+    let preflight = plan_embedded_data_controlled(
+        &svg,
+        EmbeddedImageLimit::unbounded(),
+        &OperationControl::new(),
+    )
+    .unwrap();
+    let occurrences = svg
+        .inline_raster_sources()
+        .map(|(_, count)| count as u64)
+        .sum::<u64>();
+    assert!(occurrences >= 16);
+    assert_eq!(preflight.total_bytes(), one_source_resource * occurrences);
+    assert_eq!(preflight.total_pixels(), 6 * occurrences);
     let options = RasterOptions {
         embedded_image_limit: EmbeddedImageLimit::new(
             Some(one_source_resource),

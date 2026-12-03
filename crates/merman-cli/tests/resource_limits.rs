@@ -643,16 +643,34 @@ fn jobs_and_resource_override_errors_precede_input_acquisition() {
 
 #[test]
 fn superseded_resource_flags_are_rejected() {
+    let output = run_with_stdin(&["parse", "-", "--max-source-bytes", "4"], SOURCE);
+    assert_eq!(exit_code(output.status), 2, "flag: --max-source-bytes");
+    let stderr = utf8(&output.stderr);
+    assert!(stderr.contains("--max-source-bytes"), "{stderr}");
+    assert!(
+        stderr.contains("--resource-limit max_source_bytes=BYTES"),
+        "{stderr}"
+    );
+
     for flag in [
-        "--max-source-bytes",
         "--encoding-parallel-budget-mib",
         "--encoding-memory-budget-mib",
     ] {
         let output = run_with_stdin(&["parse", "-", flag, "4"], SOURCE);
-        assert_eq!(exit_code(output.status), 2, "flag: {flag}");
+        assert_eq!(exit_code(output.status), 2, "parse flag: {flag}");
         let stderr = utf8(&output.stderr);
         assert!(stderr.contains(flag), "{stderr}");
-        assert!(stderr.contains("--resource-limit"), "{stderr}");
+        assert!(stderr.contains("raster/PDF rendering commands"), "{stderr}");
+        assert!(!stderr.contains("--resource-limit"), "{stderr}");
+
+        let output = run_with_stdin(&["render", "-", flag, "4"], SOURCE);
+        assert_eq!(exit_code(output.status), 2, "render flag: {flag}");
+        let stderr = utf8(&output.stderr);
+        assert!(stderr.contains(flag), "{stderr}");
+        assert!(
+            stderr.contains("--resource-limit max_scheduling_weight_bytes=BYTES"),
+            "{stderr}"
+        );
     }
 }
 

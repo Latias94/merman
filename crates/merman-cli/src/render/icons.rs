@@ -7,7 +7,10 @@ use crate::runtime::NetworkService;
 use merman::svg::{IconPack, IconRegistry, IconRegistryBuilder, IconRegistryResourceLimitId};
 #[cfg(feature = "network-icons")]
 use merman_icon_fetch::{NetworkAuthorization, NetworkError, NetworkPolicy, SanitizedEndpoint};
-use std::path::{Path, PathBuf};
+use std::fs::{self, Metadata};
+use std::path::{Component, Path, PathBuf};
+
+const MAX_LOCAL_ICON_LINKS: usize = 16;
 
 #[derive(Debug, Clone, Copy)]
 struct IconPackBodyLimits {
@@ -205,29 +208,26 @@ fn resolve_icon_pack_sources(
     for raw_icon_pack in &icon_sources.packages {
         let icon_pack = raw_icon_pack.trim();
         let package = icon_pack.trim_end_matches('/');
-        let icon_pack = if package != icon_pack
-            && valid_npm_package_name(package)
-            && !looks_like_path(package)
-            && !path_exists(&resolve_cli_path(package, cwd))?
+        let fallback_to_package =
+            package != icon_pack && valid_npm_package_name(package) && !looks_like_path(package);
+        if (looks_like_path(icon_pack) || is_file_url(icon_pack))
+            && let Some(path) = resolve_local_icon_pack(icon_pack, cwd, fallback_to_package)?
         {
-            package
-        } else {
-            icon_pack
-        };
-        if let Some(path) = local_icon_pack_path(icon_pack, cwd)? {
-            let registration_name = if looks_like_path(icon_pack) {
-                None
-            } else {
-                Some(normalize_npm_icon_pack(icon_pack, flags.package)?.1)
-            };
             resolved.push(ResolvedIconPackSource {
-                registration_name,
+                registration_name: None,
                 source: IconPackSource::LocalPath(path),
             });
             continue;
         }
 
         let (package_name, prefix) = normalize_npm_icon_pack(icon_pack, flags.package)?;
+        if let Some(path) = find_npm_icon_pack(&package_name, cwd)? {
+            resolved.push(ResolvedIconPackSource {
+                registration_name: Some(prefix),
+                source: IconPackSource::LocalPath(path),
+            });
+            continue;
+        }
         #[cfg(feature = "network-icons")]
         if icon_sources.allow_network {
             resolved.push(ResolvedIconPackSource {
@@ -236,8 +236,6 @@ fn resolve_icon_pack_sources(
             });
             continue;
         }
-        #[cfg(not(feature = "network-icons"))]
-        let _ = (package_name, prefix);
         return Err(missing_local_icon_pack_error(icon_pack, flags));
     }
 
@@ -314,30 +312,13 @@ fn normalize_npm_icon_pack(icon_pack: &str, flag: &str) -> Result<(String, Strin
     Ok((normalized.to_string(), prefix.to_string()))
 }
 
-fn local_icon_pack_path(icon_pack: &str, cwd: &Path) -> Result<Option<PathBuf>, CliError> {
-    let icon_pack = icon_pack.trim();
-    if looks_like_path(icon_pack) {
-        let path = resolve_cli_path(icon_pack, cwd);
-        if path_exists(&path)? {
-            return Ok(Some(path));
-        }
-        return Err(CliError::InvalidInput(format!(
-            "local icon pack {:?} does not exist",
-            path
-        )));
-    }
-
-    if !valid_npm_package_name(icon_pack) {
-        return Ok(None);
-    }
-
-    let mut current = Some(cwd);
-    while let Some(dir) = current {
+fn find_npm_icon_pack(icon_pack: &str, cwd: &Path) -> Result<Option<PathBuf>, CliError> {
+    validate_local_icon_path(cwd)?;
+    for dir in cwd.ancestors() {
         let candidate = dir.join("node_modules").join(icon_pack).join("icons.json");
-        if path_exists(&candidate)? {
-            return Ok(Some(candidate));
+        if let Some((resolved, _)) = inspect_local_icon_path(&candidate)? {
+            return Ok(Some(resolved));
         }
-        current = dir.parent();
     }
     Ok(None)
 }
@@ -367,20 +348,18 @@ fn icon_pack_source_from_cli(
                 )));
             }
         }
-        if scheme.eq_ignore_ascii_case("file") {
-            let path = file_url_to_path(source).ok_or_else(|| {
-                CliError::InvalidInput("invalid local icon pack file URL".to_string())
-            })?;
-            return Ok(IconPackSource::LocalPath(path));
+        if !scheme.eq_ignore_ascii_case("file") {
+            let hint = local_colon_path_hint(source, scheme);
+            return Err(CliError::InvalidInput(format!(
+                "icon pack URL scheme {:?} is not supported; expected file, http, or https{hint}",
+                scheme.to_ascii_lowercase()
+            )));
         }
-        let hint = local_colon_path_hint(source, scheme);
-        return Err(CliError::InvalidInput(format!(
-            "icon pack URL scheme {:?} is not supported; expected file, http, or https{hint}",
-            scheme.to_ascii_lowercase()
-        )));
     }
 
-    Ok(IconPackSource::LocalPath(resolve_cli_path(source, cwd)))
+    let path = resolve_local_icon_pack(source, cwd, false)?
+        .expect("an explicit local icon pack must resolve or return an error");
+    Ok(IconPackSource::LocalPath(path))
 }
 
 fn local_colon_path_hint(value: &str, scheme: &str) -> &'static str {
@@ -409,16 +388,116 @@ fn remote_source(source: &str) -> Result<IconPackSource, CliError> {
     })
 }
 
-fn path_exists(path: &Path) -> Result<bool, CliError> {
-    match std::fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(source) => Err(CliError::file(
-            crate::error::FileOperation::Inspect,
-            path,
-            source,
-        )),
+fn inspect_local_icon_path(path: &Path) -> Result<Option<(PathBuf, Metadata)>, CliError> {
+    validate_local_icon_path(path)?;
+    let mut resolved = PathBuf::new();
+    let mut remaining_links = MAX_LOCAL_ICON_LINKS;
+    // Resolve a drive-relative Windows path using that drive's working directory.
+    let mut components = path.components();
+    if !path.is_absolute() {
+        let base = if !path.has_root()
+            && let Some(Component::Prefix(prefix)) = components.clone().next()
+        {
+            components.next();
+            std::path::absolute(prefix.as_os_str())
+        } else {
+            std::env::current_dir()
+        }
+        .map_err(|source| icon_path_inspection_error(path, source))?;
+        if walk_local_icon_path(&base, &mut resolved, &mut remaining_links)?.is_none() {
+            return Ok(None);
+        }
     }
+    let metadata = walk_local_icon_path(components.as_path(), &mut resolved, &mut remaining_links)?;
+    Ok(metadata.map(|metadata| (resolved, metadata)))
+}
+
+fn walk_local_icon_path(
+    path: &Path,
+    resolved: &mut PathBuf,
+    remaining_links: &mut usize,
+) -> Result<Option<Metadata>, CliError> {
+    validate_local_icon_path(path)?;
+    let mut components = path.components();
+    if !path.has_root() && matches!(components.clone().next(), Some(Component::Prefix(_))) {
+        return Err(CliError::InvalidInput("local icon pack links must use fully qualified drive paths or relative paths without a drive prefix".to_string()));
+    }
+    let mut metadata = None;
+    while let Some(component) = components.next() {
+        match component {
+            Component::Prefix(_) => {
+                resolved.clear();
+                resolved.push(component.as_os_str());
+                metadata = None;
+            }
+            Component::RootDir => {
+                resolved.push(component.as_os_str());
+                metadata = None;
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+                metadata = None;
+            }
+            Component::Normal(name) => {
+                resolved.push(name);
+                let Some(current) = inspect_icon_component(resolved)? else {
+                    return Ok(None);
+                };
+                metadata = if is_icon_link(&current) {
+                    *remaining_links = remaining_links.checked_sub(1).ok_or_else(|| {
+                        CliError::InvalidInput(format!(
+                            "local icon pack exceeds {MAX_LOCAL_ICON_LINKS} symlink or reparse-point hops at {}",
+                            crate::error::safe_path(&*resolved)
+                        ))
+                    })?;
+                    let target = fs::read_link(&*resolved)
+                        .map_err(|source| icon_path_inspection_error(resolved, source))?;
+                    resolved.pop();
+                    walk_local_icon_path(&target, resolved, remaining_links)?
+                } else {
+                    Some(current)
+                };
+                let Some(current) = &metadata else {
+                    return Ok(None);
+                };
+                if components.clone().next().is_some() && !current.is_dir() {
+                    return Err(icon_path_inspection_error(
+                        resolved,
+                        std::io::ErrorKind::NotADirectory.into(),
+                    ));
+                }
+            }
+        }
+    }
+    match metadata {
+        Some(metadata) => Ok(Some(metadata)),
+        None => inspect_icon_component(resolved),
+    }
+}
+
+fn inspect_icon_component(path: &Path) -> Result<Option<Metadata>, CliError> {
+    validate_local_icon_path(path)?;
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(icon_path_inspection_error(path, source)),
+    }
+}
+
+fn is_icon_link(metadata: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    metadata.file_type().is_symlink()
+}
+
+fn icon_path_inspection_error(path: &Path, source: std::io::Error) -> CliError {
+    CliError::file(crate::error::FileOperation::Inspect, path, source)
 }
 
 fn read_icon_pack_source(
@@ -438,7 +517,12 @@ fn read_icon_pack_source(
         IconPackSource::LocalPath(path) => {
             let limit =
                 effective_body_limit(body_limits.local, remaining, renderer_input_remaining);
-            read_named_bytes_file_controlled(path, "icon pack", limit, control)
+            let (resolved, _) = inspect_local_icon_path(path)?.ok_or_else(|| {
+                CliError::auxiliary_input(InputReadError::NotFound {
+                    resource: format!("local icon pack {}", crate::error::safe_path(path)),
+                })
+            })?;
+            read_named_bytes_file_controlled(resolved, "icon pack", limit, control)
                 .map_err(|error| with_aggregate_icon_usage(error, aggregate_bytes))?
         }
         #[cfg(feature = "network-icons")]
@@ -522,27 +606,106 @@ fn looks_like_path(value: &str) -> bool {
         return false;
     }
     is_windows_drive_path(value)
-        || value.ends_with(".json")
+        || Path::new(value)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
         || value.starts_with('.')
         || value.contains('\\')
         || value.contains('/') && !valid_npm_package_name(value)
         || Path::new(value).is_absolute()
 }
 
-fn resolve_cli_path(value: &str, cwd: &Path) -> PathBuf {
-    let path = PathBuf::from(value);
-    if path.is_absolute() {
-        path
-    } else {
-        cwd.join(path)
+fn is_file_url(value: &str) -> bool {
+    url_scheme(value).is_some_and(|scheme| scheme.eq_ignore_ascii_case("file"))
+}
+
+fn resolve_local_icon_pack(
+    value: &str,
+    cwd: &Path,
+    fallback_to_package: bool,
+) -> Result<Option<PathBuf>, CliError> {
+    let path = local_icon_path(value, cwd)?;
+    match inspect_local_icon_path(&path)? {
+        Some((resolved, metadata)) if metadata.is_dir() => {
+            let icons = resolved.join("icons.json");
+            if let Some((resolved, metadata)) = inspect_local_icon_path(&icons)?
+                && metadata.is_file()
+            {
+                Ok(Some(resolved))
+            } else {
+                Err(CliError::InvalidInput(format!(
+                    "local icon pack directory requires a regular icons.json file at {}",
+                    crate::error::safe_path(&icons)
+                )))
+            }
+        }
+        Some((resolved, _)) => Ok(Some(resolved)),
+        None if fallback_to_package => Ok(None),
+        None => Err(CliError::auxiliary_input(InputReadError::NotFound {
+            resource: format!("local icon pack {}", crate::error::safe_path(&path)),
+        })),
     }
 }
 
-fn file_url_to_path(value: &str) -> Option<PathBuf> {
-    let url = url::Url::parse(value).ok()?;
-    (url.scheme() == "file")
-        .then(|| url.to_file_path().ok())
-        .flatten()
+fn local_icon_path(value: &str, cwd: &Path) -> Result<PathBuf, CliError> {
+    let path = if is_file_url(value) {
+        let invalid_url = || CliError::InvalidInput("invalid local icon pack file URL".to_string());
+        let url = url::Url::parse(value).map_err(|_| invalid_url())?;
+        if url
+            .host_str()
+            .is_some_and(|host| !host.eq_ignore_ascii_case("localhost"))
+        {
+            return Err(CliError::InvalidInput(
+                "icon pack file URLs must use a local host".to_string(),
+            ));
+        }
+        url.to_file_path().map_err(|()| invalid_url())?
+    } else {
+        PathBuf::from(value)
+    };
+    validate_local_icon_path(&path)?;
+    Ok(crate::io::anchored_absolute(&path, cwd))
+}
+
+fn validate_local_icon_path(path: &Path) -> Result<(), CliError> {
+    if let Some(value) = path.to_str()
+        && is_file_url(value)
+    {
+        let url = url::Url::parse(value).map_err(|_| nonlocal_icon_path_error())?;
+        if url
+            .host_str()
+            .is_some_and(|host| !host.eq_ignore_ascii_case("localhost"))
+        {
+            return Err(nonlocal_icon_path_error());
+        }
+    }
+
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if matches!(bytes, [b'/' | b'\\', b'?', b'?', b'/' | b'\\', ..]) {
+        return Err(nonlocal_icon_path_error());
+    }
+    #[cfg(windows)]
+    if let Some(std::path::Component::Prefix(component)) = path.components().next() {
+        use std::path::Prefix;
+
+        // A verbatim drive path still addresses a local volume. Other namespaces can
+        // address network shares or devices, including the GLOBALROOT namespace.
+        return match component.kind() {
+            Prefix::Disk(_) | Prefix::VerbatimDisk(_) => Ok(()),
+            _ => Err(nonlocal_icon_path_error()),
+        };
+    }
+
+    if matches!(bytes, [b'/' | b'\\', b'/' | b'\\', ..]) {
+        return Err(nonlocal_icon_path_error());
+    }
+    Ok(())
+}
+
+fn nonlocal_icon_path_error() -> CliError {
+    CliError::InvalidInput(
+        "network paths and device paths cannot be used for local icon packs".to_string(),
+    )
 }
 
 fn effective_body_limit(
@@ -687,6 +850,7 @@ mod tests {
             "../packs/icons.json",
             "/tmp/icons.json",
             "icons.json",
+            "ICONS.JSON",
             "dir/foo:bar.json",
         ] {
             assert!(
@@ -700,7 +864,7 @@ mod tests {
     }
 
     #[test]
-    fn icon_pack_source_from_cli_handles_uppercase_schemes_and_windows_paths() {
+    fn icon_pack_source_from_cli_handles_case_insensitive_url_schemes() {
         let cwd = Path::new("workspace");
         let flags = IconFlagNames::default();
 
@@ -724,26 +888,6 @@ mod tests {
             );
         }
 
-        let file_url = if cfg!(windows) {
-            "FILE:///C:/path/icons.json"
-        } else {
-            "FILE:///tmp/icons.json"
-        };
-        let expected_file_path = if cfg!(windows) {
-            PathBuf::from(r"C:\path\icons.json")
-        } else {
-            PathBuf::from("/tmp/icons.json")
-        };
-        match icon_pack_source_from_cli(file_url, cwd, flags)
-            .expect("uppercase FILE URL should resolve to a local path")
-        {
-            IconPackSource::LocalPath(path) => assert_eq!(path, expected_file_path),
-            #[cfg(feature = "network-icons")]
-            IconPackSource::RemoteUrl { url, .. } => {
-                panic!("FILE URL should not resolve as remote URL {url:?}");
-            }
-        }
-
         for unsupported in [
             "ftp://example.com/icons.json",
             "FTP://example.com/icons.json",
@@ -758,18 +902,132 @@ mod tests {
                 "unexpected error for {unsupported}: {err}"
             );
         }
+    }
 
-        for windows_path in [r"C:\path\icons.json", "C:/path/icons.json"] {
-            match icon_pack_source_from_cli(windows_path, cwd, flags)
-                .expect("Windows drive path should stay a local path")
-            {
-                IconPackSource::LocalPath(path) => {
-                    assert_eq!(path, resolve_cli_path(windows_path, cwd));
-                }
-                #[cfg(feature = "network-icons")]
-                IconPackSource::RemoteUrl { url, .. } => {
-                    panic!("Windows path {windows_path:?} was misclassified as URL {url:?}");
-                }
+    fn explicit_icon_source(value: &str, named: bool) -> ResolvedIconSources {
+        let mut sources = ResolvedIconSources::default();
+        if named {
+            sources.named_sources.push(format!("brand#{value}"));
+        } else {
+            sources.packages.push(value.to_owned());
+        }
+        sources
+    }
+
+    #[test]
+    fn remote_file_urls_and_nonlocal_paths_fail_before_inspection() {
+        let cases = [
+            (
+                "file://remote.invalid/share/icons.json",
+                "must use a local host",
+            ),
+            ("FiLe://127.0.0.1/share/icons.json", "must use a local host"),
+            ("file://[::1]/share/icons.json", "must use a local host"),
+            (
+                r"\\remote.invalid\share\icons.json",
+                "network paths and device paths",
+            ),
+            (
+                "//remote.invalid/share/icons.json",
+                "network paths and device paths",
+            ),
+            (
+                r"\\?\UNC\remote.invalid\share\icons.json",
+                "network paths and device paths",
+            ),
+            (
+                r"\??\UNC\remote.invalid\share\icons.json",
+                "network paths and device paths",
+            ),
+            (r"\\.\pipe\icons.json", "network paths and device paths"),
+            (
+                r"\\?\GLOBALROOT\Device\icons.json",
+                "network paths and device paths",
+            ),
+        ];
+        for (value, diagnostic) in cases {
+            for named in [false, true] {
+                let sources = explicit_icon_source(value, named);
+                let error = resolve_local_icon_paths(&sources, Path::new(".")).unwrap_err();
+                assert!(matches!(error, CliError::InvalidInput(_)), "{error}");
+                assert!(error.to_string().contains(diagnostic), "{value}: {error}");
+            }
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn local_icon_resolution_checks_intermediate_links_before_following_them() {
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_dir as symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("store/logos")).unwrap();
+        let pack = root.join("store/logos/icons.json");
+        fs::write(&pack, "{}").unwrap();
+        let modules = root.join("node_modules");
+        if let Err(error) = symlink("store", &modules) {
+            #[cfg(windows)]
+            if error.kind() == std::io::ErrorKind::PermissionDenied {
+                return;
+            }
+            panic!("create directory alias: {error}");
+        }
+        assert_eq!(find_npm_icon_pack("logos", root).unwrap(), Some(pack));
+
+        let remote = root.join("remote");
+        symlink(r"\\remote.invalid\share", &remote).unwrap();
+        let bad_pack = root.join("remote/logos/icons.json");
+        for result in [
+            inspect_local_icon_path(&bad_pack).map(|result| result.map(|(path, _)| path)),
+            resolve_local_icon_pack("./remote/logos/icons.json", root, false),
+        ] {
+            let error = result.unwrap_err();
+            assert!(matches!(error, CliError::InvalidInput(_)), "{error}");
+            assert!(
+                error.to_string().contains("network paths and device paths"),
+                "{error}"
+            );
+        }
+        #[cfg(windows)]
+        fs::remove_dir(&modules).unwrap();
+        #[cfg(unix)]
+        fs::remove_file(&modules).unwrap();
+        symlink("remote", &modules).unwrap();
+        assert!(matches!(
+            find_npm_icon_pack("logos", root),
+            Err(CliError::InvalidInput(_))
+        ));
+
+        symlink("cycle", root.join("cycle")).unwrap();
+        let error = inspect_local_icon_path(&root.join("cycle/icons.json")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("16 symlink or reparse-point hops"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn local_file_urls_and_uppercase_json_resolve_through_both_flags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let icons = tmp.path().join("ICONS.JSON");
+        std::fs::write(&icons, r#"{"prefix":"brand","icons":{}}"#).unwrap();
+        let url = url::Url::from_file_path(&icons).unwrap();
+        let localhost = url.as_str().replacen("file://", "FILE://LOCALHOST", 1);
+        for value in ["ICONS.JSON", url.as_str(), &localhost] {
+            for named in [false, true] {
+                let sources = explicit_icon_source(value, named);
+                assert_eq!(
+                    resolve_local_icon_paths(&sources, tmp.path())
+                        .unwrap()
+                        .as_slice(),
+                    std::slice::from_ref(&icons)
+                );
             }
         }
     }
@@ -843,28 +1101,50 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let local = tmp.path().join("icons");
         std::fs::create_dir(&local).unwrap();
+        let icons_json = local.join("icons.json");
+        std::fs::write(&icons_json, r#"{"prefix":"brand","icons":{}}"#).unwrap();
         let absolute = format!("{}/", local.display());
-        let sources = ResolvedIconSources {
-            packages: vec![
-                "icons/".to_string(),
-                "./icons/".to_string(),
-                absolute.clone(),
-            ],
-            ..ResolvedIconSources::default()
-        };
-        let resolved = resolve_icon_pack_sources(&sources, sources.flags, tmp.path()).unwrap();
-        assert_eq!(resolved.len(), 3);
-        for (pack, spelling) in resolved.iter().zip(["icons/", "./icons/", &absolute]) {
-            assert!(pack.registration_name.is_none());
-            assert!(matches!(&pack.source, IconPackSource::LocalPath(path)
-                if path == &resolve_cli_path(spelling, tmp.path())));
+        let url = url::Url::from_directory_path(&local).unwrap();
+        for value in ["icons/", "./icons/", &absolute, url.as_str()] {
+            for named in [false, true] {
+                let sources = explicit_icon_source(value, named);
+                assert_eq!(
+                    resolve_local_icon_paths(&sources, tmp.path())
+                        .unwrap()
+                        .as_slice(),
+                    std::slice::from_ref(&icons_json)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_icon_pack_directories_require_a_regular_icons_json() {
+        let tmp = tempfile::tempdir().unwrap();
+        let local = tmp.path().join("empty-pack");
+        std::fs::create_dir(&local).unwrap();
+        let url = url::Url::from_directory_path(&local).unwrap();
+        for make_directory in [false, true] {
+            if make_directory {
+                std::fs::create_dir(local.join("icons.json")).unwrap();
+            }
+            for (value, named) in [("./empty-pack/", false), (url.as_str(), true)] {
+                let sources = explicit_icon_source(value, named);
+                let error = resolve_local_icon_paths(&sources, tmp.path()).unwrap_err();
+                assert!(
+                    error
+                        .to_string()
+                        .contains("requires a regular icons.json file"),
+                    "{error}"
+                );
+            }
         }
     }
 
     #[test]
     fn local_icon_path_with_colon_suggests_explicit_relative_path() {
         let cwd = Path::new("workspace");
-        let mut sources = ResolvedIconSources {
+        let sources = ResolvedIconSources {
             named_sources: vec!["brand#brand:icons.json".to_owned()],
             ..ResolvedIconSources::default()
         };
@@ -872,11 +1152,9 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.to_string().contains("brand#./brand:icons.json"));
-        sources.named_sources[0] = "brand#./brand:icons.json".to_owned();
-        let resolved = resolve_icon_pack_sources(&sources, sources.flags, cwd).unwrap();
-        assert!(
-            matches!(&resolved[0].source, IconPackSource::LocalPath(path)
-            if path == &cwd.join("./brand:icons.json"))
+        assert_eq!(
+            local_icon_path("./brand:icons.json", cwd).unwrap(),
+            cwd.join("./brand:icons.json")
         );
     }
 
@@ -902,11 +1180,13 @@ mod tests {
             .unwrap();
         assert!(error.to_string().contains("with './'"));
 
-        let drive_path = r"C:\icons\icons.json";
-        assert!(
-            matches!(icon_pack_source_from_cli(drive_path, cwd, flags), Ok(IconPackSource::LocalPath(path))
-            if path == resolve_cli_path(drive_path, cwd))
-        );
+        for drive_path in [r"C:\icons\icons.json", "C:/icons/icons.json"] {
+            assert_eq!(url_scheme(drive_path), None);
+            assert_eq!(
+                local_icon_path(drive_path, cwd).unwrap(),
+                crate::io::anchored_absolute(Path::new(drive_path), cwd)
+            );
+        }
         let url = "https://example.com/icons.json";
         assert!(
             !normalize_npm_icon_pack(url, flags.package)

@@ -20,9 +20,10 @@ def write_asset_tree(root: Path) -> None:
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("generated completion\n", encoding="utf-8")
-    man = root / "man" / "merman-cli.1"
-    man.parent.mkdir(parents=True, exist_ok=True)
-    man.write_text(".TH MERMAN-CLI 1\n", encoding="utf-8")
+    man = root / "man"
+    man.mkdir(parents=True, exist_ok=True)
+    for name in verifier.MANPAGE_NAMES:
+        (man / name).write_text(".TH MERMAN-CLI 1\n", encoding="utf-8")
 
 
 class CliAssetValidationTests(unittest.TestCase):
@@ -54,6 +55,20 @@ class CliAssetValidationTests(unittest.TestCase):
             )
             self.assertEqual(checked, frozenset())
             self.assertEqual(skipped, frozenset(verifier.CHECK_IDS))
+
+    def test_manpage_inventory_is_required_even_without_mandoc(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_asset_tree(root)
+            missing = root / "man/merman-cli-rustdoc-build.1"
+            missing.unlink()
+            with self.assertRaisesRegex(verifier.AssetValidationError, "missing.*merman-cli-rustdoc-build.1"):
+                verifier.verify_assets(root, finder=lambda _name: None)
+            missing.write_text(".TH MERMAN-CLI 1\n", encoding="utf-8")
+            extra = root / "man/unexpected.1"
+            extra.write_text(".TH EXTRA 1\n", encoding="utf-8")
+            with self.assertRaisesRegex(verifier.AssetValidationError, "unexpected.*unexpected.1"):
+                verifier.verify_assets(root, finder=lambda _name: None)
 
     def test_every_native_parser_and_bash_routing_are_invoked(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -88,7 +103,12 @@ class CliAssetValidationTests(unittest.TestCase):
             )
             self.assertEqual(checked, frozenset(verifier.CHECK_IDS))
             self.assertEqual(skipped, frozenset())
-            self.assertEqual(len(commands), 8)
+            self.assertEqual(len(commands), 6 + 2 * len(verifier.MANPAGE_NAMES))
+            for mode in ("lint", "utf8"):
+                self.assertEqual(
+                    {Path(command[-1]).name for command in commands if "-T" in command and mode in command},
+                    set(verifier.MANPAGE_NAMES),
+                )
             elvish = next(command for command in commands if "-compileonly" in command)
             self.assertEqual(elvish[1:3], ["-compileonly", "-c"])
             self.assertEqual(elvish[3], "use edit\ngenerated completion\n")

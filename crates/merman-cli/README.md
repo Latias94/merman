@@ -284,11 +284,13 @@ Other configurations, including `constrained`, default to 256 MiB.
 Use `--font-max-bytes <SIZE>` to replace that default with a positive integer in
 bytes, KiB, MiB, or GiB.
 For example, `--font-max-bytes 536870912` and `--font-max-bytes 512MiB`
-set the same limit. With only this option, ordinary Mermaid SVG uses deterministic
-measurement with system discovery off. For raw SVG conversion, a byte budget on
-its own selects the build's default system provider. If the fonts exceed the
-budget, the CLI preserves the existing output file. Retry the same command with the
-`--font-max-bytes` argument from stderr, replacing any previous value.
+set the same limit. Native Mermaid SVG requires an active native font context to
+use this budget. Select native measurement or supply a font with `--font-file` or
+`--font-dir`. For compatibility, `mmdc` accepts the budget with its default
+deterministic SVG output, where the budget has no effect. For raw SVG conversion,
+a byte budget on its own selects the build's default system provider. If the fonts
+exceed the budget, the CLI preserves the existing output file. Retry the same command
+with the `--font-max-bytes` argument from stderr, replacing any previous value.
 
 Native measurement allows 16,384 uncached shaping probes per diagram by default.
 Large diagrams can reach this budget because one label may need several probes.
@@ -452,7 +454,12 @@ merman-cli batch README.md
 merman-cli batch docs/guide.md --output-dir generated --format pdf
 ```
 
-All charts render into staging before publication. The rewritten document is published last, stale files are removed only when named by the prior validated manifest, and an interrupted commit is recovered under the output lock before new work starts. Switching among supported output formats migrates the same managed generation and removes its prior-format artifacts. A document with no eligible charts is a valid generation.
+All charts render into staging before publication. The rewritten document is published last, and an
+interrupted commit is recovered under the output lock before new work starts. Native `batch` removes
+a stale artifact only when its byte length and SHA-256 match the prior validated manifest. Modified
+artifacts and artifacts listed in older manifests without digests are retained. `--quiet` suppresses
+the retention notices. Switching output formats migrates the same managed generation and applies
+the same checks to prior-format artifacts. A document with no eligible charts is a valid generation.
 
 Native `batch` recognizes backtick, tilde, and colon Mermaid fences inside blockquotes and
 lists, but ignores fence-like text in HTML comments and indented code. When the output
@@ -489,7 +496,9 @@ cat README.md | merman-cli batch - \
   --output-dir README.merman
 ```
 
-The `parallel-markdown` Cargo feature adds bounded scheduling on dedicated chart workers and the `--jobs` option. It implies `markdown` and does not affect single renders. Without it, `batch` remains fully supported and renders charts serially.
+The `parallel-markdown` Cargo feature adds bounded scheduling on dedicated chart workers and
+the `--jobs` option for `batch` and `mmdc` Markdown input. It implies `markdown`. Without it,
+`batch` renders charts serially.
 
 Strict `mmdc` Markdown uses the pinned upstream fence scanner and output naming. To keep recovery honest, its rewritten document and artifacts must remain below one transaction root on one filesystem; split-root layouts are rejected before output creation or network access. Changing `-e` or `--artefacts` publishes the new namespace but leaves files from the previous namespace untouched.
 
@@ -798,6 +807,9 @@ merman-cli mmdc -i diagram.mmd -o diagram.svg --runtime native
 
 Each adapter is also independently selectable with `--system-clock`, `--system-timezone`, `--system-random`, or `--system-timing` when its feature is compiled. `--runtime native` is shown only when the clock, time-zone, and random adapters are all available. Timing remains separately opt-in. Native-context font discovery is controlled by the font options above; `--runtime native` alone does not select it.
 
+With `--system-timing`, `parse` reports the elapsed time for resource admission, parsing, and
+compatibility JSON projection.
+
 To replay a host-captured clock precisely, pass `--fixed-unix-millis` and the corresponding fixed
 local offset. These controls are available without system adapters:
 
@@ -855,6 +867,11 @@ recoverable transaction guarantees.
 
 Use repeatable `--resource-limit STABLE_ID=POSITIVE_U64` only for a scoped override. The unbounded profile retains hard protocol guards, finite network timeouts, redirect limits, overflow checks, renderer-owned icon-registry ceilings, and backend capabilities.
 
+`parse`, `lint`, and `fix` apply the selected profile to the source and each diagram model.
+They accept overrides for `max_source_bytes`, `max_model_items`, `max_model_text_bytes`,
+`max_model_nesting_depth`, and `max_config_bytes`. If analysis exceeds a resource ceiling,
+`fix` exits with status `1` before applying changes or publishing output.
+
 For ASCII/Unicode, the CLI's default `trusted-native` profile allows 8,000,000 layout work units.
 If a trusted diagram exceeds it, increase that budget alone, or explicitly remove all policy
 budgets and set an operation deadline:
@@ -902,16 +919,19 @@ PNG, JPEG, and PDF builds can convert a named `.svg` file directly:
 merman-cli render diagram.svg --format png --output diagram.png
 ```
 
-For SVG read from stdin, add `--input-kind svg`; named `.svg` files are inferred by extension. Raw SVG conversion is native-only and passes through the same bounded sanitizer/export pipeline.
+Named `.svg` files are inferred by extension. Use `--input-kind svg` for SVG read from stdin or
+from a file with another extension. Raw SVG conversion is native-only and passes through the same
+bounded sanitizer/export pipeline.
 
 ## Exit And Output Contracts
 
 | Exit | Meaning |
 | ---: | --- |
 | `0` | Success, including a closed downstream stdout pipe |
-| `1` | Invalid Mermaid/content/render result, cooperative cancellation or deadline expiry, a source-required layout or math capability is unavailable, or `fix --check/--diff` would change source |
+| `1` | Invalid Mermaid/content/render result, deadline expiration, a source-required layout or math capability is unavailable, or `fix --check/--diff` would change source |
 | `2` | Invalid invocation, conflicting options, unavailable statically requested option/output capability, or configuration |
 | `3` | Local/remote operational failure, lock contention, incomplete recovery, or publication failure |
+| `130` | Cooperative cancellation requested by Ctrl-C |
 
 stdout contains only the requested SVG, image, text, JSON, diff, fixed source, or completion payload. `--quiet` suppresses informational and timing diagnostics where supported; errors remain visible.
 

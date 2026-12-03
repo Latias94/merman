@@ -610,6 +610,28 @@ impl<O: TransactionObserver + Clone> StagingTransaction<O> {
         &self.working.state.id
     }
 
+    /// Returns the SHA-256 computed while writing the completed stage for `target`.
+    pub fn staged_sha256(&self, target: &RelativeTarget) -> Result<[u8; 32], TransactionError> {
+        self.staged_content(target).map(|(sha256, _)| sha256)
+    }
+
+    /// Returns the SHA-256 and byte length recorded while staging `target`.
+    pub fn staged_content(
+        &self,
+        target: &RelativeTarget,
+    ) -> Result<([u8; 32], u64), TransactionError> {
+        self.target_indices
+            .get(target)
+            .and_then(|&index| self.working.stage_digests[index].get())
+            .map(|digest| (digest.sha256, digest.len))
+            .ok_or_else(|| {
+                TransactionError::invalid_state(
+                    &self.working.transaction_dir,
+                    "attempted to read the digest of an unstaged transaction target",
+                )
+            })
+    }
+
     pub fn stage_bytes(
         &mut self,
         target: &RelativeTarget,
@@ -923,6 +945,14 @@ pub struct ReadyTransaction<O = NoopObserver> {
     prior_generations: Vec<TargetGeneration>,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum CommitError<E> {
+    #[error(transparent)]
+    Transaction(#[from] TransactionError),
+    #[error("commit-point precondition failed: {0}")]
+    Verification(E),
+}
+
 impl<O> ReadyTransaction<O> {
     pub fn with_observer<O2: TransactionObserver + Clone>(
         self,
@@ -941,12 +971,35 @@ impl<O: TransactionObserver + Clone> ReadyTransaction<O> {
     }
 
     pub fn commit_with_precommit_validation(
-        mut self,
+        self,
         validate: &mut dyn FnMut() -> std::result::Result<(), String>,
     ) -> Result<(), TransactionError> {
+        let root = self.working.context.root.clone();
+        let evidence = self.working.transaction_dir.clone();
+        self.commit_with_verification(validate)
+            .map_err(|error| match error {
+                CommitError::Transaction(error) => error,
+                CommitError::Verification(reason) => TransactionError::CommitRolledBack {
+                    root,
+                    reason: TransactionError::invalid_state(
+                        evidence,
+                        format!("commit-point precondition failed: {reason}"),
+                    )
+                    .to_string(),
+                },
+            })
+    }
+
+    /// Commits after verifying the input generation at the commit point. A failed verification
+    /// returns the original error when rollback and cleanup succeed. Incomplete rollback or
+    /// cleanup takes precedence and reports the retained transaction evidence.
+    pub fn commit_with_verification<E: std::fmt::Display>(
+        mut self,
+        verify: &mut dyn FnMut() -> Result<(), E>,
+    ) -> Result<(), CommitError<E>> {
         self.verify_initial_old_generations()?;
 
-        let publication_result = self.publish_all(validate);
+        let publication_result = self.publish_all(verify);
         if let Err(commit_error) = publication_result {
             return self.rollback_after_commit_failure(commit_error);
         }
@@ -959,9 +1012,9 @@ impl<O: TransactionObserver + Clone> ReadyTransaction<O> {
                     &self.working.transaction_dir,
                     "publication targets changed before the committed marker was written",
                 );
-                return self.rollback_after_commit_failure(source);
+                return self.rollback_after_commit_failure(source.into());
             }
-            Err(source) => return self.rollback_after_commit_failure(source),
+            Err(source) => return self.rollback_after_commit_failure(source.into()),
         }
 
         self.working.state.phase = JournalPhase::Committed;
@@ -972,7 +1025,7 @@ impl<O: TransactionObserver + Clone> ReadyTransaction<O> {
                 reason: format!(
                     "all targets, including the commit point, contain the new generation, but the committed marker could not be persisted: {commit_marker_error}"
                 ),
-            });
+            }.into());
         }
         if let Err(cleanup_error) = self.working.cleanup() {
             return Err(TransactionError::Recovery {
@@ -980,7 +1033,8 @@ impl<O: TransactionObserver + Clone> ReadyTransaction<O> {
                 reason: format!(
                     "new generation is committed, but recovery cleanup failed: {cleanup_error}"
                 ),
-            });
+            }
+            .into());
         }
         Ok(())
     }
@@ -1003,10 +1057,10 @@ impl<O: TransactionObserver + Clone> ReadyTransaction<O> {
         Ok(())
     }
 
-    fn publish_all(
+    fn publish_all<E>(
         &mut self,
-        validate: &mut dyn FnMut() -> std::result::Result<(), String>,
-    ) -> Result<(), TransactionError> {
+        verify: &mut dyn FnMut() -> Result<(), E>,
+    ) -> Result<(), CommitError<E>> {
         // Intermediate entries observe only their own live evidence and prior generation.
         // Unrelated persistent conflicts can fail later, after more prefix writes; transient
         // conflicts repaired before the next selected observation can go undetected.
@@ -1020,12 +1074,7 @@ impl<O: TransactionObserver + Clone> ReadyTransaction<O> {
                 .checkpoint(Checkpoint::CommitBefore { index })?;
             if is_commit_point {
                 sync_dirty_directories(&mut dirty_dirs)?;
-                validate().map_err(|reason| {
-                    TransactionError::invalid_state(
-                        &self.working.transaction_dir,
-                        format!("commit-point precondition failed: {reason}"),
-                    )
-                })?;
+                verify().map_err(CommitError::Verification)?;
                 // Observe the complete prefix after the callback and before touching the
                 // final document (or manifest/receipt when there is no document).
                 self.working.verify_publication_frontier(index)?;
@@ -1047,10 +1096,10 @@ impl<O: TransactionObserver + Clone> ReadyTransaction<O> {
         Ok(())
     }
 
-    fn rollback_after_commit_failure(
+    fn rollback_after_commit_failure<E: std::fmt::Display>(
         mut self,
-        commit_error: TransactionError,
-    ) -> Result<(), TransactionError> {
+        commit_error: CommitError<E>,
+    ) -> Result<(), CommitError<E>> {
         self.working.state.phase = JournalPhase::RollingBack;
         if let Err(source) = self.working.persist() {
             return Err(self.working.publication_failure(
@@ -1058,7 +1107,7 @@ impl<O: TransactionObserver + Clone> ReadyTransaction<O> {
                     "commit failed ({commit_error}); rollback state could not be persisted: {source}"
                 ),
                 true,
-            ));
+            ).into());
         }
         let rollback_errors = self.working.rollback_all_best_effort(None);
         let rollback_reason = if rollback_errors.is_empty() {
@@ -1075,13 +1124,15 @@ impl<O: TransactionObserver + Clone> ReadyTransaction<O> {
                 return Err(TransactionError::recovery(
                     &self.working.transaction_dir,
                     format!("{rollback_reason}; all final targets still match the new generation"),
-                ));
+                )
+                .into());
             }
             Ok(GenerationDisposition::MixedOrUnknown) | Err(_) => {
                 return Err(TransactionError::PartialPublication {
                     evidence: self.working.transaction_dir.clone(),
                     reason: rollback_reason,
-                });
+                }
+                .into());
             }
         }
         self.working.state.phase = JournalPhase::RolledBack;
@@ -1092,7 +1143,7 @@ impl<O: TransactionObserver + Clone> ReadyTransaction<O> {
                 reason: format!(
                     "{rollback_reason}; the old generation was restored but the rolled-back marker could not be persisted: {source}"
                 ),
-            });
+            }.into());
         }
         if let Err(source) = self.working.cleanup() {
             return Err(TransactionError::Recovery {
@@ -1100,11 +1151,15 @@ impl<O: TransactionObserver + Clone> ReadyTransaction<O> {
                 reason: format!(
                     "{rollback_reason}; the old generation was restored but cleanup failed: {source}"
                 ),
-            });
+            }.into());
         }
-        Err(TransactionError::CommitRolledBack {
-            root: self.working.context.root.clone(),
-            reason: commit_error.to_string(),
+        Err(match commit_error {
+            CommitError::Transaction(error) => TransactionError::CommitRolledBack {
+                root: self.working.context.root.clone(),
+                reason: error.to_string(),
+            }
+            .into(),
+            error @ CommitError::Verification(_) => error,
         })
     }
 }

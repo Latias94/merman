@@ -96,6 +96,7 @@ fn prepare_flowchart_artifact<'parsed, L>(
         native_theme: execution.native_family_theme(),
         canvas_background: session.canvas_background(),
         math_backend: execution.math_backend(),
+        compact_math: session.compact_math_policy(),
         measurer: execution.text_measurer(),
         work_meter: session.work_meter(),
         grid: execution.layout_backend() == GraphLayoutBackend::Grid,
@@ -1088,10 +1089,10 @@ pub(super) fn prepare_non_class_render<'parsed>(
         RenderSemanticModel::State(model) => prepare_state_family(model, meta, &execution)?,
         #[cfg(feature = "diagram-sequence")]
         RenderSemanticModel::Sequence(model) => {
-            use merman_render_sequence::preparation::prepare_sequence_diagram_typed_with_title_and_work_meter;
+            use merman_render_sequence::preparation::prepare_sequence_diagram_with_math_policy;
 
             BuiltinFamilyArtifact::Sequence(prepare_pair(model, |model| {
-                prepare_sequence_diagram_typed_with_title_and_work_meter(
+                prepare_sequence_diagram_with_math_policy(
                     model,
                     meta.title.as_deref(),
                     &meta.effective_config,
@@ -1099,7 +1100,10 @@ pub(super) fn prepare_non_class_render<'parsed>(
                         .native_family_theme()
                         .map(|theme| (theme, execution.family.session().canvas_background())),
                     execution.text_measurer(),
-                    execution.math_backend(),
+                    (
+                        execution.math_backend(),
+                        execution.family.session().compact_math_policy(),
+                    ),
                     execution.work_meter(),
                 )
             })?)

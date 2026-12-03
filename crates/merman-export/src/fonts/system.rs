@@ -1,8 +1,9 @@
 //! Bounded metadata discovery and operation-local binary snapshots.
 
-use super::registry::{checked_cmap_bytes, read_bounded_into};
+use super::registry::checked_cmap_bytes;
 use super::resolver::{ExpectedFace, FontCandidate};
 use super::*;
+use crate::font_source::{read_bounded_into, system_font_roots, visit_system_font_files};
 use usvg::fontdb::{Database, FaceInfo, ID, Source};
 
 pub(super) struct SystemCatalog {
@@ -25,7 +26,6 @@ struct Discovery<'a> {
     control: &'a OperationControl,
     files: usize,
     bytes: usize,
-    entries: usize,
     cmap_bytes: usize,
     descriptors: BTreeSet<String>,
     hashes: BTreeSet<Vec<u8>>,
@@ -37,7 +37,7 @@ impl SystemCatalog {
         loader: &FontLoader,
         control: &OperationControl,
     ) -> Result<Self, NativeFontError> {
-        Self::from_roots(loader, control, &platform_roots())
+        Self::from_roots(loader, control, &system_font_roots())
     }
 
     fn from_roots(
@@ -57,22 +57,18 @@ impl SystemCatalog {
             control,
             files: 0,
             bytes: 0,
-            entries: 0,
             cmap_bytes: 0,
             descriptors: loader.descriptors.clone(),
             hashes: loader.data_by_digest.keys().cloned().collect(),
             identity: Sha256::new(),
         };
-        for root in roots {
-            control.terminal_checkpoint_at(OperationPhase::Admission)?;
-            // Platform roots may be aliases, including ~/.fonts and macOS /var.
-            // Resolve the root once so discovery and deferred reads share real paths.
-            match fs::canonicalize(root) {
-                Ok(path) => discovery.directory(&path, 0)?,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(source_error(root, error)),
-            }
-        }
+        visit_system_font_files(
+            roots,
+            control,
+            loader.limits.max_directory_entries,
+            loader.limits.max_directory_depth,
+            |path| discovery.file(path),
+        )?;
         discovery
             .catalog
             .selection
@@ -165,48 +161,6 @@ pub(super) fn same_face(left: &FaceInfo, right: &FaceInfo) -> bool {
 }
 
 impl Discovery<'_> {
-    fn directory(&mut self, path: &Path, depth: usize) -> Result<(), NativeFontError> {
-        self.control
-            .terminal_checkpoint_at(OperationPhase::Admission)?;
-        check_limit(
-            "system-directory-depth",
-            depth,
-            self.limits.max_directory_depth,
-        )?;
-        let metadata = fs::symlink_metadata(path).map_err(|error| source_error(path, error))?;
-        if metadata.is_symlink() || !metadata.is_dir() {
-            return Err(source_error(path, "expected a directory, not a symlink"));
-        }
-        let mut entries = Vec::new();
-        for entry in fs::read_dir(path).map_err(|error| source_error(path, error))? {
-            self.control
-                .terminal_checkpoint_at(OperationPhase::Admission)?;
-            self.entries = self.entries.saturating_add(1);
-            check_limit(
-                "system-directory-entries",
-                self.entries,
-                self.limits.max_directory_entries,
-            )?;
-            entries.push(entry.map_err(|error| source_error(path, error))?);
-        }
-        entries.sort_by_key(|entry| entry.file_name());
-        for entry in entries {
-            let path = entry.path();
-            let kind = entry
-                .file_type()
-                .map_err(|error| source_error(&path, error))?;
-            if kind.is_symlink() {
-                continue;
-            }
-            if kind.is_dir() {
-                self.directory(&path, depth.saturating_add(1))?;
-            } else if kind.is_file() && is_font_path(&path) {
-                self.file(&path)?;
-            }
-        }
-        Ok(())
-    }
-
     fn file(&mut self, path: &Path) -> Result<(), NativeFontError> {
         self.files = self.files.saturating_add(1);
         check_limit("system-files", self.files, self.limits.max_system_files)?;
@@ -322,52 +276,6 @@ fn cmap_supports(
         }
     }
     Ok(false)
-}
-
-fn platform_roots() -> Vec<PathBuf> {
-    #[cfg(target_os = "windows")]
-    {
-        let mut roots = Vec::new();
-        if let Some(root) = std::env::var_os("WINDIR") {
-            roots.push(PathBuf::from(root).join("Fonts"));
-        }
-        if let Some(root) = std::env::var_os("LOCALAPPDATA") {
-            roots.push(PathBuf::from(root).join("Microsoft/Windows/Fonts"));
-        }
-        roots
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let mut roots = vec![
-            PathBuf::from("/System/Library/Fonts"),
-            PathBuf::from("/Library/Fonts"),
-        ];
-        if let Some(home) = std::env::var_os("HOME") {
-            roots.push(PathBuf::from(home).join("Library/Fonts"));
-        }
-        roots
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        // Custom fontconfig search paths are not interpreted; use explicit font directories.
-        let mut roots = vec![
-            PathBuf::from("/usr/share/fonts"),
-            PathBuf::from("/usr/local/share/fonts"),
-        ];
-        if let Some(home) = std::env::var_os("HOME") {
-            let home = PathBuf::from(home);
-            roots.push(home.join(".fonts"));
-            let data = std::env::var_os("XDG_DATA_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(".local/share"));
-            roots.push(data.join("fonts"));
-        }
-        roots
-    }
-    #[cfg(not(any(unix, target_os = "windows")))]
-    {
-        Vec::new()
-    }
 }
 
 #[cfg(test)]
@@ -1284,9 +1192,10 @@ mod tests {
         let mut options = usvg::Options::default();
         let observer = context.apply_to_usvg_options_for_export(&mut options, &control);
         #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
-        let seed = crate::font_environment::ExportFontPlanSeed::from_native_context(
+        let seed = crate::font_environment::ExportFontPlanSeed::from_context(
             &context,
             observer.clone(),
+            crate::ExportFontMode::NativeContext,
         );
         let tree = usvg::Tree::from_str(source, &options).unwrap();
         context.check().unwrap();
@@ -1338,9 +1247,10 @@ mod tests {
         let mut options = usvg::Options::default();
         let observer = context.apply_to_usvg_options_for_export(&mut options, &control);
         #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
-        let seed = crate::font_environment::ExportFontPlanSeed::from_native_context(
+        let seed = crate::font_environment::ExportFontPlanSeed::from_context(
             &context,
             observer.clone(),
+            crate::ExportFontMode::NativeContext,
         );
         let tree = usvg::Tree::from_str(source, &options)
             .expect("bounded system fixture parses through export resolver");
@@ -1383,9 +1293,10 @@ mod tests {
         let mut options = usvg::Options::default();
         let observer = context.apply_to_usvg_options_for_export(&mut options, &control);
         #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
-        let seed = crate::font_environment::ExportFontPlanSeed::from_native_context(
+        let seed = crate::font_environment::ExportFontPlanSeed::from_context(
             &context,
             observer.clone(),
+            crate::ExportFontMode::NativeContext,
         );
         let tree = usvg::Tree::from_str(source, &options)
             .expect("explicit fixture parses through discovery resolver");

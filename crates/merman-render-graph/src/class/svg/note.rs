@@ -20,6 +20,8 @@ use merman_render_core::svg_output::timing::RenderTiming;
 
 pub(super) struct ClassNoteRenderContext<'a> {
     pub relation_theme: &'a crate::class::ClassRelationThemePlan,
+    #[cfg(feature = "native-compact")]
+    pub note_ink: &'a str,
     pub diagram_id: SvgDiagramId<'a>,
     pub dom_id: &'a str,
     pub measurer: &'a dyn TextMeasurer,
@@ -132,7 +134,6 @@ pub(super) fn render_class_note_node<O: SvgOutput>(
     );
     let path_bounds_start = ctx.timing.start();
     let (note_fill, note_stroke) = ctx.relation_theme.note_paint();
-    let note_shape_style = format!("fill:{note_fill} !important;stroke:{note_stroke} !important");
     let (note_fill_d, note_stroke_d) = if hand_drawn {
         class_rough_hachure_rect_paths(
             [left, top, w, h],
@@ -164,7 +165,72 @@ pub(super) fn render_class_note_node<O: SvgOutput>(
         stats.path_bounds += s.elapsed();
         stats.path_bounds_calls += 1;
     }
+    #[cfg(feature = "native-compact")]
+    if let Some(mut scene) = ctx.emit.scene() {
+        use super::compact::{OwnedPath, color, fill, stroke, unsupported};
+        use merman_render_core::paint_scene::{
+            ScenePaint, ScenePathCommand::*, SceneRole, SceneTextAnchor::Start,
+        };
+        if ctx.prepared_math.is_some() {
+            return Err(unsupported("class-math-label"));
+        }
+        super::compact::plain(note_src)?;
+        scene.begin(SceneRole::Note, Some(note.id));
+        let bounds = kurbo::Rect::from_origin_size(
+            (
+                position.node_bounds_tx + left,
+                position.node_bounds_ty + top,
+            ),
+            (w, h),
+        );
+        let fold = (w / 5.0).min(h / 4.0).min(8.0);
+        let at = |x, y| [x, y];
+        let crease = at(bounds.x1 - fold, bounds.y0 + fold);
+        let fold_top = at(bounds.x1 - fold, bounds.y0);
+        let fold_right = at(bounds.x1, bounds.y0 + fold);
+        let outline = stroke(note_stroke, 1.3)?;
+        scene.depth(bounds, 0.0);
+        scene.path(OwnedPath {
+            commands: vec![
+                MoveTo(at(bounds.x0, bounds.y0)),
+                LineTo(fold_top),
+                LineTo(fold_right),
+                LineTo(at(bounds.x1, bounds.y1)),
+                LineTo(at(bounds.x0, bounds.y1)),
+                Close,
+                MoveTo(fold_top),
+                LineTo(crease),
+                LineTo(fold_right),
+            ],
+            paint: ScenePaint {
+                fill: fill(note_fill)?,
+                stroke: outline,
+            },
+            markers: [None; 2],
+            window: None,
+        });
+        let origin = kurbo::Point::new(
+            position.node_bounds_tx + label_x,
+            position.node_bounds_ty + label_y,
+        );
+        let ink = color(ctx.note_ink)?;
+        if let Some(label) = svg_label.as_ref() {
+            scene.markdown(
+                label.lines(),
+                origin,
+                Start,
+                ctx.text_style,
+                ink,
+                ctx.measurer,
+            )?;
+        } else {
+            let bounds = kurbo::Rect::from_origin_size(origin, (label_w, label_h));
+            scene.html_text(note_src, bounds, Start, ctx.text_style, ink)?;
+        }
+        return Ok(stats);
+    }
 
+    let note_shape_style = format!("fill:{note_fill} !important;stroke:{note_stroke} !important");
     let note_node_class = if hand_drawn {
         "rough-node undefined"
     } else {

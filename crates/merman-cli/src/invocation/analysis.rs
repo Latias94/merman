@@ -1,4 +1,6 @@
 use super::*;
+use crate::resources::CliResourceLimitId;
+use merman::model::resources::InputResourceLimitId;
 
 #[cfg(feature = "rustdoc")]
 pub(super) fn normalize_rustdoc(args: RustdocArgs) -> Result<ResolvedRustdoc, CliError> {
@@ -45,8 +47,25 @@ pub(super) fn normalize_parse(
         pretty: args.pretty,
         meta: args.meta,
         parse: args.parse,
-        resources: resolve_resource_policy(args.resources)?,
+        resources: resolve_semantic_resources("parse", args.resources)?,
     })
+}
+
+fn resolve_semantic_resources(
+    command: &str,
+    args: ResourceCliArgs,
+) -> Result<ResolvedResourcePolicy, CliError> {
+    for limit in &args.limits {
+        if InputResourceLimitId::from_stable_id(&limit.stable_id).is_none()
+            && limit.stable_id != CliResourceLimitId::MaxConfigBytes.as_str()
+        {
+            return Err(CliError::InvalidInput(format!(
+                "resource limit `{}` does not apply to `{command}`. Use a source or model limit, or `max_config_bytes`",
+                limit.stable_id.escape_debug()
+            )));
+        }
+    }
+    resolve_resource_policy(args)
 }
 
 #[cfg(feature = "svg")]
@@ -94,7 +113,7 @@ pub(super) fn normalize_lint(
         format: args.format,
         pretty: args.pretty,
         analysis: args.analysis,
-        resources: resolve_resource_policy(args.resources)?,
+        resources: resolve_semantic_resources("lint", args.resources)?,
     })
 }
 
@@ -108,9 +127,6 @@ pub(super) fn normalize_fix(
         analysis.lint_profile = Some(merman_analysis::AnalysisRuleProfile::Recommended);
     }
     for rule_id in &args.rules {
-        analysis
-            .disable_rules
-            .retain(|disabled| disabled != rule_id);
         if !analysis.enable_rules.contains(rule_id) {
             analysis.enable_rules.push(rule_id.clone());
         }
@@ -155,7 +171,7 @@ pub(super) fn normalize_fix(
         },
         quiet: args.quiet,
         analysis,
-        resources: resolve_resource_policy(args.resources)?,
+        resources: resolve_semantic_resources("fix", args.resources)?,
     })
 }
 

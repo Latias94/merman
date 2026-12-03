@@ -56,6 +56,13 @@ pub enum ExportError {
     InvalidOutlinedSvgMatte,
     #[error("retained font catalog and host font-source policy have no usable source")]
     FontSourceUnavailable,
+    #[cfg(all(
+        feature = "system-fonts",
+        not(feature = "native-fonts"),
+        not(target_family = "wasm")
+    ))]
+    #[error("system font discovery failed: {0}")]
+    SystemFontDiscovery(String),
     #[error("embedded image resource limit exceeded: {limit_name} is {actual}, maximum is {max}")]
     EmbeddedImageLimit {
         limit_name: &'static str,
@@ -511,7 +518,7 @@ fn export_operation_resource_provenance(limit_id: &str) -> OperationResourceProv
     OperationResourceProvenance::new(domain, None, [])
 }
 
-fn settle_export_result<T>(control: &OperationControl, result: Result<T>) -> Result<T> {
+pub(super) fn settle_export_result<T>(control: &OperationControl, result: Result<T>) -> Result<T> {
     let result = result.map_err(|error| terminate_export_resource_error(control, error));
     observe_after_export_result(control, result)
 }
@@ -526,7 +533,7 @@ fn observe_after_export_result<T>(control: &OperationControl, result: Result<T>)
     }
 }
 
-fn export_terminal_error(error: OperationLedgerError) -> ExportError {
+pub(super) fn export_terminal_error(error: OperationLedgerError) -> ExportError {
     match error {
         OperationLedgerError::Cancelled(error) => ExportError::Cancelled(error),
         terminal @ (OperationLedgerError::ResourceLimitExceeded(_)

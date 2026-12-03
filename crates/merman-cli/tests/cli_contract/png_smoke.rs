@@ -460,6 +460,31 @@ fn cli_rasterizes_explicit_svg_stdin_to_png() {
 }
 
 #[test]
+fn cli_rasterizes_explicit_svg_from_a_file_with_a_markdown_extension() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        tmp.path().join("diagram.md"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>"#,
+    )
+    .expect("write SVG");
+
+    Command::new(assert_cmd::cargo_bin!("merman-cli"))
+        .current_dir(tmp.path())
+        .args([
+            "render",
+            "diagram.md",
+            "--input-kind",
+            "svg",
+            "--format",
+            "png",
+        ])
+        .assert()
+        .success();
+    let bytes = fs::read(tmp.path().join("diagram.png")).expect("read PNG");
+    assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+}
+
+#[test]
 fn scoped_unbounded_raster_and_images_keep_other_profile_limits() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let input = tmp.path().join("input.svg");
@@ -491,6 +516,55 @@ fn scoped_unbounded_raster_and_images_keep_other_profile_limits() {
 
     let bytes = fs::read(&out).expect("read PNG");
     assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+}
+
+#[test]
+fn tiny_raw_svg_fits_a_budget_that_rejects_scanned_embedded_bytes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("tiny.svg");
+    let out = tmp.path().join("tiny.png");
+    let floor = 9 * 1024 * 1024 + 3 * 2048;
+    let scheduling = format!("max_scheduling_weight_bytes={}", floor + 128);
+    let run = || {
+        Command::new(assert_cmd::cargo_bin!("merman-cli"))
+            .args(["render", "--input-kind", "svg", "--format", "png"])
+            .args(["--resource-limit", "max_svg_bytes=2048"])
+            .args(["--resource-limit", &scheduling, "--output"])
+            .arg(&out)
+            .arg(&input)
+            .output()
+            .unwrap()
+    };
+    let prefix = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1"/>"#;
+    fs::write(&input, format!("{prefix}</svg>")).unwrap();
+    let output = run();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(fs::read(&out).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+    fs::remove_file(&out).unwrap();
+
+    // An invalid PNG would be skipped by the tree parser. Its decoded data URL length must
+    // still be checked against the scheduling ledger before the parser materializes it.
+    let data = "A".repeat(1024);
+    fs::write(
+        &input,
+        format!(
+            r#"{prefix}<image width="1" height="1" href="data:image/png;base64,{data}"/></svg>"#
+        ),
+    )
+    .unwrap();
+    let output = run();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("max_scheduling_weight_bytes")
+            && stderr.contains(&format!("actual={}", floor + 768)),
+        "{stderr}"
+    );
+    assert!(!out.exists());
 }
 
 #[test]

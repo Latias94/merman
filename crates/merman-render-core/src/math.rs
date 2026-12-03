@@ -22,6 +22,12 @@ mod projection;
 #[path = "math/projection_disabled.rs"]
 mod projection;
 mod terminal;
+mod vector;
+
+pub use vector::{
+    PreparedMathColor, PreparedMathPathCommand, PreparedMathStroke, PreparedMathVectorPrimitive,
+    PreparedMathVectorProjection,
+};
 
 #[cfg(feature = "svg-validation")]
 const NATIVE_ATTRIBUTE: &str = "data-merman-prepared-math-native";

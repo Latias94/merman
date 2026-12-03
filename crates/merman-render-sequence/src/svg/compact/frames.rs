@@ -19,17 +19,17 @@ use super::super::{
     settings::SequenceRenderSettings,
 };
 use super::{
-    Item, Label, Projected, Result, SceneBox, SceneColor, ScenePaint, SceneRect, SceneRole,
-    SceneStroke, SceneTextAnchor, SceneTextBaseline, TextRole, admit_text, admit_token,
+    Item, Label, MathPlacement, Projected, Result, SceneBox, SceneColor, ScenePaint, SceneRect,
+    SceneRole, SceneStroke, SceneTextAnchor, SceneTextBaseline, TextRole, admit_text, admit_token,
     allow_message, invalid, resolved_color, resolved_fill, solid, stroke, unsupported,
 };
 use crate::{
     frame::SequenceFrameLayout,
     preparation::{
-        SequenceDrawnTextNode, SequencePreparedArtifact, measure_sequence_drawn_line_height,
-        prepare_sequence_text_line, sequence_block_label_wrap_width,
-        sequence_block_widths_for_render, sequence_drawn_text_first_y, sequence_drawn_text_style,
-        sequence_drawn_text_y,
+        SequenceDrawnTextNode, SequenceMathOccurrence, SequenceMathSidecar,
+        SequencePreparedArtifact, measure_sequence_drawn_line_height, prepare_sequence_text_line,
+        sequence_block_label_wrap_width, sequence_block_widths_for_render,
+        sequence_drawn_text_first_y, sequence_drawn_text_style, sequence_drawn_text_y,
     },
 };
 
@@ -213,6 +213,8 @@ pub(super) struct FrameProjection<'a> {
     keyword_stroke: SceneStroke,
     style: &'a TextStyle,
     drawn_style: TextStyle,
+    math_style: super::SceneTextStyle<'static>,
+    math_sidecar: &'a SequenceMathSidecar,
     measurer: &'a dyn TextMeasurer,
     label_box_width: f64,
     label_box_drawn_width: f64,
@@ -229,6 +231,7 @@ impl<'a> FrameProjection<'a> {
         model: &SequenceDiagramModel,
         settings: &SequenceRenderSettings,
         nodes: &FxHashMap<&str, &LayoutNode>,
+        math_style: super::SceneTextStyle<'static>,
     ) -> Result<Self> {
         let meter = request.work_meter;
         let prepared = request.prepared;
@@ -261,6 +264,8 @@ impl<'a> FrameProjection<'a> {
             keyword_stroke: stroke(border, width.unwrap_or(1.0)),
             style,
             drawn_style: sequence_drawn_text_style(style, request.config),
+            math_style,
+            math_sidecar: prepared.math_sidecar(),
             measurer: request.measurer,
             label_box_width: metrics.width(),
             label_box_drawn_width: metrics.drawn_width(),
@@ -330,6 +335,7 @@ impl<'a> FrameProjection<'a> {
         self.title_rows(
             projected,
             &frame.label,
+            (&frame.id, [center_x, y1]),
             [
                 (label_box_right + x2) / 2.0,
                 y1 + self.box_margin + self.box_text_margin,
@@ -343,6 +349,7 @@ impl<'a> FrameProjection<'a> {
             self.title_rows(
                 projected,
                 &section.label,
+                (&section.id, [center_x, section.y]),
                 [center_x, section.y + self.box_margin + self.box_text_margin],
                 self.wrap_width(&section.id),
                 SequenceDrawnTextNode::Direct,
@@ -380,12 +387,29 @@ impl<'a> FrameProjection<'a> {
         &self,
         projected: &mut Projected<'a>,
         raw: &str,
+        (id, [math_x, math_y]): (&str, [f64; 2]),
         [x, y0]: [f64; 2],
         max_width: Option<f64>,
         node: SequenceDrawnTextNode,
     ) -> Result<()> {
         let checks = SequenceEmitCheckpoints::for_emit(projected.meter);
         checks.checkpoint()?;
+        if merman_render_core::math::contains_delimited_math(raw) {
+            let occurrence = SequenceMathOccurrence::BlockLabel(id.to_owned());
+            if projected.math_label(
+                raw,
+                self.math_sidecar.terminal_for_occurrence(&occurrence),
+                MathPlacement {
+                    center_x: math_x,
+                    y: math_y,
+                    vertical_anchor: 0.0,
+                    reserved_bounds: None,
+                },
+                (TextRole::ControlTitle, self.math_style),
+            )? {
+                return Ok(());
+            }
+        }
         let Some(label) = display_block_label(raw, node == SequenceDrawnTextNode::Tspan) else {
             return Ok(());
         };

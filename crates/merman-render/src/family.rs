@@ -53,7 +53,19 @@ pub fn validate_svg_output_profile(
             feature = "layout-shoal"
         )
     )) && family == Some(DiagramFamilyId::FLOWCHART);
-    if cfg!(feature = "native-compact") && (sequence || flowchart) {
+    let graph_layout = cfg!(any(
+        feature = "layout-dagre",
+        feature = "layout-elk",
+        feature = "layout-shoal",
+        feature = "layout-grid",
+        feature = "layout-layered"
+    ));
+    let class = cfg!(feature = "diagram-class") && family == Some(DiagramFamilyId::CLASS);
+    let state = cfg!(feature = "diagram-state") && family == Some(DiagramFamilyId::STATE);
+    let er = cfg!(feature = "diagram-er") && family == Some(DiagramFamilyId::ER);
+    if cfg!(feature = "native-compact")
+        && (sequence || flowchart || (graph_layout && (class || state)) || er)
+    {
         Ok(())
     } else {
         Err(compact_family_unavailable())
@@ -2044,6 +2056,12 @@ impl RenderedFamilySvg {
         let _stage = merman_model::benchmark_stages::enter(
             merman_model::benchmark_stages::Stage::Postprocess,
         );
+        if self.output_profile == SvgOutputProfile::NativeCompact {
+            if let Some(pipeline) = pipeline {
+                pipeline.validate_output_profile(self.output_profile, Some(self.family_id))?;
+            }
+            return self.finalize_exact_standalone(&SvgPipeline::parity(), false);
+        }
         match pipeline {
             Some(pipeline) if pipeline.preset() == SvgPipelinePreset::ResvgSafe => self
                 .finalize_resvg(pipeline)
@@ -2451,6 +2469,16 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
         &self,
         options: &SvgRenderOptions,
     ) -> Result<crate::draw_list::DrawList> {
+        self.render_draw_list_with_options(options, &crate::draw_list::DrawListOptions::default())
+    }
+
+    /// Exports the compact scene with optional marker expansion.
+    #[cfg(feature = "native-compact")]
+    pub fn render_draw_list_with_options(
+        &self,
+        options: &SvgRenderOptions,
+        draw_list_options: &crate::draw_list::DrawListOptions,
+    ) -> Result<crate::draw_list::DrawList> {
         let session = self.context.session();
         session.checkpoint(OperationPhase::Emit)?;
         if session.portability_requirement() == ThemePortabilityRequirement::RequirePortable {
@@ -2473,10 +2501,11 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
             &debug,
             true,
             |scene, layers, _| {
-                crate::draw_list::DrawList::from_paint_scene(
+                crate::draw_list::DrawList::from_paint_scene_with_options(
                     self.family_id().as_str(),
                     scene,
                     layers,
+                    draw_list_options,
                     session.work_meter(),
                 )
             },

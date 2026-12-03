@@ -211,6 +211,21 @@ impl Renderer {
         super::render_svg_data_target(semantic, request)
     }
 
+    /// Renders frozen semantics to DrawList JSON under the request's output byte limit.
+    #[cfg(feature = "native-compact")]
+    pub fn render_prepared_draw_list_json(
+        &self,
+        prepared: &PreparedSource,
+        request: super::DrawListRequest,
+        control: OperationControl,
+    ) -> Result<String, RenderError> {
+        match self.render_prepared(prepared, RenderTarget::DrawListJson(request), control)? {
+            RenderOutput::DrawListJson(Some(json)) => Ok(json),
+            RenderOutput::DrawListJson(None) => Err(RenderError::NoDiagram),
+            _ => unreachable!("a prepared DrawList JSON target returns DrawList JSON"),
+        }
+    }
+
     /// Overrides source/model admission for this output without changing its frozen parse facts.
     pub fn render_prepared_with_resource_policy(
         &self,

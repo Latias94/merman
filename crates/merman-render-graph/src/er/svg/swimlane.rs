@@ -8,6 +8,45 @@ use std::collections::HashMap;
 
 use crate::label_rect::LabelRect;
 
+pub(super) struct LanePaint {
+    pub(super) title: kurbo::Rect,
+    pub(super) body: kurbo::Rect,
+    pub(super) width: f64,
+    pub(super) rotated: bool,
+}
+
+pub(super) fn lane_paint(
+    lane: &SwimlaneLaneLayout,
+    paint: &ErSwimlanePaintLayout,
+    translate: kurbo::Vec2,
+) -> LanePaint {
+    let geometry = paint.lane_geometry(lane);
+    let left = lane.x - geometry.width / 2.0 + translate.x;
+    let top = lane.y - geometry.height / 2.0 + translate.y;
+    let right = left + geometry.width;
+    let bottom = top + geometry.height;
+    let rotated = paint.direction == SwimlaneDirection::Lr;
+    let (title, body) = if rotated {
+        let split = left + geometry.title_band_width;
+        (
+            kurbo::Rect::new(left, top, split, bottom),
+            kurbo::Rect::new(split, top, right.max(split), bottom),
+        )
+    } else {
+        let split = top + geometry.title_band_height;
+        (
+            kurbo::Rect::new(left, top, right, split),
+            kurbo::Rect::new(left, split, right, bottom),
+        )
+    };
+    LanePaint {
+        title,
+        body,
+        width: geometry.width,
+        rotated,
+    }
+}
+
 pub(super) fn render_cluster(
     out: &mut impl SvgOutput,
     cluster: &LayoutCluster,
@@ -51,41 +90,12 @@ pub(super) fn render_cluster(
         let _ = write!(out, r#" data-color-id="color-{slot}""#);
     }
     out.push('>');
-    let geometry = paint.lane_geometry(lane);
-    let left = lane.x - geometry.width / 2.0 + context.translate_x;
-    let top = lane.y - geometry.height / 2.0 + context.translate_y;
-    let is_lr = paint.direction == SwimlaneDirection::Lr;
-    let (title_rect, body_rect) = if is_lr {
-        (
-            kurbo::Rect::new(
-                left,
-                top,
-                left + geometry.title_band_width,
-                top + geometry.height,
-            ),
-            kurbo::Rect::new(
-                left + geometry.title_band_width,
-                top,
-                (left + geometry.width).max(left + geometry.title_band_width),
-                top + geometry.height,
-            ),
-        )
-    } else {
-        (
-            kurbo::Rect::new(
-                left,
-                top,
-                left + geometry.width,
-                top + geometry.title_band_height,
-            ),
-            kurbo::Rect::new(
-                left,
-                top + geometry.title_band_height,
-                left + geometry.width,
-                top + geometry.height,
-            ),
-        )
-    };
+    let geometry = lane_paint(
+        lane,
+        paint,
+        (context.translate_x, context.translate_y).into(),
+    );
+    let (title_rect, body_rect, is_lr) = (geometry.title, geometry.body, geometry.rotated);
     let source_fill = source.and_then(|source| source.fill());
     let title_fill = source_fill.unwrap_or(&binding.cluster_bkg);
     if let Some(ink) = relationship_ink {

@@ -36,17 +36,20 @@ use merman_render_core::{
 use merman_theme_contract::v2::{Color, EdgeStyle};
 use roughr::core::RoughRandomness;
 
+use super::labels::ErEntityMeasure;
 use super::{
-    ErBoxLabel, ErConfigView, ErCssBinding, ErEntityThemePlan, ErMarkerDefs, ErNativeStyle,
-    ErPreparedLabels, ErPreparedRelationshipLabel, ErRoutePlan, ErSvgGeometry, ErSvgLayoutView,
-    ErSvgRouteKind, ErSwimlanePaintLayout, er_color_indices, er_redux_color_id,
-    er_rel_idx_from_edge_id, er_unified_marker_id,
+    ErBoxLabel, ErConfigView, ErCssBinding, ErEntityMeasurementSettings, ErEntityThemePlan,
+    ErMarkerDefs, ErNativeStyle, ErPreparedLabels, ErPreparedRelationshipLabel, ErRoutePlan,
+    ErSvgGeometry, ErSvgLayoutView, ErSvgRouteKind, ErSwimlanePaintLayout, er_color_indices,
+    er_redux_color_id, er_rel_idx_from_edge_id, er_unified_marker_id,
     geometry::er_relationship_dom_id,
     markers::{CardinalityPaint, marker_axes, write_er_marker_definitions_with_inset},
     stylesheet::write_er_stylesheet_with_cluster_titles,
 };
 use relationship_ink::{CASING_OUTSET, RelationshipInk};
 
+#[cfg(feature = "native-compact")]
+pub(super) mod compact;
 #[cfg(feature = "layout-grid")]
 mod grid;
 #[cfg(feature = "layout-shoal")]
@@ -219,6 +222,67 @@ struct ErSubgraphRenderContext<'a> {
     rough_randomness: &'a roughr::core::RoughRandomness,
 }
 
+fn cluster_rect(cluster: &LayoutCluster, context: ErSubgraphRenderContext<'_>) -> kurbo::Rect {
+    let width = cluster.width.max(1.0);
+    let height = cluster.height.max(1.0);
+    let left = cluster.x - width / 2.0 + context.translate_x;
+    let top = cluster.y - height / 2.0 + context.translate_y;
+    kurbo::Rect::new(left, top, left + width, top + height)
+}
+
+struct TableGeometry {
+    name_row_h: f64,
+    sep_y: f64,
+    row_extra_height: f64,
+    divider_xs: [Option<f64>; 3],
+    cell_lefts: [f64; 4],
+    name_position: [f64; 2],
+    cell_offset_y: f64,
+}
+
+impl TableGeometry {
+    fn new(
+        rect: kurbo::Rect,
+        measure: &ErEntityMeasure,
+        settings: ErEntityMeasurementSettings,
+    ) -> Self {
+        let row_extra_height =
+            (rect.height() - measure.intrinsic_height).max(0.0) / (measure.rows.len() as f64 + 1.0);
+        let name_row_h = (measure.label_height + measure.text_padding).max(1.0) + row_extra_height;
+        let type_col_w = measure.type_col_w.max(0.0);
+        let name_col_w = measure.name_col_w.max(0.0);
+        let key_col_w = measure.key_col_w.max(0.0);
+        let mut pad = settings.diagram_padding;
+        if !settings.html_labels_raw {
+            pad *= 1.25;
+        }
+        let left = rect.x0 + pad / 2.0;
+        Self {
+            name_row_h,
+            sep_y: rect.y0 + name_row_h,
+            row_extra_height,
+            divider_xs: [
+                Some(rect.x0 + type_col_w),
+                measure.has_key.then_some(rect.x0 + type_col_w + name_col_w),
+                measure
+                    .has_comment
+                    .then_some(rect.x0 + type_col_w + name_col_w + key_col_w),
+            ],
+            cell_lefts: [
+                left,
+                left + type_col_w,
+                left + type_col_w + name_col_w,
+                left + type_col_w + name_col_w + key_col_w,
+            ],
+            name_position: [
+                -measure.label_html_width.max(0.0) / 2.0,
+                rect.y0 + name_row_h / 2.0 - measure.label_height.max(1.0) / 2.0,
+            ],
+            cell_offset_y: (measure.text_padding + row_extra_height) / 2.0,
+        }
+    }
+}
+
 fn render_er_subgraph_cluster(
     out: &mut impl SvgOutput,
     cluster: &LayoutCluster,
@@ -249,17 +313,13 @@ fn render_er_subgraph_cluster(
     };
     let width = cluster.width.max(1.0);
     let height = cluster.height.max(1.0);
-    let left = cluster.x - width / 2.0 + context.translate_x;
-    let top = cluster.y - height / 2.0 + context.translate_y;
+    let rect = cluster_rect(cluster, context);
+    let (left, top) = (rect.x0, rect.y0);
     if let Some(ink) = relationship_ink {
         let fill = source_style
             .fill()
             .unwrap_or(&context.theme.css_binding().cluster_bkg);
-        ink.add_surface(
-            kurbo::Rect::new(left, top, left + width, top + height),
-            fill,
-            Some(source_style),
-        )?;
+        ink.add_surface(rect, fill, Some(source_style))?;
     }
     let title_width = cluster.title_label.width.max(0.0);
     let title_height = cluster.title_label.height.max(0.0);
@@ -415,16 +475,7 @@ fn render_er_subgraph_clusters(
     context: ErSubgraphRenderContext<'_>,
     mut relationship_ink: Option<&mut RelationshipInk<'_>>,
 ) -> Result<()> {
-    let mut subgraphs = std::collections::HashMap::new();
-    for group in &model.subgraphs {
-        subgraphs.entry(group.id.as_str()).or_insert(group);
-    }
-    let lanes: std::collections::HashMap<_, _> = swimlane
-        .into_iter()
-        .flat_map(|layout| &layout.lanes)
-        .filter(|lane| lane.parent_id.is_none())
-        .map(|lane| (lane.id.as_str(), lane))
-        .collect();
+    let (subgraphs, lanes) = cluster_owners(model, swimlane);
     for (cluster, dom_id) in clusters.iter().zip(dom_ids) {
         let subgraph = subgraphs.get(cluster.id.as_str()).copied();
         if let (Some(lane), Some(paint)) = (lanes.get(cluster.id.as_str()), swimlane) {
@@ -452,6 +503,27 @@ fn render_er_subgraph_clusters(
         )?;
     }
     Ok(())
+}
+
+type SubgraphOwners<'a> = std::collections::HashMap<&'a str, &'a ErSubgraph>;
+type LaneOwners<'a> =
+    std::collections::HashMap<&'a str, &'a merman_render_core::SwimlaneLaneLayout>;
+
+fn cluster_owners<'a>(
+    model: &'a ErDiagramModel,
+    swimlane: Option<&'a ErSwimlanePaintLayout>,
+) -> (SubgraphOwners<'a>, LaneOwners<'a>) {
+    let mut subgraphs = std::collections::HashMap::new();
+    for group in &model.subgraphs {
+        subgraphs.entry(group.id.as_str()).or_insert(group);
+    }
+    let lanes: std::collections::HashMap<_, _> = swimlane
+        .into_iter()
+        .flat_map(|layout| &layout.lanes)
+        .filter(|lane| lane.parent_id.is_none())
+        .map(|lane| (lane.id.as_str(), lane))
+        .collect();
+    (subgraphs, lanes)
 }
 
 fn er_cluster_dom_ids(
@@ -719,6 +791,41 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
     options: &ErSvgContext<'_>,
     #[cfg(feature = "layout-shoal")] title_cutouts: &[kurbo::Rect],
 ) -> Result<root_svg::RootedSvg> {
+    paint_er(
+        layout,
+        model,
+        entity_theme,
+        effective_config,
+        diagram_title,
+        measurer,
+        options,
+        #[cfg(feature = "layout-shoal")]
+        title_cutouts,
+        #[cfg(feature = "native-compact")]
+        None,
+    )?
+    .ok_or_else(|| Error::InvalidModel {
+        message: "ER parity painter returned no SVG document".into(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_er(
+    layout: ErPreparedSvgLayout<'_>,
+    model: &ErDiagramModel,
+    entity_theme: &ErEntityThemePlan,
+    effective_config: &PresentationConfig,
+    diagram_title: Option<&str>,
+    measurer: &dyn TextMeasurer,
+    options: &ErSvgContext<'_>,
+    #[cfg(feature = "layout-shoal")] title_cutouts: &[kurbo::Rect],
+    #[cfg(feature = "native-compact")] mut compact: Option<&mut compact::Collector<'_>>,
+) -> Result<Option<root_svg::RootedSvg>> {
+    #[cfg(feature = "native-compact")]
+    let svg_output = compact.is_none();
+    #[cfg(not(feature = "native-compact"))]
+    let svg_output = true;
+
     let ErPreparedSvgLayout {
         geometry: layout,
         swimlane,
@@ -742,18 +849,19 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
     let uses_canonical_routes = canonical_routes.is_some();
     #[cfg(not(feature = "layout-shoal"))]
     let uses_canonical_routes = false;
-    let marker_background = if clusters.is_empty() {
-        zero_markers::background(
-            effective_config,
-            binding,
-            options.canvas_background,
-            options.canvas_has_texture,
-            uses_canonical_routes,
-        )
-    } else {
-        // A subgraph or lane can be the backing beneath a zero marker.
-        Cow::Borrowed("none")
-    };
+    let marker_background =
+        if clusters.is_empty() && (svg_output || options.canvas_background.is_some()) {
+            zero_markers::background(
+                effective_config,
+                binding,
+                options.canvas_background,
+                options.canvas_has_texture,
+                uses_canonical_routes,
+            )
+        } else {
+            // A subgraph or lane can be the backing beneath a zero marker.
+            Cow::Borrowed("none")
+        };
     let is_elk_layout = matches!(options.route, ErSvgRoute::Prepared(ErRoutePlan::Elk));
     let is_swimlane_layout = matches!(options.route, ErSvgRoute::Prepared(ErRoutePlan::Swimlane));
     #[cfg(feature = "layout-grid")]
@@ -820,8 +928,8 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
     let automatic_caption = native
         .filter(|_| uses_canonical_routes && relationship_label_surface.is_none())
         .and_then(|native| native.automatic_caption);
-    #[cfg(feature = "layout-shoal")]
-    let cutout_labels = uses_canonical_routes
+    #[cfg(any(feature = "layout-shoal", feature = "native-compact"))]
+    let cutout_labels = (uses_canonical_routes || !svg_output)
         && relationship_label_surface.as_deref().map_or_else(
             || {
                 cutout::is_transparent_paint(&binding.edge_label_background)
@@ -980,61 +1088,66 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
         || is_layered_layout
         || relationship_ink.is_some()
         || (uses_measured_title && diagram_title.is_some());
-    let root_document = if defer_paint_bounds {
-        root_viewport.begin_document(
+    let root_document = if !svg_output {
+        None
+    } else if defer_paint_bounds {
+        Some(root_viewport.begin_document(
             &mut out,
             root_svg::DeferredRootSpec::mermaid(use_max_width),
             root_chrome,
-        )?
+        )?)
     } else {
-        root_viewport.write_plan(&mut out, &root_plan, root_chrome)?
+        Some(root_viewport.write_plan(&mut out, &root_plan, root_chrome)?)
     };
     options.work_meter.checkpoint(OperationPhase::Emit)?;
 
-    if has_acc_title {
-        let _ = write!(
+    if svg_output {
+        if has_acc_title {
+            let _ = write!(
+                &mut out,
+                r#"<title id="chart-title-{}">{}"#,
+                diagram_id,
+                escape_xml(model.acc_title.as_deref().unwrap_or_default())
+            );
+            out.push_str("</title>");
+        }
+        if has_acc_descr {
+            let _ = write!(
+                &mut out,
+                r#"<desc id="chart-desc-{}">{}"#,
+                diagram_id,
+                escape_xml(model.acc_descr.as_deref().unwrap_or_default())
+            );
+            out.push_str("</desc>");
+        }
+        out.checkpoint()?;
+
+        write_er_stylesheet_with_cluster_titles(
             &mut out,
-            r#"<title id="chart-title-{}">{}"#,
-            diagram_id,
-            escape_xml(model.acc_title.as_deref().unwrap_or_default())
-        );
-        out.push_str("</title>");
-    }
-    if has_acc_descr {
-        let _ = write!(
+            diagram_id.semantic_str(),
+            data_look,
+            binding,
+            !clusters.is_empty()
+                && (edge_html_labels || (is_swimlane_layout && swimlane_html_labels)),
+            relationship_label_surface.as_deref(),
+        )?;
+
+        // Mermaid wraps diagram content (defs + root) in a single `<g>` element.
+        out.push_str("<g>");
+
+        write_er_marker_definitions_with_inset(
             &mut out,
-            r#"<desc id="chart-desc-{}">{}"#,
-            diagram_id,
-            escape_xml(model.acc_descr.as_deref().unwrap_or_default())
-        );
-        out.push_str("</desc>");
+            ErMarkerDefs {
+                diagram_id,
+                include_md_parent,
+                canonical: uses_canonical_routes,
+                neo: data_look == "neo",
+                neo_stroke_width: binding.neo_marker_stroke_width,
+                main_bkg: &marker_background,
+            },
+            uses_canonical_routes,
+        )?;
     }
-    out.checkpoint()?;
-
-    write_er_stylesheet_with_cluster_titles(
-        &mut out,
-        diagram_id.semantic_str(),
-        data_look,
-        binding,
-        !clusters.is_empty() && (edge_html_labels || (is_swimlane_layout && swimlane_html_labels)),
-        relationship_label_surface.as_deref(),
-    )?;
-
-    // Mermaid wraps diagram content (defs + root) in a single `<g>` element.
-    out.push_str("<g>");
-
-    write_er_marker_definitions_with_inset(
-        &mut out,
-        ErMarkerDefs {
-            diagram_id,
-            include_md_parent,
-            canonical: uses_canonical_routes,
-            neo: data_look == "neo",
-            neo_stroke_width: binding.neo_marker_stroke_width,
-            main_bkg: &marker_background,
-        },
-        uses_canonical_routes,
-    )?;
 
     let mut entity_by_id: std::collections::HashMap<&str, &ErEntity> =
         std::collections::HashMap::new();
@@ -1057,36 +1170,48 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
         rough_randomness: hand_drawn_seed,
     };
 
-    // Mermaid 12 keeps the cluster wrapper in the common painter for both layout providers.
-    let _ = writeln!(&mut out, r#"<g class="root">"#);
-    if clusters.is_empty() {
-        out.push_str(r#"<g class="clusters"/>"#);
-    } else {
-        let cluster_ids = er_cluster_dom_ids(
+    #[cfg(feature = "native-compact")]
+    if let Some(scene) = compact.as_deref_mut() {
+        scene.clusters(
             clusters,
-            model,
-            &geometry,
-            label_rect_nodes,
-            diagram_id,
-            options.work_meter,
-        )?;
-        out.push_str(r#"<g class="clusters">"#);
-        render_er_subgraph_clusters(
-            &mut out,
-            clusters,
-            &cluster_ids,
             model,
             swimlane,
             subgraph_context,
             relationship_ink.as_mut(),
         )?;
-        out.push_str("</g>");
     }
+    if svg_output {
+        // Mermaid 12 keeps the cluster wrapper in the common painter for both layout providers.
+        let _ = writeln!(&mut out, r#"<g class="root">"#);
+        if clusters.is_empty() {
+            out.push_str(r#"<g class="clusters"/>"#);
+        } else {
+            let cluster_ids = er_cluster_dom_ids(
+                clusters,
+                model,
+                &geometry,
+                label_rect_nodes,
+                diagram_id,
+                options.work_meter,
+            )?;
+            out.push_str(r#"<g class="clusters">"#);
+            render_er_subgraph_clusters(
+                &mut out,
+                clusters,
+                &cluster_ids,
+                model,
+                swimlane,
+                subgraph_context,
+                relationship_ink.as_mut(),
+            )?;
+            out.push_str("</g>");
+        }
 
-    if is_elk_layout || is_grid_layout || is_layered_layout {
-        out.push_str(r#"<g class="edges edgePaths">"#);
-    } else {
-        out.push_str(r#"<g class="edgePaths">"#);
+        if is_elk_layout || is_grid_layout || is_layered_layout {
+            out.push_str(r#"<g class="edges edgePaths">"#);
+        } else {
+            out.push_str(r#"<g class="edgePaths">"#);
+        }
     }
     let line_hops_enabled = rounded_layout
         && !sketch
@@ -1171,37 +1296,57 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
             ))
         });
         #[cfg(feature = "layout-shoal")]
-        let caption_cutouts =
-            if automatic_caption.is_some() || cutout_labels || !title_cutouts.is_empty() {
-                let caption_edges = if automatic_caption.is_some() || cutout_labels {
-                    edges
-                } else {
-                    &[]
-                };
-                options.work_meter.charge_emit_work(caption_edges.len())?;
-                let offset = kurbo::Vec2::new(translate_x, translate_y);
-                let titles = title_cutouts.iter().map(|&bounds| bounds + offset);
-                let labels = caption_edges.iter().filter_map(|edge| {
-                    let label = edge.label.as_ref()?;
-                    let relation = model
-                        .relationships
-                        .get(er_rel_idx_from_edge_id(&edge.id)?)?;
-                    if relation.role_a.trim().is_empty() {
-                        return None;
-                    }
-                    let bounds = kurbo::Rect::from_center_size(
+        let caption_cutouts = if automatic_caption.is_some()
+            || uses_canonical_routes && cutout_labels
+            || !title_cutouts.is_empty()
+        {
+            let caption_edges = if automatic_caption.is_some() || cutout_labels {
+                edges
+            } else {
+                &[]
+            };
+            options.work_meter.charge_emit_work(caption_edges.len())?;
+            let offset = kurbo::Vec2::new(translate_x, translate_y);
+            let titles = title_cutouts.iter().map(|&bounds| bounds + offset);
+            let labels = caption_edges.iter().filter_map(|edge| {
+                let label = edge.label.as_ref()?;
+                let relation = model
+                    .relationships
+                    .get(er_rel_idx_from_edge_id(&edge.id)?)?;
+                if relation.role_a.trim().is_empty() {
+                    return None;
+                }
+                let bounds = kurbo::Rect::from_center_size(
+                    (label.x + translate_x, label.y + translate_y),
+                    (label.width, label.height),
+                );
+                Some(automatic_caption.map_or(bounds, |plate| plate.footprint(bounds)))
+            });
+            Some(cutout::CaptionCutouts::new(
+                titles.chain(labels),
+                options.work_meter,
+            )?)
+        } else {
+            None
+        };
+        #[cfg(feature = "native-compact")]
+        let prepared_caption_cutouts = if !svg_output && !uses_canonical_routes && cutout_labels {
+            let labels = edges.iter().filter_map(|edge| {
+                let label = edge.label.as_ref()?;
+                let relation = model
+                    .relationships
+                    .get(er_rel_idx_from_edge_id(&edge.id)?)?;
+                (!relation.role_a.trim().is_empty()).then(|| {
+                    kurbo::Rect::from_center_size(
                         (label.x + translate_x, label.y + translate_y),
                         (label.width, label.height),
-                    );
-                    Some(automatic_caption.map_or(bounds, |plate| plate.footprint(bounds)))
-                });
-                Some(cutout::CaptionCutouts::new(
-                    titles.chain(labels),
-                    options.work_meter,
-                )?)
-            } else {
-                None
-            };
+                    )
+                })
+            });
+            Some(cutout::CaptionCutouts::new(labels, options.work_meter)?)
+        } else {
+            None
+        };
         #[cfg(feature = "layout-shoal")]
         let mut paint_scratch = CanonicalPaintScratch::default();
         let mut points_json = Vec::new();
@@ -1312,20 +1457,23 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                 }
                 break 'path (d, points);
             };
-            points_base64.clear();
-            #[cfg(feature = "layout-layered")]
-            if let Some((route, _)) = layered_route {
-                axis_json.encode(&mut points_base64, shifted, route, options.work_meter)?;
-            }
-            if !is_layered_layout {
-                points_json.clear();
-                points_json.reserve(128);
-                if serde_json::to_writer(&mut points_json, shifted).is_err() {
-                    points_json.clear();
+            if svg_output {
+                points_base64.clear();
+                #[cfg(feature = "layout-layered")]
+                if let Some((route, _)) = layered_route {
+                    axis_json.encode(&mut points_base64, shifted, route, options.work_meter)?;
                 }
-                base64::engine::general_purpose::STANDARD
-                    .encode_string(&points_json, &mut points_base64);
+                if !is_layered_layout {
+                    points_json.clear();
+                    points_json.reserve(128);
+                    if serde_json::to_writer(&mut points_json, shifted).is_err() {
+                        points_json.clear();
+                    }
+                    base64::engine::general_purpose::STANDARD
+                        .encode_string(&points_json, &mut points_base64);
+                }
             }
+            let _ = shifted;
             let hopped_d = hop_paths.get(e.id.as_str()).map(String::as_str);
             #[cfg(feature = "layout-shoal")]
             let rough_centerline = paint_scratch
@@ -1389,7 +1537,7 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
             }
 
             let mut edge_style = String::new();
-            if data_look == "neo" && !sketch {
+            if svg_output && data_look == "neo" && !sketch {
                 let length = if let Some(shaft) = shaft.as_ref().filter(|_| hopped_d.is_none()) {
                     shaft.svg_length(options.work_meter)?
                 } else {
@@ -1406,14 +1554,14 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                     )?;
                 }
             }
-            if !uses_canonical_routes {
+            if svg_output && !uses_canonical_routes {
                 edge_style.push_str(if is_elk_layout {
                     "fill:none;;;fill:none"
                 } else {
                     "undefined;;;undefined"
                 });
             }
-            let edge_style = if let Some(hopped_d) = hopped_d {
+            let edge_style = if let Some(hopped_d) = hopped_d.filter(|_| svg_output) {
                 if is_grid_layout || is_layered_layout {
                     line_hops::rewrite_style_after_line_hop_with_phase(
                         &edge_style,
@@ -1433,7 +1581,7 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
             };
 
             #[cfg(feature = "layout-shoal")]
-            let (caption_cutout, separate_caption_markers) = if let (Some(bounds), Some(captions)) =
+            let caption = if let (Some(bounds), Some(captions)) =
                 (canonical_paint_bounds, &caption_cutouts)
             {
                 let outset =
@@ -1451,10 +1599,8 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                     )?
                 };
                 if holes.is_empty() {
-                    (None, false)
+                    None
                 } else {
-                    let id = format!("{diagram_id}_er-edge-label-{edge_index}");
-                    cutout::write_defs(&mut out, &id, bounds, 1.0, &holes, options.work_meter)?;
                     let separate = if shaft.is_some() {
                         options
                             .work_meter
@@ -1472,11 +1618,65 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                             options.work_meter,
                         )?
                     };
-                    (Some(id), separate)
+                    Some((bounds, holes, separate))
                 }
             } else {
-                (None, false)
+                None
             };
+            #[cfg(feature = "native-compact")]
+            if let Some(scene) = compact.as_deref_mut() {
+                let mut marker_inks = [None; 2];
+                if let Some(ink) = &mut relationship_ink {
+                    for ((paint, marker), bounds) in
+                        marker_inks.iter_mut().zip(markers).zip(marker_bounds)
+                    {
+                        if let (Some(_), Some(bounds)) = (marker, bounds) {
+                            *paint = ink.marker_paint(bounds)?;
+                            if paint.is_some_and(|(_, casing)| casing.is_some()) {
+                                include_rect(&mut content_bounds, bounds);
+                            }
+                        }
+                    }
+                }
+                let cutout =
+                    if marker_background == "none" || marker_inks.iter().any(Option::is_some) {
+                        zero_markers::prepare_cutout(
+                            d,
+                            shaft_bounds.zip(axes),
+                            e,
+                            marker_paint,
+                            options.work_meter,
+                        )?
+                    } else {
+                        None
+                    };
+                #[cfg(not(feature = "layout-shoal"))]
+                let caption = None;
+                scene.edge(compact::EdgePaint {
+                    id: &edge_dom_id,
+                    d,
+                    is_dashed,
+                    marker_paint,
+                    binding,
+                    markers,
+                    marker_inks,
+                    marker_background: &marker_background,
+                    shaft_ink,
+                    cutout,
+                    caption,
+                    prepared_caption_cutouts: prepared_caption_cutouts.as_ref(),
+                })?;
+                continue;
+            }
+            #[cfg(feature = "layout-shoal")]
+            let (caption_cutout, separate_caption_markers) =
+                if let Some((bounds, holes, separate)) = caption {
+                    let id = format!("{diagram_id}_er-edge-label-{edge_index}");
+                    cutout::write_defs(&mut out, &id, bounds, 1.0, &holes, options.work_meter)?;
+                    (Some(id), separate)
+                } else {
+                    (None, false)
+                };
             #[cfg(not(feature = "layout-shoal"))]
             let caption_cutout: Option<String> = None;
             let mut marker_ids =
@@ -1594,15 +1794,16 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
             out.checkpoint()?;
         }
     }
-    out.push_str("</g>");
-    out.checkpoint()?;
-
-    if label_rect_nodes {
-        out.push_str(r#"<g class="edgeLabels"/><g class="nodes">"#);
-    } else {
-        out.push_str(r#"<g class="edgeLabels">"#);
+    if svg_output {
+        out.push_str("</g>");
+        out.checkpoint()?;
+        if label_rect_nodes {
+            out.push_str(r#"<g class="edgeLabels"/><g class="nodes">"#);
+        } else {
+            out.push_str(r#"<g class="edgeLabels">"#);
+        }
+        out.checkpoint()?;
     }
-    out.checkpoint()?;
     if options.include_edges && !is_grid_layout {
         for e in edges {
             let rel_idx = er_rel_idx_from_edge_id(&e.id)
@@ -1620,6 +1821,19 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                 continue;
             }
             if is_swimlane_layout {
+                #[cfg(feature = "native-compact")]
+                if let Some(scene) = compact.as_deref_mut() {
+                    scene.label_rect(
+                        e,
+                        &edge_dom_id,
+                        rel_text_raw,
+                        prepared_relationship,
+                        subgraph_context,
+                        effective_config,
+                        false,
+                    )?;
+                    continue;
+                }
                 if let Some((index, _)) = rel_idx {
                     swimlane::render_relationship_label(
                         &mut out,
@@ -1695,6 +1909,22 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                 cy = position.y;
             }
 
+            #[cfg(feature = "native-compact")]
+            if let Some(scene) = compact.as_deref_mut() {
+                scene.relationship_label(compact::RelationshipLabelPaint {
+                    id: &edge_dom_id,
+                    source: rel_text_raw,
+                    bounds: kurbo::Rect::from_center_size((cx, cy), (w, h)),
+                    svg: svg_relationship,
+                    binding,
+                    config: effective_config,
+                    measurer,
+                    surface: relationship_label_surface.as_deref(),
+                    #[cfg(feature = "layout-shoal")]
+                    automatic_caption,
+                })?;
+                continue;
+            }
             if w > 0.0 && h > 0.0 {
                 // Mermaid ER relationship labels follow Mermaid's effective HTML-label
                 // resolution: root `htmlLabels`, then `flowchart.htmlLabels`, then default
@@ -1825,19 +2055,24 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
             out.checkpoint()?;
         }
     }
-    if !label_rect_nodes {
-        out.push_str("</g>\n");
-    }
-    out.checkpoint()?;
+    if svg_output {
+        if !label_rect_nodes {
+            out.push_str("</g>\n");
+        }
+        out.checkpoint()?;
 
-    // Entities drawn after relationships so they cover markers when overlapping.
-    if !label_rect_nodes {
-        out.push_str(r#"<g class="nodes">"#);
+        // Entities drawn after relationships so they cover markers when overlapping.
+        if !label_rect_nodes {
+            out.push_str(r#"<g class="nodes">"#);
+        }
+        out.checkpoint()?;
     }
-    out.checkpoint()?;
     let mut rough_border = RoughRectBorderPath::default();
     for (ordinal, n) in nodes.iter().filter(|n| !n.is_cluster).enumerate() {
         let Some(entity) = entity_by_id.get(n.id.as_str()).copied() else {
+            if !svg_output {
+                continue;
+            }
             if n.id.contains("---") {
                 let cx = n.x + translate_x;
                 let cy = n.y + translate_y;
@@ -1987,6 +2222,23 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
         let color_index = color_indices.as_ref().map_or(Some(ordinal), |indices| {
             indices.get(entity.id.as_str()).copied()
         });
+        #[cfg(feature = "native-compact")]
+        if let Some(scene) = compact.as_deref_mut() {
+            scene.entity(compact::EntityPaint {
+                id: &entity.id,
+                rect: node_rect,
+                center: [cx, cy],
+                radius,
+                measure,
+                source_style,
+                title_ink,
+                color_index,
+                binding,
+                measurer,
+                has_attributes: !entity.attributes.is_empty(),
+            })?;
+            continue;
+        }
         let color_id_attr = color_index
             .and_then(|index| er_redux_color_id(redux_border_colors, index))
             .map(|color_id| format!(r#" data-color-id="{}""#, escape_attr(&color_id)))
@@ -2110,18 +2362,19 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
         };
 
         // Mermaid erBox.ts uses the configured label mode and paths for the table rows.
-        let row_extra_height =
-            (h - measure.intrinsic_height).max(0.0) / (measure.rows.len() as f64 + 1.0);
-        let name_row_h = (measure.label_height + measure.text_padding).max(1.0) + row_extra_height;
+        let TableGeometry {
+            row_extra_height,
+            name_row_h,
+            sep_y,
+            divider_xs,
+            cell_lefts,
+            name_position: [name_x, name_y],
+            cell_offset_y,
+        } = TableGeometry::new(node_rect, measure, entity_measurement);
         let box_x0 = ox;
         let box_y0 = oy;
         let box_x1 = ox + w;
         let box_y1 = oy + h;
-        let sep_y = oy + name_row_h;
-        let type_col_w = measure.type_col_w.max(0.0);
-        let name_col_w = measure.name_col_w.max(0.0);
-        let key_col_w = measure.key_col_w.max(0.0);
-        let _comment_col_w = measure.comment_col_w.max(0.0);
 
         let box_fill = visual.box_fill.as_str();
         let box_stroke = visual.box_stroke.as_str();
@@ -2129,13 +2382,6 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
         let group_style_attr = &visual.group_style_attr;
         let override_style_attr = visual.override_style_attr.as_str();
         let base_fill_style_attr = &visual.base_fill_style_attr;
-        let divider_xs = [
-            Some(ox + type_col_w),
-            measure.has_key.then_some(ox + type_col_w + name_col_w),
-            measure
-                .has_comment
-                .then_some(ox + type_col_w + name_col_w + key_col_w),
-        ];
 
         fn thin_divider_rect_bounds(x0: f64, y0: f64, x1: f64, y1: f64) -> (f64, f64, f64, f64) {
             let half = 0.00005;
@@ -2419,16 +2665,7 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
         // The HTML path keeps Mermaid's foreignObject structure; the SVG path below mirrors
         // createText(..., useHtmlLabels: false) with a background group and text/tspan output.
         let line_h = measure.label_height.max(1.0);
-        let mut pad = entity_measurement.diagram_padding;
-        // Keep parity with Mermaid's erBox.ts `if (!config.htmlLabels) { PADDING *= 1.25; }`:
-        // when `htmlLabels` is unset (undefined), upstream still applies the 1.25 multiplier.
-        if !entity_measurement.html_labels_raw {
-            pad *= 1.25;
-        }
-
         let name_w = measure.label_html_width.max(0.0);
-        let name_x = -name_w / 2.0;
-        let name_y = oy + name_row_h / 2.0 - line_h / 2.0;
         if matches!(entity_wrap_mode, text::WrapMode::HtmlLike) {
             let _ = write!(
                 &mut out,
@@ -2457,14 +2694,6 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
         }
         out.checkpoint()?;
 
-        let left_text_x = ox + pad / 2.0;
-        let cell_lefts = [
-            left_text_x,
-            left_text_x + type_col_w,
-            left_text_x + type_col_w + name_col_w,
-            left_text_x + type_col_w + name_col_w + key_col_w,
-        ];
-
         let source_style_attr = title_ink
             .is_some()
             .then(|| er_text_style_attr(&source_label_style));
@@ -2482,7 +2711,7 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                 };
             let row_h = row.height.max(1.0) + row_extra_height;
             // erBox top-aligns independently measured cells within the shared row.
-            let cell_y = row_top + (measure.text_padding + row_extra_height) / 2.0;
+            let cell_y = row_top + cell_offset_y;
 
             let cells = [
                 ("type", &row.type_label),
@@ -2608,28 +2837,64 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
     }
     #[cfg(feature = "layout-grid")]
     if is_grid_layout && options.include_edges {
-        grid::write_labels(
-            &mut out,
-            nodes,
-            edges,
-            model,
-            prepared_labels,
-            diagram_id,
-            subgraph_context,
-        )?;
+        if svg_output {
+            grid::write_labels(
+                &mut out,
+                nodes,
+                edges,
+                model,
+                prepared_labels,
+                diagram_id,
+                subgraph_context,
+            )?;
+        }
+        #[cfg(feature = "native-compact")]
+        if let Some(scene) = compact.as_deref_mut() {
+            for edge in edges {
+                let index = er_rel_idx_from_edge_id(&edge.id)
+                    .and_then(|index| {
+                        model
+                            .relationships
+                            .get(index)
+                            .map(|relation| (index, relation))
+                    })
+                    .ok_or_else(|| Error::InvalidModel {
+                        message: format!(
+                            "missing ER relationship owner for Grid label `{}`",
+                            edge.id
+                        ),
+                    })?;
+                let id = er_edge_dom_id(&edge.id, &model.relationships);
+                scene.label_rect(
+                    edge,
+                    &id,
+                    &index.1.role_a,
+                    prepared_labels.relationship(index.0),
+                    subgraph_context,
+                    effective_config,
+                    true,
+                )?;
+            }
+        }
     }
-    out.push_str("</g>\n");
-    out.checkpoint()?;
-    out.push_str("</g>\n</g>\n");
-    out.checkpoint()?;
+    if svg_output {
+        out.push_str("</g>\n");
+        out.checkpoint()?;
+        out.push_str("</g>\n</g>\n");
+        out.checkpoint()?;
 
-    push_er_gradient(&mut out, diagram_id.semantic_str(), binding)?;
+        push_er_gradient(&mut out, diagram_id.semantic_str(), binding)?;
+    }
 
+    #[cfg(feature = "native-compact")]
+    if let Some(scene) = compact.as_deref() {
+        scene.include_shadows(&mut content_bounds);
+    }
     if let Some((title, style)) = diagram_title
         .filter(|_| uses_measured_title)
         .zip(title_style.as_ref())
     {
-        let title = MeasuredTitle::prepare(
+        let measured = MeasuredTitle::prepare(
             title,
             style,
             root_viewport.fit_ink_width(pad),
@@ -2638,8 +2903,21 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
         )?;
         let mut viewport = ViewportSolver::new(options.work_meter);
         viewport.include(content_bounds.clone(), 0.0)?;
-        let at = viewport.place_title(title.extents(), insert_title_top_margin)?;
-        title.write_text(&mut out, "erDiagramTitleText", at, "")?;
+        let at = viewport.place_title(measured.extents(), insert_title_top_margin)?;
+        if svg_output {
+            measured.write_text(&mut out, "erDiagramTitleText", at, "")?;
+        }
+        #[cfg(feature = "native-compact")]
+        if let Some(scene) = compact.as_deref_mut() {
+            scene.title(
+                title,
+                at,
+                style,
+                binding,
+                root_viewport.fit_ink_width(pad),
+                measurer,
+            )?;
+        }
         if let Some(bounds) = viewport.into_bounds() {
             content_bounds = bounds;
         }
@@ -2652,19 +2930,46 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
             .view_box()
             .map(|view_box| view_box.min_x + view_box.width / 2.0)
             .unwrap_or(initial_bounds.width / 2.0);
-        let _ = write!(
-            &mut out,
-            r#"<text text-anchor="middle" x="{}" y="{}" class="erDiagramTitleText">{}"#,
-            fmt(legacy_title_x.unwrap_or(fallback_title_x)),
-            fmt(-insert_title_top_margin),
-            escape_xml(title)
-        );
-        out.push_str("</text>\n");
-        out.checkpoint()?;
+        if svg_output {
+            let _ = write!(
+                &mut out,
+                r#"<text text-anchor="middle" x="{}" y="{}" class="erDiagramTitleText">{}"#,
+                fmt(legacy_title_x.unwrap_or(fallback_title_x)),
+                fmt(-insert_title_top_margin),
+                escape_xml(title)
+            );
+            out.push_str("</text>\n");
+            out.checkpoint()?;
+        }
+        #[cfg(feature = "native-compact")]
+        if let Some(scene) = compact.as_deref_mut()
+            && let Some(style) = title_style.as_ref()
+        {
+            scene.title(
+                title,
+                [
+                    legacy_title_x.unwrap_or(fallback_title_x),
+                    -insert_title_top_margin,
+                ],
+                style,
+                binding,
+                None,
+                measurer,
+            )?;
+        }
     }
 
+    #[cfg(feature = "native-compact")]
+    if let Some(scene) = compact {
+        let final_plan = root_viewport.plan(root_spec(root_bounds(&content_bounds)))?;
+        scene.set_viewport(&final_plan)?;
+        return Ok(None);
+    }
     push_er_shadow_defs(&mut out, diagram_id.semantic_str(), binding)?;
 
+    let root_document = root_document.ok_or_else(|| Error::InvalidModel {
+        message: "ER parity painter is missing its root document".into(),
+    })?;
     let root_document = if defer_paint_bounds {
         root_viewport.finish_document(
             &mut out,
@@ -2675,7 +2980,15 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
         root_document
     };
     out.push_str("</svg>\n");
-    root_document.complete(out.finish()?)
+    root_document.complete(out.finish()?).map(Some)
+}
+
+#[cfg(feature = "native-compact")]
+fn include_rect(bounds: &mut Bounds, rect: kurbo::Rect) {
+    bounds.min_x = bounds.min_x.min(rect.x0);
+    bounds.min_y = bounds.min_y.min(rect.y0);
+    bounds.max_x = bounds.max_x.max(rect.x1);
+    bounds.max_y = bounds.max_y.max(rect.y1);
 }
 
 fn push_er_shadow_defs(

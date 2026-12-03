@@ -125,7 +125,9 @@ pub(crate) fn flatten(
                 new_children.push(Node::Group(Box::new(group)));
             }
             // A bitmap glyph.
-            else if let Some(img) = fonts.raster(glyph.font, glyph.id) {
+            else if let Some(img) =
+                glyph_result(fonts.raster(glyph.font, glyph.id, budget), limit_exceeded)?
+            {
                 push_outline_paths(
                     span,
                     &mut span_builder,

@@ -34,6 +34,7 @@ class CliInstallationContractTests(unittest.TestCase):
                 *policy["script_files"],
                 "capabilities/artifact-profiles-v2.json",
                 "capabilities/feature-surface-v1.json",
+                "crates/merman-model/src/baseline.rs",
             ):
                 destination = root / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
@@ -50,7 +51,7 @@ class CliInstallationContractTests(unittest.TestCase):
                     "from verify_cli_installation import read_release_contract, _verify_capabilities\n"
                     "profile, authority = read_release_contract(root)\n"
                     "_verify_capabilities(sys.stdin.buffer.read(), package_version='0.8.0', "
-                    "profile=profile, authority=authority, contract_root=root)\n",
+                    "profile=profile, authority=authority, contract_root=root, allow_projected_baseline=True)\n",
                     str(root),
                 ],
                 input=json.dumps(payload).encode("utf-8"),

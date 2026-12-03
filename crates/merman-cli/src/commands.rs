@@ -1,5 +1,5 @@
 use crate::cli::CapabilitiesArgs;
-use crate::config::{engine_for, parse_options};
+use crate::config::{engine_for, renderer_for_parse};
 use crate::error::CliError;
 use crate::input::InputLimit;
 use crate::invocation::{ResolvedDetect, ResolvedInput, ResolvedInvocation, ResolvedParse};
@@ -21,7 +21,7 @@ use crate::cli::ParseCliArgs;
 use crate::cli::{AnalysisCliArgs, LintOutputFormat, LintRuleSeverityOverride, LintRulesArgs};
 #[cfg(feature = "analysis")]
 use crate::config::{runtime_policy_for, site_config_for};
-#[cfg(feature = "fixes")]
+#[cfg(any(feature = "fixes", feature = "system-timing"))]
 use crate::diagnostics::DiagnosticSink;
 #[cfg(feature = "analysis")]
 use crate::input::{InputReadError, ObservedSize};
@@ -32,9 +32,11 @@ use crate::io::{read_fix_source, write_file, write_file_verified};
 #[cfg(feature = "analysis")]
 use merman_analysis::document::analyze_document;
 #[cfg(feature = "analysis")]
-use merman_analysis::{AnalysisPayload, AnalysisRuleConfig, Analyzer, SourceDescriptor};
+use merman_analysis::{
+    AnalysisDiagnostic, AnalysisPayload, AnalysisRuleConfig, Analyzer, SourceDescriptor,
+};
 #[cfg(feature = "fixes")]
-use merman_analysis::{FixCatalog, FixPlanError, FixSelection};
+use merman_analysis::{DiagnosticCategory, FixCatalog, FixPlanError, FixSelection};
 #[cfg(feature = "analysis")]
 use std::fmt::Write as _;
 use std::path::Path;
@@ -190,40 +192,57 @@ fn run_parse(args: ResolvedParse, context: &mut RunContext) -> Result<(), CliErr
         context.stdin.as_mut(),
         &context.stderr,
     )?;
-    let engine = engine_for(&args.parse, &args.resources)?;
-    let Some(parsed) = engine.parse_diagram_sync(&text, parse_options(&args.parse))? else {
+    let renderer = renderer_for_parse(&args.parse, &args.resources)?;
+    #[cfg(feature = "system-timing")]
+    let started_at = args
+        .parse
+        .source
+        .runtime
+        .system_timing
+        .then(std::time::Instant::now);
+    let Some(parsed) = renderer.prepare_presentation(&text, merman::OperationControl::new())?
+    else {
         return Err(CliError::NoDiagram);
     };
 
+    let model = parsed.compatibility_json()?;
+    #[cfg(feature = "system-timing")]
+    if let Some(started_at) = started_at {
+        DiagnosticSink::new(false, &context.stderr).info(format_args!(
+            "[parse-timing] diagram={} total={:?} input_bytes={}",
+            parsed.metadata().diagram_type,
+            started_at.elapsed(),
+            text.len(),
+        ));
+    }
     let model = if args.meta {
+        let meta = parsed.metadata();
         let mut metadata = serde_json::Map::new();
         metadata.insert(
             "diagram_type".to_owned(),
-            Value::String(parsed.meta.diagram_type),
+            Value::String(meta.diagram_type.clone()),
         );
         metadata.insert(
             "config".to_owned(),
-            parsed.meta.config.to_managed_json().into_unmanaged_value(),
+            meta.config.to_managed_json().into_unmanaged_value(),
         );
         metadata.insert(
             "effective_config".to_owned(),
-            parsed
-                .meta
-                .effective_config
+            meta.effective_config
                 .as_config()
                 .to_managed_json()
                 .into_unmanaged_value(),
         );
         metadata.insert(
             "title".to_owned(),
-            parsed.meta.title.map(Value::String).unwrap_or(Value::Null),
+            meta.title.clone().map(Value::String).unwrap_or(Value::Null),
         );
         let mut output = serde_json::Map::new();
         output.insert("meta".to_owned(), Value::Object(metadata));
-        output.insert("model".to_owned(), parsed.model.into_unmanaged_value());
+        output.insert("model".to_owned(), model.into_unmanaged_value());
         merman::model::ManagedJson::from(Value::Object(output))
     } else {
-        parsed.model
+        model
     };
     crate::diagnostics::write_semantic_json_stdout(&model, args.pretty, &context.stdout)?;
     Ok(())
@@ -382,12 +401,7 @@ fn run_lint(args: ResolvedLint, context: &mut RunContext) -> Result<i32, CliErro
         }
         Err(error) => return Err(CliError::primary_input(error)),
     };
-    let analyzer = analyzer_for(
-        &args.analysis,
-        source.clone(),
-        max_source_bytes,
-        &args.resources,
-    )?;
+    let analyzer = analyzer_for(&args.analysis, source.clone(), &args.resources)?;
     let payload = analyze_document(&text, &analyzer, source);
 
     match args.format {
@@ -412,12 +426,7 @@ fn run_fix(
     let acquired = read_fix_source(&args.input, input_limit, context.stdin.as_mut())
         .map_err(CliError::primary_input)?;
     let text = acquired.text();
-    let analyzer = analyzer_for(
-        &args.analysis,
-        source.clone(),
-        max_source_bytes,
-        &args.resources,
-    )?;
+    let analyzer = analyzer_for(&args.analysis, source.clone(), &args.resources)?;
     let analyzer = analyzer.with_diagnostic_policy(
         analyzer
             .options()
@@ -426,6 +435,16 @@ fn run_fix(
             .with_fix_generation(merman_analysis::FixGeneration::Generate),
     );
     let payload = analyze_document(text, &analyzer, source);
+    if let Some(diagnostic) = payload
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.category == DiagnosticCategory::Resource)
+    {
+        let path = terminal_diagnostic_line(payload.source.path.as_deref().unwrap_or("-"));
+        return Err(CliError::AnalysisResourceLimit(format_analysis_diagnostic(
+            &path, diagnostic,
+        )));
+    }
     let catalog = FixCatalog::build(text, &payload.diagnostics).map_err(map_fix_plan_error)?;
     let source_label = fix_source_label(&args);
     let selection = FixSelection {
@@ -584,21 +603,10 @@ fn print_lint_text(payload: &AnalysisPayload, stdout: &SharedWriter) -> Result<(
         return write_stdout(output.as_bytes(), stdout);
     }
 
-    let path = payload.source.path.as_deref().unwrap_or("-");
+    let path = terminal_diagnostic_line(payload.source.path.as_deref().unwrap_or("-"));
     for diagnostic in &payload.diagnostics {
-        let location = diagnostic
-            .span
-            .as_ref()
-            .map(|span| format!("{path}:{}:{}", span.line, span.column))
-            .unwrap_or_else(|| path.to_string());
-        writeln!(
-            output,
-            "{location}: {} {}: {}",
-            diagnostic.severity.as_str(),
-            diagnostic.id,
-            diagnostic.message
-        )
-        .expect("writing to a String should not fail");
+        output.push_str(&format_analysis_diagnostic(&path, diagnostic));
+        output.push('\n');
     }
 
     writeln!(
@@ -611,6 +619,39 @@ fn print_lint_text(payload: &AnalysisPayload, stdout: &SharedWriter) -> Result<(
     )
     .expect("writing to a String should not fail");
     write_stdout(output.as_bytes(), stdout)
+}
+
+#[cfg(feature = "analysis")]
+fn terminal_diagnostic_line(value: &str) -> String {
+    // The shared normalizer keeps line breaks for multiline diagnostics.
+    merman::normalize_terminal_diagnostic(value).replace('\n', r"\n")
+}
+
+#[cfg(feature = "analysis")]
+fn format_analysis_diagnostic(path: &str, diagnostic: &AnalysisDiagnostic) -> String {
+    let location = diagnostic
+        .span
+        .as_ref()
+        .map(|span| format!("{path}:{}:{}", span.line, span.column))
+        .unwrap_or_else(|| path.to_owned());
+    format!(
+        "{location}: {} {}: {}",
+        diagnostic.severity.as_str(),
+        diagnostic.id,
+        terminal_diagnostic_line(&diagnostic.message),
+    )
+}
+
+#[cfg(all(test, feature = "analysis"))]
+#[test]
+fn lint_text_formats_untrusted_diagnostic_messages_on_one_line() {
+    let mut diagnostic = merman_analysis::source_limit_diagnostic_for_len(2, 1);
+    diagnostic.message = "first\r\n\x1b[31msecond".to_owned();
+
+    let line = format_analysis_diagnostic("source.mmd", &diagnostic);
+
+    assert!(line.ends_with(r"first\n\u{1B}[31msecond"), "{line:?}");
+    assert!(!line.chars().any(char::is_control));
 }
 
 #[cfg(feature = "analysis")]
@@ -697,7 +738,6 @@ fn source_input_limit(max_source_bytes: Option<usize>) -> InputLimit {
 fn analyzer_for(
     args: &AnalysisCliArgs,
     source: SourceDescriptor,
-    max_source_bytes: Option<usize>,
     resources: &ResolvedResourcePolicy,
 ) -> Result<Analyzer, CliError> {
     let parse = ParseCliArgs {
@@ -715,7 +755,7 @@ fn analyzer_for(
             .with_source(source)
             .with_site_config(site_config)
             .with_runtime_policy(runtime_policy)
-            .with_max_source_bytes(max_source_bytes)
+            .with_resource_policy(*resources.input_policy())
             .with_rule_config(lint_rule_config(args)),
     ))
 }

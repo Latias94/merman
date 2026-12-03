@@ -124,6 +124,7 @@ fn with_measured_pair<T>(
             canvas_background,
         },
         SequenceCompactPolicy {
+            math_fallback: Default::default(),
             canvas: family_theme.map(|theme| &theme.roles.canvas),
             textures: native.map_or(&[], |theme| theme.canvas().textures.as_slice()),
             allows_trusted_theme_css: false,
@@ -865,7 +866,6 @@ fn compact_frames_reject_other_controls_and_unplaced_frames() {
             "par_over Overlapping\nA->>B: First\nand Other\nB->>A: Next\nend",
             "sequence-control",
         ),
-        ("opt $$x$$\nA->>B: In frame\nend", "math-label"),
         ("loop Empty\nend", "sequence-frame-placement"),
     ] {
         let source = format!(

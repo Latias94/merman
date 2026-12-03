@@ -154,6 +154,8 @@ pub use diagnostic::{
     TerminalRuntimePolicyError, normalize_terminal_diagnostic, normalize_terminal_text,
 };
 #[cfg(feature = "native-compact")]
+pub use draw_list::DrawListOptions;
+#[cfg(feature = "native-compact")]
 pub use merman_render::draw_list;
 #[cfg(feature = "ascii")]
 pub use render::AsciiRequest;

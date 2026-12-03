@@ -16,6 +16,11 @@ use merman_render_core::svg_output::timing::RenderTiming;
 
 #[derive(Clone, Copy)]
 pub(super) struct ClassNamespaceClusterGroupContext<'a> {
+    #[cfg(feature = "native-compact")]
+    pub scene_text: (
+        &'a merman_render_core::text::TextStyle,
+        &'a crate::class::ClassRelationThemePlan,
+    ),
     pub prepared_labels: &'a crate::class::ClassPreparedLabels,
     pub diagram_id: SvgDiagramId<'a>,
     pub namespace_ids: &'a HashMap<&'a str, String>,
@@ -140,7 +145,9 @@ pub(super) fn render_class_namespace_cluster_group<'a>(
     mut relation_ink: Option<&mut ClassRelationInk<'_>>,
 ) -> merman_render_core::Result<std::time::Duration> {
     let clusters_start = ctx.timing.start();
-    out.push_str(r#"<g class="clusters">"#);
+    if ctx.emit.writes_svg() {
+        out.push_str(r#"<g class="clusters">"#);
+    }
     out.checkpoint()?;
     for c in clusters {
         render_class_namespace_cluster_at(
@@ -155,7 +162,9 @@ pub(super) fn render_class_namespace_cluster_group<'a>(
             relation_ink.as_deref_mut(),
         )?;
     }
-    out.push_str("</g>");
+    if ctx.emit.writes_svg() {
+        out.push_str("</g>");
+    }
     out.checkpoint()?;
     Ok(clusters_start
         .map(|start| start.elapsed())
@@ -203,6 +212,42 @@ fn render_class_namespace_cluster_at(
         label_w,
         label_h,
     );
+    #[cfg(feature = "native-compact")]
+    if let Some(mut scene) = ctx.emit.scene() {
+        use super::compact::{color, fill, stroke, unsupported};
+        use merman_render_core::paint_scene::{ScenePaint, SceneRole, SceneTextAnchor};
+        let (style, palette) = ctx.scene_text;
+        let offset = kurbo::Vec2::new(ctx.bounds_dx, ctx.bounds_dy);
+        let frame = kurbo::Rect::from_origin_size((left, top), (w, h)) + offset;
+        let label = kurbo::Rect::from_origin_size((label_x, label_y), (label_w, label_h)) + offset;
+        let (background, border) = palette.cluster_css_defaults();
+        scene.begin(SceneRole::Cluster, Some(&cluster.id));
+        scene.rect(
+            frame,
+            0.0,
+            ScenePaint {
+                fill: fill(background)?,
+                stroke: stroke(border, 1.0)?,
+            },
+        );
+        if ctx.prepared_labels.namespace_math.contains_key(&cluster.id) {
+            return Err(unsupported("class-math-label"));
+        }
+        let ink = color(palette.namespace_title_css_default())?;
+        if ctx.use_html_labels {
+            scene.html_text(&cluster.title, label, SceneTextAnchor::Middle, style, ink)?;
+        } else {
+            super::compact::plain(&cluster.title)?;
+            scene.svg_words(
+                &super::label::class_svg_plain_node_lines(&cluster.title),
+                label.origin(),
+                SceneTextAnchor::Start,
+                style,
+                ink,
+            )?;
+        }
+        return Ok(());
+    }
 
     out.push_str(r#"<g class="cluster undefined" id=""#);
     let _ = write!(out, "{}", ctx.diagram_id);
@@ -276,7 +321,9 @@ pub(super) fn render_class_namespace_clusters_in_root(
     root_dy: f64,
     mut relation_ink: Option<&mut ClassRelationInk<'_>>,
 ) -> merman_render_core::Result<()> {
-    out.push_str(r#"<g class="clusters">"#);
+    if ctx.emit.writes_svg() {
+        out.push_str(r#"<g class="clusters">"#);
+    }
     out.checkpoint()?;
     for ns_id in cluster_ids {
         let c = clusters_by_id
@@ -307,6 +354,8 @@ pub(super) fn render_class_namespace_clusters_in_root(
             relation_ink.as_deref_mut(),
         )?;
     }
-    out.push_str("</g>");
+    if ctx.emit.writes_svg() {
+        out.push_str("</g>");
+    }
     out.checkpoint()
 }

@@ -136,6 +136,48 @@ impl StateBarb {
     }
 }
 
+#[cfg(feature = "native-compact")]
+pub(super) fn compact_classic_barb(
+    neo: bool,
+    ink: merman_render_core::paint_scene::SceneColor,
+) -> (
+    merman_render_core::paint_scene::SceneMarker<'static>,
+    Vec<merman_render_core::paint_scene::ScenePathCommand>,
+) {
+    use merman_render_core::paint_scene::{
+        SceneMarker, SceneMarkerOrient, SceneMarkerUnits, ScenePaint, ScenePathCommand,
+    };
+    let barb = StateBarb::for_look(neo);
+    let center = f64::from(STATE_BARB_CENTER_Y);
+    let half_width = f64::from(barb.half_width);
+    let rear = f64::from(barb.rear_x);
+    (
+        SceneMarker {
+            view_box: None,
+            reference: [f64::from(barb.ref_x), center],
+            width: f64::from(STATE_BARB_VIEWPORT_WIDTH),
+            height: f64::from(STATE_BARB_VIEWPORT_HEIGHT),
+            units: SceneMarkerUnits::UserSpaceOnUse,
+            orient: SceneMarkerOrient::Auto,
+            round_stroke: false,
+            commands: &[],
+            paint: ScenePaint {
+                fill: Some(ink),
+                stroke: None,
+            },
+            extra_parts: &[],
+            overflow_visible: None,
+        },
+        vec![
+            ScenePathCommand::MoveTo([f64::from(STATE_BARB_TIP_X), center]),
+            ScenePathCommand::LineTo([rear, center + half_width]),
+            ScenePathCommand::LineTo([f64::from(barb.notch_x), center]),
+            ScenePathCommand::LineTo([rear, center - half_width]),
+            ScenePathCommand::Close,
+        ],
+    )
+}
+
 pub(super) fn state_native_marker(
     compatibility: &crate::state::StateCompatibilityPlan,
 ) -> Option<CanonicalMarkerSpec> {

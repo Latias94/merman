@@ -2,10 +2,12 @@
 
 use crate::{
     EmbeddedImageLimit, EmbeddedImagePlan, ExportError, OperationControl, Result,
-    SvgConversionLimits, SvgConversionPlan, export_checkpoint,
+    ResvgCompatibleSvg, SvgConversionLimits, SvgConversionPlan, export_checkpoint,
 };
 #[cfg(feature = "pdf")]
 use crate::{PdfFilterImageLimit, PdfFilterImagePlan};
+
+mod image_header;
 
 #[cfg(feature = "pdf")]
 const KRILLA_MAX_FILTER_SIDE_PX: f64 = 5000.0;
@@ -561,11 +563,38 @@ fn pdf_filter_pixels(
     Ok(Some(total))
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) struct EmbeddedDataPlan {
+/// Embedded raster data in a sealed SVG, counted across same-document references.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EmbeddedDataPlan {
     pub(super) resources: usize,
     pub(super) largest_bytes: u64,
     pub(super) total_bytes: u64,
+    total_pixels: u64,
+}
+
+impl EmbeddedDataPlan {
+    /// Total decoded data-URL bytes before image decompression.
+    pub const fn total_bytes(&self) -> u64 {
+        self.total_bytes
+    }
+
+    /// Total intrinsic raster pixels found in the inline image headers.
+    ///
+    /// The final backend plan accounts for images that survive conversion and images introduced
+    /// by fonts. It remains authoritative for image decoding limits.
+    pub const fn total_pixels(&self) -> u64 {
+        self.total_pixels
+    }
+}
+
+/// Plans inline raster expansion without building a usvg tree or allocating image payloads.
+pub fn plan_embedded_data_controlled(
+    svg: &ResvgCompatibleSvg,
+    limit: EmbeddedImageLimit,
+    control: &OperationControl,
+) -> Result<EmbeddedDataPlan> {
+    let plan = plan_embedded_data_resource_bytes(svg.inline_raster_sources(), limit, control);
+    crate::operation::settle_export_result(control, plan)
 }
 
 pub(super) fn plan_embedded_data_resource_bytes<'a>(
@@ -578,6 +607,10 @@ pub(super) fn plan_embedded_data_resource_bytes<'a>(
     for (href, occurrences) in sources {
         export_checkpoint(control)?;
         let data_url = data_url::DataUrl::process(href).map_err(ExportError::svg_parse)?;
+        let mime = data_url.mime_type();
+        let mut header = image_header::RasterHeader::new(
+            mime.matches("image", "jpeg") || mime.matches("image", "jpg"),
+        );
         let mut resource_bytes = 0_u64;
         let mut limit_error = None;
         let _ = data_url.decode(|chunk| {
@@ -609,6 +642,7 @@ pub(super) fn plan_embedded_data_resource_bytes<'a>(
                 });
                 return Err(());
             }
+            header.push(chunk);
             Ok(())
         });
         if let Some(error) = limit_error {
@@ -620,6 +654,9 @@ pub(super) fn plan_embedded_data_resource_bytes<'a>(
         plan.total_bytes = plan
             .total_bytes
             .saturating_add(resource_bytes.saturating_mul(occurrences as u64));
+        plan.total_pixels = plan
+            .total_pixels
+            .saturating_add(header.pixels().saturating_mul(occurrences as u64));
     }
     export_checkpoint(control)?;
     Ok(plan)
@@ -650,32 +687,32 @@ fn plan_embedded_images_in_group(
     plan: &mut EmbeddedImagePlan,
     control: &OperationControl,
 ) -> Result<()> {
-    let mut stack = vec![root];
-    while let Some(group) = stack.pop() {
+    let mut stack = vec![(root, false)];
+    while let Some((group, from_text)) = stack.pop() {
         export_checkpoint(control)?;
         // SVG images, chained clip paths and masks, patterns, and filter image primitives can own
         // additional renderable trees. Walk those subroots iteratively so a hidden definition
         // cannot bypass the decode budget or recurse on the call stack.
         for clip in std::iter::successors(group.clip_path(), |clip| clip.clip_path()) {
             export_checkpoint(control)?;
-            stack.push(clip.root());
+            stack.push((clip.root(), from_text));
         }
         for mask in std::iter::successors(group.mask(), |mask| mask.mask()) {
             export_checkpoint(control)?;
-            stack.push(mask.root());
+            stack.push((mask.root(), from_text));
         }
         for filter in group.filters() {
             for primitive in filter.primitives() {
                 export_checkpoint(control)?;
                 if let usvg::filter::Kind::Image(image) = primitive.kind() {
-                    stack.push(image.root());
+                    stack.push((image.root(), from_text));
                 }
             }
         }
         for node in group.children() {
             export_checkpoint(control)?;
             match node {
-                usvg::Node::Group(child) => stack.push(child),
+                usvg::Node::Group(child) => stack.push((child, from_text)),
                 usvg::Node::Path(path) => {
                     for paint in [
                         path.fill().map(usvg::Fill::paint),
@@ -685,17 +722,23 @@ fn plan_embedded_images_in_group(
                     .flatten()
                     {
                         if let usvg::Paint::Pattern(pattern) = paint {
-                            stack.push(pattern.root());
+                            // An outline can reuse a document paint whose data URLs were scanned.
+                            stack.push((pattern.root(), false));
                         }
                     }
                 }
-                usvg::Node::Text(text) => stack.push(text.flattened()),
+                usvg::Node::Text(text) => stack.push((text.flattened(), true)),
                 usvg::Node::Image(image) => match image.kind() {
-                    usvg::ImageKind::SVG(nested) => stack.push(nested.root()),
+                    usvg::ImageKind::SVG(nested) => stack.push((nested.root(), from_text)),
                     usvg::ImageKind::JPEG(_)
                     | usvg::ImageKind::PNG(_)
                     | usvg::ImageKind::GIF(_)
                     | usvg::ImageKind::WEBP(_) => {
+                        if let usvg::ImageKind::PNG(data) = image.kind()
+                            && from_text
+                        {
+                            charge_text_image_bytes(data.len() as u64, limit, plan)?;
+                        }
                         charge_raster_image(image.kind(), image.size(), limit, plan)?;
                         if let usvg::ImageKind::GIF(data) = image.kind() {
                             let frame_pixels = gif_first_frame_pixels(data, control)?;
@@ -712,6 +755,32 @@ fn plan_embedded_images_in_group(
             }
         }
     }
+    Ok(())
+}
+
+fn charge_text_image_bytes(
+    bytes: u64,
+    limit: EmbeddedImageLimit,
+    plan: &mut EmbeddedImagePlan,
+) -> Result<()> {
+    let total = plan.total_data_bytes.saturating_add(bytes);
+    for (limit_name, actual, limit) in [
+        ("max_bytes_per_image", bytes, limit.max_bytes_per_image),
+        ("max_total_bytes", total, limit.max_total_bytes),
+    ] {
+        if let Some(max) = limit
+            && actual > max
+        {
+            return Err(ExportError::EmbeddedImageLimit {
+                limit_name,
+                actual,
+                max,
+            });
+        }
+    }
+    plan.data_resources = plan.data_resources.saturating_add(1);
+    plan.largest_data_bytes = plan.largest_data_bytes.max(bytes);
+    plan.total_data_bytes = total;
     Ok(())
 }
 
@@ -879,6 +948,44 @@ pub(super) fn validate_embedded_image_limit(limit: EmbeddedImageLimit) -> Result
 mod tests {
     use super::*;
     use base64::Engine as _;
+
+    #[test]
+    fn text_png_bytes_are_added_to_scanned_data_and_checked_per_occurrence() {
+        let mut plan = EmbeddedImagePlan {
+            data_resources: 1,
+            largest_data_bytes: 10,
+            total_data_bytes: 10,
+            raster_images: 0,
+            largest_raster_pixels: 0,
+            total_pixels: 0,
+        };
+        let limit = EmbeddedImageLimit::new(Some(20), Some(49), None, None);
+        assert!(matches!(
+            charge_text_image_bytes(21, limit, &mut plan),
+            Err(ExportError::EmbeddedImageLimit {
+                limit_name: "max_bytes_per_image",
+                actual: 21,
+                max: 20
+            })
+        ));
+        charge_text_image_bytes(20, limit, &mut plan).unwrap();
+        assert_eq!(
+            (
+                plan.data_resources,
+                plan.largest_data_bytes,
+                plan.total_data_bytes
+            ),
+            (2, 20, 30)
+        );
+        assert!(matches!(
+            charge_text_image_bytes(20, limit, &mut plan),
+            Err(ExportError::EmbeddedImageLimit {
+                limit_name: "max_total_bytes",
+                actual: 50,
+                max: 49
+            })
+        ));
+    }
 
     // A red 1x1 frame at (2, 1) in a 3x2 canvas, preceded by a standard GIF comment.
     const TINY_GIF: &[u8] = b"GIF89a\x03\x00\x02\x00\x80\x00\x00\xff\x00\x00\x00\x00\x00\

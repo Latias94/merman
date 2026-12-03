@@ -17,6 +17,7 @@ third-party-bundle = true
 
 [features]
 default = []
+native-compact = ["merman-render-core?/paint-scene"]
 diagram-architecture = [
     "dep:base64", "dep:kurbo", "dep:merman-markup", "dep:merman-model", "dep:merman-render-core",
     "dep:merman-theme-contract", "dep:pulldown-cmark", "dep:rustc-hash", "dep:serde", "dep:serde_json",

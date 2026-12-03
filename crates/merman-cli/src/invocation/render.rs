@@ -70,7 +70,13 @@ pub(super) fn normalize_render(
     let resources = resolve_resource_policy(args.resources.clone())?;
     let input = resolve_native_input(args.input, facts.stdin_is_terminal, "render")?;
     validate_theme_stdin(&input, &args.options.graphical.theme)?;
-    if input.file().is_some_and(is_native_markdown_path) {
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    let input_kind = resolve_input_kind(args.input_kind, &input);
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    let raw_svg = input_kind == RenderInputKind::Svg;
+    #[cfg(not(any(feature = "png", feature = "jpeg", feature = "pdf")))]
+    let raw_svg = false;
+    if !raw_svg && input.file().is_some_and(is_native_markdown_path) {
         let message = if cfg!(feature = "markdown") {
             "render accepts one Mermaid diagram. Use `merman-cli batch` for Markdown input."
         } else {
@@ -81,13 +87,11 @@ pub(super) fn normalize_render(
     let format = infer_native_format(args.output.as_deref(), args.options.format)?;
     #[cfg(feature = "outlined-svg")]
     let outlined_svg = args.options.graphical.outlines.svg_outlines;
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
-    let input_kind = resolve_input_kind(args.input_kind, &input);
     #[cfg(all(
         feature = "outlined-svg",
         any(feature = "png", feature = "jpeg", feature = "pdf")
     ))]
-    if outlined_svg && input_kind == RenderInputKind::Svg {
+    if outlined_svg && raw_svg {
         return Err(CliError::InvalidInput(
             "--svg-outlines requires Mermaid input so text layout and glyph outlining share the same font context".to_owned(),
         ));
@@ -113,19 +117,19 @@ pub(super) fn normalize_render(
         any(feature = "png", feature = "jpeg", feature = "pdf"),
         any(feature = "layout-shoal", feature = "diagram-kanban")
     ))]
-    if args.fit_width && input_kind == RenderInputKind::Svg {
+    if args.fit_width && raw_svg {
         return Err(CliError::InvalidInput(
             "--fit-width requires Mermaid input".to_owned(),
         ));
     }
     #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
-    if input_kind == RenderInputKind::Svg && !format.requires_svg_encoding() {
+    if raw_svg && !format.requires_svg_encoding() {
         return Err(CliError::InvalidInput(
             "SVG input requires a compiled PNG, JPEG, or PDF output format".to_string(),
         ));
     }
     #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
-    if input_kind == RenderInputKind::Svg {
+    if raw_svg {
         validate_raw_svg_options(&args.options.graphical)?;
     }
     validate_native_output_options(format, &args.options)?;
@@ -152,8 +156,6 @@ pub(super) fn normalize_render(
     validate_binary_stdout(format, &destination, facts)?;
     let output = resolved_native_output(format, destination, &args.options, facts)?;
     let graphical = args.options.graphical;
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
-    let raw_svg = input_kind == RenderInputKind::Svg;
     #[cfg(feature = "native-fonts")]
     let font_context = {
         #[cfg(not(feature = "outlined-svg"))]
@@ -396,6 +398,12 @@ pub(super) fn normalize_mmdc(
     if !markdown_input && args.artefacts.is_some() {
         return Err(CliError::InvalidInput(
             "Markdown batch options require Markdown input".to_string(),
+        ));
+    }
+    #[cfg(feature = "parallel-markdown")]
+    if !markdown_input && args.jobs.is_some() {
+        return Err(CliError::InvalidInput(
+            "--jobs requires Markdown input".to_string(),
         ));
     }
     #[cfg(feature = "markdown")]
@@ -1165,11 +1173,6 @@ fn resolve_mermaid_font_context_inner(
                 && native_requested
                 && args.system != Some(FontSystemKind::Off)
                 && cfg!(feature = "system-fonts"));
-        if use_system && !cfg!(feature = "system-fonts") {
-            return Err(CliError::InvalidInput(
-                "missing capability: system-fonts; this CLI build cannot discover system fonts; provide --font-file or --font-dir".to_string(),
-            ));
-        }
         if explicit || use_system {
             if outlined_svg && css_file.is_some() {
                 return Err(CliError::InvalidInput(

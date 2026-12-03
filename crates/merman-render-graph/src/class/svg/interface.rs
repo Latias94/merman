@@ -82,6 +82,37 @@ pub(super) fn render_class_interface_node<O: SvgOutput>(
         fo_w,
         fo_h,
     );
+    #[cfg(feature = "native-compact")]
+    if let Some(mut scene) = ctx.emit.scene() {
+        use merman_render_core::paint_scene::{SceneRole, SceneTextAnchor};
+        if ctx.prepared_math.is_some() {
+            return Err(super::compact::unsupported("class-math-label"));
+        }
+        scene.begin(SceneRole::Node, Some(iface.id));
+        let ink = scene.class_text;
+        let x = position.node_bounds_tx;
+        let y = position.node_bounds_ty - fo_h / 2.0;
+        if ctx.use_html_labels {
+            let bounds = kurbo::Rect::from_origin_size((x - fo_w / 2.0, y), (fo_w, fo_h));
+            scene.html_text(
+                &iface.label,
+                bounds,
+                SceneTextAnchor::Middle,
+                ctx.text_style,
+                ink,
+            )?;
+        } else {
+            super::compact::plain(&iface.label)?;
+            let lines = interface_svg_lines(&label_text, ctx);
+            let anchor = if centered {
+                SceneTextAnchor::Middle
+            } else {
+                SceneTextAnchor::Start
+            };
+            scene.svg_words(&lines, kurbo::Point::new(x, y), anchor, ctx.text_style, ink)?;
+        }
+        return Ok(());
+    }
 
     out.push_str(r#"<g class="node undefined" id=""#);
     let _ = write!(out, "{}", ctx.diagram_id);
@@ -132,10 +163,7 @@ pub(super) fn render_class_interface_node<O: SvgOutput>(
         }
         out.push_str("</span></div></foreignObject>");
     } else {
-        let source =
-            merman_render_core::text::literal_label::FlowchartSvgLabelSource::new(&label_text);
-        let lines =
-            source.wrapped_lines(ctx.measurer, ctx.text_style, Some(ctx.wrapping_width), true);
+        let lines = interface_svg_lines(&label_text, ctx);
         out.push_str(r#"<g><rect class="background" style="stroke: none"/>"#);
         merman_render_core::text::svg_label::write_svg_text_source_word_lines_with_style(
             out, &lines, "", centered, None,
@@ -144,4 +172,13 @@ pub(super) fn render_class_interface_node<O: SvgOutput>(
     }
     out.push_str("</g></g>");
     out.checkpoint()
+}
+
+fn interface_svg_lines(text: &str, ctx: &ClassInterfaceRenderContext<'_>) -> Vec<Vec<String>> {
+    merman_render_core::text::literal_label::FlowchartSvgLabelSource::new(text).wrapped_lines(
+        ctx.measurer,
+        ctx.text_style,
+        Some(ctx.wrapping_width),
+        true,
+    )
 }

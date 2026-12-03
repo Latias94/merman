@@ -1,6 +1,7 @@
 use crate::error::{CliError, FileOperation, safe_path};
 use crate::input::{InputLimit, InputReadError, ObservedSize, read_utf8_controlled};
 use crate::resources::{ByteLedgerKind, CliResourceLimitId, ResolvedResourcePolicy};
+use merman_fs_tx::identity::{DirectoryIdentity, open_file_nonblocking};
 use merman_fs_tx::same_file;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
@@ -23,7 +24,7 @@ pub(crate) struct Config {
     identity: Arc<same_file::Handle>,
     sha256: String,
     root: PathBuf,
-    root_identity: Arc<same_file::Handle>,
+    root_identity: Box<DirectoryIdentity>,
     output_root: PathBuf,
     fragments: Vec<Fragment>,
     acquired_input_bytes: u64,
@@ -57,7 +58,7 @@ impl Config {
         &self.root
     }
 
-    pub(crate) fn root_identity(&self) -> &Arc<same_file::Handle> {
+    pub(crate) fn root_identity(&self) -> &DirectoryIdentity {
         &self.root_identity
     }
 
@@ -200,8 +201,8 @@ pub(crate) fn load(
         .parent()
         .expect("a canonical file path has a parent")
         .to_path_buf();
-    let root_identity = Arc::new(
-        same_file::Handle::from_path(&root)
+    let root_identity = Box::new(
+        DirectoryIdentity::open(&root)
             .map_err(|source| CliError::file(FileOperation::InspectIdentity, &root, source))?,
     );
     let mut fragments = Vec::with_capacity(raw.fragments.len());
@@ -635,49 +636,10 @@ fn verify_text_snapshot_with_scope(
             safe_path(root)
         )));
     }
-    let path_metadata = std::fs::symlink_metadata(&canonical).map_err(|source| {
-        CliError::auxiliary_input(if source.kind() == std::io::ErrorKind::NotFound {
-            InputReadError::NotFound {
-                resource: resource.clone(),
-            }
-        } else {
-            InputReadError::Io {
-                resource: resource.clone(),
-                source,
-            }
-        })
-    })?;
-    if !path_metadata.file_type().is_file() {
-        return Err(CliError::auxiliary_input(InputReadError::NotRegularFile {
-            resource,
-        }));
-    }
     if canonical != expected_canonical {
         return Ok(false);
     }
-    let mut file = File::open(&canonical).map_err(|source| {
-        CliError::auxiliary_input(if source.kind() == std::io::ErrorKind::NotFound {
-            InputReadError::NotFound {
-                resource: resource.clone(),
-            }
-        } else {
-            InputReadError::Io {
-                resource: resource.clone(),
-                source,
-            }
-        })
-    })?;
-    let metadata = file.metadata().map_err(|source| {
-        CliError::auxiliary_input(InputReadError::Io {
-            resource: resource.clone(),
-            source,
-        })
-    })?;
-    if !metadata.file_type().is_file() {
-        return Err(CliError::auxiliary_input(InputReadError::NotRegularFile {
-            resource,
-        }));
-    }
+    let (mut file, metadata) = open_text_file(&canonical, &resource)?;
     if let Some(max_bytes) = limit.max_bytes
         && metadata.len() > max_bytes as u64
     {
@@ -695,8 +657,7 @@ fn verify_text_snapshot_with_scope(
             .map_err(|source| CliError::file(FileOperation::InspectIdentity, path, source))?,
     )
     .map_err(|source| CliError::file(FileOperation::InspectIdentity, path, source))?;
-    let path_identity = same_file::Handle::from_path(&canonical)
-        .map_err(|source| CliError::file(FileOperation::InspectIdentity, path, source))?;
+    let path_identity = text_file_identity(&canonical, &resource)?;
     if opened_identity != path_identity {
         return Err(CliError::file(
             FileOperation::InspectIdentity,
@@ -740,9 +701,9 @@ fn verify_text_snapshot_with_scope(
 
     let current_canonical = std::fs::canonicalize(path)
         .map_err(|source| CliError::file(FileOperation::Canonicalize, path, source))?;
-    let current_identity = same_file::Handle::from_path(&current_canonical)
-        .map_err(|source| CliError::file(FileOperation::InspectIdentity, path, source))?;
-    if current_canonical != canonical || current_identity != opened_identity {
+    if current_canonical != canonical
+        || text_file_identity(&current_canonical, &resource)? != opened_identity
+    {
         return Err(CliError::file(
             FileOperation::InspectIdentity,
             path,
@@ -781,47 +742,7 @@ fn acquire_text_with_scope(
             safe_path(root)
         )));
     }
-    let path_metadata = std::fs::symlink_metadata(&canonical).map_err(|source| {
-        CliError::auxiliary_input(if source.kind() == std::io::ErrorKind::NotFound {
-            InputReadError::NotFound {
-                resource: resource.clone(),
-            }
-        } else {
-            InputReadError::Io {
-                resource: resource.clone(),
-                source,
-            }
-        })
-    })?;
-    if !path_metadata.file_type().is_file() {
-        return Err(CliError::auxiliary_input(InputReadError::NotRegularFile {
-            resource,
-        }));
-    }
-    let file = File::open(&canonical).map_err(|source| {
-        CliError::auxiliary_input(if source.kind() == std::io::ErrorKind::NotFound {
-            InputReadError::NotFound {
-                resource: resource.clone(),
-            }
-        } else {
-            InputReadError::Io {
-                resource: resource.clone(),
-                source,
-            }
-        })
-    })?;
-    let metadata = file.metadata().map_err(|source| {
-        CliError::auxiliary_input(InputReadError::Io {
-            resource: resource.clone(),
-            source,
-        })
-    })?;
-    if !metadata.file_type().is_file() {
-        return Err(CliError::auxiliary_input(InputReadError::NotRegularFile {
-            resource,
-        }));
-    }
-
+    let (file, metadata) = open_text_file(&canonical, &resource)?;
     let opened_identity = Arc::new(
         same_file::Handle::from_file(
             file.try_clone()
@@ -829,8 +750,7 @@ fn acquire_text_with_scope(
         )
         .map_err(|source| CliError::file(FileOperation::InspectIdentity, path, source))?,
     );
-    let path_identity = same_file::Handle::from_path(&canonical)
-        .map_err(|source| CliError::file(FileOperation::InspectIdentity, path, source))?;
+    let path_identity = text_file_identity(&canonical, &resource)?;
     if *opened_identity != path_identity {
         return Err(CliError::file(
             FileOperation::InspectIdentity,
@@ -839,14 +759,15 @@ fn acquire_text_with_scope(
         ));
     }
 
-    let text: Arc<str> = read_utf8_controlled(file, resource, limit, Some(metadata.len()), control)
-        .map_err(controlled_acquisition_error)?
-        .into();
+    let text: Arc<str> =
+        read_utf8_controlled(file, resource.clone(), limit, Some(metadata.len()), control)
+            .map_err(controlled_acquisition_error)?
+            .into();
     let current_canonical = std::fs::canonicalize(path)
         .map_err(|source| CliError::file(FileOperation::Canonicalize, path, source))?;
-    let current_identity = same_file::Handle::from_path(&current_canonical)
-        .map_err(|source| CliError::file(FileOperation::InspectIdentity, path, source))?;
-    if current_canonical != canonical || current_identity != *opened_identity {
+    if current_canonical != canonical
+        || text_file_identity(&current_canonical, &resource)? != *opened_identity
+    {
         return Err(CliError::file(
             FileOperation::InspectIdentity,
             path,
@@ -862,6 +783,41 @@ fn acquire_text_with_scope(
         text,
         sha256,
     })
+}
+
+fn open_text_file(path: &Path, resource: &str) -> Result<(File, std::fs::Metadata), CliError> {
+    let io_error = |source: std::io::Error| {
+        CliError::auxiliary_input(if source.kind() == std::io::ErrorKind::NotFound {
+            InputReadError::NotFound {
+                resource: resource.to_owned(),
+            }
+        } else {
+            InputReadError::Io {
+                resource: resource.to_owned(),
+                source,
+            }
+        })
+    };
+    let not_regular = || {
+        CliError::auxiliary_input(InputReadError::NotRegularFile {
+            resource: resource.to_owned(),
+        })
+    };
+    if !std::fs::symlink_metadata(path).map_err(io_error)?.is_file() {
+        return Err(not_regular());
+    }
+    let file = open_file_nonblocking(path).map_err(io_error)?;
+    let metadata = file.metadata().map_err(io_error)?;
+    if !metadata.file_type().is_file() {
+        return Err(not_regular());
+    }
+    Ok((file, metadata))
+}
+
+fn text_file_identity(path: &Path, resource: &str) -> Result<same_file::Handle, CliError> {
+    let (file, _) = open_text_file(path, resource)?;
+    same_file::Handle::from_file(file)
+        .map_err(|source| CliError::file(FileOperation::InspectIdentity, path, source))
 }
 
 fn controlled_acquisition_error(error: InputReadError) -> CliError {

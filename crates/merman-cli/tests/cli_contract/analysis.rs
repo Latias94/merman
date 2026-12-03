@@ -1,7 +1,7 @@
 use super::support;
 
 use serde_json::Value;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use support::{run_with_stdin, run_with_stdin_bytes as run_with_stdin_input};
 
 fn task_by_id<'a>(model: &'a Value, id: &str) -> &'a Value {
@@ -445,6 +445,23 @@ fn cli_lint_reports_markdown_fence_path_from_stdin_file_name() {
 }
 
 #[test]
+fn lint_escapes_control_characters_in_the_text_source_path() {
+    let path = "notes\nforged\x1b[31m.md";
+    let source = "```mermaid\nflowchart TD\nA -->\n```\n";
+    let output = run_with_stdin(&["lint", "--stdin-file-name", path, "-"], source);
+
+    assert_eq!(support::exit_code(output.status), 1);
+    let stdout = String::from_utf8(output.stdout).expect("text diagnostics");
+    let lines: Vec<_> = stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "{stdout:?}");
+    assert!(
+        lines[0].starts_with(r"notes\nforged\u{1B}[31m.md:3:6: error merman.parse.diagram_parse:"),
+        "{stdout:?}"
+    );
+    assert!(!lines[0].chars().any(char::is_control));
+}
+
+#[test]
 fn cli_lint_reports_markdown_fence_failure_as_json_from_stdin_file_name() {
     let output = run_with_stdin_input(
         &[
@@ -527,6 +544,101 @@ fn cli_parse_meta_reports_javascript_compatible_railroad_repeat_bounds() {
             "rounded {field}"
         );
         assert!(rules[1]["definition"][field].is_null(), "infinite {field}");
+    }
+}
+
+fn run_semantic(command: &str, options: &[&str], source: &str) -> Output {
+    let mut args = vec![command, "-"];
+    if command == "lint" {
+        args.extend(["--format", "json"]);
+    }
+    args.extend_from_slice(options);
+    run_with_stdin(&args, source)
+}
+
+fn assert_semantic_limit_rejected(command: &str, limit_id: &str, output: Output) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(support::exit_code(output.status), 1, "{command}: {stderr}");
+    if command == "lint" {
+        assert!(stderr.is_empty(), "{stderr}");
+        let payload: Value = serde_json::from_slice(&output.stdout).expect("lint JSON");
+        assert_eq!(payload["valid"], false);
+        let diagnostics = payload["diagnostics"].as_array().unwrap();
+        assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic["code_name"] == "MERMAN_RESOURCE_LIMIT_EXCEEDED"
+                    && diagnostic["message"].as_str().unwrap().contains(limit_id)
+            }),
+            "{payload}"
+        );
+    } else {
+        assert!(output.stdout.is_empty(), "{command} published output");
+        assert!(stderr.contains(limit_id), "{command}: {stderr}");
+    }
+}
+
+#[test]
+fn semantic_commands_apply_the_constrained_profile_to_model_construction() {
+    use merman::model::resources::{InputResourceLimitId, InputResourcePolicy, ResourceProfile};
+
+    let maximum = InputResourcePolicy::for_profile(ResourceProfile::Constrained)
+        .value(InputResourceLimitId::MaxModelItems)
+        .unwrap();
+    let source = format!("block\nspace:{}\n", maximum + 1);
+    for command in ["parse", "lint", "fix"] {
+        let trusted = run_semantic(command, &["--resource-profile", "trusted-native"], &source);
+        assert!(trusted.status.success(), "{command}: {:?}", trusted.stderr);
+        let constrained = run_semantic(command, &["--resource-profile", "constrained"], &source);
+        assert_semantic_limit_rejected(command, "max_model_items", constrained);
+    }
+}
+
+#[test]
+fn semantic_commands_apply_explicit_model_limits_after_parsing() {
+    let source = "flowchart TD\nsubgraph Outer\nsubgraph Inner\nA[Hello] --> B[World]\nend\nend\n";
+    for command in ["parse", "lint", "fix"] {
+        let unrestricted = run_semantic(command, &[], source);
+        assert!(
+            unrestricted.status.success(),
+            "{command}: {:?}",
+            unrestricted.stderr
+        );
+        for limit_id in [
+            "max_model_items",
+            "max_model_text_bytes",
+            "max_model_nesting_depth",
+        ] {
+            let limit = format!("{limit_id}=1");
+            let mut options = vec!["--resource-limit", &limit];
+            if command == "parse" {
+                options.push("--suppress-errors");
+            }
+            let limited = run_semantic(command, &options, source);
+            assert_semantic_limit_rejected(command, limit_id, limited);
+        }
+    }
+}
+
+#[test]
+fn semantic_commands_reject_unrelated_resource_limits_before_opening_input() {
+    for command in ["parse", "lint", "fix"] {
+        for limit_id in ["max_svg_bytes", "max_jobs", "max_css_bytes"] {
+            let limit = format!("{limit_id}=1");
+            let output = Command::new(assert_cmd::cargo_bin!("merman-cli"))
+                .args([command, "missing.mmd", "--resource-limit", &limit])
+                .output()
+                .expect("run CLI");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(support::exit_code(output.status), 2, "{stderr}");
+            assert!(output.stdout.is_empty());
+            assert!(
+                stderr.contains(&format!(
+                    "resource limit `{limit_id}` does not apply to `{command}`"
+                )),
+                "{stderr}"
+            );
+            assert!(!stderr.contains("missing.mmd"), "{stderr}");
+        }
     }
 }
 

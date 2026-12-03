@@ -13,6 +13,7 @@ use merman_render_core::LayoutLabel;
 use merman_render_core::route_paint::{RouteCommand, RoutePaintWork};
 use merman_render_core::{
     Error, Result,
+    math::NativeMathFallbackPolicy,
     number_format::canonicalize_number,
     paint_scene::{
         self, PaintScene, SceneBox, SceneClipWindow, SceneColor, SceneEdgeLayer, SceneEdgeLayers,
@@ -563,7 +564,7 @@ fn render_scene<T>(
         HardShadows<'_>,
         &FlowchartSvgServices<'_>,
     ),
-    interactions: &layers::Interactions<'_>,
+    (interactions, math_policy): (&layers::Interactions<'_>, NativeMathFallbackPolicy),
     visit: impl FnOnce(&PaintScene<'_>, SceneEdgeLayers<'_>, SvgId<'_>) -> Result<T>,
 ) -> Result<T> {
     let meter = ctx.work_meter;
@@ -631,8 +632,8 @@ fn render_scene<T>(
     let marker_mode = (marker_style, ctx.layout.route_contract.is_canonical_axis());
     let start_viewport = compact_point_viewport(true, marker_mode, Default::default());
 
-    let mut clusters = Clusters::new(cluster_count)?;
-    let mut prepared_nodes = PreparedNodes::new(ctx, node_count)?;
+    let mut clusters = Clusters::new(cluster_count, text_style, math_policy)?;
+    let mut prepared_nodes = PreparedNodes::new(ctx, node_count, math_policy, services.work_meter)?;
     if let Some((order, offsets)) = order.as_ref().zip(group_offsets.as_mut()) {
         for &(cluster, world_y) in &order.clusters {
             clusters.push(
@@ -697,7 +698,7 @@ fn render_scene<T>(
         .ok_or_else(|| unsupported(meter, "flowchart-empty-node-paint"))?;
     let mut commands = Vec::new();
     let mut ranges = Vec::new();
-    let mut captions = Captions::new(!grouped);
+    let mut captions = Captions::new(!grouped, text_style, math_policy);
     let mut edge_ink: Option<Rect> = None;
     meter.charge_emit_work(edges.len())?;
     reserve(&mut ranges, edges.len())?;
@@ -982,9 +983,8 @@ fn render_scene<T>(
             paint: ScenePaint {
                 fill: None,
                 stroke: Some(SceneStroke {
-                    color: base.map_or(line_color, solid_color),
-                    width: edge.stroke_width,
                     dash: edge.dotted.then_some(DOTTED_DASH),
+                    ..SceneStroke::new(base.map_or(line_color, solid_color), edge.stroke_width)
                 }),
             },
             start_marker: markers.reference(start_marker, true, width, base)?,
@@ -1026,6 +1026,7 @@ fn render_scene<T>(
                 window: SceneClipWindow {
                     frame: edge.shaft.inflate(outset, outset),
                     cutouts: &window.holes,
+                    circle_cutouts: &[],
                     separate_markers: window.separate_markers,
                 },
             }
@@ -1140,6 +1141,7 @@ pub fn render_native_compact(
         standard_debug,
         trusted_theme_css,
         false,
+        NativeMathFallbackPolicy::Strict,
         |scene, layers, id| {
             paint_scene::write_svg_with_edge_layers(scene, id, services.work_meter, layers)
         },
@@ -1153,6 +1155,7 @@ pub fn with_native_compact_scene<T>(
     standard_debug: bool,
     trusted_theme_css: bool,
     include_interactions: bool,
+    math_policy: NativeMathFallbackPolicy,
     visit: impl FnOnce(&PaintScene<'_>, SceneEdgeLayers<'_>, SvgId<'_>) -> Result<T>,
 ) -> Result<T> {
     admit_request(
@@ -1225,7 +1228,7 @@ pub fn with_native_compact_scene<T>(
                 edges,
                 hierarchy,
                 (canvas, shadows, services),
-                &interactions,
+                (&interactions, math_policy),
                 visit,
             )
         },

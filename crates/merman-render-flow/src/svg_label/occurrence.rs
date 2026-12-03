@@ -553,7 +553,10 @@ impl PreparedFlowchartMathLabel {
         metrics_style: &TextStyle,
         foreground: &FlowchartTerminalForeground,
         has_source_typography: bool,
-        backend: Option<&ConfiguredMathBackend>,
+        (backend, compact_math): (
+            Option<&ConfiguredMathBackend>,
+            Option<merman_render_core::math::NativeMathFallbackPolicy>,
+        ),
         work_meter: Option<&Arc<OperationWorkMeter>>,
     ) -> Result<Option<Self>, OperationWorkError> {
         let Some(work_meter) = work_meter else {
@@ -580,6 +583,7 @@ impl PreparedFlowchartMathLabel {
                     request.wrap_mode,
                 )
                 .with_text_measurer(request.measurer)
+                .with_native_vectors(compact_math)
                 .with_occurrence_id(&occurrence_id)
                 .with_shared_source(&source)
                 .with_owner_retained_bytes(owner_retained_bytes),
@@ -608,7 +612,7 @@ impl PreparedFlowchartMathLabel {
             wrap_mode: request.wrap_mode,
             outcome,
             // One semantic Flowchart/Swimlane label owner maps to one terminal label.
-            expected_terminal_emissions: 1,
+            expected_terminal_emissions: usize::from(request.wrap_mode == WrapMode::HtmlLike),
             retained_reservation: RefCell::new(Some(reservation)),
         }))
     }
@@ -941,10 +945,9 @@ impl FlowchartSvgLabelSidecar {
         owner: FlowchartSvgLabelOwner,
         raw_source: &str,
     ) -> FlowchartPreparedLabelResolution<'_> {
-        let prepared_math = self
-            .math
-            .get(owner)
-            .filter(|prepared| prepared.source.as_ref() == raw_source);
+        let prepared_math = self.math.get(owner).filter(|prepared| {
+            prepared.expected_terminal_emissions != 0 && prepared.source.as_ref() == raw_source
+        });
         if let Some(artifact) = prepared_math.and_then(|prepared| prepared.outcome.prepared()) {
             return FlowchartPreparedLabelResolution::PreparedMath(artifact);
         }
@@ -988,6 +991,19 @@ impl FlowchartSvgLabelSidecar {
                 }
             }
         }
+    }
+
+    #[cfg(feature = "native-compact")]
+    pub(crate) fn compact_math(
+        &self,
+        owner: FlowchartSvgLabelOwner,
+        source: &str,
+    ) -> Option<&PreparedMathLabel> {
+        self.math
+            .get(owner)
+            .filter(|prepared| prepared.source.as_ref() == source)?
+            .outcome
+            .prepared()
     }
 
     #[cfg(any(test, feature = "test-support"))]

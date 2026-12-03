@@ -30,6 +30,8 @@ else:
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE_DESCRIPTOR = Path("capabilities/artifact-profiles-v2.json")
+UPSTREAM_REPOS_PATH = Path("tools/upstreams/REPOS.lock.json")
+MERMAID_REFERENCE_BUNDLE_PATH = Path("tools/upstreams/MERMAID_REFERENCE_BUNDLE.json")
 CLI_RELEASE_PROFILE = "cli-release"
 CLI_CONTRACT_VERSION = 9
 CAPABILITIES_SCHEMA_VERSION = 2
@@ -419,6 +421,146 @@ def _read_regular_file(path: Path, description: str) -> bytes:
     return contents
 
 
+def _projected_compatibility(root: Path) -> dict[str, str]:
+    path = root / "crates/merman-model/src/baseline.rs"
+    try:
+        source = _read_regular_file(
+            path, "generated Mermaid compatibility baseline"
+        ).decode("utf-8")
+    except UnicodeError as error:
+        raise CliInstallationError(
+            f"invalid generated Mermaid compatibility baseline: {error}"
+        ) from error
+    versions = {}
+    for key, constant in (
+        ("mermaid", "PINNED_MERMAID_BASELINE_VERSION"),
+        ("mmdc", "PINNED_MERMAID_CLI_VERSION"),
+    ):
+        matches = re.findall(
+            rf'^pub const {constant}: &str = "([^"\r\n]+)";\r?$',
+            source,
+            re.MULTILINE,
+        )
+        if len(matches) != 1:
+            raise CliInstallationError(
+                f"generated compatibility baseline must define {constant} exactly once"
+            )
+        versions[key] = matches[0]
+    return versions
+
+
+def repository_compatibility(
+    root: Path,
+    *,
+    allow_projected_baseline: bool = False,
+) -> dict[str, str]:
+    """Resolve the exact compatibility versions from the upstream lock and reference bundle."""
+    paths = (root / UPSTREAM_REPOS_PATH, root / MERMAID_REFERENCE_BUNDLE_PATH)
+    # The filtered Nix source includes the generated Rust baseline and excludes upstream locks.
+    # An incomplete lock/bundle pair is always an error.
+    if allow_projected_baseline and all(
+        not path.exists() and not path.is_symlink() for path in paths
+    ):
+        return _projected_compatibility(root)
+
+    def read_json(path: Path) -> dict[str, object]:
+        label = f"repository compatibility metadata {path}"
+        return _strict_json_object(_read_regular_file(path, label), label=label)
+
+    def require_object(value: object, *, label: str) -> dict[str, object]:
+        if type(value) is not dict:
+            raise CliInstallationError(f"{label} must be a JSON object")
+        return value
+
+    def require_string(value: object, *, label: str) -> str:
+        if type(value) is not str or not value:
+            raise CliInstallationError(f"{label} must be a non-empty JSON string")
+        return value
+
+    repos = read_json(paths[0])
+    bundle = read_json(paths[1])
+    locked_repos = require_object(
+        repos.get("repos"),
+        label="upstream repository lock repos",
+    )
+    locked_mermaid = require_object(
+        locked_repos.get("mermaid"),
+        label="upstream repository lock mermaid",
+    )
+    locked_mermaid_cli = require_object(
+        locked_repos.get("mermaid-cli"),
+        label="upstream repository lock mermaid-cli",
+    )
+    locked_ref = require_string(
+        locked_mermaid.get("ref"),
+        label="upstream repository lock mermaid.ref",
+    )
+    if not locked_ref.startswith("mermaid@") or len(locked_ref) == len("mermaid@"):
+        raise CliInstallationError(
+            "upstream repository lock mermaid.ref must use mermaid@VERSION"
+        )
+    mermaid_version = locked_ref.removeprefix("mermaid@")
+    release = require_object(
+        bundle.get("release"),
+        label="Mermaid reference bundle release",
+    )
+    _require_exact_json(
+        "Mermaid reference bundle release.version",
+        release.get("version"),
+        mermaid_version,
+    )
+    release_source = require_object(
+        release.get("source"),
+        label="Mermaid reference bundle release.source",
+    )
+    _require_exact_json(
+        "Mermaid source commit",
+        release_source.get("commit"),
+        require_string(
+            locked_mermaid.get("commit"),
+            label="upstream repository lock mermaid.commit",
+        ),
+    )
+
+    reference_cli = require_object(
+        bundle.get("referenceCli"),
+        label="Mermaid reference bundle referenceCli",
+    )
+    reference_package = require_object(
+        reference_cli.get("package"),
+        label="Mermaid reference bundle referenceCli.package",
+    )
+    _require_exact_json(
+        "Mermaid reference CLI package",
+        reference_package.get("package"),
+        "@mermaid-js/mermaid-cli",
+    )
+    reference_source = require_object(
+        reference_package.get("source"),
+        label="Mermaid reference bundle referenceCli.package.source",
+    )
+    locked_url = require_string(
+        locked_mermaid_cli.get("url"),
+        label="upstream repository lock mermaid-cli.url",
+    ).removesuffix(".git")
+    reference_url = require_string(
+        reference_source.get("repository"),
+        label="Mermaid reference bundle referenceCli.package.source.repository",
+    ).removesuffix(".git")
+    _require_exact_json(
+        "Mermaid reference CLI repository",
+        reference_url,
+        locked_url,
+    )
+    return {
+        "mermaid": mermaid_version,
+        "mmdc": require_string(
+            reference_package.get("version"),
+            label="Mermaid reference bundle referenceCli.package.version",
+        ),
+    }
+
+
 def _read_manpage(path: Path, name: str) -> bytes:
     contents = _read_regular_file(path, f"installed man page {name}")
     if path.suffix != ".gz":
@@ -508,6 +650,7 @@ def _verify_capabilities(
     profile: dict,
     authority: dict,
     contract_root: Path,
+    allow_projected_baseline: bool = False,
 ) -> None:
     document = _strict_json_object(payload)
     schema_version = document.get("schema_version")
@@ -532,12 +675,13 @@ def _verify_capabilities(
             "capabilities descriptor does not match the release capability authority: "
             f"{error}"
         ) from error
-    compatibility = document.get("compatibility")
-    if not isinstance(compatibility, dict) or any(
-        not isinstance(compatibility.get(key), str) or not compatibility[key]
-        for key in ("mermaid", "mmdc")
-    ):
-        raise CliInstallationError("capabilities compatibility metadata is incomplete")
+    _require_exact_json(
+        "capabilities compatibility",
+        document.get("compatibility"),
+        repository_compatibility(
+            contract_root, allow_projected_baseline=allow_projected_baseline
+        ),
+    )
 
     try:
         expected_capabilities = _string_set(
@@ -651,6 +795,7 @@ def verify_cli_installation(
         profile=profile,
         authority=authority,
         contract_root=contract_root,
+        allow_projected_baseline=completion_layout == "nix",
     )
     _verify_completion_paths(
         prefix=installed_prefix,

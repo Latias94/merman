@@ -1,7 +1,13 @@
-#[cfg(any(all(feature = "system-fonts", not(target_family = "wasm")), test))]
+#[cfg(any(
+    all(
+        feature = "system-fonts",
+        not(feature = "native-fonts"),
+        not(target_family = "wasm")
+    ),
+    test
+))]
 use super::font_selection::FontSelectionPolicy;
 use super::{ExportError, OperationControl, Result, export_checkpoint};
-use merman_render::svg::ResvgCompatibleSvg;
 #[cfg(any(all(feature = "system-fonts", not(target_family = "wasm")), test))]
 use merman_render::text::{FontCatalog, FontSource, FontSourcePolicy};
 use std::collections::{BTreeSet, HashSet};
@@ -116,13 +122,24 @@ pub(crate) struct ExportFontPlanSeed {
 }
 
 impl ExportFontPlanSeed {
+    pub(crate) fn fontless(options: &usvg::Options<'_>) -> Self {
+        Self {
+            source_mode: ExportFontMode::SystemOnly,
+            system_fonts: Arc::clone(&options.fontdb),
+            recorder: Arc::new(FontResolutionRecorder::default()),
+            #[cfg(feature = "native-fonts")]
+            native_export: None,
+        }
+    }
+
     #[cfg(feature = "native-fonts")]
-    pub(crate) fn from_native_context(
+    pub(crate) fn from_context(
         context: &crate::NativeFontContext,
         observer: crate::fonts::NativeExportFontObserver,
+        source_mode: ExportFontMode,
     ) -> Self {
         Self {
-            source_mode: ExportFontMode::NativeContext,
+            source_mode,
             // Native contexts classify faces through the operation-local observer, including
             // COW-installed discovery faces that are absent from this initial database snapshot.
             system_fonts: context.fontdb_for_export(),
@@ -537,6 +554,14 @@ impl FinalTreeFontWalk<'_> {
     }
 }
 
+#[cfg(any(
+    all(
+        feature = "system-fonts",
+        not(feature = "native-fonts"),
+        not(target_family = "wasm")
+    ),
+    test
+))]
 pub(crate) struct ExportFontEnvironment {
     pub(crate) fontdb: Arc<usvg::fontdb::Database>,
     pub(crate) default_family: String,
@@ -544,31 +569,15 @@ pub(crate) struct ExportFontEnvironment {
     pub(crate) plan: ExportFontPlanSeed,
 }
 
+#[cfg(any(
+    all(
+        feature = "system-fonts",
+        not(feature = "native-fonts"),
+        not(target_family = "wasm")
+    ),
+    test
+))]
 impl ExportFontEnvironment {
-    pub(crate) fn from_svg(svg: &ResvgCompatibleSvg) -> Result<Self> {
-        #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-        {
-            Self::from_resources(svg.font_catalog(), svg.font_source_policy(), || {
-                shared_system_fonts().clone()
-            })
-        }
-        #[cfg(not(all(feature = "system-fonts", not(target_family = "wasm"))))]
-        {
-            let _ = svg;
-            Err(ExportError::FontSourceUnavailable)
-        }
-    }
-
-    pub(crate) fn fontless_plan(options: &usvg::Options<'_>) -> ExportFontPlanSeed {
-        ExportFontPlanSeed {
-            source_mode: ExportFontMode::SystemOnly,
-            system_fonts: Arc::clone(&options.fontdb),
-            recorder: Arc::new(FontResolutionRecorder::default()),
-            #[cfg(feature = "native-fonts")]
-            native_export: None,
-        }
-    }
-
     pub(crate) fn install(self, options: &mut usvg::Options<'_>) -> ExportFontPlanSeed {
         options.fontdb = self.fontdb;
         options.font_family = self.default_family;
@@ -576,22 +585,21 @@ impl ExportFontEnvironment {
         self.plan
     }
 
-    #[cfg(any(all(feature = "system-fonts", not(target_family = "wasm")), test))]
+    #[cfg(test)]
     fn from_resources(
         catalog: &FontCatalog,
         policy: &FontSourcePolicy,
         system_fonts: impl FnOnce() -> (Arc<usvg::fontdb::Database>, Arc<FontSelectionPolicy>),
     ) -> Result<Self> {
-        if !policy.priority().any(|source| {
-            source == FontSource::System
-                && catalog
-                    .available_sources()
-                    .any(|available| available == source)
-        }) {
-            return Err(ExportError::FontSourceUnavailable);
-        }
-
+        require_system_fonts(catalog, policy)?;
         let (fontdb, selection) = system_fonts();
+        Self::new(fontdb, selection)
+    }
+
+    fn new(
+        fontdb: Arc<usvg::fontdb::Database>,
+        selection: Arc<FontSelectionPolicy>,
+    ) -> Result<Self> {
         if fontdb.faces().next().is_none() {
             return Err(ExportError::FontSourceUnavailable);
         }
@@ -614,7 +622,14 @@ impl ExportFontEnvironment {
     }
 }
 
-#[cfg(any(all(feature = "system-fonts", not(target_family = "wasm")), test))]
+#[cfg(any(
+    all(
+        feature = "system-fonts",
+        not(feature = "native-fonts"),
+        not(target_family = "wasm")
+    ),
+    test
+))]
 fn system_font_resolver(
     fontdb: Arc<usvg::fontdb::Database>,
     selection: Arc<FontSelectionPolicy>,
@@ -650,61 +665,159 @@ fn system_font_resolver(
 }
 
 #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-fn shared_system_fonts() -> &'static (Arc<usvg::fontdb::Database>, Arc<FontSelectionPolicy>) {
-    static FONTS: OnceLock<(Arc<usvg::fontdb::Database>, Arc<FontSelectionPolicy>)> =
-        OnceLock::new();
-    FONTS.get_or_init(|| {
-        let mut database = usvg::fontdb::Database::new();
-        database.load_system_fonts();
-        let selection = FontSelectionPolicy::from_database(&database);
-        selection.configure_generics(&mut database);
-        (Arc::new(database), Arc::new(selection))
-    })
+fn published_system_fonts<'cache, T>(
+    cache: &'cache OnceLock<T>,
+    control: &OperationControl,
+    load: impl FnOnce() -> Result<T>,
+) -> Result<&'cache T> {
+    export_checkpoint(control)?;
+    if let Some(fonts) = cache.get() {
+        return Ok(fonts);
+    }
+    // Discover outside the OnceLock so each caller can observe its own cancellation and
+    // deadline. Only a completed catalog is shared, and failed discovery can be retried.
+    let fonts = load()?;
+    export_checkpoint(control)?;
+    let _ = cache.set(fonts);
+    Ok(cache.get().expect("a completed font catalog was published"))
 }
 
-#[cfg(all(test, feature = "system-fonts", not(target_family = "wasm")))]
-pub(crate) fn shared_system_fontdb() -> Arc<usvg::fontdb::Database> {
-    Arc::clone(&shared_system_fonts().0)
+#[cfg(any(all(feature = "system-fonts", not(target_family = "wasm")), test))]
+pub(crate) fn require_system_fonts(catalog: &FontCatalog, policy: &FontSourcePolicy) -> Result<()> {
+    if policy.priority().any(|source| source == FontSource::System)
+        && catalog
+            .available_sources()
+            .any(|source| source == FontSource::System)
+    {
+        Ok(())
+    } else {
+        Err(ExportError::FontSourceUnavailable)
+    }
+}
+
+#[cfg(all(
+    feature = "system-fonts",
+    feature = "native-fonts",
+    not(target_family = "wasm")
+))]
+pub(crate) fn retained_system_context(
+    control: &OperationControl,
+) -> Result<crate::NativeFontContext> {
+    static FONTS: OnceLock<crate::NativeFontContext> = OnceLock::new();
+    let fonts = published_system_fonts(&FONTS, control, || {
+        let fonts = crate::NativeFontOptions::default()
+            .with_system_fonts(true)
+            .load(control)
+            .map_err(|error| match error {
+                crate::NativeFontError::EmptyFontSet => ExportError::FontSourceUnavailable,
+                error => ExportError::from(error),
+            })?;
+        Ok(fonts.for_operation(&OperationControl::new()))
+    })?;
+    Ok(fonts.for_operation(control))
+}
+
+#[cfg(all(
+    feature = "system-fonts",
+    not(feature = "native-fonts"),
+    not(target_family = "wasm")
+))]
+pub(crate) fn retained_system_environment(
+    control: &OperationControl,
+) -> Result<ExportFontEnvironment> {
+    use crate::font_source::*;
+    use merman_model::OperationPhase;
+
+    type SystemFonts = (Arc<usvg::fontdb::Database>, Arc<FontSelectionPolicy>);
+    static FONTS: OnceLock<SystemFonts> = OnceLock::new();
+    let (database, selection) = published_system_fonts(&FONTS, control, || {
+        let mut database = usvg::fontdb::Database::new();
+        let mut selection = FontSelectionPolicy::default();
+        let (mut files, mut bytes, mut faces) = (0_usize, 0_usize, 0_usize);
+        visit_system_font_files(
+            &system_font_roots(),
+            control,
+            MAX_DIRECTORY_ENTRIES,
+            MAX_DIRECTORY_DEPTH,
+            |path| {
+                files += 1;
+                check_limit("system-files", files, MAX_SYSTEM_FILES)?;
+                let mut font = Vec::new();
+                read_bounded_into(
+                    path,
+                    FontByteBudget::new("system-scan-bytes", bytes, MAX_SYSTEM_SCAN_BYTES),
+                    control,
+                    OperationPhase::Admission,
+                    &mut font,
+                )?;
+                bytes += font.len();
+                faces = faces
+                    .saturating_add(ttf_parser::fonts_in_collection(&font).unwrap_or(1) as usize);
+                check_limit("system-font-faces", faces, MAX_SYSTEM_FACES)?;
+                for id in database.load_font_source(usvg::fontdb::Source::Binary(Arc::new(font))) {
+                    control.terminal_checkpoint_at(OperationPhase::Admission)?;
+                    selection.admit(id, &database, id);
+                }
+                Ok(())
+            },
+        )
+        .map_err(|error| match error {
+            NativeFontError::Operation(error) => crate::operation::export_terminal_error(error),
+            error => ExportError::SystemFontDiscovery(error.to_string()),
+        })?;
+        selection.configure_generics(&mut database);
+        Ok((Arc::new(database), Arc::new(selection)))
+    })?;
+    ExportFontEnvironment::new(Arc::clone(database), Arc::clone(selection))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::font_selection::face_family_name;
-    #[cfg(any(
-        all(feature = "system-fonts", not(target_family = "wasm")),
-        all(feature = "native-fonts", feature = "png")
-    ))]
+    #[cfg(all(feature = "native-fonts", feature = "png"))]
     use merman_render::{environment::RenderEnvironment, svg::finalize_resvg_svg};
 
     #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-    fn sealed_svg(catalog: FontCatalog, policy: FontSourcePolicy) -> ResvgCompatibleSvg {
-        let session = RenderEnvironment::deterministic()
-            .with_font_catalog(catalog)
-            .with_font_source_policy(policy)
-            .begin_session()
-            .unwrap();
-        finalize_resvg_svg(
-            r#"<svg xmlns="http://www.w3.org/2000/svg"><text font-family="Sketch">Alpha</text></svg>"#,
-            &session,
-        )
-        .unwrap()
-    }
-
     #[test]
-    #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-    fn system_font_catalog_reuses_the_shared_system_database() {
-        for policy in [
-            FontSourcePolicy::system_only(),
-            FontSourcePolicy::embedded_then_system(),
-            FontSourcePolicy::system_then_embedded(),
-        ] {
-            let svg = sealed_svg(FontCatalog::system_fonts(), policy);
-            let environment = ExportFontEnvironment::from_svg(&svg).unwrap();
+    fn system_font_discovery_does_not_block_other_callers_or_cache_failures() {
+        use std::sync::mpsc;
+        use std::time::Duration;
 
-            assert_eq!(environment.plan.source_mode, ExportFontMode::SystemOnly);
-            assert!(Arc::ptr_eq(&environment.fontdb, &shared_system_fontdb()));
-        }
+        let cache = OnceLock::new();
+        let first_control = OperationControl::new();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let wait = Duration::from_secs(2);
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                published_system_fonts(&cache, &first_control, move || {
+                    started_tx.send(()).unwrap();
+                    resume_rx.recv_timeout(wait).unwrap();
+                    Ok(1)
+                })
+            });
+            started_rx.recv_timeout(wait).unwrap();
+            let control = OperationControl::new();
+            let error = published_system_fonts(&cache, &control, || {
+                control.cancel();
+                Ok(2)
+            })
+            .unwrap_err();
+            assert!(matches!(error, ExportError::Cancelled(_)));
+            assert!(cache.get().is_none());
+
+            let catalog =
+                published_system_fonts(&cache, &OperationControl::new(), || Ok(3)).unwrap();
+            assert_eq!(*catalog, 3);
+            first_control.cancel();
+            resume_tx.send(()).unwrap();
+            assert!(matches!(
+                worker.join().unwrap(),
+                Err(ExportError::Cancelled(_))
+            ));
+            assert!(std::ptr::eq(catalog, cache.get().unwrap()));
+        });
     }
 
     #[test]
@@ -805,11 +918,8 @@ mod tests {
                     },
                 )
                 .unwrap();
-                let options = usvg::Options {
-                    fontdb: environment.fontdb,
-                    font_resolver: environment.resolver,
-                    ..Default::default()
-                };
+                let mut options = usvg::Options::default();
+                let seed = environment.install(&mut options);
                 let tree = usvg::Tree::from_str(
                     r#"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="80"><text id="probe" x="0" y="40" font-family="Noto Sans">Aam</text></svg>"#,
                     &options,
@@ -837,86 +947,13 @@ mod tests {
                     })
                     .collect();
                 assert_eq!(selected, expected);
-                let plan = environment
-                    .plan
+                let plan = seed
                     .finish_with_tree(&tree, &OperationControl::new())
                     .unwrap();
                 assert_eq!(plan.glyph_fallback_used(), include_text_fallback);
                 assert_eq!(plan.unresolved_glyph_fallback(), !include_text_fallback);
             }
         }
-    }
-
-    #[cfg(all(target_os = "linux", feature = "system-fonts"))]
-    #[test]
-    fn linux_fontconfig_symbol_alias_preserves_serif_and_zenuml_default_stack() {
-        const CHILD: &str = "MERMAN_SYMBOL_FONTCONFIG_CHILD";
-        if std::env::var_os(CHILD).is_some() {
-            let environment = ExportFontEnvironment::from_resources(
-                &FontCatalog::system_fonts(),
-                &FontSourcePolicy::system_only(),
-                || shared_system_fonts().clone(),
-            )
-            .unwrap();
-            let options = usvg::Options {
-                fontdb: environment.fontdb,
-                font_resolver: environment.resolver,
-                ..Default::default()
-            };
-            for family in ["serif", "Helvetica,Verdana,serif"] {
-                let source = format!(
-                    r#"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="80"><text id="probe" x="0" y="40" font-family="{family}">am</text></svg>"#
-                );
-                let tree = usvg::Tree::from_str(&source, &options).unwrap();
-                let Some(usvg::Node::Text(text)) = tree.node_by_id("probe") else {
-                    panic!("text must paint for {family}");
-                };
-                let selected: BTreeSet<_> = text
-                    .layouted()
-                    .iter()
-                    .flat_map(|span| &span.positioned_glyphs)
-                    .map(|glyph| {
-                        tree.fontdb()
-                            .face(glyph.font)
-                            .unwrap()
-                            .post_script_name
-                            .as_str()
-                    })
-                    .collect();
-                assert_eq!(selected, BTreeSet::from(["DejaVuSerif"]), "{family}");
-            }
-            return;
-        }
-        let root =
-            std::env::temp_dir().join(format!("merman-symbol-fontconfig-{}", std::process::id()));
-        std::fs::create_dir(&root).unwrap();
-        for (name, bytes) in [
-            (
-                "symbol.ttf",
-                include_bytes!("../tests/fonts/MermanSymbolicTest.ttf").as_slice(),
-            ),
-            (
-                "serif.ttf",
-                include_bytes!(
-                    "../../merman-render/tests/fixtures/fonts/DejaVuSerif-NativeFilter.ttf"
-                )
-                .as_slice(),
-            ),
-        ] {
-            std::fs::write(root.join(name), bytes).unwrap();
-        }
-        let config = root.join("fonts.conf");
-        std::fs::write(&config, format!(r#"<fontconfig><dir>{}</dir><alias><family>serif</family><prefer><family>Merman Symbolic Test</family></prefer></alias></fontconfig>"#, root.display())).unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "font_environment::tests::linux_fontconfig_symbol_alias_preserves_serif_and_zenuml_default_stack", "--nocapture"])
-            .env(CHILD, "1").env("FONTCONFIG_FILE", config).output().unwrap();
-        std::fs::remove_dir_all(&root).unwrap();
-        assert!(
-            output.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
     }
 
     fn fixture_font_environment() -> ExportFontEnvironment {
@@ -1244,7 +1281,8 @@ mod tests {
             );
             let mut options = usvg::Options::default();
             let observer = context.apply_to_usvg_options_for_export(&mut options, &control);
-            let seed = ExportFontPlanSeed::from_native_context(context, observer);
+            let seed =
+                ExportFontPlanSeed::from_context(context, observer, ExportFontMode::NativeContext);
             let tree = usvg::Tree::from_str(&source, &options).unwrap();
             let plan = seed.finish_with_tree(&tree, &control).unwrap();
             assert_eq!(plan.notdef_glyph_count(), 0, "{body}");
@@ -1421,7 +1459,8 @@ mod tests {
         .expect("explicit fixture font loads");
         let mut options = usvg::Options::default();
         let observer = context.apply_to_usvg_options_for_export(&mut options, &control);
-        let seed = ExportFontPlanSeed::from_native_context(&context, observer);
+        let seed =
+            ExportFontPlanSeed::from_context(&context, observer, ExportFontMode::NativeContext);
         let tree = usvg::Tree::from_str(
             r#"<svg xmlns="http://www.w3.org/2000/svg"><text x="0" y="20" font-family="Cousine">native context</text></svg>"#,
             &options,

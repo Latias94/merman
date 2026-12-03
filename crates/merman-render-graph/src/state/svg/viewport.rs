@@ -11,6 +11,8 @@ use merman_render_core::{
 };
 
 pub(super) struct StateViewport<'a> {
+    #[cfg(feature = "native-compact")]
+    pub(super) scene: Option<super::compact::StateScene>,
     painted: Option<ViewportSolver<'a>>,
     work: &'a OperationWorkMeter,
     origin: Vec2,
@@ -24,6 +26,8 @@ pub(super) struct StateViewport<'a> {
 impl<'a> StateViewport<'a> {
     pub(super) fn new(work: &'a OperationWorkMeter, painted: bool) -> Self {
         Self {
+            #[cfg(feature = "native-compact")]
+            scene: None,
             painted: painted.then(|| ViewportSolver::new(work)),
             work,
             origin: Vec2::ZERO,
@@ -41,6 +45,18 @@ impl<'a> StateViewport<'a> {
 
     pub(super) fn is_painted(&self) -> bool {
         self.painted.is_some()
+    }
+
+    pub(super) fn emits_svg(&self) -> bool {
+        #[cfg(feature = "native-compact")]
+        return self.scene.is_none();
+        #[cfg(not(feature = "native-compact"))]
+        true
+    }
+
+    #[cfg(feature = "native-compact")]
+    pub(super) fn scene_origin(&mut self) -> Option<(&mut super::compact::StateScene, Vec2)> {
+        self.scene.as_mut().map(|scene| (scene, self.origin))
     }
 
     pub(super) fn enter_root(&mut self, translation: Vec2) -> Vec2 {

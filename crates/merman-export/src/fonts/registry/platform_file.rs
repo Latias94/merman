@@ -2,7 +2,7 @@
 
 use super::super::resolver::GlyphFallback;
 use super::*;
-use std::io::{Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 #[cfg(windows)]
 use std::os::windows::fs::MetadataExt;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -29,14 +29,10 @@ impl<'a> OpenPlatformFont<'a> {
         {
             return Err(source_error(path, "expected a regular font file"));
         }
-        let file = fs::File::open(path).map_err(|error| source_error(path, error))?;
-        let metadata = file.metadata().map_err(|error| source_error(path, error))?;
-        if !metadata.is_file() {
-            return Err(source_error(path, "expected a regular font file"));
-        }
+        let (file, len) = open_font_file(path)?;
         Ok(Self {
             file,
-            len: metadata.len(),
+            len,
             path,
             control,
         })

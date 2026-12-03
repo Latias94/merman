@@ -13,6 +13,26 @@ categories = ["multimedia::images"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Latias94/merman"
 
+[lints.clippy]
+# Keep the vendored upstream implementation and public types aligned while linting
+# this package directly with the workspace's warnings-as-errors gate.
+assign_op_pattern = "allow"
+byte_char_slices = "allow"
+collapsible_if = "allow"
+collapsible_match = "allow"
+derivable_impls = "allow"
+identity_op = "allow"
+if_same_then_else = "allow"
+large_enum_variant = "allow"
+needless_bool = "allow"
+neg_cmp_op_on_partial_ord = "allow"
+question_mark = "allow"
+replace_box = "allow"
+too_many_arguments = "allow"
+unnecessary_lazy_evaluations = "allow"
+upper_case_acronyms = "allow"
+wrong_self_convention = "allow"
+
 [features]
 default = ["svgz", "text", "system-fonts", "memmap-fonts", "writer"]
 svgz = ["dep:flate2"]

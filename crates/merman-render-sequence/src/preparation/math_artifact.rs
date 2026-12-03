@@ -272,6 +272,7 @@ pub(crate) struct SequenceMathSidecarBuilder<'a> {
     config: merman_model::presentation::PresentationConfig,
     text_measurer: &'a dyn TextMeasurer,
     work_meter: Arc<OperationWorkMeter>,
+    compact_math: Option<merman_render_core::math::NativeMathFallbackPolicy>,
     actor_terminal_emissions: usize,
     entries: RefCell<FxHashMap<SequenceMathOccurrence, SequencePreparedMathEntry>>,
     error: RefCell<Option<OperationWorkError>>,
@@ -289,10 +290,19 @@ impl<'a> SequenceMathSidecarBuilder<'a> {
             config: config.clone(),
             text_measurer,
             work_meter,
+            compact_math: None,
             actor_terminal_emissions: 1,
             entries: RefCell::new(FxHashMap::default()),
             error: RefCell::new(None),
         }
+    }
+
+    pub(crate) fn with_compact_math(
+        mut self,
+        policy: Option<merman_render_core::math::NativeMathFallbackPolicy>,
+    ) -> Self {
+        self.compact_math = policy;
+        self
     }
 
     pub(crate) fn with_actor_terminal_emissions(mut self, expected_emissions: usize) -> Self {
@@ -335,6 +345,7 @@ impl<'a> SequenceMathSidecarBuilder<'a> {
                     terminal.foreground,
                 )
                 .with_text_measurer(self.text_measurer)
+                .with_native_vectors(self.compact_math)
                 .with_occurrence_id(&occurrence_id)
                 .with_shared_source(&shared_source)
                 .with_owner_retained_bytes(owner_retained_bytes),

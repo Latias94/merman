@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::sync::Arc;
 
 #[cfg(feature = "layout-shoal")]
 use kurbo::Point;
@@ -6,7 +7,7 @@ use kurbo::{Rect, Vec2};
 use merman_model::OperationPhase;
 use merman_render_core::{
     Result,
-    math::contains_delimited_math,
+    math::{NativeMathFallbackPolicy, contains_delimited_math},
     mermaid_style::parse_style_declaration,
     paint_scene::{
         SceneCircle, SceneEllipse, SceneFontFamily, SceneItem, ScenePaint, ScenePath,
@@ -39,12 +40,18 @@ use super::{
 enum Part<'a> {
     Item(SceneItem<'a>),
     Path(Range<usize>, ScenePaint),
+    Math(usize, usize),
 }
 
 impl<'a> Part<'a> {
-    fn item(&self, commands: &'a [ScenePathCommand]) -> SceneItem<'a> {
+    fn item<'scene>(
+        &'scene self,
+        commands: &'scene [ScenePathCommand],
+        math: &'scene [super::text::MathLabel<'a>],
+    ) -> SceneItem<'scene> {
         match self {
             Self::Item(item) => *item,
+            Self::Math(label, item) => math[*label].item(*item),
             Self::Path(range, paint) => SceneItem::Path(ScenePath {
                 commands: &commands[range.clone()],
                 paint: *paint,
@@ -73,12 +80,20 @@ pub(super) struct PreparedNodes<'a> {
     foreground: Vec<Part<'a>>,
     depth: Vec<Part<'a>>,
     commands: Vec<ScenePathCommand>,
+    math: Vec<super::text::MathLabel<'a>>,
+    math_policy: NativeMathFallbackPolicy,
+    math_work: Arc<OperationWorkMeter>,
     ends: Vec<NodeItemEnds>,
     extents: Option<NodeExtents>,
 }
 
 impl<'a> PreparedNodes<'a> {
-    pub(super) fn new(ctx: &FlowchartRenderCtx<'a>, count: usize) -> Result<Self> {
+    pub(super) fn new(
+        ctx: &FlowchartRenderCtx<'a>,
+        count: usize,
+        math_policy: NativeMathFallbackPolicy,
+        math_work: &Arc<OperationWorkMeter>,
+    ) -> Result<Self> {
         let geometries = ctx.layout.shape_geometries;
         ctx.work_meter.charge_emit_work(geometries.len())?;
         let mut by_id = FxHashMap::default();
@@ -112,6 +127,9 @@ impl<'a> PreparedNodes<'a> {
             foreground: Vec::new(),
             depth: Vec::new(),
             commands: Vec::new(),
+            math: Vec::new(),
+            math_policy,
+            math_work: Arc::clone(math_work),
             extents: None,
         })
     }
@@ -154,19 +172,50 @@ impl<'a> PreparedNodes<'a> {
             return Err(unsupported(meter, "flowchart-node-geometry"));
         }
 
-        let label_plan = (!label.is_empty() && geometry.label_bounds.is_some()).then(|| {
-            FlowchartSvgLabelRenderPlan::new(
-                ctx.svg_label_sidecar,
-                ctx.svg_label_sidecar
-                    .and_then(|sidecar| sidecar.node_owner(id, false)),
+        let math = contains_delimited_math(label);
+        let owner = ctx
+            .svg_label_sidecar
+            .and_then(|sidecar| sidecar.node_owner(id, false));
+        let text_fill = match terminal.selection.native_label_color.as_deref() {
+            Some(color) if geometry.label_bounds.is_some() && !label.is_empty() => {
+                resolved_color(color, meter)?
+            }
+            _ => font.fill,
+        };
+        let math_label = if math && let Some(bounds) = geometry.label_bounds {
+            Some(super::text::MathLabel::prepare(
+                ctx,
+                owner,
                 label,
-                ctx.measurer,
-                terminal.source_text_style.as_ref(),
-                Some(bpmn::wrapping_width(Some(shape_name), ctx.wrapping_width)),
-                true,
-                flowchart_node_svg_width_mode(label, label_type, ctx.node_wrap_mode, shape_name),
-            )
-        });
+                scene_box(bounds.rect() + origin),
+                SceneTextAnchor::Middle,
+                SceneTextStyle {
+                    fill: text_fill,
+                    ..font
+                },
+                (self.math_policy, &self.math_work),
+            )?)
+        } else {
+            None
+        };
+        let label_plan =
+            (!math && !label.is_empty() && geometry.label_bounds.is_some()).then(|| {
+                FlowchartSvgLabelRenderPlan::new(
+                    ctx.svg_label_sidecar,
+                    owner,
+                    label,
+                    ctx.measurer,
+                    terminal.source_text_style.as_ref(),
+                    Some(bpmn::wrapping_width(Some(shape_name), ctx.wrapping_width)),
+                    true,
+                    flowchart_node_svg_width_mode(
+                        label,
+                        label_type,
+                        ctx.node_wrap_mode,
+                        shape_name,
+                    ),
+                )
+            });
         let wrapped = label_plan
             .as_ref()
             .map(FlowchartSvgLabelRenderPlan::wrapped_lines);
@@ -189,11 +238,7 @@ impl<'a> PreparedNodes<'a> {
         } else {
             css_width(&compatibility.stroke_width, meter)?
         };
-        let outline = SceneStroke {
-            color: border,
-            width,
-            dash: None,
-        };
+        let outline = SceneStroke::new(border, width);
         let mut surface = ScenePaint {
             fill: Some(fill),
             stroke: Some(outline),
@@ -281,8 +326,10 @@ impl<'a> PreparedNodes<'a> {
                 Decoration::Glyph { .. } => 1,
             })
             .sum::<usize>();
-        let foreground =
-            body_count + decoration_count + wrapped.as_ref().map_or(0, |rows| rows.len());
+        let foreground = body_count
+            + decoration_count
+            + wrapped.as_ref().map_or(0, |rows| rows.len())
+            + math_label.as_ref().map_or(0, super::text::MathLabel::len);
         let casts_shadow = surface.fill.is_some();
         let depth = if casts_shadow {
             body_count
@@ -328,14 +375,20 @@ impl<'a> PreparedNodes<'a> {
             }
             self.geometry(boundary, origin, surface, false, meter)?;
         }
+        let mut math_label = math_label;
         for after_label in [false, true] {
+            if after_label
+                && let (Some(bounds), Some(math_label)) = (geometry.label_bounds, math_label.take())
+            {
+                let label_index = self.math.len();
+                self.foreground
+                    .extend((0..math_label.len()).map(|item| Part::Math(label_index, item)));
+                self.math.push(math_label);
+                self.add_bounds(bounds.rect() + origin, 0.0);
+            }
             if after_label
                 && let (Some(bounds), Some(wrapped)) = (geometry.label_bounds, wrapped.as_ref())
             {
-                let text_fill = match terminal.selection.native_label_color.as_deref() {
-                    Some(color) => resolved_color(color, meter)?,
-                    None => font.fill,
-                };
                 let mut start = 0;
                 for (index, words) in wrapped.iter().enumerate() {
                     meter.checkpoint(OperationPhase::Emit)?;
@@ -569,7 +622,7 @@ impl<'a> PreparedNodes<'a> {
         for (parts, items) in [(&self.foreground, foreground), (&self.depth, depth)] {
             for part in parts {
                 meter.checkpoint(OperationPhase::Emit)?;
-                items.push(part.item(&self.commands));
+                items.push(part.item(&self.commands, &self.math));
             }
         }
         for &ends in &self.ends {
@@ -621,10 +674,11 @@ fn admit_node<'a>(
         .filter(|&shape| coverage(shape) == ShapeCoverage::CompactDrawable)
         .ok_or_else(rejected)?;
     let label_type = kind.unwrap_or("text");
+    let math = contains_delimited_math(label);
     if classes
         .iter()
         .any(|class| !has_interaction || class != "clickable")
-        || !matches!(label_type, "text" | "markdown")
+        || !(matches!(label_type, "text" | "markdown") || math && label_type == "string")
     {
         return Err(rejected());
     }
@@ -643,13 +697,13 @@ fn admit_node<'a>(
         }
     }
     admit_token(label, meter)?;
-    if label
+    if !math
+        && (label
         .chars()
         .any(|ch| (ch.is_whitespace() && ch != ' ') || ch.is_control() || matches!(ch, '<' | '>'))
         || merman_model::text::decoded_html_entity_matches(label).next().is_some()
-        || contains_delimited_math(label)
         // Shape-data labels default to Markdown. Admit them if the SVG text projection is literal.
-        || (label_type == "markdown" && !markdown_matches_non_markdown_svg_source(label))
+        || (label_type == "markdown" && !markdown_matches_non_markdown_svg_source(label)))
     {
         return Err(unsupported(meter, "flowchart-literal-label"));
     }

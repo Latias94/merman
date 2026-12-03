@@ -9,6 +9,123 @@ use merman_render_core::{
 
 use super::invalid;
 
+use merman_render_core::{
+    math::NativeMathFallbackPolicy,
+    paint_scene::{
+        SceneBox, SceneItem, ScenePathCommand, SceneText, SceneTextAnchor, SceneTextBaseline,
+        SceneTextStyle,
+    },
+    text::{line_break::split_mermaid_common_br_lines, svg_label::SVG_SOURCE_WORD_LINE_HEIGHT_EM},
+};
+
+use crate::svg_label::FlowchartSvgLabelOwner;
+
+pub(super) struct MathLabel<'a> {
+    items: Vec<(SceneItem<'a>, Range<usize>)>,
+    commands: Vec<ScenePathCommand>,
+    fallback: Vec<(String, SceneText<'a>)>,
+    _retained: Option<PreparedTextRetainedReservation>,
+}
+
+impl<'a> MathLabel<'a> {
+    pub(super) fn prepare(
+        ctx: &super::FlowchartRenderCtx<'a>,
+        owner: Option<FlowchartSvgLabelOwner>,
+        source: &str,
+        bounds: SceneBox,
+        anchor: SceneTextAnchor,
+        style: SceneTextStyle<'a>,
+        (policy, work): (NativeMathFallbackPolicy, &Arc<OperationWorkMeter>),
+    ) -> Result<Self> {
+        let mut label = Self {
+            items: Vec::new(),
+            commands: Vec::new(),
+            fallback: Vec::new(),
+            _retained: None,
+        };
+        if let Some(prepared) = ctx
+            .svg_label_sidecar
+            .zip(owner)
+            .and_then(|(sidecar, owner)| sidecar.compact_math(owner, source))
+            .filter(|prepared| prepared.has_compact_parts())
+        {
+            let metrics = prepared.metrics();
+            let x = if matches!(anchor, SceneTextAnchor::Middle) {
+                bounds.x + (bounds.width - metrics.width) / 2.0
+            } else {
+                bounds.x
+            };
+            let y = bounds.y + (bounds.height - metrics.height) / 2.0;
+            label.items = prepared.compact_scene(
+                [x, y],
+                (style, bounds),
+                policy,
+                &mut label.commands,
+                work,
+            )?;
+        } else {
+            let source = policy.unavailable_source(source, work)?;
+            for (index, line) in split_mermaid_common_br_lines(&source)
+                .into_iter()
+                .enumerate()
+            {
+                work.charge_emit_work(1 + line.len().div_ceil(32))?;
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let x = if matches!(anchor, SceneTextAnchor::Middle) {
+                    bounds.x + bounds.width / 2.0
+                } else {
+                    bounds.x
+                };
+                label.fallback.push((
+                    decode_svg_text_content_entities(line).into_owned(),
+                    SceneText {
+                        text: "",
+                        position: [
+                            x,
+                            bounds.y + index as f64 * style.size * SVG_SOURCE_WORD_LINE_HEIGHT_EM,
+                        ],
+                        dy: style.size,
+                        anchor,
+                        baseline: SceneTextBaseline::Alphabetic,
+                        style,
+                        reserved_bounds: Some(bounds),
+                    },
+                ));
+            }
+            let bytes = label.fallback.iter().fold(
+                label
+                    .fallback
+                    .capacity()
+                    .saturating_mul(size_of::<(String, SceneText<'_>)>()),
+                |bytes, (text, _)| bytes.saturating_add(text.capacity()),
+            );
+            if bytes != 0 {
+                label._retained = Some(work.reserve_prepared_text_retained_bytes(bytes)?);
+            }
+        }
+        Ok(label)
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.items.len() + self.fallback.len()
+    }
+
+    pub(super) fn item(&self, index: usize) -> SceneItem<'_> {
+        if let Some((item, range)) = self.items.get(index) {
+            item.with_path_commands(&self.commands[range.clone()])
+        } else {
+            let (text, item) = &self.fallback[index - self.items.len()];
+            SceneItem::Text(SceneText { text, ..*item })
+        }
+    }
+
+    pub(super) fn items(&self) -> impl Iterator<Item = SceneItem<'_>> {
+        (0..self.len()).map(|index| self.item(index))
+    }
+}
+
 pub(super) struct RetainedRows {
     text: String,
     rows: Vec<Range<usize>>,
