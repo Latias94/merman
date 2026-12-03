@@ -1448,7 +1448,12 @@ fn invalid_mmdc_output_extension(path: &Path) -> CliError {
 #[cfg(feature = "svg")]
 fn default_mmdc_output(input: &ResolvedInput, format: RenderFormat) -> PathBuf {
     match input.file() {
-        Some(path) => PathBuf::from(format!("{}.{}", path.to_string_lossy(), format.extension())),
+        Some(path) => {
+            let mut output = path.as_os_str().to_os_string();
+            output.push(".");
+            output.push(format.extension());
+            PathBuf::from(output)
+        }
         None => PathBuf::from(format!("out.{}", format.extension())),
     }
 }
@@ -1468,4 +1473,60 @@ pub(super) fn resolve_parallel_jobs(
         )));
     }
     Ok(jobs)
+}
+
+#[cfg(all(test, feature = "svg"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_mmdc_output_appends_extension_for_utf8_and_stdin() {
+        assert_eq!(
+            default_mmdc_output(&ResolvedInput::Stdin, RenderFormat::Svg),
+            PathBuf::from("out.svg")
+        );
+        assert_eq!(
+            default_mmdc_output(
+                &ResolvedInput::File(PathBuf::from("diagram.mmd")),
+                RenderFormat::Svg,
+            ),
+            PathBuf::from("diagram.mmd.svg")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn default_mmdc_output_preserves_non_utf8_unix_paths() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let raw = PathBuf::from(OsStr::from_bytes(b"dir/diagram-\xff.mmd"));
+        let out = default_mmdc_output(&ResolvedInput::File(raw), RenderFormat::Svg);
+        assert_eq!(out.as_os_str().as_bytes(), b"dir/diagram-\xff.mmd.svg");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn default_mmdc_output_preserves_ill_formed_utf16_windows_paths() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+        // Contains an unpaired UTF-16 high surrogate (0xD800) that `to_string_lossy` would replace.
+        let wide: Vec<u16> = vec![
+            b'd' as u16,
+            b'i' as u16,
+            b'a' as u16,
+            0xD800,
+            b'.' as u16,
+            b'm' as u16,
+            b'm' as u16,
+            b'd' as u16,
+        ];
+        let raw = PathBuf::from(OsString::from_wide(&wide));
+        let out = default_mmdc_output(&ResolvedInput::File(raw), RenderFormat::Svg);
+        let mut expected = wide;
+        expected.extend(".svg".encode_utf16());
+        let actual: Vec<u16> = out.as_os_str().encode_wide().collect();
+        assert_eq!(actual, expected);
+    }
 }
