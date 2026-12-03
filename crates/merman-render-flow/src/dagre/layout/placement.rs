@@ -29,10 +29,10 @@ pub(super) struct PlacedRecursiveCluster {
     pub(super) base_width: f64,
 }
 
-pub(super) struct PlacedDagreEdge {
+pub(super) struct PlacedDagreEdge<'graph> {
     pub(super) points: Vec<LayoutPoint>,
     pub(super) label: Option<LayoutLabel>,
-    pub(super) endpoints: (String, String),
+    pub(super) endpoints: (&'graph str, &'graph str),
     pub(super) occurrence_index: usize,
 }
 
@@ -46,7 +46,7 @@ pub(super) struct PlaceGraphOutputs<'a, 'graph> {
     pub(super) leaves: &'a mut HashMap<Cow<'graph, str>, PlacedLeaf>,
     pub(super) cluster_rects_from_graph: &'a mut std::collections::HashMap<String, Rect>,
     pub(super) extracted_clusters: &'a mut HashMap<String, PlacedRecursiveCluster>,
-    pub(super) edge_overrides: &'a mut HashMap<FlowchartLayoutSegmentKey, PlacedDagreEdge>,
+    pub(super) edge_overrides: &'a mut HashMap<FlowchartLayoutSegmentKey, PlacedDagreEdge<'graph>>,
 }
 
 pub(super) fn place_graph<'graph>(
@@ -160,21 +160,17 @@ pub(super) fn place_graph<'graph>(
         }
 
         work_control.charge_adapter(frame.graph.edge_slot_count())?;
-        let edge_point_work = frame.graph.edges().try_fold(0usize, |total, edge_key| {
-            let points = frame
-                .graph
-                .edge_by_key(edge_key)
-                .map_or(0, |edge| edge.points.len());
-            work_control.checked_add(total, points)
-        })?;
+        let edge_point_work = frame
+            .graph
+            .edge_slots()
+            .try_fold(0usize, |total, (_, _, _, edge)| {
+                work_control.checked_add(total, edge.points.len())
+            })?;
         let edge_snapshot_work =
             work_control.checked_add(frame.graph.edge_slot_count(), frame.graph.edge_count())?;
         let edge_work = work_control.checked_add(edge_snapshot_work, edge_point_work)?;
         work_control.charge_adapter(edge_work)?;
-        for ek in frame.graph.edges() {
-            let Some(lbl) = frame.graph.edge_by_key(ek) else {
-                continue;
-            };
+        for (_, tail, head, lbl) in frame.graph.edge_slots() {
             let Some(occurrence_index) = dagre_edge_occurrence_index(lbl) else {
                 continue;
             };
@@ -222,7 +218,10 @@ pub(super) fn place_graph<'graph>(
                     PlacedDagreEdge {
                         points,
                         label: label_pos,
-                        endpoints: (ek.v.clone(), ek.w.clone()),
+                        endpoints: (
+                            frame.graph.node_id_by_ix(tail).expect("live edge endpoint"),
+                            frame.graph.node_id_by_ix(head).expect("live edge endpoint"),
+                        ),
                         occurrence_index,
                     },
                 );

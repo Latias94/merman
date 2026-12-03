@@ -6,7 +6,7 @@
 
 use rustc_hash::FxHashSet;
 
-use crate::graphlib::Graph;
+use crate::graphlib::{EdgeKey, Graph};
 use crate::order::IndexedLayerMatrix;
 use crate::work::{checked_add, checked_mul};
 use crate::{
@@ -21,23 +21,19 @@ pub fn remove_self_edges(g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>) {
 pub(crate) fn remove_self_edges_with_count(
     g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>,
 ) -> usize {
-    let self_loop_keys: Vec<_> = g.edges().filter(|ek| ek.v == ek.w).cloned().collect();
-    let mut removed = 0usize;
-    for ek in self_loop_keys {
-        if ek.v != ek.w {
-            continue;
-        }
-        let Some(label) = g.edge_by_key(&ek).cloned() else {
-            continue;
-        };
-        if let Some(n) = g.node_mut(&ek.v) {
-            n.self_edges.push(OriginalEdge {
-                key: ek.clone(),
-                label,
-            });
-        }
-        let _ = g.remove_edge_key(&ek);
-        removed += 1;
+    let self_loops: Vec<_> = g
+        .edge_slots()
+        .filter_map(|(edge_ix, tail, head, _)| (tail == head).then_some((edge_ix, tail)))
+        .collect();
+    let removed = self_loops.len();
+    for (edge_ix, node_ix) in self_loops {
+        let id = g.node_id_by_ix(node_ix).expect("live self-edge endpoint");
+        let key = EdgeKey::new(id, id, g.edge_name_by_ix(edge_ix).map(|name| name.as_ref()));
+        let label = g.take_edge_by_ix(edge_ix).expect("live self-edge slot");
+        g.node_label_mut_by_ix(node_ix)
+            .expect("live self-edge endpoint")
+            .self_edges
+            .push(OriginalEdge { key, label });
     }
     removed
 }

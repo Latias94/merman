@@ -964,25 +964,18 @@ fn assign_rank_min_max(
     }
 
     work_control.charge(node_snapshot_work_units(g)?)?;
-    let node_ids = g.node_ids();
-    for id in node_ids {
-        let Some(compound) = g.node(&id).and_then(|node| node.compound.as_deref()) else {
-            continue;
-        };
-        let (Some(border_top), Some(border_bottom)) = (
-            compound.border_top.as_deref(),
-            compound.border_bottom.as_deref(),
-        ) else {
-            continue;
-        };
-        let (Some(min_rank), Some(max_rank)) = (
-            g.node(border_top).and_then(|node| node.rank),
-            g.node(border_bottom).and_then(|node| node.rank),
-        ) else {
-            continue;
-        };
+    let rank_spans: Vec<_> = g
+        .node_indices_in_object_key_order()
+        .filter_map(|node_ix| {
+            let compound = g.node_label_by_ix(node_ix)?.compound.as_deref()?;
+            let min_rank = g.node(compound.border_top.as_deref()?)?.rank?;
+            let max_rank = g.node(compound.border_bottom.as_deref()?)?.rank?;
+            Some((node_ix, min_rank, max_rank))
+        })
+        .collect();
+    for (node_ix, min_rank, max_rank) in rank_spans {
         if let Some(compound) = g
-            .node_mut(&id)
+            .node_label_mut_by_ix(node_ix)
             .and_then(|node| node.compound.as_deref_mut())
         {
             compound.min_rank = Some(min_rank);

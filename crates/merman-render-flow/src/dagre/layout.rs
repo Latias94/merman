@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use dugong::graphlib::{EdgeKey, Graph, GraphOptions, is_javascript_array_index};
+use dugong::graphlib::{EdgeIx, EdgeName, Graph, GraphOptions, NodeIx, is_javascript_array_index};
 use dugong::{EdgeLabel, GraphLabel, LabelPos, NodeLabel};
 use indexmap::IndexMap;
 use merman_model::{
@@ -303,11 +303,20 @@ impl<'a> DagreEdgeOccurrence<'a> {
 fn flowchart_layout_edge_key(
     edge: &FlowEdge,
     self_loop: Option<&FlowchartSelfLoopSegmentMeta<'_>>,
-) -> String {
+) -> EdgeName {
     match self_loop {
-        Some(meta) => format!("{}-cyclic-special-{}", meta.node_id, meta.order),
-        None => edge.id.clone(),
+        Some(meta) => format!("{}-cyclic-special-{}", meta.node_id, meta.order).into(),
+        None => edge.id.as_str().into(),
     }
+}
+
+fn dagre_endpoint_ix(graph: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>, id: &str) -> NodeIx {
+    graph.node_ix(id).unwrap_or_else(|| {
+        graph.ensure_node_ref(id);
+        graph
+            .node_ix(id)
+            .expect("the missing edge endpoint was inserted")
+    })
 }
 
 fn checked_dagre_edge_ordinal(
@@ -352,27 +361,24 @@ fn adjust_dagre_clusters_and_edges(
     })
 }
 
-fn snapshot_dagre_root_edge_keys(
+fn index_dagre_root_edges(
     graph: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
     occurrences: &[DagreEdgeOccurrence<'_>],
-    edge_keys: &mut HashMap<FlowchartLayoutSegmentKey, EdgeKey>,
+    edge_slots: &mut HashMap<FlowchartLayoutSegmentKey, EdgeIx>,
     work_control: &mut OperationLayoutWorkControl,
 ) -> Result<()> {
     let edge_snapshot_work =
         work_control.checked_add(graph.edge_slot_count(), graph.edge_count())?;
     work_control.charge_adapter(edge_snapshot_work)?;
-    edge_keys.clear();
-    for key in graph.edge_keys() {
-        if key.name.is_none() {
+    edge_slots.clear();
+    for (edge_ix, _, _, label) in graph.edge_slots() {
+        if graph.edge_name_by_ix(edge_ix).is_none() {
             continue;
         }
-        let Some(occurrence) = graph
-            .edge_by_key(&key)
-            .and_then(|label| dagre_edge_occurrence(occurrences, label))
-        else {
+        let Some(occurrence) = dagre_edge_occurrence(occurrences, label) else {
             continue;
         };
-        edge_keys.insert(occurrence.segment_key(), key);
+        edge_slots.insert(occurrence.segment_key(), edge_ix);
     }
     Ok(())
 }
@@ -1142,64 +1148,38 @@ fn layout_flowchart_with_model(
     // Matching property creation matters because Graphlib exposes JavaScript `Object.keys`
     // order: array-index IDs enumerate numerically before ordinary IDs in creation order. That
     // order affects compound children, anchor selection, and deterministic layout tie-breaking.
-    let mut inserted: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut parent_assigned: std::collections::HashSet<String> = std::collections::HashSet::new();
     let insert_one = |id: &str,
                       g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>,
-                      inserted: &mut std::collections::HashSet<String>,
                       work_control: &mut OperationLayoutWorkControl|
      -> Result<()> {
-        if inserted.contains(id) {
-            return Ok(());
-        }
         if let Some(lbl) = cluster_node_labels.get(id).cloned() {
             charge_node_insertion_ordering(g, id, work_control)?;
-            g.set_node(id.to_string(), lbl);
-            inserted.insert(id.to_string());
+            g.set_node_ref_ix(id, lbl);
             return Ok(());
         }
         if let Some(&slot) = leaf_slots.get(id) {
             let ((width, height), _) = leaf_metrics[slot];
             charge_node_insertion_ordering(g, id, work_control)?;
-            g.set_node(
-                id.to_string(),
+            g.set_node_ref_ix(
+                id,
                 NodeLabel {
                     width,
                     height,
                     ..Default::default()
                 },
             );
-            inserted.insert(id.to_string());
         }
         Ok(())
     };
+    let vertex_ids = model
+        .nodes
+        .iter()
+        .map(|node| node.id.as_str())
+        .chain(model.vertex_calls.iter().map(String::as_str));
 
     let mut existing_parent_count = 0usize;
     if has_subgraphs {
         let parent_by_id = &resolved_parent_by_id;
-
-        let insert_with_parent = |id: &str,
-                                  g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>,
-                                  inserted: &mut std::collections::HashSet<String>,
-                                  parent_assigned: &mut std::collections::HashSet<String>,
-                                  parent_assignments: &mut Vec<(usize, usize)>,
-                                  numeric_parent_assignments: &mut usize,
-                                  work_control: &mut OperationLayoutWorkControl|
-         -> Result<()> {
-            insert_one(id, g, inserted, work_control)?;
-            if !parent_assigned.insert(id.to_string()) {
-                return Ok(());
-            }
-            if let Some(&parent) = parent_by_id.get(id) {
-                charge_node_insertion_ordering(g, parent, work_control)?;
-                g.ensure_node_ref(parent);
-                if let (Some(child_ix), Some(parent_ix)) = (g.node_ix(id), g.node_ix(parent)) {
-                    parent_assignments.push((child_ix, parent_ix));
-                    *numeric_parent_assignments += usize::from(is_javascript_array_index(id));
-                }
-            }
-            Ok(())
-        };
 
         let insertion_visits = work_control.checked_add(
             work_control.checked_add(model.subgraphs.len(), model.nodes.len())?,
@@ -1209,47 +1189,21 @@ fn layout_flowchart_with_model(
         work_control.charge_adapter(insertion_work)?;
         let mut parent_assignments = Vec::with_capacity(parent_by_id.len());
         let mut numeric_parent_assignments = 0usize;
-        for sg in model.subgraphs.iter().rev() {
-            if model.collapsed_replacement(sg.id.as_str()).is_some() {
+        let mut parent_assigned = HashSet::new();
+        let subgraph_ids = model.subgraphs.iter().rev().map(|sg| sg.id.as_str());
+        for id in subgraph_ids.chain(vertex_ids) {
+            if model.collapsed_replacement(id).is_some() || !parent_assigned.insert(id) {
                 continue;
             }
-            insert_with_parent(
-                sg.id.as_str(),
-                &mut g,
-                &mut inserted,
-                &mut parent_assigned,
-                &mut parent_assignments,
-                &mut numeric_parent_assignments,
-                work_control,
-            )?;
-        }
-        for n in &model.nodes {
-            if model.collapsed_replacement(n.id.as_str()).is_some() {
-                continue;
+            insert_one(id, &mut g, work_control)?;
+            if let Some(&parent) = parent_by_id.get(id) {
+                charge_node_insertion_ordering(&g, parent, work_control)?;
+                let parent_ix = dagre_endpoint_ix(&mut g, parent);
+                if let Some(child_ix) = g.node_ix(id) {
+                    parent_assignments.push((child_ix, parent_ix));
+                    numeric_parent_assignments += usize::from(is_javascript_array_index(id));
+                }
             }
-            insert_with_parent(
-                n.id.as_str(),
-                &mut g,
-                &mut inserted,
-                &mut parent_assigned,
-                &mut parent_assignments,
-                &mut numeric_parent_assignments,
-                work_control,
-            )?;
-        }
-        for id in &model.vertex_calls {
-            if model.collapsed_replacement(id.as_str()).is_some() {
-                continue;
-            }
-            insert_with_parent(
-                id.as_str(),
-                &mut g,
-                &mut inserted,
-                &mut parent_assigned,
-                &mut parent_assignments,
-                &mut numeric_parent_assignments,
-                work_control,
-            )?;
         }
         apply_unparented_parent_assignments(
             &mut g,
@@ -1266,11 +1220,10 @@ fn layout_flowchart_with_model(
         let insertion_work =
             work_control.checked_add(model.nodes.len(), model.vertex_calls.len())?;
         work_control.charge_adapter(insertion_work)?;
-        for n in &model.nodes {
-            insert_one(n.id.as_str(), &mut g, &mut inserted, work_control)?;
-        }
-        for id in &model.vertex_calls {
-            insert_one(id.as_str(), &mut g, &mut inserted, work_control)?;
+        for id in vertex_ids {
+            if !g.has_node(id) {
+                insert_one(id, &mut g, work_control)?;
+            }
         }
     }
 
@@ -1282,8 +1235,8 @@ fn layout_flowchart_with_model(
     for id in &self_loop_label_node_ids {
         if !g.has_node(id) {
             charge_node_insertion_ordering(&g, id, work_control)?;
-            g.set_node(
-                id.clone(),
+            g.set_node_ref_ix(
+                id,
                 NodeLabel {
                     // Mermaid initializes these labelRect nodes at 10x10, but then immediately
                     // runs `insertNode(...)` + `updateNodeBounds(...)` before Dagre layout. For an
@@ -1341,9 +1294,6 @@ fn layout_flowchart_with_model(
         let edge_owner_index = occurrence.owner_index;
         checked_dagre_edge_ordinal(edge_owner_index, work_control)?;
         let occurrence_ordinal = checked_dagre_edge_ordinal(ordinal, work_control)?;
-
-        let from = edge.from.clone();
-        let to = edge.to.clone();
 
         let has_label = edge_label_is_non_empty(model, edge_owner_index, edge, self_loop_meta);
         let (width, height) = if has_label {
@@ -1416,11 +1366,13 @@ fn layout_flowchart_with_model(
         } else {
             (0.0, 0.0)
         };
-        g.set_edge_named(
+        let from = dagre_endpoint_ix(&mut g, &edge.from);
+        let to = dagre_endpoint_ix(&mut g, &edge.to);
+        g.set_edge_by_ix(
             from,
             to,
             Some(edge_key),
-            Some(EdgeLabel {
+            EdgeLabel {
                 width,
                 height,
                 labelpos: LabelPos::C,
@@ -1430,7 +1382,7 @@ fn layout_flowchart_with_model(
                 weight: 1.0,
                 owner_index: Some(occurrence_ordinal),
                 ..Default::default()
-            }),
+            },
         );
     }
 
@@ -1440,11 +1392,11 @@ fn layout_flowchart_with_model(
         std::collections::HashMap::new()
     };
 
-    let mut edge_key_by_segment = HashMap::new();
-    snapshot_dagre_root_edge_keys(
+    let mut edge_slot_by_segment = HashMap::new();
+    index_dagre_root_edges(
         &g,
         &edge_occurrences,
-        &mut edge_key_by_segment,
+        &mut edge_slot_by_segment,
         work_control,
     )?;
 
@@ -1468,10 +1420,10 @@ fn layout_flowchart_with_model(
         )?;
         // Cluster extraction can rebind a cross-boundary edge to the cluster node. Refresh root
         // endpoints after extraction so output lookup uses the surviving nodes.
-        snapshot_dagre_root_edge_keys(
+        index_dagre_root_edges(
             &g,
             &edge_occurrences,
-            &mut edge_key_by_segment,
+            &mut edge_slot_by_segment,
             work_control,
         )?;
     }
@@ -1657,10 +1609,7 @@ fn layout_flowchart_with_model(
             .work_control
             .checked_add(g.edge_slot_count(), g.edge_count())?;
         ctx.work_control.charge_adapter(edge_work)?;
-        for key in g.edges() {
-            let Some(edge) = g.edge_by_key(key) else {
-                continue;
-            };
+        for (_, _, _, edge) in g.edge_slots() {
             if let (Some(x), Some(y)) = (edge.x, edge.y)
                 && (edge.width > 0.0 || edge.height > 0.0)
             {
@@ -1714,10 +1663,7 @@ fn layout_flowchart_with_model(
         }
 
         // Mermaid shifts all edge points and the edge label position by +subGraphTitleTotalMargin/2.
-        for ek in graph.edge_keys() {
-            let Some(e) = graph.edge_mut_by_key(&ek) else {
-                continue;
-            };
+        for e in graph.edge_labels_mut() {
             if let Some(y) = e.y {
                 e.y = Some(y + y_shift);
             }
@@ -1789,7 +1735,7 @@ fn layout_flowchart_with_model(
                     .cloned()
                     .unwrap_or_default();
                 charge_node_insertion_ordering(graph, cluster_id, ctx.work_control)?;
-                graph.set_node(cluster_id.to_string(), lbl);
+                graph.set_node_ref_ix(cluster_id, lbl);
             }
             let node_ids = graph.node_ids();
             let cluster_ix = graph
@@ -1874,12 +1820,11 @@ fn layout_flowchart_with_model(
                 return Ok(());
             }
             ctx.work_control.charge_adapter(graph.edge_slot_count())?;
-            let point_work = graph.edges().try_fold(0usize, |total, edge_key| {
-                let points = graph
-                    .edge_by_key(edge_key)
-                    .map_or(0, |edge| edge.points.len());
-                ctx.work_control.checked_add(total, points)
-            })?;
+            let point_work = graph
+                .edge_slots()
+                .try_fold(0usize, |total, (_, _, _, edge)| {
+                    ctx.work_control.checked_add(total, edge.points.len())
+                })?;
             let node_snapshot_work = node_id_snapshot_work_upper_bound(graph, ctx.work_control)?;
             let edge_snapshot_work = ctx
                 .work_control
@@ -2083,10 +2028,7 @@ fn layout_flowchart_with_model(
         let edge_snapshot_work =
             work_control.checked_add(graph.edge_slot_count(), graph.edge_count())?;
         work_control.charge_adapter(edge_snapshot_work)?;
-        for ek in graph.edges() {
-            let Some(label) = graph.edge_by_key(ek) else {
-                continue;
-            };
+        for (_, tail, head, label) in graph.edge_slots() {
             let Some(occurrence) = dagre_edge_occurrence(occurrences, label) else {
                 continue;
             };
@@ -2099,7 +2041,9 @@ fn layout_flowchart_with_model(
             // belong to the extracted cluster becomes `None`, even though the label should still
             // participate in the extracted cluster's bounding box. Use `implicit_root` to map
             // those labels back to the extracted cluster id.
-            let parent = lowest_common_parent(graph, &ek.v, &ek.w, work_control)?
+            let from = graph.node_id_by_ix(tail).expect("live edge endpoint");
+            let to = graph.node_id_by_ix(head).expect("live edge endpoint");
+            let parent = lowest_common_parent(graph, from, to, work_control)?
                 .or_else(|| implicit_root.map(|s| s.to_string()));
             let Some(parent) = parent else {
                 continue;
@@ -2750,9 +2694,8 @@ fn layout_flowchart_with_model(
 
     let mut out_edge_candidates: Vec<FlowchartLayoutEdgeCandidate> = Vec::new();
     work_control.charge_adapter(g.edge_slot_count())?;
-    let root_edge_point_work = g.edges().try_fold(0usize, |total, edge_key| {
-        let points = g.edge_by_key(edge_key).map_or(0, |edge| edge.points.len());
-        work_control.checked_add(total, points)
+    let root_edge_point_work = g.edge_slots().try_fold(0usize, |total, (_, _, _, edge)| {
+        work_control.checked_add(total, edge.points.len())
     })?;
     let mut extracted_edge_point_work = 0usize;
     for id in &extracted_order {
@@ -2760,15 +2703,11 @@ fn layout_flowchart_with_model(
             .get(id)
             .expect("the extraction order references an extracted graph");
         work_control.charge_adapter(graph.edge_slot_count())?;
-        extracted_edge_point_work =
-            graph
-                .edges()
-                .try_fold(extracted_edge_point_work, |inner_total, edge_key| {
-                    let points = graph
-                        .edge_by_key(edge_key)
-                        .map_or(0, |edge| edge.points.len());
-                    work_control.checked_add(inner_total, points)
-                })?;
+        extracted_edge_point_work = graph
+            .edge_slots()
+            .try_fold(extracted_edge_point_work, |inner_total, (_, _, _, edge)| {
+                work_control.checked_add(inner_total, edge.points.len())
+            })?;
     }
     let edge_projection_work = work_control.checked_add(
         render_edges.len(),
@@ -2785,15 +2724,15 @@ fn layout_flowchart_with_model(
                 (
                     placed.points.clone(),
                     placed.label.clone(),
-                    placed.endpoints.0.clone(),
-                    placed.endpoints.1.clone(),
+                    placed.endpoints.0,
+                    placed.endpoints.1,
                     occurrence,
                 )
             } else {
-                let Some(key) = edge_key_by_segment.get(&segment_key) else {
+                let Some(&edge_ix) = edge_slot_by_segment.get(&segment_key) else {
                     continue;
                 };
-                let Some(label) = g.edge_by_key(key) else {
+                let Some(label) = g.edge_label_by_ix(edge_ix) else {
                     continue;
                 };
                 let Some(occurrence) = dagre_edge_occurrence(&edge_occurrences, label) else {
@@ -2815,7 +2754,10 @@ fn layout_flowchart_with_model(
                     }
                     _ => None,
                 };
-                (points, label_pos, key.v.clone(), key.w.clone(), occurrence)
+                let (tail, head) = g.edge_endpoints_by_ix(edge_ix).expect("live root edge");
+                let from = g.node_id_by_ix(tail).expect("live edge endpoint");
+                let to = g.node_id_by_ix(head).expect("live edge endpoint");
+                (points, label_pos, from, to, occurrence)
             };
 
         // Graphlib identifies a multiedge by (v, w, name). Parallel self-loops reuse all three
@@ -2847,8 +2789,8 @@ fn layout_flowchart_with_model(
             owner_index: expected_occurrence.owner_index,
             edge: LayoutEdge {
                 id: edge.id.clone(),
-                from: layout_from,
-                to: layout_to,
+                from: layout_from.to_owned(),
+                to: layout_to.to_owned(),
                 from_cluster,
                 to_cluster,
                 points,

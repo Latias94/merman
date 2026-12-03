@@ -1,5 +1,5 @@
 use super::cross_count::cross_count_ix_controlled;
-use super::init_order::try_init_order;
+use super::init_order::try_init_order_ix;
 use super::workspace::OrderWorkspace;
 use super::{EMPTY_LAYER_SLOT, OrderEdgeWeight, OrderNodeLabel, Relationship};
 use crate::graphlib::Graph;
@@ -116,18 +116,8 @@ where
     if max_rank == i32::MIN {
         return Ok(capture_layering.then(IndexedLayerMatrix::default));
     }
-    let layering = try_init_order(g)?;
-    assign_order(g, &layering);
-    let mut initial_layering_nodes = vec![false; setup_plan.node_slots];
-    for id in layering.iter().flatten() {
-        if let Some(node_ix) = g.node_ix(id) {
-            initial_layering_nodes[node_ix] = true;
-        }
-    }
-    let initial_layering_covers_sweep_nodes = sweep_nodes
-        .iter()
-        .zip(&initial_layering_nodes)
-        .all(|(&swept, &layered)| !swept || layered);
+    let layering = try_init_order_ix(g)?;
+    assign_order_ix(g, &layering);
 
     // With at most one node in every rank there is no alternate ordering and therefore no
     // crossing-minimization decision to make. Preserve the stable initial order and skip the five
@@ -139,13 +129,34 @@ where
             Ok(None)
         };
     }
-    if initial_layering_covers_sweep_nodes && layering.iter().all(|layer| layer.len() <= 1) {
-        return if capture_layering {
-            build_current_layer_matrix_ix_controlled(g, work_control).map(Some)
-        } else {
-            Ok(None)
-        };
+    if layering.iter().all(|layer| layer.len() <= 1) {
+        for &node_ix in layering.iter().flatten() {
+            sweep_nodes[node_ix] = false;
+        }
+        if !sweep_nodes.contains(&true) {
+            if !capture_layering {
+                return Ok(None);
+            }
+            if layering.iter().enumerate().all(|(rank, layer)| {
+                layer.first().is_none_or(|&node_ix| {
+                    g.node_label_by_ix(node_ix).is_some_and(|node| {
+                        node.rank() == Some(rank as i32) && node.order() == Some(0)
+                    })
+                })
+            }) {
+                work_control.charge(g.node_order_slot_count())?;
+                charge_layer_matrix_planning(g, layering.len(), work_control)?;
+                let matrix = IndexedLayerMatrix::from_dense_layers(layering)?;
+                work_control.charge(checked_add(
+                    matrix.rank_count(),
+                    checked_mul(matrix.slot_count(), 2)?,
+                )?)?;
+                return Ok(Some(matrix));
+            }
+            return build_current_layer_matrix_ix_controlled(g, work_control).map(Some);
+        }
     }
+    drop(layering);
 
     let mut workspace = OrderWorkspace::new(g, &nodes_by_rank, max_rank)?;
     let mut best_cc: f64 = f64::INFINITY;
@@ -339,21 +350,6 @@ where
     })
 }
 
-fn assign_order<N, E, G>(g: &mut Graph<N, E, G>, layering: &[Vec<String>])
-where
-    N: Default + OrderNodeLabel + 'static,
-    E: Default + 'static,
-    G: Default,
-{
-    for layer in layering {
-        for (i, v) in layer.iter().enumerate() {
-            if let Some(node) = g.node_mut(v) {
-                node.set_order(i);
-            }
-        }
-    }
-}
-
 fn sweep<N, E, G>(
     g: &mut Graph<N, E, G>,
     ranks: &[i32],
@@ -486,6 +482,22 @@ where
     build_layer_matrix_ix_controlled(g, max_rank, work_control)
 }
 
+fn charge_layer_matrix_planning<N, E, G>(
+    g: &Graph<N, E, G>,
+    rank_slots: usize,
+    work_control: &mut dyn WorkControl,
+) -> Result<(), WorkError>
+where
+    N: Default + 'static,
+    E: Default + 'static,
+    G: Default,
+{
+    work_control.charge(checked_add(
+        checked_mul(rank_slots, 2)?,
+        checked_add(g.node_count(), g.node_order_slot_count())?,
+    )?)
+}
+
 pub(crate) fn build_layer_matrix_ix_controlled<N, E, G>(
     g: &Graph<N, E, G>,
     max_rank: i32,
@@ -497,11 +509,7 @@ where
     G: Default,
 {
     let rank_slots = checked_layer_count((i64::from(max_rank) + 1).max(0))?;
-    let planning_work = checked_add(
-        checked_mul(rank_slots, 2)?,
-        checked_add(g.node_count(), g.node_order_slot_count())?,
-    )?;
-    work_control.charge(planning_work)?;
+    charge_layer_matrix_planning(g, rank_slots, work_control)?;
 
     let mut layer_slots = try_vec_with_capacity(rank_slots)?;
     layer_slots.resize(rank_slots, 0usize);
@@ -691,6 +699,46 @@ mod tests {
                 semantic.node(&id).unwrap().order,
                 captured.node(&id).unwrap().order
             );
+        }
+    }
+
+    #[test]
+    fn captured_single_node_layers_match_rebuilt_layers_and_work() {
+        for first_rank in [-1, 0] {
+            let make_graph = || {
+                let mut graph = sparse_ranked_chain(3);
+                for (id, rank) in [("n0", first_rank), ("n1", 2), ("n2", 4)] {
+                    graph.node_mut(id).unwrap().rank = Some(rank);
+                }
+                graph
+            };
+            let mut graph = make_graph();
+            let mut rebuilt = make_graph();
+            let mut reused_work = RecordingWorkControl {
+                max: usize::MAX,
+                ..Default::default()
+            };
+            let mut rebuilt_work = RecordingWorkControl {
+                max: usize::MAX,
+                ..Default::default()
+            };
+            let layering = order_with_layering_controlled(
+                &mut graph,
+                OrderOptions::default(),
+                &mut reused_work,
+            )
+            .unwrap();
+            let expected = order_with_layering_controlled(
+                &mut rebuilt,
+                OrderOptions {
+                    disable_optimal_order_heuristic: true,
+                },
+                &mut rebuilt_work,
+            )
+            .unwrap();
+
+            assert_eq!(layering, expected);
+            assert_eq!(reused_work.used, rebuilt_work.used);
         }
     }
 

@@ -3,7 +3,7 @@
 //! This mirrors Dagre's `nesting-graph.js`: it creates a synthetic root, adds border nodes for
 //! clusters, and injects nesting edges so the ranker sees a connected graph.
 
-use crate::graphlib::{EdgeIx, Graph};
+use crate::graphlib::{EdgeIx, Graph, NodeIx};
 use crate::work::{checked_add, checked_mul, checked_unparented_leaf_parent_batch_work};
 use crate::{DummyKind, EdgeLabel, GraphLabel, NodeLabel};
 use crate::{NoopWorkControl, WorkControl, WorkError};
@@ -54,18 +54,18 @@ fn add_dummy_node(
     dummy: DummyKind,
     mut label: NodeLabel,
     name: &'static str,
-) -> Result<String, WorkError> {
+) -> Result<(NodeIx, String), WorkError> {
     let id = ids.unique_id(g, name)?;
     label.dummy = Some(dummy);
-    g.set_node(id.clone(), label);
-    Ok(id)
+    let node_ix = g.set_node_ref_ix(&id, label);
+    Ok((node_ix, id))
 }
 
 fn add_border_node(
     g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>,
     ids: &mut DummyNodeIdGen,
     prefix: &'static str,
-) -> Result<String, WorkError> {
+) -> Result<(NodeIx, String), WorkError> {
     add_dummy_node(
         g,
         ids,
@@ -81,49 +81,47 @@ fn add_border_node(
 
 fn tree_depths(
     g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
-) -> Result<FxHashMap<String, usize>, WorkError> {
-    let mut out: FxHashMap<String, usize> = FxHashMap::default();
-    let mut stack: Vec<(String, usize)> = g
-        .children_root()
-        .into_iter()
-        .rev()
-        .map(|v| (v.to_string(), 1))
-        .collect();
+) -> Result<FxHashMap<NodeIx, usize>, WorkError> {
+    let mut depths = FxHashMap::default();
+    let mut stack: Vec<_> = g.child_slots(None).map(|node| (node, 1)).collect();
+    stack.reverse();
 
-    while let Some((v, depth)) = stack.pop() {
-        out.insert(v.clone(), depth);
-        let children: Vec<String> = g.children_iter(&v).map(|s| s.to_string()).collect();
-        for child in children.into_iter().rev() {
+    while let Some((node, depth)) = stack.pop() {
+        depths.insert(node, depth);
+        let first_child = stack.len();
+        for child in g.child_slots(Some(node)) {
             stack.push((child, checked_add(depth, 1)?));
         }
+        stack[first_child..].reverse();
     }
 
-    Ok(out)
+    Ok(depths)
 }
 
 enum NestingDfsFrame {
-    Enter(String),
+    Enter(NodeIx),
     LinkChild {
-        parent: String,
-        top: String,
-        bottom: String,
-        child: String,
+        parent: NodeIx,
+        top: NodeIx,
+        bottom: NodeIx,
+        child: NodeIx,
     },
     LinkRoot {
-        node: String,
-        top: String,
+        node: NodeIx,
+        top: NodeIx,
     },
 }
 
 fn add_root_leaf_edge(
     g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>,
     ctx: &NestingDfsCtx<'_>,
-    v: &str,
+    node: NodeIx,
 ) {
-    if v != ctx.root {
-        g.set_edge_with_label(
+    if node != ctx.root {
+        g.set_edge_by_ix(
             ctx.root,
-            v,
+            node,
+            None,
             EdgeLabel {
                 weight: 0.0,
                 minlen: ctx.node_sep,
@@ -136,32 +134,35 @@ fn add_root_leaf_edge(
 fn add_child_nesting_edges(
     g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>,
     ctx: &NestingDfsCtx<'_>,
-    parent: &str,
-    top: &str,
-    bottom: &str,
-    child: &str,
+    parent: NodeIx,
+    top: NodeIx,
+    bottom: NodeIx,
+    child: NodeIx,
 ) -> Result<(), WorkError> {
-    let borders = g.node(child).and_then(|node| node.compound.as_deref());
+    let child_id = g.node_id_by_ix(child).expect("live nesting child");
+    let borders = g
+        .node_label_by_ix(child)
+        .and_then(|node| node.compound.as_deref());
     let child_top = borders.and_then(|borders| borders.border_top.as_deref());
     let child_bottom = borders
         .and_then(|borders| borders.border_bottom.as_deref())
-        .unwrap_or(child)
+        .unwrap_or(child_id)
         .to_string();
     let this_weight = if child_top.is_some() {
         ctx.weight
     } else {
         2.0 * ctx.weight
     };
-    let child_top = child_top.unwrap_or(child).to_string();
+    let child_top = child_top.unwrap_or(child_id).to_string();
     let minlen = if child_top != child_bottom {
         1usize
     } else {
-        let dv = ctx.depths.get(parent).copied().unwrap_or(1);
+        let dv = ctx.depths.get(&parent).copied().unwrap_or(1);
         checked_add(ctx.height.saturating_sub(dv), 1)?
     };
 
     g.set_edge_with_label(
-        top.to_string(),
+        g.node_id_by_ix(top).expect("live top border").to_owned(),
         child_top,
         EdgeLabel {
             weight: this_weight,
@@ -172,7 +173,9 @@ fn add_child_nesting_edges(
     );
     g.set_edge_with_label(
         child_bottom,
-        bottom.to_string(),
+        g.node_id_by_ix(bottom)
+            .expect("live bottom border")
+            .to_owned(),
         EdgeLabel {
             weight: this_weight,
             minlen,
@@ -186,14 +189,15 @@ fn add_child_nesting_edges(
 fn add_root_cluster_edge(
     g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>,
     ctx: &NestingDfsCtx<'_>,
-    v: &str,
-    top: &str,
+    node: NodeIx,
+    top: NodeIx,
 ) -> Result<(), WorkError> {
-    if g.parent(v).is_none() {
-        let dv = ctx.depths.get(v).copied().unwrap_or(1);
-        g.set_edge_with_label(
+    if g.parent_by_ix(node).is_none() {
+        let dv = ctx.depths.get(&node).copied().unwrap_or(1);
+        g.set_edge_by_ix(
             ctx.root,
             top,
+            None,
             EdgeLabel {
                 weight: 0.0,
                 minlen: checked_add(ctx.height, dv)?,
@@ -210,71 +214,60 @@ fn nesting_dfs(
     ctx: &NestingDfsCtx<'_>,
     ids: &mut DummyNodeIdGen,
     parent_assignments: &mut Vec<(usize, usize)>,
-    root_child: String,
 ) -> Result<(), WorkError> {
-    let mut stack = vec![NestingDfsFrame::Enter(root_child)];
+    let mut stack: Vec<_> = g.child_slots(None).map(NestingDfsFrame::Enter).collect();
+    stack.reverse();
 
     while let Some(frame) = stack.pop() {
         match frame {
-            NestingDfsFrame::Enter(v) => {
-                let children: Vec<String> = g.children_iter(&v).map(|s| s.to_string()).collect();
-                if children.is_empty() {
-                    add_root_leaf_edge(g, ctx, &v);
+            NestingDfsFrame::Enter(node) => {
+                if g.child_count_by_ix(node) == 0 {
+                    add_root_leaf_edge(g, ctx, node);
                     continue;
                 }
 
-                let top = add_border_node(g, ids, "_bt")?;
-                let bottom = add_border_node(g, ids, "_bb")?;
-                let parent_ix = g
-                    .node_ix(&v)
-                    .expect("the nesting parent must remain live while adding borders");
-                let top_ix = g
-                    .node_ix(&top)
-                    .expect("a freshly inserted top border must have a node index");
-                let bottom_ix = g
-                    .node_ix(&bottom)
-                    .expect("a freshly inserted bottom border must have a node index");
-                parent_assignments.push((top_ix, parent_ix));
-                parent_assignments.push((bottom_ix, parent_ix));
+                let (top, top_id) = add_border_node(g, ids, "_bt")?;
+                let (bottom, bottom_id) = add_border_node(g, ids, "_bb")?;
+                parent_assignments.push((top, node));
+                parent_assignments.push((bottom, node));
 
-                if let Some(lbl) = g.node_mut(&v) {
+                if let Some(lbl) = g.node_label_mut_by_ix(node) {
                     let compound = lbl.compound_mut();
-                    compound.border_top = Some(top.clone());
-                    compound.border_bottom = Some(bottom.clone());
+                    compound.border_top = Some(top_id);
+                    compound.border_bottom = Some(bottom_id);
                 }
 
-                stack.push(NestingDfsFrame::LinkRoot {
-                    node: v.clone(),
-                    top: top.clone(),
-                });
-                for child in children.into_iter().rev() {
-                    stack.push(NestingDfsFrame::LinkChild {
-                        parent: v.clone(),
-                        top: top.clone(),
-                        bottom: bottom.clone(),
-                        child: child.clone(),
-                    });
+                stack.push(NestingDfsFrame::LinkRoot { node, top });
+                let first_child = stack.len();
+                for child in g.child_slots(Some(node)) {
                     stack.push(NestingDfsFrame::Enter(child));
+                    stack.push(NestingDfsFrame::LinkChild {
+                        parent: node,
+                        top,
+                        bottom,
+                        child,
+                    });
                 }
+                stack[first_child..].reverse();
             }
             NestingDfsFrame::LinkChild {
                 parent,
                 top,
                 bottom,
                 child,
-            } => add_child_nesting_edges(g, ctx, &parent, &top, &bottom, &child)?,
-            NestingDfsFrame::LinkRoot { node, top } => add_root_cluster_edge(g, ctx, &node, &top)?,
+            } => add_child_nesting_edges(g, ctx, parent, top, bottom, child)?,
+            NestingDfsFrame::LinkRoot { node, top } => add_root_cluster_edge(g, ctx, node, top)?,
         }
     }
     Ok(())
 }
 
 struct NestingDfsCtx<'a> {
-    root: &'a str,
+    root: NodeIx,
     node_sep: usize,
     weight: f64,
     height: usize,
-    depths: &'a FxHashMap<String, usize>,
+    depths: &'a FxHashMap<NodeIx, usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -382,7 +375,7 @@ pub(crate) fn run_controlled(
     let (scaled_minlen, weight) = checked_scaled_minlen_and_weight_plan(g, node_sep)?;
 
     let mut ids = DummyNodeIdGen::default();
-    let root = add_dummy_node(
+    let (root, root_id) = add_dummy_node(
         g,
         &mut ids,
         DummyKind::NestingRoot,
@@ -391,9 +384,7 @@ pub(crate) fn run_controlled(
         },
         "_root",
     )?;
-    if let Some(gl) = g.graph_mut().nesting_root.replace(root.clone()) {
-        let _ = gl;
-    }
+    g.graph_mut().nesting_root = Some(root_id);
     for (ix, minlen) in scaled_minlen {
         if let Some(edge) = g.edge_label_mut_by_ix(ix) {
             edge.minlen = minlen;
@@ -401,22 +392,15 @@ pub(crate) fn run_controlled(
     }
 
     let ctx = NestingDfsCtx {
-        root: &root,
+        root,
         node_sep,
         weight,
         height,
         depths: &depths,
     };
 
-    let children = g
-        .children_root()
-        .into_iter()
-        .map(|s| s.to_string())
-        .collect::<Vec<_>>();
     let mut parent_assignments = Vec::with_capacity(work_plan.border_parent_assignment_count);
-    for child in children {
-        nesting_dfs(g, &ctx, &mut ids, &mut parent_assignments, child)?;
-    }
+    nesting_dfs(g, &ctx, &mut ids, &mut parent_assignments)?;
     debug_assert_eq!(
         parent_assignments.len(),
         work_plan.border_parent_assignment_count
@@ -432,64 +416,54 @@ pub(crate) fn run_controlled(
     // Our upstream parity tests include cases where the input graph is not fully connected
     // by the nesting edges alone (e.g. edges incident on cluster nodes). Connect any
     // remaining components through the nesting root so network-simplex does not panic.
-    let comps = components(g);
-    if comps.len() > 1 {
-        for comp in comps {
-            if comp.iter().any(|v| v == &root) {
-                continue;
-            }
-            let Some(v) = comp.first() else {
-                continue;
-            };
-            if v == &root {
-                continue;
-            }
-            if g.edge(&root, v, None).is_some() {
-                continue;
-            }
-            g.set_edge_with_label(
-                root.clone(),
-                v.clone(),
-                EdgeLabel {
-                    weight: 0.0,
-                    // Match Dagre's nesting graph behavior: connect components through the
-                    // nesting root using the same `nodeSep`-scaled minlen so rank constraints
-                    // remain consistent with compound graphs.
-                    minlen: node_sep.max(1),
-                    nesting_edge: true,
-                    ..Default::default()
-                },
-            );
-        }
+    for representative in components_outside_root(g, root) {
+        g.set_edge_by_ix(
+            root,
+            representative,
+            None,
+            EdgeLabel {
+                weight: 0.0,
+                minlen: node_sep.max(1),
+                nesting_edge: true,
+                ..Default::default()
+            },
+        );
     }
     Ok(())
 }
 
-fn components(g: &Graph<NodeLabel, EdgeLabel, GraphLabel>) -> Vec<Vec<String>> {
+fn components_outside_root(
+    g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
+    root: NodeIx,
+) -> Vec<NodeIx> {
     let mut seen = FxHashSet::default();
-    let mut out = Vec::new();
-    for start in g.node_ids() {
-        if !seen.insert(start.clone()) {
+    let mut representatives = Vec::new();
+    let mut queue = VecDeque::new();
+    for start in g.node_indices_in_object_key_order() {
+        if !seen.insert(start) {
             continue;
         }
-        let mut component = Vec::new();
-        let mut queue = VecDeque::from([start]);
+        let mut contains_root = false;
+        queue.push_back(start);
         while let Some(node) = queue.pop_front() {
-            component.push(node.clone());
-            for neighbor in g.successors(&node) {
-                if seen.insert(neighbor.to_string()) {
-                    queue.push_back(neighbor.to_string());
+            contains_root |= node == root;
+            let mut visit = |neighbor| {
+                if seen.insert(neighbor) {
+                    queue.push_back(neighbor);
                 }
-            }
-            for neighbor in g.predecessors(&node) {
-                if seen.insert(neighbor.to_string()) {
-                    queue.push_back(neighbor.to_string());
-                }
+            };
+            if g.is_directed() {
+                g.for_each_pinned_successor_ix(node, &mut visit);
+                g.for_each_pinned_predecessor_ix(node, visit);
+            } else {
+                g.for_each_neighbor_ix(node, visit);
             }
         }
-        out.push(component);
+        if !contains_root {
+            representatives.push(start);
+        }
     }
-    out
+    representatives
 }
 
 pub fn cleanup(g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>) {
@@ -598,5 +572,24 @@ mod tests {
             graph.children("cluster"),
             vec!["first", "second", top, bottom]
         );
+    }
+
+    #[test]
+    fn disconnected_components_keep_their_first_object_key() {
+        let mut graph = Graph::new(GraphOptions::default());
+        for id in ["ordinary", "10", "3", "2", "1", "root"] {
+            graph.set_node(id, NodeLabel::default());
+        }
+        graph.set_edge("10", "2");
+        graph.set_edge("1", "root");
+        graph.set_edge("ordinary", "3");
+
+        let root = graph.node_ix("root").unwrap();
+        let representatives: Vec<_> = components_outside_root(&graph, root)
+            .into_iter()
+            .map(|node_ix| graph.node_id_by_ix(node_ix).unwrap())
+            .collect();
+
+        assert_eq!(representatives, ["2", "3"]);
     }
 }

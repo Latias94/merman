@@ -316,7 +316,7 @@ where
 }
 
 pub fn remove_empty_ranks(g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>) {
-    let Some(factor) = g.graph().node_rank_factor.filter(|&f| f > 0) else {
+    let Some(factor) = g.graph().node_rank_factor.filter(|&f| f > 1) else {
         return;
     };
 

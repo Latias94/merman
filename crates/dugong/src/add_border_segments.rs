@@ -68,6 +68,9 @@ pub(crate) fn add_border_segments_controlled(
     work_control.charge(g.node_order_slot_count())?;
     let work_plan = checked_border_segment_work_plan(g)?;
     work_control.charge(work_plan.execution_work_units)?;
+    if work_plan.parent_assignment_count == 0 {
+        return Ok(());
+    }
 
     let roots: Vec<String> = g
         .children_root()

@@ -47,14 +47,19 @@ fn type2_conflict_bounds(
     south_len: usize,
     north_len: isize,
     boundaries: &[Type2Boundary],
-) -> Vec<Type2Bounds> {
-    let mut bounds = vec![
+    bounds: &mut Vec<Type2Bounds>,
+) {
+    if boundaries.is_empty() {
+        bounds.clear();
+        return;
+    }
+    bounds.resize(
+        south_len,
         Type2Bounds {
             lower: -1,
             upper: north_len,
-        };
-        south_len
-    ];
+        },
+    );
 
     let mut lower = -1;
     let mut boundary_index = 0;
@@ -81,8 +86,6 @@ fn type2_conflict_bounds(
             upper = north_len.min(boundary_upper);
         }
     }
-
-    bounds
 }
 
 fn first_dummy_predecessor<'a>(
@@ -163,10 +166,12 @@ pub fn find_type2_conflicts(
         return conflicts;
     }
 
+    let mut boundaries = Vec::new();
+    let mut bounds = Vec::new();
     for i in 1..layering.len() {
         let north = &layering[i - 1];
         let south = &layering[i];
-        let mut boundaries = Vec::new();
+        boundaries.clear();
         for (south_index, v) in south.iter().enumerate() {
             let is_border = g
                 .node(v)
@@ -183,11 +188,16 @@ pub fn find_type2_conflicts(
             }
         }
 
-        let bounds = type2_conflict_bounds(south.len(), north.len() as isize, &boundaries);
-        for (v, bounds) in south.iter().zip(bounds) {
+        let north_len = north.len() as isize;
+        type2_conflict_bounds(south.len(), north_len, &boundaries, &mut bounds);
+        for (index, v) in south.iter().enumerate() {
             if g.node(v).and_then(|node| node.dummy).is_none() {
                 continue;
             }
+            let bounds = bounds.get(index).copied().unwrap_or(Type2Bounds {
+                lower: -1,
+                upper: north_len,
+            });
             g.for_each_predecessor(v, |u| {
                 let Some(u_node) = g.node(u) else {
                     return;
@@ -1087,10 +1097,12 @@ impl<'a> BkWorkspace<'a> {
     }
 
     fn find_type2_conflicts(&mut self) {
+        let mut boundaries = Vec::new();
+        let mut bounds = Vec::new();
         for layer_index in 1..self.layering.len() {
             let north_len = self.layering[layer_index - 1].len() as isize;
             let south_len = self.layering[layer_index].len();
-            let mut boundaries = Vec::new();
+            boundaries.clear();
             for south_index in 0..south_len {
                 let v = self.layering[layer_index][south_index];
                 if !self.nodes[v].is_border {
@@ -1105,12 +1117,16 @@ impl<'a> BkWorkspace<'a> {
                 });
             }
 
-            let bounds = type2_conflict_bounds(south_len, north_len, &boundaries);
-            for (index, bounds) in bounds.into_iter().enumerate() {
+            type2_conflict_bounds(south_len, north_len, &boundaries, &mut bounds);
+            for index in 0..south_len {
                 let v = self.layering[layer_index][index];
                 if !self.nodes[v].metrics.is_dummy {
                     continue;
                 }
+                let bounds = bounds.get(index).copied().unwrap_or(Type2Bounds {
+                    lower: -1,
+                    upper: north_len,
+                });
                 for predecessor_index in 0..self.predecessors[v].len() {
                     let u = self.predecessors[v][predecessor_index];
                     if self.nodes[u].metrics.is_dummy {
@@ -2324,6 +2340,7 @@ mod tests {
             Some(Some(5)),
         ];
 
+        let mut bounds = Vec::new();
         for south_len in 0..=5 {
             let combinations = STATES.len().pow(south_len as u32);
             for mut encoded in 0..combinations {
@@ -2338,11 +2355,21 @@ mod tests {
                         });
                     }
                 }
-                assert_eq!(
-                    type2_conflict_bounds(south_len, 3, &boundaries),
-                    reference_type2_bounds(south_len, 3, &boundaries),
-                    "south_len={south_len}, boundaries={boundaries:?}"
-                );
+                type2_conflict_bounds(south_len, 3, &boundaries, &mut bounds);
+                let expected = reference_type2_bounds(south_len, 3, &boundaries);
+                if boundaries.is_empty() {
+                    assert!(bounds.is_empty());
+                    assert!(expected.iter().all(|bounds| *bounds
+                        == Type2Bounds {
+                            lower: -1,
+                            upper: 3
+                        }));
+                } else {
+                    assert_eq!(
+                        bounds, expected,
+                        "south_len={south_len}, boundaries={boundaries:?}"
+                    );
+                }
             }
         }
     }
