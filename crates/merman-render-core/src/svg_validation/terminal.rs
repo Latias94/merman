@@ -1,3 +1,14 @@
+mod css_refs;
+
+use css_refs::{
+    EffectDeclaration, ElementDomView, FLAT_UNION_LIMIT, FilterTargetList,
+    MatchedStylesheetReferences, PaintInheritance, StyleReferenceDeclarations, StylesheetGroupKind,
+    StylesheetReferenceGroup, StylesheetReferenceRule, StylesheetRuleIndex, SvgStyleTag,
+    collect_filter_url_targets, collect_stylesheet_reference_rules, is_css_inherit,
+    merge_filter_target_max, parse_func_iri_fragment, parse_paint_inheritance,
+    parse_reference_declarations,
+};
+
 #[cfg(test)]
 use crate::resources::{RenderResourcePolicy, ResourceLimitId};
 use crate::svg_xml::SvgStructureMetrics;
@@ -14,6 +25,7 @@ use quick_xml::reader::NsReader;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 use svgtypes::{FuncIRI, IRI, Length, SimplePathSegment, SimplifyingPathParser};
 
 use super::SvgValidation;
@@ -146,7 +158,7 @@ impl SvgXmlVisitor for ReferenceVisitor<'_> {
         );
         references.observe_raw_attribute(name, is_unbound, is_xlink, &value);
         if usvg_consumes_attribute_namespace(namespace)? {
-            references.observe(name, &value, checkpoint)?;
+            references.observe(name, is_unbound, &value, checkpoint)?;
         }
         Ok(())
     }
@@ -376,6 +388,12 @@ fn validate_resvg_compatible_svg_after_xml_with_structure(
     let mut style_text = None::<OpenStyle>;
     let mut references = SvgReferenceFacts::default();
     let mut reference_stack = Vec::new();
+    let mut style_tags = Vec::new();
+    let mut prev_siblings = Vec::new();
+    let mut last_child_stack = vec![usize::MAX];
+    let mut style_classes = Vec::new();
+    let mut style_unbound_ids = Vec::new();
+    let mut stylesheet_rules: Vec<StylesheetReferenceRule> = Vec::new();
     let mut resource_closure = SvgResourceClosureBuilder::default();
     let mut inline_raster_sources = Vec::new();
     let mut text_content = SvgTextContentTracker::default();
@@ -416,7 +434,22 @@ fn validate_resvg_compatible_svg_after_xml_with_structure(
                 let opens_style = validated.is_style;
                 fallback_css_residual |= validated.fallback_css_residual;
                 let raster_href = validated.inline_raster_href.take();
+                let class_attr = validated.class_attr.take();
+                let unbound_id_attr = validated.unbound_id_attr.take();
+                let style_tag = validated.style_tag;
                 let index = references.append(parent, validated);
+                style_tags.push(style_tag);
+                let prev_sibling = last_child_stack
+                    .get_mut(depth)
+                    .map(|slot| std::mem::replace(slot, index))
+                    .unwrap_or(usize::MAX);
+                prev_siblings.push(prev_sibling);
+                if let Some(class_attr) = class_attr {
+                    style_classes.push((index, class_attr));
+                }
+                if let Some(unbound_id_attr) = unbound_id_attr {
+                    style_unbound_ids.push((index, unbound_id_attr));
+                }
                 if let Some(href) = raster_href {
                     inline_raster_sources.push((index, href));
                 }
@@ -430,6 +463,7 @@ fn validate_resvg_compatible_svg_after_xml_with_structure(
                     }
                 } else {
                     depth += 1;
+                    last_child_stack.push(usize::MAX);
                     if opens_style {
                         style_text = Some(OpenStyle { css: String::new() });
                     }
@@ -448,13 +482,25 @@ fn validate_resvg_compatible_svg_after_xml_with_structure(
                         ));
                     }
                     validate_style_text(&style.css, &mut checkpoint)?;
-                    resource_closure
+                    let saw_fragment = resource_closure
                         .observe_stylesheet_urls(&style.css)
                         .map_err(validation_error)?;
+                    if saw_fragment
+                        || contains_ascii_case_insensitive(&style.css, b"inherit")
+                        || contains_ascii_case_insensitive(&style.css, b"context-")
+                        || style.css.as_bytes().contains(&b'\\')
+                    {
+                        collect_stylesheet_reference_rules(
+                            &style.css,
+                            &mut stylesheet_rules,
+                            checkpoint,
+                        )?;
+                    }
                 }
                 reference_stack
                     .pop()
                     .ok_or_else(|| validation_error("an end tag has no matching reference node"))?;
+                last_child_stack.pop();
                 depth = depth
                     .checked_sub(1)
                     .ok_or_else(|| validation_error("an end tag has no matching start tag"))?;
@@ -530,6 +576,23 @@ fn validate_resvg_compatible_svg_after_xml_with_structure(
         return Err(validation_error("the SVG root is not closed"));
     }
     checkpoint()?;
+    if !stylesheet_rules.is_empty() {
+        apply_stylesheet_reference_rules(
+            &stylesheet_rules,
+            &mut references,
+            &style_tags,
+            &prev_siblings,
+            &style_classes,
+            &style_unbound_ids,
+            svg,
+            checkpoint,
+        )?;
+    }
+    drop(style_tags);
+    drop(prev_siblings);
+    drop(style_classes);
+    drop(style_unbound_ids);
+    drop(stylesheet_rules);
     let reference_plan = match analyze_svg_reference_facts_with_checkpoints::<true, _>(
         references,
         raw_structure,
@@ -631,16 +694,45 @@ fn reject_additional_root(is_root: bool, root_seen: bool, root_closed: bool) -> 
     Ok(())
 }
 
+const FLAG_CONSUMES_PAINT: u16 = 1 << 0;
+const FLAG_IS_USE: u16 = 1 << 1;
+const FLAG_CLEARS_FILL: u16 = 1 << 2;
+const FLAG_CLEARS_STROKE: u16 = 1 << 3;
+const FLAG_INHERITS_MASK: u16 = 1 << 4;
+const FLAG_INHERITS_CLIP_PATH: u16 = 1 << 5;
+const FLAG_INHERITS_FILTER: u16 = 1 << 6;
+const FLAG_USES_CONTEXT_PAINT: u16 = 1 << 7;
+const FLAG_INHERITS_FILL: u16 = 1 << 8;
+const FLAG_INHERITS_STROKE: u16 = 1 << 9;
+const FLAG_INHERITS_ANY_EFFECT: u16 =
+    FLAG_INHERITS_MASK | FLAG_INHERITS_CLIP_PATH | FLAG_INHERITS_FILTER;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReferenceElementKind {
+    Other,
+    Marker,
+    Mask,
+    ClipPath,
+    Filter,
+    Pattern,
+}
+
 struct ValidatedElement {
     fallback_css_residual: bool,
     is_svg_element: bool,
     is_style: bool,
-    is_marker: bool,
+    element_kind: ReferenceElementKind,
+    style_tag: SvgStyleTag,
+    node_flags: u16,
     may_repeat_per_element: bool,
     inline_raster_href: Option<InlineRasterHref>,
+    class_attr: Option<InlineRasterHref>,
+    unbound_id_attr: Option<InlineRasterHref>,
     local_text_reference: Option<String>,
     ids: ElementIds,
-    references: [Option<ElementReference>; 4],
+    fill_patterns: Vec<String>,
+    stroke_patterns: Vec<String>,
+    references: Vec<ElementReference>,
 }
 
 #[derive(Default)]
@@ -682,7 +774,7 @@ impl ElementIds {
 
 struct ReferenceIdentity {
     element: usize,
-    is_marker: bool,
+    kind: ReferenceElementKind,
     ids: ElementIds,
 }
 
@@ -696,33 +788,55 @@ struct SourceReference {
 #[derive(Default)]
 struct SvgReferenceFacts {
     parents: Vec<usize>,
+    node_flags: Vec<u16>,
     identities: Vec<ReferenceIdentity>,
     references: Vec<SourceReference>,
     effects: Vec<usize>,
+    has_pattern: bool,
+    has_effect_inherit: bool,
+    has_context_paint: bool,
+    pattern_fills: Vec<(usize, String)>,
+    pattern_strokes: Vec<(usize, String)>,
+    stylesheet_groups: Vec<StylesheetReferenceGroup>,
+    element_stylesheet_groups: Vec<(usize, usize)>,
 }
 
 impl SvgReferenceFacts {
     fn append(&mut self, parent: Option<usize>, element: ValidatedElement) -> usize {
         let index = self.parents.len();
         self.parents.push(parent.unwrap_or(usize::MAX));
+        self.node_flags.push(element.node_flags);
+        if element.node_flags & FLAG_INHERITS_ANY_EFFECT != 0 {
+            self.has_effect_inherit = true;
+        }
+        if element.node_flags & FLAG_USES_CONTEXT_PAINT != 0 {
+            self.has_context_paint = true;
+        }
+        if element.element_kind == ReferenceElementKind::Pattern {
+            self.has_pattern = true;
+        }
         if element.ids.parsed.is_some() || element.ids.raw_value().is_some() {
             self.identities.push(ReferenceIdentity {
                 element: index,
-                is_marker: element.is_marker,
+                kind: element.element_kind,
                 ids: element.ids,
             });
         }
-        self.references
-            .extend(
-                element
-                    .references
-                    .into_iter()
-                    .flatten()
-                    .map(|reference| SourceReference {
-                        source: index,
-                        reference,
-                    }),
-            );
+        for target in element.fill_patterns {
+            self.pattern_fills.push((index, target));
+        }
+        for target in element.stroke_patterns {
+            self.pattern_strokes.push((index, target));
+        }
+        self.references.extend(
+            element
+                .references
+                .into_iter()
+                .map(|reference| SourceReference {
+                    source: index,
+                    reference,
+                }),
+        );
         if element.may_repeat_per_element {
             self.effects.push(index);
         }
@@ -785,11 +899,41 @@ impl ReferenceDependencyGraph {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReferenceTargetKind {
     UseElement,
     ParsedElement,
     Marker,
+    Mask,
+    ClipPath,
+    Filter,
+    Pattern,
+}
+
+impl ReferenceTargetKind {
+    fn parsed_slot(self) -> usize {
+        match self {
+            Self::ParsedElement => 0,
+            Self::Marker => 1,
+            Self::Mask => 2,
+            Self::ClipPath => 3,
+            Self::Filter => 4,
+            Self::Pattern => 5,
+            Self::UseElement => unreachable!("use targets resolve in the raw ID domain"),
+        }
+    }
+
+    fn matches(self, kind: ReferenceElementKind) -> bool {
+        match self {
+            Self::ParsedElement => true,
+            Self::Marker => kind == ReferenceElementKind::Marker,
+            Self::Mask => kind == ReferenceElementKind::Mask,
+            Self::ClipPath => kind == ReferenceElementKind::ClipPath,
+            Self::Filter => kind == ReferenceElementKind::Filter,
+            Self::Pattern => kind == ReferenceElementKind::Pattern,
+            Self::UseElement => true,
+        }
+    }
 }
 
 struct ElementReference {
@@ -838,6 +982,8 @@ fn validate_element_after_xml(
     let mut root_height_seen = false;
     let mut fallback_css_residual = false;
     let mut inline_text_path = None;
+    let mut class_attr = None;
+    let mut unbound_id_attr = None;
     let is_anchor = element_name.eq_ignore_ascii_case("a");
     // The caller already validated this immutable element, including lexical and expanded
     // attribute-name uniqueness. Keep parsing and all target checks without rebuilding that set.
@@ -869,6 +1015,12 @@ fn validate_element_after_xml(
             is_xlink_attribute,
             &value,
         );
+        if is_unbound_attribute && local_name.as_ref() == "class" && class_attr.is_none() {
+            class_attr = Some(InlineRasterHref::new(source, &value));
+        }
+        if is_unbound_attribute && local_name.as_ref() == "id" && unbound_id_attr.is_none() {
+            unbound_id_attr = Some(InlineRasterHref::new(source, &value));
+        }
         if !consumes_namespace? {
             continue;
         }
@@ -937,7 +1089,7 @@ fn validate_element_after_xml(
                 .observe_inline_css_urls(&value)
                 .map_err(validation_error)?;
         }
-        reference_attributes.observe(semantic_name, &value, checkpoint)?;
+        reference_attributes.observe(semantic_name, is_unbound_attribute, &value, checkpoint)?;
         if semantic_name == "src" || (semantic_name == "href" && !is_svg_element && !is_anchor) {
             observe_terminal_resource_url(resource_closure, &value);
         }
@@ -968,6 +1120,8 @@ fn validate_element_after_xml(
     let mut validated = reference_attributes.finish();
     validated.fallback_css_residual = fallback_css_residual;
     validated.inline_raster_href = inline_raster_href;
+    validated.class_attr = class_attr;
+    validated.unbound_id_attr = unbound_id_attr;
     if let Some(id) = &validated.ids.parsed {
         resource_closure.observe_parsed_fragment_id(id);
     }
@@ -979,7 +1133,7 @@ fn validate_element_after_xml(
     }
     // Raw links use the effective href. Presentation resources resolve against parsed IDs,
     // which may differ from the first local-name XML ID.
-    for reference in validated.references.iter().flatten() {
+    for reference in &validated.references {
         if matches!(reference.target_kind, ReferenceTargetKind::UseElement) {
             resource_closure.observe_raw_use_fragment_reference(&reference.target);
         }
@@ -1004,6 +1158,18 @@ struct ReferenceAttributes<'a> {
     marker_end: Option<String>,
     marker_end_seen: bool,
     marker_error: Option<Error>,
+    attr_mask: Option<EffectDeclaration<Option<String>>>,
+    attr_mask_seen: bool,
+    attr_clip_path: Option<EffectDeclaration<Option<String>>>,
+    attr_clip_path_seen: bool,
+    attr_filter: Option<EffectDeclaration<FilterTargetList>>,
+    attr_filter_seen: bool,
+    attr_fill: PaintInheritance,
+    attr_fill_seen: bool,
+    attr_stroke: PaintInheritance,
+    attr_stroke_seen: bool,
+    style_seen: bool,
+    style_decls: StyleReferenceDeclarations,
 }
 
 impl<'a> ReferenceAttributes<'a> {
@@ -1022,6 +1188,18 @@ impl<'a> ReferenceAttributes<'a> {
             marker_end: None,
             marker_end_seen: false,
             marker_error: None,
+            attr_mask: None,
+            attr_mask_seen: false,
+            attr_clip_path: None,
+            attr_clip_path_seen: false,
+            attr_filter: None,
+            attr_filter_seen: false,
+            attr_fill: PaintInheritance::Absent,
+            attr_fill_seen: false,
+            attr_stroke: PaintInheritance::Absent,
+            attr_stroke_seen: false,
+            style_seen: false,
+            style_decls: StyleReferenceDeclarations::default(),
         }
     }
 
@@ -1057,6 +1235,7 @@ impl<'a> ReferenceAttributes<'a> {
     fn observe(
         &mut self,
         semantic_name: &str,
+        is_unbound: bool,
         value: &str,
         checkpoint: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
@@ -1072,6 +1251,42 @@ impl<'a> ReferenceAttributes<'a> {
             }
             "marker-start" | "marker-mid" | "marker-end" => {
                 self.observe_marker(semantic_name, value, checkpoint)?;
+            }
+            "mask" if self.is_svg_element && !self.attr_mask_seen => {
+                self.attr_mask_seen = true;
+                self.attr_mask = Some(if is_css_inherit(value) {
+                    EffectDeclaration::Inherit
+                } else {
+                    EffectDeclaration::Value(parse_func_iri_fragment(value))
+                });
+            }
+            "clip-path" if self.is_svg_element && !self.attr_clip_path_seen => {
+                self.attr_clip_path_seen = true;
+                self.attr_clip_path = Some(if is_css_inherit(value) {
+                    EffectDeclaration::Inherit
+                } else {
+                    EffectDeclaration::Value(parse_func_iri_fragment(value))
+                });
+            }
+            "filter" if self.is_svg_element && !self.attr_filter_seen => {
+                self.attr_filter_seen = true;
+                self.attr_filter = Some(if is_css_inherit(value) {
+                    EffectDeclaration::Inherit
+                } else {
+                    EffectDeclaration::Value(collect_filter_url_targets(value, checkpoint)?)
+                });
+            }
+            "fill" if self.is_svg_element && !self.attr_fill_seen => {
+                self.attr_fill_seen = true;
+                self.attr_fill = parse_paint_inheritance(value);
+            }
+            "stroke" if self.is_svg_element && !self.attr_stroke_seen => {
+                self.attr_stroke_seen = true;
+                self.attr_stroke = parse_paint_inheritance(value);
+            }
+            "style" if self.is_svg_element && is_unbound && !self.style_seen => {
+                self.style_seen = true;
+                parse_reference_declarations(value, &mut self.style_decls, checkpoint)?;
             }
             _ => {}
         }
@@ -1138,51 +1353,246 @@ impl<'a> ReferenceAttributes<'a> {
         } else {
             None
         };
+        let is_use = self.is_svg_element && self.element_name.eq_ignore_ascii_case("use");
         let target_kind = if self.element_name.eq_ignore_ascii_case("use") {
             Some(ReferenceTargetKind::UseElement)
         } else if self.element_name.eq_ignore_ascii_case("feImage") {
             Some(ReferenceTargetKind::ParsedElement)
+        } else if self.is_svg_element && self.element_name == "pattern" {
+            Some(ReferenceTargetKind::Pattern)
+        } else if self.is_svg_element && self.element_name == "filter" {
+            Some(ReferenceTargetKind::Filter)
         } else {
             None
         };
-        let expansion = target_kind
-            .zip(target)
-            .map(|(target_kind, target)| ElementReference {
+        let mut references = Vec::new();
+        if let Some((target_kind, target)) = target_kind.zip(target) {
+            references.push(ElementReference {
                 target: target.to_owned(),
                 multiplicity: 1,
                 target_kind,
             });
-        let marker = |target, multiplicity| ElementReference {
-            target,
-            multiplicity,
-            target_kind: ReferenceTargetKind::Marker,
+        }
+        if let Some(target) = self.marker_start {
+            references.push(ElementReference {
+                target,
+                multiplicity: 1,
+                target_kind: ReferenceTargetKind::Marker,
+            });
+        }
+        if let Some(target) = self.marker_mid {
+            references.push(ElementReference {
+                target,
+                multiplicity: marker_mid_instance_upper_bound(
+                    self.element_name,
+                    self.geometry_source_len.unwrap_or(0),
+                ),
+                target_kind: ReferenceTargetKind::Marker,
+            });
+        }
+        if let Some(target) = self.marker_end {
+            references.push(ElementReference {
+                target,
+                multiplicity: 1,
+                target_kind: ReferenceTargetKind::Marker,
+            });
+        }
+        // Conservative union of presentation attributes and inline `style` declarations so
+        // casing or precedence differentials cannot erase an active reference or `inherit`.
+        let mut node_flags = 0u16;
+        let mut masks = self.style_decls.masks;
+        match self.attr_mask {
+            Some(EffectDeclaration::Value(Some(target))) => {
+                if !masks.contains(&target) {
+                    masks.push(target);
+                }
+            }
+            Some(EffectDeclaration::Inherit) => {
+                node_flags |= FLAG_INHERITS_MASK;
+            }
+            _ => {}
+        }
+        if self.style_decls.inherits_mask {
+            node_flags |= FLAG_INHERITS_MASK;
+        }
+        for target in masks {
+            references.push(ElementReference {
+                target,
+                multiplicity: 1,
+                target_kind: ReferenceTargetKind::Mask,
+            });
+        }
+
+        let mut clip_paths = self.style_decls.clip_paths;
+        match self.attr_clip_path {
+            Some(EffectDeclaration::Value(Some(target))) => {
+                if !clip_paths.contains(&target) {
+                    clip_paths.push(target);
+                }
+            }
+            Some(EffectDeclaration::Inherit) => {
+                node_flags |= FLAG_INHERITS_CLIP_PATH;
+            }
+            _ => {}
+        }
+        if self.style_decls.inherits_clip_path {
+            node_flags |= FLAG_INHERITS_CLIP_PATH;
+        }
+        for target in clip_paths {
+            references.push(ElementReference {
+                target,
+                multiplicity: 1,
+                target_kind: ReferenceTargetKind::ClipPath,
+            });
+        }
+
+        let mut filter_targets = self.style_decls.filters;
+        let mut filter_index = None;
+        match self.attr_filter {
+            Some(EffectDeclaration::Value(targets)) => {
+                for (target, multiplicity) in targets {
+                    merge_filter_target_max(
+                        &mut filter_targets,
+                        &mut filter_index,
+                        &target,
+                        multiplicity,
+                    );
+                }
+            }
+            Some(EffectDeclaration::Inherit) => {
+                node_flags |= FLAG_INHERITS_FILTER;
+            }
+            None => {}
+        }
+        if self.style_decls.inherits_filter {
+            node_flags |= FLAG_INHERITS_FILTER;
+        }
+        for (target, multiplicity) in filter_targets {
+            references.push(ElementReference {
+                target,
+                multiplicity,
+                target_kind: ReferenceTargetKind::Filter,
+            });
+        }
+
+        if self.is_svg_element && is_paint_consuming_svg_element(self.element_name) {
+            node_flags |= FLAG_CONSUMES_PAINT;
+        }
+        if is_use {
+            node_flags |= FLAG_IS_USE;
+        }
+        if self.style_decls.uses_context_paint
+            || matches!(self.attr_fill, PaintInheritance::ContextPaint)
+            || matches!(self.attr_stroke, PaintInheritance::ContextPaint)
+        {
+            node_flags |= FLAG_USES_CONTEXT_PAINT;
+        }
+
+        let mut fill_patterns = self.style_decls.fill_patterns;
+        let mut inherits_fill = self.style_decls.inherits_fill;
+        let mut xml_shadows_fill = false;
+        match self.attr_fill {
+            PaintInheritance::Pattern(target) => {
+                xml_shadows_fill = true;
+                if !fill_patterns.contains(&target) {
+                    fill_patterns.push(target);
+                }
+            }
+            PaintInheritance::Inherit => inherits_fill = true,
+            PaintInheritance::Cleared => xml_shadows_fill = true,
+            PaintInheritance::ContextPaint | PaintInheritance::Absent => {}
+        }
+        if inherits_fill {
+            node_flags |= FLAG_INHERITS_FILL;
+        }
+        // Only an explicit XML presentation attribute (`fill="red"`, `fill="none"`,
+        // `fill="url(#...)"`, etc.) unconditionally shadows ancestor `fill` inheritance in
+        // `usvg`. Inline `style="..."` is never allowed to set `FLAG_CLEARS_FILL` so CSS
+        // escape, comment, or error-recovery differentials cannot hide ancestor patterns.
+        if xml_shadows_fill && !inherits_fill && (node_flags & FLAG_USES_CONTEXT_PAINT == 0) {
+            node_flags |= FLAG_CLEARS_FILL;
+        }
+
+        let mut stroke_patterns = self.style_decls.stroke_patterns;
+        let mut inherits_stroke = self.style_decls.inherits_stroke;
+        let mut xml_shadows_stroke = false;
+        match self.attr_stroke {
+            PaintInheritance::Pattern(target) => {
+                xml_shadows_stroke = true;
+                if !stroke_patterns.contains(&target) {
+                    stroke_patterns.push(target);
+                }
+            }
+            PaintInheritance::Inherit => inherits_stroke = true,
+            PaintInheritance::Cleared => xml_shadows_stroke = true,
+            PaintInheritance::ContextPaint | PaintInheritance::Absent => {}
+        }
+        if inherits_stroke {
+            node_flags |= FLAG_INHERITS_STROKE;
+        }
+        if xml_shadows_stroke && !inherits_stroke && (node_flags & FLAG_USES_CONTEXT_PAINT == 0) {
+            node_flags |= FLAG_CLEARS_STROKE;
+        }
+
+        let element_kind = if !self.is_svg_element {
+            ReferenceElementKind::Other
+        } else if self.element_name.eq_ignore_ascii_case("marker") {
+            ReferenceElementKind::Marker
+        } else {
+            match self.element_name {
+                "mask" => ReferenceElementKind::Mask,
+                "clipPath" => ReferenceElementKind::ClipPath,
+                "filter" => ReferenceElementKind::Filter,
+                "pattern" => ReferenceElementKind::Pattern,
+                _ => ReferenceElementKind::Other,
+            }
         };
+
         ValidatedElement {
             fallback_css_residual: false,
             is_svg_element: self.is_svg_element,
             is_style: self.is_svg_element && self.element_name.eq_ignore_ascii_case("style"),
-            is_marker: self.is_svg_element && self.element_name.eq_ignore_ascii_case("marker"),
+            element_kind,
+            style_tag: SvgStyleTag::from_local_name(self.element_name, self.is_svg_element),
+            node_flags,
             may_repeat_per_element: self.is_svg_element
                 && matches!(self.element_name, "filter" | "mask" | "clipPath"),
             inline_raster_href: None,
+            class_attr: None,
+            unbound_id_attr: None,
             local_text_reference,
             ids: self.ids,
-            references: [
-                expansion,
-                self.marker_start.map(|target| marker(target, 1)),
-                self.marker_mid.map(|target| {
-                    marker(
-                        target,
-                        marker_mid_instance_upper_bound(
-                            self.element_name,
-                            self.geometry_source_len.unwrap_or(0),
-                        ),
-                    )
-                }),
-                self.marker_end.map(|target| marker(target, 1)),
-            ],
+            fill_patterns,
+            stroke_patterns,
+            references,
         }
     }
+}
+
+fn contains_ascii_case_insensitive(haystack: &str, needle: &[u8]) -> bool {
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
+fn is_paint_consuming_svg_element(element_name: &str) -> bool {
+    matches!(
+        element_name,
+        "path"
+            | "line"
+            | "polyline"
+            | "polygon"
+            | "rect"
+            | "circle"
+            | "ellipse"
+            | "text"
+            | "tspan"
+            | "textPath"
+            | "tref"
+            | "a"
+            | "use"
+    )
 }
 
 fn is_url_function_attribute(name: &str) -> bool {
@@ -1422,6 +1832,76 @@ impl SvgReferenceAnalysis {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal stylesheet rule application passes borrowed element slices from the single XML walk"
+)]
+fn apply_stylesheet_reference_rules(
+    rules: &[StylesheetReferenceRule],
+    facts: &mut SvgReferenceFacts,
+    tags: &[SvgStyleTag],
+    prev_siblings: &[usize],
+    style_classes: &[(usize, InlineRasterHref)],
+    style_unbound_ids: &[(usize, InlineRasterHref)],
+    svg: &str,
+    checkpoint: &mut dyn FnMut() -> Result<()>,
+) -> Result<()> {
+    let real_nodes = facts.parents.len();
+    let mut ids: Vec<Option<&str>> = vec![None; real_nodes];
+    for (iteration, (element, slice)) in style_unbound_ids.iter().enumerate() {
+        checkpoint_loop(iteration, checkpoint)?;
+        ids[*element] = Some(slice.as_str(svg));
+    }
+    let mut classes: Vec<Option<&str>> = vec![None; real_nodes];
+    for (iteration, (element, slice)) in style_classes.iter().enumerate() {
+        checkpoint_loop(iteration, checkpoint)?;
+        classes[*element] = Some(slice.as_str(svg));
+    }
+
+    let dom = ElementDomView {
+        parents: &facts.parents,
+        prev_siblings,
+        tags,
+        ids: &ids,
+        classes: &classes,
+    };
+    let index = StylesheetRuleIndex::build(rules, checkpoint)?;
+    let (groups, element_groups) = index.match_all_elements(real_nodes, &dom, checkpoint)?;
+
+    for (iteration, &(elem, group_id)) in element_groups.iter().enumerate() {
+        checkpoint_loop(iteration, checkpoint)?;
+        let matched = &groups[group_id].flags;
+        if matched.inherits_mask {
+            facts.node_flags[elem] |= FLAG_INHERITS_MASK;
+            facts.has_effect_inherit = true;
+        }
+        if matched.inherits_clip_path {
+            facts.node_flags[elem] |= FLAG_INHERITS_CLIP_PATH;
+            facts.has_effect_inherit = true;
+        }
+        if matched.inherits_filter {
+            facts.node_flags[elem] |= FLAG_INHERITS_FILTER;
+            facts.has_effect_inherit = true;
+        }
+        if matched.inherits_fill {
+            facts.node_flags[elem] |= FLAG_INHERITS_FILL;
+            facts.node_flags[elem] &= !FLAG_CLEARS_FILL;
+        }
+        if matched.inherits_stroke {
+            facts.node_flags[elem] |= FLAG_INHERITS_STROKE;
+            facts.node_flags[elem] &= !FLAG_CLEARS_STROKE;
+        }
+        if matched.uses_context_paint {
+            facts.node_flags[elem] |= FLAG_USES_CONTEXT_PAINT;
+            facts.node_flags[elem] &= !(FLAG_CLEARS_FILL | FLAG_CLEARS_STROKE);
+            facts.has_context_paint = true;
+        }
+    }
+    facts.stylesheet_groups = groups;
+    facts.element_stylesheet_groups = element_groups;
+    Ok(())
+}
+
 fn analyze_svg_reference_facts_with_checkpoints<const DETAILED: bool, E>(
     facts: SvgReferenceFacts,
     structure: SvgStructureMetrics,
@@ -1429,7 +1909,13 @@ fn analyze_svg_reference_facts_with_checkpoints<const DETAILED: bool, E>(
 ) -> ReferencePlanningResult<SvgReferenceAnalysis, E> {
     checkpoint().map_err(ReferencePlanningError::Checkpoint)?;
     debug_assert_eq!(facts.parents.len(), structure.elements);
-    if facts.references.is_empty() && facts.effects.is_empty() {
+    let has_active_pattern_paint =
+        facts.has_pattern && (!facts.pattern_fills.is_empty() || !facts.pattern_strokes.is_empty());
+    if facts.references.is_empty()
+        && facts.effects.is_empty()
+        && !has_active_pattern_paint
+        && facts.element_stylesheet_groups.is_empty()
+    {
         // This decision uses every actual XML reference and effect, including missing targets.
         // IDs alone cannot expand an element. No topology or identity index is materialized.
         let raw_element_occurrences = if DETAILED {
@@ -1445,31 +1931,727 @@ fn analyze_svg_reference_facts_with_checkpoints<const DETAILED: bool, E>(
             raw_element_occurrences,
         });
     }
-    let (graph, effects) = build_reference_fact_dependencies(facts, checkpoint)
+    let (graph, effects, multipliers) = build_reference_fact_dependencies(facts, checkpoint)
         .map_err(ReferencePlanningError::Checkpoint)?;
-    analyze_compact_reference_dependencies::<DETAILED, _>(&graph, &effects, checkpoint)
+    analyze_compact_reference_dependencies::<DETAILED, _>(
+        &graph,
+        &effects,
+        &multipliers,
+        checkpoint,
+    )
 }
 
 struct ParsedIdCandidates {
-    first: (usize, bool),
-    additional: Vec<(usize, bool)>,
+    first: (usize, ReferenceElementKind),
+    additional: Vec<(usize, ReferenceElementKind)>,
 }
 
 impl ParsedIdCandidates {
-    fn iter(&self) -> impl Iterator<Item = &(usize, bool)> {
+    fn iter(&self) -> impl Iterator<Item = &(usize, ReferenceElementKind)> {
         std::iter::once(&self.first).chain(&self.additional)
+    }
+}
+
+struct UsePatternMultiplier {
+    use_node: usize,
+    use_target: usize,
+    pattern_target: usize,
+}
+
+struct UseEffectMultiplier {
+    use_node: usize,
+    use_target: usize,
+    effect_target: usize,
+    multiplicity: usize,
+}
+
+struct ContextPaintMultiplier {
+    shape_node: usize,
+    marker_target: usize,
+    marker_multiplicity: usize,
+    pattern_target: usize,
+}
+
+#[derive(Default)]
+struct ExpansionMultipliers {
+    use_patterns: Vec<UsePatternMultiplier>,
+    use_effects: Vec<UseEffectMultiplier>,
+    context_paints: Vec<ContextPaintMultiplier>,
+    context_paint_nodes: Vec<bool>,
+}
+
+#[derive(Default)]
+enum ResolvedUnitEffects {
+    #[default]
+    Empty,
+    /// Small flat list (`<= FLAT_UNION_LIMIT`) supporting exact direct-attribute overlap dedup.
+    Flat {
+        targets: Vec<usize>,
+        group_node: Option<usize>,
+    },
+    /// Large (`> FLAT_UNION_LIMIT`) or composite union already interned as one graph node.
+    Node(usize),
+}
+
+impl ResolvedUnitEffects {
+    fn intern_sorted_deduped<E>(
+        targets: Vec<usize>,
+        graph: &mut ReferenceDependencyGraph,
+        checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+    ) -> std::result::Result<Self, E> {
+        if targets.is_empty() {
+            Ok(Self::Empty)
+        } else if targets.len() > FLAT_UNION_LIMIT {
+            let group_idx = append_transparent_group_unit(&targets, graph, checkpoint)?;
+            Ok(Self::Node(group_idx))
+        } else {
+            Ok(Self::Flat {
+                targets,
+                group_node: None,
+            })
+        }
+    }
+
+    fn as_single_node<E>(
+        &mut self,
+        graph: &mut ReferenceDependencyGraph,
+        checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+    ) -> std::result::Result<Option<usize>, E> {
+        match self {
+            Self::Empty => Ok(None),
+            Self::Node(node_idx) => Ok(Some(*node_idx)),
+            Self::Flat {
+                targets,
+                group_node,
+            } => {
+                if targets.len() == 1 {
+                    Ok(Some(targets[0]))
+                } else if let Some(group_idx) = *group_node {
+                    Ok(Some(group_idx))
+                } else {
+                    let group_idx = append_transparent_group_unit(targets, graph, checkpoint)?;
+                    *group_node = Some(group_idx);
+                    Ok(Some(group_idx))
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+enum ResolvedFilterEffects {
+    #[default]
+    Empty,
+    /// Small flat list (`<= FLAT_UNION_LIMIT`) supporting exact direct-attribute max-mult dedup.
+    Flat {
+        targets: Vec<(usize, usize)>,
+        group_node: Option<usize>,
+    },
+    /// Large (`> FLAT_UNION_LIMIT`) or composite union already interned as one graph node (weight 1).
+    Node(usize),
+}
+
+impl ResolvedFilterEffects {
+    fn from_merged<E>(
+        targets: Vec<(usize, usize)>,
+        graph: &mut ReferenceDependencyGraph,
+        checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+    ) -> std::result::Result<Self, E> {
+        if targets.is_empty() {
+            Ok(Self::Empty)
+        } else if targets.len() > FLAT_UNION_LIMIT {
+            let group_idx = append_transparent_group_weighted(&targets, graph, checkpoint)?;
+            Ok(Self::Node(group_idx))
+        } else {
+            Ok(Self::Flat {
+                targets,
+                group_node: None,
+            })
+        }
+    }
+
+    fn as_single_weighted_node<E>(
+        &mut self,
+        graph: &mut ReferenceDependencyGraph,
+        checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+    ) -> std::result::Result<Option<(usize, usize)>, E> {
+        match self {
+            Self::Empty => Ok(None),
+            Self::Node(node_idx) => Ok(Some((*node_idx, 1))),
+            Self::Flat {
+                targets,
+                group_node,
+            } => {
+                if targets.len() == 1 {
+                    Ok(Some(targets[0]))
+                } else if let Some(group_idx) = *group_node {
+                    Ok(Some((group_idx, 1)))
+                } else {
+                    let group_idx = append_transparent_group_weighted(targets, graph, checkpoint)?;
+                    *group_node = Some(group_idx);
+                    Ok(Some((group_idx, 1)))
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+enum ActivePatternSet {
+    /// Small sorted deduplicated pattern node list (`<= FLAT_UNION_LIMIT`).
+    Flat(Rc<[usize]>),
+    /// Interned graph node (real pattern or transparent DAG union) for sets `> FLAT_UNION_LIMIT`.
+    Node(usize),
+}
+
+#[derive(Default)]
+struct ResolvedStylesheetGroup {
+    masks: ResolvedUnitEffects,
+    clips: ResolvedUnitEffects,
+    filters: ResolvedFilterEffects,
+    fill_patterns: Option<ActivePatternSet>,
+    stroke_patterns: Option<ActivePatternSet>,
+}
+
+type PatternMergeCache = HashMap<(usize, usize), (Rc<[usize]>, Rc<[usize]>, Rc<[usize]>)>;
+
+#[derive(Default)]
+struct PatternSetInterner {
+    by_ptr: HashMap<usize, usize>,
+    by_contents: HashMap<Rc<[usize]>, usize>,
+    retained_aliases: Vec<Rc<[usize]>>,
+    /// Caches 2-edge transparent union nodes `(min(a, b), max(a, b)) -> union_node`.
+    pair_unions: HashMap<(usize, usize), usize>,
+}
+
+impl PatternSetInterner {
+    fn intern_sorted_deduped<E>(
+        &mut self,
+        targets: Vec<usize>,
+        graph: &mut ReferenceDependencyGraph,
+        checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+    ) -> std::result::Result<Option<ActivePatternSet>, E> {
+        if targets.is_empty() {
+            return Ok(None);
+        }
+        if targets.len() <= FLAT_UNION_LIMIT {
+            return Ok(Some(ActivePatternSet::Flat(Rc::from(targets))));
+        }
+        let mut rc = Rc::from(targets);
+        let node_idx = self.intern_flat(&mut rc, graph, checkpoint)?;
+        Ok(Some(ActivePatternSet::Node(node_idx)))
+    }
+
+    fn intern_flat<E>(
+        &mut self,
+        patterns: &mut Rc<[usize]>,
+        graph: &mut ReferenceDependencyGraph,
+        checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+    ) -> std::result::Result<usize, E> {
+        debug_assert!(!patterns.is_empty());
+        if patterns.len() == 1 {
+            return Ok(patterns[0]);
+        }
+        let ptr = Rc::as_ptr(patterns) as *const () as usize;
+        if let Some(&node_idx) = self.by_ptr.get(&ptr) {
+            return Ok(node_idx);
+        }
+        if let Some((canonical, &node_idx)) = self.by_contents.get_key_value(patterns) {
+            let alias = Rc::clone(patterns);
+            self.by_ptr.insert(ptr, node_idx);
+            self.retained_aliases.push(alias);
+            *patterns = Rc::clone(canonical);
+            return Ok(node_idx);
+        }
+        let node_idx = append_transparent_group_unit(patterns, graph, checkpoint)?;
+        self.by_ptr.insert(ptr, node_idx);
+        self.by_contents.insert(Rc::clone(patterns), node_idx);
+        Ok(node_idx)
+    }
+
+    fn intern_active<E>(
+        &mut self,
+        active: &mut ActivePatternSet,
+        graph: &mut ReferenceDependencyGraph,
+        checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+    ) -> std::result::Result<usize, E> {
+        match active {
+            ActivePatternSet::Node(node_idx) => Ok(*node_idx),
+            ActivePatternSet::Flat(rc) => self.intern_flat(rc, graph, checkpoint),
+        }
+    }
+
+    fn union_nodes<E>(
+        &mut self,
+        node_a: usize,
+        node_b: usize,
+        graph: &mut ReferenceDependencyGraph,
+        checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+    ) -> std::result::Result<usize, E> {
+        if node_a == node_b {
+            return Ok(node_a);
+        }
+        let pair = if node_a < node_b {
+            (node_a, node_b)
+        } else {
+            (node_b, node_a)
+        };
+        if let Some(&union_node) = self.pair_unions.get(&pair) {
+            return Ok(union_node);
+        }
+        let union_node = append_transparent_group_unit(&[pair.0, pair.1], graph, checkpoint)?;
+        self.pair_unions.insert(pair, union_node);
+        Ok(union_node)
+    }
+
+    fn merge_active_sets<E>(
+        &mut self,
+        mut left: ActivePatternSet,
+        mut right: ActivePatternSet,
+        merge_cache: &mut PatternMergeCache,
+        graph: &mut ReferenceDependencyGraph,
+        checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+    ) -> std::result::Result<ActivePatternSet, E> {
+        if let (ActivePatternSet::Flat(a), ActivePatternSet::Flat(b)) = (&left, &right)
+            && a.len().saturating_add(b.len()) <= FLAT_UNION_LIMIT
+        {
+            let merged =
+                merge_pattern_sets_cached(Rc::clone(a), Rc::clone(b), merge_cache, checkpoint)?;
+            return Ok(ActivePatternSet::Flat(merged));
+        }
+        let node_a = self.intern_active(&mut left, graph, checkpoint)?;
+        let node_b = self.intern_active(&mut right, graph, checkpoint)?;
+        let union_node = self.union_nodes(node_a, node_b, graph, checkpoint)?;
+        Ok(ActivePatternSet::Node(union_node))
+    }
+}
+
+fn mark_explicitly_referenced_effect(
+    target: usize,
+    real_nodes: usize,
+    graph: &ReferenceDependencyGraph,
+    explicitly_referenced_effects: &mut [bool],
+) {
+    if explicitly_referenced_effects.is_empty() {
+        return;
+    }
+    if target < real_nodes {
+        explicitly_referenced_effects[target] = true;
+    } else {
+        for &(candidate, _) in graph.dependencies(target) {
+            if candidate < real_nodes {
+                explicitly_referenced_effects[candidate] = true;
+            }
+        }
+    }
+}
+
+fn append_transparent_group_unit<E>(
+    targets: &[usize],
+    graph: &mut ReferenceDependencyGraph,
+    checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+) -> std::result::Result<usize, E> {
+    let index = graph.ranges.len();
+    let start = graph.edges.len();
+    graph.edges.reserve(targets.len());
+    for (iteration, &target) in targets.iter().enumerate() {
+        checkpoint_loop(iteration, checkpoint)?;
+        graph.edges.push((target, 1));
+    }
+    graph.ranges.push(start..graph.edges.len());
+    Ok(index)
+}
+
+fn append_transparent_group_weighted<E>(
+    targets: &[(usize, usize)],
+    graph: &mut ReferenceDependencyGraph,
+    checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+) -> std::result::Result<usize, E> {
+    let index = graph.ranges.len();
+    let start = graph.edges.len();
+    graph.edges.reserve(targets.len());
+    for (iteration, &(target, multiplicity)) in targets.iter().enumerate() {
+        checkpoint_loop(iteration, checkpoint)?;
+        graph.edges.push((target, multiplicity));
+    }
+    graph.ranges.push(start..graph.edges.len());
+    Ok(index)
+}
+
+fn merge_pattern_sets_cached<E>(
+    left: Rc<[usize]>,
+    right: Rc<[usize]>,
+    cache: &mut PatternMergeCache,
+    checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+) -> std::result::Result<Rc<[usize]>, E> {
+    if Rc::ptr_eq(&left, &right) {
+        return Ok(left);
+    }
+    if right.len() == 1 && left.binary_search(&right[0]).is_ok() {
+        return Ok(left);
+    }
+    if left.len() == 1 && right.binary_search(&left[0]).is_ok() {
+        return Ok(right);
+    }
+    let key = (
+        Rc::as_ptr(&left) as *const () as usize,
+        Rc::as_ptr(&right) as *const () as usize,
+    );
+    if let Some((_, _, merged)) = cache.get(&key) {
+        return Ok(Rc::clone(merged));
+    }
+    let mut merged = Vec::with_capacity(left.len().saturating_add(right.len()));
+    let mut i = 0usize;
+    let mut j = 0usize;
+    let mut iter = 0usize;
+    while i < left.len() && j < right.len() {
+        checkpoint_loop(iter, checkpoint)?;
+        iter = iter.saturating_add(1);
+        match left[i].cmp(&right[j]) {
+            std::cmp::Ordering::Less => {
+                merged.push(left[i]);
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                merged.push(right[j]);
+                j += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                merged.push(left[i]);
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    for (k, &v) in left[i..].iter().enumerate() {
+        checkpoint_loop(iter.saturating_add(k), checkpoint)?;
+        merged.push(v);
+    }
+    iter = iter.saturating_add(left.len() - i);
+    for (k, &v) in right[j..].iter().enumerate() {
+        checkpoint_loop(iter.saturating_add(k), checkpoint)?;
+        merged.push(v);
+    }
+    let result = if merged.len() == left.len() && merged.as_slice() == &*left {
+        Rc::clone(&left)
+    } else if merged.len() == right.len() && merged.as_slice() == &*right {
+        Rc::clone(&right)
+    } else {
+        Rc::from(merged)
+    };
+    cache.insert(key, (left, right, Rc::clone(&result)));
+    Ok(result)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Resolves one flat stylesheet group into effect and pattern handles while updating shared ID and pattern caches"
+)]
+fn resolve_flat_stylesheet_group<'a, E>(
+    raw: &MatchedStylesheetReferences,
+    real_nodes: usize,
+    has_pattern: bool,
+    parsed_ids: &HashMap<&'a str, ParsedIdCandidates>,
+    kind_dependencies: &mut [HashMap<&'a str, Option<usize>>; 6],
+    explicitly_referenced_effects: &mut [bool],
+    pattern_interner: &mut PatternSetInterner,
+    graph: &mut ReferenceDependencyGraph,
+    checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+) -> std::result::Result<ResolvedStylesheetGroup, E> {
+    let mut masks = Vec::new();
+    for (mi, name) in raw.masks.iter().enumerate() {
+        checkpoint_loop(mi, checkpoint)?;
+        if let Some(target) = resolve_fact_id_dependency(
+            name,
+            ReferenceTargetKind::Mask,
+            parsed_ids,
+            &mut kind_dependencies[ReferenceTargetKind::Mask.parsed_slot()],
+            graph,
+            checkpoint,
+        )? {
+            mark_explicitly_referenced_effect(
+                target,
+                real_nodes,
+                graph,
+                explicitly_referenced_effects,
+            );
+            masks.push(target);
+        }
+    }
+    masks.sort_unstable();
+    masks.dedup();
+    let masks = ResolvedUnitEffects::intern_sorted_deduped(masks, graph, checkpoint)?;
+
+    let mut clips = Vec::new();
+    for (ci, name) in raw.clip_paths.iter().enumerate() {
+        checkpoint_loop(ci, checkpoint)?;
+        if let Some(target) = resolve_fact_id_dependency(
+            name,
+            ReferenceTargetKind::ClipPath,
+            parsed_ids,
+            &mut kind_dependencies[ReferenceTargetKind::ClipPath.parsed_slot()],
+            graph,
+            checkpoint,
+        )? {
+            mark_explicitly_referenced_effect(
+                target,
+                real_nodes,
+                graph,
+                explicitly_referenced_effects,
+            );
+            clips.push(target);
+        }
+    }
+    clips.sort_unstable();
+    clips.dedup();
+    let clips = ResolvedUnitEffects::intern_sorted_deduped(clips, graph, checkpoint)?;
+
+    let mut filters = Vec::new();
+    for (fi, (name, mult)) in raw.filters.iter().enumerate() {
+        checkpoint_loop(fi, checkpoint)?;
+        if let Some(target) = resolve_fact_id_dependency(
+            name,
+            ReferenceTargetKind::Filter,
+            parsed_ids,
+            &mut kind_dependencies[ReferenceTargetKind::Filter.parsed_slot()],
+            graph,
+            checkpoint,
+        )? {
+            mark_explicitly_referenced_effect(
+                target,
+                real_nodes,
+                graph,
+                explicitly_referenced_effects,
+            );
+            filters.push((target, *mult));
+        }
+    }
+    if filters.len() > 1 {
+        filters.sort_unstable_by_key(|&(target, _)| target);
+        let mut write = 0usize;
+        for read in 0..filters.len() {
+            let (target, mult) = filters[read];
+            if write > 0 && filters[write - 1].0 == target {
+                filters[write - 1].1 = filters[write - 1].1.max(mult);
+            } else {
+                filters[write] = (target, mult);
+                write += 1;
+            }
+        }
+        filters.truncate(write);
+    }
+    let filters = ResolvedFilterEffects::from_merged(filters, graph, checkpoint)?;
+
+    let mut fill_patterns = None;
+    let mut stroke_patterns = None;
+    if has_pattern {
+        if !raw.fill_patterns.is_empty() {
+            let mut targets = Vec::with_capacity(raw.fill_patterns.len());
+            for (pi, name) in raw.fill_patterns.iter().enumerate() {
+                checkpoint_loop(pi, checkpoint)?;
+                if let Some(target) = resolve_fact_id_dependency(
+                    name,
+                    ReferenceTargetKind::Pattern,
+                    parsed_ids,
+                    &mut kind_dependencies[ReferenceTargetKind::Pattern.parsed_slot()],
+                    graph,
+                    checkpoint,
+                )? {
+                    targets.push(target);
+                }
+            }
+            targets.sort_unstable();
+            targets.dedup();
+            fill_patterns = pattern_interner.intern_sorted_deduped(targets, graph, checkpoint)?;
+        }
+        if !raw.stroke_patterns.is_empty() {
+            let mut targets = Vec::with_capacity(raw.stroke_patterns.len());
+            for (pi, name) in raw.stroke_patterns.iter().enumerate() {
+                checkpoint_loop(pi, checkpoint)?;
+                if let Some(target) = resolve_fact_id_dependency(
+                    name,
+                    ReferenceTargetKind::Pattern,
+                    parsed_ids,
+                    &mut kind_dependencies[ReferenceTargetKind::Pattern.parsed_slot()],
+                    graph,
+                    checkpoint,
+                )? {
+                    targets.push(target);
+                }
+            }
+            targets.sort_unstable();
+            targets.dedup();
+            stroke_patterns = pattern_interner.intern_sorted_deduped(targets, graph, checkpoint)?;
+        }
+    }
+
+    Ok(ResolvedStylesheetGroup {
+        masks,
+        clips,
+        filters,
+        fill_patterns,
+        stroke_patterns,
+    })
+}
+
+fn apply_stylesheet_unit_effects<E>(
+    elem: usize,
+    effects: &mut ResolvedUnitEffects,
+    direct_targets: Option<&[usize]>,
+    graph: &mut ReferenceDependencyGraph,
+    resolved_references: &mut Vec<(usize, usize, usize)>,
+    mut inherited_targets: Option<&mut HashMap<usize, Vec<(usize, usize)>>>,
+    checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
+    match effects {
+        ResolvedUnitEffects::Empty => Ok(()),
+        ResolvedUnitEffects::Node(group_idx) => {
+            // Large (`> FLAT_UNION_LIMIT`) or composite unions reuse the interned node directly
+            // in O(1), conservatively retaining any direct XML/inline reference on `elem`.
+            let target = *group_idx;
+            graph.ranges[elem].end += 1;
+            resolved_references.push((elem, target, 1));
+            if let Some(inherited) = inherited_targets {
+                inherited.entry(elem).or_default().push((target, 1));
+            }
+            Ok(())
+        }
+        ResolvedUnitEffects::Flat {
+            targets,
+            group_node,
+        } => {
+            let has_overlap = if let Some(direct) = direct_targets {
+                let mut overlap = false;
+                for (idx, &t) in targets.iter().enumerate() {
+                    checkpoint_loop(idx, checkpoint)?;
+                    if direct.contains(&t) {
+                        overlap = true;
+                        break;
+                    }
+                }
+                overlap
+            } else {
+                false
+            };
+            if !has_overlap {
+                let target = if targets.len() == 1 {
+                    targets[0]
+                } else if let Some(group_idx) = *group_node {
+                    group_idx
+                } else {
+                    let group_idx = append_transparent_group_unit(targets, graph, checkpoint)?;
+                    *group_node = Some(group_idx);
+                    group_idx
+                };
+                graph.ranges[elem].end += 1;
+                resolved_references.push((elem, target, 1));
+                if let Some(inherited) = inherited_targets {
+                    inherited.entry(elem).or_default().push((target, 1));
+                }
+                return Ok(());
+            }
+            let direct = direct_targets.expect("overlap requires direct targets");
+            for (idx, &t) in targets.iter().enumerate() {
+                checkpoint_loop(idx, checkpoint)?;
+                if direct.contains(&t) {
+                    continue;
+                }
+                graph.ranges[elem].end += 1;
+                resolved_references.push((elem, t, 1));
+                if let Some(inherited) = inherited_targets.as_deref_mut() {
+                    inherited.entry(elem).or_default().push((t, 1));
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn apply_stylesheet_filter_effects<E>(
+    elem: usize,
+    filters: &mut ResolvedFilterEffects,
+    direct_targets: Option<&[(usize, usize)]>,
+    graph: &mut ReferenceDependencyGraph,
+    resolved_references: &mut Vec<(usize, usize, usize)>,
+    mut inherited_targets: Option<&mut HashMap<usize, Vec<(usize, usize)>>>,
+    checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
+    match filters {
+        ResolvedFilterEffects::Empty => Ok(()),
+        ResolvedFilterEffects::Node(group_idx) => {
+            let target = *group_idx;
+            graph.ranges[elem].end += 1;
+            resolved_references.push((elem, target, 1));
+            if let Some(inherited) = inherited_targets {
+                inherited.entry(elem).or_default().push((target, 1));
+            }
+            Ok(())
+        }
+        ResolvedFilterEffects::Flat {
+            targets,
+            group_node,
+        } => {
+            if let Some(direct) = direct_targets {
+                for (fi, &(target, mult)) in targets.iter().enumerate() {
+                    checkpoint_loop(fi, checkpoint)?;
+                    if let Some(&(_, ref_slot)) = direct.iter().find(|&&(t, _)| t == target) {
+                        resolved_references[ref_slot].2 = resolved_references[ref_slot].2.max(mult);
+                        if let Some(entries) = inherited_targets
+                            .as_deref_mut()
+                            .and_then(|m| m.get_mut(&elem))
+                        {
+                            for (existing_target, existing_mult) in entries.iter_mut() {
+                                if *existing_target == target {
+                                    *existing_mult = (*existing_mult).max(mult);
+                                }
+                            }
+                        }
+                    } else {
+                        graph.ranges[elem].end += 1;
+                        resolved_references.push((elem, target, mult));
+                        if let Some(inherited) = inherited_targets.as_deref_mut() {
+                            inherited.entry(elem).or_default().push((target, mult));
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            let (target, mult) = if targets.len() == 1 {
+                targets[0]
+            } else if let Some(group_idx) = *group_node {
+                (group_idx, 1)
+            } else {
+                let group_idx = append_transparent_group_weighted(targets, graph, checkpoint)?;
+                *group_node = Some(group_idx);
+                (group_idx, 1)
+            };
+            graph.ranges[elem].end += 1;
+            resolved_references.push((elem, target, mult));
+            if let Some(inherited) = inherited_targets {
+                inherited.entry(elem).or_default().push((target, mult));
+            }
+            Ok(())
+        }
     }
 }
 
 fn build_reference_fact_dependencies<E>(
     facts: SvgReferenceFacts,
     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
-) -> std::result::Result<(ReferenceDependencyGraph, Vec<usize>), E> {
+) -> std::result::Result<(ReferenceDependencyGraph, Vec<usize>, ExpansionMultipliers), E> {
     let SvgReferenceFacts {
         parents,
+        node_flags,
         identities,
         references,
-        effects,
+        mut effects,
+        has_pattern,
+        has_effect_inherit,
+        has_context_paint,
+        pattern_fills,
+        pattern_strokes,
+        stylesheet_groups,
+        element_stylesheet_groups,
     } = facts;
     let real_nodes = parents.len();
     let mut use_ids = HashMap::new();
@@ -1481,7 +2663,7 @@ fn build_reference_fact_dependencies<E>(
             use_ids.entry(id).or_insert(identity.element);
         }
         if let Some(id) = identity.ids.parsed.as_deref() {
-            let candidate = (identity.element, identity.is_marker);
+            let candidate = (identity.element, identity.kind);
             match parsed_ids.entry(id) {
                 std::collections::hash_map::Entry::Occupied(mut entry) => {
                     entry.get_mut().additional.push(candidate);
@@ -1501,41 +2683,534 @@ fn build_reference_fact_dependencies<E>(
         edges: Vec::new(),
         real_nodes,
     };
-    let mut parsed_dependencies = HashMap::new();
-    let mut marker_dependencies = HashMap::new();
+    let mut kind_dependencies: [HashMap<&str, Option<usize>>; 6] = Default::default();
     let mut resolved_references = Vec::with_capacity(references.len());
+    let mut use_node_targets: HashMap<usize, usize> = HashMap::new();
+    let mut marker_refs_by_node: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
+    let mut inherited_effect_targets: [HashMap<usize, Vec<(usize, usize)>>; 3] = Default::default();
+    let has_stylesheet_groups = !element_stylesheet_groups.is_empty();
+    let mut direct_effect_targets: [HashMap<usize, Vec<usize>>; 2] = Default::default();
+    let mut direct_filter_targets: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
+    let mut explicitly_referenced_effects = if effects.is_empty() {
+        Vec::new()
+    } else {
+        vec![false; real_nodes]
+    };
+    let track_use_targets = has_pattern || has_effect_inherit;
+    let track_marker_context = has_pattern && has_context_paint;
     for (iteration, SourceReference { source, reference }) in references.into_iter().enumerate() {
         checkpoint_loop(iteration, checkpoint)?;
-        let target = match reference.target_kind {
-            ReferenceTargetKind::UseElement => use_ids.get(reference.target.as_str()).copied(),
-            ReferenceTargetKind::ParsedElement => resolve_fact_id_dependency(
+        let target_kind = reference.target_kind;
+        let target = match target_kind {
+            ReferenceTargetKind::UseElement => {
+                let resolved = use_ids.get(reference.target.as_str()).copied();
+                if track_use_targets && let Some(target_idx) = resolved {
+                    use_node_targets.insert(source, target_idx);
+                }
+                resolved
+            }
+            kind => resolve_fact_id_dependency(
                 &reference.target,
-                false,
+                kind,
                 &parsed_ids,
-                &mut parsed_dependencies,
-                &mut graph,
-                checkpoint,
-            )?,
-            ReferenceTargetKind::Marker => resolve_fact_id_dependency(
-                &reference.target,
-                true,
-                &parsed_ids,
-                &mut marker_dependencies,
+                &mut kind_dependencies[kind.parsed_slot()],
                 &mut graph,
                 checkpoint,
             )?,
         };
         if let Some(target) = target {
+            let ref_slot = resolved_references.len();
             graph.ranges[source].end += 1;
             resolved_references.push((source, target, reference.multiplicity));
+            if track_marker_context && matches!(target_kind, ReferenceTargetKind::Marker) {
+                marker_refs_by_node
+                    .entry(source)
+                    .or_default()
+                    .push((target, reference.multiplicity));
+            }
+            let effect_slot = match target_kind {
+                ReferenceTargetKind::Mask => Some(0usize),
+                ReferenceTargetKind::ClipPath => Some(1usize),
+                ReferenceTargetKind::Filter => Some(2usize),
+                _ => None,
+            };
+            if let Some(slot) = effect_slot {
+                mark_explicitly_referenced_effect(
+                    target,
+                    real_nodes,
+                    &graph,
+                    &mut explicitly_referenced_effects,
+                );
+                if has_stylesheet_groups {
+                    match slot {
+                        0 | 1 => {
+                            direct_effect_targets[slot]
+                                .entry(source)
+                                .or_default()
+                                .push(target);
+                        }
+                        2 => {
+                            direct_filter_targets
+                                .entry(source)
+                                .or_default()
+                                .push((target, ref_slot));
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                if has_effect_inherit {
+                    inherited_effect_targets[slot]
+                        .entry(source)
+                        .or_default()
+                        .push((target, reference.multiplicity));
+                }
+            }
         }
     }
+
+    let mut pattern_interner = PatternSetInterner::default();
+    let mut stylesheet_fill_sets: Vec<Option<ActivePatternSet>> = Vec::new();
+    let mut stylesheet_stroke_sets: Vec<Option<ActivePatternSet>> = Vec::new();
+    if has_stylesheet_groups {
+        let mut resolved_groups: Vec<Option<ResolvedStylesheetGroup>> =
+            (0..stylesheet_groups.len()).map(|_| None).collect();
+        for (iteration, (elem, group_id)) in element_stylesheet_groups.into_iter().enumerate() {
+            checkpoint_loop(iteration, checkpoint)?;
+            if resolved_groups[group_id].is_none() {
+                match &stylesheet_groups[group_id].kind {
+                    StylesheetGroupKind::Flat(raw) => {
+                        let resolved = resolve_flat_stylesheet_group(
+                            raw,
+                            real_nodes,
+                            has_pattern,
+                            &parsed_ids,
+                            &mut kind_dependencies,
+                            &mut explicitly_referenced_effects,
+                            &mut pattern_interner,
+                            &mut graph,
+                            checkpoint,
+                        )?;
+                        resolved_groups[group_id] = Some(resolved);
+                    }
+                    StylesheetGroupKind::Composite(children) => {
+                        let mut mask_nodes = Vec::new();
+                        let mut clip_nodes = Vec::new();
+                        let mut filter_nodes = Vec::new();
+                        let mut fill_nodes = Vec::new();
+                        let mut stroke_nodes = Vec::new();
+                        for (ci, &child_gid) in children.iter().enumerate() {
+                            checkpoint_loop(ci, checkpoint)?;
+                            if resolved_groups[child_gid].is_none() {
+                                let StylesheetGroupKind::Flat(raw) =
+                                    &stylesheet_groups[child_gid].kind
+                                else {
+                                    unreachable!("composite children are always flat base groups");
+                                };
+                                let child_resolved = resolve_flat_stylesheet_group(
+                                    raw,
+                                    real_nodes,
+                                    has_pattern,
+                                    &parsed_ids,
+                                    &mut kind_dependencies,
+                                    &mut explicitly_referenced_effects,
+                                    &mut pattern_interner,
+                                    &mut graph,
+                                    checkpoint,
+                                )?;
+                                resolved_groups[child_gid] = Some(child_resolved);
+                            }
+                            let child = resolved_groups[child_gid]
+                                .as_mut()
+                                .expect("child stylesheet group was just resolved");
+                            if let Some(node) =
+                                child.masks.as_single_node(&mut graph, checkpoint)?
+                            {
+                                mask_nodes.push(node);
+                            }
+                            if let Some(node) =
+                                child.clips.as_single_node(&mut graph, checkpoint)?
+                            {
+                                clip_nodes.push(node);
+                            }
+                            if let Some(entry) = child
+                                .filters
+                                .as_single_weighted_node(&mut graph, checkpoint)?
+                            {
+                                filter_nodes.push(entry);
+                            }
+                            if let Some(pat) = child.fill_patterns.as_mut() {
+                                fill_nodes.push(
+                                    pattern_interner.intern_active(pat, &mut graph, checkpoint)?,
+                                );
+                            }
+                            if let Some(pat) = child.stroke_patterns.as_mut() {
+                                stroke_nodes.push(
+                                    pattern_interner.intern_active(pat, &mut graph, checkpoint)?,
+                                );
+                            }
+                        }
+
+                        mask_nodes.sort_unstable();
+                        mask_nodes.dedup();
+                        let masks = match mask_nodes.len() {
+                            0 => ResolvedUnitEffects::Empty,
+                            1 => ResolvedUnitEffects::Node(mask_nodes[0]),
+                            _ => ResolvedUnitEffects::Node(append_transparent_group_unit(
+                                &mask_nodes,
+                                &mut graph,
+                                checkpoint,
+                            )?),
+                        };
+
+                        clip_nodes.sort_unstable();
+                        clip_nodes.dedup();
+                        let clips = match clip_nodes.len() {
+                            0 => ResolvedUnitEffects::Empty,
+                            1 => ResolvedUnitEffects::Node(clip_nodes[0]),
+                            _ => ResolvedUnitEffects::Node(append_transparent_group_unit(
+                                &clip_nodes,
+                                &mut graph,
+                                checkpoint,
+                            )?),
+                        };
+
+                        let filters = match filter_nodes.len() {
+                            0 => ResolvedFilterEffects::Empty,
+                            1 if filter_nodes[0].1 == 1 => {
+                                ResolvedFilterEffects::Node(filter_nodes[0].0)
+                            }
+                            1 => ResolvedFilterEffects::Flat {
+                                targets: filter_nodes,
+                                group_node: None,
+                            },
+                            _ => ResolvedFilterEffects::Node(append_transparent_group_weighted(
+                                &filter_nodes,
+                                &mut graph,
+                                checkpoint,
+                            )?),
+                        };
+
+                        fill_nodes.sort_unstable();
+                        fill_nodes.dedup();
+                        let fill_patterns = match fill_nodes.len() {
+                            0 => None,
+                            1 => Some(ActivePatternSet::Node(fill_nodes[0])),
+                            2 => Some(ActivePatternSet::Node(pattern_interner.union_nodes(
+                                fill_nodes[0],
+                                fill_nodes[1],
+                                &mut graph,
+                                checkpoint,
+                            )?)),
+                            _ => Some(ActivePatternSet::Node(append_transparent_group_unit(
+                                &fill_nodes,
+                                &mut graph,
+                                checkpoint,
+                            )?)),
+                        };
+
+                        stroke_nodes.sort_unstable();
+                        stroke_nodes.dedup();
+                        let stroke_patterns = match stroke_nodes.len() {
+                            0 => None,
+                            1 => Some(ActivePatternSet::Node(stroke_nodes[0])),
+                            2 => Some(ActivePatternSet::Node(pattern_interner.union_nodes(
+                                stroke_nodes[0],
+                                stroke_nodes[1],
+                                &mut graph,
+                                checkpoint,
+                            )?)),
+                            _ => Some(ActivePatternSet::Node(append_transparent_group_unit(
+                                &stroke_nodes,
+                                &mut graph,
+                                checkpoint,
+                            )?)),
+                        };
+
+                        resolved_groups[group_id] = Some(ResolvedStylesheetGroup {
+                            masks,
+                            clips,
+                            filters,
+                            fill_patterns,
+                            stroke_patterns,
+                        });
+                    }
+                }
+            }
+
+            let resolved = resolved_groups[group_id]
+                .as_mut()
+                .expect("stylesheet group was just resolved");
+            apply_stylesheet_unit_effects(
+                elem,
+                &mut resolved.masks,
+                direct_effect_targets[0].get(&elem).map(Vec::as_slice),
+                &mut graph,
+                &mut resolved_references,
+                has_effect_inherit.then_some(&mut inherited_effect_targets[0]),
+                checkpoint,
+            )?;
+            apply_stylesheet_unit_effects(
+                elem,
+                &mut resolved.clips,
+                direct_effect_targets[1].get(&elem).map(Vec::as_slice),
+                &mut graph,
+                &mut resolved_references,
+                has_effect_inherit.then_some(&mut inherited_effect_targets[1]),
+                checkpoint,
+            )?;
+            apply_stylesheet_filter_effects(
+                elem,
+                &mut resolved.filters,
+                direct_filter_targets.get(&elem).map(Vec::as_slice),
+                &mut graph,
+                &mut resolved_references,
+                has_effect_inherit.then_some(&mut inherited_effect_targets[2]),
+                checkpoint,
+            )?;
+            if let Some(patterns) = &resolved.fill_patterns {
+                if stylesheet_fill_sets.is_empty() {
+                    stylesheet_fill_sets.resize(real_nodes, None);
+                }
+                stylesheet_fill_sets[elem] = Some(patterns.clone());
+            }
+            if let Some(patterns) = &resolved.stroke_patterns {
+                if stylesheet_stroke_sets.is_empty() {
+                    stylesheet_stroke_sets.resize(real_nodes, None);
+                }
+                stylesheet_stroke_sets[elem] = Some(patterns.clone());
+            }
+        }
+    }
+    drop(stylesheet_groups);
+    drop(direct_effect_targets);
+    drop(direct_filter_targets);
+
+    if !explicitly_referenced_effects.is_empty() {
+        // Effects that already participate via explicit mask/clip-path/filter dependency edges
+        // are accurately accounted for in the composed DAG (including multiplicities and chains);
+        // keep the flat CSS-blind fallback only for unreferenced effect definitions.
+        effects.retain(|&index| !explicitly_referenced_effects[index]);
+    }
+    drop(explicitly_referenced_effects);
+
+    let mut multipliers = ExpansionMultipliers::default();
+    if has_effect_inherit {
+        for (slot, inherit_flag) in [
+            (0usize, FLAG_INHERITS_MASK),
+            (1usize, FLAG_INHERITS_CLIP_PATH),
+            (2usize, FLAG_INHERITS_FILTER),
+        ] {
+            if inherited_effect_targets[slot].is_empty() {
+                continue;
+            }
+            let mut interned_parent_groups: HashMap<usize, usize> = HashMap::new();
+            for node_idx in 0..real_nodes {
+                checkpoint_loop(node_idx, checkpoint)?;
+                if node_flags[node_idx] & inherit_flag == 0 {
+                    continue;
+                }
+                let parent = parents[node_idx];
+                if parent == usize::MAX {
+                    continue;
+                }
+                let Some(parent_len) = inherited_effect_targets[slot].get(&parent).map(Vec::len)
+                else {
+                    continue;
+                };
+                if parent_len == 0 {
+                    continue;
+                }
+                // Intern multi-target parent effect lists once as a transparent weighted group node
+                // so N inheriting children add N edges instead of N * K.
+                let (target, multiplicity) = if parent_len == 1 {
+                    inherited_effect_targets[slot][&parent][0]
+                } else if let Some(&group_idx) = interned_parent_groups.get(&parent) {
+                    (group_idx, 1)
+                } else {
+                    let group_idx = append_transparent_group_weighted(
+                        &inherited_effect_targets[slot][&parent],
+                        &mut graph,
+                        checkpoint,
+                    )?;
+                    interned_parent_groups.insert(parent, group_idx);
+                    (group_idx, 1)
+                };
+                let entry = inherited_effect_targets[slot].entry(node_idx).or_default();
+                if !entry
+                    .iter()
+                    .any(|&(existing, mult)| existing == target && mult >= multiplicity)
+                {
+                    entry.push((target, multiplicity));
+                    graph.ranges[node_idx].end += 1;
+                    resolved_references.push((node_idx, target, multiplicity));
+                }
+            }
+            // Account for `<use href="#target" mask="url(#m)">` shadow-tree inheritance when
+            // `#target` carries `mask="inherit"` / `clip-path="inherit"` / `filter="inherit"`.
+            for (use_iter, (&use_node, &use_target)) in use_node_targets.iter().enumerate() {
+                checkpoint_loop(use_iter, checkpoint)?;
+                if node_flags[use_target] & inherit_flag == 0 {
+                    continue;
+                }
+                if let Some(effect_targets) = inherited_effect_targets[slot].get(&use_node) {
+                    for (ei, &(effect_target, multiplicity)) in effect_targets.iter().enumerate() {
+                        checkpoint_loop(ei, checkpoint)?;
+                        multipliers.use_effects.push(UseEffectMultiplier {
+                            use_node,
+                            use_target,
+                            effect_target,
+                            multiplicity,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    drop(inherited_effect_targets);
+
+    if has_pattern
+        && (!pattern_fills.is_empty()
+            || !pattern_strokes.is_empty()
+            || !stylesheet_fill_sets.is_empty()
+            || !stylesheet_stroke_sets.is_empty())
+    {
+        for (entries, stylesheet_sets, clear_flag, inherit_flag) in [
+            (
+                pattern_fills,
+                stylesheet_fill_sets,
+                FLAG_CLEARS_FILL,
+                FLAG_INHERITS_FILL,
+            ),
+            (
+                pattern_strokes,
+                stylesheet_stroke_sets,
+                FLAG_CLEARS_STROKE,
+                FLAG_INHERITS_STROKE,
+            ),
+        ] {
+            if entries.is_empty() && stylesheet_sets.is_empty() {
+                continue;
+            }
+            let mut raw_direct_targets: HashMap<usize, Vec<usize>> = HashMap::new();
+            for (iteration, (node_idx, target_name)) in entries.into_iter().enumerate() {
+                checkpoint_loop(iteration, checkpoint)?;
+                if let Some(target_idx) = resolve_fact_id_dependency(
+                    &target_name,
+                    ReferenceTargetKind::Pattern,
+                    &parsed_ids,
+                    &mut kind_dependencies[ReferenceTargetKind::Pattern.parsed_slot()],
+                    &mut graph,
+                    checkpoint,
+                )? {
+                    raw_direct_targets
+                        .entry(node_idx)
+                        .or_default()
+                        .push(target_idx);
+                }
+            }
+            if raw_direct_targets.is_empty() && stylesheet_sets.is_empty() {
+                continue;
+            }
+            let mut direct_targets: HashMap<usize, ActivePatternSet> =
+                HashMap::with_capacity(raw_direct_targets.len());
+            for (iteration, (node_idx, mut list)) in raw_direct_targets.into_iter().enumerate() {
+                checkpoint_loop(iteration, checkpoint)?;
+                list.sort_unstable();
+                list.dedup();
+                if let Some(set) =
+                    pattern_interner.intern_sorted_deduped(list, &mut graph, checkpoint)?
+                {
+                    direct_targets.insert(node_idx, set);
+                }
+            }
+
+            let mut active_targets: Vec<Option<ActivePatternSet>> = vec![None; real_nodes];
+            let mut merge_cache: PatternMergeCache = HashMap::new();
+            for node_idx in 0..real_nodes {
+                checkpoint_loop(node_idx, checkpoint)?;
+                let parent = parents[node_idx];
+                let direct_local = direct_targets.remove(&node_idx);
+                let css_local = stylesheet_sets
+                    .get(node_idx)
+                    .and_then(|opt| opt.as_ref().cloned());
+                let local = match (direct_local, css_local) {
+                    (None, None) => None,
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (Some(a), Some(b)) => Some(pattern_interner.merge_active_sets(
+                        a,
+                        b,
+                        &mut merge_cache,
+                        &mut graph,
+                        checkpoint,
+                    )?),
+                };
+                // Preserve ancestor pattern targets unless an explicit XML presentation
+                // attribute shadows `fill`/`stroke` without `inherit` or `context-*`.
+                let preserve_parent = (node_flags[node_idx] & inherit_flag != 0)
+                    || (node_flags[node_idx] & clear_flag == 0);
+                let parent_active = if preserve_parent && parent != usize::MAX {
+                    active_targets[parent].as_ref().cloned()
+                } else {
+                    None
+                };
+                let current = match (parent_active, local) {
+                    (None, None) => None,
+                    (Some(p), None) => Some(p),
+                    (None, Some(l)) => Some(l),
+                    (Some(p), Some(l)) => Some(pattern_interner.merge_active_sets(
+                        p,
+                        l,
+                        &mut merge_cache,
+                        &mut graph,
+                        checkpoint,
+                    )?),
+                };
+                if let Some(mut active) = current {
+                    if node_flags[node_idx] & FLAG_CONSUMES_PAINT != 0 {
+                        let target_node =
+                            pattern_interner.intern_active(&mut active, &mut graph, checkpoint)?;
+                        graph.ranges[node_idx].end += 1;
+                        resolved_references.push((node_idx, target_node, 1));
+                        if node_flags[node_idx] & FLAG_IS_USE != 0
+                            && let Some(&use_target) = use_node_targets.get(&node_idx)
+                        {
+                            multipliers.use_patterns.push(UsePatternMultiplier {
+                                use_node: node_idx,
+                                use_target,
+                                pattern_target: target_node,
+                            });
+                        }
+                        if let Some(markers) = marker_refs_by_node.get(&node_idx) {
+                            for &(marker_target, marker_multiplicity) in markers {
+                                multipliers.context_paints.push(ContextPaintMultiplier {
+                                    shape_node: node_idx,
+                                    marker_target,
+                                    marker_multiplicity,
+                                    pattern_target: target_node,
+                                });
+                            }
+                        }
+                    }
+                    active_targets[node_idx] = Some(active);
+                }
+            }
+        }
+    }
+    if !multipliers.context_paints.is_empty() {
+        multipliers.context_paint_nodes = node_flags
+            .iter()
+            .map(|&flags| flags & FLAG_USES_CONTEXT_PAINT != 0)
+            .collect();
+    }
+
     // No graph node retains strings or an ID index. Sparse XML facts are consumed here.
     drop(use_ids);
     drop(parsed_ids);
-    drop(parsed_dependencies);
-    drop(marker_dependencies);
+    drop(kind_dependencies);
     drop(identities);
+    drop(use_node_targets);
+    drop(marker_refs_by_node);
 
     for (iteration, &parent) in parents.iter().enumerate().skip(1) {
         checkpoint_loop(iteration, checkpoint)?;
@@ -1571,12 +3246,12 @@ fn build_reference_fact_dependencies<E>(
     }
     #[cfg(test)]
     record_reference_analysis_work(|work| work.dependency_nodes += graph.ranges.len());
-    Ok((graph, effects))
+    Ok((graph, effects, multipliers))
 }
 
 fn resolve_fact_id_dependency<'a, E>(
     target: &str,
-    marker_only: bool,
+    target_kind: ReferenceTargetKind,
     parsed_ids: &HashMap<&'a str, ParsedIdCandidates>,
     resolved: &mut HashMap<&'a str, Option<usize>>,
     graph: &mut ReferenceDependencyGraph,
@@ -1587,15 +3262,15 @@ fn resolve_fact_id_dependency<'a, E>(
         return Ok(None);
     };
     if candidates.additional.is_empty() {
-        let (index, is_marker) = candidates.first;
-        return Ok((!marker_only || is_marker).then_some(index));
+        let (index, kind) = candidates.first;
+        return Ok(target_kind.matches(kind).then_some(index));
     }
     if let Some(&dependency) = resolved.get(target) {
         return Ok(dependency);
     }
     let mut candidates = candidates
         .iter()
-        .filter_map(|&(index, is_marker)| (!marker_only || is_marker).then_some(index));
+        .filter_map(|&(index, kind)| target_kind.matches(kind).then_some(index));
     let dependency = match (candidates.next(), candidates.next()) {
         (None, _) => None,
         (Some(first), None) => Some(first),
@@ -1619,13 +3294,19 @@ pub(super) fn summarize_svg_reference_dependencies_with_checkpoints<E>(
     graph: &ReferenceDependencyGraph,
     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
 ) -> ReferencePlanningResult<SvgStructureMetrics, E> {
-    analyze_compact_reference_dependencies::<false, _>(graph, &[], checkpoint)
-        .map(|analysis| analysis.structure)
+    analyze_compact_reference_dependencies::<false, _>(
+        graph,
+        &[],
+        &ExpansionMultipliers::default(),
+        checkpoint,
+    )
+    .map(|analysis| analysis.structure)
 }
 
 fn analyze_compact_reference_dependencies<const DETAILED: bool, E>(
     graph: &ReferenceDependencyGraph,
     effects: &[usize],
+    multipliers: &ExpansionMultipliers,
     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
 ) -> ReferencePlanningResult<SvgReferenceAnalysis, E> {
     // User element budgets can exceed a native backend's ceiling. Count independently of that
@@ -1634,10 +3315,55 @@ fn analyze_compact_reference_dependencies<const DETAILED: bool, E>(
     let mut states = vec![0_u8; nodes_len];
     let mut expanded_elements = vec![0_usize; nodes_len];
     let mut expanded_depths = vec![0_usize; nodes_len];
+    let track_context_paint = !multipliers.context_paints.is_empty();
+    let mut subtree_has_context_paint = if track_context_paint {
+        vec![false; nodes_len]
+    } else {
+        Vec::new()
+    };
     let mut postorder = if DETAILED {
         Vec::with_capacity(nodes_len)
     } else {
         Vec::new()
+    };
+    let use_pattern_by_node: Option<HashMap<usize, Vec<(usize, usize)>>> =
+        if multipliers.use_patterns.is_empty() {
+            None
+        } else {
+            let mut map: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
+            for item in &multipliers.use_patterns {
+                map.entry(item.use_node)
+                    .or_default()
+                    .push((item.use_target, item.pattern_target));
+            }
+            Some(map)
+        };
+    type TripleIndexMap = HashMap<usize, Vec<(usize, usize, usize)>>;
+    let use_effect_by_node: Option<TripleIndexMap> = if multipliers.use_effects.is_empty() {
+        None
+    } else {
+        let mut map = TripleIndexMap::new();
+        for item in &multipliers.use_effects {
+            map.entry(item.use_node).or_default().push((
+                item.use_target,
+                item.effect_target,
+                item.multiplicity,
+            ));
+        }
+        Some(map)
+    };
+    let context_paint_by_node: Option<TripleIndexMap> = if multipliers.context_paints.is_empty() {
+        None
+    } else {
+        let mut map = TripleIndexMap::new();
+        for item in &multipliers.context_paints {
+            map.entry(item.shape_node).or_default().push((
+                item.marker_target,
+                item.marker_multiplicity,
+                item.pattern_target,
+            ));
+        }
+        Some(map)
     };
     #[cfg(test)]
     record_reference_analysis_work(|work| {
@@ -1655,6 +3381,13 @@ fn analyze_compact_reference_dependencies<const DETAILED: bool, E>(
             let is_group = index >= graph.real_nodes;
             let mut elements = if is_group { 0_usize } else { 1 };
             let mut depth = 0_usize;
+            let mut has_ctx = track_context_paint
+                && !is_group
+                && multipliers
+                    .context_paint_nodes
+                    .get(index)
+                    .copied()
+                    .unwrap_or(false);
             for &(dependency, multiplicity) in graph.dependencies(index) {
                 checkpoint_loop(dependency_iteration, checkpoint)
                     .map_err(ReferencePlanningError::Checkpoint)?;
@@ -1668,6 +3401,59 @@ fn analyze_compact_reference_dependencies<const DETAILED: bool, E>(
                 } else {
                     dependency_depth.saturating_add(1)
                 });
+                if track_context_paint {
+                    has_ctx |= subtree_has_context_paint[dependency];
+                }
+            }
+            if let Some(extras) = use_pattern_by_node.as_ref().and_then(|map| map.get(&index)) {
+                for &(use_target, pattern_target) in extras {
+                    let extra_instances = expanded_elements[use_target].saturating_sub(1);
+                    elements = elements.saturating_add(
+                        expanded_elements[pattern_target].saturating_mul(extra_instances),
+                    );
+                    depth = depth.max(
+                        expanded_depths[use_target]
+                            .saturating_add(expanded_depths[pattern_target])
+                            .saturating_add(1),
+                    );
+                }
+            }
+            if let Some(extras) = use_effect_by_node.as_ref().and_then(|map| map.get(&index)) {
+                for &(use_target, effect_target, multiplicity) in extras {
+                    let extra_instances = expanded_elements[use_target];
+                    elements = elements.saturating_add(
+                        expanded_elements[effect_target]
+                            .saturating_mul(multiplicity)
+                            .saturating_mul(extra_instances),
+                    );
+                    depth = depth.max(
+                        expanded_depths[use_target]
+                            .saturating_add(expanded_depths[effect_target])
+                            .saturating_add(1),
+                    );
+                }
+            }
+            if let Some(extras) = context_paint_by_node
+                .as_ref()
+                .and_then(|map| map.get(&index))
+            {
+                for &(marker_target, marker_multiplicity, pattern_target) in extras {
+                    if subtree_has_context_paint[marker_target] {
+                        let extra_instances =
+                            marker_multiplicity.saturating_mul(expanded_elements[marker_target]);
+                        elements = elements.saturating_add(
+                            expanded_elements[pattern_target].saturating_mul(extra_instances),
+                        );
+                        depth = depth.max(
+                            expanded_depths[marker_target]
+                                .saturating_add(expanded_depths[pattern_target])
+                                .saturating_add(1),
+                        );
+                    }
+                }
+            }
+            if track_context_paint {
+                subtree_has_context_paint[index] = has_ctx;
             }
             expanded_elements[index] = elements;
             expanded_depths[index] = depth;
@@ -1754,6 +3540,38 @@ fn analyze_compact_reference_dependencies<const DETAILED: bool, E>(
             let added = occurrences.saturating_mul(multiplicity);
             raw_element_occurrences[dependency] =
                 raw_element_occurrences[dependency].saturating_add(added);
+        }
+        if let Some(extras) = use_pattern_by_node.as_ref().and_then(|map| map.get(&index)) {
+            for &(use_target, pattern_target) in extras {
+                let extra_instances = expanded_elements[use_target].saturating_sub(1);
+                let added = occurrences.saturating_mul(extra_instances);
+                raw_element_occurrences[pattern_target] =
+                    raw_element_occurrences[pattern_target].saturating_add(added);
+            }
+        }
+        if let Some(extras) = use_effect_by_node.as_ref().and_then(|map| map.get(&index)) {
+            for &(use_target, effect_target, multiplicity) in extras {
+                let extra_instances = expanded_elements[use_target];
+                let added = occurrences
+                    .saturating_mul(multiplicity)
+                    .saturating_mul(extra_instances);
+                raw_element_occurrences[effect_target] =
+                    raw_element_occurrences[effect_target].saturating_add(added);
+            }
+        }
+        if let Some(extras) = context_paint_by_node
+            .as_ref()
+            .and_then(|map| map.get(&index))
+        {
+            for &(marker_target, marker_multiplicity, pattern_target) in extras {
+                if subtree_has_context_paint[marker_target] {
+                    let extra_instances =
+                        marker_multiplicity.saturating_mul(expanded_elements[marker_target]);
+                    let added = occurrences.saturating_mul(extra_instances);
+                    raw_element_occurrences[pattern_target] =
+                        raw_element_occurrences[pattern_target].saturating_add(added);
+                }
+            }
         }
     }
     raw_element_occurrences.truncate(graph.real_nodes);

@@ -280,11 +280,122 @@ struct FinalTreeFontWalk<'a> {
     control: &'a OperationControl,
 }
 
+struct FontWalkFrame<'tree> {
+    group: &'tree usvg::Group,
+    next_child: usize,
+    may_paint: bool,
+    propagate_may_paint: bool,
+}
+
 impl FinalTreeFontWalk<'_> {
-    fn visit_group(&mut self, group: &usvg::Group) -> Result<bool> {
+    fn visit_group(&mut self, root: &usvg::Group) -> Result<bool> {
+        let mut stack = Vec::new();
+        let mut root_may_paint = false;
+        self.push_group(&mut stack, root, false)?;
+
+        while !stack.is_empty() {
+            let next_node = {
+                let frame = stack.last_mut().expect("nonempty font walk stack");
+                let children = frame.group.children();
+                if frame.next_child < children.len() {
+                    let node = &children[frame.next_child];
+                    frame.next_child += 1;
+                    Some(node)
+                } else {
+                    None
+                }
+            };
+
+            if let Some(node) = next_node {
+                export_checkpoint(self.control)?;
+                match node {
+                    usvg::Node::Group(group) => self.push_group(&mut stack, group, true)?,
+                    usvg::Node::Text(text) => {
+                        self.visit_text(text)?;
+                        self.push_group(&mut stack, text.flattened(), true)?;
+                    }
+                    usvg::Node::Path(path) if path.is_visible() => {
+                        let mut painted = false;
+                        let mut patterns = [None, None];
+                        let mut pattern_count = 0usize;
+                        for paint in [
+                            path.fill()
+                                .filter(|fill| fill.opacity().get() != 0.0)
+                                .map(usvg::Fill::paint),
+                            path.stroke()
+                                .filter(|stroke| stroke.opacity().get() != 0.0)
+                                .map(usvg::Stroke::paint),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        {
+                            painted = true;
+                            if let usvg::Paint::Pattern(pattern) = paint {
+                                patterns[pattern_count] = Some(pattern.root());
+                                pattern_count += 1;
+                            }
+                        }
+                        if painted {
+                            stack
+                                .last_mut()
+                                .expect("nonempty font walk stack")
+                                .may_paint = true;
+                        }
+                        for pattern_root in patterns.into_iter().flatten().rev() {
+                            self.push_resource(&mut stack, pattern_root)?;
+                        }
+                    }
+                    usvg::Node::Image(image) if image.is_visible() => {
+                        if let usvg::ImageKind::SVG(tree) = image.kind() {
+                            self.push_group(&mut stack, tree.root(), true)?;
+                        } else {
+                            stack
+                                .last_mut()
+                                .expect("nonempty font walk stack")
+                                .may_paint = true;
+                        }
+                    }
+                    usvg::Node::Path(_) | usvg::Node::Image(_) => {}
+                }
+                continue;
+            }
+
+            let finished = stack.pop().expect("nonempty font walk stack");
+            if !finished.may_paint {
+                continue;
+            }
+            if finished.propagate_may_paint {
+                if let Some(parent) = stack.last_mut() {
+                    parent.may_paint = true;
+                }
+            } else if std::ptr::eq(finished.group, root) {
+                root_may_paint = true;
+            }
+
+            // Inspect linked roots under the consumer's visibility check. Push in reverse order
+            // onto the LIFO stack so clip paths, masks, and filters are visited in the same
+            // order as the original recursive traversal.
+            for filter in finished.group.filters().iter().rev() {
+                self.push_filter_images(&mut stack, filter)?;
+            }
+            let masks = std::iter::successors(finished.group.mask(), |mask| mask.mask());
+            self.push_linked_resources(&mut stack, masks.map(usvg::Mask::root))?;
+            let clips = std::iter::successors(finished.group.clip_path(), |clip| clip.clip_path());
+            self.push_linked_resources(&mut stack, clips.map(usvg::ClipPath::root))?;
+        }
+
+        Ok(root_may_paint)
+    }
+
+    fn push_group<'tree>(
+        &mut self,
+        stack: &mut Vec<FontWalkFrame<'tree>>,
+        group: &'tree usvg::Group,
+        propagate_may_paint: bool,
+    ) -> Result<()> {
         export_checkpoint(self.control)?;
         if group.opacity().get() == 0.0 {
-            return Ok(false);
+            return Ok(());
         }
         let (no_primary_face, dropped_notdef) = group.text_font_omissions();
         self.evidence.no_primary_face |= no_primary_face;
@@ -292,61 +403,20 @@ impl FinalTreeFontWalk<'_> {
         if let Some(samples) = group.text_font_omission_samples() {
             self.evidence.omission_samples.merge(samples);
         }
-        let mut may_paint = no_primary_face || dropped_notdef || !group.filters().is_empty();
-        for node in group.children() {
-            export_checkpoint(self.control)?;
-            match node {
-                usvg::Node::Group(group) => may_paint |= self.visit_group(group)?,
-                usvg::Node::Text(text) => {
-                    self.visit_text(text)?;
-                    may_paint |= self.visit_group(text.flattened())?;
-                }
-                usvg::Node::Path(path) if path.is_visible() => {
-                    for paint in [
-                        path.fill()
-                            .filter(|fill| fill.opacity().get() != 0.0)
-                            .map(usvg::Fill::paint),
-                        path.stroke()
-                            .filter(|stroke| stroke.opacity().get() != 0.0)
-                            .map(usvg::Stroke::paint),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    {
-                        may_paint = true;
-                        if let usvg::Paint::Pattern(pattern) = paint {
-                            self.visit_resource(pattern.root())?;
-                        }
-                    }
-                }
-                usvg::Node::Image(image) if image.is_visible() => {
-                    if let usvg::ImageKind::SVG(tree) = image.kind() {
-                        may_paint |= self.visit_group(tree.root())?;
-                    } else {
-                        may_paint = true;
-                    }
-                }
-                usvg::Node::Path(_) | usvg::Node::Image(_) => {}
-            }
-        }
-        if !may_paint {
-            return Ok(false);
-        }
-        // Inspect linked roots here, under the consumer's visibility check. Node::subroots
-        // exposes only the first two clip and mask links.
-        let clips = std::iter::successors(group.clip_path(), |clip| clip.clip_path());
-        self.visit_linked_resources(clips.map(usvg::ClipPath::root))?;
-        let masks = std::iter::successors(group.mask(), |mask| mask.mask());
-        self.visit_linked_resources(masks.map(usvg::Mask::root))?;
-        for filter in group.filters() {
-            self.visit_filter_images(filter)?;
-        }
-        Ok(true)
+        let may_paint = no_primary_face || dropped_notdef || !group.filters().is_empty();
+        stack.push(FontWalkFrame {
+            group,
+            next_child: 0,
+            may_paint,
+            propagate_may_paint,
+        });
+        Ok(())
     }
 
-    fn visit_filter_images<'filter>(
+    fn push_filter_images<'tree>(
         &mut self,
-        filter: &'filter usvg::filter::Filter,
+        stack: &mut Vec<FontWalkFrame<'tree>>,
+        filter: &'tree usvg::filter::Filter,
     ) -> Result<()> {
         use usvg::filter::{Input, Kind};
 
@@ -354,19 +424,20 @@ impl FinalTreeFontWalk<'_> {
         // back from the final output so each name binds to the nearest preceding result,
         // and only inspect images that can contribute to that output.
         let mut needed_results = HashSet::new();
+        let mut image_roots = Vec::new();
         for (offset, primitive) in filter.primitives().iter().rev().enumerate() {
             export_checkpoint(self.control)?;
             if offset != 0 && !needed_results.remove(primitive.result()) {
                 continue;
             }
-            let mut require_input = |input: &'filter Input| {
+            let mut require_input = |input: &'tree Input| {
                 if let Input::Reference(name) = input {
                     needed_results.insert(name.as_str());
                 }
             };
             match primitive.kind() {
                 Kind::Image(image) => {
-                    self.visit_resource(image.root())?;
+                    image_roots.push(image.root());
                 }
                 Kind::Blend(fe) => {
                     require_input(fe.input1());
@@ -402,27 +473,40 @@ impl FinalTreeFontWalk<'_> {
                 break;
             }
         }
+        for root in image_roots.into_iter().rev() {
+            self.push_resource(stack, root)?;
+        }
         Ok(())
     }
 
-    fn visit_resource(&mut self, root: &usvg::Group) -> Result<bool> {
+    fn push_resource<'tree>(
+        &mut self,
+        stack: &mut Vec<FontWalkFrame<'tree>>,
+        root: &'tree usvg::Group,
+    ) -> Result<bool> {
         if self.visited_resources.insert(std::ptr::from_ref(root)) {
-            self.visit_group(root)?;
+            self.push_group(stack, root, false)?;
             Ok(true)
         } else {
             Ok(false)
         }
     }
 
-    fn visit_linked_resources<'tree>(
+    fn push_linked_resources<'tree>(
         &mut self,
+        stack: &mut Vec<FontWalkFrame<'tree>>,
         roots: impl Iterator<Item = &'tree usvg::Group>,
     ) -> Result<()> {
+        let mut unvisited = Vec::new();
         for root in roots {
             // A visited clip or mask owns the same remaining links on every use.
-            if !self.visit_resource(root)? {
+            if !self.visited_resources.insert(std::ptr::from_ref(root)) {
                 break;
             }
+            unvisited.push(root);
+        }
+        for root in unvisited.into_iter().rev() {
+            self.push_group(stack, root, false)?;
         }
         Ok(())
     }

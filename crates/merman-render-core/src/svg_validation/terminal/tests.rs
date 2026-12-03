@@ -5,6 +5,7 @@ use super::*;
 struct ReferenceNode {
     children: Vec<usize>,
     is_marker: bool,
+    element_kind: ReferenceElementKind,
     may_repeat_per_element: bool,
     use_id: Option<String>,
     parsed_id: Option<String>,
@@ -16,6 +17,7 @@ struct LegacyReferenceDependencyGraph {
     // candidate groups: they share duplicate-ID edges without contributing an element or depth.
     dependencies: Vec<Vec<(usize, usize)>>,
     real_nodes: usize,
+    explicitly_referenced_effects: Vec<bool>,
 }
 
 fn append_reference_node(
@@ -30,6 +32,7 @@ fn append_reference_node(
     nodes.push(ReferenceNode {
         children: Vec::new(),
         is_marker: validated.is_marker,
+        element_kind: validated.element_kind,
         may_repeat_per_element: validated.may_repeat_per_element,
         use_id: validated.use_id,
         parsed_id: validated.parsed_id,
@@ -39,6 +42,7 @@ fn append_reference_node(
 
 struct LegacyValidatedElement {
     is_marker: bool,
+    element_kind: ReferenceElementKind,
     may_repeat_per_element: bool,
     use_id: Option<String>,
     parsed_id: Option<String>,
@@ -60,6 +64,14 @@ struct LegacyReferenceAttributes<'a> {
     marker_end: Option<String>,
     marker_end_seen: bool,
     marker_error: Option<Error>,
+    attr_mask: Option<EffectDeclaration<Option<String>>>,
+    attr_mask_seen: bool,
+    attr_clip_path: Option<EffectDeclaration<Option<String>>>,
+    attr_clip_path_seen: bool,
+    attr_filter: Option<EffectDeclaration<FilterTargetList>>,
+    attr_filter_seen: bool,
+    style_seen: bool,
+    style_decls: StyleReferenceDeclarations,
 }
 
 impl<'a> LegacyReferenceAttributes<'a> {
@@ -79,6 +91,14 @@ impl<'a> LegacyReferenceAttributes<'a> {
             marker_end: None,
             marker_end_seen: false,
             marker_error: None,
+            attr_mask: None,
+            attr_mask_seen: false,
+            attr_clip_path: None,
+            attr_clip_path_seen: false,
+            attr_filter: None,
+            attr_filter_seen: false,
+            style_seen: false,
+            style_decls: StyleReferenceDeclarations::default(),
         }
     }
 
@@ -88,7 +108,8 @@ impl<'a> LegacyReferenceAttributes<'a> {
         }
         if self.is_svg_element
             && (self.element_name.eq_ignore_ascii_case("use")
-                || self.element_name.eq_ignore_ascii_case("feImage"))
+                || self.element_name.eq_ignore_ascii_case("feImage")
+                || matches!(self.element_name, "filter" | "pattern"))
             && name == "href"
         {
             if unbound {
@@ -158,6 +179,39 @@ impl<'a> LegacyReferenceAttributes<'a> {
                 }
             }
         }
+        if self.is_svg_element {
+            match semantic_name {
+                "mask" if !self.attr_mask_seen => {
+                    self.attr_mask_seen = true;
+                    self.attr_mask = Some(if is_css_inherit(value) {
+                        EffectDeclaration::Inherit
+                    } else {
+                        EffectDeclaration::Value(parse_func_iri_fragment(value))
+                    });
+                }
+                "clip-path" if !self.attr_clip_path_seen => {
+                    self.attr_clip_path_seen = true;
+                    self.attr_clip_path = Some(if is_css_inherit(value) {
+                        EffectDeclaration::Inherit
+                    } else {
+                        EffectDeclaration::Value(parse_func_iri_fragment(value))
+                    });
+                }
+                "filter" if !self.attr_filter_seen => {
+                    self.attr_filter_seen = true;
+                    self.attr_filter = Some(if is_css_inherit(value) {
+                        EffectDeclaration::Inherit
+                    } else {
+                        EffectDeclaration::Value(collect_filter_url_targets(value, checkpoint)?)
+                    });
+                }
+                "style" if is_unbound_attribute && !self.style_seen => {
+                    self.style_seen = true;
+                    parse_reference_declarations(value, &mut self.style_decls, checkpoint)?;
+                }
+                _ => {}
+            }
+        }
         Ok(())
     }
 
@@ -174,6 +228,10 @@ impl<'a> LegacyReferenceAttributes<'a> {
                 multiplicity: 1,
                 target_kind: if self.element_name.eq_ignore_ascii_case("feImage") {
                     ReferenceTargetKind::ParsedElement
+                } else if self.is_svg_element && self.element_name == "filter" {
+                    ReferenceTargetKind::Filter
+                } else if self.is_svg_element && self.element_name == "pattern" {
+                    ReferenceTargetKind::Pattern
                 } else {
                     ReferenceTargetKind::UseElement
                 },
@@ -203,8 +261,67 @@ impl<'a> LegacyReferenceAttributes<'a> {
                 target_kind: ReferenceTargetKind::Marker,
             });
         }
+        let mut masks = self.style_decls.masks;
+        if let Some(EffectDeclaration::Value(Some(target))) = self.attr_mask
+            && !masks.contains(&target)
+        {
+            masks.push(target);
+        }
+        for target in masks {
+            references.push(ElementReference {
+                target,
+                multiplicity: 1,
+                target_kind: ReferenceTargetKind::Mask,
+            });
+        }
+        let mut clip_paths = self.style_decls.clip_paths;
+        if let Some(EffectDeclaration::Value(Some(target))) = self.attr_clip_path
+            && !clip_paths.contains(&target)
+        {
+            clip_paths.push(target);
+        }
+        for target in clip_paths {
+            references.push(ElementReference {
+                target,
+                multiplicity: 1,
+                target_kind: ReferenceTargetKind::ClipPath,
+            });
+        }
+        let mut filter_targets = self.style_decls.filters;
+        let mut filter_index = None;
+        if let Some(EffectDeclaration::Value(targets)) = self.attr_filter {
+            for (target, multiplicity) in targets {
+                merge_filter_target_max(
+                    &mut filter_targets,
+                    &mut filter_index,
+                    &target,
+                    multiplicity,
+                );
+            }
+        }
+        for (target, multiplicity) in filter_targets {
+            references.push(ElementReference {
+                target,
+                multiplicity,
+                target_kind: ReferenceTargetKind::Filter,
+            });
+        }
+        let element_kind = if !self.is_svg_element {
+            ReferenceElementKind::Other
+        } else if self.element_name.eq_ignore_ascii_case("marker") {
+            ReferenceElementKind::Marker
+        } else {
+            match self.element_name {
+                "mask" => ReferenceElementKind::Mask,
+                "clipPath" => ReferenceElementKind::ClipPath,
+                "filter" => ReferenceElementKind::Filter,
+                "pattern" => ReferenceElementKind::Pattern,
+                _ => ReferenceElementKind::Other,
+            }
+        };
         LegacyValidatedElement {
             is_marker: self.is_svg_element && self.element_name.eq_ignore_ascii_case("marker"),
+            element_kind,
             may_repeat_per_element: self.is_svg_element
                 && matches!(self.element_name, "filter" | "mask" | "clipPath"),
             use_id: self.use_id,
@@ -269,8 +386,8 @@ fn reference_name_dispatch_matches_legacy_facts_and_each_checkpoint_failure() {
                     };
                     for (name, unbound, xlink, value) in attributes {
                         actual.observe_raw_attribute(name, unbound, xlink, &Cow::Borrowed(value));
-                        let result =
-                            actual.observe(name, value, &mut || checkpoint(&mut actual_count));
+                        let result = actual
+                            .observe(name, unbound, value, &mut || checkpoint(&mut actual_count));
                         let oracle = expected.observe(name, unbound, xlink, value, &mut || {
                             checkpoint(&mut expected_count)
                         });
@@ -320,7 +437,7 @@ fn reference_name_dispatch_matches_legacy_facts_and_each_checkpoint_failure() {
                     let expected = expected.finish();
                     assert_eq!(
                         (
-                            actual.is_marker,
+                            actual.element_kind == ReferenceElementKind::Marker,
                             actual.may_repeat_per_element,
                             actual.ids.parsed.as_deref(),
                             actual.ids.raw_value()
@@ -340,12 +457,7 @@ fn reference_name_dispatch_matches_legacy_facts_and_each_checkpoint_failure() {
                         )
                     };
                     assert_eq!(
-                        actual
-                            .references
-                            .into_iter()
-                            .flatten()
-                            .map(key)
-                            .collect::<Vec<_>>(),
+                        actual.references.into_iter().map(key).collect::<Vec<_>>(),
                         expected.references.into_iter().map(key).collect::<Vec<_>>(),
                     );
                 }
@@ -468,7 +580,7 @@ fn build_svg_reference_dependencies_with_checkpoints<E>(
     let real_nodes = nodes.len();
 
     let mut use_ids = HashMap::new();
-    let mut parsed_ids: HashMap<&str, Vec<(usize, bool)>> = HashMap::new();
+    let mut parsed_ids: HashMap<&str, Vec<(usize, ReferenceElementKind)>> = HashMap::new();
     for (index, node) in nodes.iter().enumerate() {
         checkpoint_loop(index, checkpoint)?;
         if let Some(id) = node.use_id.as_deref() {
@@ -480,10 +592,12 @@ fn build_svg_reference_dependencies_with_checkpoints<E>(
             // resolves duplicate parsed IDs to one element; charging the union avoids mirroring
             // its private element whitelist while ensuring an ignored duplicate cannot shadow a
             // resource-bearing target in this preflight graph.
-            parsed_ids
-                .entry(id)
-                .or_default()
-                .push((index, node.is_marker));
+            let kind = if node.is_marker {
+                ReferenceElementKind::Marker
+            } else {
+                node.element_kind
+            };
+            parsed_ids.entry(id).or_default().push((index, kind));
         }
     }
 
@@ -499,8 +613,8 @@ fn build_svg_reference_dependencies_with_checkpoints<E>(
         }
         dependencies.push(node_dependencies);
     }
-    let mut parsed_dependencies = HashMap::new();
-    let mut marker_dependencies = HashMap::new();
+    let mut kind_dependencies: [HashMap<&str, Option<usize>>; 6] = Default::default();
+    let mut explicitly_referenced_effects = vec![false; real_nodes];
     let mut reference_iteration = 0usize;
     for (index, node) in nodes.iter().enumerate() {
         checkpoint_loop(index, checkpoint)?;
@@ -509,27 +623,33 @@ fn build_svg_reference_dependencies_with_checkpoints<E>(
             reference_iteration = reference_iteration.saturating_add(1);
             let target_index = match reference.target_kind {
                 ReferenceTargetKind::UseElement => use_ids.get(reference.target.as_str()).copied(),
-                ReferenceTargetKind::ParsedElement => {
-                    resolve_parsed_id_dependency_with_checkpoints(
-                        reference.target.as_str(),
-                        false,
-                        &parsed_ids,
-                        &mut parsed_dependencies,
-                        &mut dependencies,
-                        checkpoint,
-                    )?
-                }
-                ReferenceTargetKind::Marker => resolve_parsed_id_dependency_with_checkpoints(
+                kind => resolve_parsed_id_dependency_with_checkpoints(
                     reference.target.as_str(),
-                    true,
+                    kind,
                     &parsed_ids,
-                    &mut marker_dependencies,
+                    &mut kind_dependencies[kind.parsed_slot()],
                     &mut dependencies,
                     checkpoint,
                 )?,
             };
             if let Some(target_index) = target_index {
                 dependencies[index].push((target_index, reference.multiplicity));
+                if matches!(
+                    reference.target_kind,
+                    ReferenceTargetKind::Mask
+                        | ReferenceTargetKind::ClipPath
+                        | ReferenceTargetKind::Filter
+                ) {
+                    if target_index < real_nodes {
+                        explicitly_referenced_effects[target_index] = true;
+                    } else {
+                        for &(candidate, _) in &dependencies[target_index] {
+                            if candidate < real_nodes {
+                                explicitly_referenced_effects[candidate] = true;
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -540,13 +660,14 @@ fn build_svg_reference_dependencies_with_checkpoints<E>(
     Ok(LegacyReferenceDependencyGraph {
         dependencies,
         real_nodes,
+        explicitly_referenced_effects,
     })
 }
 
 fn resolve_parsed_id_dependency_with_checkpoints<'a, E>(
     target: &str,
-    marker_only: bool,
-    parsed_ids: &HashMap<&'a str, Vec<(usize, bool)>>,
+    target_kind: ReferenceTargetKind,
+    parsed_ids: &HashMap<&'a str, Vec<(usize, ReferenceElementKind)>>,
     resolved: &mut HashMap<&'a str, Option<usize>>,
     dependencies: &mut Vec<Vec<(usize, usize)>>,
     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
@@ -555,27 +676,19 @@ fn resolve_parsed_id_dependency_with_checkpoints<'a, E>(
     let Some((id, candidates)) = parsed_ids.get_key_value(target) else {
         return Ok(None);
     };
-    if let [(index, is_marker)] = candidates.as_slice() {
-        return Ok((!marker_only || *is_marker).then_some(*index));
+    if let [(index, kind)] = candidates.as_slice() {
+        return Ok(target_kind.matches(*kind).then_some(*index));
     }
     if let Some(&dependency) = resolved.get(target) {
         return Ok(dependency);
     }
-    let dependency = if marker_only {
-        resolve_reference_candidates_with_checkpoints(
-            dependencies,
-            candidates
-                .iter()
-                .filter_map(|&(index, is_marker)| is_marker.then_some(index)),
-            checkpoint,
-        )?
-    } else {
-        resolve_reference_candidates_with_checkpoints(
-            dependencies,
-            candidates.iter().map(|&(index, _)| index),
-            checkpoint,
-        )?
-    };
+    let dependency = resolve_reference_candidates_with_checkpoints(
+        dependencies,
+        candidates
+            .iter()
+            .filter_map(|&(index, kind)| target_kind.matches(kind).then_some(index)),
+        checkpoint,
+    )?;
     resolved.insert(*id, dependency);
     Ok(dependency)
 }
@@ -720,7 +833,7 @@ fn analyze_svg_reference_dependencies_with_effects<const DETAILED: bool, E>(
     let application_upper_bound = expanded_elements[0];
     for (index, node) in svg_nodes.iter().enumerate() {
         checkpoint_loop(index, checkpoint).map_err(ReferencePlanningError::Checkpoint)?;
-        if node.may_repeat_per_element {
+        if node.may_repeat_per_element && !graph.explicitly_referenced_effects[index] {
             // The XML owner includes every real node under the SVG root. After cycle checking,
             // an extra root edge to an effect cannot change non-root costs or topological order.
             debug_assert!(index != 0 && states[index] == 2);
@@ -803,12 +916,18 @@ fn compact_facts_from_legacy_nodes(
 ) -> (SvgReferenceFacts, SvgStructureMetrics) {
     let mut facts = SvgReferenceFacts {
         parents: vec![usize::MAX; nodes.len()],
+        node_flags: vec![0; nodes.len()],
         ..SvgReferenceFacts::default()
     };
     for (index, node) in nodes.iter().enumerate() {
         for &child in &node.children {
             facts.parents[child] = index;
         }
+        let kind = if node.is_marker {
+            ReferenceElementKind::Marker
+        } else {
+            ReferenceElementKind::Other
+        };
         if node.parsed_id.is_some() {
             let raw = match &node.use_id {
                 None => RawElementId::Absent,
@@ -817,7 +936,7 @@ fn compact_facts_from_legacy_nodes(
             };
             facts.identities.push(ReferenceIdentity {
                 element: index,
-                is_marker: node.is_marker,
+                kind,
                 ids: ElementIds {
                     parsed: node.parsed_id.clone(),
                     raw,
@@ -826,7 +945,7 @@ fn compact_facts_from_legacy_nodes(
         } else if let Some(raw) = &node.use_id {
             facts.identities.push(ReferenceIdentity {
                 element: index,
-                is_marker: node.is_marker,
+                kind,
                 ids: ElementIds {
                     parsed: None,
                     raw: RawElementId::Other(raw.clone()),
@@ -1600,6 +1719,7 @@ fn ordinary_budget_fixtures() -> Vec<String> {
             r##"<svg><defs><g id="source"><rect/><g><path/></g></g></defs><g><use href="#source"/><rect/></g><use href="#source"/></svg>"##.to_owned(),
             r##"<svg xmlns:s="http://www.w3.org/2000/svg" xmlns:x="http://www.w3.org/1999/xlink"><defs><g id="a"><rect/></g><g id="b"/><marker id="m"><path/></marker></defs><use href="#b" x:href="&#35;a"/><path d="M0 0L1 1L2 2" marker-mid="url(&#35;m)" s:marker-mid="none"/></svg>"##.to_owned(),
             r##"<svg><defs><filter id="f"><feImage href="#a"/></filter><mask id="m"><rect/></mask><clipPath id="c"><path/></clipPath><g id="a"><rect filter="url(#f)"/></g></defs><use href="#a"/><use href="#a"/></svg>"##.to_owned(),
+            r##"<svg><defs><g id="b"><rect/></g><filter id="f"><feImage href="#b"/></filter><mask id="m"><rect/></mask><clipPath id="c"><path/></clipPath><g id="a"><rect filter="url(#f)" mask="url(#m)" clip-path="url(#c)"/></g></defs><use href="#a"/><use href="#a"/></svg>"##.to_owned(),
             r##"<svg><g id="a"><use href="#a"/></g><use href="#missing"/></svg>"##.to_owned(),
             r##"<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><div xmlns="http://www.w3.org/1999/xhtml" title="&quot;">🙂 &amp; label</div></foreignObject><style>.a{filter:blur(2px)}</style><g marker-mid="url(https://example.test/m)"/></svg>"##.to_owned(),
             r##"<svg><g id="a"/><path id="a"/><use href="#a"/></svg>"##.to_owned(),
@@ -2207,6 +2327,7 @@ fn reference_accounting_saturates_without_materializing_expanded_nodes() {
     let graph = LegacyReferenceDependencyGraph {
         dependencies: vec![vec![(1, usize::MAX), (1, 2)], vec![(2, 2)], vec![]],
         real_nodes: 3,
+        explicitly_referenced_effects: vec![false; 3],
     };
     let plan = plan_svg_reference_dependencies(&graph).unwrap();
     assert_eq!(plan.expanded_elements(), usize::MAX);
@@ -2361,6 +2482,11 @@ fn duplicate_parsed_id_dependencies_are_shared_without_changing_plan_semantics()
     let node = |is_marker, parsed_id: Option<&str>, references| ReferenceNode {
         children: Vec::new(),
         is_marker,
+        element_kind: if is_marker {
+            ReferenceElementKind::Marker
+        } else {
+            ReferenceElementKind::Other
+        },
         may_repeat_per_element: false,
         use_id: None,
         parsed_id: parsed_id.map(str::to_owned),
@@ -2416,14 +2542,17 @@ fn duplicate_parsed_id_dependencies_are_shared_without_changing_plan_semantics()
             .all(|&occurrences| occurrences == 1)
     );
     let (facts, _) = compact_facts_from_legacy_nodes(&nodes);
-    let (graph, effects) =
+    let (graph, effects, multipliers) =
         build_reference_fact_dependencies(facts, &mut || Ok::<(), std::convert::Infallible>(()))
             .unwrap();
     assert_eq!(graph.ranges.len(), real_nodes + 2);
     assert_eq!(graph.edges.len(), dependency_edges);
-    let actual = analyze_compact_reference_dependencies::<true, _>(&graph, &effects, &mut || {
-        Ok::<(), std::convert::Infallible>(())
-    })
+    let actual = analyze_compact_reference_dependencies::<true, _>(
+        &graph,
+        &effects,
+        &multipliers,
+        &mut || Ok::<(), std::convert::Infallible>(()),
+    )
     .map(SvgReferenceAnalysis::into_detailed_plan)
     .map_err(|error| match error {
         ReferencePlanningError::Invalid(message) => message,
@@ -2438,6 +2567,7 @@ fn effect_plan_matches_two_pass_reference_for_shared_nested_and_saturated_graphs
     let node = || ReferenceNode {
         children: Vec::new(),
         is_marker: false,
+        element_kind: ReferenceElementKind::Other,
         may_repeat_per_element: false,
         use_id: None,
         parsed_id: None,
@@ -2638,4 +2768,854 @@ fn does_not_claim_a_browser_dom_sanitizer_policy() {
     let svg = r#"<svg xmlns:q="http://www.w3.org/1999/xlink"><a href="https://example.com" q:href="../guide"><text>link</text></a></svg>"#;
 
     validate(svg).unwrap();
+}
+
+#[test]
+fn rejects_binary_mask_clip_and_filter_dags_before_usvg_parsing() {
+    let mut attr_mask_dag =
+        String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs>"#);
+    for i in 0..25usize {
+        let next = i + 1;
+        attr_mask_dag.push_str(&format!(
+            r#"<mask id="m{i}"><g mask="url(#m{next})"><rect width="10" height="10"/></g><g mask="url(#m{next})"><rect width="10" height="10"/></g></mask>"#
+        ));
+    }
+    attr_mask_dag.push_str(
+        r#"<mask id="m25"><rect width="10" height="10"/></mask></defs><rect width="10" height="10" mask="url(#m0)"/></svg>"#,
+    );
+
+    let mut style_mask_dag =
+        String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs>"#);
+    for i in 0..25usize {
+        let next = i + 1;
+        style_mask_dag.push_str(&format!(
+            r#"<mask id="m{i}"><g style="mask:url(#m{next})"><rect width="10" height="10"/></g><g style="mask:url(#m{next})"><rect width="10" height="10"/></g></mask>"#
+        ));
+    }
+    style_mask_dag.push_str(
+        r#"<mask id="m25"><rect width="10" height="10"/></mask></defs><rect width="10" height="10" style="mask:url(#m0)"/></svg>"#,
+    );
+
+    let mut css_mask_dag =
+        String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><style>"#);
+    for i in 0..=25usize {
+        css_mask_dag.push_str(&format!(".c{i}{{mask:url(#m{i})}}"));
+    }
+    css_mask_dag.push_str("</style><defs>");
+    for i in 0..25usize {
+        let next = i + 1;
+        css_mask_dag.push_str(&format!(
+            r#"<mask id="m{i}"><g class="c{next}"><rect width="10" height="10"/></g><g class="c{next}"><rect width="10" height="10"/></g></mask>"#
+        ));
+    }
+    css_mask_dag.push_str(
+        r#"<mask id="m25"><rect width="10" height="10"/></mask></defs><rect width="10" height="10" class="c0"/></svg>"#,
+    );
+
+    let mut inherit_mask_dag =
+        String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs>"#);
+    for i in 0..25usize {
+        let next = i + 1;
+        inherit_mask_dag.push_str(&format!(
+            r#"<mask id="m{i}"><g mask="url(#m{next})"><rect width="10" height="10" mask="inherit"/><rect width="10" height="10" mask="inherit"/></g></mask>"#
+        ));
+    }
+    inherit_mask_dag.push_str(
+        r#"<mask id="m25"><rect width="10" height="10"/></mask></defs><rect width="10" height="10" mask="url(#m0)"/></svg>"#,
+    );
+
+    let mut clip_dag =
+        String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs>"#);
+    for i in 0..25usize {
+        let next = i + 1;
+        clip_dag.push_str(&format!(
+            r#"<clipPath id="c{i}"><rect width="10" height="10" clip-path="url(#c{next})"/><rect width="10" height="10" clip-path="url(#c{next})"/></clipPath>"#
+        ));
+    }
+    clip_dag.push_str(
+        r#"<clipPath id="c25"><rect width="10" height="10"/></clipPath></defs><rect width="10" height="10" clip-path="url(#c0)"/></svg>"#,
+    );
+
+    let mut filter_dag =
+        String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs>"#);
+    for i in 0..25usize {
+        let next = i + 1;
+        filter_dag.push_str(&format!(
+            r##"<g id="g{i}"><rect width="10" height="10" filter="url(#f{next})"/><rect width="10" height="10" filter="url(#f{next})"/></g><filter id="f{i}"><feImage href="#g{i}"/></filter>"##
+        ));
+    }
+    filter_dag.push_str(
+        r#"<filter id="f25"><feGaussianBlur stdDeviation="1"/></filter></defs><rect width="10" height="10" filter="url(#f0)"/></svg>"#,
+    );
+
+    for (label, svg) in [
+        ("attr mask DAG", &attr_mask_dag),
+        ("inline style mask DAG", &style_mask_dag),
+        ("stylesheet mask DAG", &css_mask_dag),
+        ("inherit mask DAG", &inherit_mask_dag),
+        ("clipPath DAG", &clip_dag),
+        ("filter DAG", &filter_dag),
+    ] {
+        let err =
+            validate_resvg_compatible_svg(svg, RenderResourcePolicy::default()).expect_err(label);
+        assert!(
+            err.to_string().contains("max_svg_elements"),
+            "{label} returned unexpected error: {err}"
+        );
+    }
+}
+
+#[test]
+fn multi_url_filter_list_amplifies_element_and_feimage_occurrences() {
+    let filter_list = (0..1000).map(|_| "url(#f)").collect::<Vec<_>>().join(" ");
+    let variants = [
+        (
+            "presentation attribute",
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><filter id="f"><feImage href="data:image/png;base64,AAAA"/></filter></defs><rect width="10" height="10" filter="{filter_list}"/></svg>"#
+            ),
+        ),
+        (
+            "inline style",
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><filter id="f"><feImage href="data:image/png;base64,AAAA"/></filter></defs><rect width="10" height="10" style="filter:{filter_list}"/></svg>"#
+            ),
+        ),
+        (
+            "stylesheet rule",
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><style>.amp{{filter:{filter_list}}}</style><defs><filter id="f"><feImage href="data:image/png;base64,AAAA"/></filter></defs><rect width="10" height="10" class="amp"/></svg>"#
+            ),
+        ),
+    ];
+
+    for (label, svg) in variants {
+        let plan = validate_resvg_compatible_svg(
+            &svg,
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+        )
+        .expect(label);
+        let fe_image_occurrences = plan
+            .inline_raster_sources
+            .iter(&svg)
+            .map(|(index, _)| plan.raw_element_occurrences()[index])
+            .max()
+            .unwrap_or(0);
+        assert!(
+            fe_image_occurrences >= 1000,
+            "{label}: expected >= 1000 occurrences, got {fe_image_occurrences}"
+        );
+        assert!(
+            plan.expanded_elements() >= 2000,
+            "{label}: expected expanded elements >= 2000, got {}",
+            plan.expanded_elements()
+        );
+
+        let tight = RenderResourcePolicy::unbounded_for_trusted_input()
+            .with_limit(ResourceLimitId::MaxSvgElements, 500)
+            .unwrap();
+        let err = validate_resvg_compatible_svg(&svg, tight).expect_err(label);
+        assert!(
+            err.to_string().contains("max_svg_elements"),
+            "{label} returned unexpected error: {err}"
+        );
+    }
+}
+
+#[test]
+fn rejects_deep_pattern_chains_and_tracks_css_inherited_patterns() {
+    let build_fill_chain = |depth: usize| {
+        let mut svg = String::from(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs>"#,
+        );
+        for i in 0..depth {
+            if i + 1 == depth {
+                svg.push_str(&format!(
+                    r#"<pattern id="p{i}" width="10" height="10"><rect width="10" height="10" fill="black"/></pattern>"#
+                ));
+            } else {
+                let next = i + 1;
+                svg.push_str(&format!(
+                    r#"<pattern id="p{i}" width="10" height="10"><rect width="10" height="10" fill="url(#p{next})"/></pattern>"#
+                ));
+            }
+        }
+        svg.push_str(r#"</defs><rect width="10" height="10" fill="url(#p0)"/></svg>"#);
+        svg
+    };
+
+    let build_href_chain = |depth: usize| {
+        let mut svg = String::from(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs>"#,
+        );
+        for i in 0..depth {
+            if i + 1 == depth {
+                svg.push_str(&format!(
+                    r#"<pattern id="p{i}" width="10" height="10"><rect width="10" height="10" fill="black"/></pattern>"#
+                ));
+            } else {
+                let next = i + 1;
+                svg.push_str(&format!(r##"<pattern id="p{i}" href="#p{next}"/>"##));
+            }
+        }
+        svg.push_str(r#"</defs><rect width="10" height="10" fill="url(#p0)"/></svg>"#);
+        svg
+    };
+
+    let build_inherited_fill_chain = |depth: usize| {
+        let mut svg = String::from(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs>"#,
+        );
+        for i in 0..depth {
+            if i + 1 == depth {
+                svg.push_str(&format!(
+                    r#"<pattern id="p{i}" width="10" height="10"><rect width="10" height="10" fill="black"/></pattern>"#
+                ));
+            } else {
+                let next = i + 1;
+                svg.push_str(&format!(
+                    r#"<pattern id="p{i}" width="10" height="10"><g fill="url(#p{next})"><rect width="10" height="10"/></g></pattern>"#
+                ));
+            }
+        }
+        svg.push_str(r#"</defs><rect width="10" height="10" fill="url(#p0)"/></svg>"#);
+        svg
+    };
+
+    for (label, svg) in [
+        ("direct fill pattern chain", build_fill_chain(300)),
+        ("template href pattern chain", build_href_chain(300)),
+        (
+            "inherited fill pattern chain",
+            build_inherited_fill_chain(300),
+        ),
+    ] {
+        let err =
+            validate_resvg_compatible_svg(&svg, RenderResourcePolicy::default()).expect_err(label);
+        assert!(
+            err.to_string().contains("svg_backend_tree_depth")
+                || err.to_string().contains("max_svg_elements"),
+            "{label} returned unexpected error: {err}"
+        );
+    }
+
+    // CSS `fill: inherit` can override a presentation attribute `fill="none"`; ensure the
+    // static analyzer still attributes the ancestor pattern to the child `<rect>`.
+    let css_inherit_svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><style>.inh{fill:inherit}</style><defs><pattern id="p" width="10" height="10"><image href="data:image/png;base64,AAAA" width="10" height="10"/></pattern></defs><g fill="url(#p)"><rect width="10" height="10" fill="none" class="inh"/><rect width="10" height="10" fill="none" class="inh"/></g></svg>"#;
+    let plan = validate_resvg_compatible_svg(
+        css_inherit_svg,
+        RenderResourcePolicy::unbounded_for_trusted_input(),
+    )
+    .unwrap();
+    let img_occurrences = plan
+        .inline_raster_sources
+        .iter(css_inherit_svg)
+        .map(|(index, _)| plan.raw_element_occurrences()[index])
+        .max()
+        .unwrap_or(0);
+    assert!(
+        img_occurrences >= 3,
+        "expected ancestor pattern to be attributed to both rects, got {img_occurrences}"
+    );
+}
+
+#[test]
+fn accepts_legitimate_non_cyclic_gradients_markers_clips_masks_filters_and_patterns() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120" viewBox="0 0 200 120">
+        <style>.node-box { fill: url(#grad); stroke: #333; }</style>
+        <defs>
+            <linearGradient id="grad"><stop offset="0%" stop-color="#fff"/><stop offset="100%" stop-color="#eee"/></linearGradient>
+            <marker id="arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6"><path d="M 0 0 L 10 5 L 0 10 z"/></marker>
+            <clipPath id="clip"><rect x="0" y="0" width="200" height="120" rx="8"/></clipPath>
+            <mask id="fade"><rect x="0" y="0" width="200" height="120" fill="white"/></mask>
+            <filter id="shadow"><feGaussianBlur stdDeviation="2"/></filter>
+            <pattern id="grid" width="10" height="10" patternUnits="userSpaceOnUse"><path d="M 10 0 L 0 0 0 10" fill="none" stroke="#ccc"/></pattern>
+        </defs>
+        <g clip-path="url(#clip)" mask="url(#fade)">
+            <rect width="200" height="120" fill="url(#grid)"/>
+            <rect class="node-box" x="20" y="20" width="60" height="40" filter="url(#shadow)"/>
+            <path d="M 80 40 L 140 40" stroke="#333" marker-end="url(#arrow)"/>
+        </g>
+    </svg>"##;
+
+    validate_resvg_compatible_svg(svg, RenderResourcePolicy::default()).unwrap();
+}
+
+#[test]
+fn rejects_style_namespace_smuggling_and_duplicate_style_erasure() {
+    // P0-2: xml:style="mask:none" after style="mask:url(#m_next)" must not erase the mask edge.
+    let mut xml_style_dag =
+        String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs>"#);
+    for i in 0..25usize {
+        let next = i + 1;
+        xml_style_dag.push_str(&format!(
+            r#"<mask id="m{i}"><g style="mask:url(#m{next})" xml:style="mask:none"><rect width="10" height="10"/></g><g style="mask:url(#m{next})" xml:style="mask:none"><rect width="10" height="10"/></g></mask>"#
+        ));
+    }
+    xml_style_dag.push_str(
+        r#"<mask id="m25"><rect width="10" height="10"/></mask></defs><rect width="10" height="10" style="mask:url(#m0)" xml:style="mask:none"/></svg>"#,
+    );
+    let err = validate_resvg_compatible_svg(&xml_style_dag, RenderResourcePolicy::default())
+        .expect_err("xml:style must not overwrite unbound style");
+    assert!(err.to_string().contains("max_svg_elements"), "{err}");
+
+    // Namespaced x:class or x:id must not shadow unbound class/id for <style> rule matching.
+    let mut shadow_attr_dag = String::from(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="urn:x" width="10" height="10"><style>"#,
+    );
+    for i in 0..=25usize {
+        shadow_attr_dag.push_str(&format!(".c{i}{{mask:url(#m{i})}}"));
+    }
+    shadow_attr_dag.push_str("</style><defs>");
+    for i in 0..25usize {
+        let next = i + 1;
+        shadow_attr_dag.push_str(&format!(
+            r#"<mask id="m{i}"><g x:class="fake" class="c{next}"><rect width="10" height="10"/></g><g x:class="fake" class="c{next}"><rect width="10" height="10"/></g></mask>"#
+        ));
+    }
+    shadow_attr_dag.push_str(
+        r#"<mask id="m25"><rect width="10" height="10"/></mask></defs><rect width="10" height="10" x:class="fake" class="c0"/></svg>"#,
+    );
+    let err = validate_resvg_compatible_svg(&shadow_attr_dag, RenderResourcePolicy::default())
+        .expect_err("x:class must not shadow unbound class");
+    assert!(err.to_string().contains("max_svg_elements"), "{err}");
+}
+
+#[test]
+fn uppercase_css_properties_cannot_erase_attribute_references_or_clear_patterns() {
+    // P0-3a: style="MASK:none" cannot erase mask="url(#m_next)".
+    let mut upper_mask_dag =
+        String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs>"#);
+    for i in 0..25usize {
+        let next = i + 1;
+        upper_mask_dag.push_str(&format!(
+            r#"<mask id="m{i}"><g mask="url(#m{next})" style="MASK:none"><rect width="10" height="10"/></g><g mask="url(#m{next})" style="MASK:none"><rect width="10" height="10"/></g></mask>"#
+        ));
+    }
+    upper_mask_dag.push_str(
+        r#"<mask id="m25"><rect width="10" height="10"/></mask></defs><rect width="10" height="10" mask="url(#m0)" style="MASK:none"/></svg>"#,
+    );
+    let err = validate_resvg_compatible_svg(&upper_mask_dag, RenderResourcePolicy::default())
+        .expect_err("MASK:none must not erase mask attribute");
+    assert!(err.to_string().contains("max_svg_elements"), "{err}");
+
+    // P0-3b: style="FILTER:none" cannot erase 1000x filter="url(#f) ...".
+    let filter_list = (0..1000).map(|_| "url(#f)").collect::<Vec<_>>().join(" ");
+    let upper_filter_svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><filter id="f"><feImage href="data:image/png;base64,AAAA"/></filter></defs><rect width="10" height="10" filter="{filter_list}" style="FILTER:none"/></svg>"#
+    );
+    let plan = validate_resvg_compatible_svg(
+        &upper_filter_svg,
+        RenderResourcePolicy::unbounded_for_trusted_input(),
+    )
+    .unwrap();
+    let fe_occurrences = plan
+        .inline_raster_sources
+        .iter(&upper_filter_svg)
+        .map(|(idx, _)| plan.raw_element_occurrences()[idx])
+        .max()
+        .unwrap_or(0);
+    assert!(
+        fe_occurrences >= 1000,
+        "FILTER:none must not erase filter list, got {fe_occurrences}"
+    );
+
+    // P0-3c: style="FILL:red" cannot clear inherited ancestor pattern paint.
+    let upper_fill_svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><pattern id="p1" width="10" height="10"><image href="data:image/png;base64,AAAA" width="10" height="10"/></pattern></defs><g fill="url(#p1)"><g style="FILL:red"><rect width="10" height="10"/><rect width="10" height="10"/></g></g></svg>"#;
+    let plan = validate_resvg_compatible_svg(
+        upper_fill_svg,
+        RenderResourcePolicy::unbounded_for_trusted_input(),
+    )
+    .unwrap();
+    let img_occurrences = plan
+        .inline_raster_sources
+        .iter(upper_fill_svg)
+        .map(|(idx, _)| plan.raw_element_occurrences()[idx])
+        .max()
+        .unwrap_or(0);
+    assert!(
+        img_occurrences >= 3,
+        "FILL:red must not clear ancestor pattern, got {img_occurrences}"
+    );
+}
+
+#[test]
+fn css_comments_around_inherit_are_detected_in_dags_and_patterns() {
+    // P0-4a: mask:/*c*/inherit binary DAG.
+    let mut comment_mask_dag =
+        String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs>"#);
+    for i in 0..25usize {
+        let next = i + 1;
+        comment_mask_dag.push_str(&format!(
+            r#"<mask id="m{i}"><g mask="url(#m{next})"><rect width="10" height="10" style="mask:/*c*/inherit"/><rect width="10" height="10" style="mask:/*c*/inherit"/></g></mask>"#
+        ));
+    }
+    comment_mask_dag.push_str(
+        r#"<mask id="m25"><rect width="10" height="10"/></mask></defs><rect width="10" height="10" mask="url(#m0)"/></svg>"#,
+    );
+    let err = validate_resvg_compatible_svg(&comment_mask_dag, RenderResourcePolicy::default())
+        .expect_err("mask:/*c*/inherit DAG must be rejected");
+    assert!(err.to_string().contains("max_svg_elements"), "{err}");
+
+    // P0-4b: fill:/*c*/inherit overriding presentation fill="red".
+    let comment_fill_svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><pattern id="p1" width="10" height="10"><image href="data:image/png;base64,AAAA" width="10" height="10"/></pattern></defs><g fill="url(#p1)"><g fill="red" style="fill:/*c*/inherit"><rect width="10" height="10"/><rect width="10" height="10"/></g></g></svg>"#;
+    let plan = validate_resvg_compatible_svg(
+        comment_fill_svg,
+        RenderResourcePolicy::unbounded_for_trusted_input(),
+    )
+    .unwrap();
+    let img_occurrences = plan
+        .inline_raster_sources
+        .iter(comment_fill_svg)
+        .map(|(idx, _)| plan.raw_element_occurrences()[idx])
+        .max()
+        .unwrap_or(0);
+    assert!(
+        img_occurrences >= 3,
+        "fill:/*c*/inherit must preserve ancestor pattern, got {img_occurrences}"
+    );
+}
+
+#[test]
+fn use_shadow_tree_effect_inheritance_bounds_dag_and_filter_amplification() {
+    // P0-5a: 25-level 4-ary mask DAG via <use href="#u" mask="url(#m_next)"/> where #u has mask="inherit".
+    let mut use_mask_dag = String::from(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><g id="u" mask="inherit"><rect width="10" height="10" mask="inherit"/><rect width="10" height="10" mask="inherit"/><rect width="10" height="10" mask="inherit"/><rect width="10" height="10" mask="inherit"/></g>"#,
+    );
+    for i in 0..25usize {
+        let next = i + 1;
+        use_mask_dag.push_str(&format!(
+            r##"<mask id="m{i}"><use href="#u" mask="url(#m{next})"/></mask>"##
+        ));
+    }
+    use_mask_dag.push_str(
+        r#"<mask id="m25"><rect width="10" height="10"/></mask></defs><rect width="10" height="10" mask="url(#m0)"/></svg>"#,
+    );
+    let err = validate_resvg_compatible_svg(&use_mask_dag, RenderResourcePolicy::default())
+        .expect_err("<use> shadow-tree mask inheritance DAG must be rejected");
+    assert!(err.to_string().contains("max_svg_elements"), "{err}");
+
+    // P0-5b: <g id="u" filter="inherit"> with 500 children + <use href="#u" filter="url(#f)"/>.
+    let children = r#"<rect width="10" height="10" filter="inherit"/>"#.repeat(500);
+    let use_filter_amp = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><filter id="f"><feImage href="data:image/png;base64,AAAA"/></filter><g id="u" filter="inherit">{children}</g></defs><use href="#u" filter="url(#f)"/></svg>"##
+    );
+    let plan = validate_resvg_compatible_svg(
+        &use_filter_amp,
+        RenderResourcePolicy::unbounded_for_trusted_input(),
+    )
+    .unwrap();
+    let fe_occurrences = plan
+        .inline_raster_sources
+        .iter(&use_filter_amp)
+        .map(|(idx, _)| plan.raw_element_occurrences()[idx])
+        .max()
+        .unwrap_or(0);
+    assert!(
+        fe_occurrences >= 500,
+        "expected >= 500 feImage occurrences via <use> filter inherit, got {fe_occurrences}"
+    );
+}
+
+#[test]
+fn text_path_anchor_and_tref_consume_pattern_paint() {
+    // P0-6: <textPath>, <a>, and <tref> must consume pattern paint in the dependency graph.
+    let build_chain = |leaf: fn(usize) -> String| {
+        let mut svg = String::from(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><path id="c" d="M0 0L10 0"/><text id="t">x</text>"#,
+        );
+        for i in 0..300usize {
+            if i + 1 == 300 {
+                svg.push_str(&format!(
+                    r#"<pattern id="p{i}" width="10" height="10"><rect width="10" height="10" fill="black"/></pattern>"#
+                ));
+            } else {
+                let inner = leaf(i + 1);
+                svg.push_str(&format!(
+                    r#"<pattern id="p{i}" width="10" height="10">{inner}</pattern>"#
+                ));
+            }
+        }
+        svg.push_str(r#"</defs><rect width="10" height="10" fill="url(#p0)"/></svg>"#);
+        svg
+    };
+
+    for (label, svg) in [
+        (
+            "textPath",
+            build_chain(|next| {
+                format!(r##"<text><textPath href="#c" fill="url(#p{next})">x</textPath></text>"##)
+            }),
+        ),
+        (
+            "anchor",
+            build_chain(|next| format!(r#"<a fill="url(#p{next})">x</a>"#)),
+        ),
+        (
+            "tref",
+            build_chain(|next| format!(r##"<text><tref href="#t" fill="url(#p{next})"/></text>"##)),
+        ),
+    ] {
+        let err =
+            validate_resvg_compatible_svg(&svg, RenderResourcePolicy::default()).expect_err(label);
+        assert!(
+            err.to_string().contains("svg_backend_tree_depth")
+                || err.to_string().contains("max_svg_elements"),
+            "{label} returned unexpected error: {err}"
+        );
+    }
+}
+
+#[test]
+fn stylesheet_pattern_rule_cannot_shadow_ancestor_pattern_with_inline_inherit() {
+    // P0-7: .b{fill:url(#p_dummy)} on inner <g class="b" style="fill:inherit"> must not hide ancestor #p1.
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><style>.b{fill:url(#p_dummy)}</style><defs><pattern id="p_dummy" width="10" height="10"><rect width="10" height="10"/></pattern><pattern id="p1" width="10" height="10"><image href="data:image/png;base64,AAAA" width="10" height="10"/></pattern></defs><g fill="url(#p1)"><g class="b" style="fill:inherit"><rect width="10" height="10"/><rect width="10" height="10"/></g></g></svg>"#;
+    let plan =
+        validate_resvg_compatible_svg(svg, RenderResourcePolicy::unbounded_for_trusted_input())
+            .unwrap();
+    let img_occurrences = plan
+        .inline_raster_sources
+        .iter(svg)
+        .map(|(idx, _)| plan.raw_element_occurrences()[idx])
+        .max()
+        .unwrap_or(0);
+    assert!(
+        img_occurrences >= 3,
+        "ancestor pattern #p1 must remain active on both inner rects, got {img_occurrences}"
+    );
+
+    // 25-level binary DAG using the same stylesheet shadowing gadget must be rejected.
+    let mut shadow_dag = String::from(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><style>.b{fill:url(#p_dummy)}</style><defs><pattern id="p_dummy" width="10" height="10"><rect width="10" height="10"/></pattern>"#,
+    );
+    for i in 0..25usize {
+        let next = i + 1;
+        shadow_dag.push_str(&format!(
+            r#"<pattern id="p{i}" width="10" height="10"><g fill="url(#p{next})"><g class="b" style="fill:inherit"><rect width="10" height="10"/><rect width="10" height="10"/></g></g></pattern>"#
+        ));
+    }
+    shadow_dag.push_str(
+        r#"<pattern id="p25" width="10" height="10"><rect width="10" height="10"/></pattern></defs><rect width="10" height="10" fill="url(#p0)"/></svg>"#,
+    );
+    let err = validate_resvg_compatible_svg(&shadow_dag, RenderResourcePolicy::default())
+        .expect_err("stylesheet-shadowed ancestor pattern DAG must be rejected");
+    assert!(err.to_string().contains("max_svg_elements"), "{err}");
+}
+
+#[test]
+fn marker_context_paint_amplifies_pattern_occurrences_and_depth() {
+    // P1-2: <marker> with fill="context-fill" amplifies the host <path>'s pattern fill.
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><pattern id="p1" width="10" height="10"><image href="data:image/png;base64,AAAA" width="10" height="10"/></pattern><marker id="mk"><path d="M0 0L1 1" fill="context-fill"/></marker></defs><path d="M0 0L1 1L2 2L3 3L4 4" fill="url(#p1)" marker-mid="url(#mk)"/></svg>"#;
+    let plan =
+        validate_resvg_compatible_svg(svg, RenderResourcePolicy::unbounded_for_trusted_input())
+            .unwrap();
+    let img_occurrences = plan
+        .inline_raster_sources
+        .iter(svg)
+        .map(|(idx, _)| plan.raw_element_occurrences()[idx])
+        .max()
+        .unwrap_or(0);
+    assert!(
+        img_occurrences >= 20,
+        "marker context-fill must multiply pattern image occurrences, got {img_occurrences}"
+    );
+
+    // 25-level binary DAG through marker-mid + context-fill must be rejected.
+    let mut ctx_dag = String::from(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><marker id="mk"><path d="M0 0L1 1" fill="context-fill"/></marker>"#,
+    );
+    for i in 0..25usize {
+        let next = i + 1;
+        ctx_dag.push_str(&format!(
+            r#"<pattern id="p{i}" width="10" height="10"><path d="M0 0L1 1L2 2" fill="url(#p{next})" marker-mid="url(#mk)"/></pattern>"#
+        ));
+    }
+    ctx_dag.push_str(
+        r#"<pattern id="p25" width="10" height="10"><rect width="10" height="10"/></pattern></defs><path d="M0 0L1 1L2 2" fill="url(#p0)" marker-mid="url(#mk)"/></svg>"#,
+    );
+    let err = validate_resvg_compatible_svg(&ctx_dag, RenderResourcePolicy::default())
+        .expect_err("marker context-fill pattern DAG must be rejected");
+    assert!(err.to_string().contains("max_svg_elements"), "{err}");
+}
+
+#[test]
+fn inline_style_cannot_clear_ancestor_pattern_inheritance() {
+    // P0-3: Inline `style="..."` must never clear inherited ancestor pattern paint, even via
+    // CSS escapes (`\66 ill: red`), malformed preceding declarations (`a: /; fill: red`),
+    // invalid values (`fill: /`), or escaped pattern swaps (`\66 ill: url(#p_safe)`).
+    for (label, inner_style) in [
+        ("escaped fill property", r"\66 ill: red"),
+        ("malformed declaration before fill", "a: /; fill: red"),
+        ("invalid fill token", "fill: /"),
+        ("escaped pattern swap", r"\66 ill: url(#p_safe)"),
+    ] {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><pattern id="p_safe" width="10" height="10"><rect width="10" height="10"/></pattern><pattern id="p_bomb" width="10" height="10"><image href="data:image/png;base64,AAAA" width="10" height="10"/></pattern></defs><g fill="url(#p_bomb)"><g style="{inner_style}"><rect width="10" height="10"/><rect width="10" height="10"/></g></g></svg>"#
+        );
+        let plan = validate_resvg_compatible_svg(
+            &svg,
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+        )
+        .expect(label);
+        let img_occurrences = plan
+            .inline_raster_sources
+            .iter(&svg)
+            .map(|(idx, _)| plan.raw_element_occurrences()[idx])
+            .max()
+            .unwrap_or(0);
+        assert!(
+            img_occurrences >= 3,
+            "{label}: ancestor pattern #p_bomb must remain active on both inner rects, got {img_occurrences}"
+        );
+
+        // 25-level binary DAG using the same inline-style gadget must be rejected.
+        let mut dag = String::from(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs><pattern id="p_safe" width="10" height="10"><rect width="10" height="10"/></pattern>"#,
+        );
+        for i in 0..25usize {
+            let next = i + 1;
+            dag.push_str(&format!(
+                r#"<pattern id="p{i}" width="10" height="10"><g fill="url(#p{next})"><g style="{inner_style}"><rect width="10" height="10"/><rect width="10" height="10"/></g></g></pattern>"#
+            ));
+        }
+        dag.push_str(
+            r#"<pattern id="p25" width="10" height="10"><rect width="10" height="10"/></pattern></defs><rect width="10" height="10" fill="url(#p0)"/></svg>"#,
+        );
+        let err =
+            validate_resvg_compatible_svg(&dag, RenderResourcePolicy::default()).expect_err(label);
+        assert!(
+            err.to_string().contains("max_svg_elements"),
+            "{label} returned unexpected error: {err}"
+        );
+    }
+}
+
+#[test]
+fn benign_style_element_does_not_prevent_xml_fill_from_clearing_ancestor_pattern() {
+    // P1-1: Presence of an unrelated `<style>` element must not disable XML `fill="red"`
+    // shadowing of an ancestor pattern.
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><style>g { opacity: 1; }</style><defs><pattern id="p1" width="10" height="10"><image href="data:image/png;base64,AAAA" width="10" height="10"/></pattern></defs><g fill="url(#p1)"><g fill="red"><rect width="10" height="10"/><rect width="10" height="10"/></g></g></svg>"#;
+    let plan =
+        validate_resvg_compatible_svg(svg, RenderResourcePolicy::unbounded_for_trusted_input())
+            .unwrap();
+    let img_occurrences = plan
+        .inline_raster_sources
+        .iter(svg)
+        .map(|(idx, _)| plan.raw_element_occurrences()[idx])
+        .max()
+        .unwrap_or(0);
+    assert_eq!(
+        img_occurrences, 1,
+        "XML fill='red' with benign <style> must clear ancestor pattern #p1 (only 1 def occurrence)"
+    );
+
+    // A stylesheet rule setting a different pattern on an element that also has XML fill="red"
+    // must attribute the stylesheet pattern without falsely reviving the cleared ancestor pattern.
+    let styled_override = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><style>.swap { fill: url(#p2); }</style><defs><pattern id="p1" width="10" height="10"><image href="data:image/png;base64,AAAA" width="10" height="10"/></pattern><pattern id="p2" width="10" height="10"><image href="data:image/png;base64,BBBB" width="10" height="10"/></pattern></defs><g fill="url(#p1)"><g fill="red" class="swap"><rect width="10" height="10"/><rect width="10" height="10"/></g></g></svg>"#;
+    let plan = validate_resvg_compatible_svg(
+        styled_override,
+        RenderResourcePolicy::unbounded_for_trusted_input(),
+    )
+    .unwrap();
+    let mut p1_occ = 0usize;
+    let mut p2_occ = 0usize;
+    for (idx, href) in plan.inline_raster_sources.iter(styled_override) {
+        let occ = plan.raw_element_occurrences()[idx];
+        if href.ends_with("AAAA") {
+            p1_occ = occ;
+        } else if href.ends_with("BBBB") {
+            p2_occ = occ;
+        }
+    }
+    assert_eq!(p1_occ, 1, "cleared ancestor #p1 must stay at 1 occurrence");
+    assert_eq!(
+        p2_occ, 3,
+        "stylesheet #p2 must be charged to both inner rects (1 def + 2 uses)"
+    );
+}
+
+#[test]
+fn stylesheet_pattern_fanout_interns_transparent_groups_and_observes_cancellation() {
+    // P1-1: 200 patterns matched via simple + complex selectors across 2,000 rects inside an
+    // outer patterned group must stay O(N + P) in graph edges via transparent group interning
+    // and Rc sharing, accurately reject under default element limits, and observe cancellation.
+    let pattern_count = 200usize;
+    let rect_count = 2_000usize;
+    let mut svg =
+        String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><style>"#);
+    for i in 0..pattern_count {
+        svg.push_str(&format!("rect{{fill:url(#p{i})}}"));
+        svg.push_str(&format!("g > rect{{fill:url(#p{i})}}"));
+    }
+    svg.push_str("</style><defs>");
+    for i in 0..pattern_count {
+        svg.push_str(&format!(
+            r#"<pattern id="p{i}" width="10" height="10"><circle r="1"/></pattern>"#
+        ));
+    }
+    svg.push_str(r#"</defs><g fill="url(#p0)">"#);
+    for _ in 0..rect_count {
+        svg.push_str(r#"<rect width="10" height="10"/>"#);
+    }
+    svg.push_str("</g></svg>");
+
+    // Must still accurately compute the expanded element count and reject default policy.
+    let err = validate_resvg_compatible_svg(&svg, RenderResourcePolicy::default())
+        .expect_err("200 patterns x 2,000 rects must exceed default max_svg_elements");
+    assert!(err.to_string().contains("max_svg_elements"), "{err}");
+
+    // Under unbounded policy, transparent group interning must keep graph edges O(N + P),
+    // far below the naive N * P = 400,000 edges.
+    let (result, work) = measure_reference_analysis_work(|| {
+        validate_resvg_compatible_svg(&svg, RenderResourcePolicy::unbounded_for_trusted_input())
+    });
+    let plan = result.expect("unbounded fanout analysis should succeed quickly");
+    assert!(
+        plan.expanded_elements() >= pattern_count * rect_count * 2,
+        "expanded elements must reflect all pattern instances, got {}",
+        plan.expanded_elements()
+    );
+    assert!(
+        work.occurrence_edges < 20_000,
+        "transparent group interning must keep occurrence edges O(N + P), got {}",
+        work.occurrence_edges
+    );
+
+    // Cancellation during stylesheet parsing/matching/graph building must interrupt promptly.
+    let raw_structure =
+        validate_well_formed_svg_with_controls(&svg, &mut || Ok(()), &mut |_, _| Ok(())).unwrap();
+    let mut checkpoints = 0usize;
+    let cancel_at = 25usize;
+    let mut cancel_checkpoint = || {
+        checkpoints += 1;
+        if checkpoints == cancel_at {
+            Err(Error::Cancelled(merman_model::OperationCancelled {
+                phase: merman_model::OperationPhase::Postprocess,
+                reason: merman_model::CancelReason::Requested,
+            }))
+        } else {
+            Ok(())
+        }
+    };
+    let err = validate_resvg_compatible_svg_after_xml_with_structure(
+        &svg,
+        raw_structure,
+        &mut cancel_checkpoint,
+        &mut |_, _| Ok(()),
+        &mut |_| Ok(()),
+    )
+    .expect_err("fanout analysis must stop promptly on cancellation");
+    assert!(
+        matches!(err, Error::Cancelled(_)),
+        "expected Error::Cancelled, got {err}"
+    );
+    assert_eq!(checkpoints, cancel_at);
+}
+
+#[test]
+fn large_distinct_combination_fanout_and_direct_effect_overlap_stay_linear_in_dag_edges() {
+    // P1-1(a): `.base` with 500 patterns combined with 100 distinct extra classes `.x0..x99`
+    // across 800 rects inside an outer patterned `<g>` must compose via Composite stylesheet
+    // groups and 2-edge transparent DAG union nodes instead of cloning 500 targets per pair.
+    let base_patterns = 500usize;
+    let extra_pairs = 100usize;
+    let rect_count = 800usize;
+    let mut pair_svg =
+        String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><style>"#);
+    for i in 0..base_patterns {
+        pair_svg.push_str(&format!(".base{{fill:url(#pb{i})}}"));
+    }
+    for i in 0..extra_pairs {
+        pair_svg.push_str(&format!(".x{i}{{fill:url(#px{i})}}"));
+    }
+    pair_svg.push_str("</style><defs>");
+    for i in 0..base_patterns {
+        pair_svg.push_str(&format!(
+            r#"<pattern id="pb{i}" width="10" height="10"><circle r="1"/></pattern>"#
+        ));
+    }
+    for i in 0..extra_pairs {
+        pair_svg.push_str(&format!(
+            r#"<pattern id="px{i}" width="10" height="10"><circle r="1"/></pattern>"#
+        ));
+    }
+    pair_svg.push_str(r#"</defs><g fill="url(#pb0)">"#);
+    for i in 0..rect_count {
+        let pair = i % extra_pairs;
+        pair_svg.push_str(&format!(
+            r#"<rect class="base x{pair}" width="10" height="10"/>"#
+        ));
+    }
+    pair_svg.push_str("</g></svg>");
+
+    let err = validate_resvg_compatible_svg(&pair_svg, RenderResourcePolicy::default())
+        .expect_err("500 base patterns x 1,000 rects must exceed default max_svg_elements");
+    assert!(err.to_string().contains("max_svg_elements"), "{err}");
+
+    let (result, work) = measure_reference_analysis_work(|| {
+        validate_resvg_compatible_svg(
+            &pair_svg,
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+        )
+    });
+    let plan = result.expect("distinct-pair DAG composition should finish quickly");
+    assert!(
+        plan.expanded_elements() >= base_patterns * rect_count * 2,
+        "expanded elements must reflect all pattern instances, got {}",
+        plan.expanded_elements()
+    );
+    // Naive flattening of 100 distinct pairs would allocate > 50,000 group edges; DAG
+    // composition keeps total occurrence edges strictly O(N + P + distinct_pairs) (< 10,000).
+    assert!(
+        work.occurrence_edges < 10_000,
+        "distinct-pair DAG composition must avoid O(pairs * K) edges, got {}",
+        work.occurrence_edges
+    );
+
+    // P1-1(b): `.a` with 500 masks applied to 400 rects that also carry direct `mask="url(#m0)"`
+    // plus a parent `<g>` with 100 inline masks inherited by 400 `mask="inherit"` children must
+    // both reuse interned transparent group nodes in O(N + K) edges.
+    let mask_count = 500usize;
+    let child_count = 400usize;
+    let mut mask_svg =
+        String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><style>"#);
+    for i in 0..mask_count {
+        mask_svg.push_str(&format!(".a{{mask:url(#m{i})}}"));
+    }
+    mask_svg.push_str("</style><defs>");
+    for i in 0..mask_count {
+        mask_svg.push_str(&format!(r#"<mask id="m{i}"><circle r="1"/></mask>"#));
+    }
+    mask_svg.push_str("</defs>");
+    for _ in 0..child_count {
+        mask_svg.push_str(r#"<rect class="a" mask="url(#m0)" width="10" height="10"/>"#);
+    }
+    mask_svg.push_str(r#"<g style=""#);
+    for i in 0..100usize {
+        mask_svg.push_str(&format!("mask:url(#m{i});"));
+    }
+    mask_svg.push_str(r#"">"#);
+    for _ in 0..child_count {
+        mask_svg.push_str(r#"<rect mask="inherit" width="10" height="10"/>"#);
+    }
+    mask_svg.push_str("</g></svg>");
+
+    let (result, work) = measure_reference_analysis_work(|| {
+        validate_resvg_compatible_svg(
+            &mask_svg,
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+        )
+    });
+    let plan = result.expect("direct-overlap + inherited mask DAG should finish quickly");
+    assert!(
+        plan.expanded_elements() >= (mask_count + 100) * child_count * 2,
+        "expanded elements must reflect all mask applications, got {}",
+        plan.expanded_elements()
+    );
+    // Naive direct overlap + uninterned parent inheritance would exceed 300,000 edges.
+    assert!(
+        work.occurrence_edges < 10_000,
+        "direct-overlap (>32) and multi-target effect inheritance must stay O(N + K), got {}",
+        work.occurrence_edges
+    );
 }

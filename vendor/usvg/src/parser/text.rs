@@ -116,7 +116,7 @@ pub(crate) fn convert(
         &mut parent.text_font_omissions,
         right_to_left,
     );
-    if chunks.is_empty() || cache.text_fonts_declined() {
+    if chunks.is_empty() || cache.conversion_aborted() {
         return;
     }
 
