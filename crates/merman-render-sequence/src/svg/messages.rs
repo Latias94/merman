@@ -6,7 +6,7 @@ use super::prelude::*;
 use crate::activation::sequence_activation_stack_bounds;
 use crate::preparation::{
     SEQUENCE_MESSAGE_WRAP_PADDING_SIDES, SEQUENCE_SELF_MESSAGE_CURVE_ACROSS_PX,
-    SequenceDrawnTextNode, SequenceMathHeightMode, SequenceNativeStyle,
+    SequenceDrawnTextNode, SequenceMathHeightMode, SequenceNativeStyle, SequenceResolvedTypography,
     measure_sequence_drawn_line_height, self_message_return_y, sequence_drawn_text_style,
     sequence_drawn_text_y,
 };
@@ -197,11 +197,21 @@ pub(super) struct SequenceMessageRenderContext<'a> {
     pub(super) checkpoints: SequenceEmitCheckpoints<'a>,
 }
 
-fn marker_attr(attr_name: &str, diagram_id: SvgDiagramId<'_>, local_id: &str) -> String {
-    format!(
-        r#" {attr_name}="{}""#,
-        escape_attr_display(scoped_svg_url(diagram_id, local_id))
-    )
+fn marker_attr<'a>(
+    attr_name: &'static str,
+    diagram_id: SvgDiagramId<'a>,
+    local_id: Option<&'static str>,
+) -> impl std::fmt::Display + 'a {
+    std::fmt::from_fn(move |formatter| {
+        if let Some(local_id) = local_id {
+            write!(
+                formatter,
+                r#" {attr_name}="{}""#,
+                escape_attr_display(scoped_svg_url(diagram_id, local_id))
+            )?;
+        }
+        Ok(())
+    })
 }
 
 fn endpoint_marker_local_id(
@@ -228,12 +238,19 @@ fn endpoint_marker_local_id(
     }
 }
 
-fn message_data_attrs(msg_id: &str, from: &str, to: &str) -> String {
-    format!(
-        r#" data-et="message" data-id="i{msg_id}" data-from="{}" data-to="{}""#,
-        escape_attr(from),
-        escape_attr(to)
-    )
+fn message_data_attrs<'a>(
+    msg_id: &'a str,
+    from: &'a str,
+    to: &'a str,
+) -> impl std::fmt::Display + 'a {
+    std::fmt::from_fn(move |formatter| {
+        write!(
+            formatter,
+            r#" data-et="message" data-id="i{msg_id}" data-from="{}" data-to="{}""#,
+            escape_attr_display(from),
+            escape_attr_display(to)
+        )
+    })
 }
 
 fn is_reverse_arrow_type(msg: &merman_model::families::sequence::SequenceMessage) -> bool {
@@ -445,6 +462,14 @@ pub(super) fn render_sequence_messages(
         .get_bool("sequence.showSequenceNumbers")
         .unwrap_or(false);
     let mut numbering = SequenceNumbering::new(show_sequence_numbers, ctx.activation_width);
+    let mut text_paint = None;
+    let prepare_text_paint = || {
+        SequenceMessageTextPaint::new(
+            ctx.message_text_style,
+            ctx.sanitize_config,
+            ctx.message_typography,
+        )
+    };
 
     for (decoration_index, _) in ctx
         .model
@@ -560,11 +585,9 @@ pub(super) fn render_sequence_messages(
                         label_x,
                         label_anchor,
                         margin: ctx.wrap_padding,
-                        style: ctx.message_text_style,
                         measurer: ctx.measurer,
-                        config: ctx.sanitize_config,
                     },
-                    ctx.message_typography,
+                    text_paint.get_or_insert_with(prepare_text_paint),
                     ctx.checkpoints,
                     declined_occurrence,
                 )?;
@@ -582,11 +605,9 @@ pub(super) fn render_sequence_messages(
                         label_x,
                         label_anchor,
                         margin: ctx.wrap_padding,
-                        style: ctx.message_text_style,
                         measurer: ctx.measurer,
-                        config: ctx.sanitize_config,
                     },
-                    ctx.message_typography,
+                    text_paint.get_or_insert_with(prepare_text_paint),
                     ctx.checkpoints,
                     declined_occurrence,
                 )?;
@@ -601,12 +622,12 @@ pub(super) fn render_sequence_messages(
         } else {
             ("messageLine0", r#" style="fill: none;""#)
         };
-        let marker_start = endpoint_marker_local_id(signal_semantics.source_marker, true)
-            .map(|local_id| marker_attr("marker-start", ctx.diagram_id, local_id));
-        let marker_end = endpoint_marker_local_id(signal_semantics.target_marker, false)
-            .map(|local_id| marker_attr("marker-end", ctx.diagram_id, local_id));
+        let marker_start = endpoint_marker_local_id(signal_semantics.source_marker, true);
+        let marker_end = endpoint_marker_local_id(signal_semantics.target_marker, false);
         ctx.checkpoints.checkpoint()?;
         let data_attrs = message_data_attrs(&msg.id, from, to);
+        let marker_start_attr = marker_attr("marker-start", ctx.diagram_id, marker_start);
+        let marker_end_attr = marker_attr("marker-end", ctx.diagram_id, marker_end);
 
         // Mermaid uses `stroke="none"` and assigns actual stroke via CSS.
         if from == to {
@@ -652,17 +673,12 @@ pub(super) fn render_sequence_messages(
             };
             let _ = write!(
                 out,
-                r#"<path d="{d}" class="{class}"{data_attrs} stroke-width="2" stroke="none"{marker_start}{marker_end}{x1}{style}/>"#,
-                d = d,
-                class = class,
-                data_attrs = data_attrs,
-                marker_start = marker_start.as_deref().unwrap_or(""),
-                marker_end = marker_end.as_deref().unwrap_or(""),
+                r#"<path d="{d}" class="{class}"{data_attrs} stroke-width="2" stroke="none"{marker_start_attr}{marker_end_attr}{x1}{style}/>"#,
                 x1 = path_x1
                     .map(|x1| format!(r#" x1="{x1}""#, x1 = fmt(x1)))
                     .unwrap_or_default(),
-                style = style
             );
+            out.checkpoint()?;
             write_central_connection_circles(
                 out,
                 ctx,
@@ -675,17 +691,13 @@ pub(super) fn render_sequence_messages(
         } else {
             let _ = write!(
                 out,
-                r#"<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" class="{class}"{data_attrs} stroke-width="2" stroke="none"{marker_start}{marker_end}{style}/>"#,
+                r#"<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" class="{class}"{data_attrs} stroke-width="2" stroke="none"{marker_start_attr}{marker_end_attr}{style}/>"#,
                 x1 = fmt(p0.x),
                 y1 = fmt(p0.y),
                 x2 = fmt(p1.x),
-                y2 = fmt(p1.y),
-                class = class,
-                data_attrs = data_attrs,
-                marker_start = marker_start.as_deref().unwrap_or(""),
-                marker_end = marker_end.as_deref().unwrap_or(""),
-                style = style
+                y2 = fmt(p1.y)
             );
+            out.checkpoint()?;
             write_central_connection_circles(
                 out,
                 ctx,
@@ -757,9 +769,27 @@ struct SequenceMessageTextLayout<'a> {
     label_x: f64,
     label_anchor: &'a str,
     margin: f64,
-    style: &'a TextStyle,
     measurer: &'a dyn TextMeasurer,
-    config: &'a merman_model::presentation::PresentationConfig,
+}
+
+struct SequenceMessageTextPaint {
+    drawn_style: TextStyle,
+    css: String,
+}
+
+impl SequenceMessageTextPaint {
+    fn new(
+        style: &TextStyle,
+        config: &merman_model::presentation::PresentationConfig,
+        typography: &SequenceResolvedTypography,
+    ) -> Self {
+        Self {
+            drawn_style: sequence_drawn_text_style(style, config),
+            css: typography
+                .css_declarations()
+                .unwrap_or_else(|| super::settings::sequence_text_style_attribute(style)),
+        }
+    }
 }
 
 fn render_sequence_message_text_lines<'a>(
@@ -767,12 +797,10 @@ fn render_sequence_message_text_lines<'a>(
     raw_lines: impl IntoIterator<Item = &'a str>,
     line_count: usize,
     layout: SequenceMessageTextLayout<'_>,
-    typography: &crate::preparation::SequenceResolvedTypography,
+    paint: &SequenceMessageTextPaint,
     checkpoints: SequenceEmitCheckpoints<'_>,
     declined_occurrence: Option<&merman_render_core::math::PreparedMathOccurrenceId>,
 ) -> Result<()> {
-    let drawn_style = sequence_drawn_text_style(layout.style, layout.config);
-    let css = super::settings::sequence_text_style_attribute(layout.style);
     let mut preceding_height = 0.0;
     // Attach the occurrence to the full label so fallback can update every line.
     let grouped = declined_occurrence.is_some() && line_count > 1;
@@ -793,14 +821,13 @@ fn render_sequence_message_text_lines<'a>(
         } else {
             decoded.as_ref()
         };
-        let style = typography.terminal_style("", css.clone());
         let _ = write!(
             out,
             r#"<text x="{x}" y="{y}" text-anchor="{anchor}" dominant-baseline="middle" alignment-baseline="middle" class="messageText" dy="1em" style="{style}"{declined}>{text}</text>"#,
             x = fmt(layout.label_x.round()),
             y = fmt(y),
             anchor = layout.label_anchor,
-            style = escape_attr_display(&style),
+            style = escape_attr_display(paint.css.as_str()),
             declined = super::math_label::DeclinedMathAttrs(line_declined),
             text = super::escape_prepared_text(line)
         );
@@ -809,7 +836,7 @@ fn render_sequence_message_text_lines<'a>(
             preceding_height += measure_sequence_drawn_line_height(
                 layout.measurer,
                 line,
-                &drawn_style,
+                &paint.drawn_style,
                 SequenceDrawnTextNode::Direct,
                 checkpoints.text(),
             )?;
@@ -842,16 +869,19 @@ mod tests {
     use std::ops::Range;
 
     #[derive(Default)]
-    struct RejectAfterFirstWrite {
-        write_attempts: usize,
+    struct RejectingOutput {
+        reject_fragment: Option<&'static str>,
         rejected: bool,
         retained: String,
     }
 
-    impl RejectAfterFirstWrite {
+    impl RejectingOutput {
         fn record_write(&mut self, value: &str) -> fmt::Result {
-            self.write_attempts += 1;
-            if self.write_attempts == 1 {
+            assert!(!self.rejected, "write after the first sink failure");
+            if self
+                .reject_fragment
+                .is_none_or(|fragment| value == fragment)
+            {
                 self.rejected = true;
                 return Err(fmt::Error);
             }
@@ -860,13 +890,13 @@ mod tests {
         }
     }
 
-    impl fmt::Write for RejectAfterFirstWrite {
+    impl fmt::Write for RejectingOutput {
         fn write_str(&mut self, value: &str) -> fmt::Result {
             self.record_write(value)
         }
     }
 
-    impl SvgOutput for RejectAfterFirstWrite {
+    impl SvgOutput for RejectingOutput {
         fn push_str(&mut self, value: &str) {
             let _ = self.record_write(value);
         }
@@ -892,12 +922,20 @@ mod tests {
         fn checkpoint(&mut self) -> Result<()> {
             if self.rejected {
                 Err(Error::InvalidModel {
-                    message: "test SVG sink rejected the first write".to_string(),
+                    message: "test SVG sink rejected a write".to_string(),
                 })
             } else {
                 Ok(())
             }
         }
+    }
+
+    #[test]
+    fn message_data_attributes_escape_endpoints_in_order() {
+        assert_eq!(
+            message_data_attrs("7", "A&\"\t", "B<'\n\r\0>").to_string(),
+            r#" data-et="message" data-id="i7" data-from="A&amp;&quot;&#9;" data-to="B&lt;&#39;&#10;&#13;>""#,
+        );
     }
 
     #[test]
@@ -1038,22 +1076,25 @@ mod tests {
             message_typography: typography.message(),
             checkpoints: SequenceEmitCheckpoints::for_emit(&meter),
         };
-        let mut out = RejectAfterFirstWrite::default();
+        for reject_fragment in [None, Some("Bob"), Some("arrowhead")] {
+            let mut out = RejectingOutput {
+                reject_fragment,
+                ..Default::default()
+            };
+            let error = render_sequence_messages(&mut out, &ctx)
+                .expect_err("the rejecting sink must stop message rendering");
 
-        let error = render_sequence_messages(&mut out, &ctx)
-            .expect_err("the rejecting sink must stop message rendering");
-
-        assert!(matches!(error, Error::InvalidModel { .. }));
-        assert_eq!(
-            out.write_attempts, 1,
-            "message rendering must stop at the first failed sink checkpoint"
-        );
+            assert!(matches!(error, Error::InvalidModel { .. }));
+            assert!(out.rejected);
+        }
     }
 }
 
 #[cfg(test)]
 mod cancellation_tests {
-    use super::{default_sequence_typography, render_sequence_message_text_lines};
+    use super::{
+        SequenceMessageTextPaint, default_sequence_typography, render_sequence_message_text_lines,
+    };
     use merman_model::{OperationControl, OperationPhase};
     use merman_render_core::{
         Error,
@@ -1096,7 +1137,10 @@ mod cancellation_tests {
             len: 130,
         };
         let mut out = String::new();
-        let typography = default_sequence_typography(&Default::default());
+        let config = merman_model::presentation::PresentationConfig::default();
+        let typography = default_sequence_typography(&config);
+        let paint =
+            SequenceMessageTextPaint::new(&TextStyle::default(), &config, typography.message());
 
         let error = render_sequence_message_text_lines(
             &mut out,
@@ -1107,11 +1151,9 @@ mod cancellation_tests {
                 label_x: 20.0,
                 label_anchor: "middle",
                 margin: 10.0,
-                style: &TextStyle::default(),
                 measurer: &DeterministicTextMeasurer::default(),
-                config: &merman_model::presentation::PresentationConfig::default(),
             },
-            typography.message(),
+            &paint,
             checkpoints,
             None,
         )
@@ -1157,6 +1199,7 @@ mod cancellation_tests {
             "themeVariables": {"fontFamily": "ThemeFont"}
         }));
         let typography = default_sequence_typography(&config);
+        let paint = SequenceMessageTextPaint::new(&style, &config, typography.message());
         for margin in [5.0, 0.0, -5.0] {
             let probe = RowProbe::default();
             let first_y = crate::preparation::sequence_drawn_text_first_y(10.25, margin);
@@ -1170,11 +1213,9 @@ mod cancellation_tests {
                     label_x: 20.0,
                     label_anchor: "middle",
                     margin,
-                    style: &style,
                     measurer: &probe,
-                    config: &config,
                 },
-                typography.message(),
+                &paint,
                 super::SequenceEmitCheckpoints::for_emit(&meter),
                 None,
             )
@@ -1219,6 +1260,8 @@ mod cancellation_tests {
             "themeVariables": {"fontFamily": "ThemeFont"}
         }));
         let typography = default_sequence_typography(&config);
+        let paint =
+            SequenceMessageTextPaint::new(&TextStyle::default(), &config, typography.message());
         let mut out = String::new();
         let error = render_sequence_message_text_lines(
             &mut out,
@@ -1229,11 +1272,9 @@ mod cancellation_tests {
                 label_x: 20.0,
                 label_anchor: "middle",
                 margin: 5.0,
-                style: &TextStyle::default(),
                 measurer: &probe,
-                config: &config,
             },
-            typography.message(),
+            &paint,
             super::SequenceEmitCheckpoints::for_emit(&meter),
             None,
         )
