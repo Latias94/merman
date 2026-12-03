@@ -90,7 +90,7 @@
   }
 
   function observeRenderStarted(requestId) {
-    if (!validRequestId(requestId) || requestId < state.latestRequestId) {
+    if (!validRequestId(requestId) || requestId <= state.latestRequestId) {
       return false;
     }
     state.latestRequestId = requestId;

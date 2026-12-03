@@ -8,7 +8,7 @@ use merman_core::{
 use merman_model::family::{DiagramFamilyId, diagram_type_family_id};
 use merman_model::text::is_ecmascript_whitespace;
 use merman_model::{OperationControl, SourceSpan};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,10 +141,27 @@ pub fn selection_ranges(
     snapshot: &DocumentSnapshot,
     positions: &[Position],
 ) -> Vec<Option<EditorSelectionRange>> {
+    if let [position] = positions {
+        return vec![selection_range(snapshot, *position)];
+    }
+
+    let mut outlines = HashMap::new();
     positions
         .iter()
         .copied()
-        .map(|position| selection_range(snapshot, position))
+        .map(|position| {
+            let fence = snapshot.fence_at_position(position)?;
+            let offset = snapshot.byte_offset_for_position(position)?;
+            let outline_item = offset
+                .checked_sub(fence.body_range().start)
+                .and_then(|relative| {
+                    outlines
+                        .entry(fence.index())
+                        .or_insert_with(|| OutlineSelectionIndex::new(outline_symbols(fence)))
+                        .item_at(relative)
+                });
+            selection_range_with_outline(snapshot, fence, offset, outline_item)
+        })
         .collect()
 }
 
@@ -154,9 +171,19 @@ pub fn selection_range(
 ) -> Option<EditorSelectionRange> {
     let fence = snapshot.fence_at_position(position)?;
     let absolute_offset = snapshot.byte_offset_for_position(position)?;
+    let outline_item = outline_symbol_at_offset(fence, absolute_offset);
+    selection_range_with_outline(snapshot, fence, absolute_offset, outline_item)
+}
+
+fn selection_range_with_outline(
+    snapshot: &DocumentSnapshot,
+    fence: &FenceSnapshot,
+    absolute_offset: usize,
+    outline_item: Option<&EditorSemanticSymbol>,
+) -> Option<EditorSelectionRange> {
     let mut spans = Vec::new();
 
-    if let Some(relative_offset) = fence_relative_offset(snapshot, fence, position)
+    if let Some(relative_offset) = absolute_offset.checked_sub(fence.body_range().start)
         && let Some(item) = fence.text_index().semantic_item_at_offset(relative_offset)
     {
         push_selection_span(
@@ -171,7 +198,7 @@ pub fn selection_range(
         );
     }
 
-    if let Some(item) = outline_symbol_at_offset(fence, absolute_offset) {
+    if let Some(item) = outline_item {
         push_selection_span(
             &mut spans,
             absolute_offset,
@@ -691,6 +718,52 @@ fn outline_symbol_at_offset(fence: &FenceSnapshot, offset: usize) -> Option<&Edi
     outline_symbols(fence).find(|item| absolute_source_span(fence, item.span).contains(offset))
 }
 
+struct OutlineSelectionIndex<'a> {
+    changes: Vec<(usize, Option<&'a EditorSemanticSymbol>)>,
+}
+
+impl<'a> OutlineSelectionIndex<'a> {
+    fn new(items: impl Iterator<Item = &'a EditorSemanticSymbol>) -> Self {
+        let items: Vec<_> = items.collect();
+        let mut endpoints = Vec::with_capacity(2 * items.len());
+        for (priority, item) in items.iter().enumerate() {
+            let SourceSpan { start, end } = item.span;
+            if start > end {
+                continue;
+            }
+            endpoints.push((start, priority, true));
+            let exclusive_end = if start == end {
+                end.checked_add(1)
+            } else {
+                Some(end)
+            };
+            if let Some(end) = exclusive_end {
+                endpoints.push((end, priority, false));
+            }
+        }
+        endpoints.sort_unstable();
+
+        let mut changes = Vec::new();
+        let mut active = BTreeSet::new();
+        for group in endpoints.chunk_by(|left, right| left.0 == right.0) {
+            for &(_, priority, starts) in group {
+                if starts {
+                    active.insert(priority);
+                } else {
+                    active.remove(&priority);
+                }
+            }
+            changes.push((group[0].0, active.first().map(|&priority| items[priority])));
+        }
+        Self { changes }
+    }
+
+    fn item_at(&self, offset: usize) -> Option<&'a EditorSemanticSymbol> {
+        let next = self.changes.partition_point(|&(start, _)| start <= offset);
+        self.changes.get(next.checked_sub(1)?)?.1
+    }
+}
+
 fn outline_item_from_semantic(fence: &FenceSnapshot, item: &EditorSemanticSymbol) -> OutlineItem {
     OutlineItem {
         name: item.name.clone(),
@@ -961,5 +1034,49 @@ impl fmt::Display for RenameError {
             Self::NoRenameableSymbol => "no renameable symbol at the requested position",
         };
         formatter.write_str(message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EditorSemanticKind, EditorSemanticSymbol, OutlineSelectionIndex, SourceSpan};
+
+    #[test]
+    fn outline_selection_preserves_first_item_priority_for_overlaps() {
+        let items = [
+            ("point", 8, 8),
+            ("nested", 5, 7),
+            ("outer", 2, 10),
+            ("crossing", 0, 4),
+            ("same start", 2, 12),
+            ("adjacent", 12, 13),
+        ]
+        .map(|(name, start, end)| {
+            let span = SourceSpan::new(start, end);
+            EditorSemanticSymbol::outline(name, None, EditorSemanticKind::Namespace, span, span)
+        });
+        let index = OutlineSelectionIndex::new(items.iter());
+        let actual = (0..14)
+            .map(|offset| index.item_at(offset).map(|item| item.name.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actual,
+            [
+                Some("crossing"),
+                Some("crossing"),
+                Some("outer"),
+                Some("outer"),
+                Some("outer"),
+                Some("nested"),
+                Some("nested"),
+                Some("outer"),
+                Some("point"),
+                Some("outer"),
+                Some("same start"),
+                Some("same start"),
+                Some("adjacent"),
+                None,
+            ]
+        );
     }
 }

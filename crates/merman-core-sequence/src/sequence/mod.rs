@@ -27,7 +27,7 @@ pub struct SequenceSyntax {
 impl SequenceSyntax {
     /// Collects the events used by grammar validation and editor projection.
     pub fn lex(code: &str, control: &OperationControl) -> OperationControlResult<Self> {
-        let events = collect_lexical_events(&mut Lexer::new(code), control)?;
+        let events = collect_lexical_events(&mut Lexer::with_control(code, control), control)?;
         Ok(Self { events })
     }
 

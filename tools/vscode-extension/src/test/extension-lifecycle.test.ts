@@ -13,6 +13,8 @@ const states = { Stopped: 1, Starting: 2, Running: 3, StartFailed: 4 };
 class FakeLanguageClient {
   state = states.Stopped;
   stopped = false;
+  stopCalls = 0;
+  disposedStateListeners = 0;
   readonly notifications: unknown[] = [];
   readonly traces: number[] = [];
   readonly initializeResult = {
@@ -20,7 +22,7 @@ class FakeLanguageClient {
       experimental: { merman: { requests: { configSchema: "merman/configSchema" } } },
     },
   };
-  private readonly stateListeners: Array<(event: { newState: number; oldState: number }) => void> = [];
+  private readonly stateListeners = new Set<(event: { newState: number; oldState: number }) => void>();
 
   constructor(
     private readonly host: FakeExtensionHost,
@@ -28,27 +30,63 @@ class FakeLanguageClient {
     readonly outputChannel: { appendLine(): void; warn(): void },
   ) {}
 
+  get activeStateListenerCount(): number {
+    return this.stateListeners.size;
+  }
+
   async setTrace(trace: number): Promise<void> {
     this.traces.push(trace);
   }
 
-  onDidChangeState(listener: (event: { newState: number; oldState: number }) => void): void {
-    this.stateListeners.push(listener);
+  onDidChangeState(listener: (event: { newState: number; oldState: number }) => void): vscode.Disposable {
+    this.stateListeners.add(listener);
+    let disposed = false;
+    return {
+      dispose: () => {
+        if (disposed) {
+          return;
+        }
+        disposed = true;
+        this.stateListeners.delete(listener);
+        this.disposedStateListeners += 1;
+      },
+    };
   }
 
   async start(): Promise<void> {
+    const startFailure = this.host.nextStartFailure;
+    this.host.nextStartFailure = undefined;
+    if (startFailure) {
+      if (startFailure.emitStartFailed) {
+        this.changeState(states.StartFailed);
+      }
+      throw startFailure.error;
+    }
     this.changeState(states.Running);
   }
 
   async stop(): Promise<void> {
+    this.stopCalls += 1;
+    if (this.state === states.StartFailed) {
+      throw new Error("Client is not running and can't be stopped.");
+    }
+    const failure = this.host.nextStopFailure;
+    this.host.nextStopFailure = undefined;
     const gate = this.host.stopGate;
     this.host.stopGate = undefined;
     if (gate) {
       gate.entered.resolve();
       await gate.release.promise;
     }
+    if (failure) {
+      throw failure;
+    }
     this.stopped = true;
     this.changeState(states.Stopped);
+  }
+
+  emitState(newState: number): void {
+    this.changeState(newState);
   }
 
   async sendRequest(): Promise<unknown> {
@@ -81,7 +119,17 @@ class FakeLanguageClient {
 class FakeExtensionHost {
   readonly clients: FakeLanguageClient[] = [];
   readonly errors: string[] = [];
-  readonly status = { text: "", tooltip: "", show() {}, dispose() {} };
+  readonly statusItems: Array<{
+    text: string;
+    tooltip: string;
+    command?: string;
+    showCalls: number;
+    disposeCalls: number;
+    disposed: boolean;
+    show(): void;
+    dispose(): void;
+  }> = [];
+  status = this.createStatusBarItemRecord();
   readonly settings = new Map<string, unknown>([
     ["merman.server.path", `${path.dirname(process.execPath)}/./${path.basename(process.execPath)}`],
   ]);
@@ -89,6 +137,8 @@ class FakeExtensionHost {
     extensionUri: { fsPath: process.cwd() },
     subscriptions: [],
   } as unknown as vscode.ExtensionContext;
+  nextStartFailure: { error: Error; emitStartFailed?: boolean } | undefined;
+  nextStopFailure: Error | undefined;
   configurationGate: {
     entered: ReturnType<typeof deferred>;
     release: ReturnType<typeof deferred>;
@@ -107,7 +157,12 @@ class FakeExtensionHost {
       registerCommand: () => ({ dispose() {} }),
     },
     window: {
-      createStatusBarItem: () => this.status,
+      createStatusBarItem: () => {
+        const item = this.createStatusBarItemRecord();
+        this.statusItems.push(item);
+        this.status = item;
+        return item;
+      },
       createOutputChannel: () => ({ appendLine() {}, warn() {}, dispose() {} }),
       showErrorMessage: (message: string) => this.errors.push(message),
     },
@@ -124,6 +179,32 @@ class FakeExtensionHost {
       onDidGrantWorkspaceTrust: () => ({ dispose() {} }),
     },
   };
+
+  private createStatusBarItemRecord() {
+    const item = {
+      text: "",
+      tooltip: "",
+      command: undefined as string | undefined,
+      showCalls: 0,
+      disposeCalls: 0,
+      disposed: false,
+      show() {
+        item.showCalls += 1;
+      },
+      dispose() {
+        item.disposeCalls += 1;
+        item.disposed = true;
+      },
+    };
+    return item;
+  }
+
+  createContext(): vscode.ExtensionContext {
+    return {
+      extensionUri: { fsPath: process.cwd() },
+      subscriptions: [],
+    } as unknown as vscode.ExtensionContext;
+  }
 
   changeSetting(setting: string, value: unknown): Promise<void> {
     this.settings.set(setting, value);
@@ -329,6 +410,246 @@ if (process.env.MERMAN_LIFECYCLE_EXTENSION_HOST !== "1") {
         assert.deepEqual(host.errors, []);
       } finally {
         gate.release.resolve();
+        await extension.deactivate();
+      }
+    });
+
+    it("disposes state listeners on restart and deactivation so stopped clients cannot mutate status", async () => {
+      const host = new FakeExtensionHost();
+      const extension = loadExtension(host);
+      try {
+        await extension.activate(host.context);
+        const firstClient = host.clients[0]!;
+        const initialListeners = firstClient.activeStateListenerCount;
+        assert.equal(firstClient.disposedStateListeners, 0);
+
+        await host.changeSetting("merman.server.path", process.execPath);
+        const secondClient = host.clients[1]!;
+        assert.equal(initialListeners, 2);
+        assert.equal(firstClient.disposedStateListeners, initialListeners);
+        assert.equal(firstClient.activeStateListenerCount, 0);
+        assert.equal(secondClient.disposedStateListeners, 0);
+
+        firstClient.emitState(states.StartFailed);
+        assert.match(host.status.text, /Running$/);
+        assert.deepEqual(host.errors, []);
+
+        await extension.deactivate();
+        assert.equal(secondClient.disposedStateListeners, initialListeners);
+        assert.equal(secondClient.activeStateListenerCount, 0);
+      } finally {
+        await extension.deactivate();
+      }
+    });
+
+    it("cleans up StartFailed clients that reject stop and starts replacements on configuration changes", async () => {
+      const host = new FakeExtensionHost();
+      const extension = loadExtension(host);
+      try {
+        host.nextStartFailure = {
+          error: new Error("spawn ENOENT"),
+          emitStartFailed: true,
+        };
+        await extension.activate(host.context);
+
+        const failedClient = host.clients[0]!;
+        assert.equal(failedClient.state, states.StartFailed);
+        assert.equal(failedClient.disposedStateListeners, 2);
+        assert.equal(failedClient.activeStateListenerCount, 0);
+        assert.deepEqual(host.errors, [
+          "Merman language server failed to start: spawn ENOENT",
+        ]);
+        assert.match(host.status.text, /Failed$/);
+
+        await host.changeSetting("merman.server.path", process.execPath);
+        assert.equal(host.clients.length, 2);
+        const runningClient = host.clients[1]!;
+        assert.equal(runningClient.state, states.Running);
+        assert.match(host.status.text, /Running$/);
+
+        runningClient.emitState(states.StartFailed);
+        runningClient.emitState(states.StartFailed);
+        assert.deepEqual(host.errors, [
+          "Merman language server failed to start: spawn ENOENT",
+          "Merman language server failed to start.",
+        ]);
+
+        runningClient.emitState(states.Running);
+        runningClient.emitState(states.StartFailed);
+        assert.equal(host.errors.length, 3);
+
+        await host.changeSetting("merman.preview.background", "dark");
+        assert.equal(runningClient.activeStateListenerCount, 0);
+        assert.equal(host.clients.length, 3);
+        assert.equal(host.clients[2]?.state, states.Running);
+      } finally {
+        await extension.deactivate();
+      }
+    });
+
+    it("replaces a client that reaches Stopped before its stop rejects", async () => {
+      const host = new FakeExtensionHost();
+      const extension = loadExtension(host);
+      await extension.activate(host.context);
+      const client = host.clients[0]!;
+      const gate = host.blockNextStop();
+      host.nextStopFailure = new Error("shutdown request failed");
+      const restart = host.changeSetting("merman.server.path", process.execPath);
+      try {
+        await gate.entered.promise;
+        client.emitState(states.Stopped);
+        gate.release.resolve();
+        await restart;
+
+        assert.equal(client.activeStateListenerCount, 0);
+        assert.equal(host.clients.length, 2);
+        assert.equal(host.clients[1]?.state, states.Running);
+      } finally {
+        gate.release.resolve();
+        await extension.deactivate();
+      }
+    });
+
+    it("retries a rejected restart stop on the same client before starting a replacement", async () => {
+      const host = new FakeExtensionHost();
+      const extension = loadExtension(host);
+      try {
+        await extension.activate(host.context);
+        const firstClient = host.clients[0]!;
+        const listeners = firstClient.activeStateListenerCount;
+        host.nextStopFailure = new Error("stop failed");
+
+        await host.changeSetting("merman.server.path", process.execPath);
+        assert.equal(host.clients.length, 1);
+        assert.equal(firstClient.stopCalls, 1);
+        assert.equal(firstClient.stopped, false);
+        assert.equal(firstClient.activeStateListenerCount, listeners);
+
+        await host.changeSetting("merman.preview.background", "dark");
+        assert.equal(firstClient.stopCalls, 2);
+        assert.equal(firstClient.stopped, true);
+        assert.equal(firstClient.activeStateListenerCount, 0);
+        assert.equal(host.clients.length, 2);
+        assert.equal(host.clients[1]?.stopped, false);
+      } finally {
+        await extension.deactivate();
+      }
+    });
+
+    it("shares deactivation and disposes the status item even when stop rejects", async () => {
+      const host = new FakeExtensionHost();
+      const extension = loadExtension(host);
+      try {
+        await extension.activate(host.context);
+        const client = host.clients[0]!;
+        const listeners = client.activeStateListenerCount;
+        host.nextStopFailure = new Error("stop failed");
+
+        const stopping = extension.deactivate();
+        const concurrent = extension.deactivate();
+        await Promise.all([
+          assert.rejects(stopping, /stop failed/),
+          assert.rejects(concurrent, /stop failed/),
+        ]);
+        assert.equal(stopping, concurrent);
+        assert.equal(host.status.disposeCalls, 1);
+        assert.equal(client.stopCalls, 1);
+        assert.equal(client.activeStateListenerCount, listeners);
+
+        await extension.deactivate();
+        assert.equal(client.stopCalls, 2);
+        assert.equal(client.activeStateListenerCount, 0);
+        assert.equal(host.status.disposeCalls, 1);
+      } finally {
+        await extension.deactivate();
+      }
+    });
+
+    it("handles stop rejection from subscription disposal", async () => {
+      const host = new FakeExtensionHost();
+      const extension = loadExtension(host);
+      await extension.activate(host.context);
+      const gate = host.blockNextStop();
+      host.nextStopFailure = new Error("stop failed during disposal");
+      try {
+        for (const subscription of host.context.subscriptions) subscription.dispose();
+        await gate.entered.promise;
+        gate.release.resolve();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        assert.equal(host.status.disposeCalls, 1);
+        assert.equal(host.clients[0]?.stopCalls, 1);
+      } finally {
+        gate.release.resolve();
+        await extension.deactivate();
+      }
+    });
+
+    it("handles StartFailed during the initial configuration push", async () => {
+      const host = new FakeExtensionHost();
+      const extension = loadExtension(host);
+      const gate = host.blockNextConfiguration();
+      const activating = extension.activate(host.context);
+      try {
+        await gate.entered.promise;
+        const client = host.clients[0]!;
+        client.emitState(states.StartFailed);
+        client.emitState(states.Stopped);
+        gate.release.resolve();
+        await activating;
+
+        assert.equal(client.stopped, true);
+        assert.equal(client.activeStateListenerCount, 0);
+        assert.match(host.status.text, /Failed$/);
+        assert.equal(host.errors.length, 1);
+        assert.match(host.errors[0]!, /Merman language server failed to start/);
+      } finally {
+        gate.release.resolve();
+        await extension.deactivate();
+      }
+    });
+
+    it("resets the status item and ignores subscription disposal from an older activation", async () => {
+      const host = new FakeExtensionHost();
+      const extension = loadExtension(host);
+      try {
+        const firstContext = host.createContext();
+        await extension.activate(firstContext);
+        assert.equal(host.statusItems.length, 1);
+        const firstItem = host.statusItems[0]!;
+        assert.equal(firstItem.disposed, false);
+        assert.match(firstItem.text, /Running$/);
+
+        await extension.deactivate();
+        assert.equal(firstItem.disposed, true);
+        assert.equal(firstItem.disposeCalls, 1);
+
+        const secondContext = host.createContext();
+        await extension.activate(secondContext);
+        assert.equal(host.statusItems.length, 2);
+        const secondItem = host.statusItems[1]!;
+        assert.notEqual(secondItem, firstItem);
+        assert.equal(secondItem.disposed, false);
+        assert.match(secondItem.text, /Running$/);
+
+        for (const subscription of firstContext.subscriptions) subscription.dispose();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        assert.equal(host.clients[1]?.stopCalls, 0);
+        assert.equal(secondItem.disposed, false);
+
+        for (const subscription of secondContext.subscriptions) {
+          subscription.dispose();
+        }
+        await extension.deactivate();
+        assert.equal(secondItem.disposed, true);
+        assert.equal(secondItem.disposeCalls, 1);
+
+        const thirdContext = host.createContext();
+        await extension.activate(thirdContext);
+        assert.equal(host.statusItems.length, 3);
+        const thirdItem = host.statusItems[2]!;
+        assert.equal(thirdItem.disposed, false);
+        assert.match(thirdItem.text, /Running$/);
+      } finally {
         await extension.deactivate();
       }
     });

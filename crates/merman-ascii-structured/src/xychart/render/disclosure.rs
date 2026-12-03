@@ -344,7 +344,7 @@ impl<'plan, 'model> ValueDisclosure<'plan, 'model> {
         line.push_text("  {index=", AsciiColorRole::Text, resources)?;
         push_disclosure_usize(line, index, resources)?;
         line.push_char(' ', AsciiColorRole::Text, resources)?;
-        push_disclosure_field(line, "x", &datum.x, resources)?;
+        push_disclosure_field(line, "x", self.plan.sample_x_label(datum, index), resources)?;
         line.push_text(" value=", AsciiColorRole::Text, resources)?;
         match datum.value {
             Some(value) => {

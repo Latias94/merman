@@ -117,7 +117,16 @@ class MermanPreviewManager implements vscode.Disposable {
   private async open(target?: MermaidSourceCommandArgument): Promise<void> {
     const instance = this.ensureFollowInstance();
     await instance.open(target);
-    this.followInstance = instance.isLocked ? undefined : instance;
+    if (!this.instances.has(instance)) {
+      return;
+    }
+    if (instance.isLocked) {
+      if (this.followInstance === instance) {
+        this.followInstance = undefined;
+      }
+      return;
+    }
+    this.followInstance = instance;
     this.closeRedundantFollowInstances(instance);
   }
 
@@ -144,6 +153,12 @@ class MermanPreviewManager implements vscode.Disposable {
   }
 
   private ensureFollowInstance(): PreviewInstance {
+    if (this.activeInstance && !this.instances.has(this.activeInstance)) {
+      this.activeInstance = undefined;
+    }
+    if (this.followInstance && !this.instances.has(this.followInstance)) {
+      this.followInstance = undefined;
+    }
     if (this.activeInstance && !this.activeInstance.isLocked) {
       this.followInstance = this.activeInstance;
       return this.activeInstance;
@@ -157,6 +172,9 @@ class MermanPreviewManager implements vscode.Disposable {
   }
 
   private handleLockStateChanged(instance: PreviewInstance): void {
+    if (!this.instances.has(instance)) {
+      return;
+    }
     if (instance.isLocked) {
       if (this.followInstance === instance) {
         this.followInstance = undefined;
@@ -191,7 +209,9 @@ class MermanPreviewManager implements vscode.Disposable {
 
   private handleInstanceActiveState(instance: PreviewInstance, active: boolean): void {
     if (active) {
-      this.activeInstance = instance;
+      if (this.instances.has(instance)) {
+        this.activeInstance = instance;
+      }
       return;
     }
     if (this.activeInstance === instance) {
