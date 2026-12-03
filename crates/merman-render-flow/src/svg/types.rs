@@ -233,6 +233,9 @@ pub struct FlowchartRenderCtx<'a> {
     pub(in crate::svg) canvas: Option<Color>,
     pub(in crate::svg) container_label_layers:
         std::cell::OnceCell<super::render::edge_label::ContainerLabelLayers>,
+    #[cfg(feature = "canonical-edge-paint")]
+    pub(in crate::svg) painted_obstacle_bounds:
+        std::cell::OnceCell<super::edge_geom::PaintedObstacleBounds>,
     pub(in crate::svg) palette: super::agentflow::ContainerPalette<'a>,
     pub(in crate::svg) synthetic_lane_color_slot: Option<usize>,
     pub hand_drawn_seed: roughr::core::RoughRandomness,

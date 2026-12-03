@@ -5,6 +5,7 @@ use crate::resources::{RenderResourcePolicy, ResourceLimitId};
 use kurbo::{BezPath, Line, ParamCurve, ParamCurveArclen, PathSeg, Shape};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_model::{OperationControl, OperationPhase, presentation::RenderSemanticModel};
+use merman_render_core::number_format::canonical_number;
 use merman_render_core::route_paint::CurveTerminals;
 use merman_render_core::text::DeterministicTextMeasurer;
 use merman_theme_contract::v2::{Appearance, BuiltinPreset, FamilyTheme, ThemeCompiler};
@@ -202,6 +203,35 @@ fn separation_route_with_stroke(
         points,
         reserved_shaft: edge != 0,
     })
+}
+
+#[test]
+fn short_straight_shaft_has_the_same_bounds_and_points_as_its_svg() {
+    let (_, _, _, meter) = placed("block\nA\n");
+    let route = separation_route(
+        0,
+        &[(5.0 + 1e-7, 3.0 - 1e-7), (20.0 - 1e-7, 3.0 - 1e-7)],
+        [Side::Right, Side::Left],
+    )
+    .unwrap();
+    let mut segments = Vec::new();
+    let painted = route
+        .paint(
+            RouteStyle::Linear,
+            None,
+            &mut route_paint::RoutePaintScratch::default(),
+            Some(&mut segments),
+            &mut OperationLayoutWorkControl::new(meter),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(painted.path, "M5,3L20,3");
+    assert_eq!(
+        segments,
+        [PathSeg::Line(Line::new((5.0, 3.0), (20.0, 3.0)))]
+    );
+    assert_eq!((painted.bounds.min_x, painted.bounds.max_x), (5.0, 20.0));
+    assert_eq!((painted.bounds.min_y, painted.bounds.max_y), (3.0, 3.0));
 }
 
 #[test]
@@ -1481,7 +1511,11 @@ fn rounded_block_corner_keeps_four_pixels_between_ink_and_foreign_node() {
         let painted = route
             .paint(
                 RouteStyle::Rounded(10.0),
-                Some(clearance.paint_guard(&walls, route.request.placement)),
+                Some(
+                    clearance
+                        .paint_guard(&walls, route.request.placement)
+                        .unwrap(),
+                ),
                 &mut route_paint::RoutePaintScratch::default(),
                 None,
                 &mut work,

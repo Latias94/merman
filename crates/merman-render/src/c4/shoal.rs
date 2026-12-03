@@ -461,15 +461,9 @@ fn layout_c4_shoal_with_work(
     let mut labels = work.try_vec_with_capacity(relation_count)?;
     let mut ids = work.try_vec_with_capacity(relation_count)?;
     let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
-    let fit_ink_width = fit_width.then(|| {
-        // The SVG root applies canvas padding outside the C4 diagram margins.
-        let canvas_padding = execution
-            .family
-            .session()
-            .native_theme()
-            .map_or(0.0, |theme| theme.resolved().canvas().padding_px);
-        conf.ink_width_for_viewport(execution.container_width, canvas_padding)
-    });
+    let canvas_padding = execution.canvas_padding();
+    let fit_ink_width =
+        fit_width.then(|| conf.ink_width_for_viewport(execution.container_width, canvas_padding));
     let paint_style = match route_style {
         // Bound the bend within the card grid's right-angle channels.
         RouteStyle::Curved => RouteStyle::Rounded(card_grid::CURVED_CORNER_RADIUS),
@@ -578,7 +572,7 @@ fn layout_c4_shoal_with_work(
     };
     let input = Placement {
         width: if let Some(max_width) = fit_ink_width {
-            WidthPolicy::FitWidth(FitWidthOptions::new(max_width).with_rank_folding(true))
+            WidthPolicy::FitWidth(FitWidthOptions::new(max_width))
         } else {
             WidthPolicy::Natural
         },
@@ -787,20 +781,18 @@ fn layout_c4_shoal_with_work(
         max_x: solved.bounds.width,
         max_y: solved.bounds.height,
     };
-    if fit_width {
-        let rectangles = solved
-            .nodes
-            .iter()
-            .copied()
-            .chain(solved.groups.iter().map(|group| group.rect));
-        work.charge_adapter(work.checked_add(solved.nodes.len(), solved.groups.len())?)?;
-        let mut rectangles = rectangles.peekable();
-        if let Some(&first) = rectangles.peek() {
-            bounds = rect_ink(first);
-            for rect in rectangles {
-                include_ink(&mut bounds, &rect_ink(rect), card_outset);
-            }
-        }
+    work.charge_adapter(work.checked_add(solved.nodes.len(), solved.groups.len())?)?;
+    let mut rectangles = solved
+        .nodes
+        .iter()
+        .copied()
+        .chain(solved.groups.iter().map(|group| group.rect))
+        .peekable();
+    if fit_width && let Some(&first) = rectangles.peek() {
+        bounds = rect_ink(first);
+    }
+    for rect in rectangles {
+        include_ink(&mut bounds, &rect_ink(rect), card_outset);
     }
     let mut painted_routes = work.try_vec_with_capacity(relation_count)?;
     let check_labels = labels.iter().any(Option::is_some);
@@ -1072,7 +1064,7 @@ fn layout_c4_shoal_with_work(
     if placement.adaptation.is_some() {
         placement.adaptation = Some(LayoutAdaptationObservation::fit_width(
             execution.container_width,
-            ink_width,
+            ink_width.max(1.0) + 2.0 * conf.viewport_x_outset(canvas_padding),
         ));
     }
     let layout = C4DiagramLayout::from_routed(

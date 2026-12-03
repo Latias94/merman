@@ -8,13 +8,16 @@ use crate::{node_geometry::ImageSquareGeometry, shapes::FlowchartShape};
 
 mod bodies;
 pub(crate) mod details;
-#[cfg(all(
-    feature = "native-compact",
-    feature = "diagram-flowchart",
-    any(
-        feature = "layout-dagre",
-        feature = "layout-elk",
-        feature = "layout-shoal"
+#[cfg(any(
+    feature = "canonical-edge-paint",
+    all(
+        feature = "native-compact",
+        feature = "diagram-flowchart",
+        any(
+            feature = "layout-dagre",
+            feature = "layout-elk",
+            feature = "layout-shoal"
+        )
     )
 ))]
 mod outline;

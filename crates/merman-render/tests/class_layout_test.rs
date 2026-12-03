@@ -119,6 +119,37 @@ fn shoal_preserves_a_class_sharing_its_name_with_a_namespace() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn shoal_class_reports_the_solved_namespace_direction_after_a_width_turn() {
+    use merman_render::LayoutAdaptation;
+
+    let parsed = parse_class(
+        "---\nconfig: {layout: shoal, htmlLabels: false}\n---\n\
+         classDiagram\ndirection LR\nnamespace Scope {\n  class A\n  class B\n  class C\n  class D\n}\n\
+         A --> B\nB --> C\nC --> D\n",
+    );
+    let environment = RenderEnvironment::deterministic();
+    let options = LayoutOptions::headless_svg_defaults();
+    for (options, direction) in [
+        (options.clone(), "LR"),
+        (
+            options
+                .with_adaptation(LayoutAdaptation::FitWidth)
+                .with_container_size(260.0, 900.0),
+            "TB",
+        ),
+    ] {
+        let artifact =
+            family::prepare(&parsed, &options, environment.begin_session().unwrap()).unwrap();
+        let layout: ClassDiagramLayout = serde_json::from_value(
+            artifact.layout_geometry_json().unwrap()["layout"]["ClassDiagramV2"].clone(),
+        )
+        .unwrap();
+        assert_eq!(layout.clusters[0].effective_dir, direction);
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn shoal_keeps_a_member_class_and_the_same_named_root_namespace_separate() {
     use kurbo::Rect;
 

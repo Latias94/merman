@@ -1,10 +1,51 @@
-#[cfg(feature = "layout-shoal")]
+#[cfg(all(
+    feature = "layout-shoal",
+    feature = "native-compact",
+    feature = "diagram-flowchart"
+))]
 use kurbo::ParamCurveNearest;
 use kurbo::{Arc, CubicBez, Line, ParamCurve, Point, QuadBez, Rect, Shape, SvgArc, Vec2};
 
 use super::{FlowchartShapeBoundary as Boundary, FlowchartShapeCommand as Command};
 
+#[cfg(feature = "canonical-edge-paint")]
+impl super::FlowchartShapeGeometry {
+    pub(crate) fn painted_outer_bounds(
+        &self,
+        slot: Rect,
+        work: merman_render_core::route_paint::RoutePaintWork<'_>,
+    ) -> merman_render_core::Result<Rect> {
+        use super::FlowchartDecorationPaint;
+
+        let details = self
+            .decorations
+            .iter()
+            .filter_map(|detail| match &detail.paint {
+                FlowchartDecorationPaint::Stroke { geometry, .. }
+                | FlowchartDecorationPaint::Fill { geometry }
+                | FlowchartDecorationPaint::Layer { geometry } => Some(geometry),
+                FlowchartDecorationPaint::Glyph { .. } => None,
+            });
+        self.boundary
+            .iter()
+            .chain(details)
+            .try_fold(slot, |bounds, shape| {
+                work.charge(shape.work_units())?;
+                Ok(shape.bounds().map_or(bounds, |shape| bounds.union(shape)))
+            })
+    }
+}
+
 impl Boundary {
+    #[cfg(all(
+        feature = "native-compact",
+        feature = "diagram-flowchart",
+        any(
+            feature = "layout-dagre",
+            feature = "layout-elk",
+            feature = "layout-shoal"
+        )
+    ))]
     pub(crate) fn part_count(&self) -> usize {
         match self {
             Self::Compound { parts } => parts.iter().map(Self::part_count).sum(),
@@ -49,7 +90,11 @@ impl Boundary {
         }
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(all(
+        feature = "layout-shoal",
+        feature = "native-compact",
+        feature = "diagram-flowchart"
+    ))]
     pub(crate) fn touches(&self, contact: Point, tolerance: f64) -> bool {
         match self {
             Self::Rect { bounds, rx, ry } => {
@@ -91,6 +136,15 @@ fn ellipse_bounds(cx: f64, cy: f64, rx: f64, ry: f64) -> Rect {
 
 const RECT_COMMANDS: usize = 10;
 
+#[cfg(all(
+    feature = "native-compact",
+    feature = "diagram-flowchart",
+    any(
+        feature = "layout-dagre",
+        feature = "layout-elk",
+        feature = "layout-shoal"
+    )
+))]
 pub(crate) fn rectangle_commands(rect: Rect, rx: f64, ry: f64) -> [Command; RECT_COMMANDS] {
     let Rect { x0, y0, x1, y1 } = rect;
     [
@@ -138,7 +192,11 @@ impl Segment {
         }
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(all(
+        feature = "layout-shoal",
+        feature = "native-compact",
+        feature = "diagram-flowchart"
+    ))]
     fn touches(&self, point: Point, tolerance: f64) -> bool {
         if !self.bounds().inflate(tolerance, tolerance).contains(point) {
             return false;

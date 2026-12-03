@@ -311,6 +311,8 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
         native: prepared_theme.native.as_ref(),
         canvas,
         container_label_layers: std::cell::OnceCell::new(),
+        #[cfg(feature = "canonical-edge-paint")]
+        painted_obstacle_bounds: std::cell::OnceCell::new(),
         palette,
         synthetic_lane_color_slot,
         hand_drawn_seed,

@@ -706,9 +706,9 @@ pub(crate) fn render_native_compact_family_artifact(
     family_execution: FamilyExecutionView<'_>,
     options: &SvgRenderOptions,
     debug: &SvgDebugOptions,
-) -> Result<String> {
+) -> Result<(String, f64)> {
     let session = family_execution.session();
-    let svg = with_native_compact_family_scene(
+    let (svg, viewport_width) = with_native_compact_family_scene(
         family,
         metadata,
         family_execution,
@@ -716,16 +716,20 @@ pub(crate) fn render_native_compact_family_artifact(
         debug,
         false,
         |scene, layers, id| {
-            merman_render_core::paint_scene::write_svg_with_edge_layers(
+            let svg = merman_render_core::paint_scene::write_svg_with_edge_layers(
                 scene,
                 id,
                 session.work_meter(),
                 layers,
-            )
+            )?;
+            let width = merman_render_core::number_format::canonicalize_number(
+                scene.viewport.view_box.width,
+            );
+            Ok((svg, width))
         },
     )?;
     super::pipeline::validate_native_compact_svg(&svg, session)?;
-    Ok(svg)
+    Ok((svg, viewport_width))
 }
 
 #[cfg(feature = "native-compact")]

@@ -168,9 +168,10 @@ Shoal Flowchart and Agentflow use Unicode line-break opportunities for literal n
 SVG text mode. A soft hyphen appears only when its word wraps at that break. Layout and SVG
 paint use the same measured rows.
 
-The `layout_adaptation` observation reports normalized geometry width before SVG viewBox padding
-and scaling. An empty diagram has a geometry width of zero. If the diagram cannot fit, the
-observation reports overflow and describes the narrowest applicable result.
+During layout, `layout_adaptation` reports the width the family uses to assess fit. Completed
+Flowchart, Agentflow, Architecture, C4, Class, State, ER, and Usecase SVGs report `actual_width`
+from the emitted root `viewBox`, including its padding. The observation reports overflow when
+the width exceeds the requested width.
 
 Swimlane keeps its common rank grid and lane order while tightening the gaps. Horizontal
 lanes can turn downward within the same breakpoint when there is no expanded Pool.

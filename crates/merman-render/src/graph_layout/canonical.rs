@@ -560,6 +560,7 @@ impl CanonicalRoutes {
                         stroke_outset,
                     )
                     .with_node_outset(node_outset)
+                    .map_err(|error| paint.map_error(error, Some(edge_id)))?
                     .with_terminal_contacts(route.contacts)
                     .with_label_bounds(route.label_bounds.map(|label| label + translation))
                     .with_terminal_labels(route.has_terminal_labels),

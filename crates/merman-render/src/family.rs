@@ -2545,7 +2545,11 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
                 DiagramFamilyId::CLASS
                 | DiagramFamilyId::ER
                 | DiagramFamilyId::USECASE
-                | DiagramFamilyId::STATE,
+                | DiagramFamilyId::STATE
+                | DiagramFamilyId::C4
+                | DiagramFamilyId::ARCHITECTURE
+                | DiagramFamilyId::FLOWCHART
+                | DiagramFamilyId::AGENTFLOW,
                 Some(observation),
                 Some(width),
             ) => Some(crate::LayoutAdaptationObservation::fit_width(
@@ -2615,7 +2619,7 @@ fn render_family_artifact_svg(
             &options,
             debug,
         )
-        .map(|svg| (svg, false, None));
+        .map(|(svg, width)| (svg, false, Some(width)));
         #[cfg(not(feature = "native-compact"))]
         return Err(compact_family_unavailable());
     }

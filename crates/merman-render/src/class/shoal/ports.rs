@@ -580,7 +580,6 @@ mod tests {
         };
         let mut measured = ShoalMeasurement {
             graph,
-            direction_name: "LR".into(),
             node_ids: vec!["A", "B", "C", "D"],
             group_ids: vec!["Scope"],
             edge_ids: Vec::new(),

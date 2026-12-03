@@ -24,6 +24,7 @@ mod position;
 mod rank;
 mod refine;
 mod route_scene;
+pub(crate) use route_scene::node_envelope;
 mod routing;
 mod validate;
 
@@ -1471,7 +1472,7 @@ fn solve_component(
             routing::compact_ranks(&mut drawing, c, g, graph, options, work)?;
         }
         if !folded_component && g.routing_scratch.needs_final_clearance {
-            route_scene::certify_final_clearance(&mut drawing, graph, work)?;
+            route_scene::certify_final_clearance(&mut drawing, graph, c, work)?;
         }
         let stats = LayoutStats {
             scc_cyclic_count: crate::work::count_u32(orientation.cyclic_sccs)?,

@@ -352,16 +352,10 @@ pub(crate) fn layout_architecture_shoal(
             }
         };
         let base = sizing(binding.icon_size_px, false);
-        let fit_width = (execution.adaptation == LayoutAdaptation::FitWidth).then(|| {
-            // The root SVG adds the resolved theme's canvas padding outside the diagram padding.
-            let canvas = execution
-                .family
-                .session()
-                .native_theme()
-                .map_or(0.0, |theme| theme.resolved().canvas().padding_px);
-            (execution.container_width - 2.0 * (binding.shoal_viewport_padding_px() + canvas))
-                .max(1.0)
-        });
+        let viewport_x_outset = binding.shoal_viewport_padding_px() + execution.canvas_padding();
+        let fit_width = (execution.adaptation == LayoutAdaptation::FitWidth)
+            .then(|| (execution.container_width - 2.0 * viewport_x_outset).max(1.0));
+        let group_stroke = binding.group_stroke_outset();
         let shrink_icons = if native.is_some()
             && fit_width.is_some()
             && !config.explicit_config_owns_path("architecture.iconSize")
@@ -388,17 +382,16 @@ pub(crate) fn layout_architecture_shoal(
 
         if let (Some(native), Some(width)) = (native, fit_width) {
             let fits = |sizing: GridSizing| {
-                let group_stroke = binding.group_stroke_outset();
-                let (outer_stroke, group_outsets) = if model.edges.is_empty() {
-                    (0.0, [group_stroke; 2])
+                let outer_stroke = if model.edges.is_empty() {
+                    0.0
                 } else {
-                    (binding.edge_stroke_outset().max(group_stroke), [0.0; 2])
+                    binding.edge_stroke_outset()
                 };
                 GridWidth {
                     painted: width,
                     outer_stroke,
                     routed_edge_stroke: 0.0,
-                    group_outsets,
+                    group_outsets: [group_stroke; 2],
                     service_ink: native.service_horizontal_ink(sizing.icon),
                     iconless_only: false,
                 }
@@ -438,7 +431,7 @@ pub(crate) fn layout_architecture_shoal(
                 GridWidth::legacy(
                     painted,
                     base.icon,
-                    binding.group_stroke_outset(),
+                    group_stroke,
                     binding.edge_stroke_outset(),
                     config,
                 )

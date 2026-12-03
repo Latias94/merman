@@ -1058,6 +1058,20 @@ mod tests {
         explicitly_replayed.capture_node_ranks = false;
         assert!(entry_matches(&graph, explicitly_replayed, &mut scratch));
 
+        // The public solve skips the cache even when a rankless key matches.
+        let mut uncached = explicitly_replayed;
+        uncached.reuse_unchanged_components = false;
+        let (mut requested, mut disabled) = (Meter::default(), Meter::default());
+        let rankless =
+            layout_with_control(&graph, &explicitly_replayed, &mut scratch, &mut requested)
+                .unwrap();
+        assert!(rankless.node_ranks.is_empty());
+        assert_eq!(
+            rankless,
+            layout_with_control(&graph, &uncached, &mut scratch, &mut disabled).unwrap()
+        );
+        assert_eq!(requested.0, disabled.0);
+
         graph.rank_constraints[0].min_rank_span += 1;
         let edited =
             layout_with_control(&graph, &options, &mut scratch, &mut NoopWorkControl).unwrap();

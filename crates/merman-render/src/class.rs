@@ -16,9 +16,7 @@ use merman_render_graph::class::{
     ClassDiagramModel, ClassPreparation, ClassRenderPlan, ClassRoutePlan,
 };
 #[cfg(feature = "layout-shoal")]
-use merman_render_graph::class::{
-    ClassPreparedLabels, ClassRenderConfig, class_namespace_label, normalize_dir,
-};
+use merman_render_graph::class::{ClassPreparedLabels, ClassRenderConfig, class_namespace_label};
 
 #[cfg(feature = "layout-dagre")]
 mod dagre;

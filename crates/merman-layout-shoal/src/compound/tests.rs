@@ -1139,11 +1139,75 @@ fn assembled_clearance_accounts_for_foreign_labels_titles_and_markers() {
 }
 
 #[test]
+fn assembled_clearance_includes_foreign_offset_diamonds_in_drawing_axes() {
+    use crate::{Axis, Direction, EdgeGeometry, Rect, RoutePoint, ShapeContourHint};
+
+    let size = Size {
+        width: 20.0,
+        height: 20.0,
+    };
+    let mut graph = Graph {
+        direction: Direction::Right,
+        nodes: (0..3).map(|id| NodeSpec::new(size, id)).collect(),
+        edges: vec![EdgeSpec::new(NodeId(0).into(), NodeId(1).into())],
+        ..Default::default()
+    };
+    let node = |x, y| Rect {
+        x,
+        y,
+        width: size.width,
+        height: size.height,
+    };
+    let drawing = LayoutOutput {
+        geometry: crate::LayoutGeometry {
+            nodes: vec![node(0.0, 0.0), node(80.0, 0.0), node(40.0, 16.0)],
+            edges: vec![EdgeGeometry {
+                points: vec![
+                    RoutePoint::new(20.0, 10.0, Axis::Horizontal),
+                    RoutePoint::new(80.0, 10.0, Axis::Horizontal),
+                ],
+                ports: (Side::Right, Side::Left),
+                label_center: None,
+                start_label_center: None,
+                end_label_center: None,
+                shared_bus: false,
+                corridor_clearance: 12.0,
+                reversed_for_ranking: false,
+            }],
+            direction: graph.direction,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let certify = |graph: &Graph| {
+        let mut drawing = drawing.clone();
+        clearance::certify_assembled(
+            graph,
+            &mut drawing,
+            &Options::default(),
+            None,
+            &mut Work::new(&mut crate::NoopWorkControl),
+        )
+        .unwrap();
+        drawing.edges[0].corridor_clearance
+    };
+
+    assert!((5.99..6.0).contains(&certify(&graph)));
+    graph.nodes[2].contour = ShapeContourHint::OffsetDiamond { x: 0.0, y: -8.0 };
+    assert_eq!(certify(&graph), 0.0);
+}
+
+#[test]
 fn assembled_clearance_preserves_nested_frame_and_title_distances() {
     use crate::{Axis, EdgeGeometry, GroupGeometry, Point, Rect, RoutePoint};
 
+    let size = Size {
+        width: 20.0,
+        height: 20.0,
+    };
     let mut graph = Graph {
         groups: vec![GroupSpec::new(0), GroupSpec::new(1)],
+        nodes: (0..65).map(|id| NodeSpec::new(size, id)).collect(),
         edges: vec![EdgeSpec::new(NodeId(0).into(), NodeId(1).into())],
         ..Default::default()
     };
@@ -1166,8 +1230,8 @@ fn assembled_clearance_preserves_nested_frame_and_title_distances() {
             nodes: vec![
                 Rect {
                     x: 200.0,
-                    width: 20.0,
-                    height: 20.0,
+                    width: size.width,
+                    height: size.height,
                     ..Default::default()
                 };
                 65

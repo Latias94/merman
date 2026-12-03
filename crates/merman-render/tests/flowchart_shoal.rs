@@ -999,13 +999,19 @@ fn shoal_fit_width_accounts_for_explicit_group_frame_and_classic_diagram_padding
         .unwrap()
     };
     let implicit = fit("", "flowchart TB\nA", 320.0);
+    let zero = fit(
+        "  flowchart: {diagramPadding: 0}\n",
+        "flowchart TB\nA",
+        320.0,
+    );
     let authored = fit(
         "  flowchart: {diagramPadding: 45}\n",
         "flowchart TB\nA",
         320.0,
     );
     assert_eq!(authored.requested_width(), 320.0);
-    assert!((authored.actual_width() - implicit.actual_width() - 90.0).abs() < 1e-6);
+    assert!((implicit.actual_width() - zero.actual_width() - 16.0).abs() < 1e-6);
+    assert!((authored.actual_width() - zero.actual_width() - 90.0).abs() < 1e-6);
     let fixed = fit(
         "  flowchart: {diagramPadding: 18}\n",
         "flowchart TB\nsubgraph G\nA\nend\nstyle G width:380px,height:640px",
@@ -1052,6 +1058,49 @@ fn shoal_classic_group_structural_dimensions_match_frame_port_and_rect() {
             rect.attribute("style")
         );
     }
+}
+
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
+#[test]
+fn native_shoal_group_css_cannot_shrink_the_solved_port_frame() {
+    use kurbo::{BezPath, PathEl};
+
+    let svg = render_studio_shoal(
+        "---\nconfig: {layout: shoal, htmlLabels: false}\n---\n\
+         flowchart LR\nsubgraph G[Group]\nA\nend\nG --- B\nstyle G width:1px,height:1px\n",
+    );
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let rect = doc
+        .descendants()
+        .find(|node| node.attribute("data-merman-theme-depth") == Some("container"))
+        .unwrap()
+        .children()
+        .find(|node| node.has_tag_name("rect"))
+        .unwrap();
+    let number = |attribute| rect.attribute(attribute).unwrap().parse::<f64>().unwrap();
+    let (width, height) = (number("width"), number("height"));
+    assert!(width > 1.0 && height > 1.0);
+    let style = rect.attribute("style").unwrap();
+    for axis in ["width", "height"] {
+        assert!(
+            style.contains(&format!(
+                "{axis}:{}px !important",
+                rect.attribute(axis).unwrap()
+            )),
+            "{style}"
+        );
+    }
+    let edge = doc
+        .descendants()
+        .find(|node| node.attribute("data-edge") == Some("true"))
+        .unwrap();
+    let path = BezPath::from_svg(edge.attribute("d").unwrap()).unwrap();
+    let PathEl::MoveTo(start) = path.elements()[0] else {
+        panic!("edge starts without a contact");
+    };
+    let (x, y) = (number("x"), number("y"));
+    assert!((start.x - (x + width)).abs() < 1e-6, "{start:?}");
+    assert!((y..=y + height).contains(&start.y), "{start:?}");
 }
 
 #[cfg(feature = "layout-shoal")]

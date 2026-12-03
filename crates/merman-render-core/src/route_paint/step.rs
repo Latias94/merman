@@ -79,7 +79,9 @@ pub(super) fn push_knot(knots: &mut Vec<RoutePoint>, p: RoutePoint) {
     };
     let (b, c) = (position(last), position(p));
     if (b - c).hypot() <= ALIGN_EPS {
-        if p.kind == KnotKind::GapBoundary {
+        if p.kind == KnotKind::GapBoundary
+            || (p.kind == KnotKind::ContourDeparture && last.kind == KnotKind::Free)
+        {
             knots.last_mut().unwrap().kind = p.kind;
         }
         return;

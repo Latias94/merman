@@ -9,6 +9,7 @@ use super::{
 use kurbo::Line;
 use merman_layout_shoal::geom::{Bounds, Bvh, BvhEntry};
 use merman_layout_shoal::ortho::{SpanRouteMode, SpanRouteRequest, route_spans};
+use merman_render_core::route_paint::RoutePaintWork;
 use merman_render_structured::block::{
     SHOAL_MIN_NODE_CLEARANCE as MIN_NODE_CLEARANCE, SHOAL_ROUGH_SHAFT_OUTSET as ROUGH_SHAFT_OUTSET,
 };
@@ -61,12 +62,13 @@ impl RouteClearance {
         self,
         obstacles: &Clearance,
         placement: EdgePlacement,
-    ) -> EdgeClearance<'_> {
+    ) -> Result<EdgeClearance<'_>> {
         let [from, to] = placement.bodies.map(Endpoint::Node);
         let half_stroke = placement.stroke_width / 2.0;
         obstacles
             .for_edge(placement.occurrence, (from, to), Vec2::ZERO, half_stroke)
             .with_node_outset(self.node_outset(half_stroke))
+            .map_err(|error| RoutePaintWork::unmetered().map_error(error, None))
     }
 
     pub(super) fn wall_pad(self, owner: ObstacleOwner, endpoints: [u32; 2]) -> f64 {

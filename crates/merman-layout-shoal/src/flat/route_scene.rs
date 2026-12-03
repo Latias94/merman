@@ -4,8 +4,8 @@ use super::{Component, Drawing, canonical_size, contour_inset, diamond_offset};
 use crate::geom::{Bounds, BoundsIndex, Bvh, BvhEntry};
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
-    Axis, Direction, EdgeGeometry, EdgeSpec, Graph, LayoutError, MarkerMetrics, Options, Point,
-    Rect, RoutePoint, RoutingStyle, ShapeContourHint, Side, Size, WorkError,
+    Axis, Direction, EdgeGeometry, EdgeSpec, Graph, LayoutError, MarkerMetrics, NodeSpec, Options,
+    Point, Rect, RoutePoint, RoutingStyle, ShapeContourHint, Side, Size, WorkError,
 };
 use std::ops::ControlFlow::{self, Break, Continue};
 use std::ops::Range;
@@ -40,13 +40,29 @@ pub(super) fn contour_contact(
     side: Side,
     knot: RoutePoint,
 ) -> (Point, f64) {
+    contact_on_contour(
+        drawing.nodes[node],
+        &component.nodes[node],
+        direction,
+        side,
+        knot,
+    )
+}
+
+fn contact_on_contour(
+    rect: Rect,
+    node: &NodeSpec,
+    direction: Direction,
+    side: Side,
+    knot: RoutePoint,
+) -> (Point, f64) {
     let mut at = point(knot);
-    let center = drawing.nodes[node].center();
+    let center = rect.center();
     let offset = match side.axis() {
         Axis::Vertical => at.x - center.x,
         Axis::Horizontal => at.y - center.y,
     };
-    let inset = contour_inset(component.nodes[node], direction, side, offset);
+    let inset = contour_inset(*node, direction, side, offset);
     match side {
         Side::Top => at.y += inset,
         Side::Bottom => at.y -= inset,
@@ -56,7 +72,8 @@ pub(super) fn contour_contact(
     (at, inset)
 }
 
-pub(super) fn node_envelope(
+/// Bound the measured box and any shifted diamond in the rectangle's axes.
+pub(crate) fn node_envelope(
     rect: Rect,
     contour: ShapeContourHint,
     direction: Direction,
@@ -963,14 +980,29 @@ impl Clearance {
     }
 }
 
-pub(super) fn marker_footprints(route: &EdgeGeometry, spec: &EdgeSpec) -> [Option<Bounds>; 2] {
+/// Bound each marker at both its box and its contour contact.
+pub(super) fn marker_footprints<'a>(
+    route: &EdgeGeometry,
+    spec: &EdgeSpec,
+    direction: Direction,
+    endpoint: impl Fn(usize) -> (Rect, &'a NodeSpec),
+) -> [Option<Bounds>; 2] {
     let [first, .., last] = route.points.as_slice() else {
         return [None; 2];
     };
     // The port normals give the painter's departure and reverse arrival tangents.
+    let footprint = |end, knot, side, marker| {
+        let bounds = Bounds::marker_footprint(point(knot), side, marker)?;
+        let (rect, node) = endpoint(end);
+        if node.contour == ShapeContourHint::Rectangle {
+            return Some(bounds);
+        }
+        let (at, _) = contact_on_contour(rect, node, direction, side, knot);
+        Some(bounds.union(Bounds::marker(at, side, marker)))
+    };
     [
-        Bounds::marker_footprint(point(*first), route.ports.0, spec.start_marker),
-        Bounds::marker_footprint(point(*last), route.ports.1, spec.end_marker),
+        footprint(0, *first, route.ports.0, spec.start_marker),
+        footprint(1, *last, route.ports.1, spec.end_marker),
     ]
 }
 
@@ -978,6 +1010,7 @@ pub(super) fn marker_footprints(route: &EdgeGeometry, spec: &EdgeSpec) -> [Optio
 pub(super) fn certify_final_clearance(
     drawing: &mut Drawing,
     graph: &Graph,
+    component: &Component,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
     work.visit(drawing.edges.len())?;
@@ -989,14 +1022,18 @@ pub(super) fn certify_final_clearance(
         return Ok(());
     }
     let mut obstacles = Vec::new();
-    for (id, route) in &drawing.edges {
+    for (index, (id, route)) in drawing.edges.iter().enumerate() {
         work.visit(1)?;
         let spec = &graph.edges[*id as usize];
         let labels_fit = visit_edge_labels(route, spec, graph.direction, |b| {
             push(&mut obstacles, (b, None))
         })?;
         let mut markers_fit = true;
-        for bounds in marker_footprints(route, spec).into_iter().flatten() {
+        let markers = marker_footprints(route, spec, graph.direction, |end| {
+            let node = edge_nodes(component, index)[end];
+            (drawing.nodes[node], &component.nodes[node])
+        });
+        for bounds in markers.into_iter().flatten() {
             markers_fit &= bounds.finite();
             push(&mut obstacles, (bounds, Some(*id)))?;
         }
@@ -1058,16 +1095,22 @@ pub(super) fn certify_final_clearance(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::NoopWorkControl;
+    use crate::{NodeId, NoopWorkControl};
 
     #[test]
-    fn foreign_markers_limit_clearance_without_counting_the_owners_markers() {
+    fn foreign_markers_limit_clearance_at_box_and_contour_contacts() {
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);
-        let route = |x, corridor_clearance| EdgeGeometry {
+        let rect = |x, y, width, height| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let route = |x, [start, end]: [f64; 2], corridor_clearance| EdgeGeometry {
             points: vec![
-                RoutePoint::new(x, 0.0, Axis::Vertical),
-                RoutePoint::new(x, 40.0, Axis::Vertical),
+                RoutePoint::new(x, start, Axis::Vertical),
+                RoutePoint::new(x, end, Axis::Vertical),
             ],
             ports: (Side::Bottom, Side::Top),
             label_center: None,
@@ -1078,30 +1121,63 @@ mod tests {
             reversed_for_ranking: false,
         };
         let mut drawing = Drawing {
-            nodes: Vec::new(),
-            edges: vec![(0, route(0.0, 8.0)), (1, route(10.0, 0.0))],
+            nodes: vec![
+                rect(-2.0, -10.0, 4.0, 10.0),
+                rect(-2.0, 53.0, 4.0, 10.0),
+                rect(6.0, 14.0, 40.0, 40.0),
+                rect(6.0, 100.0, 40.0, 40.0),
+            ],
+            edges: vec![
+                (0, route(0.0, [0.0, 53.0], 2.0)),
+                (1, route(10.0, [54.0, 100.0], 0.0)),
+            ],
         };
-        let mut own = EdgeSpec::new(crate::NodeId(0).into(), crate::NodeId(1).into());
-        let mut foreign = own;
+        let mut own = EdgeSpec::new(NodeId(0).into(), NodeId(1).into());
+        let foreign = EdgeSpec::new(NodeId(2).into(), NodeId(3).into());
         own.start_marker = MarkerMetrics {
             length: 8.0,
             width: 4.0,
         };
         own.end_marker = own.start_marker;
         let mut graph = Graph {
+            nodes: drawing
+                .nodes
+                .iter()
+                .enumerate()
+                .map(|(id, rect)| {
+                    NodeSpec::new(
+                        Size {
+                            width: rect.width,
+                            height: rect.height,
+                        },
+                        id as u32,
+                    )
+                })
+                .collect(),
             edges: vec![own, foreign],
             ..Graph::default()
         };
-        certify_final_clearance(&mut drawing, &graph, &mut work).unwrap();
-        assert_eq!(drawing.edges[0].1.corridor_clearance, 8.0);
+        let mut component =
+            super::super::validate::collect(&graph, &Options::default(), true, &mut work)
+                .unwrap()
+                .pop()
+                .unwrap();
+        certify_final_clearance(&mut drawing, &graph, &component, &mut work).unwrap();
+        assert_eq!(drawing.edges[0].1.corridor_clearance, 2.0);
 
-        foreign.end_marker = MarkerMetrics {
+        graph.edges[1].start_marker = MarkerMetrics {
             length: 12.0,
-            width: 18.0,
+            width: 22.0,
         };
-        graph.edges[1] = foreign;
-        certify_final_clearance(&mut drawing, &graph, &mut work).unwrap();
+        certify_final_clearance(&mut drawing, &graph, &component, &mut work).unwrap();
         assert_eq!(drawing.edges[0].1.corridor_clearance, 0.99);
+
+        // The inset moves the foreign marker from y=54..66 to y=38..50, into the shaft.
+        graph.nodes[2].contour = ShapeContourHint::Diamond;
+        component.nodes[2].contour = graph.nodes[2].contour;
+        drawing.edges[0].1.corridor_clearance = 2.0;
+        certify_final_clearance(&mut drawing, &graph, &component, &mut work).unwrap();
+        assert_eq!(drawing.edges[0].1.corridor_clearance, 0.0);
     }
 
     #[test]

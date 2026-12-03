@@ -1258,6 +1258,33 @@ mod tests {
     }
 
     #[test]
+    fn link_style_absolute_stroke_width_sets_the_shaft_outset() {
+        let model: FlowchartModel = serde_json::from_value(serde_json::json!({
+            "nodes": [], "edges": [edge("e1", &[], &["stroke-width:9pt"])]
+        }))
+        .unwrap();
+        let work = resources::OperationWorkMeter::new(
+            resources::RenderResourcePolicy::unbounded_for_trusted_input(),
+        );
+        let compatibility = FlowchartCompatibilityBinding::resolve(&serde_json::json!({}));
+        let plan = FlowchartEdgeStylePlan::prepare(
+            &IndexMap::new(),
+            &model.edges,
+            &[],
+            false,
+            false,
+            &work,
+        )
+        .unwrap()
+        .with_resolved_stroke_widths(&model, &compatibility, &work)
+        .unwrap();
+        assert_eq!(
+            plan.stroke_outset_for(FlowchartEdgeKey::new(0)).unwrap(),
+            Some(6.0)
+        );
+    }
+
+    #[test]
     fn animation_resolution_uses_parsed_properties_instead_of_raw_substrings() {
         let class_defs = IndexMap::from([
             ("disabled".to_string(), vec!["animation:none".to_string()]),

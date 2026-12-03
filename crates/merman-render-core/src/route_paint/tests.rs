@@ -2,7 +2,8 @@ use super::operation::DetourBudget;
 use super::pen::Pen;
 use super::section::SectionPainter;
 use super::step::{
-    ALIGN_EPS, aligned, at, caption_crossbar, outward, position, steep_crossbar, sweep_curve,
+    ALIGN_EPS, aligned, at, caption_crossbar, outward, position, push_knot, steep_crossbar,
+    sweep_curve,
 };
 use super::*;
 use crate::route_types::{Axis, Endpoint, KnotKind, SVG_LENGTH_ACCURACY, sweep_handle_fraction};
@@ -154,6 +155,93 @@ fn solved_svg_and_commands_debit_clearance_visits_and_preserve_typed_limits() {
                 if matches!(work.map_error(error, Some("edge")), Error::ResourceLimitExceeded { .. })
         ));
         assert_eq!(commands, [command]);
+    }
+}
+
+#[test]
+fn invalid_clearance_geometry_is_rejected_even_without_obstacles() {
+    let clearance = Clearance::default();
+    for (translation, stroke) in [
+        (Vec2::new(f64::NAN, 0.0), 0.0),
+        (Vec2::new(0.0, f64::INFINITY), 0.0),
+        (Vec2::ZERO, -1.0),
+        (Vec2::ZERO, f64::NAN),
+    ] {
+        let guard = clearance.for_edge(
+            0,
+            (Endpoint::Node(0), Endpoint::Node(1)),
+            translation,
+            stroke,
+        );
+        let request = RoutePaintRequest {
+            points: &[h(0.0, 0.0), h(100.0, 0.0)],
+            sides: (Side::Right, Side::Left),
+            style: RouteStyle::Linear,
+            markers: Default::default(),
+            curve_terminals: CurveTerminals::Fixed,
+            stitches: &[],
+            clearance: Some(guard),
+        };
+        assert!(matches!(
+            request.paint_svg(&mut RoutePaintScratch::default(), Strict, UNMETERED),
+            Err(RoutePaintError::InvalidGeometry)
+        ));
+        assert_eq!(
+            guard.blocks_line(Point::ORIGIN, Point::new(100.0, 0.0)),
+            Err(RoutePaintError::InvalidGeometry)
+        );
+        assert_eq!(
+            guard.collect_candidates_multi(&[Rect::ZERO], &mut Vec::new()),
+            Err(RoutePaintError::InvalidGeometry)
+        );
+        assert!(matches!(
+            guard.with_node_outset(1.0),
+            Err(RoutePaintError::InvalidGeometry)
+        ));
+    }
+    let guard = clearance.for_edge(0, (Endpoint::Node(0), Endpoint::Node(1)), Vec2::ZERO, 0.0);
+    for outset in [-1.0, f64::NAN, f64::INFINITY] {
+        assert!(matches!(
+            guard.with_node_outset(outset),
+            Err(RoutePaintError::InvalidGeometry)
+        ));
+    }
+}
+
+#[test]
+fn coincident_knots_preserve_contour_departures_and_gap_boundaries() {
+    for (a, b, expected) in [
+        (
+            KnotKind::Free,
+            KnotKind::ContourDeparture,
+            KnotKind::ContourDeparture,
+        ),
+        (
+            KnotKind::ContourDeparture,
+            KnotKind::Free,
+            KnotKind::ContourDeparture,
+        ),
+        (
+            KnotKind::ContourDeparture,
+            KnotKind::GapBoundary,
+            KnotKind::GapBoundary,
+        ),
+        (
+            KnotKind::GapBoundary,
+            KnotKind::ContourDeparture,
+            KnotKind::GapBoundary,
+        ),
+    ] {
+        let point = h(10.0, 20.0);
+        let mut knots = vec![RoutePoint { kind: a, ..point }];
+        push_knot(&mut knots, RoutePoint { kind: b, ..point });
+        assert_eq!(
+            knots,
+            [RoutePoint {
+                kind: expected,
+                ..point
+            }]
+        );
     }
 }
 
@@ -419,7 +507,8 @@ fn solved_route_relaxes_outsets_before_soft_obstacles() {
     .unwrap();
     let guard = tree
         .for_edge(0, (Endpoint::Node(0), Endpoint::Node(1)), Vec2::ZERO, 2.)
-        .with_node_outset(4.);
+        .with_node_outset(4.)
+        .unwrap();
     let request = RoutePaintRequest {
         points: &points,
         sides: (Side::Right, Side::Left),
@@ -2356,6 +2445,84 @@ fn pen_rejects_non_finite_lines_and_arcs_before_writing() {
     pen.line(Point::new(8.0, 0.0)).unwrap();
     pen.finish().unwrap();
     assert_eq!(svg, "M0,0L8,0");
+}
+
+#[test]
+fn detours_do_not_enter_the_source_node_interior() {
+    let points = [
+        h(0.0, 0.0),
+        h(30.0, 0.0),
+        v(30.0, -70.0),
+        h(6.0, -70.0),
+        v(6.0, 30.0),
+        h(100.0, 30.0),
+    ];
+    let source = Rect::new(-20.0, -10.0, 0.0, 10.0);
+    let foreign = Rect::new(-5.0, -50.0, 15.0, -40.0);
+    let tree = Clearance::new(vec![
+        (source, ObstacleOwner::Node(0)),
+        (foreign, ObstacleOwner::Node(2)),
+    ])
+    .unwrap();
+    let path = svg_path(
+        &points,
+        (Side::Right, Side::Left),
+        RouteStyle::Step,
+        Default::default(),
+        CurveTerminals::Fixed,
+        &[],
+        Some(tree.for_edge(0, (Endpoint::Node(0), Endpoint::Node(1)), Vec2::ZERO, 1.0)),
+    )
+    .unwrap();
+    assert!(
+        segments(&path).into_iter().all(|segment| {
+            matches!(segment, PathSeg::Line(line) if [source, foreign.inflate(1.0, 1.0)]
+            .into_iter()
+            .all(|obstacle| !clearance::line_enters(line.p0, line.p1, obstacle)))
+        }),
+        "{}",
+        path.d
+    );
+}
+
+#[test]
+fn rounded_path_clears_an_obstacle_at_the_unpainted_apex_in_strict_mode() {
+    let points = [h(0.0, 0.0), h(50.0, 0.0), v(50.0, 90.0)];
+    let obstacle = Rect::new(49.0, -1.0, 51.0, 1.0);
+    let tree = Clearance::new(vec![(obstacle, ObstacleOwner::Node(2))]).unwrap();
+    let path = svg_path(
+        &points,
+        (Side::Right, Side::Top),
+        RouteStyle::Rounded(10.0),
+        Default::default(),
+        CurveTerminals::Fixed,
+        &[],
+        Some(tree.for_edge(0, (Endpoint::Node(0), Endpoint::Node(1)), Vec2::ZERO, 0.0)),
+    )
+    .unwrap();
+    assert!(
+        path.d.contains("A10,10") && !samples_inside(&path, obstacle),
+        "{}",
+        path.d
+    );
+}
+
+#[test]
+fn rounded_path_stays_orthogonal_after_a_lead_swallows_a_short_leg() {
+    let path = svg_path(
+        &[h(0.0, 0.0), h(4.0, 0.0), v(4.0, 60.0), h(100.0, 60.0)],
+        (Side::Right, Side::Left),
+        RouteStyle::Rounded(10.0),
+        Default::default(),
+        CurveTerminals::Fixed,
+        &[],
+        None,
+    )
+    .unwrap();
+    assert!(path.d.contains('A'), "{}", path.d);
+    assert!(segments(&path).into_iter().all(|segment| {
+        !matches!(segment, PathSeg::Line(line) if line.p0.x != line.p1.x && line.p0.y != line.p1.y)
+    }), "{}", path.d);
 }
 
 #[test]

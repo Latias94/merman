@@ -3,7 +3,7 @@
 use super::{
     BlockOrthogonalRoute, EdgeClearance, Marker, ObstacleOwner, OperationLayoutWorkControl,
     PathSeg, Point, Rect, Request, Result, RoutePoint, RouteStyle, Terminal, Wall,
-    canonical_number, canonicalize_number, knot_point, layout_point, route_paint,
+    canonicalize_number, knot_point, layout_point, route_paint,
 };
 use kurbo::Line;
 use merman_model::OperationPhase;
@@ -55,24 +55,18 @@ impl SolvedRequest {
         if a.anchor == a.contact && b.anchor == b.contact {
             // Short straight requests have already reserved the full ink footprint. Their
             // shaft needs neither turn leads nor a second comparison of marker depth.
-            let bounds = Rect::from_points(a.reference, b.reference);
+            let [start, end] = [a.reference, b.reference].map(|point| {
+                Point::new(canonicalize_number(point.x), canonicalize_number(point.y))
+            });
+            let bounds = Rect::from_points(start, end);
             if let Some(recorded) = recorded {
                 recorded
                     .try_reserve(1)
                     .map_err(|_| crate::Error::LayoutAllocationFailed { backend: "shoal" })?;
-                let [start, end] = [a.reference, b.reference].map(|point| {
-                    Point::new(canonicalize_number(point.x), canonicalize_number(point.y))
-                });
                 recorded.push(PathSeg::Line(Line::new(start, end)));
             }
             return Ok(Some(BlockOrthogonalRoute {
-                path: format!(
-                    "M{},{}L{},{}",
-                    canonical_number(a.reference.x),
-                    canonical_number(a.reference.y),
-                    canonical_number(b.reference.x),
-                    canonical_number(b.reference.y),
-                ),
+                path: format!("M{},{}L{},{}", start.x, start.y, end.x, end.y,),
                 bounds: merman_render_core::Bounds {
                     min_x: bounds.x0,
                     min_y: bounds.y0,

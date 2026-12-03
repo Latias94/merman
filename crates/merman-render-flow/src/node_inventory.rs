@@ -516,13 +516,18 @@ impl FlowchartPreparedNodes {
                 ..
             } => (edge_owners, canonical, canonical),
         };
-        let use_solved_group_size = canonical
+        let use_classic_group_size = canonical
             && !swimlane
             && uses_solved_classic_group_size(
                 model.keyword == "agentflow-beta",
                 prepared_theme.native.is_some(),
                 prepared_theme.compatibility.look,
             );
+        let use_solved_group_frame = use_classic_group_size
+            || (canonical
+                && !swimlane
+                && model.keyword != "agentflow-beta"
+                && prepared_theme.native.is_some());
         let helper_ids =
             flowchart_helper_node_ids(model, render_context, owners, use_projected_edges);
         let input = FlowchartNodeInventoryInput::prepare(
@@ -874,13 +879,13 @@ impl FlowchartPreparedNodes {
                     )?)
                 }
             };
-            let compiled = if use_solved_group_size {
+            let compiled = if use_classic_group_size {
                 node_classes.compile_group_with_meter(source.0, source.1, work)?
             } else {
                 node_classes
                     .compile_with_charge(source.0, source.1, false, |units| work.charge(units))?
             };
-            let solved_frame = if use_solved_group_size {
+            let solved_frame = if use_solved_group_frame {
                 match input.layout_clusters_by_id.get(id) {
                     Some(ClusterGeometry::Flowchart(cluster)) => {
                         Some([cluster.width, cluster.height])

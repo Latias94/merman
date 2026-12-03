@@ -14,7 +14,7 @@ use merman_layout_shoal::geom::Bounds;
 use merman_layout_shoal::{Axis, Rect as Obstacle, RoutePoint, Side, Spacing};
 use merman_model::families::block::{BlockDiagramRenderModel, BlockEdge, BlockEdgeThickness};
 use merman_render_core::graph_layout::{Endpoint, Marker};
-use merman_render_core::number_format::{canonical_number, canonicalize_number};
+use merman_render_core::number_format::canonicalize_number;
 use merman_render_core::route_paint::{
     self, Clearance, EdgeClearance, ObstacleOwner, RouteStyle, TerminalContact,
 };
@@ -746,7 +746,8 @@ fn prepare_with_shafts_in_scope(
         let placement = route.request.placement;
         let guard = paint_clearance
             .as_ref()
-            .map(|obstacles| clearance.paint_guard(obstacles, placement));
+            .map(|obstacles| clearance.paint_guard(obstacles, placement))
+            .transpose()?;
         let shaft = recorded
             .as_deref_mut()
             .map(|shafts| &mut shafts[placement.occurrence]);

@@ -45,11 +45,12 @@ pub(super) fn cluster_css_size(ctx: &FlowchartRenderCtx<'_>, id: &str) -> Option
     }
     if ctx.layout.route_contract.is_canonical_axis()
         && ctx.swimlane_layout.is_none()
-        && crate::cluster_shell::uses_solved_classic_group_size(
-            false,
-            ctx.native.is_some(),
-            ctx.compatibility.look,
-        )
+        && (ctx.native.is_some()
+            || crate::cluster_shell::uses_solved_classic_group_size(
+                false,
+                false,
+                ctx.compatibility.look,
+            ))
     {
         return None;
     }

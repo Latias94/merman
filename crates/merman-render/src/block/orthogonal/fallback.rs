@@ -293,7 +293,7 @@ impl<'a> LazyGridEdges<'a> {
         obstacles.extend(walls.iter().map(|wall| (wall.rect, wall.owner)));
         let obstacles = Clearance::new_with_control(obstacles, work)
             .map_err(|error| work.map_shoal_error(error))?;
-        let guard = clearance.paint_guard(&obstacles, placement);
+        let guard = clearance.paint_guard(&obstacles, placement)?;
 
         let [a, b] = placement
             .bodies

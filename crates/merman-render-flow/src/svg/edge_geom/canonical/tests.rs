@@ -28,7 +28,20 @@ use serde_json::json;
 use std::{collections::HashMap, sync::Arc};
 
 fn with_fixture(consume: impl FnOnce(&FlowchartRenderCtx<'_>, &AxisRoutes) -> Result<()>) {
-    let model: FlowchartModel = serde_json::from_value(json!({
+    with_configured_fixture(EdgeLabelBackground::Pill, |_, _, _, _| {}, consume);
+}
+
+fn with_configured_fixture(
+    backing: EdgeLabelBackground,
+    configure: impl FnOnce(
+        &mut FlowchartModel,
+        &mut Vec<LayoutNode>,
+        &mut [LayoutEdge],
+        &mut AxisRoutes,
+    ),
+    consume: impl FnOnce(&FlowchartRenderCtx<'_>, &AxisRoutes) -> Result<()>,
+) {
+    let mut model: FlowchartModel = serde_json::from_value(json!({
         "keyword": "flowchart", "direction": "LR",
         "nodes": [{"id":"D","label":"Diamond","layoutShape":"diamond"},
                   {"id":"C","label":"Circle","layoutShape":"circle"}],
@@ -39,7 +52,6 @@ fn with_fixture(consume: impl FnOnce(&FlowchartRenderCtx<'_>, &AxisRoutes) -> Re
                   {"id":"e1","from":"G","to":"C","length":1,"type":"double_arrow_point"}],
     }))
     .unwrap();
-    let context = FlowchartRenderContext::from_model(&model);
     let metadata = PresentationMetadata {
         diagram_type: "flowchart-v2".into(),
         config: Default::default(),
@@ -56,7 +68,7 @@ fn with_fixture(consume: impl FnOnce(&FlowchartRenderCtx<'_>, &AxisRoutes) -> Re
         label_width: Some(20.0),
         label_height: Some(14.0),
     };
-    let nodes = [node("D", 20.0), node("C", 100.0)];
+    let mut nodes = vec![node("D", 20.0), node("C", 100.0)];
     let label = |x, y, width, height| LayoutLabel {
         x,
         y,
@@ -102,7 +114,7 @@ fn with_fixture(consume: impl FnOnce(&FlowchartRenderCtx<'_>, &AxisRoutes) -> Re
             stroke_dasharray: None,
         }
     };
-    let edges = [
+    let mut edges = [
         edge(
             0,
             &[(40.0, 30.0), (80.0, 32.0)],
@@ -119,7 +131,7 @@ fn with_fixture(consume: impl FnOnce(&FlowchartRenderCtx<'_>, &AxisRoutes) -> Re
             corridor_clearance: 0.0,
         })
     };
-    let axis = AxisRoutes {
+    let mut axis = AxisRoutes {
         nodes: vec![
             contour::ShapePortProfile::diamond(40.0, 40.0),
             contour::ShapePortProfile::ellipse(40.0, 40.0),
@@ -143,9 +155,15 @@ fn with_fixture(consume: impl FnOnce(&FlowchartRenderCtx<'_>, &AxisRoutes) -> Re
         #[cfg(feature = "layout-shoal")]
         svg_edges: None,
     };
+    configure(&mut model, &mut nodes, &mut edges, &mut axis);
+    let context = FlowchartRenderContext::from_model(&model);
     let order = HashMap::from([(
         String::new(),
-        ["D", "C", "G", "T"].map(String::from).to_vec(),
+        nodes
+            .iter()
+            .map(|node| node.id.clone())
+            .chain(clusters.iter().map(|cluster| cluster.id.clone()))
+            .collect(),
     )]);
     let layout = FlowchartSvgLayout {
         shape_geometries: &[],
@@ -160,7 +178,7 @@ fn with_fixture(consume: impl FnOnce(&FlowchartRenderCtx<'_>, &AxisRoutes) -> Re
         .compile_preset(BuiltinPreset::Studio, None)
         .unwrap();
     let mut theme = theme.family("flowchart").clone();
-    theme.form.edge_label_bg = EdgeLabelBackground::Pill;
+    theme.form.edge_label_bg = backing;
     let measurer = DeterministicTextMeasurer::default();
     let work = Arc::new(OperationWorkMeter::new(
         RenderResourcePolicy::unbounded_for_trusted_input(),
@@ -176,7 +194,7 @@ fn with_fixture(consume: impl FnOnce(&FlowchartRenderCtx<'_>, &AxisRoutes) -> Re
         work_meter: &work,
         grid: false,
         swimlane: false,
-        prepare_svg_labels: false,
+        prepare_svg_labels: true,
         prepare_node_paint: true,
     }
     .prepare::<FlowchartSvgLayout<'_>, Error>(
@@ -243,6 +261,135 @@ fn native_pill_obstacle_includes_backplate_padding_and_border() {
         )));
         Ok(())
     });
+}
+
+fn curved_corridor(
+    model: &mut FlowchartModel,
+    nodes: &mut [LayoutNode],
+    edges: &mut [LayoutEdge],
+    axis: &mut AxisRoutes,
+    corridor_clearance: f64,
+) {
+    for node in &mut model.nodes {
+        node.layout_shape = Some("squareRect".into());
+    }
+    nodes[1].y = 20.25;
+    axis.nodes
+        .fill(contour::ShapePortProfile::rectangle(40.0, 40.0));
+    let edge = &mut model.edges[1];
+    edge.from = "D".into();
+    edge.interpolate = Some("basis".into());
+    edge.style.push("stroke-width:2px".into());
+    let solved = &mut edges[1];
+    solved.from.clone_from(&edge.from);
+    solved.from_cluster = None;
+    solved.points = vec![
+        LayoutPoint { x: 40.0, y: 20.0 },
+        LayoutPoint { x: 80.0, y: 20.25 },
+    ];
+    axis.routes[1] = Some(RouteTopology {
+        endpoints: (Endpoint::Node(0), Endpoint::Node(1)),
+        ports: (Side::Right, Side::Left),
+        knots: vec![(Axis::Horizontal, KnotKind::Free); 2],
+        corridor_clearance,
+    });
+}
+
+fn curved_corridor_uses_obstacles(ctx: &FlowchartRenderCtx<'_>, axis: &AxisRoutes) -> Result<bool> {
+    let key = FlowchartEdgeKey::new(1);
+    assert_eq!(ctx.edge_style_plan.stroke_outset_for(key)?, Some(1.0));
+    let mut points = Vec::new();
+    let painted = prepare(
+        FlowchartEdgePathGeomRequest {
+            ctx,
+            key,
+            edge: &ctx.model.edges[1],
+            origin_x: 0.0,
+            origin_y: 0.0,
+            trace_enabled: false,
+        },
+        axis,
+        &mut points,
+        &mut Default::default(),
+        RoutePaintWork::new(ctx.work_meter, OperationPhase::Layout),
+    )?
+    .unwrap();
+    assert_eq!(painted.route.style, route_paint::RouteStyle::Curved);
+    Ok(painted.route.clearance.is_some())
+}
+
+#[test]
+fn curved_corridor_accounts_for_foreign_native_label_backplates() {
+    use EdgeLabelBackground::{Auto, Canvas, Pill, Transparent};
+
+    for (backing, gap, foreign, guarded) in [
+        (Pill, 2.0, true, true),
+        (Canvas, 2.0, true, true),
+        (Auto, 2.0, true, true),
+        (Transparent, 2.0, true, false),
+        (Pill, 2.0, false, false),
+        (Pill, 8.0, true, false),
+    ] {
+        with_configured_fixture(
+            backing,
+            |model, nodes, edges, axis| {
+                // Shoal certifies 99% of the gap to the bare text box.
+                curved_corridor(model, nodes, edges, axis, gap * 0.99);
+                edges[0].label = None;
+                edges[usize::from(!foreign)].label = Some(LayoutLabel {
+                    x: 60.0,
+                    y: 15.0 - gap,
+                    width: 20.0,
+                    height: 10.0,
+                });
+            },
+            |ctx, axis| {
+                assert_eq!(
+                    curved_corridor_uses_obstacles(ctx, axis)?,
+                    guarded,
+                    "{backing:?}, gap {gap}, foreign {foreign}"
+                );
+                Ok(())
+            },
+        );
+    }
+}
+
+#[test]
+fn curved_corridor_checks_the_foreign_bucket_bottom_arc() {
+    with_configured_fixture(
+        EdgeLabelBackground::Transparent,
+        |model, nodes, edges, axis| {
+            curved_corridor(model, nodes, edges, axis, 5.94);
+            edges[0].label = None;
+            model.nodes.push(
+                serde_json::from_value(json!({"id":"B","label":"Bucket","layoutShape":"bucket"}))
+                    .unwrap(),
+            );
+            nodes.push(LayoutNode {
+                id: "B".into(),
+                x: 60.0,
+                y: -24.0,
+                width: 80.0,
+                height: 76.0,
+                is_cluster: false,
+                label_width: Some(20.0),
+                label_height: Some(14.0),
+            });
+            axis.nodes
+                .push(contour::ShapePortProfile::rectangle(80.0, 76.0));
+        },
+        |ctx, axis| {
+            assert!(curved_corridor_uses_obstacles(ctx, axis)?);
+            let (bucket, _) = inventory(ctx)?
+                .into_iter()
+                .find(|(_, owner)| *owner == ObstacleOwner::Node(2))
+                .unwrap();
+            assert!((bucket.y1 - 20.4).abs() < 1e-9, "{bucket:?}");
+            assert_eq!((bucket.x0, bucket.y0, bucket.x1), (20.0, -62.0, 100.0));
+            Ok(())
+        },
+    );
 }
 
 #[test]

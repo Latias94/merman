@@ -1692,6 +1692,7 @@ fn a_terminal_label_can_limit_a_different_gap_from_its_terminal_rank() {
         certify_final_clearance(
             &mut drawing,
             &scene.graph,
+            &scene.c,
             &mut Work::new(&mut NoopWorkControl),
         )
         .unwrap();

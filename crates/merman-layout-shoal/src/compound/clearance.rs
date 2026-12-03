@@ -1,11 +1,12 @@
 use super::hierarchy::LaneMembership;
 use super::lanes;
 use super::solve::{Contact, along, cross, face, label_rects, point, routes::opposite, towards};
+use crate::flat::node_envelope;
 use crate::geom::{Bounds, Bvh, BvhEntry, group_lead_side};
 use crate::work::{LayoutResult, Work, push, reserved};
 use crate::{
-    EdgeGeometry, Endpoint, Graph, KnotKind, LayoutOutput, Options, Rect, RoutingStyle, Side,
-    WorkError,
+    Direction, EdgeGeometry, Endpoint, Graph, KnotKind, LayoutOutput, Options, Rect, RoutingStyle,
+    Side, WorkError,
 };
 use std::ops::ControlFlow::{Break, Continue};
 
@@ -49,8 +50,9 @@ fn assembled_walls(
     work.charge(capacity)?;
     let mut walls = reserved(capacity)?;
     let mut groups = reserved(drawing.groups.len())?;
-    for (id, &rect) in drawing.nodes.iter().enumerate() {
-        let bounds = Bounds::of(rect);
+    for (id, (&rect, node)) in drawing.nodes.iter().zip(&graph.nodes).enumerate() {
+        // Assembled rectangles and contour offsets are already in drawing axes.
+        let (bounds, _) = node_envelope(rect, node.contour, Direction::Down);
         if bounds.has_area() {
             walls.push((bounds, Owner::Node(id)));
         }

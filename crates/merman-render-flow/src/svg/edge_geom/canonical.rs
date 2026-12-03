@@ -10,7 +10,7 @@ use merman_render_core::{
     route_types::{Endpoint, RoutePoint, Side},
     theme_svg::edge_label_background::backplate_footprint,
 };
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
 
 fn group_contour(
@@ -105,6 +105,84 @@ fn native_label_footprint(ctx: &FlowchartRenderCtx<'_>, bounds: kurbo::Rect) -> 
     })
 }
 
+#[derive(Default)]
+pub(in crate::svg) struct PaintedObstacleBounds {
+    protruding_nodes: FxHashMap<String, kurbo::Rect>,
+    max_node_outset: f64,
+    backplate_pad: f64,
+    sole_label_owner: Option<usize>,
+}
+
+impl PaintedObstacleBounds {
+    fn clearance_outset(&self, edge: usize) -> f64 {
+        let backplates = if self.sole_label_owner == Some(edge) {
+            0.0
+        } else {
+            self.backplate_pad
+        };
+        self.max_node_outset.max(backplates)
+    }
+}
+
+fn painted_obstacle_bounds<'ctx>(
+    ctx: &'ctx FlowchartRenderCtx<'_>,
+    work: RoutePaintWork<'_>,
+) -> Result<&'ctx PaintedObstacleBounds> {
+    if let Some(bounds) = ctx.painted_obstacle_bounds.get() {
+        return Ok(bounds);
+    }
+    let mut bounds = PaintedObstacleBounds::default();
+    for geometry in ctx.layout.shape_geometries {
+        work.charge(1)?;
+        let allocated = geometry.allocated;
+        let slot = kurbo::Rect::from_center_size((0.0, 0.0), (allocated.width, allocated.height));
+        let painted = geometry.painted_outer_bounds(slot, work)?;
+        let outset = (slot.x0 - painted.x0)
+            .max(slot.y0 - painted.y0)
+            .max(painted.x1 - slot.x1)
+            .max(painted.y1 - slot.y1);
+        if outset > 0.0 {
+            bounds.max_node_outset = bounds.max_node_outset.max(outset);
+            work.charge(geometry.id.len().div_ceil(64))?;
+            let allocation_error = |_| Error::LayoutAllocationFailed { backend: "shoal" };
+            let mut id = String::new();
+            id.try_reserve_exact(geometry.id.len())
+                .map_err(allocation_error)?;
+            id.push_str(&geometry.id);
+            bounds
+                .protruding_nodes
+                .try_reserve(1)
+                .map_err(allocation_error)?;
+            bounds
+                .protruding_nodes
+                .insert(id, painted + kurbo::Vec2::new(allocated.x, allocated.y));
+        }
+    }
+
+    // All backplates share one mode. Measure its fixed expansion in local coordinates.
+    let unit_label = kurbo::Rect::new(0.0, 0.0, 1.0, 1.0);
+    let backplate = native_label_footprint(ctx, unit_label);
+    let pad = (unit_label.x0 - backplate.x0).max(unit_label.y0 - backplate.y0);
+    if pad > 0.0 && ctx.swimlane_layout.is_none() {
+        for (key, edge) in FlowchartLayoutEdgeRef::in_layout_order(ctx.layout) {
+            work.charge(1)?;
+            if edge
+                .label()
+                .is_some_and(|label| label.width > 0.0 && label.height > 0.0)
+            {
+                let owner = key.semantic_index();
+                bounds.backplate_pad = pad;
+                if bounds.sole_label_owner.is_some_and(|first| first != owner) {
+                    bounds.sole_label_owner = None;
+                    break;
+                }
+                bounds.sole_label_owner = Some(owner);
+            }
+        }
+    }
+    Ok(ctx.painted_obstacle_bounds.get_or_init(|| bounds))
+}
+
 fn obstacles(
     ctx: &FlowchartRenderCtx<'_>,
     work: RoutePaintWork<'_>,
@@ -112,6 +190,7 @@ fn obstacles(
     use route_paint::ObstacleOwner;
 
     let layout = ctx.layout;
+    let painted = painted_obstacle_bounds(ctx, work)?;
     let edge_count = super::super::types::FlowchartLayoutEdgeRef::in_layout_order(layout).len();
     let capacity = edge_count
         .checked_mul(3)
@@ -125,10 +204,14 @@ fn obstacles(
         kurbo::Rect::from_center_size((label.x, label.y), (label.width, label.height))
     };
     boxes.extend(layout.nodes.iter().enumerate().map(|(index, node)| {
-        (
-            kurbo::Rect::from_center_size((node.x, node.y), (node.width, node.height)),
-            ObstacleOwner::Node(index as u32),
-        )
+        let bounds = painted
+            .protruding_nodes
+            .get(node.id.as_str())
+            .copied()
+            .unwrap_or_else(|| {
+                kurbo::Rect::from_center_size((node.x, node.y), (node.width, node.height))
+            });
+        (bounds, ObstacleOwner::Node(index as u32))
     }));
     boxes.extend(
         layout
@@ -287,9 +370,12 @@ fn prepare<'a>(
     let sides = (source_lead, target_lead);
     let markers = ctx.marker_metrics(key, edge)?;
     let clearance = if style == route_paint::RouteStyle::Curved
-        && stroke_outset.is_some_and(|outset| route.corridor_clearance > outset)
+        && let Some(outset) = stroke_outset
+        && route.corridor_clearance > outset
         && (points[0], points[last]) == box_contacts
         && stitches.is_empty()
+        && route.corridor_clearance
+            > outset + painted_obstacle_bounds(ctx, work)?.clearance_outset(occurrence)
         && !work.may_use_rounded_crossbar(points, sides, markers, scratch)?
     {
         None

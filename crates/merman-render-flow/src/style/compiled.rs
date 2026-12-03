@@ -1082,7 +1082,7 @@ fn is_source_color(raw: &str) -> bool {
 }
 
 pub(crate) fn admitted_flowchart_source_stroke_width(value: &str) -> Option<f32> {
-    let value = mermaid_style::parse_svg_number_or_px(value)?;
+    let value = mermaid_style::parse_css_absolute_length_px(value)?;
     (value <= f32::MAX as f64).then_some(value as f32)
 }
 

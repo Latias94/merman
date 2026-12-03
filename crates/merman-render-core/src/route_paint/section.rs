@@ -131,6 +131,9 @@ impl<'a> RoutePaintRequest<'a> {
         scratch.segments.clear();
         let record_segments = std::mem::take(&mut scratch.record_segments);
         budget.work.debit(0)?;
+        if let Some(guard) = clearance {
+            guard.validate()?;
+        }
         if points.len() < 2
             || [markers.0, markers.1].iter().any(|marker| {
                 [marker.trim, marker.depth, marker.width]
@@ -430,7 +433,7 @@ impl<E> SectionPainter<'_, '_, '_, E> {
         }
         prepare_body(route, body, terminals, work)?;
         // Inserting a normal shaft can create an offset leg even on an orthogonal route.
-        if style.stepped() && has_offset_leg(body) {
+        if (style.stepped() || matches!(style, RouteStyle::Rounded(_))) && has_offset_leg(body) {
             steps(route, style, body, (None, None), clearance, work)?;
             std::mem::swap(route, body);
         }
@@ -443,8 +446,8 @@ impl<E> SectionPainter<'_, '_, '_, E> {
         }
         if let Some(guard) = clearance {
             self.collect_section(body, terminals, guard, batches, following)?;
-            if matches!(style, RouteStyle::Rounded(_))
-                && self.resolve_rounded_body(body, route, guard, batches)?
+            if let RouteStyle::Rounded(radius) = style
+                && self.resolve_rounded_body(body, route, guard, batches, radius)?
             {
                 std::mem::swap(body, route);
                 self.collect_section(body, terminals, guard, batches, None)?;
@@ -573,11 +576,35 @@ impl<E> SectionPainter<'_, '_, '_, E> {
         detoured: &mut Vec<RoutePoint>,
         guard: EdgeClearance<'_>,
         batches: &[SectionCandidates],
+        radius: f64,
     ) -> Result<bool, RoutePaintError> {
         let mut rebuilt = false;
+        let detour_guard = guard.for_detour();
         for (index, pair) in body.windows(2).enumerate() {
             let [from, to] = [pair[0], pair[1]].map(position);
-            if guard.candidates_block_line(&batches[index / BATCH_LEGS].obstacles, from, to)? {
+            let batch = &batches[index / BATCH_LEGS];
+            let blocked = if !aligned(from, to) {
+                true
+            } else if batch.blocks_line(guard, from, to)? {
+                // The raw leg reaches both apices. Check the portions the painter actually uses.
+                let rounded = |i, point| {
+                    let Some(turn) = RightAngle::at(body, i) else {
+                        return Ok(None);
+                    };
+                    clear_rounded_turn(
+                        point,
+                        &turn,
+                        radius,
+                        Some((guard, &batches[(i - 1) / BATCH_LEGS])),
+                    )
+                };
+                let trimmed_from = rounded(index, from)?.map_or(from, |(_, end, _, _)| end);
+                let trimmed_to = rounded(index + 1, to)?.map_or(to, |(start, _, _, _)| start);
+                batch.blocks_line(guard, trimmed_from, trimmed_to)?
+            } else {
+                false
+            };
+            if blocked {
                 if !rebuilt {
                     rebuilt = true;
                     detoured.clear();
@@ -587,11 +614,16 @@ impl<E> SectionPainter<'_, '_, '_, E> {
                 }
                 let path = guard.detour(from, to, true, self.budget)?;
                 for &point in &path[..path.len() - 1] {
-                    push_detour_knot(detoured, at(point, pair[1].axis), guard, self.budget.work)?;
+                    push_detour_knot(
+                        detoured,
+                        at(point, pair[1].axis),
+                        detour_guard,
+                        self.budget.work,
+                    )?;
                 }
             }
             if rebuilt {
-                push_detour_knot(detoured, pair[1], guard, self.budget.work)?;
+                push_detour_knot(detoured, pair[1], detour_guard, self.budget.work)?;
             }
         }
         Ok(rebuilt)
@@ -722,22 +754,12 @@ impl<E> SectionPainter<'_, '_, '_, E> {
             })
         };
         if let RouteStyle::Rounded(radius) = self.style {
-            let blocked = |scale| {
-                clearance.map_or(Ok(false), |(guard, batch)| {
-                    let (start, end, radius, clockwise) = rounded_turn(p, &turn, radius, scale);
-                    guard.candidates_block_quarter(
-                        &batch.obstacles,
-                        svg_quarter(start, end, radius, clockwise),
-                        |bounds| batch.regions.covers(bounds),
-                    )
-                })
-            };
-            if let Some(scale) = smoothing_scale(blocked)? {
-                let (start, end, radius, clockwise) = rounded_turn(p, &turn, radius, scale);
-                if radius > 1e-6 && !approach_blocked(start)? {
-                    self.pen.line(start)?;
-                    return self.pen.quarter_arc(radius, clockwise, end);
-                }
+            if let Some((start, end, radius, clockwise)) =
+                clear_rounded_turn(p, &turn, radius, clearance)?
+                && !approach_blocked(start)?
+            {
+                self.pen.line(start)?;
+                return self.pen.quarter_arc(radius, clockwise, end);
             }
         } else {
             let curve = turn.cubic(body, i, terminals);
@@ -801,6 +823,27 @@ impl<E> SectionPainter<'_, '_, '_, E> {
         };
         self.pen.cubic(sweep.p1, sweep.p2, sweep.p3)
     }
+}
+
+fn clear_rounded_turn(
+    point: Point,
+    turn: &RightAngle,
+    radius: f64,
+    clearance: Option<(EdgeClearance<'_>, &SectionCandidates)>,
+) -> Result<Option<(Point, Point, f64, bool)>, RoutePaintError> {
+    let blocked = |scale| {
+        clearance.map_or(Ok(false), |(guard, batch)| {
+            let (start, end, radius, clockwise) = rounded_turn(point, turn, radius, scale);
+            guard.candidates_block_quarter(
+                &batch.obstacles,
+                svg_quarter(start, end, radius, clockwise),
+                |bounds| batch.regions.covers(bounds),
+            )
+        })
+    };
+    Ok(smoothing_scale(blocked)?
+        .map(|scale| rounded_turn(point, turn, radius, scale))
+        .filter(|&(_, _, radius, _)| radius > 1e-6))
 }
 
 fn rounded_turn(

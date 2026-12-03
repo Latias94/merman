@@ -200,7 +200,13 @@ pub(crate) fn layout(
             title_margin_top: title_label.y - title_label.height / 2.0 - group.rect.y,
             title_margin_bottom: settings.title_margin_bottom,
             title_label,
-            effective_dir: measured.direction_name.clone(),
+            effective_dir: match group.direction {
+                Direction::Down => "TB",
+                Direction::Up => "BT",
+                Direction::Right => "LR",
+                Direction::Left => "RL",
+            }
+            .into(),
             requested_dir: None,
             padding: settings.namespace_padding,
         });

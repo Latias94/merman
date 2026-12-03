@@ -163,14 +163,14 @@ fn layout_impl(
     let mut work = work::Work::new(control);
     work.charge(1)?;
     validate::graph(graph, &mut work)?;
-    let reuse_components = options.reuse_unchanged_components
+    let mut keep_components = options.reuse_unchanged_components
+        && options.capture_node_ranks
         && options.width_policy == WidthPolicy::Natural
         && graph.groups.is_empty()
         && graph.lane_order.is_empty();
-    if reuse_components {
+    if keep_components {
         frame.begin_components();
     }
-    let mut keep_components = reuse_components && options.capture_node_ranks;
     let (mut solved, width_trial, effective_graph) = match options.width_policy {
         WidthPolicy::Natural => (
             solve(graph, options, frame.expanded, detail, &mut work)?,
@@ -185,7 +185,7 @@ fn layout_impl(
     };
     let effective_options = width_trial.as_ref().map_or(options, |trial| &trial.options);
     if work.editor_choice && (!solved.exact_crossings || solved.has_crossings()) {
-        if reuse_components {
+        if keep_components {
             frame.pause_components();
         }
         if let Some(reference) = adaptive::editor_reference(

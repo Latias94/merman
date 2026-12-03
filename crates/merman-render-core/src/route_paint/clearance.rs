@@ -135,6 +135,7 @@ impl Clearance {
             stroke_outset,
             node_outset: stroke_outset,
             title_outset: stroke_outset,
+            include_endpoint_nodes: false,
             recovery: Recovery::None,
             work: RoutePaintWork::unmetered(),
         }
@@ -161,6 +162,7 @@ pub struct EdgeClearance<'a> {
     stroke_outset: f64,
     node_outset: f64,
     title_outset: f64,
+    include_endpoint_nodes: bool,
     recovery: Recovery,
     work: RoutePaintWork<'a>,
 }
@@ -174,9 +176,24 @@ enum Recovery {
 
 impl<'a> EdgeClearance<'a> {
     /// Sets the centerline clearance from foreign nodes, including the stroke outset.
-    pub fn with_node_outset(mut self, outset: f64) -> Self {
+    pub fn with_node_outset(mut self, outset: f64) -> Result<Self, RoutePaintError> {
+        self.validate()?;
+        if !outset.is_finite() || outset < 0.0 {
+            return Err(RoutePaintError::InvalidGeometry);
+        }
         self.node_outset = outset.max(self.stroke_outset);
-        self
+        Ok(self)
+    }
+
+    pub(super) fn validate(self) -> Result<(), RoutePaintError> {
+        if !self.paint_to_layout.is_finite()
+            || [self.stroke_outset, self.node_outset, self.title_outset]
+                .into_iter()
+                .any(|outset| !outset.is_finite() || outset < 0.0)
+        {
+            return Err(RoutePaintError::InvalidGeometry);
+        }
+        Ok(())
     }
 
     pub(super) fn with_work(mut self, work: RoutePaintWork<'a>) -> Self {
@@ -224,11 +241,54 @@ impl<'a> EdgeClearance<'a> {
     }
 
     fn query_outset(self) -> f64 {
-        self.node_outset.max(self.stroke_outset)
+        self.stroke_outset
+            .max(self.node_outset)
+            .max(self.title_outset)
+    }
+
+    fn query_bounds(self, bounds: Rect) -> Rect {
+        let outset = self.query_outset();
+        let scale = bounds
+            .x0
+            .abs()
+            .max(bounds.x1.abs())
+            .max(bounds.y0.abs())
+            .max(bounds.y1.abs())
+            .max(self.paint_to_layout.x.abs())
+            .max(self.paint_to_layout.y.abs())
+            .max(outset)
+            .max(1.0);
+        // The forward projection can round inward relative to translating and inflating a wall.
+        let padding = outset + 8.0 * f64::EPSILON * scale;
+        let translated = bounds + self.paint_to_layout;
+        if translated.is_finite() && padding.is_finite() {
+            translated.inflate(padding, padding)
+        } else {
+            Rect::new(
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::INFINITY,
+            )
+        }
+    }
+
+    pub(super) fn for_detour(self) -> Self {
+        Self {
+            include_endpoint_nodes: true,
+            ..self
+        }
+    }
+
+    fn is_endpoint_node(self, id: u32) -> bool {
+        self.endpoints.0 == Endpoint::Node(id) || self.endpoints.1 == Endpoint::Node(id)
     }
 
     fn obstacle_outset(self, owner: ObstacleOwner) -> f64 {
         match owner {
+            ObstacleOwner::Node(id) if self.include_endpoint_nodes && self.is_endpoint_node(id) => {
+                0.0
+            }
             ObstacleOwner::Node(_) => self.node_outset,
             ObstacleOwner::GroupTitle(_) => self.title_outset,
             _ => self.stroke_outset,
@@ -264,9 +324,7 @@ impl<'a> EdgeClearance<'a> {
 
     fn is_own_obstacle(self, owner: ObstacleOwner, rect: Rect, outset: f64) -> bool {
         match owner {
-            ObstacleOwner::Node(id) => {
-                self.endpoints.0 == Endpoint::Node(id) || self.endpoints.1 == Endpoint::Node(id)
-            }
+            ObstacleOwner::Node(id) => !self.include_endpoint_nodes && self.is_endpoint_node(id),
             ObstacleOwner::EdgeLabel(edge) => {
                 edge == self.edge || matches!(self.recovery, Recovery::HardObstacles)
             }
@@ -303,6 +361,7 @@ impl<'a> EdgeClearance<'a> {
         out: &mut Vec<Rect>,
     ) -> Result<(), RoutePaintError> {
         out.clear();
+        self.validate()?;
         let Some(obstacles) = self.obstacles else {
             return Ok(());
         };
@@ -310,13 +369,12 @@ impl<'a> EdgeClearance<'a> {
             return Ok(());
         };
         debug_assert!(boxes.len() <= MAX_CANDIDATE_BOXES);
-        let max_outset = self.query_outset();
-        let mut union_query = (first + self.paint_to_layout).inflate(max_outset, max_outset);
+        let mut union_query = self.query_bounds(first);
         let mut queries = [Rect::ZERO; MAX_CANDIDATE_BOXES];
         let queries = &mut queries[..boxes.len()];
         queries[0] = union_query;
         for (query, &bounds) in queries[1..].iter_mut().zip(rest) {
-            let expanded = (bounds + self.paint_to_layout).inflate(max_outset, max_outset);
+            let expanded = self.query_bounds(bounds);
             *query = expanded;
             union_query = union_query.union(expanded);
         }
@@ -370,11 +428,11 @@ impl<'a> EdgeClearance<'a> {
         mut near_curve: impl FnMut(Rect) -> bool,
         mut enters: impl FnMut(Rect) -> bool,
     ) -> Result<bool, RoutePaintError> {
+        self.validate()?;
         let Some(obstacles) = self.obstacles else {
             return Ok(false);
         };
-        let max_outset = self.query_outset();
-        let query = (bounds + self.paint_to_layout).inflate(max_outset, max_outset);
+        let query = self.query_bounds(bounds);
         let mut visit = |rect: Rect,
                          owner: Option<ObstacleOwner>|
          -> Result<std::ops::ControlFlow<(), bool>, RoutePaintError> {
@@ -553,12 +611,11 @@ impl<'a> EdgeClearance<'a> {
             let path = snapped;
             let mut legs = [Rect::ZERO; LEGS];
             let legs = &mut legs[..rest.len()];
-            let outset = self.query_outset();
             let mut bounds = Rect::from_points(path[0], path[0]);
             for (leg, pair) in legs.iter_mut().zip(path.windows(2)) {
                 let extent = Rect::from_points(pair[0], pair[1]);
                 bounds = bounds.union(extent);
-                *leg = (extent + self.paint_to_layout).inflate(outset, outset);
+                *leg = self.query_bounds(extent);
             }
             if self.query(
                 bounds,
@@ -623,12 +680,14 @@ impl<'a> EdgeClearance<'a> {
     }
 
     pub(super) fn detour(
-        self,
+        mut self,
         from: Point,
         to: Point,
         orthogonal: bool,
         budget: &mut DetourBudget<'_>,
     ) -> Result<Vec<Point>, RoutePaintError> {
+        // Ports may lie on their node boundary, but a replacement leg cannot cut through it.
+        self = self.for_detour();
         let work = budget.work;
         if let Some(elbow) = self.clear_elbow(from, to, budget)? {
             let mut path = Vec::new();
@@ -884,22 +943,28 @@ pub(super) fn control_bounds(curve: CubicBez) -> Rect {
 }
 
 pub(super) fn line_enters(from: Point, to: Point, rect: Rect) -> bool {
+    if from.x == to.x {
+        return rect.x0 < from.x
+            && from.x < rect.x1
+            && from.y.min(to.y) < rect.y1
+            && from.y.max(to.y) > rect.y0;
+    }
+    if from.y == to.y {
+        return rect.y0 < from.y
+            && from.y < rect.y1
+            && from.x.min(to.x) < rect.x1
+            && from.x.max(to.x) > rect.x0;
+    }
     let mut near: f64 = 0.0;
     let mut far: f64 = 1.0;
     for (start, delta, min, max) in [
         (from.x, to.x - from.x, rect.x0, rect.x1),
         (from.y, to.y - from.y, rect.y0, rect.y1),
     ] {
-        if delta == 0.0 {
-            if start <= min || start >= max {
-                return false;
-            }
-        } else {
-            let a = (min - start) / delta;
-            let b = (max - start) / delta;
-            near = near.max(a.min(b));
-            far = far.min(a.max(b));
-        }
+        let a = (min - start) / delta;
+        let b = (max - start) / delta;
+        near = near.max(a.min(b));
+        far = far.min(a.max(b));
     }
     near < far
 }
@@ -938,6 +1003,50 @@ mod tests {
     use super::*;
 
     use crate::route_paint::operation::UNMETERED_DETOUR_LIMIT;
+
+    #[test]
+    fn translation_roundoff_keeps_obstacles_in_direct_and_batched_queries() {
+        let node = Rect::new(101.0, 20.0, 102.0, 30.0);
+        let tree = Clearance::new(vec![(node, ObstacleOwner::Node(2))]).unwrap();
+        let translation = Vec2::new(100.0, 0.0);
+        let guard = tree.for_edge(0, (Endpoint::Node(0), Endpoint::Node(1)), translation, 0.75);
+        let x = 0.25_f64.next_up();
+        let (from, to) = (Point::new(x, 10.0), Point::new(x, 40.0));
+        let bounds = Rect::from_points(from, to);
+        let mut candidates = Vec::new();
+        guard
+            .collect_candidates_multi(&[Rect::ZERO, bounds], &mut candidates)
+            .unwrap();
+        assert_eq!(
+            (guard.blocks_line(from, to).unwrap(), candidates),
+            (true, vec![(node - translation).inflate(0.75, 0.75)])
+        );
+        assert!(guard.blocks_path(&[Point::ORIGIN, from, to]).unwrap());
+    }
+
+    #[test]
+    fn long_axis_aligned_lines_enter_thin_obstacles_without_dividing() {
+        let far = (1_u64 << 54) as f64;
+        let horizontal = Rect::new(0.0, -1.0, 1.0, 1.0);
+        let vertical = Rect::new(-1.0, 0.0, 1.0, 1.0);
+        for (from, to, rect) in [
+            (Point::new(-far, 0.0), Point::new(far, 0.0), horizontal),
+            (Point::new(0.0, -far), Point::new(0.0, far), vertical),
+        ] {
+            assert!(line_enters(from, to, rect));
+            assert!(line_enters(to, from, rect));
+        }
+        assert!(!line_enters(
+            Point::new(-far, 1.0),
+            Point::new(far, 1.0),
+            horizontal
+        ));
+        assert!(!line_enters(
+            Point::new(-1.0, 0.0),
+            Point::new(1.0, 2.0),
+            horizontal
+        ));
+    }
 
     #[cfg(all(feature = "layout-shoal", feature = "resources"))]
     #[test]
@@ -1237,7 +1346,8 @@ mod tests {
         .unwrap();
         let route = tree
             .for_edge(0, (Endpoint::Node(0), Endpoint::Node(1)), Vec2::ZERO, 1.0)
-            .with_node_outset(4.0);
+            .with_node_outset(4.0)
+            .unwrap();
         let boxes = [
             Rect::new(80.0, 10.0, 100.0, 30.0),
             Rect::new(180.0, 10.0, 200.0, 30.0),
