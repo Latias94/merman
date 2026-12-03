@@ -100,3 +100,172 @@ impl PreparedMathVectorProjection {
         )
     }
 }
+
+#[cfg(feature = "paint-scene")]
+impl PreparedMathColor {
+    pub(super) fn scene_color(
+        self,
+        foreground: crate::paint_scene::SceneColor,
+    ) -> crate::paint_scene::SceneColor {
+        match self {
+            Self::InheritForeground => foreground,
+            Self::Rgba([red, green, blue, alpha]) => crate::paint_scene::SceneColor {
+                red: f64::from(red),
+                green: f64::from(green),
+                blue: f64::from(blue),
+                alpha: f64::from(alpha) / 255.0,
+            },
+        }
+    }
+}
+
+#[cfg(feature = "paint-scene")]
+impl PreparedMathVectorProjection {
+    pub(super) fn append_scene<'a>(
+        &self,
+        origin: [f64; 2],
+        scale: f64,
+        foreground: crate::paint_scene::SceneColor,
+        commands: &mut Vec<crate::paint_scene::ScenePathCommand>,
+        items: &mut Vec<super::prepared::CompactMathSceneItem<'a>>,
+        meter: &crate::resources::OperationWorkMeter,
+    ) -> crate::Result<()> {
+        use crate::paint_scene::{
+            SceneBox, SceneItem, SceneLineCap, SceneLineJoin, ScenePaint, ScenePath,
+            ScenePathCommand, SceneRect, SceneStroke,
+        };
+
+        let snap = crate::number_format::stabilize_outline_coordinate;
+        let position = |[x, y]: [f64; 2]| {
+            [
+                origin[0] + scale * (x - self.view_box[0]),
+                origin[1] + scale * (y - self.view_box[1]),
+            ]
+            .map(snap)
+        };
+        let paint =
+            |fill: Option<PreparedMathColor>, stroke: Option<&PreparedMathStroke>| ScenePaint {
+                fill: fill.map(|color| color.scene_color(foreground)),
+                stroke: stroke.map(|stroke| SceneStroke {
+                    color: stroke.color.scene_color(foreground),
+                    width: snap(stroke.width_em * scale),
+                    dash: <[f64; 2]>::try_from(stroke.dash_em.as_slice())
+                        .ok()
+                        .map(|dash| dash.map(|value| snap(value * scale))),
+                    line_cap: if stroke.round_cap_join {
+                        SceneLineCap::Round
+                    } else {
+                        SceneLineCap::Butt
+                    },
+                    line_join: if stroke.round_cap_join {
+                        SceneLineJoin::Round
+                    } else {
+                        SceneLineJoin::Miter
+                    },
+                }),
+            };
+        for primitive in &self.primitives {
+            meter.charge_emit_work(1)?;
+            let start = commands.len();
+            let item = match primitive {
+                PreparedMathVectorPrimitive::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                    fill,
+                    stroke,
+                } => {
+                    let [x, y] = position([*x, *y]);
+                    SceneItem::Rect(SceneRect {
+                        bounds: SceneBox {
+                            x,
+                            y,
+                            width: snap(width * scale),
+                            height: snap(height * scale),
+                        },
+                        radius: 0.0,
+                        paint: paint(*fill, stroke.as_ref()),
+                    })
+                }
+                PreparedMathVectorPrimitive::Line {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    stroke,
+                } => {
+                    meter.charge_emit_work(2)?;
+                    commands.push(ScenePathCommand::MoveTo(position([*x1, *y1])));
+                    commands.push(ScenePathCommand::LineTo(position([*x2, *y2])));
+                    SceneItem::Path(ScenePath {
+                        commands: &[],
+                        paint: paint(None, Some(stroke)),
+                        start_marker: None,
+                        end_marker: None,
+                    })
+                }
+                PreparedMathVectorPrimitive::Path {
+                    commands: path,
+                    fill,
+                    stroke,
+                } => {
+                    if path.is_empty() {
+                        continue;
+                    }
+                    meter.charge_emit_work(path.len())?;
+                    for (index, command) in path.iter().enumerate() {
+                        if index.is_multiple_of(64) {
+                            meter.checkpoint(merman_model::OperationPhase::Emit)?;
+                        }
+                        commands.push(match *command {
+                            PreparedMathPathCommand::MoveTo(end) => {
+                                ScenePathCommand::MoveTo(position(end))
+                            }
+                            PreparedMathPathCommand::LineTo(end) => {
+                                ScenePathCommand::LineTo(position(end))
+                            }
+                            PreparedMathPathCommand::QuadTo { control, end } => {
+                                ScenePathCommand::QuadTo {
+                                    control: position(control),
+                                    end: position(end),
+                                }
+                            }
+                            PreparedMathPathCommand::CubicTo {
+                                control1,
+                                control2,
+                                end,
+                            } => ScenePathCommand::CubicTo {
+                                control1: position(control1),
+                                control2: position(control2),
+                                end: position(end),
+                            },
+                            PreparedMathPathCommand::ArcTo {
+                                radii,
+                                x_axis_rotation_deg,
+                                large_arc,
+                                clockwise,
+                                end,
+                            } => ScenePathCommand::ArcTo {
+                                radii: radii.map(|radius| snap(radius * scale)),
+                                x_axis_rotation_deg,
+                                large_arc,
+                                clockwise,
+                                end: position(end),
+                            },
+                            PreparedMathPathCommand::Close => ScenePathCommand::Close,
+                        });
+                    }
+                    SceneItem::Path(ScenePath {
+                        commands: &[],
+                        paint: paint(*fill, stroke.as_ref()),
+                        start_marker: None,
+                        end_marker: None,
+                    })
+                }
+            };
+            items.push((item, start..commands.len()));
+        }
+        Ok(())
+    }
+}

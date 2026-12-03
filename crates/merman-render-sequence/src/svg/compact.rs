@@ -12,6 +12,7 @@ use merman_render_core::{
     Bounds, Error, LayoutEdge, LayoutNode,
     config::ResolvedRootConfig,
     entities::decode_mermaid_entities_for_render_text,
+    math::{NativeMathFallbackPolicy, PreparedMathLabel, contains_delimited_math},
     mermaid_style::resolve_explicit_css_absolute_font_size_px,
     number_format::canonicalize_number,
     paint_scene::{
@@ -47,9 +48,9 @@ use super::{
     settings::SequenceRenderSettings,
 };
 use crate::preparation::{
-    SequenceDrawnTextNode, SequencePreparedArtifact, SequenceTerminalTextStyle,
-    SequenceTextSurface, measure_sequence_drawn_line_height, prepare_sequence_text_line,
-    sequence_drawn_text_style, sequence_drawn_text_y,
+    SequenceDrawnTextNode, SequenceMathOccurrence, SequencePreparedArtifact,
+    SequenceTerminalTextStyle, SequenceTextSurface, measure_sequence_drawn_line_height,
+    prepare_sequence_text_line, sequence_drawn_text_style, sequence_drawn_text_y,
 };
 use crate::rect_paint::include_rect_stroke_bounds;
 
@@ -68,6 +69,7 @@ pub struct SequenceCompactPolicy<'a> {
     pub canvas: Option<&'a Paint>,
     pub textures: &'a [Texture],
     pub allows_trusted_theme_css: bool,
+    pub math_fallback: NativeMathFallbackPolicy,
 }
 
 impl From<Error> for SequenceCompactError {
@@ -265,6 +267,7 @@ enum Item<'a> {
         paint: ScenePaint,
         markers: [Option<SceneMarkerRef>; 2],
     },
+    MathText(SceneText<'a>, TextRole),
     Text {
         label: Label<'a>,
         role: TextRole,
@@ -311,6 +314,17 @@ impl Item<'_> {
                 start_marker: *start,
                 end_marker: *end,
             }),
+            Self::MathText(text, role) => {
+                let base = styles[*role as usize]
+                    .ok_or_else(|| invalid("Sequence compact math lacks a resolved font"))?;
+                SceneItem::Text(SceneText {
+                    style: SceneTextStyle {
+                        families: base.families,
+                        ..text.style
+                    },
+                    ..*text
+                })
+            }
             Self::Text {
                 label,
                 role,
@@ -345,9 +359,88 @@ struct Projected<'a> {
     groups: Vec<(SceneRole, Range<usize>)>,
     uses_arrow: bool,
     path_commands: Vec<ScenePathCommand>,
+    math_fallback: NativeMathFallbackPolicy,
+}
+
+#[derive(Clone, Copy)]
+struct MathPlacement {
+    center_x: f64,
+    y: f64,
+    vertical_anchor: f64,
+    reserved_bounds: Option<SceneBox>,
 }
 
 impl<'a> Projected<'a> {
+    fn math_label(
+        &mut self,
+        raw: &str,
+        prepared: Option<&'a PreparedMathLabel>,
+        placement: MathPlacement,
+        (role, style): (TextRole, SceneTextStyle<'static>),
+    ) -> Result<bool> {
+        if let Some(prepared) = prepared.filter(|prepared| prepared.has_compact_parts()) {
+            let metrics = prepared.metrics();
+            let origin = [
+                placement.center_x - metrics.width / 2.0,
+                placement.y - placement.vertical_anchor * metrics.height,
+            ];
+            let bounds = placement.reserved_bounds.unwrap_or(SceneBox {
+                x: origin[0],
+                y: origin[1],
+                width: metrics.width,
+                height: metrics.height,
+            });
+            for (item, commands) in prepared.compact_scene(
+                origin,
+                (style, bounds),
+                self.math_fallback,
+                &mut self.path_commands,
+                self.meter,
+            )? {
+                self.item(match item {
+                    SceneItem::Rect(rect) => Item::Rect(rect),
+                    SceneItem::Path(path) => Item::StoredPath {
+                        commands,
+                        paint: path.paint,
+                        markers: [None; 2],
+                    },
+                    SceneItem::Text(text) => Item::MathText(text, role),
+                    _ => return Err(invalid("unexpected prepared Sequence math item")),
+                })?;
+            }
+            return Ok(true);
+        }
+        if !contains_delimited_math(raw) {
+            return Ok(false);
+        }
+        let source = self.math_fallback.unavailable_source(raw, self.meter)?;
+        let lines = hard_breaks(&source, self.meter)?;
+        let top = placement
+            .reserved_bounds
+            .map_or(placement.y, |bounds| bounds.y);
+        for (index, line) in lines.into_iter().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            self.meter.charge_emit_work(1 + line.len().div_ceil(32))?;
+            self.item(Item::Text {
+                label: Label::retain(
+                    Cow::Owned(prepare_sequence_text_line(line).into_owned()),
+                    self.meter,
+                )?,
+                role,
+                position: [
+                    placement.center_x,
+                    top + style.size + index as f64 * style.size,
+                ],
+                dy: 0.0,
+                anchor: SceneTextAnchor::Middle,
+                baseline: SceneTextBaseline::Alphabetic,
+                reserved_bounds: placement.reserved_bounds,
+            })?;
+        }
+        Ok(true)
+    }
     fn reserve_item(&mut self) -> Result<()> {
         self.meter.charge_emit_work(1)?;
         self.items
@@ -586,9 +679,6 @@ fn admit_text(raw: &str, wrapped: bool, meter: &OperationWorkMeter) -> Result<()
     if wrapped {
         return Err(unsupported(meter, "soft-wrap"));
     }
-    if raw.contains("$$") {
-        return Err(unsupported(meter, "math-label"));
-    }
     Ok(())
 }
 
@@ -606,12 +696,26 @@ fn actor<'a>(
     radius: f64,
     paint: ScenePaint,
     size: f64,
+    (prepared, style): (Option<&'a PreparedMathLabel>, SceneTextStyle<'static>),
 ) -> Result<()> {
     projected.item(Item::Rect(SceneRect {
         bounds: bounds(node),
         radius,
         paint,
     }))?;
+    if projected.math_label(
+        description,
+        prepared,
+        MathPlacement {
+            center_x: node.x,
+            y: node.y,
+            vertical_anchor: 0.5,
+            reserved_bounds: Some(bounds(node)),
+        },
+        (TextRole::Actor, style),
+    )? {
+        return Ok(());
+    }
     let lines = hard_breaks(description, projected.meter)?;
     let line_count = lines.len();
     for (index, raw) in lines.into_iter().enumerate() {
@@ -942,6 +1046,18 @@ fn prepare_sequence_compact<'a>(
         fonts[TextRole::ControlTitle as usize] =
             resolve_font(SequenceTextSurface::ControlPrimaryTitle)?;
     }
+    let math_style = |role: TextRole| {
+        fonts[role as usize]
+            .as_ref()
+            .map(|font| font.scene_style(&[]))
+            .ok_or_else(|| invalid("Sequence compact math font is unavailable"))
+    };
+    let actor_math_style = math_style(TextRole::Actor)?;
+    let message_math_style = math_style(TextRole::Message)?;
+    let note_math_style = math_style(TextRole::Note)?;
+    let block_math_style = framed
+        .then(|| math_style(TextRole::ControlTitle))
+        .transpose()?;
 
     let mut nodes: FxHashMap<&str, &LayoutNode> = FxHashMap::default();
     meter.charge_emit_work(layout.nodes.len())?;
@@ -970,6 +1086,7 @@ fn prepare_sequence_compact<'a>(
         groups: Vec::new(),
         uses_arrow: false,
         path_commands: Vec::new(),
+        math_fallback: policy.math_fallback,
     };
     frames::project_backgrounds(
         &mut projected,
@@ -993,7 +1110,7 @@ fn prepare_sequence_compact<'a>(
     } else {
         &["top"][..]
     } {
-        for (index, id) in model.actor_order.iter().rev().enumerate() {
+        for (index, id) in model.actor_order.iter().enumerate().rev() {
             checks.checkpoint_loop(index)?;
             let participant = &model.actors[id];
             let node = nodes
@@ -1027,13 +1144,19 @@ fn prepare_sequence_compact<'a>(
                 header_radius,
                 actor_paint,
                 settings.actor_text_style.font_size,
+                (
+                    prepared
+                        .math_sidecar()
+                        .terminal_for_occurrence(&SequenceMathOccurrence::Actor(index)),
+                    actor_math_style,
+                ),
             )?;
             projected.group(SceneRole::Node, start)?;
         }
     }
 
-    let mut frame_projection = framed
-        .then(|| frames::FrameProjection::prepare(request, model, &settings, &nodes))
+    let mut frame_projection = block_math_style
+        .map(|style| frames::FrameProjection::prepare(request, model, &settings, &nodes, style))
         .transpose()?;
     let geometry = prepared.activation_geometry();
     let mut activation_bounds = None;
@@ -1096,20 +1219,34 @@ fn prepare_sequence_compact<'a>(
                 radius: overlay_radius,
                 paint: note_paint,
             }))?;
-            drawn_rows(
-                &mut projected,
+            if !projected.math_label(
                 message.message_text(),
-                DrawnRows {
-                    role: TextRole::Note,
-                    origin,
-                    anchor: scene_anchor(anchor),
-                    margin,
-                    reserved_bounds: rect,
+                prepared
+                    .math_sidecar()
+                    .terminal_for_occurrence(&SequenceMathOccurrence::Note(index)),
+                MathPlacement {
+                    center_x: rect.x + rect.width / 2.0,
+                    y: rect.y + rect.height / 2.0,
+                    vertical_anchor: 0.5,
+                    reserved_bounds: Some(rect),
                 },
-                prepared,
-                config,
-                request.measurer,
-            )?;
+                (TextRole::Note, note_math_style),
+            )? {
+                drawn_rows(
+                    &mut projected,
+                    message.message_text(),
+                    DrawnRows {
+                        role: TextRole::Note,
+                        origin,
+                        anchor: scene_anchor(anchor),
+                        margin,
+                        reserved_bounds: rect,
+                    },
+                    prepared,
+                    config,
+                    request.measurer,
+                )?;
+            }
             projected.group(SceneRole::Note, start)?;
         }
         if let Some(projection) = &mut frame_projection
@@ -1163,29 +1300,44 @@ fn prepare_sequence_compact<'a>(
             let start = projected.items.len();
             let anchor = scene_anchor(anchor);
             let x = x.round();
-            drawn_rows(
-                &mut projected,
-                message.message_text(),
-                DrawnRows {
-                    role: TextRole::Message,
-                    origin: [x, label.y],
-                    anchor,
-                    margin,
-                    reserved_bounds: SceneBox {
-                        x: x - match anchor {
-                            SceneTextAnchor::Start => 0.0,
-                            SceneTextAnchor::Middle => label.width / 2.0,
-                            SceneTextAnchor::End => label.width,
-                        },
-                        y: label.y,
-                        width: label.width,
-                        height: label.height,
-                    },
+            let reserved_bounds = SceneBox {
+                x: x - match anchor {
+                    SceneTextAnchor::Start => 0.0,
+                    SceneTextAnchor::Middle => label.width / 2.0,
+                    SceneTextAnchor::End => label.width,
                 },
-                prepared,
-                config,
-                request.measurer,
-            )?;
+                y: label.y,
+                width: label.width,
+                height: label.height,
+            };
+            if !projected.math_label(
+                message.message_text(),
+                prepared
+                    .math_sidecar()
+                    .terminal_for_occurrence(&SequenceMathOccurrence::Message(index)),
+                MathPlacement {
+                    center_x: (from.x + to.x) / 2.0,
+                    y: from.y,
+                    vertical_anchor: 1.0,
+                    reserved_bounds: Some(reserved_bounds),
+                },
+                (TextRole::Message, message_math_style),
+            )? {
+                drawn_rows(
+                    &mut projected,
+                    message.message_text(),
+                    DrawnRows {
+                        role: TextRole::Message,
+                        origin: [x, label.y],
+                        anchor,
+                        margin,
+                        reserved_bounds,
+                    },
+                    prepared,
+                    config,
+                    request.measurer,
+                )?;
+            }
             projected.group(SceneRole::EdgeLabel, start)?;
         }
         let markers = [semantics.source_marker, semantics.target_marker]

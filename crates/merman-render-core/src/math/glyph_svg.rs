@@ -132,10 +132,9 @@ pub(crate) fn primitive_paint_style(element: &BytesStart<'_>) -> Option<String> 
 #[cfg(feature = "math")]
 pub(super) struct RenderedFormula {
     pub(super) svg: String,
+    pub(super) view_box: [f64; 4],
     pub(super) width_em: f64,
     pub(super) height_em: f64,
-    #[cfg(feature = "styled-html-labels")]
-    pub(super) viewport_top_em: f64,
 }
 
 #[cfg(feature = "math")]
@@ -157,6 +156,8 @@ pub(super) fn render(
     display_list: &ratex_types::DisplayList,
     root_width: f64,
     inherit_foreground: bool,
+    foreground_override: Option<ratex_types::Color>,
+    vector_source: &mut Option<String>,
 ) -> Option<RenderedFormula> {
     let options = ratex_svg::SvgOptions {
         font_size: 1.0,
@@ -165,10 +166,11 @@ pub(super) fn render(
         embed_glyphs: true,
         font_dir: String::new(),
     };
-    let svg = own_primitive_paint(
-        &ratex_svg::render_to_svg(display_list, &options),
-        inherit_foreground,
-    )?;
+    let raw = ratex_svg::render_to_svg(display_list, &options);
+    let svg = own_primitive_paint(&raw, inherit_foreground, foreground_override)?;
+    if foreground_override.is_some() {
+        *vector_source = Some(raw);
+    }
     let recover_horizontal = root_width < 0.01;
     let mut logical_bounds = kurbo::Rect::new(
         0.0,
@@ -303,15 +305,37 @@ fn fit_resolved_ink(
         svg: format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{x} {y} {width_em} {height_em}" width="{width_em}em" height="{height_em}em" style="font-size:inherit!important">{body}</svg>"#,
         ),
+        view_box: [x, y, width_em, height_em],
         width_em,
         height_em,
-        #[cfg(feature = "styled-html-labels")]
-        viewport_top_em: y,
     })
 }
 
 #[cfg(feature = "math")]
-fn own_primitive_paint(svg: &str, inherit_foreground: bool) -> Option<String> {
+fn own_primitive_paint(
+    svg: &str,
+    inherit_foreground: bool,
+    foreground_override: Option<ratex_types::Color>,
+) -> Option<String> {
+    let image_opacity = foreground_override.and_then(|color| {
+        (color.a < 1.0).then(|| {
+            let opacity = format!("{:.6}", color.a.clamp(0.0, 1.0));
+            opacity
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_owned()
+        })
+    });
+    let foreground_override = foreground_override.map(|color| {
+        let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+        format!(
+            "rgba({},{},{},{})",
+            channel(color.r),
+            channel(color.g),
+            channel(color.b),
+            color.a.clamp(0.0, 1.0),
+        )
+    });
     let mut reader = Reader::from_str(svg);
     reader.config_mut().check_end_names = true;
     let mut writer = Writer::new(Vec::with_capacity(svg.len()));
@@ -338,7 +362,19 @@ fn own_primitive_paint(svg: &str, inherit_foreground: bool) -> Option<String> {
                             if matches!(attribute.key.as_ref(), "fill" | "stroke")
                                 && attribute.value.as_ref() == INHERITED_FOREGROUND_RGBA
                             {
-                                attribute.value = Cow::Borrowed("currentColor");
+                                attribute.value = Cow::Borrowed(
+                                    foreground_override.as_deref().unwrap_or("currentColor"),
+                                );
+                            }
+                            if foreground_override.is_some()
+                                && tag.name().as_ref() == "image"
+                                && attribute.key.as_ref() == "opacity"
+                                && attribute.value.as_ref() == "1"
+                            {
+                                let Some(opacity) = &image_opacity else {
+                                    continue;
+                                };
+                                attribute.value = Cow::Borrowed(opacity);
                             }
                             inherited.push_attribute(attribute);
                         }
@@ -369,16 +405,277 @@ fn own_primitive_paint(svg: &str, inherit_foreground: bool) -> Option<String> {
     String::from_utf8(writer.into_inner()).ok()
 }
 
+#[cfg(feature = "math")]
+pub(super) fn decode_vector(
+    svg: &str,
+    view_box: [f64; 4],
+    meter: &crate::resources::OperationWorkMeter,
+    check_bytes: impl Fn(usize) -> Result<(), crate::resources::OperationWorkError>,
+) -> Result<Option<super::PreparedMathVectorProjection>, crate::resources::OperationWorkError> {
+    use super::{PreparedMathVectorPrimitive, PreparedMathVectorProjection};
+
+    meter.charge(1 + svg.len().div_ceil(64))?;
+    let Ok(document) = roxmltree::Document::parse(svg) else {
+        return Ok(None);
+    };
+    let mut vector = PreparedMathVectorProjection {
+        view_box,
+        width_em: view_box[2],
+        height_em: view_box[3],
+        primitives: Vec::new(),
+    };
+    let root = document.root_element();
+    if root
+        .children()
+        .filter(roxmltree::Node::is_element)
+        .any(|node| !matches!(node.tag_name().name(), "path" | "rect" | "line"))
+    {
+        return Ok(None);
+    }
+    let mut payload_bytes = 0usize;
+    for node in root.children().filter(roxmltree::Node::is_element) {
+        meter.charge(1)?;
+        let Some(primitive) = decode_primitive(node) else {
+            return Ok(None);
+        };
+        let (commands, stroke) = match &primitive {
+            PreparedMathVectorPrimitive::Path {
+                commands, stroke, ..
+            } => (commands.capacity(), stroke.as_ref()),
+            PreparedMathVectorPrimitive::Rect { stroke, .. } => (0, stroke.as_ref()),
+            PreparedMathVectorPrimitive::Line { stroke, .. } => (0, Some(stroke)),
+        };
+        meter.charge(commands)?;
+        payload_bytes = payload_bytes
+            .saturating_add(commands.saturating_mul(size_of::<super::PreparedMathPathCommand>()))
+            .saturating_add(
+                stroke.map_or(0, |stroke| stroke.dash_em.capacity() * size_of::<f64>()),
+            );
+        vector.primitives.push(primitive);
+        check_bytes(
+            size_of::<PreparedMathVectorProjection>()
+                .saturating_add(
+                    vector
+                        .primitives
+                        .capacity()
+                        .saturating_mul(size_of::<PreparedMathVectorPrimitive>()),
+                )
+                .saturating_add(payload_bytes),
+        )?;
+    }
+    Ok(Some(vector))
+}
+
+#[cfg(feature = "math")]
+fn decode_primitive(node: roxmltree::Node<'_, '_>) -> Option<super::PreparedMathVectorPrimitive> {
+    use super::{
+        PreparedMathColor, PreparedMathPathCommand, PreparedMathStroke, PreparedMathVectorPrimitive,
+    };
+
+    let number = |name| {
+        let value = node.attribute(name)?.parse::<f64>().ok()?;
+        value.is_finite().then_some(value)
+    };
+    let color = |name, opacity, default| {
+        let value = node.attribute(name).unwrap_or(default);
+        if value == "none" {
+            return Some(None);
+        }
+        if value == INHERITED_FOREGROUND_RGBA || value == "currentColor" {
+            return Some(Some(PreparedMathColor::InheritForeground));
+        }
+        let rgba = merman_model::css_color::parse(value)?.rgba;
+        let alpha = rgba.alpha
+            * node
+                .attribute(opacity)
+                .map_or(Some(1.0), |_| number(opacity))?;
+        Some(Some(PreparedMathColor::Rgba([
+            rgba.red.round() as u8,
+            rgba.green.round() as u8,
+            rgba.blue.round() as u8,
+            (alpha * 255.0).round() as u8,
+        ])))
+    };
+    let stroke = if let Some(color) = color("stroke", "stroke-opacity", "none")? {
+        let dash_em = node.attribute("stroke-dasharray").map_or_else(
+            || Some(Vec::new()),
+            |dash| {
+                dash.split_ascii_whitespace()
+                    .map(|part| part.parse::<f64>().ok())
+                    .collect()
+            },
+        )?;
+        Some(PreparedMathStroke {
+            color,
+            width_em: number("stroke-width")?,
+            dash_em,
+            round_cap_join: node.attribute("stroke-linecap") == Some("round")
+                && node.attribute("stroke-linejoin") == Some("round"),
+        })
+    } else {
+        None
+    };
+    let fill = || color("fill", "fill-opacity", "black");
+    Some(match node.tag_name().name() {
+        "path" => {
+            let path = kurbo::BezPath::from_svg(node.attribute("d")?).ok()?;
+            let point = |point: kurbo::Point| [point.x, point.y];
+            let commands = path
+                .elements()
+                .iter()
+                .map(|command| match *command {
+                    kurbo::PathEl::MoveTo(end) => PreparedMathPathCommand::MoveTo(point(end)),
+                    kurbo::PathEl::LineTo(end) => PreparedMathPathCommand::LineTo(point(end)),
+                    kurbo::PathEl::QuadTo(control, end) => PreparedMathPathCommand::QuadTo {
+                        control: point(control),
+                        end: point(end),
+                    },
+                    kurbo::PathEl::CurveTo(control1, control2, end) => {
+                        PreparedMathPathCommand::CubicTo {
+                            control1: point(control1),
+                            control2: point(control2),
+                            end: point(end),
+                        }
+                    }
+                    kurbo::PathEl::ClosePath => PreparedMathPathCommand::Close,
+                })
+                .collect();
+            PreparedMathVectorPrimitive::Path {
+                commands,
+                fill: fill()?,
+                stroke,
+            }
+        }
+        "rect" => PreparedMathVectorPrimitive::Rect {
+            x: number("x")?,
+            y: number("y")?,
+            width: number("width")?,
+            height: number("height")?,
+            fill: fill()?,
+            stroke,
+        },
+        "line" => PreparedMathVectorPrimitive::Line {
+            x1: number("x1")?,
+            y1: number("y1")?,
+            x2: number("x2")?,
+            y2: number("y2")?,
+            stroke: stroke?,
+        },
+        _ => return None,
+    })
+}
+
 #[cfg(all(test, feature = "math"))]
 mod tests {
     use super::*;
+    use crate::math::{PreparedMathColor, PreparedMathVectorPrimitive};
+    use crate::resources::{OperationWorkMeter, RenderResourcePolicy};
+
+    #[test]
+    fn vector_decodes_ratex_ink_in_the_fitted_em_viewport() {
+        let ast = ratex_parser::parse(r"\mathllap{𝐀}\frac{\color{red}{x}}{\sqrt{y}}").unwrap();
+        let options = ratex_layout::LayoutOptions::default()
+            .with_style(ratex_types::MathStyle::Display)
+            .with_color(INHERITED_FOREGROUND);
+        let layout = ratex_layout::layout(&ast, &options);
+        let display = ratex_layout::to_display_list(&layout);
+        let mut raw = None;
+        let rendered = render(
+            &display,
+            layout.width,
+            true,
+            Some(ratex_types::Color::new(1.0, 0.0, 0.0, 1.0)),
+            &mut raw,
+        )
+        .unwrap();
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+        let vector = decode_vector(&raw.unwrap(), rendered.view_box, &meter, |_| Ok(()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            [vector.width_em, vector.height_em],
+            [rendered.width_em, rendered.height_em]
+        );
+        assert!(vector.primitives.iter().any(|primitive| matches!(
+            primitive,
+            PreparedMathVectorPrimitive::Rect {
+                fill: Some(PreparedMathColor::InheritForeground),
+                ..
+            }
+        )));
+        for color in [
+            PreparedMathColor::InheritForeground,
+            PreparedMathColor::Rgba([255, 0, 0, 255]),
+        ] {
+            assert!(vector.primitives.iter().any(|primitive| matches!(primitive, PreparedMathVectorPrimitive::Path { fill: Some(fill), commands, .. } if *fill == color && !commands.is_empty())));
+        }
+        let raw = r#"<svg><path d="M-1 -2L1 1Z"/></svg>"#;
+        let overhang = fit_resolved_ink(raw, Some(raw), kurbo::Rect::ZERO, true).unwrap();
+        let vector = decode_vector(raw, overhang.view_box, &meter, |_| Ok(()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(vector.view_box, [-1.0, -2.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn vector_preserves_stroke_geometry_and_rejects_nonvector_glyphs() {
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+        let fitted = [-0.5, -0.25, 2.0, 1.5];
+        let raw = r#"<svg><line x1="0" y1="0" x2="1" y2="0" stroke="rgba(0,0,0,0.99999994)" stroke-width="0.04" stroke-dasharray="0.12 0.12"/><path d="M0 0L1 1" fill="none" stroke="rgba(255,0,0,1)" stroke-width="0.04" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
+        let mut retained = 0;
+        let vector = decode_vector(raw, fitted, &meter, |bytes| {
+            assert!(bytes > 0);
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(vector.view_box, fitted);
+        assert!(
+            matches!(&vector.primitives[0], PreparedMathVectorPrimitive::Line { stroke, .. } if stroke.dash_em == [0.12, 0.12] && stroke.width_em == 0.04 && stroke.color == PreparedMathColor::InheritForeground)
+        );
+        assert!(
+            matches!(&vector.primitives[1], PreparedMathVectorPrimitive::Path { stroke: Some(stroke), .. } if stroke.round_cap_join)
+        );
+        retained += vector.retained_bytes();
+        let limited = OperationWorkMeter::new(
+            RenderResourcePolicy::interactive()
+                .with_limit(
+                    crate::resources::ResourceLimitId::MaxPreparedTextRetainedBytes,
+                    retained - 1,
+                )
+                .unwrap(),
+        );
+        assert!(
+            decode_vector(raw, fitted, &limited, |bytes| limited
+                .preflight_prepared_text_retained_bytes(bytes))
+            .is_err()
+        );
+        for fallback in [
+            r#"<image href="data:image/png;base64,AAAA"/>"#,
+            "<text>fallback</text>",
+        ] {
+            let svg = format!("<svg>{fallback}</svg>");
+            assert!(
+                decode_vector(&svg, fitted, &meter, |_| Ok(()))
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
 
     fn render_formula(latex: &str) -> RenderedFormula {
         let ast = ratex_parser::parse(latex).unwrap();
         let options =
             ratex_layout::LayoutOptions::default().with_style(ratex_types::MathStyle::Display);
         let layout = ratex_layout::layout(&ast, &options);
-        render(&ratex_layout::to_display_list(&layout), layout.width, false).unwrap()
+        render(
+            &ratex_layout::to_display_list(&layout),
+            layout.width,
+            false,
+            None,
+            &mut None,
+        )
+        .unwrap()
     }
 
     fn assert_same_metric_viewport(latex: &str, katex: &str) -> RenderedFormula {
@@ -539,7 +836,7 @@ mod tests {
             r#"<image href="data:image/png;base64,AAAA" width="1" height="1" opacity="0.5"/>"#,
             "</svg>",
         );
-        let owned = own_primitive_paint(input, false).expect("fixed backend vocabulary");
+        let owned = own_primitive_paint(input, false, None).expect("fixed backend vocabulary");
         let before = roxmltree::Document::parse(input).unwrap();
         let after = roxmltree::Document::parse(&owned).unwrap();
         let children: Vec<_> = after
@@ -607,7 +904,7 @@ mod tests {
                 items,
                 ..list.clone()
             };
-            let rendered = render(&list, 1.0, false).unwrap();
+            let rendered = render(&list, 1.0, false, None, &mut None).unwrap();
             assert_eq!((rendered.width_em, rendered.height_em), (1.0, 1.0));
             assert!(rendered.svg.contains(r#"viewBox="0 0 1 1""#));
         }
@@ -676,7 +973,7 @@ mod tests {
                 height: 0.0,
                 depth: 0.0,
             };
-            let rendered = render(&list, list.width, false).unwrap();
+            let rendered = render(&list, list.width, false, None, &mut None).unwrap();
             let svg = rendered.svg;
             let document = roxmltree::Document::parse(&svg).unwrap();
             let root = document.root_element();
@@ -709,10 +1006,10 @@ mod tests {
             r#"<path fill="rgb(0,0,0)" fill="rgb(255,0,0)"/>"#,
         ] {
             assert!(
-                own_primitive_paint(&format!("<svg>{body}</svg>"), false).is_none(),
+                own_primitive_paint(&format!("<svg>{body}</svg>"), false, None).is_none(),
                 "{body}"
             );
         }
-        assert!(own_primitive_paint("<svg></svg><svg></svg>", false).is_none());
+        assert!(own_primitive_paint("<svg></svg><svg></svg>", false, None).is_none());
     }
 }

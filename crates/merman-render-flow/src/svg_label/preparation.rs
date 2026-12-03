@@ -671,7 +671,18 @@ impl FlowchartSvgLabelSidecarBuilder {
         metrics_style: &TextStyle,
         terminal_foreground: Option<&FlowchartTerminalForeground>,
     ) -> PreparedMathMeasurement {
-        if request.wrap_mode != WrapMode::HtmlLike || !request.raw_label.contains("$$") {
+        let browser_math = request.wrap_mode == WrapMode::HtmlLike;
+        if !request.raw_label.contains("$$") {
+            return PreparedMathMeasurement::NotApplicable;
+        }
+        if !browser_math
+            && !(cfg!(feature = "native-compact")
+                && self
+                    .math_backend
+                    .as_ref()
+                    .is_some_and(ConfiguredMathBackend::is_compiled_ratex)
+                && merman_render_core::math::contains_delimited_math(request.raw_label))
+        {
             return PreparedMathMeasurement::NotApplicable;
         }
         let foreground =
@@ -690,9 +701,10 @@ impl FlowchartSvgLabelSidecarBuilder {
                 #[cfg(any(test, feature = "test-support"))]
                 self.prepared_hits
                     .set(self.prepared_hits.get().saturating_add(1));
-                return match prepared.outcome().prepared() {
-                    Some(artifact) => PreparedMathMeasurement::Prepared(artifact.metrics()),
-                    None => PreparedMathMeasurement::Unavailable,
+                return match (browser_math, prepared.outcome().prepared()) {
+                    (true, Some(artifact)) => PreparedMathMeasurement::Prepared(artifact.metrics()),
+                    (true, None) => PreparedMathMeasurement::Unavailable,
+                    (false, _) => PreparedMathMeasurement::NotApplicable,
                 };
             }
         }
@@ -727,6 +739,9 @@ impl FlowchartSvgLabelSidecarBuilder {
         let mut pending = self.pending.borrow_mut();
         pending.render_ids.insert(owner, render_id.into());
         pending.math.insert(owner, prepared);
+        if !browser_math {
+            return PreparedMathMeasurement::NotApplicable;
+        }
         match metrics {
             Some(metrics) => PreparedMathMeasurement::Prepared(metrics),
             None => PreparedMathMeasurement::Unavailable,

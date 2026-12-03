@@ -4,7 +4,7 @@ use kurbo::{Arc as EllipseArc, PathEl, Point, Rect, SvgArc, Vec2};
 use merman_model::OperationPhase;
 use merman_render_core::{
     Error, LayoutLabel, Result,
-    math::contains_delimited_math,
+    math::{NativeMathFallbackPolicy, contains_delimited_math},
     paint_scene::{
         SceneColor, SceneItem, ScenePaint, ScenePathCommand, SceneRect, SceneStroke,
         SceneTextAnchor, SceneTextBaseline, SceneTextRun, SceneTextRuns, SceneTextStyle,
@@ -248,8 +248,9 @@ fn crossing_shaft_uses_foreign_caption_windows_and_preserves_its_arrow() {
     assert_eq!(elements, 17);
 }
 
-struct Caption {
-    rows: RetainedRows,
+struct Caption<'a> {
+    rows: Option<RetainedRows>,
+    math: Option<super::text::MathLabel<'a>>,
     position: [f64; 2],
     size: f64,
     ink: SceneColor,
@@ -257,26 +258,38 @@ struct Caption {
     reserved_bounds: Rect,
 }
 
-#[derive(Default)]
-pub(super) struct Captions {
-    captions: Vec<Caption>,
+pub(super) struct Captions<'a> {
+    captions: Vec<Caption<'a>>,
+    text_items: usize,
+    font: SceneTextStyle<'a>,
+    policy: NativeMathFallbackPolicy,
     row_count: usize,
     plate_count: usize,
     bounds: Option<Rect>,
     preflight_single_layer: bool,
 }
 
-impl Captions {
-    pub(super) fn new(preflight_single_layer: bool) -> Self {
+impl<'a> Captions<'a> {
+    pub(super) fn new(
+        preflight_single_layer: bool,
+        font: SceneTextStyle<'a>,
+        policy: NativeMathFallbackPolicy,
+    ) -> Self {
         Self {
             preflight_single_layer,
-            ..Self::default()
+            captions: Vec::new(),
+            text_items: 0,
+            font,
+            policy,
+            row_count: 0,
+            plate_count: 0,
+            bounds: None,
         }
     }
 
     pub(super) fn push(
         &mut self,
-        ctx: &FlowchartRenderCtx<'_>,
+        ctx: &FlowchartRenderCtx<'a>,
         hierarchy: &FlowchartHierarchyPlan<'_>,
         edge: FlowchartRenderEdgeRef<'_>,
         (label, origin): (Option<LayoutLabel>, (f64, f64)),
@@ -291,7 +304,8 @@ impl Captions {
             return Ok(None);
         };
         admit_token(raw, work)?;
-        if edge.edge.label_type.as_deref() == Some("markdown") || contains_delimited_math(raw) {
+        let math = contains_delimited_math(raw);
+        if edge.edge.label_type.as_deref() == Some("markdown") && !math {
             return Err(unsupported(work, "flowchart-edge-label-text"));
         }
         let label = label.ok_or_else(|| unsupported(work, "flowchart-edge-label-placement"))?;
@@ -304,9 +318,10 @@ impl Captions {
             return Err(unsupported(work, "flowchart-edge-label-placement"));
         }
         let text_style = ctx.edge_style_plan.terminal_label_text_style(edge.key)?;
+        let owner = Some(FlowchartSvgLabelOwner::Edge(edge.key.semantic_index()));
         let text = FlowchartSvgLabelRenderPlan::new_with_metrics_style(
             ctx.svg_label_sidecar,
-            Some(FlowchartSvgLabelOwner::Edge(edge.key.semantic_index())),
+            owner,
             raw,
             ctx.measurer,
             ctx.text_style,
@@ -315,7 +330,7 @@ impl Captions {
             true,
             FlowchartSvgWidthMode::Bbox,
         );
-        if trim_html_collapsible_ascii_whitespace(text.plain_text()).is_empty() {
+        if !math && trim_html_collapsible_ascii_whitespace(text.plain_text()).is_empty() {
             return Ok(None);
         }
         let size = text_style.font_size;
@@ -326,9 +341,9 @@ impl Captions {
                 .measure_svg_create_text_bbox_y_offset_px(text.plain_text(), text_style),
         );
         work.checkpoint(OperationPhase::Emit)?;
-        let wrapped = text.wrapped_lines();
+        let wrapped = (!math).then(|| text.wrapped_lines());
         work.checkpoint(OperationPhase::Emit)?;
-        if wrapped.is_empty()
+        if wrapped.as_ref().is_some_and(|rows| rows.is_empty())
             || !size.is_finite()
             || size <= 0.0
             || !text_bounds.translate_y.is_finite()
@@ -382,10 +397,31 @@ impl Captions {
             (default_ink.as_str(), plate)
         };
         let ink = resolved_color(ink, work)?;
+        let math = math
+            .then(|| {
+                super::text::MathLabel::prepare(
+                    ctx,
+                    owner,
+                    raw,
+                    scene_box(gap),
+                    SceneTextAnchor::Middle,
+                    SceneTextStyle {
+                        size,
+                        fill: ink,
+                        ..self.font
+                    },
+                    (self.policy, work),
+                )
+            })
+            .transpose()?;
 
         let extra = wrapped
-            .len()
-            .checked_add(1 + usize::from(plate.is_some()))
+            .as_ref()
+            .map_or_else(
+                || math.as_ref().map_or(0, super::text::MathLabel::len),
+                |rows| rows.len() + 1,
+            )
+            .checked_add(usize::from(plate.is_some()))
             .ok_or_else(|| work.arithmetic_overflow())?;
         let first_caption = self.captions.is_empty();
         *elements = elements
@@ -401,12 +437,16 @@ impl Captions {
                 .ok_or_else(|| work.arithmetic_overflow())?,
         )?;
 
-        let rows = RetainedRows::from_source_words(&wrapped, work)?;
+        let rows = wrapped
+            .as_ref()
+            .map(|wrapped| RetainedRows::from_source_words(wrapped, work))
+            .transpose()?;
         self.row_count = self
             .row_count
-            .checked_add(rows.len())
+            .checked_add(rows.as_ref().map_or(0, RetainedRows::len))
             .ok_or_else(|| work.arithmetic_overflow())?;
         self.plate_count += usize::from(plate.is_some());
+        self.text_items += math.as_ref().map_or(1, super::text::MathLabel::len);
         let bounds = plate.map_or(gap, |plate| {
             let bounds = plate.bounds;
             let outset = plate.paint.stroke.map_or(0.0, |stroke| stroke.width / 2.0);
@@ -418,6 +458,7 @@ impl Captions {
         reserve(&mut self.captions, 1)?;
         self.captions.push(Caption {
             rows,
+            math,
             position: [label.x, label.y + text_bounds.translate_y],
             size,
             ink,
@@ -432,7 +473,7 @@ impl Captions {
     }
 
     pub(super) fn item_count(&self) -> usize {
-        self.captions.len() + self.plate_count
+        self.text_items + self.plate_count
     }
 
     pub(super) fn runs(&self, work: &OperationWorkMeter) -> Result<Vec<SceneTextRun<'_>>> {
@@ -443,7 +484,7 @@ impl Captions {
         let mut runs = Vec::new();
         reserve(&mut runs, self.row_count)?;
         for caption in &self.captions {
-            for (index, text) in caption.rows.iter().enumerate() {
+            for (index, text) in caption.rows.iter().flat_map(RetainedRows::iter).enumerate() {
                 if runs.len().is_multiple_of(64) {
                     work.checkpoint(OperationPhase::Emit)?;
                 }
@@ -461,18 +502,17 @@ impl Captions {
         Ok(runs)
     }
 
-    pub(super) fn items<'a>(
-        &self,
-        runs: &'a [SceneTextRun<'a>],
-        font: SceneTextStyle<'a>,
+    pub(super) fn items<'scene>(
+        &'scene self,
+        runs: &'scene [SceneTextRun<'scene>],
+        font: SceneTextStyle<'scene>,
         work: &OperationWorkMeter,
-    ) -> Result<Vec<SceneItem<'a>>> {
+    ) -> Result<Vec<SceneItem<'scene>>> {
         if self.captions.is_empty() {
             return Ok(Vec::new());
         }
         let count = self
-            .captions
-            .len()
+            .text_items
             .checked_add(self.plate_count)
             .ok_or_else(|| work.arithmetic_overflow())?;
         work.charge_emit_work(count)?;
@@ -486,7 +526,11 @@ impl Captions {
             if let Some(plate) = caption.plate {
                 items.push(SceneItem::Rect(plate));
             }
-            let end = start + caption.rows.len();
+            if let Some(math) = &caption.math {
+                items.extend(math.items());
+                continue;
+            }
+            let end = start + caption.rows.as_ref().map_or(0, RetainedRows::len);
             items.push(SceneItem::TextRuns(SceneTextRuns {
                 runs: &runs[start..end],
                 anchor: SceneTextAnchor::Middle,

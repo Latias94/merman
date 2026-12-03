@@ -4,7 +4,7 @@ use kurbo::{Point, Rect, Size, Vec2};
 use merman_model::OperationPhase;
 use merman_render_core::{
     LayoutCluster, Result,
-    math::contains_delimited_math,
+    math::{NativeMathFallbackPolicy, contains_delimited_math},
     paint_scene::{
         SceneBox, SceneColor, SceneItem, ScenePaint, SceneRect, SceneStroke, SceneTextAnchor,
         SceneTextBaseline, SceneTextRun, SceneTextRuns, SceneTextStyle,
@@ -26,21 +26,25 @@ use crate::{
 
 use super::{
     FlowchartRenderCtx, admit_token, invalid, reserve, resolved_color, scene_box,
-    text::RetainedRows, unsupported,
+    text::{MathLabel, RetainedRows},
+    unsupported,
 };
 
-struct Title {
-    rows: RetainedRows,
+struct Title<'a> {
+    rows: Option<RetainedRows>,
+    math: Option<MathLabel<'a>>,
     origin: Point,
     size: f64,
     text_length: Option<f64>,
     reserved_bounds: SceneBox,
 }
 
-#[derive(Default)]
-pub(super) struct Clusters {
+pub(super) struct Clusters<'a> {
     shells: Vec<SceneItem<'static>>,
-    titles: Vec<Title>,
+    titles: Vec<Title<'a>>,
+    title_items: usize,
+    font: SceneTextStyle<'a>,
+    policy: NativeMathFallbackPolicy,
     title_cutouts: Vec<Rect>,
     rows: usize,
     geometry: Option<Rect>,
@@ -52,16 +56,31 @@ fn include(bounds: &mut Option<Rect>, measured: Rect) {
     *bounds = Some(bounds.map_or(measured, |bounds| bounds.union(measured)));
 }
 
-impl Clusters {
-    pub(super) fn new(count: usize) -> Result<Self> {
-        let mut clusters = Self::default();
+impl<'a> Clusters<'a> {
+    pub(super) fn new(
+        count: usize,
+        font: SceneTextStyle<'a>,
+        policy: NativeMathFallbackPolicy,
+    ) -> Result<Self> {
+        let mut clusters = Self {
+            shells: Vec::new(),
+            titles: Vec::new(),
+            title_items: 0,
+            font,
+            policy,
+            title_cutouts: Vec::new(),
+            rows: 0,
+            geometry: None,
+            strokes: None,
+            title_ink: None,
+        };
         reserve(&mut clusters.shells, count)?;
         Ok(clusters)
     }
 
     pub(super) fn push(
         &mut self,
-        ctx: &FlowchartRenderCtx<'_>,
+        ctx: &FlowchartRenderCtx<'a>,
         cluster: &LayoutCluster,
         world_y: f64,
         work: &Arc<OperationWorkMeter>,
@@ -143,29 +162,38 @@ impl Clusters {
         let raw = ctx.model.subgraph_title_for_render(index, subgraph);
         admit_token(raw, work)?;
         let kind = subgraph.label_type.as_deref().unwrap_or("text");
-        if !matches!(kind, "text" | "string") || contains_delimited_math(raw) {
+        let math = contains_delimited_math(raw);
+        if !matches!(kind, "text" | "string") && !math {
             return Err(unsupported(work, "flowchart-cluster-title-text"));
         }
         let title_style = terminal.title_text_style.as_ref();
-        let plan = FlowchartSvgLabelRenderPlan::new(
-            ctx.svg_label_sidecar,
-            ctx.svg_label_sidecar
-                .and_then(|sidecar| sidecar.subgraph_title_owner(id)),
-            raw,
-            ctx.measurer,
-            title_style,
-            None,
-            true,
-            FlowchartSvgWidthMode::Bbox,
-        );
-        if trim_html_collapsible_ascii_whitespace(plan.plain_text()).is_empty() {
+        let owner = ctx
+            .svg_label_sidecar
+            .and_then(|sidecar| sidecar.subgraph_title_owner(id));
+        let plan = (!math).then(|| {
+            FlowchartSvgLabelRenderPlan::new(
+                ctx.svg_label_sidecar,
+                owner,
+                raw,
+                ctx.measurer,
+                title_style,
+                None,
+                true,
+                FlowchartSvgWidthMode::Bbox,
+            )
+        });
+        if plan.as_ref().is_some_and(|plan| {
+            trim_html_collapsible_ascii_whitespace(plan.plain_text()).is_empty()
+        }) {
             return Ok(());
         }
-        let wrapped = plan.wrapped_lines();
+        let wrapped = plan
+            .as_ref()
+            .map(FlowchartSvgLabelRenderPlan::wrapped_lines);
         work.checkpoint(OperationPhase::Emit)?;
         let title = Size::new(cluster.title_label.width, cluster.title_label.height);
         let size = title_style.font_size;
-        if wrapped.is_empty()
+        if wrapped.as_ref().is_some_and(|rows| rows.is_empty())
             || ![title.width, title.height, size]
                 .into_iter()
                 .all(f64::is_finite)
@@ -193,6 +221,43 @@ impl Clusters {
             reserve(&mut self.title_cutouts, 1)?;
             self.title_cutouts.push(window + translation);
         }
+        let reserved_bounds = scene_box(Rect::from_origin_size(origin, title));
+        if self.title_ink.is_none() {
+            self.title_ink = Some(resolved_color(&ctx.compatibility.title_color, work)?);
+        }
+        if math {
+            let math = MathLabel::prepare(
+                ctx,
+                owner,
+                raw,
+                reserved_bounds,
+                SceneTextAnchor::Start,
+                SceneTextStyle {
+                    size,
+                    weight: Some(400),
+                    fill: self.title_ink.unwrap_or(self.font.fill),
+                    ..self.font
+                },
+                (self.policy, work),
+            )?;
+            self.title_items += math.len();
+            *elements = elements
+                .checked_add(math.len())
+                .ok_or_else(|| work.arithmetic_overflow())?;
+            work.preflight_svg_element_count(*elements, OperationPhase::Emit)?;
+            include(&mut self.geometry, Rect::from_origin_size(origin, title));
+            reserve(&mut self.titles, 1)?;
+            self.titles.push(Title {
+                rows: None,
+                math: Some(math),
+                origin,
+                size,
+                text_length: None,
+                reserved_bounds,
+            });
+            return Ok(());
+        }
+        let wrapped = wrapped.ok_or_else(|| invalid("missing Flowchart compact title rows"))?;
         let text_length = canonical
             .then(|| measured_svg_title_length(&wrapped, title.width))
             .flatten();
@@ -205,9 +270,6 @@ impl Clusters {
             .ok_or_else(|| work.arithmetic_overflow())?;
         work.preflight_svg_element_count(*elements, OperationPhase::Emit)?;
         work.charge_emit_work(extra)?;
-        if self.title_ink.is_none() {
-            self.title_ink = Some(resolved_color(&ctx.compatibility.title_color, work)?);
-        }
         let rows = RetainedRows::from_source_words(&wrapped, work)?;
         self.rows = self
             .rows
@@ -220,12 +282,14 @@ impl Clusters {
         );
         reserve(&mut self.titles, 1)?;
         self.titles.push(Title {
-            rows,
+            rows: Some(rows),
+            math: None,
             origin,
             size,
             text_length,
-            reserved_bounds: scene_box(Rect::from_origin_size(origin, title)),
+            reserved_bounds,
         });
+        self.title_items += 1;
         Ok(())
     }
 
@@ -234,7 +298,7 @@ impl Clusters {
     }
 
     pub(super) fn title_count(&self) -> usize {
-        self.titles.len()
+        self.title_items
     }
 
     pub(super) fn title_cutouts(&self) -> &[Rect] {
@@ -257,7 +321,7 @@ impl Clusters {
         let mut runs = Vec::new();
         reserve(&mut runs, self.rows)?;
         for title in &self.titles {
-            for (index, text) in title.rows.iter().enumerate() {
+            for (index, text) in title.rows.iter().flat_map(RetainedRows::iter).enumerate() {
                 if runs.len().is_multiple_of(64) {
                     work.checkpoint(OperationPhase::Emit)?;
                 }
@@ -274,24 +338,28 @@ impl Clusters {
         Ok(runs)
     }
 
-    pub(super) fn title_items<'a>(
-        &self,
-        runs: &'a [SceneTextRun<'a>],
-        font: SceneTextStyle<'a>,
+    pub(super) fn title_items<'scene>(
+        &'scene self,
+        runs: &'scene [SceneTextRun<'scene>],
+        font: SceneTextStyle<'scene>,
         work: &OperationWorkMeter,
-    ) -> Result<Vec<SceneItem<'a>>> {
+    ) -> Result<Vec<SceneItem<'scene>>> {
         let Some(ink) = self.title_ink else {
             return Ok(Vec::new());
         };
-        work.charge_emit_work(self.titles.len())?;
+        work.charge_emit_work(self.title_items)?;
         let mut items = Vec::new();
-        reserve(&mut items, self.titles.len())?;
+        reserve(&mut items, self.title_items)?;
         let mut start = 0;
         for (index, title) in self.titles.iter().enumerate() {
             if index.is_multiple_of(64) {
                 work.checkpoint(OperationPhase::Emit)?;
             }
-            let end = start + title.rows.len();
+            if let Some(math) = &title.math {
+                items.extend(math.items());
+                continue;
+            }
+            let end = start + title.rows.as_ref().map_or(0, RetainedRows::len);
             items.push(SceneItem::TextRuns(SceneTextRuns {
                 runs: &runs[start..end],
                 anchor: SceneTextAnchor::Start,
