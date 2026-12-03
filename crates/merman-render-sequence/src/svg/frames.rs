@@ -141,90 +141,8 @@ pub(super) fn visit_block_backgrounds<'a, E: From<Error>>(
     checkpoints: SequenceEmitCheckpoints<'_>,
     mut visit: impl FnMut(Background<'a>) -> std::result::Result<(), E>,
 ) -> std::result::Result<(), E> {
-    if let Some((native, frames)) = native_frames {
-        return visit_native_backgrounds(
-            model,
-            nodes_by_id,
-            rect_default_fill,
-            native,
-            frames,
-            checkpoints,
-            visit,
-        );
-    }
-
-    let mut rects = Vec::with_capacity(model.messages.len());
-    for (index, message) in model.messages.iter().enumerate() {
-        checkpoints.checkpoint_loop(index)?;
-        if let Some(rect) = RectBlock::for_message(message, nodes_by_id, rect_default_fill) {
-            rects.push(rect);
-        }
-    }
-
-    // Mermaid keeps contained rects after their parents and draws unrelated rects lower first.
-    checkpoints.checkpoint()?;
-    rects.sort_by(|a, b| {
-        if a.contains(b) && !b.contains(a) {
-            return std::cmp::Ordering::Less;
-        }
-        if b.contains(a) && !a.contains(b) {
-            return std::cmp::Ordering::Greater;
-        }
-        b.y.partial_cmp(&a.y)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal))
-    });
-
-    checkpoints.checkpoint()?;
-    for (index, rect) in rects.into_iter().enumerate() {
-        checkpoints.checkpoint_loop(index)?;
-        visit(Background::Rect(rect))?;
-    }
-    checkpoints.checkpoint().map_err(E::from)
-}
-
-pub(super) enum Background<'a> {
-    Control(&'a SequenceFrameLayout, &'a SequenceNativeStyle),
-    Rect(RectBlock<'a>),
-}
-
-impl Background<'_> {
-    fn write(self, out: &mut impl SvgOutput) {
-        match self {
-            Self::Control(frame, native) => {
-                let _ = write!(
-                    out,
-                    r#"<rect class="merman-sequence-frame-surface" x="{}" y="{}" width="{}" height="{}" rx="{}" fill="{}"/>"#,
-                    fmt(frame.x),
-                    fmt(frame.y),
-                    fmt(frame.width),
-                    fmt(frame.height),
-                    fmt(native.form.container_radius),
-                    native.container,
-                );
-            }
-            Self::Rect(rect) => rect.write(out),
-        }
-    }
-}
-
-#[derive(Default)]
-struct BackgroundLayer<'a> {
-    background: Option<Background<'a>>,
-    previous_sibling: Option<usize>,
-    last_child: Option<usize>,
-}
-
-fn visit_native_backgrounds<'a, E: From<Error>>(
-    model: &'a SequenceSvgModel,
-    nodes_by_id: &FxHashMap<&str, &LayoutNode>,
-    rect_default_fill: &'a str,
-    native: &'a SequenceNativeStyle,
-    frames: &'a [SequenceFrameLayout],
-    checkpoints: SequenceEmitCheckpoints<'_>,
-    mut visit: impl FnMut(Background<'a>) -> std::result::Result<(), E>,
-) -> std::result::Result<(), E> {
-    let mut frames = frames.iter().peekable();
+    let mut native_frames =
+        native_frames.map(|(native, frames)| (native, frames.iter().peekable()));
     let mut layers = vec![BackgroundLayer::default()];
     let mut parents = vec![0];
     for (index, message) in model.messages.iter().enumerate() {
@@ -237,10 +155,12 @@ fn visit_native_backgrounds<'a, E: From<Error>>(
                 let background = if control.kind == SequenceControlKind::Rect {
                     RectBlock::for_message(message, nodes_by_id, rect_default_fill)
                         .map(Background::Rect)
-                } else {
+                } else if let Some((native, frames)) = &mut native_frames {
                     frames
                         .next_if(|frame| frame.id == message.id)
                         .map(|frame| Background::Control(frame, native))
+                } else {
+                    None
                 };
                 let parent = *parents.last().expect("background root");
                 let layer = if background.is_some() {
@@ -275,6 +195,38 @@ fn visit_native_backgrounds<'a, E: From<Error>>(
         pending.extend(layer.last_child);
     }
     checkpoints.checkpoint().map_err(E::from)
+}
+
+pub(super) enum Background<'a> {
+    Control(&'a SequenceFrameLayout, &'a SequenceNativeStyle),
+    Rect(RectBlock<'a>),
+}
+
+impl Background<'_> {
+    fn write(self, out: &mut impl SvgOutput) {
+        match self {
+            Self::Control(frame, native) => {
+                let _ = write!(
+                    out,
+                    r#"<rect class="merman-sequence-frame-surface" x="{}" y="{}" width="{}" height="{}" rx="{}" fill="{}"/>"#,
+                    fmt(frame.x),
+                    fmt(frame.y),
+                    fmt(frame.width),
+                    fmt(frame.height),
+                    fmt(native.form.container_radius),
+                    native.container,
+                );
+            }
+            Self::Rect(rect) => rect.write(out),
+        }
+    }
+}
+
+#[derive(Default)]
+struct BackgroundLayer<'a> {
+    background: Option<Background<'a>>,
+    previous_sibling: Option<usize>,
+    last_child: Option<usize>,
 }
 
 pub(super) struct RectBlock<'a> {
@@ -313,14 +265,6 @@ impl<'a> RectBlock<'a> {
         })
     }
 
-    fn contains(&self, other: &Self) -> bool {
-        const EPS: f64 = 1e-9;
-        self.x <= other.x + EPS
-            && self.y <= other.y + EPS
-            && (self.x + self.width) >= (other.x + other.width) - EPS
-            && (self.y + self.height) >= (other.y + other.height) - EPS
-    }
-
     fn write(self, out: &mut impl SvgOutput) {
         let _ = write!(
             out,
@@ -331,5 +275,128 @@ impl<'a> RectBlock<'a> {
             h = fmt(self.height),
             fill = escape_attr_display(self.fill)
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merman_core::{MermaidEngine, ParseOptions};
+    use merman_model::presentation::RenderSemanticModel;
+    use merman_render_core::{
+        resources::{OperationWorkMeter, RenderResourcePolicy},
+        root_svg::RootViewportContext,
+        text::DeterministicTextMeasurer,
+    };
+    use std::sync::Arc;
+
+    const NESTED_RECTS: &str = "sequenceDiagram\nparticipant A\nparticipant B\nrect red\nA->>A: Outer\nrect blue\nend\nend\nrect green\nA->>B: Sibling\nend";
+
+    #[test]
+    fn sequence_rect_paint_order_handles_the_geometric_comparison_cycle() {
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(NESTED_RECTS, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let RenderSemanticModel::Sequence(model) = parsed.model() else {
+            panic!("expected Sequence model");
+        };
+        let nodes: Vec<_> = model
+            .messages
+            .iter()
+            .filter(|message| {
+                message.control_semantics().is_some_and(|control| {
+                    control.kind == SequenceControlKind::Rect
+                        && control.role == SequenceControlRole::Start
+                })
+            })
+            .zip([
+                [0.0, 0.0, 10.0, 10.0],
+                [2.0, 6.0, 2.0, 2.0],
+                [8.0, 3.0, 5.0, 4.0],
+            ])
+            .map(|(message, [left, top, width, height])| LayoutNode {
+                id: format!("rect-{}", message.id),
+                x: left + width / 2.0,
+                y: top + height / 2.0,
+                width,
+                height,
+                is_cluster: false,
+                label_width: None,
+                label_height: None,
+            })
+            .collect();
+        let nodes_by_id = nodes.iter().map(|node| (node.id.as_str(), node)).collect();
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let mut fills = Vec::new();
+        visit_block_backgrounds::<Error>(
+            model,
+            &nodes_by_id,
+            "white",
+            None,
+            SequenceEmitCheckpoints::for_emit(&meter),
+            |background| {
+                if let Background::Rect(rect) = background {
+                    fills.push(rect.fill);
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(fills, ["green", "red", "blue"]);
+    }
+
+    #[test]
+    fn sequence_renders_nested_empty_rect_and_overlapping_sibling_as_valid_svg() {
+        use crate::{
+            preparation::prepare_sequence_diagram_typed_with_title_and_work_meter,
+            svg::{SequenceSvgRequest, render_parity},
+        };
+        use merman_model::family::DiagramFamilyId;
+
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(NESTED_RECTS, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let RenderSemanticModel::Sequence(model) = parsed.model() else {
+            panic!("expected Sequence model");
+        };
+        let config = &parsed.metadata().effective_config;
+        let meter = Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+        ));
+        let measurer = DeterministicTextMeasurer::default();
+        let prepared = prepare_sequence_diagram_typed_with_title_and_work_meter(
+            model,
+            None,
+            config,
+            None,
+            &measurer,
+            None,
+            Arc::clone(&meter),
+        )
+        .unwrap();
+        let diagram_id = SvgDiagramId::new("nested-rects").unwrap();
+        let svg = render_parity(SequenceSvgRequest {
+            prepared: &prepared,
+            semantic: model,
+            config,
+            measurer: &measurer,
+            diagram_id,
+            viewport: RootViewportContext::new(DiagramFamilyId::SEQUENCE, diagram_id),
+            work_meter: &meter,
+            canvas_background: None,
+        })
+        .unwrap();
+        let document = roxmltree::Document::parse(svg.as_str()).unwrap();
+        let fills: Vec<_> = document
+            .root_element()
+            .children()
+            .filter(|node| node.has_tag_name("rect") && node.attribute("class") == Some("rect"))
+            .filter_map(|node| node.attribute("fill"))
+            .collect();
+        assert_eq!(fills, ["green", "red", "blue"]);
     }
 }

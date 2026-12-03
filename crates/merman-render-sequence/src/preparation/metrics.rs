@@ -11,16 +11,16 @@ use merman_render_core::{
         wrap_label_like_mermaid_lines_with_checkpoint,
     },
 };
+use std::cell::Cell;
 
 struct SequenceWrapTextMeasurer<'a> {
     measurer: &'a dyn TextMeasurer,
     checkpoints: SequenceTextCheckpoints<'a>,
+    prepaid_probe_bytes: Cell<usize>,
 }
 
 impl TextMeasurer for SequenceWrapTextMeasurer<'_> {
     fn measure(&self, text: &str, style: &TextStyle) -> TextMetrics {
-        // The fallible wrapping core checks the same operation immediately after this infallible
-        // trait call, so a swallowed cancellation is propagated before another probe begins.
         if self.checkpoints.checkpoint().is_err() {
             return TextMetrics {
                 width: 0.0,
@@ -34,6 +34,17 @@ impl TextMeasurer for SequenceWrapTextMeasurer<'_> {
     }
 
     fn measure_svg_simple_text_bbox_width_for_wrap_px(&self, text: &str, style: &TextStyle) -> f64 {
+        let cost = text.len().max(1);
+        let prepaid = self.prepaid_probe_bytes.get();
+        self.prepaid_probe_bytes.set(prepaid.saturating_sub(cost));
+        if self
+            .checkpoints
+            .work_meter
+            .charge_work(cost.saturating_sub(prepaid), self.checkpoints.phase)
+            .is_err()
+        {
+            return 0.0;
+        }
         measure_svg_like_with_html_br(self.measurer, text, style, self.checkpoints)
             .map_or(0.0, |metrics| metrics.0)
     }
@@ -46,9 +57,42 @@ pub fn wrap_sequence_label_like_mermaid_lines(
     max_width_px: f64,
     checkpoints: SequenceTextCheckpoints<'_>,
 ) -> Result<Vec<String>> {
+    wrap_sequence_label_with_probe_credit(label, measurer, style, max_width_px, checkpoints, 0)
+}
+
+pub(super) fn wrap_prepaid_sequence_actor_label(
+    label: &str,
+    measurer: &dyn TextMeasurer,
+    style: &TextStyle,
+    max_width_px: f64,
+    checkpoints: SequenceTextCheckpoints<'_>,
+) -> Result<Vec<String>> {
+    let prepaid = label
+        .len()
+        .checked_mul(label.len())
+        .ok_or_else(|| checkpoints.work_meter.arithmetic_overflow())?;
+    wrap_sequence_label_with_probe_credit(
+        label,
+        measurer,
+        style,
+        max_width_px,
+        checkpoints,
+        prepaid,
+    )
+}
+
+fn wrap_sequence_label_with_probe_credit(
+    label: &str,
+    measurer: &dyn TextMeasurer,
+    style: &TextStyle,
+    max_width_px: f64,
+    checkpoints: SequenceTextCheckpoints<'_>,
+    prepaid: usize,
+) -> Result<Vec<String>> {
     let sequence_measurer = SequenceWrapTextMeasurer {
         measurer,
         checkpoints,
+        prepaid_probe_bytes: Cell::new(prepaid),
     };
     wrap_label_like_mermaid_lines_with_checkpoint(
         label,
@@ -624,7 +668,7 @@ mod tests {
     use merman_render_core::{
         Error,
         math::{MathRenderer, PreparedMathLabel},
-        resources::{OperationWorkMeter, RenderResourcePolicy},
+        resources::{OperationWorkMeter, RenderResourcePolicy, ResourceLimitId},
         text::{TextMeasurer, TextMetrics, TextStyle},
     };
     use std::cell::{Cell, RefCell};
@@ -1230,6 +1274,76 @@ mod tests {
             // wrapLabel probes each word with its trailing space in both font families.
             assert_eq!(*probe.0.borrow(), [format!("{raw} "), format!("{raw} ")]);
         }
+    }
+
+    #[test]
+    fn sequence_label_wrap_charges_cumulative_work_across_labels() {
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 5)
+            .unwrap();
+        let meter = OperationWorkMeter::new(policy);
+        let measurer = merman_render_core::text::DeterministicTextMeasurer::default();
+        let wrap = |label, meter| {
+            super::wrap_sequence_label_like_mermaid_lines(
+                label,
+                &measurer,
+                &default_sequence_style(),
+                100.0,
+                checkpoints(meter, OperationPhase::Layout),
+            )
+        };
+        assert_eq!(wrap("A", &meter).unwrap(), ["A"]);
+        assert_eq!(meter.used(), 3);
+        assert!(
+            matches!(wrap("B", &meter), Err(Error::ResourceLimitExceeded(error))
+            if error.limit == "max_layout_work_units" && error.actual == 6)
+        );
+        let fresh = OperationWorkMeter::new(policy);
+        assert_eq!(wrap("B", &fresh).unwrap(), ["B"]);
+    }
+
+    #[test]
+    fn sequence_loop_label_wrap_limits_growing_zero_width_prefixes() {
+        #[derive(Default)]
+        struct ZeroWidthProbe(Cell<usize>);
+
+        impl TextMeasurer for ZeroWidthProbe {
+            fn measure(&self, text: &str, _style: &TextStyle) -> TextMetrics {
+                self.0.set(self.0.get() + text.len());
+                TextMetrics {
+                    width: 0.0,
+                    height: 1.0,
+                    line_count: 1,
+                }
+            }
+
+            fn measure_mermaid_calculate_text_dimensions(
+                &self,
+                text: &str,
+                style: &TextStyle,
+            ) -> TextMetrics {
+                self.measure(text, style)
+            }
+        }
+
+        let label =
+            crate::preparation::bracketize_sequence_block_label(&"\u{200b} ".repeat(25_000));
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 2_048)
+            .unwrap();
+        let meter = OperationWorkMeter::new(policy);
+        let probe = ZeroWidthProbe::default();
+        let result = super::wrap_sequence_label_like_mermaid_lines(
+            &label,
+            &probe,
+            &default_sequence_style(),
+            100.0,
+            checkpoints(&meter, OperationPhase::Layout),
+        );
+        assert!(
+            matches!(result, Err(Error::ResourceLimitExceeded(error)) if error.limit == "max_layout_work_units")
+        );
+        assert!((1..=4_096).contains(&probe.0.get()));
     }
 
     #[test]

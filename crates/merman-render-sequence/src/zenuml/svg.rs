@@ -10,7 +10,7 @@ use merman_render_core::{
     svg_css::SvgId,
     svg_output::{BoundedSvgOutput, SvgOutput, XmlTextOutput},
     theme_svg::elevation as elevation_svg,
-    xml::{escape_attr, escape_attr_display, escape_xml},
+    xml::{escape_attr, escape_attr_display, escape_xml, is_xml_1_0_char},
 };
 use merman_theme_contract::v2::Elevation;
 
@@ -325,7 +325,7 @@ pub fn render_zenuml_diagram_svg_model(
         out.checkpoint()?;
     }
     for comment in &layout.comments {
-        render_comment(&mut out, comment, theme)?;
+        render_comment(&mut out, comment, theme, context.work_meter)?;
     }
     out.push_str("</g></svg>");
     out.checkpoint()?;
@@ -1281,12 +1281,22 @@ fn svg_asset_content(svg: &'static str) -> &'static str {
     svg[content_start..content_end].trim()
 }
 
+const MAX_MARKDOWN_COMMENT_BYTES: usize = 256 * 1024;
+
 fn render_comment(
     out: &mut impl SvgOutput,
     comment: &ZenumlCommentLayout,
     theme: &ZenumlSourceStyle,
+    work_meter: &OperationWorkMeter,
 ) -> Result<()> {
-    let lines = markdown_comment_lines(&comment.text);
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+
+    work_meter.charge_emit_work(comment.text.len())?;
+    if comment.text.len() > MAX_MARKDOWN_COMMENT_BYTES {
+        return Err(merman_render_core::Error::InvalidModel {
+            message: format!("ZenUML Markdown comment exceeds {MAX_MARKDOWN_COMMENT_BYTES} bytes"),
+        });
+    }
     let _ = write!(
         out,
         r#"<text class="comment-text" data-statement="{}"{}>"#,
@@ -1294,37 +1304,21 @@ fn render_comment(
         style_attr(&comment.style),
     );
     out.checkpoint()?;
-    for (index, line) in lines.iter().enumerate() {
-        if index == 0 {
-            let _ = write!(
-                out,
-                r#"<tspan x="{}" y="{}">{}</tspan>"#,
-                fmt(comment.x),
-                fmt(comment.y),
-                if line.is_empty() { " " } else { line },
-            );
-        } else {
-            let _ = write!(
-                out,
-                r#"<tspan x="{}" dy="{}">{}</tspan>"#,
-                fmt(comment.x),
-                fmt(20.0 * theme.typography.vertical_scale()),
-                if line.is_empty() { " " } else { line },
-            );
-        }
-        out.checkpoint()?;
-    }
-    out.push_str("</text>");
-    out.checkpoint()
-}
-
-fn markdown_comment_lines(markdown: &str) -> Vec<String> {
-    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
-
-    let mut lines = vec![String::new()];
+    let mut lines = CommentLineWriter {
+        out,
+        x: comment.x,
+        y: comment.y,
+        line_step: 20.0 * theme.typography.vertical_scale(),
+        line_open: false,
+        pending_breaks: 0,
+        trailing_brackets: 0,
+    };
     let mut style = MarkdownRunStyle::default();
-    let parser = Parser::new_ext(markdown, Options::ENABLE_STRIKETHROUGH);
-    for event in parser {
+    lines.out.observe_operation()?;
+    let mut events = Parser::new_ext(&comment.text, Options::ENABLE_STRIKETHROUGH);
+    loop {
+        lines.out.observe_operation()?;
+        let Some(event) = events.next() else { break };
         match event {
             Event::Start(Tag::Strong) => style.strong = true,
             Event::End(TagEnd::Strong) => style.strong = false,
@@ -1332,22 +1326,28 @@ fn markdown_comment_lines(markdown: &str) -> Vec<String> {
             Event::End(TagEnd::Emphasis) => style.emphasis = false,
             Event::Start(Tag::CodeBlock(_)) => style.code_block = true,
             Event::End(TagEnd::CodeBlock) => style.code_block = false,
-            Event::Text(text) => append_markdown_text(&mut lines, &text, style),
-            Event::Code(text) => append_markdown_text(&mut lines, &text, style),
-            Event::SoftBreak | Event::HardBreak => lines.push(String::new()),
-            Event::End(TagEnd::Paragraph) if lines.last().is_some_and(|line| !line.is_empty()) => {
-                lines.push(String::new());
+            Event::Text(text) | Event::Code(text) | Event::Html(text) | Event::InlineHtml(text) => {
+                for (index, segment) in text.split('\n').enumerate() {
+                    lines.out.observe_operation()?;
+                    if index > 0 {
+                        lines.pending_breaks += 1;
+                    }
+                    lines.write_run(segment, style)?;
+                }
             }
-            Event::Html(html) | Event::InlineHtml(html) => {
-                append_markdown_text(&mut lines, &html, style);
+            Event::SoftBreak | Event::HardBreak => lines.pending_breaks += 1,
+            Event::End(TagEnd::Paragraph) if lines.line_open && lines.pending_breaks == 0 => {
+                lines.pending_breaks = 1;
             }
             _ => {}
         }
     }
-    while lines.len() > 1 && lines.last().is_some_and(String::is_empty) {
-        lines.pop();
+    if !lines.line_open {
+        lines.open_line()?;
+        lines.out.push(' ');
     }
-    lines
+    lines.out.push_str("</tspan></text>");
+    lines.out.observe_operation()
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1357,39 +1357,269 @@ struct MarkdownRunStyle {
     code_block: bool,
 }
 
-fn append_markdown_text(lines: &mut Vec<String>, text: &str, style: MarkdownRunStyle) {
-    for (index, line) in text.split('\n').enumerate() {
-        if index > 0 {
-            lines.push(String::new());
-        }
-        let escaped = escape_xml(line);
-        if escaped.is_empty() {
-            continue;
-        }
-        if !style.strong && !style.emphasis && !style.code_block {
-            lines.last_mut().unwrap().push_str(&escaped);
-            continue;
-        }
-        lines.last_mut().unwrap().push_str("<tspan");
-        if style.strong {
-            lines.last_mut().unwrap().push_str(r#" font-weight="bold""#);
-        }
-        if style.emphasis {
-            lines
-                .last_mut()
-                .unwrap()
-                .push_str(r#" font-style="italic""#);
-        }
-        if style.code_block {
-            lines
-                .last_mut()
-                .unwrap()
-                .push_str(r#" font-family="monospace""#);
-        }
-        lines.last_mut().unwrap().push('>');
-        lines.last_mut().unwrap().push_str(&escaped);
-        lines.last_mut().unwrap().push_str("</tspan>");
+struct CommentLineWriter<'a, S> {
+    out: &'a mut S,
+    x: f64,
+    y: f64,
+    line_step: f64,
+    line_open: bool,
+    pending_breaks: usize,
+    trailing_brackets: u8,
+}
+
+impl<S: SvgOutput> CommentLineWriter<'_, S> {
+    fn open_line(&mut self) -> Result<()> {
+        let _ = write!(
+            self.out,
+            r#"<tspan x="{}" {}="{}">"#,
+            fmt(self.x),
+            if self.line_open { "dy" } else { "y" },
+            fmt(if self.line_open {
+                self.line_step
+            } else {
+                self.y
+            }),
+        );
+        self.line_open = true;
+        self.out.checkpoint()
     }
+
+    fn start_run(&mut self, style: MarkdownRunStyle) -> Result<()> {
+        if !self.line_open {
+            self.open_line()?;
+            if self.pending_breaks != 0 {
+                self.out.push(' ');
+            }
+        }
+        for remaining in (0..std::mem::take(&mut self.pending_breaks)).rev() {
+            self.out.push_str("</tspan>");
+            self.open_line()?;
+            if remaining != 0 {
+                self.out.push(' ');
+            }
+        }
+
+        if style.is_styled() {
+            let _ = write!(
+                self.out,
+                "<tspan{}{}{}>",
+                if style.strong {
+                    r#" font-weight="bold""#
+                } else {
+                    ""
+                },
+                if style.emphasis {
+                    r#" font-style="italic""#
+                } else {
+                    ""
+                },
+                if style.code_block {
+                    r#" font-family="monospace""#
+                } else {
+                    ""
+                },
+            );
+        }
+        self.out.checkpoint()
+    }
+
+    fn write_run(&mut self, text: &str, style: MarkdownRunStyle) -> Result<()> {
+        let mut started = false;
+        let mut trailing_brackets = if self.pending_breaks != 0 || style.is_styled() {
+            0
+        } else {
+            self.trailing_brackets
+        };
+        let mut rest = text;
+        let mut decode_ampersands = None;
+        let mut scanned = 0;
+        let mut escaped = String::with_capacity(264);
+        while let Some(ch) = rest.chars().next() {
+            if scanned == 0 || scanned >= 256 {
+                self.out.observe_operation()?;
+                scanned = 0;
+            }
+            let mut decoded = std::borrow::Cow::Borrowed(&rest[..ch.len_utf8()]);
+            let mut consumed = ch.len_utf8();
+            match ch {
+                '&' if rest.starts_with("&#") => {
+                    (consumed, decoded) = comment_numeric_entity(rest, 2, self.out)?;
+                }
+                '&' if rest
+                    .as_bytes()
+                    .get(1)
+                    .is_some_and(u8::is_ascii_alphanumeric) =>
+                {
+                    if decode_ampersands.is_none() {
+                        let candidate = comment_ampersand_entity(rest, 1, self.out)?;
+                        if candidate.1 == rest[..candidate.0] {
+                            (consumed, decoded) = candidate;
+                        } else {
+                            self.out.push_str(&escaped);
+                            self.out.checkpoint()?;
+                            escaped.clear();
+                            let decode = comment_has_mermaid_entities(text, self.out)?;
+                            decode_ampersands = Some(decode);
+                            if decode {
+                                (consumed, decoded) = candidate;
+                            }
+                        }
+                    } else if decode_ampersands == Some(true) {
+                        (consumed, decoded) = comment_ampersand_entity(rest, 1, self.out)?;
+                    }
+                }
+                '#' => {
+                    let body = &rest[1..];
+                    let len = comment_entity_name_len(body, 63, |byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'+')
+                    });
+                    if let Some(end) = comment_entity_terminator(&body[len..]) {
+                        consumed = 1 + len + end;
+                        decoded = merman_model::text::decode_mermaid_entities_to_unicode(
+                            &rest[..consumed],
+                        );
+                    }
+                }
+                'ﬂ' if rest.starts_with("ﬂ°°") => {
+                    let prefix = "ﬂ°°".len();
+                    (consumed, decoded) = comment_numeric_entity(rest, prefix, self.out)?;
+                }
+                'ﬂ' if rest.starts_with("ﬂ°") => {
+                    (consumed, decoded) = comment_ampersand_entity(rest, "ﬂ°".len(), self.out)?;
+                }
+                '¶' if rest.starts_with("¶ß") => {
+                    decoded = std::borrow::Cow::Borrowed(";");
+                    consumed = "¶ß".len();
+                }
+                _ => {}
+            }
+            for scalar in decoded.chars().filter(|&scalar| is_xml_1_0_char(scalar)) {
+                if !started {
+                    self.start_run(style)?;
+                    started = true;
+                }
+                match scalar {
+                    '&' => escaped.push_str("&amp;"),
+                    '<' => escaped.push_str("&lt;"),
+                    '"' => escaped.push_str("&quot;"),
+                    '\'' => escaped.push_str("&#39;"),
+                    '>' if trailing_brackets == 2 => escaped.push_str("&gt;"),
+                    _ => escaped.push(scalar),
+                }
+                trailing_brackets = if scalar == ']' {
+                    (trailing_brackets + 1).min(2)
+                } else {
+                    0
+                };
+                if escaped.len() >= 256 {
+                    self.out.push_str(&escaped);
+                    self.out.checkpoint()?;
+                    escaped.clear();
+                }
+            }
+            rest = &rest[consumed..];
+            scanned += consumed;
+        }
+        if started {
+            self.out.push_str(&escaped);
+            if style.is_styled() {
+                self.out.push_str("</tspan>");
+                trailing_brackets = 0;
+            }
+            self.trailing_brackets = trailing_brackets;
+        }
+        self.out.observe_operation()
+    }
+}
+
+impl MarkdownRunStyle {
+    fn is_styled(self) -> bool {
+        self.strong || self.emphasis || self.code_block
+    }
+}
+
+fn comment_has_mermaid_entities(mut text: &str, out: &mut impl SvgOutput) -> Result<bool> {
+    while !text.is_empty() {
+        out.observe_operation()?;
+        let end = text.floor_char_boundary(256.min(text.len()));
+        if text[..end].contains(['#', 'ﬂ', '¶']) {
+            return Ok(true);
+        }
+        text = &text[end..];
+    }
+    Ok(false)
+}
+
+fn comment_entity_name_len(body: &str, max: usize, accept: impl Fn(u8) -> bool) -> usize {
+    body.bytes()
+        .take(max)
+        .take_while(|&byte| accept(byte))
+        .count()
+}
+
+fn comment_entity_terminator(body: &str) -> Option<usize> {
+    if body.starts_with(';') {
+        Some(1)
+    } else if body.starts_with("¶ß") {
+        Some("¶ß".len())
+    } else {
+        None
+    }
+}
+
+fn comment_ampersand_entity<'a>(
+    source: &'a str,
+    prefix: usize,
+    out: &mut impl SvgOutput,
+) -> Result<(usize, std::borrow::Cow<'a, str>)> {
+    let body = &source[prefix..];
+    if body.starts_with('#') {
+        return comment_numeric_entity(source, prefix + 1, out);
+    }
+    let name = comment_entity_name_len(body, 64, |byte| byte.is_ascii_alphanumeric());
+    let end = prefix + name + comment_entity_terminator(&body[name..]).unwrap_or(0);
+    let entity = &source[..end];
+    let decoded = if prefix == 1 && !entity.ends_with("¶ß") {
+        merman_model::text::decode_html_entities_to_unicode(entity)
+    } else {
+        merman_model::text::decode_mermaid_entities_to_unicode(entity)
+    };
+    Ok((end, decoded))
+}
+
+fn comment_numeric_entity<'a>(
+    source: &'a str,
+    prefix: usize,
+    out: &mut impl SvgOutput,
+) -> Result<(usize, std::borrow::Cow<'a, str>)> {
+    let (digits_start, radix) = if source[prefix..].starts_with(['x', 'X']) {
+        (prefix + 1, 16)
+    } else {
+        (prefix, 10)
+    };
+    let mut number = 0u32;
+    let mut end = digits_start;
+    for byte in source[digits_start..].bytes() {
+        let Some(digit) = char::from(byte).to_digit(radix) else {
+            break;
+        };
+        if (end - digits_start).is_multiple_of(256) {
+            out.observe_operation()?;
+        }
+        number = number.saturating_mul(radix).saturating_add(digit);
+        end += 1;
+    }
+    if end == digits_start {
+        let spelling = &source[..prefix];
+        return Ok((
+            prefix,
+            merman_model::text::decode_mermaid_entities_to_unicode(spelling),
+        ));
+    }
+    end += comment_entity_terminator(&source[end..]).unwrap_or(0);
+    let reference = format!("&#{number};");
+    let decoded = merman_model::text::decode_html_entities_to_unicode(&reference).into_owned();
+    Ok((end, std::borrow::Cow::Owned(decoded)))
 }
 
 fn style_attr(style: &std::collections::BTreeMap<String, String>) -> String {
@@ -1477,12 +1707,22 @@ fn write_default_zenuml_css(out: &mut impl SvgOutput, diagram_id: impl std::fmt:
     );
 }
 
-fn themed_zenuml_css(
+fn write_themed_zenuml_css(
+    out: &mut impl SvgOutput,
     diagram_id: impl std::fmt::Display,
     theme: &ZenumlSourceStyle,
     title_fill: &str,
-) -> String {
-    let mut css = format!(
+) {
+    let border = theme.color("borderColor", "#666");
+    let outer_paint = std::fmt::from_fn(|formatter| {
+        if theme.transparent_frame() {
+            write!(formatter, "none;stroke:{border};stroke-width:2")
+        } else {
+            formatter.write_str(border)
+        }
+    });
+    let result = write!(
+        out,
         r#"
 #{diagram_id} .frame-border-outer{{fill:{outer_paint}}}#{diagram_id} .frame-border-inner,#{diagram_id} .frame-header-bg{{fill:{background}}}#{diagram_id} .frame-header-line{{stroke:{border};stroke-width:1;shape-rendering:crispEdges}}#{diagram_id} .frame-title{{font-family:{font_family};font-size:{size_16}px;font-weight:600;fill:{title_fill}}}#{diagram_id} .participant-box{{fill:{actor_background};stroke:{actor_border};stroke-width:2}}#{diagram_id} .participant-label{{font-family:{font_family};font-size:{size_16}px;fill:{actor_text}}}#{diagram_id} .participant-icon{{color:{actor_text}}}#{diagram_id} {PARTICIPANT_ICON_OUTLINE_SELECTOR}{{stroke:{actor_border};stroke-width:1}}#{diagram_id} .participant-emoji{{font-size:{size_16}px}}#{diagram_id} .stereotype-label{{font-family:{font_family};font-size:{size_16}px;fill:{actor_text}}}#{diagram_id} .lifeline{{stroke:{line};stroke-width:1}}#{diagram_id} .message-line{{stroke:{message_line};stroke-width:2;shape-rendering:crispEdges}}#{diagram_id} .message-label{{font-family:{font_family};font-size:{size_14}px;fill:{text}}}#{diagram_id} .arrow-head{{fill:{message_line};stroke:{message_line};stroke-width:2}}#{diagram_id} .arrow-open{{fill:none}}#{diagram_id} .occurrence{{fill:{activation_background};stroke:{activation_border};stroke-width:2;shape-rendering:crispEdges}}#{diagram_id} .fragment-border{{fill:none;stroke:{fragment_border};stroke-width:1;shape-rendering:crispEdges}}#{diagram_id} .fragment-header{{fill:{muted_surface};fill-opacity:.498;stroke:none;shape-rendering:crispEdges}}#{diagram_id} .fragment-label{{font-family:{font_family};font-size:{size_14}px;font-weight:600;fill:{fragment_header_text}}}#{diagram_id} .fragment-condition{{font-family:{font_family};font-size:{size_14}px;fill:{fragment_text}}}#{diagram_id} .fragment-separator{{stroke:{separator};stroke-width:1;shape-rendering:crispEdges}}#{diagram_id} .fragment-section-label{{font-family:{font_family};font-size:{size_14}px;fill:{fragment_text}}}#{diagram_id} .return-line{{stroke:{message_line};stroke-width:2;stroke-dasharray:6,4;shape-rendering:crispEdges}}#{diagram_id} .return-arrow{{stroke:{message_line};stroke-width:2;fill:none}}#{diagram_id} .return-label{{font-family:{font_family};font-size:{size_14}px;fill:{text}}}#{diagram_id} .return-icon{{fill:{text}}}#{diagram_id} .divider-line{{stroke:{note_border};stroke-width:1}}#{diagram_id} .divider-bg{{fill:{note_background};stroke:{note_border};stroke-width:1}}#{diagram_id} .divider-label{{font-family:{font_family};font-size:{size_14}px;fill:{note_text}}}#{diagram_id} .comment-text{{font-family:{font_family};font-size:{size_14}px;fill:{comment_text};opacity:.5}}#{diagram_id} .seq-number{{font-family:{font_family};font-size:{size_12}px;font-weight:100;fill:{subtle_text}}}#{diagram_id} .group-outline{{fill:none;stroke:{group_border}}}#{diagram_id} .group-title-bg{{fill:{group_background};stroke:none}}#{diagram_id} .group-title-text{{font-family:{font_family};font-size:{size_13}px;font-weight:400;fill:{group_text}}}
 "#,
@@ -1491,15 +1731,6 @@ fn themed_zenuml_css(
         size_14 = fmt(theme.typography.size(14.0)),
         size_12 = fmt(theme.typography.size(12.0)),
         size_13 = fmt(theme.typography.size(13.0)),
-        outer_paint = if theme.transparent_frame() {
-            format!(
-                "none;stroke:{};stroke-width:2",
-                theme.color("borderColor", "#666")
-            )
-        } else {
-            theme.color("borderColor", "#666").to_owned()
-        },
-        border = theme.color("borderColor", "#666"),
         background = if theme.transparent_frame() {
             "none"
         } else {
@@ -1530,13 +1761,15 @@ fn themed_zenuml_css(
         group_border = theme.color("groupBorderColor", "#666"),
         group_background = theme.color("groupBackgroundColor", "#fff"),
     );
+    if result.is_err() {
+        return;
+    }
     if let Some(color) = theme
         .configured_color("fragmentTextColor")
         .or_else(|| theme.configured_color("textColor"))
     {
-        let _ = write!(&mut css, "#{diagram_id} .fragment-icon{{color:{}}}", color);
+        let _ = write!(out, "#{diagram_id} .fragment-icon{{color:{}}}", color);
     }
-    css
 }
 
 #[cfg(test)]
@@ -1561,7 +1794,7 @@ fn write_zenuml_css(
     if theme.uses_default_css() && title_fill == ZENUML_DEFAULT_TITLE_FILL {
         write_default_zenuml_css(out, diagram_id);
     } else {
-        out.push_str(&themed_zenuml_css(diagram_id, theme, title_fill));
+        write_themed_zenuml_css(out, diagram_id, theme, title_fill);
     }
 }
 
@@ -1576,10 +1809,12 @@ mod tests {
     #[test]
     fn zenuml_default_css_fast_path_matches_dynamic_template() {
         let theme = ZenumlSourceStyle::new(&serde_json::Value::Null);
+        let mut themed = String::new();
+        write_themed_zenuml_css(&mut themed, "test", &theme, ZENUML_DEFAULT_TITLE_FILL);
 
         assert_eq!(
             zenuml_css("test", &theme, ZENUML_DEFAULT_TITLE_FILL),
-            themed_zenuml_css("test", &theme, ZENUML_DEFAULT_TITLE_FILL)
+            themed
         );
     }
 
@@ -1619,15 +1854,144 @@ mod tests {
 
     #[test]
     fn fenced_comment_code_closes_monospace_runs_per_svg_line() {
-        let lines = markdown_comment_lines("```text\nfirst\nsecond\n```");
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let mut out = String::new();
+        render_comment(
+            &mut out,
+            &test_comment("```text\nfirst\n\nsecond\n```".to_owned()),
+            &ZenumlSourceStyle::default(),
+            &meter,
+        )
+        .unwrap();
 
         assert_eq!(
-            lines,
-            [
-                r#"<tspan font-family="monospace">first</tspan>"#,
-                r#"<tspan font-family="monospace">second</tspan>"#,
-            ]
+            out,
+            concat!(
+                r#"<text class="comment-text" data-statement="test">"#,
+                r#"<tspan x="1" y="2"><tspan font-family="monospace">first</tspan></tspan>"#,
+                r#"<tspan x="1" dy="20"> </tspan>"#,
+                r#"<tspan x="1" dy="20"><tspan font-family="monospace">second</tspan></tspan>"#,
+                "</text>",
+            )
         );
+    }
+
+    fn test_comment(text: String) -> ZenumlCommentLayout {
+        ZenumlCommentLayout {
+            statement_id: "test".to_owned(),
+            x: 1.0,
+            y: 2.0,
+            text,
+            style: Default::default(),
+            fragment_comment: false,
+        }
+    }
+
+    #[test]
+    fn zenuml_huge_font_family_streams_into_the_svg_byte_budget() {
+        let theme = ZenumlSourceStyle::new(&serde_json::json!({
+            "themeVariables": {"zenuml": {"fontFamily": "A".repeat(256 * 1024)}}
+        }));
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+            .with_limit(ResourceLimitId::MaxSvgBytes, 512)
+            .unwrap();
+        let meter = OperationWorkMeter::new(policy);
+        let mut out = BoundedSvgOutput::new(&meter);
+        write_zenuml_css(
+            &mut XmlTextOutput::new(&mut out),
+            "test",
+            ZENUML_DEFAULT_TITLE_FILL,
+            &theme,
+        );
+        let error = out.checkpoint().unwrap_err();
+        assert!(matches!(error, Error::ResourceLimitExceeded(error)
+            if error.limit == "max_svg_bytes" && error.actual < 4 * 1024));
+        assert!(out.as_str().ends_with(".frame-title{font-family:"));
+    }
+
+    #[test]
+    fn zenuml_huge_markdown_comment_obeys_work_and_svg_byte_limits() {
+        let comment = test_comment(format!("```text\n{}```", "&<>\n".repeat(25_000)));
+        let theme = ZenumlSourceStyle::default();
+        for (limit, name) in [
+            (ResourceLimitId::MaxLayoutWorkUnits, "max_layout_work_units"),
+            (ResourceLimitId::MaxSvgBytes, "max_svg_bytes"),
+        ] {
+            let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(limit, 512)
+                .unwrap();
+            let meter = OperationWorkMeter::new(policy);
+            let mut out = BoundedSvgOutput::new(&meter);
+            let error = render_comment(&mut out, &comment, &theme, &meter).unwrap_err();
+            assert!(matches!(error, Error::ResourceLimitExceeded(error) if error.limit == name));
+            if limit == ResourceLimitId::MaxLayoutWorkUnits {
+                assert!(out.is_empty());
+            } else {
+                assert!((1..=512).contains(&out.len()));
+            }
+        }
+    }
+
+    #[test]
+    fn zenuml_markdown_comment_caps_parser_input_and_checks_cancellation() {
+        let comment = test_comment("comment\n".repeat(MAX_MARKDOWN_COMMENT_BYTES / 8 + 1));
+        let theme = ZenumlSourceStyle::default();
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let mut out = BoundedSvgOutput::new(&meter);
+        assert!(matches!(
+            render_comment(&mut out, &comment, &theme, &meter),
+            Err(Error::InvalidModel { .. })
+        ));
+        assert!(out.is_empty());
+
+        meter.control().cancel();
+        assert!(matches!(
+            render_comment(&mut out, &comment, &theme, &meter),
+            Err(Error::Cancelled(_))
+        ));
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn zenuml_comment_stream_preserves_entity_decoding_and_xml_escaping() {
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let theme = ZenumlSourceStyle::default();
+        for text in [
+            "&nbsp; literal",
+            "#nbsp; ﬂ°lt¶ß ﬂ°°128¶ß &#x80; &amp; ]]&#62;",
+            "&quot; before #39; ﬂ°unknown¶ß #not-an-entity;",
+            "]\u{fffe}]>",
+        ] {
+            let mut out = String::new();
+            let comment = test_comment(format!("```text\n{text}\n```"));
+            render_comment(&mut out, &comment, &theme, &meter).unwrap();
+            assert!(
+                out.contains(&format!(
+                    r#"<tspan font-family="monospace">{}</tspan>"#,
+                    escape_xml(text),
+                )),
+                "{out}"
+            );
+        }
+    }
+
+    #[test]
+    fn zenuml_comment_stream_checks_cancellation_within_a_single_line() {
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let mut out = BoundedSvgOutput::new(&meter);
+        let mut lines = CommentLineWriter {
+            out: &mut out,
+            x: 1.0,
+            y: 2.0,
+            line_step: 20.0,
+            line_open: false,
+            pending_breaks: 0,
+            trailing_brackets: 0,
+        };
+        meter.control().cancel_after_checkpoints(32);
+        let result = lines.write_run(&"é&#38;".repeat(16_384), MarkdownRunStyle::default());
+        assert!(matches!(result, Err(Error::Cancelled(_))));
+        assert!((1..4_096).contains(&out.len()));
     }
 
     #[test]

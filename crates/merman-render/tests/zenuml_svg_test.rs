@@ -132,10 +132,6 @@ fn zenuml_configured_css_font_is_xml_encoded_once() {
         (r#""A]]>B", serif"#, r#""A]]>B",serif"#),
         (r#""字體 Ω", sans-serif"#, r#""字體 Ω",sans-serif"#),
         (
-            r#""</style><script>bad()</script>", serif"#,
-            r#""</style><script>bad()</script>",serif"#,
-        ),
-        (
             r#""Comma, \"Quoted, Font\" Glyph", monospace"#,
             r#""Comma, \"Quoted, Font\" Glyph",monospace"#,
         ),
@@ -166,51 +162,63 @@ fn zenuml_configured_css_font_is_xml_encoded_once() {
 
 #[test]
 fn zenuml_configured_css_colors_remain_xml_character_data() {
-    for color in [
-        r"var(--accent\&tone, red)",
-        "var(--accent#quot;, red)",
-        "var(--accent&amp;tone, red)",
-        "red]]></style><script>bad()</script><style>",
-    ] {
-        let svg = render_zenuml_source_config(
-            "zenuml\ntitle Color\nA->B: request\n",
-            serde_json::json!({"themeVariables":{"zenuml":{"textColor":color}}}),
-        );
-        let document = roxmltree::Document::parse(&svg).expect("valid CSS-containing SVG");
-        assert!(
-            !document
-                .descendants()
-                .any(|node| node.has_tag_name("script"))
-        );
-        let styles = document
-            .descendants()
-            .filter(|node| node.has_tag_name("style"))
-            .collect::<Vec<_>>();
-        assert_eq!(styles.len(), 1);
-        let css = styles[0].text().unwrap();
-        assert!(css.contains(&format!("font-weight:600;fill:{color}}}")));
-        assert!(css.contains(&format!(".fragment-icon{{color:{color}}}")));
-    }
+    let color = r"var(--accent\&tone, red)";
+    let svg = render_zenuml_source_config(
+        "zenuml\ntitle Color\nA->B: request\n",
+        serde_json::json!({"themeVariables":{"zenuml":{"textColor":color}}}),
+    );
+    let document = roxmltree::Document::parse(&svg).expect("valid CSS-containing SVG");
+    let mut styles = document
+        .descendants()
+        .filter(|node| node.has_tag_name("style"));
+    let css = styles.next().unwrap().text().unwrap();
+    assert!(styles.next().is_none());
+    assert!(css.contains(&format!("font-weight:600;fill:{color}}}")));
+    assert!(css.contains(&format!(".fragment-icon{{color:{color}}}")));
+    assert!(svg.contains(r"var(--accent\&amp;tone, red)"));
 }
 
 #[test]
-fn zenuml_configured_css_removes_forbidden_scalars_at_the_xml_boundary() {
-    let svg = render_zenuml_source_config(
-        "zenuml\nA->B: request\n",
-        serde_json::json!({
-            "themeVariables":{"zenuml":{"noteTextColor":"A]]\0>\u{fffe}&<B"}}
-        }),
-    );
-    let document =
-        roxmltree::Document::parse(&svg).expect("normalized configured CSS is valid XML");
-    let css = document
+fn zenuml_unsafe_css_colors_fall_back_to_the_default_stylesheet() {
+    let source = "zenuml\ntitle Color\nA->B: request\n";
+    let default_svg = render_zenuml_source_config(source, serde_json::json!({}));
+    let default_document = roxmltree::Document::parse(&default_svg).unwrap();
+    let default_css = default_document
         .descendants()
         .find(|node| node.has_tag_name("style"))
         .unwrap()
         .text()
         .unwrap();
-    assert!(css.contains("fill:A]]>&<B}"));
-    assert!(svg.contains("fill:A]]&gt;&amp;&lt;B}"));
+
+    for (key, color) in [
+        ("textColor", "var(--accent#quot;, red)"),
+        ("textColor", "var(--accent&amp;tone, red)"),
+        ("textColor", "red]]></style><script>bad()</script><style>"),
+        ("textColor", "red} body { display: none }"),
+        ("noteTextColor", "A]]\0>\u{fffe}&<B"),
+        ("noteTextColor", "red\u{c}"),
+        ("fontFamily", "Inter\u{c}"),
+        ("fontFamily", r#""</sTyLe><script>bad()</script>", serif"#),
+    ] {
+        let svg = render_zenuml_source_config(
+            source,
+            serde_json::json!({"themeVariables":{"zenuml":{(key):color}}}),
+        );
+        let document = roxmltree::Document::parse(&svg).expect("valid SVG after CSS fallback");
+        assert!(
+            !document
+                .descendants()
+                .any(|node| node.has_tag_name("script"))
+        );
+        let mut styles = document
+            .descendants()
+            .filter(|node| node.has_tag_name("style"));
+        let css = styles.next().unwrap().text().unwrap();
+        assert!(styles.next().is_none());
+        assert_eq!(svg.matches("</style>").count(), 1);
+        assert!(!css.contains(['\0', '\u{fffe}']));
+        assert_eq!(css, default_css, "{key}={color:?}");
+    }
 }
 
 #[test]
