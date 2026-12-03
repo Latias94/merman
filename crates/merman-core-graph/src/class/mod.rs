@@ -1,6 +1,7 @@
 //! Class syntax, database replay, and canonical model construction.
 
 mod ast;
+mod budget;
 mod db;
 mod lexer;
 mod parser;
@@ -110,13 +111,17 @@ impl ClassSyntax {
             if index % 128 == 0 {
                 control.checkpoint()?;
             }
-            if let Err(message) = db.apply(action, warning_facts.as_deref_mut(), control)? {
-                return Ok(Err(ClassModelError::Db(message)));
+            match db.apply(action, warning_facts.as_deref_mut(), control) {
+                Ok(()) => {}
+                Err(budget::ReplayError::Db(message)) => {
+                    return Ok(Err(ClassModelError::Db(message)));
+                }
+                Err(budget::ReplayError::Cancelled(error)) => return Err(error),
             }
         }
 
         control.checkpoint()?;
-        Ok(Ok(db.into_semantic_model(diagram_type)))
+        Ok(Ok(db.into_semantic_model(diagram_type, control)?))
     }
 
     /// Constructs the flat actions consumed by the Class database.
