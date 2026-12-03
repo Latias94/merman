@@ -370,18 +370,118 @@ pub fn svg_path_bounds_from_d(d: &str) -> Option<SvgPathBounds> {
         }
     }
 
+    fn vec_angle(ux: f64, uy: f64, vx: f64, vy: f64) -> f64 {
+        let dot = ux * vx + uy * vy;
+        let det = ux * vy - uy * vx;
+        det.atan2(dot)
+    }
+
     fn arc_include_bounds(bounds: &mut SvgPathBounds, arc: SvgEndpointArc) {
         let [x0, y0] = arc.start;
         let [x1, y1] = arc.end;
+        let [rx0, ry0] = arc.radii;
+        let SvgEndpointArc {
+            x_axis_rotation_deg,
+            large_arc,
+            sweep,
+            ..
+        } = arc;
         bounds.include_point(x0, y0);
         bounds.include_point(x1, y1);
+
+        // Preserve the exact IEEE-754 arithmetic order for ordinary radii so
+        // downstream force-directed layout snapshots remain bit-stable; fall
+        // back to scale-normalized `to_center` for extreme or subnormal scales.
+        let standard = (|| -> Option<ArcCenter> {
+            if rx0.abs() < 1e-12 || ry0.abs() < 1e-12 {
+                return None;
+            }
+            let phi = x_axis_rotation_deg.to_radians();
+            let (cos_phi, sin_phi) = (phi.cos(), phi.sin());
+            let mut rx = rx0.abs();
+            let mut ry = ry0.abs();
+
+            let dx2 = (x0 - x1) / 2.0;
+            let dy2 = (y0 - y1) / 2.0;
+
+            let x1p = cos_phi * dx2 + sin_phi * dy2;
+            let y1p = -sin_phi * dx2 + cos_phi * dy2;
+
+            let x1p2 = x1p * x1p;
+            let y1p2 = y1p * y1p;
+
+            let lam = x1p2 / (rx * rx) + y1p2 / (ry * ry);
+            if !lam.is_finite() {
+                return None;
+            }
+            if lam > 1.0 {
+                let s = lam.sqrt();
+                rx *= s;
+                ry *= s;
+            }
+
+            let rx2 = rx * rx;
+            let ry2 = ry * ry;
+
+            let num = (rx2 * ry2) - (rx2 * y1p2) - (ry2 * x1p2);
+            let den = (rx2 * y1p2) + (ry2 * x1p2);
+            if !den.is_finite() || den.abs() < 1e-24 {
+                return None;
+            }
+            let mut sq = num / den;
+            if !sq.is_finite() {
+                return None;
+            }
+            if sq < 0.0 {
+                sq = 0.0;
+            }
+            let sign = if large_arc == sweep { -1.0 } else { 1.0 };
+            let coef = sign * sq.sqrt();
+
+            let cxp = coef * (rx * y1p) / ry;
+            let cyp = coef * (-ry * x1p) / rx;
+
+            let cx = cos_phi * cxp - sin_phi * cyp + (x0 + x1) / 2.0;
+            let cy = sin_phi * cxp + cos_phi * cyp + (y0 + y1) / 2.0;
+
+            let ux = (x1p - cxp) / rx;
+            let uy = (y1p - cyp) / ry;
+            let vx = (-x1p - cxp) / rx;
+            let vy = (-y1p - cyp) / ry;
+
+            let theta1 = vec_angle(1.0, 0.0, ux, uy);
+            let mut delta = vec_angle(ux, uy, vx, vy);
+
+            if !sweep && delta > 0.0 {
+                delta -= 2.0 * PI;
+            } else if sweep && delta < 0.0 {
+                delta += 2.0 * PI;
+            }
+
+            let start = theta1;
+            let end = theta1 + delta;
+            if ![cx, cy, rx, ry, start, end, delta]
+                .into_iter()
+                .all(f64::is_finite)
+            {
+                return None;
+            }
+            Some(ArcCenter {
+                center: [cx, cy],
+                radii: [rx, ry],
+                rotation: [cos_phi, sin_phi],
+                endpoint_angles: [start, end],
+                delta,
+            })
+        })();
+
         let Some(ArcCenter {
             center: [cx, cy],
             radii: [rx, ry],
             rotation: [cos_phi, sin_phi],
             endpoint_angles: [start, end],
             delta,
-        }) = arc.to_center()
+        }) = standard.or_else(|| arc.to_center())
         else {
             return;
         };
