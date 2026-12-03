@@ -85,6 +85,8 @@ impl LocalPreflight {
 pub(crate) struct PublicationGuards {
     #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
     protected: Vec<GuardedInput>,
+    #[cfg(all(test, feature = "rustdoc"))]
+    protected_input_checks: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
     cwd: Option<PathBuf>,
     #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
@@ -93,6 +95,27 @@ pub(crate) struct PublicationGuards {
     transaction_root: Option<Arc<DirectoryGuard>>,
     #[cfg(feature = "markdown")]
     recovered_generations: HashMap<PathBuf, RestoredTransactionTarget>,
+}
+
+#[cfg(feature = "rustdoc")]
+pub(crate) struct VerifiedTransactionPreflight<'a>(&'a PublicationGuards);
+
+#[cfg(feature = "rustdoc")]
+impl VerifiedTransactionPreflight<'_> {
+    pub(crate) fn approved_target(
+        &self,
+        requested: &Path,
+    ) -> Result<ApprovedTransactionTarget, CliError> {
+        self.0.transaction_target_from_preflight(requested)
+    }
+
+    pub(crate) fn approve_stale_artifact(
+        &self,
+        acquired: &AcquiredTransaction,
+        target: &merman_fs_tx::engine::RelativeTarget,
+    ) -> Result<ApprovedTransactionTarget, CliError> {
+        acquired.stale_artifact_from_preflight(self.0, target)
+    }
 }
 
 #[cfg(feature = "markdown")]
@@ -136,6 +159,8 @@ impl PublicationGuards {
         Self {
             #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
             protected: Vec::new(),
+            #[cfg(all(test, feature = "rustdoc"))]
+            protected_input_checks: Arc::default(),
             #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
             cwd: cwd.map(Path::to_path_buf),
             #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
@@ -184,6 +209,9 @@ impl PublicationGuards {
     #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
     pub(crate) fn verify(&self) -> Result<(), CliError> {
         for input in &self.protected {
+            #[cfg(all(test, feature = "rustdoc"))]
+            self.protected_input_checks
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let identity = same_file::Handle::from_path(&input.absolute).map_err(|source| {
                 CliError::file(FileOperation::VerifyPublication, &input.requested, source)
             })?;
@@ -199,6 +227,12 @@ impl PublicationGuards {
             }
         }
         Ok(())
+    }
+
+    #[cfg(all(test, feature = "rustdoc"))]
+    pub(crate) fn protected_input_checks(&self) -> usize {
+        self.protected_input_checks
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
@@ -310,6 +344,23 @@ impl PublicationGuards {
         &self,
         requested: &Path,
     ) -> Result<ApprovedTransactionTarget, CliError> {
+        self.verify()?;
+        self.transaction_target_from_preflight(requested)
+    }
+
+    #[cfg(feature = "rustdoc")]
+    pub(crate) fn verify_transaction_preflight(
+        &self,
+    ) -> Result<VerifiedTransactionPreflight<'_>, CliError> {
+        self.verify()?;
+        Ok(VerifiedTransactionPreflight(self))
+    }
+
+    #[cfg(feature = "markdown")]
+    fn transaction_target_from_preflight(
+        &self,
+        requested: &Path,
+    ) -> Result<ApprovedTransactionTarget, CliError> {
         let lexical = lexical_absolute(requested, self.working_directory()?);
         let file_name = lexical.file_name().ok_or_else(|| {
             CliError::InvalidOutput(format!(
@@ -331,7 +382,6 @@ impl PublicationGuards {
                     safe_path(requested)
                 ))
             })?;
-        self.verify()?;
         scope.parent.verify_anchor()?;
         let path = scope.parent.expected.join(file_name);
         let generation = self
@@ -1757,8 +1807,33 @@ fn preflight_numbered_namespace(
         let candidate = namespace.path(index);
         let candidate_absolute = anchored_absolute(&candidate, cwd);
         match std::fs::symlink_metadata(&candidate_absolute) {
-            Ok(_) => {
+            Ok(candidate_metadata) => {
                 if candidate.file_name() != Some(entry.file_name().as_ref()) {
+                    let entry_type = match entry.file_type() {
+                        Ok(file_type) => file_type,
+                        Err(source) if source.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(source) => {
+                            return Err(CliError::file(
+                                FileOperation::Inspect,
+                                entry.path(),
+                                source,
+                            ));
+                        }
+                    };
+                    if entry_type.is_symlink() {
+                        if candidate_metadata.file_type().is_symlink() {
+                            // On case-insensitive or normalizing filesystems, a differently cased
+                            // symlink can still resolve through `candidate`. Let
+                            // `preflight_file_target` reject `candidate` cleanly without following
+                            // any symlink via `same_file`.
+                            preflight_file_target(&candidate, cwd, inputs, MissingParent::Reject)?;
+                        }
+                        continue;
+                    }
+                    if candidate_metadata.file_type().is_symlink() {
+                        preflight_file_target(&candidate, cwd, inputs, MissingParent::Reject)?;
+                        continue;
+                    }
                     match same_file::is_same_file(&candidate_absolute, entry.path()) {
                         Ok(true) => {
                             return Err(CliError::InvalidOutput(format!(
@@ -1768,6 +1843,7 @@ fn preflight_numbered_namespace(
                             )));
                         }
                         Ok(false) => continue,
+                        Err(source) if source.kind() == std::io::ErrorKind::NotFound => continue,
                         Err(source) => {
                             return Err(CliError::file(
                                 FileOperation::InspectIdentity,
@@ -1778,9 +1854,11 @@ fn preflight_numbered_namespace(
                     }
                 }
                 let target = preflight_file_target(&candidate, cwd, inputs, MissingParent::Reject)?;
-                let identity = target.identity.expect(
-                    "an entry returned by read_dir and inspected successfully has an identity",
-                );
+                let Some(identity) = target.identity else {
+                    // The entry vanished concurrently between `read_dir`/`symlink_metadata` and
+                    // `preflight_file_target`; treat it as absent instead of panicking.
+                    continue;
+                };
                 let file_name = entry.file_name();
                 if existing.insert(file_name.clone(), identity).is_some() {
                     return Err(CliError::InvalidOutput(format!(
@@ -2080,6 +2158,16 @@ impl AcquiredTransaction {
         target: &merman_fs_tx::engine::RelativeTarget,
     ) -> Result<ApprovedTransactionTarget, CliError> {
         publications.verify()?;
+        let approved = self.stale_artifact_from_preflight(publications, target)?;
+        publications.verify()?;
+        Ok(approved)
+    }
+
+    fn stale_artifact_from_preflight(
+        &self,
+        publications: &PublicationGuards,
+        target: &merman_fs_tx::engine::RelativeTarget,
+    ) -> Result<ApprovedTransactionTarget, CliError> {
         let root_guard = publications.transaction_root.as_ref().ok_or_else(|| {
             CliError::InvalidOutput(
                 "managed cleanup has no transaction root approved by local preflight".to_string(),
@@ -2123,7 +2211,6 @@ impl AcquiredTransaction {
                 )));
             }
         }
-        publications.verify()?;
         let file_name = requested.file_name().ok_or_else(|| {
             CliError::InvalidOutput(format!(
                 "generation-owned stale artifact {} must name a file",
@@ -2429,6 +2516,77 @@ mod tests {
 
         assert_eq!(guard.existing.len(), 1);
         assert!(guard.existing.contains_key(OsStr::new("out-1.svg")));
+    }
+
+    #[cfg(all(feature = "markdown", unix))]
+    #[test]
+    fn numbered_namespace_preflight_ignores_unrelated_dangling_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("out.svg");
+        let expected = directory.path().join("out-1.svg");
+        std::fs::write(&expected, b"old numbered output").unwrap();
+        symlink(
+            directory.path().join("missing-target.txt"),
+            directory.path().join("other-1.txt"),
+        )
+        .unwrap();
+        let namespace = crate::markdown::NumberedOutputNamespace::new(
+            &target,
+            crate::cli::RenderFormat::Svg,
+            None,
+        );
+        let control = merman::OperationControl::new();
+
+        let guard = preflight_numbered_namespace(
+            &namespace,
+            directory.path(),
+            &[],
+            MissingParent::Reject,
+            &control,
+        )
+        .unwrap();
+
+        assert_eq!(guard.existing.len(), 1);
+        assert!(guard.existing.contains_key(OsStr::new("out-1.svg")));
+    }
+
+    #[cfg(all(feature = "markdown", unix))]
+    #[test]
+    fn numbered_namespace_preflight_rejects_dangling_symlink_target_even_with_unrelated_sibling() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("out.svg");
+        symlink(
+            directory.path().join("missing-target.svg"),
+            directory.path().join("out-1.svg"),
+        )
+        .unwrap();
+        std::fs::write(directory.path().join("other-1.txt"), b"unrelated").unwrap();
+        let namespace = crate::markdown::NumberedOutputNamespace::new(
+            &target,
+            crate::cli::RenderFormat::Svg,
+            None,
+        );
+        let control = merman::OperationControl::new();
+
+        let error = match preflight_numbered_namespace(
+            &namespace,
+            directory.path(),
+            &[],
+            MissingParent::Reject,
+            &control,
+        ) {
+            Ok(_) => panic!("dangling symlink target unexpectedly passed preflight"),
+            Err(error) => error,
+        };
+
+        assert!(
+            matches!(error, CliError::InvalidOutput(ref message) if message.contains("is a symlink")),
+            "expected symlink rejection, got {error:?}"
+        );
     }
 
     #[cfg(feature = "markdown")]

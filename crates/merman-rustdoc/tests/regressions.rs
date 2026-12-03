@@ -118,6 +118,95 @@ pub mod example {
     assert!(diagram.contains("<svg"));
 }
 
+#[test]
+fn unspaced_doc_intro_preserves_four_space_code_blocks() {
+    let temp = TempDir::new().expect("create unique test directory");
+    let output = rustdoc(
+        temp.path(),
+        r#"
+#[merman_rustdoc::merman]
+///Summary
+///
+///    ```mermaid
+///    flowchart TD
+///    EXAMPLE-->B
+///    ```
+///
+///    let x = 1;
+///    include_mmd!("missing-example.mmd")
+pub fn indented_examples() {}
+"#,
+    );
+    assert_success(&output);
+
+    let html = read_page(temp.path(), "fn.indented_examples.html");
+    assert!(!html.contains("data-merman-rustdoc=\"true\""));
+    assert_eq!(
+        preformatted_text(&html, "EXAMPLE").trim(),
+        "```mermaid\nflowchart TD\nEXAMPLE-->B\n```\n\nlet x = 1;\ninclude_mmd!(\"missing-example.mmd\")"
+    );
+}
+
+#[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
+#[test]
+fn doc_alias_preserves_indentation_and_fence_continuity() {
+    let temp = TempDir::new().expect("create unique test directory");
+    let output = rustdoc(
+        temp.path(),
+        r#"
+#[merman_rustdoc::merman]
+#[doc(alias = "indented")]
+///     ```mermaid
+///     flowchart TD
+///     A-->B
+///     ```
+pub fn with_indentation() {}
+
+#[merman_rustdoc::merman]
+/// ```mermaid
+#[doc(alias = "interleaved")]
+/// flowchart TD
+/// A-->B
+/// ```
+pub fn with_interleaved_metadata() {}
+"#,
+    );
+    assert_success(&output);
+
+    for page in [
+        "fn.with_indentation.html",
+        "fn.with_interleaved_metadata.html",
+    ] {
+        assert_eq!(
+            diagram_svgs(&read_page(temp.path(), page)).len(),
+            2,
+            "{page}"
+        );
+    }
+}
+
+#[test]
+fn doc_hidden_does_not_disable_indented_fence_processing() {
+    let temp = TempDir::new().expect("create unique test directory");
+    let output = rustdoc(
+        temp.path(),
+        r#"
+#[merman_rustdoc::merman]
+#[doc(hidden)]
+///     ```mermaid
+///     invalid mermaid input
+///     ```
+pub fn hidden_with_indentation() {}
+"#,
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("Mermaid block at doc line 1, column 1"),
+        "{stderr}"
+    );
+}
+
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
 #[test]
 fn rustdoc_preserves_markdown_and_scopes_diagrams_to_their_embedding() {
@@ -593,7 +682,6 @@ pub mod nested {
     assert_eq!(diagram_svgs(&nested).len(), 2);
 }
 
-#[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
 fn preformatted_text(html: &str, marker: &str) -> String {
     let example = html
         .split("<pre")
@@ -924,7 +1012,6 @@ pub fn math_diagram() {}
     }
 }
 
-#[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
 fn read_page(temp: &Path, relative: &str) -> String {
     let path = temp.join("doc/merman_regressions").join(relative);
     fs::read_to_string(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()))
