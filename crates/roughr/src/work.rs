@@ -33,6 +33,15 @@ impl WorkControl for UnlimitedWork {
     }
 }
 
+pub(crate) struct WorkBudget(pub(crate) usize);
+
+impl WorkControl for WorkBudget {
+    fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        self.0 = self.0.checked_sub(units).ok_or(WorkError::Interrupted)?;
+        Ok(())
+    }
+}
+
 pub(crate) fn finite<F: num_traits::Float>(values: &[F]) -> Result<(), WorkError> {
     if values.iter().all(|value| value.is_finite()) {
         Ok(())
@@ -108,10 +117,12 @@ pub(crate) fn sort_by<T: Clone>(
 mod tests {
     use super::*;
     use crate::core::{
-        FillStyle, Options, OptionsBuilder, RoughJsSeed, RoughMathRandom, RoughRandomness,
+        FillStyle, OpSetType, Options, OptionsBuilder, RoughJsSeed, RoughMathRandom,
+        RoughRandomness,
     };
     use crate::generator::Generator;
-    use crate::Point2D;
+    use crate::renderer::{self, ArcParams, ArcRenderParams};
+    use euclid::default::Point2D;
 
     struct Counter {
         maximum: usize,
@@ -346,6 +357,336 @@ mod tests {
             crate::renderer::line_with_control(0.0, 0.0, f64::NAN, 0.0, &mut options, &mut counter),
             Err(WorkError::InvalidGeometry)
         ));
+    }
+
+    #[test]
+    fn invalid_dash_and_zigzag_periods_produce_empty_fills_or_geometry_errors() {
+        let generator = Generator::default();
+        for style in [FillStyle::Dashed, FillStyle::ZigZagLine] {
+            for value in [0.0, f32::INFINITY, f32::NAN, f32::MAX, 1e-20] {
+                let mut options = options(1.0, style);
+                options.dash_offset = Some(value);
+                options.dash_gap = Some(value);
+                options.zigzag_offset = Some(value);
+                let options = Some(options);
+                let fallback = generator.rectangle::<f32>(0.0, 0.0, 100.0, 100.0, &options);
+                assert_eq!(fallback.sets.len(), 2);
+                assert_eq!(fallback.sets[0].op_set_type, OpSetType::FillSketch);
+                assert!(
+                    fallback.sets[0].ops.is_empty(),
+                    "style={style}, value={value}"
+                );
+                assert!(!fallback.sets[1].ops.is_empty());
+
+                let controlled = generator.rectangle_with_control::<f32>(
+                    0.0,
+                    0.0,
+                    100.0,
+                    100.0,
+                    &options,
+                    &mut Counter::new(10_000),
+                );
+                assert!(
+                    matches!(controlled, Err(WorkError::InvalidGeometry)),
+                    "style={style}, value={value}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn positive_dash_and_zigzag_periods_keep_repeat_counts_and_random_streams() {
+        let generator = Generator::default();
+        for (style, expected_ops) in [(FillStyle::Dashed, 100), (FillStyle::ZigZagLine, 320)] {
+            let mut options = options(1.0, style);
+            options.hachure_angle = Some(-90.0);
+            options.hachure_gap = Some(20.0);
+            options.dash_offset = Some(10.0);
+            options.dash_gap = Some(10.0);
+            options.zigzag_offset = Some(5.0);
+            let mut expected_randomness = options.clone();
+            let options = Some(options);
+
+            let mut legacy = generator.rectangle::<f64>(0.0, 0.0, 100.0, 100.0, &options);
+            let mut counter = Counter::new(10_000);
+            let mut controlled = generator
+                .rectangle_with_control::<f64>(0.0, 0.0, 100.0, 100.0, &options, &mut counter)
+                .unwrap();
+
+            assert_eq!(legacy.sets[0].ops.len(), expected_ops);
+            assert_eq!(controlled.sets, legacy.sets);
+            for _ in 0..(4 + expected_ops / 4) {
+                crate::renderer::line(0.0_f64, 0.0, 10.0, 0.0, &mut expected_randomness);
+            }
+            let next = expected_randomness.random();
+            assert_eq!(legacy.options.random(), next);
+            assert_eq!(controlled.options.random(), next);
+        }
+    }
+
+    #[test]
+    fn arc_sampling_rejects_oversized_or_invalid_step_counts() {
+        let arc = quarter_arc(0.0_f64, 100.0);
+        let render = ArcRenderParams {
+            arc,
+            rough_closure: true,
+        };
+        for steps in [1e12, 0.0, f32::NAN] {
+            let mut options = options(1.0, FillStyle::Hachure);
+            options.roughness = Some(0.0);
+            options.curve_step_count = Some(steps);
+            let drawable = Generator::default().arc(arc, &Some(options.clone()));
+            assert_eq!(drawable.sets.len(), 2);
+            assert!(
+                drawable.sets.iter().all(|set| set.ops.is_empty()),
+                "steps={steps}"
+            );
+
+            let mut counter = Counter::new(usize::MAX);
+            assert_eq!(
+                renderer::arc_with_control(render, &mut options, &mut counter),
+                Err(WorkError::InvalidGeometry)
+            );
+            assert_eq!(
+                renderer::pattern_fill_arc_with_control(arc, &mut options, &mut counter),
+                Err(WorkError::InvalidGeometry)
+            );
+            assert_eq!(counter.used, 0);
+        }
+    }
+
+    #[test]
+    fn arc_sampling_charges_estimated_points_before_sampling() {
+        let arc = quarter_arc(0.0_f64, 100.0);
+        let render = ArcRenderParams {
+            arc,
+            rough_closure: true,
+        };
+        let mut options = options(1.0, FillStyle::Hachure);
+        options.roughness = Some(0.0);
+        let mut counter = Counter::new(4);
+        assert_eq!(
+            renderer::arc_with_control(render, &mut options, &mut counter),
+            Err(WorkError::Interrupted)
+        );
+        assert_eq!(
+            renderer::pattern_fill_arc_with_control(arc, &mut options, &mut counter),
+            Err(WorkError::Interrupted)
+        );
+        assert_eq!(counter.used, 0);
+        assert_eq!(counter.rejected, 2);
+    }
+
+    fn quarter_arc<F: num_traits::Float + num_traits::FloatConst>(
+        x: F,
+        diameter: F,
+    ) -> ArcParams<F> {
+        ArcParams {
+            x,
+            y: F::zero(),
+            width: diameter,
+            height: diameter,
+            start: F::zero(),
+            stop: F::FRAC_PI_2(),
+            closed: true,
+        }
+    }
+
+    fn assert_invalid_hachure_arc<
+        F: num_traits::Float + num_traits::FromPrimitive + euclid::Trig,
+    >(
+        arc: ArcParams<F>,
+    ) {
+        let mut options = options(1.0, FillStyle::Hachure);
+        options.roughness = Some(0.0);
+        let drawable = Generator::default().arc(arc, &Some(options.clone()));
+        assert_eq!(drawable.sets.len(), 2);
+        assert_eq!(drawable.sets[0].op_set_type, OpSetType::FillSketch);
+        assert!(drawable.sets.iter().all(|set| set.ops.is_empty()));
+
+        let mut counter = Counter::new(10_000);
+        let render = ArcRenderParams {
+            arc,
+            rough_closure: true,
+        };
+        assert!(matches!(
+            renderer::arc_with_control(render, &mut options, &mut counter),
+            Err(WorkError::InvalidGeometry)
+        ));
+        assert!(matches!(
+            renderer::pattern_fill_arc_with_control(arc, &mut options, &mut counter),
+            Err(WorkError::InvalidGeometry)
+        ));
+    }
+
+    #[test]
+    fn hachure_arc_rejects_nonfinite_centers_radii_and_vertices() {
+        assert_invalid_hachure_arc(quarter_arc(f32::NAN, 100.0));
+        assert_invalid_hachure_arc(quarter_arc(f64::NAN, 100.0));
+        assert_invalid_hachure_arc(quarter_arc(0.0_f64, f64::INFINITY));
+        assert_invalid_hachure_arc(quarter_arc(f32::MAX, f32::MAX));
+    }
+
+    fn assert_invalid_arc_fill<F: num_traits::Float + num_traits::FromPrimitive + euclid::Trig>(
+        arc: ArcParams<F>,
+        mut options: Options,
+    ) {
+        let drawable = Generator::default().arc(arc, &Some(options.clone()));
+        assert_eq!(drawable.sets[0].op_set_type, OpSetType::FillSketch);
+        assert!(drawable.sets[0].ops.is_empty());
+        assert!(!drawable.sets[1].ops.is_empty());
+
+        let fill =
+            renderer::pattern_fill_arc_with_control(arc, &mut options, &mut Counter::new(100_000));
+        assert!(matches!(fill, Err(WorkError::InvalidGeometry)));
+    }
+
+    #[test]
+    fn zigzag_arc_rejects_scanlines_that_cannot_advance() {
+        let mut options = options(1.0, FillStyle::ZigZag);
+        options.roughness = Some(0.0);
+        options.hachure_angle = Some(-90.0);
+        options.hachure_gap = Some(1.0);
+        let arc_f32 = ArcParams {
+            y: (1_u32 << 28) as f32,
+            ..quarter_arc(0.0_f32, 256.0)
+        };
+        let arc_f64 = ArcParams {
+            y: (1_u64 << 56) as f64,
+            ..quarter_arc(0.0_f64, 256.0)
+        };
+        assert_invalid_arc_fill(arc_f32, options.clone());
+        assert_invalid_arc_fill(arc_f64, options);
+    }
+
+    #[test]
+    fn dotted_arc_rejects_nan_fill_weight() {
+        let mut options = options(1.0, FillStyle::Dots);
+        options.roughness = Some(0.0);
+        options.fill_weight = Some(f32::NAN);
+        assert_invalid_arc_fill(quarter_arc(0.0_f32, 256.0), options.clone());
+        assert_invalid_arc_fill(quarter_arc(0.0_f64, 256.0), options);
+    }
+
+    #[test]
+    fn pattern_arc_limits_infallible_scanline_work() {
+        let mut options = options(1.0, FillStyle::Hachure);
+        options.roughness = Some(0.0);
+        options.hachure_angle = Some(-90.0);
+        options.hachure_gap = Some(0.1);
+        let arc = quarter_arc(0.0_f64, 200_000.0);
+        let drawable = Generator::default().arc(arc, &Some(options.clone()));
+        assert_eq!(drawable.sets[0].op_set_type, OpSetType::FillSketch);
+        assert!(drawable.sets[0].ops.is_empty());
+        assert!(!drawable.sets[1].ops.is_empty());
+
+        let fill =
+            renderer::pattern_fill_arc_with_control(arc, &mut options, &mut Counter::new(1_000));
+        assert_eq!(fill, Err(WorkError::Interrupted));
+    }
+
+    #[test]
+    fn controlled_arc_fills_all_pattern_styles() {
+        let arc = quarter_arc(0.0_f64, 60.0);
+        for style in [
+            FillStyle::Hachure,
+            FillStyle::CrossHatch,
+            FillStyle::Dots,
+            FillStyle::Dashed,
+            FillStyle::ZigZag,
+            FillStyle::ZigZagLine,
+        ] {
+            let mut options = options(1.0, style);
+            let mut legacy_options = options.clone();
+            let fill = renderer::pattern_fill_arc_with_control(
+                arc,
+                &mut options,
+                &mut Counter::new(100_000),
+            )
+            .unwrap();
+            let legacy = renderer::pattern_fill_arc(
+                arc.x,
+                arc.y,
+                arc.width,
+                arc.height,
+                arc.start,
+                arc.stop,
+                &mut legacy_options,
+            );
+            assert_eq!(fill.op_set_type, OpSetType::FillSketch);
+            assert!(!fill.ops.is_empty(), "style={style}");
+            assert_eq!(fill, legacy);
+            assert_eq!(options.random(), legacy_options.random());
+        }
+    }
+
+    #[test]
+    fn zigzag_line_rejects_nan_gap_in_both_controlled_entrypoints() {
+        let mut options = options(1.0, FillStyle::ZigZagLine);
+        options.hachure_gap = Some(f32::NAN);
+        let mut polygons = vec![rectangle_points()];
+        assert!(matches!(
+            renderer::hachure_fill_polygons_with_control(
+                &mut polygons,
+                &mut options,
+                &mut Counter::new(10_000)
+            ),
+            Err(WorkError::InvalidGeometry)
+        ));
+        assert!(matches!(
+            Generator::default().rectangle_with_control(
+                0.0_f64,
+                0.0,
+                100.0,
+                100.0,
+                &Some(options),
+                &mut Counter::new(10_000)
+            ),
+            Err(WorkError::InvalidGeometry)
+        ));
+    }
+
+    #[test]
+    fn zigzag_line_retry_keeps_the_configured_gap() {
+        let mut options = options(1.0, FillStyle::ZigZagLine);
+        options.hachure_gap = Some(20.0);
+        options.zigzag_offset = Some(5.0);
+        let mut polygons = vec![rectangle_points()];
+        let mut fresh_options = options.clone();
+
+        let interrupted = renderer::hachure_fill_polygons_with_control(
+            &mut polygons,
+            &mut options,
+            &mut Counter::new(0),
+        );
+        assert_eq!(interrupted, Err(WorkError::Interrupted));
+        assert_eq!(options.hachure_gap, Some(20.0));
+
+        let retried = renderer::hachure_fill_polygons_with_control(
+            &mut polygons,
+            &mut options,
+            &mut Counter::new(10_000),
+        )
+        .unwrap();
+        let fresh = renderer::hachure_fill_polygons_with_control(
+            &mut [rectangle_points()],
+            &mut fresh_options,
+            &mut Counter::new(10_000),
+        )
+        .unwrap();
+        assert!(!retried.ops.is_empty());
+        assert_eq!(retried, fresh);
+        assert_eq!(options.hachure_gap, Some(20.0));
+        assert_eq!(options.random(), fresh_options.random());
+    }
+
+    fn rectangle_points() -> Vec<Point2D<f64>> {
+        vec![
+            Point2D::new(0.0, 0.0),
+            Point2D::new(100.0, 0.0),
+            Point2D::new(100.0, 100.0),
+            Point2D::new(0.0, 100.0),
+        ]
     }
 
     #[test]

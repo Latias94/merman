@@ -396,9 +396,10 @@ fn relative_manifest(root: &Path, path: &Path) -> Result<String, String> {
 
 pub(super) fn load_workspace_packages(
     root: &Path,
+    cargo: &str,
     locked: bool,
 ) -> Result<Vec<CargoPackage>, String> {
-    let mut command = Command::new("cargo");
+    let mut command = Command::new(cargo);
     command.args(["metadata", "--no-deps", "--format-version", "1"]);
     if locked {
         command.arg("--locked");
@@ -406,10 +407,10 @@ pub(super) fn load_workspace_packages(
     let output = command
         .current_dir(root)
         .output()
-        .map_err(|error| format!("cannot execute `cargo metadata`: {error}"))?;
+        .map_err(|error| format!("cannot execute `{cargo} metadata`: {error}"))?;
     if !output.status.success() {
         return Err(format!(
-            "`cargo metadata` failed: {}",
+            "`{cargo} metadata` failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
@@ -437,7 +438,7 @@ impl ValidationContext {
         let capability = super::capability_surface::load_capability_contract_catalog(&root)
             .map_err(|error| format!("capability authority: {error}"))?;
         let mut packages = BTreeMap::new();
-        for package in load_workspace_packages(&root, locked)? {
+        for package in load_workspace_packages(&root, "cargo", locked)? {
             let manifest = relative_manifest(&root, &package.manifest_path)?;
             packages.insert((package.name.clone(), manifest), package);
         }

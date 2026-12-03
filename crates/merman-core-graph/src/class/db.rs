@@ -1,4 +1,5 @@
 use super::ast::{Action, RelationData};
+use super::budget::{ReplayBudget, ReplayCost, ReplayError, checkpoint_items};
 use indexmap::IndexMap;
 use merman_markup::{
     sanitize::{sanitize_text, sanitize_text_controlled},
@@ -199,7 +200,7 @@ struct ClassNode {
     members: Vec<ClassMember>,
     annotations: Vec<String>,
     styles: Vec<String>,
-    parent: Option<String>,
+    parent: Option<usize>,
     link: Option<String>,
     link_target: Option<String>,
     tooltip: Option<String>,
@@ -210,33 +211,61 @@ struct ClassNode {
 }
 
 impl ClassNode {
-    fn into_typed(self) -> class_typed::ClassNode {
-        class_typed::ClassNode {
+    fn add_member(&mut self, member: &str, config: &MermaidConfig) -> Result<(), String> {
+        let member = member.trim_matches(is_ecmascript_whitespace);
+        if member.is_empty() {
+            return Ok(());
+        }
+        if member.starts_with("<<") && member.ends_with(">>") {
+            self.annotations.push(sanitize_text(
+                member.trim_start_matches("<<").trim_end_matches(">>"),
+                config,
+            ));
+            return Ok(());
+        }
+        let types = GenericTypesPlan::new(member);
+        let closing_paren = types.outside_closed_groups().find_map(|range| {
+            member[range.clone()]
+                .find(')')
+                .map(|offset| range.start + offset)
+        });
+        if closing_paren.is_some_and(|index| index > 0) {
+            self.methods
+                .push(ClassMember::new(member, "method", config)?);
+        } else {
+            self.members
+                .push(ClassMember::new(member, "attribute", config)?);
+        }
+        Ok(())
+    }
+
+    fn into_typed(
+        self,
+        parent: Option<String>,
+        control: &OperationControl,
+    ) -> OperationControlResult<class_typed::ClassNode> {
+        Ok(class_typed::ClassNode {
             id: self.id,
             type_param: self.type_param,
             label: self.label,
             text: self.text,
             css_classes: self.css_classes,
-            methods: self
-                .methods
-                .into_iter()
-                .map(ClassMember::into_typed)
-                .collect(),
-            members: self
-                .members
-                .into_iter()
-                .map(ClassMember::into_typed)
-                .collect(),
+            methods: collect_controlled(self.methods.into_iter(), control, |member| {
+                Ok(member.into_typed())
+            })?,
+            members: collect_controlled(self.members.into_iter(), control, |member| {
+                Ok(member.into_typed())
+            })?,
             annotations: self.annotations,
             styles: self.styles,
-            parent: self.parent,
+            parent,
             link: self.link,
             link_target: self.link_target,
             tooltip: self.tooltip,
             have_callback: self.have_callback,
             callback: self.callback,
             callback_effective: self.callback_effective,
-        }
+        })
     }
 }
 
@@ -322,7 +351,7 @@ struct ExplicitCssAssignment {
     style_event_ordinal: usize,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct PaintClassDefinition {
     styles: Vec<String>,
     style_event_ordinal: usize,
@@ -344,7 +373,8 @@ pub(super) struct ClassDb<'a> {
     notes: Vec<ClassNote>,
     interfaces: Vec<Interface>,
     namespaces: IndexMap<String, Namespace>,
-    namespace_stack: Vec<String>,
+    namespace_stack: Vec<(String, usize)>,
+    budget: ReplayBudget,
     style_classes: IndexMap<String, StyleClass>,
     style_precedence_facts: StylePrecedenceObservations,
     explicit_css_assignments: BTreeMap<String, ExplicitCssAssignment>,
@@ -366,6 +396,7 @@ impl<'a> ClassDb<'a> {
             interfaces: Vec::new(),
             namespaces: IndexMap::new(),
             namespace_stack: Vec::new(),
+            budget: ReplayBudget::default(),
             style_classes: IndexMap::new(),
             style_precedence_facts: StylePrecedenceObservations::default(),
             explicit_css_assignments: BTreeMap::new(),
@@ -399,23 +430,30 @@ impl<'a> ClassDb<'a> {
 
     fn add_class_with_origin(&mut self, id: &str, relation_endpoint_facade_candidate: bool) {
         let (class_name, type_param) = self.split_class_name_and_type(id);
-        if let Some(class) = self.classes.get_mut(&class_name) {
-            if !relation_endpoint_facade_candidate {
-                class.relation_endpoint_facade_candidate = false;
-            }
-            return;
-        }
-        let text = if type_param.is_empty() {
-            class_name.clone()
-        } else {
-            format!("{class_name}&lt;{}&gt;", escape_type_angles(&type_param))
-        };
-        self.classes.insert(
-            class_name.clone(),
+        Self::ensure_class(
+            &mut self.classes,
+            class_name,
+            type_param,
+            relation_endpoint_facade_candidate,
+        );
+    }
+
+    fn ensure_class(
+        classes: &mut IndexMap<String, ClassNode>,
+        class_name: String,
+        type_param: String,
+        relation_endpoint_facade_candidate: bool,
+    ) -> &mut ClassNode {
+        let class = classes.entry(class_name).or_insert_with_key(|id| {
+            let text = if type_param.is_empty() {
+                id.clone()
+            } else {
+                format!("{id}&lt;{}&gt;", escape_type_angles(&type_param))
+            };
             ClassNode {
-                id: class_name.clone(),
-                type_param: type_param.clone(),
-                label: class_name.clone(),
+                id: id.clone(),
+                type_param,
+                label: id.clone(),
                 text,
                 css_classes: "default".to_string(),
                 methods: Vec::new(),
@@ -430,8 +468,10 @@ impl<'a> ClassDb<'a> {
                 callback: None,
                 callback_effective: false,
                 relation_endpoint_facade_candidate,
-            },
-        );
+            }
+        });
+        class.relation_endpoint_facade_candidate &= relation_endpoint_facade_candidate;
+        class
     }
 
     fn add_class(&mut self, id: &str) {
@@ -464,46 +504,20 @@ impl<'a> ClassDb<'a> {
         sanitize_text(t.trim_matches(is_ecmascript_whitespace), self.config)
     }
 
-    fn add_member(&mut self, class_name: &str, member: &str) -> Result<(), String> {
-        self.add_class(class_name);
-        let (class_name, _) = self.split_class_name_and_type(class_name);
-        let Some(c) = self.classes.get_mut(&class_name) else {
-            return Ok(());
-        };
-
-        let member_string = member.trim_matches(is_ecmascript_whitespace);
-        if member_string.is_empty() {
-            return Ok(());
-        }
-        if member_string.starts_with("<<") && member_string.ends_with(">>") {
-            c.annotations.push(sanitize_text(
-                member_string
-                    .trim_start_matches("<<")
-                    .trim_end_matches(">>"),
-                self.config,
-            ));
-            return Ok(());
-        }
-        let types = GenericTypesPlan::new(member_string);
-        let closing_paren = types.outside_closed_groups().find_map(|range| {
-            member_string[range.clone()]
-                .find(')')
-                .map(|offset| range.start + offset)
-        });
-        if closing_paren.is_some_and(|index| index > 0) {
-            c.methods
-                .push(ClassMember::new(member_string, "method", self.config)?);
-            return Ok(());
-        }
-        c.members
-            .push(ClassMember::new(member_string, "attribute", self.config)?);
-        Ok(())
-    }
-
-    fn add_members(&mut self, class_name: &str, mut members: Vec<String>) -> Result<(), String> {
-        members.reverse();
-        for m in members {
-            self.add_member(class_name, &m)?;
+    fn add_members(
+        &mut self,
+        id: &str,
+        members: impl ExactSizeIterator<Item = String>,
+        control: &OperationControl,
+    ) -> Result<(), ReplayError> {
+        if members.len() != 0 {
+            let config = self.config;
+            let (class_name, type_param) = self.split_class_name_and_type(id);
+            let class = Self::ensure_class(&mut self.classes, class_name, type_param, false);
+            for (index, member) in members.enumerate() {
+                checkpoint_items(index, control)?;
+                class.add_member(&member, config).map_err(ReplayError::Db)?;
+            }
         }
         Ok(())
     }
@@ -516,54 +530,87 @@ impl<'a> ClassDb<'a> {
         }
     }
 
-    fn set_css_class(&mut self, ids: &str, css_class: &str, style_event_ordinal: Option<usize>) {
-        let prior_definition = style_event_ordinal
-            .and_then(|_| self.paint_class_definitions.get(css_class))
-            .cloned();
+    fn interaction_class_name(&self, id: &str, numeric_prefix: bool) -> String {
+        if numeric_prefix && id.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+            self.split_class_name_and_type(&format!("{MERMAID_DOM_ID_PREFIX}{id}"))
+                .0
+        } else {
+            self.split_class_name_and_type(id).0
+        }
+    }
+
+    fn set_css_class(
+        &mut self,
+        ids: &str,
+        css_class: &str,
+        style_event_ordinal: Option<usize>,
+        control: &OperationControl,
+    ) -> Result<(), ReplayError> {
+        let prior_definition = self.paint_class_definitions.get(css_class);
+        let mut cost = ReplayCost::default();
+        cost.record(css_class.len().saturating_add(1));
         // Mermaid preserves whitespace inside each quoted cssClass target.
-        for id in ids.split(',') {
+        for (index, id) in ids.split(',').enumerate() {
+            checkpoint_items(index, control)?;
             if id.is_empty() {
                 continue;
             }
-            let (class_name, _) = if id.as_bytes().first().is_some_and(u8::is_ascii_digit) {
-                self.split_class_name_and_type(&format!("{MERMAID_DOM_ID_PREFIX}{id}"))
-            } else {
-                self.split_class_name_and_type(id)
-            };
+            let class_name = self.interaction_class_name(id, true);
             if let Some(c) = self.classes.get_mut(&class_name) {
+                self.budget.admit_style(cost)?;
                 c.relation_endpoint_facade_candidate = false;
-                let is_first_explicit_assignment = style_event_ordinal.is_some()
-                    && !class_list_contains(&c.css_classes, css_class);
-                if let Some(style_event_ordinal) =
-                    style_event_ordinal.filter(|_| is_first_explicit_assignment)
+                if let Some(style_event_ordinal) = style_event_ordinal
+                    && (!self.explicit_css_assignments.contains_key(css_class)
+                        || (prior_definition.is_some()
+                            && self
+                                .style_precedence_facts
+                                .definition_before_assignment_no_backfill
+                                .is_none()))
                 {
-                    if let Some(definition) = prior_definition.as_ref()
-                        && self
-                            .style_precedence_facts
-                            .definition_before_assignment_no_backfill
-                            .is_none()
-                    {
-                        self.style_precedence_facts
-                            .definition_before_assignment_no_backfill =
-                            Some(class_typed::ClassStylePrecedenceWitness::new(
-                                css_class.to_string(),
-                                class_name.clone(),
-                                definition.styles.clone(),
-                                definition.style_event_ordinal,
-                                style_event_ordinal,
-                            ));
+                    self.budget.scan_style(c.css_classes.len())?;
+                    if !class_list_contains(&c.css_classes, css_class) {
+                        if let Some(definition) = prior_definition
+                            && self
+                                .style_precedence_facts
+                                .definition_before_assignment_no_backfill
+                                .is_none()
+                        {
+                            let styles = clone_styles(
+                                &definition.styles,
+                                ReplayCost::strings([css_class, &class_name]),
+                                &mut self.budget,
+                                control,
+                            )?;
+                            self.style_precedence_facts
+                                .definition_before_assignment_no_backfill =
+                                Some(class_typed::ClassStylePrecedenceWitness::new(
+                                    css_class.to_string(),
+                                    class_name.clone(),
+                                    styles,
+                                    definition.style_event_ordinal,
+                                    style_event_ordinal,
+                                ));
+                        }
+                        if !self.explicit_css_assignments.contains_key(css_class) {
+                            let mut assignment_cost = ReplayCost::default();
+                            assignment_cost.record(css_class.len());
+                            assignment_cost.record(class_name.len());
+                            self.budget.admit_style(assignment_cost)?;
+                            self.explicit_css_assignments.insert(
+                                css_class.to_owned(),
+                                ExplicitCssAssignment {
+                                    target: class_name,
+                                    style_event_ordinal,
+                                },
+                            );
+                        }
                     }
-                    self.explicit_css_assignments
-                        .entry(css_class.to_string())
-                        .or_insert_with(|| ExplicitCssAssignment {
-                            target: class_name.clone(),
-                            style_event_ordinal,
-                        });
                 }
                 c.css_classes.push(' ');
                 c.css_classes.push_str(css_class);
             }
         }
+        Ok(())
     }
 
     fn set_tooltip(
@@ -571,12 +618,22 @@ impl<'a> ClassDb<'a> {
         ids: &str,
         tooltip: &str,
         control: &OperationControl,
-    ) -> OperationControlResult<()> {
-        for id in ids.split(',') {
-            let (class_name, _) = self.split_class_name_and_type(id);
+    ) -> Result<(), ReplayError> {
+        let mut prepared = None;
+        for (index, id) in ids.split(',').enumerate() {
+            checkpoint_items(index, control)?;
+            let class_name = self.interaction_class_name(id, false);
             if let Some(c) = self.classes.get_mut(&class_name) {
+                if prepared.is_none() {
+                    self.budget.check_style_bytes(tooltip.len())?;
+                    prepared = Some(sanitize_text_controlled(tooltip, self.config, control)?);
+                }
+                let tooltip = prepared.as_ref().expect("tooltip was prepared");
+                let mut cost = ReplayCost::default();
+                cost.record(tooltip.len());
+                self.budget.admit_style(cost)?;
                 c.relation_endpoint_facade_candidate = false;
-                c.tooltip = Some(sanitize_text_controlled(tooltip, self.config, control)?);
+                c.tooltip = Some(tooltip.clone());
             }
         }
         Ok(())
@@ -588,58 +645,80 @@ impl<'a> ClassDb<'a> {
         url: &str,
         target: Option<String>,
         control: &OperationControl,
-    ) -> OperationControlResult<()> {
-        for id in ids.split(',') {
-            let (class_name, _) = if id.as_bytes().first().is_some_and(u8::is_ascii_digit) {
-                self.split_class_name_and_type(&format!("{MERMAID_DOM_ID_PREFIX}{id}"))
-            } else {
-                self.split_class_name_and_type(id)
-            };
+    ) -> Result<(), ReplayError> {
+        let mut prepared = None;
+        for (index, id) in ids.split(',').enumerate() {
+            checkpoint_items(index, control)?;
+            let class_name = self.interaction_class_name(id, true);
             if let Some(c) = self.classes.get_mut(&class_name) {
+                if prepared.is_none() {
+                    let (target_text, sanitize_target) = if self.security_level == Some("sandbox") {
+                        ("_top", false)
+                    } else {
+                        target
+                            .as_deref()
+                            .map_or(("_blank", false), |text| (text, true))
+                    };
+                    let url = url.trim();
+                    self.budget
+                        .check_style_bytes(url.len().saturating_add(target_text.len()))?;
+                    let link =
+                        format_url_with_checkpoints(url, self.config, || control.checkpoint())?;
+                    let final_target = if sanitize_target {
+                        sanitize_text_controlled(target_text, self.config, control)?
+                    } else {
+                        target_text.to_owned()
+                    };
+                    prepared = Some((link, final_target));
+                }
+                let (link, target) = prepared.as_ref().expect("link was prepared");
+                let mut cost = ReplayCost::default();
+                if let Some(link) = link {
+                    cost.record(link.len());
+                }
+                cost.record(target.len());
+                self.budget.admit_style(cost)?;
                 c.relation_endpoint_facade_candidate = false;
-                c.link = format_url_with_checkpoints(url, self.config, || control.checkpoint())?;
-
-                let final_target = if self.security_level == Some("sandbox") {
-                    "_top".to_string()
-                } else if let Some(target) = target.as_deref() {
-                    sanitize_text_controlled(target, self.config, control)?
-                } else {
-                    "_blank".to_string()
-                };
-                c.link_target = Some(final_target);
+                c.link.clone_from(link);
+                c.link_target = Some(target.clone());
             }
         }
-        self.set_css_class(ids, "clickable", None);
-        Ok(())
+        self.set_css_class(ids, "clickable", None, control)
     }
 
-    fn set_click_event(&mut self, ids: &str, function: &str, args: Option<String>) {
+    fn set_click_event(
+        &mut self,
+        ids: &str,
+        function: &str,
+        args: Option<String>,
+        control: &OperationControl,
+    ) -> Result<(), ReplayError> {
         let args = args
-            .map(|args| args.trim().to_string())
+            .as_deref()
+            .map(str::trim)
             .filter(|args| !args.is_empty());
-        for id in ids.split(',') {
-            let (class_name, _) = self.split_class_name_and_type(id);
+        let mut cost = ReplayCost::default();
+        cost.record("function".len().saturating_add(function.len()));
+        if let Some(args) = args {
+            cost.record("args".len().saturating_add(args.len()));
+        }
+        for (index, id) in ids.split(',').enumerate() {
+            checkpoint_items(index, control)?;
+            let class_name = self.interaction_class_name(id, false);
             if let Some(c) = self.classes.get_mut(&class_name) {
+                self.budget.admit_style(cost)?;
                 c.relation_endpoint_facade_candidate = false;
                 c.have_callback = true;
                 let mut map = serde_json::Map::new();
                 map.insert("function".to_string(), Value::String(function.to_string()));
-                if let Some(args) = &args {
-                    map.insert("args".to_string(), Value::String(args.clone()));
+                if let Some(args) = args {
+                    map.insert("args".to_string(), Value::String(args.to_owned()));
                 }
                 c.callback = Some(map);
                 c.callback_effective = self.security_level == Some("loose");
             }
         }
-        self.set_css_class(ids, "clickable", None);
-    }
-
-    fn parse_styles(raw: &str) -> Vec<String> {
-        raw.split(',')
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .collect()
+        self.set_css_class(ids, "clickable", None, control)
     }
 
     fn take_style_event_ordinal(&mut self) -> usize {
@@ -648,16 +727,40 @@ impl<'a> ClassDb<'a> {
         ordinal
     }
 
-    fn set_css_style(&mut self, id: &str, styles: Vec<String>, style_event_ordinal: usize) {
-        let paint_styles = styles
-            .iter()
-            .filter(|style| style::is_safe_paint_declaration(style))
-            .cloned()
-            .collect::<Vec<_>>();
-        if !paint_styles.is_empty()
-            && self.style_precedence_facts.inline_paint.is_none()
-            && self.classes.contains_key(id)
-        {
+    fn set_css_style(
+        &mut self,
+        id: &str,
+        raw: &str,
+        style_event_ordinal: usize,
+        control: &OperationControl,
+    ) -> Result<(), ReplayError> {
+        let Some(class) = self.classes.get_mut(id) else {
+            return Ok(());
+        };
+        let capture_paint = self.style_precedence_facts.inline_paint.is_none();
+        let mut paint_styles = Vec::new();
+        class.relation_endpoint_facade_candidate = false;
+        for (index, style) in raw.split(',').enumerate() {
+            checkpoint_items(index, control)?;
+            let style = style.trim();
+            if style.is_empty() {
+                continue;
+            }
+            self.budget.admit_style(ReplayCost::strings([style]))?;
+            let paint = capture_paint && style::is_safe_paint_declaration(style);
+            if paint {
+                let mut witness_cost = ReplayCost::strings([style]);
+                if paint_styles.is_empty() {
+                    witness_cost.record(id.len());
+                }
+                self.budget.admit_style(witness_cost)?;
+            }
+            class.styles.push(style.to_owned());
+            if paint {
+                paint_styles.push(style.to_owned());
+            }
+        }
+        if !paint_styles.is_empty() {
             self.style_precedence_facts.inline_paint =
                 Some(class_typed::ClassStyleDeclarationWitness::new(
                     id.to_string(),
@@ -665,38 +768,108 @@ impl<'a> ClassDb<'a> {
                     style_event_ordinal,
                 ));
         }
-        let Some(c) = self.classes.get_mut(id) else {
-            return;
-        };
-        c.relation_endpoint_facade_candidate = false;
-        for s in styles {
-            for part in s.split(',') {
-                let t = part.trim();
-                if !t.is_empty() {
-                    c.styles.push(t.to_string());
+        Ok(())
+    }
+
+    fn define_classes(
+        &mut self,
+        ids: &[String],
+        raw: &str,
+        control: &OperationControl,
+    ) -> Result<(), ReplayError> {
+        let mut styles = Vec::new();
+        let mut text_styles = Vec::new();
+        let mut paint = Vec::new();
+        let mut typography = Vec::new();
+        let mut class_cost = ReplayCost::default();
+        for (index, style) in raw.split(',').enumerate() {
+            checkpoint_items(index, control)?;
+            let style = style.trim();
+            if style.is_empty() {
+                continue;
+            }
+            let mut cost = ReplayCost::default();
+            cost.record(style.len());
+            class_cost.record(style.len());
+            let derive_text = style.contains("color");
+            if derive_text {
+                let extra = style.matches("fill").count().saturating_mul(2);
+                cost.record(style.len().saturating_add(extra));
+            }
+            self.budget.admit_style(cost.repeat(ids.len()))?;
+            styles.push(style);
+            if derive_text {
+                text_styles.push(style.replace("fill", "bgFill"));
+            }
+            if style::is_safe_paint_declaration(style) {
+                paint.push(style);
+            }
+            if self.style_precedence_facts.classdef_typography.is_none()
+                && style::is_safe_typography_declaration(style)
+            {
+                typography.push(style);
+            }
+        }
+        for (index, id) in ids.iter().enumerate() {
+            checkpoint_items(index, control)?;
+            let ordinal = self.take_style_event_ordinal();
+            self.record_definition_witnesses(id, &paint, &typography, ordinal, control)?;
+            if !self.style_classes.contains_key(id) {
+                let mut cost = ReplayCost::default();
+                cost.record(id.len());
+                cost.record(id.len());
+                self.budget.admit_style(cost)?;
+                self.style_classes.insert(
+                    id.clone(),
+                    StyleClass {
+                        id: id.clone(),
+                        ..Default::default()
+                    },
+                );
+            }
+            let entry = &mut self.style_classes[id];
+            extend_styles(&mut entry.styles, &styles, control)?;
+            extend_styles(&mut entry.text_styles, &text_styles, control)?;
+
+            if !styles.is_empty() {
+                for (index, class) in self.classes.values_mut().enumerate() {
+                    checkpoint_items(index, control)?;
+                    if id.len() > class.css_classes.len() {
+                        self.budget.scan_style(0)?;
+                        continue;
+                    }
+                    self.budget.scan_style(class.css_classes.len())?;
+                    if class.css_classes.contains(id) {
+                        self.budget.admit_style(class_cost)?;
+                        extend_styles(&mut class.styles, &styles, control)?;
+                    }
                 }
             }
         }
+        Ok(())
     }
 
-    fn define_class(&mut self, id: &str, styles: Vec<String>, style_event_ordinal: usize) {
-        let paint_styles = styles
-            .iter()
-            .filter(|style| style::is_safe_paint_declaration(style))
-            .cloned()
-            .collect::<Vec<_>>();
-        let typography_styles = styles
-            .iter()
-            .filter(|style| style::is_safe_typography_declaration(style))
-            .cloned()
-            .collect::<Vec<_>>();
+    fn record_definition_witnesses(
+        &mut self,
+        id: &str,
+        paint_styles: &[&str],
+        typography_styles: &[&str],
+        style_event_ordinal: usize,
+        control: &OperationControl,
+    ) -> Result<(), ReplayError> {
         if !typography_styles.is_empty()
             && self.style_precedence_facts.classdef_typography.is_none()
         {
+            let styles = clone_styles(
+                typography_styles,
+                ReplayCost::strings([id]),
+                &mut self.budget,
+                control,
+            )?;
             self.style_precedence_facts.classdef_typography =
                 Some(class_typed::ClassStyleDeclarationWitness::new(
                     id.to_string(),
-                    typography_styles,
+                    styles,
                     style_event_ordinal,
                 ));
         }
@@ -707,183 +880,180 @@ impl<'a> ClassDb<'a> {
                 .is_none()
             && let Some(assignment) = self.explicit_css_assignments.get(id)
         {
+            let styles = clone_styles(
+                paint_styles,
+                ReplayCost::strings([id, &assignment.target]),
+                &mut self.budget,
+                control,
+            )?;
             self.style_precedence_facts
                 .assignment_before_definition_copy =
                 Some(class_typed::ClassStylePrecedenceWitness::new(
                     id.to_string(),
                     assignment.target.clone(),
-                    paint_styles.clone(),
+                    styles,
                     assignment.style_event_ordinal,
                     style_event_ordinal,
                 ));
         }
         if !paint_styles.is_empty() {
+            let styles = clone_styles(
+                paint_styles,
+                ReplayCost::strings([id]),
+                &mut self.budget,
+                control,
+            )?;
             self.paint_class_definitions.insert(
                 id.to_string(),
                 PaintClassDefinition {
-                    styles: paint_styles,
+                    styles,
                     style_event_ordinal,
                 },
             );
         }
-        let entry = self
-            .style_classes
-            .entry(id.to_string())
-            .or_insert_with(|| StyleClass {
-                id: id.to_string(),
-                ..Default::default()
-            });
-
-        for s in &styles {
-            if s.contains("color") {
-                entry.text_styles.push(s.replace("fill", "bgFill"));
-            }
-            entry.styles.push(s.to_string());
-        }
-
-        for c in self.classes.values_mut() {
-            if !c.css_classes.contains(id) {
-                continue;
-            }
-            for s in &styles {
-                for part in s.split(',') {
-                    let t = part.trim();
-                    if !t.is_empty() {
-                        c.styles.push(t.to_string());
-                    }
-                }
-            }
-        }
+        Ok(())
     }
 
     fn current_namespace(&self) -> Option<&str> {
-        self.namespace_stack.last().map(String::as_str)
+        self.namespace_stack.last().map(|(id, _)| id.as_str())
     }
 
-    fn resolve_qualified_namespace_id(&self, id: &str) -> String {
-        if let Some(prefix) = self.current_namespace() {
-            format!("{prefix}.{id}")
-        } else {
-            id.to_string()
-        }
-    }
-
-    fn namespace_ancestor_ids(qualified_id: &str) -> Vec<String> {
-        let parts: Vec<&str> = qualified_id.split('.').collect();
-        let mut ids = Vec::with_capacity(parts.len());
-        let mut current = String::new();
-        for part in parts {
-            if current.is_empty() {
-                current.push_str(part);
-            } else {
-                current.push('.');
-                current.push_str(part);
-            }
-            ids.push(current.clone());
-        }
-        ids
-    }
-
-    fn add_note(&mut self, class_id: Option<String>, text: &str) {
+    fn add_note(&mut self, class_id: Option<String>, text: &str) -> Result<(), ReplayError> {
         let note_id = format!("note{}", self.notes.len());
+        if let Some((id, _)) = self.namespace_stack.last() {
+            self.budget
+                .admit_namespace(id.len().saturating_add(note_id.len()))?;
+        }
         let parent = self.current_namespace().map(str::to_string);
         self.notes.push(ClassNote {
-            id: note_id.clone(),
+            id: note_id,
             class_id,
             text: text.to_string(),
-            parent: parent.clone(),
+            parent,
         });
-        if let Some(parent) = parent
-            && let Some(ns) = self.namespaces.get_mut(&parent)
-        {
-            ns.note_ids.push(note_id);
-        }
+        Ok(())
     }
 
-    fn add_namespace(&mut self, id: &str, label: Option<String>) {
-        let qualified_id = self.resolve_qualified_namespace_id(id);
-        self.namespace_stack.push(qualified_id.clone());
-
-        if self.namespaces.contains_key(&qualified_id) {
-            if let Some(ns) = self.namespaces.get_mut(&qualified_id) {
-                ns.explicit = true;
-                if let Some(label) = label {
-                    ns.label = sanitize_text(&label, self.config);
-                }
+    fn add_namespace(
+        &mut self,
+        id: &str,
+        label: Option<String>,
+        control: &OperationControl,
+    ) -> Result<(), ReplayError> {
+        let parent_depth = self.namespace_stack.last().map_or(0, |(_, depth)| *depth);
+        let mut depth = parent_depth;
+        for (index, _) in id.split('.').enumerate() {
+            checkpoint_items(index, control)?;
+            depth = ReplayBudget::namespace_depth(depth, 1)?;
+        }
+        let prefix_len = self
+            .namespace_stack
+            .last()
+            .map_or(0, |(id, _)| id.len() + 1);
+        self.budget
+            .admit_namespace(prefix_len.saturating_add(id.len()))?;
+        let qualified_id = self
+            .current_namespace()
+            .map_or_else(|| id.to_owned(), |prefix| format!("{prefix}.{id}"));
+        let label = label
+            .as_deref()
+            .map(|label| sanitize_text_controlled(label, self.config, control))
+            .transpose()?;
+        if let Some(ns) = self.namespaces.get_mut(&qualified_id) {
+            ns.explicit = true;
+            if let Some(label) = label {
+                self.budget.admit_namespace(label.len())?;
+                ns.label = label;
             }
-            return;
+            self.namespace_stack.push((qualified_id, depth));
+            return Ok(());
         }
 
-        let parts: Vec<&str> = qualified_id.split('.').collect();
-        let ancestor_ids = Self::namespace_ancestor_ids(&qualified_id);
-        for (idx, current_id) in ancestor_ids.iter().enumerate() {
-            let parent = idx
-                .checked_sub(1)
-                .and_then(|i| ancestor_ids.get(i))
-                .cloned();
-            let is_leaf = idx == ancestor_ids.len() - 1;
-            let node_label = if is_leaf {
-                label
-                    .as_deref()
-                    .map(|s| sanitize_text(s, self.config))
-                    .unwrap_or_else(|| parts[idx].to_string())
-            } else {
-                parts[idx].to_string()
-            };
+        let mut parent = self
+            .namespace_stack
+            .last()
+            .map(|(prefix, _)| prefix.trim_start_matches('.'));
+        let mut end = prefix_len;
+        let mut label = label;
+        for (index, part) in id.split('.').enumerate() {
+            checkpoint_items(index, control)?;
+            end += part.len();
+            self.budget.admit_namespace(end)?;
+            let current_id = qualified_id[..end].trim_start_matches('.');
+            let is_leaf = end == qualified_id.len();
+            end += 1;
+            let node_label = if is_leaf { label.take() } else { None };
+            let label_bytes = node_label.as_ref().map_or(part.len(), String::len);
 
             if let Some(ns) = self.namespaces.get_mut(current_id) {
                 if is_leaf {
+                    self.budget.admit_namespace(label_bytes)?;
                     ns.explicit = true;
-                    ns.label = node_label;
+                    ns.label = node_label.unwrap_or_else(|| part.to_owned());
                 }
-                if ns.parent.is_none() {
-                    ns.parent = parent;
+                if ns.parent.is_none()
+                    && let Some(parent) = parent
+                {
+                    self.budget.admit_namespace(parent.len())?;
+                    ns.parent = Some(parent.to_owned());
                 }
-                continue;
+            } else {
+                self.budget.admit_namespace(
+                    current_id
+                        .len()
+                        .saturating_mul(2)
+                        .saturating_add(label_bytes)
+                        .saturating_add(parent.map_or(0, str::len)),
+                )?;
+                self.namespaces.insert(
+                    current_id.to_owned(),
+                    Namespace {
+                        id: current_id.to_owned(),
+                        label: node_label.unwrap_or_else(|| part.to_owned()),
+                        class_ids: Vec::new(),
+                        note_ids: Vec::new(),
+                        parent: parent.map(str::to_owned),
+                        explicit: is_leaf,
+                    },
+                );
             }
-
-            self.namespaces.insert(
-                current_id.clone(),
-                Namespace {
-                    id: current_id.clone(),
-                    label: node_label,
-                    class_ids: Vec::new(),
-                    note_ids: Vec::new(),
-                    parent,
-                    explicit: is_leaf,
-                },
-            );
+            parent = Some(current_id);
         }
+        self.namespace_stack.push((qualified_id, depth));
+        Ok(())
     }
 
     fn pop_namespace(&mut self) {
         self.namespace_stack.pop();
     }
 
-    fn add_classes_to_namespace(&mut self, namespace: &str, class_names: &[String]) {
-        let namespace = self
-            .current_namespace()
-            .map(str::to_string)
-            .unwrap_or_else(|| namespace.to_string());
-        if !self.namespaces.contains_key(&namespace) {
-            return;
-        }
-        let mut ids = Vec::new();
-        for name in class_names {
-            let (class_name, _) = self.split_class_name_and_type(name);
-            self.add_class(name);
-            if let Some(c) = self.classes.get_mut(&class_name) {
-                c.parent = Some(namespace.clone());
+    fn add_classes_to_namespace(
+        &mut self,
+        namespace: &str,
+        class_names: &[String],
+        control: &OperationControl,
+    ) -> Result<(), ReplayError> {
+        let namespace = self.current_namespace().unwrap_or(namespace);
+        let Some(namespace_index) = self.namespaces.get_index_of(namespace) else {
+            return Ok(());
+        };
+        let namespace_len = namespace.len();
+        for (index, name) in class_names.iter().enumerate() {
+            checkpoint_items(index, control)?;
+            let (class_name, type_param) = self.split_class_name_and_type(name);
+            let class = Self::ensure_class(&mut self.classes, class_name, type_param, false);
+            if class.parent != Some(namespace_index) {
+                let class_id_len = class.id.len();
+                self.budget.admit_namespace(
+                    namespace_len
+                        .saturating_mul(2)
+                        .saturating_add(1)
+                        .saturating_add(class_id_len.saturating_mul(3)),
+                )?;
+                class.parent = Some(namespace_index);
             }
-            ids.push(class_name);
         }
-        if let Some(ns) = self.namespaces.get_mut(&namespace) {
-            for id in ids {
-                if !ns.class_ids.contains(&id) {
-                    ns.class_ids.push(id);
-                }
-            }
-        }
+        Ok(())
     }
 
     fn existing_relation_class_id(&self, class_name: &str) -> Option<String> {
@@ -904,10 +1074,15 @@ impl<'a> ClassDb<'a> {
         class_name
     }
 
-    fn namespace_facade_aliases(&self) -> BTreeMap<String, String> {
+    fn namespace_facade_aliases(
+        &self,
+        control: &OperationControl,
+    ) -> OperationControlResult<BTreeMap<String, String>> {
         let mut qualified_members = BTreeMap::<String, (usize, String)>::new();
-        for namespace in self.namespaces.values() {
-            for class_id in &namespace.class_ids {
+        for (index, namespace) in self.namespaces.values().enumerate() {
+            checkpoint_items(index, control)?;
+            for (index, class_id) in namespace.class_ids.iter().enumerate() {
+                checkpoint_items(index, control)?;
                 let qualified_id = format!("{}.{}", namespace.id, class_id);
                 let namespace_len = namespace.id.len();
                 match qualified_members.get(&qualified_id) {
@@ -920,15 +1095,17 @@ impl<'a> ClassDb<'a> {
             }
         }
 
-        self.classes
-            .values()
-            .filter(|class| class.relation_endpoint_facade_candidate)
-            .filter_map(|class| {
-                qualified_members
-                    .get(class.id.as_str())
-                    .map(|(_, target)| (class.id.clone(), target.clone()))
-            })
-            .collect()
+        let mut aliases = BTreeMap::new();
+        for (index, class) in self.classes.values().enumerate() {
+            checkpoint_items(index, control)?;
+            if class.relation_endpoint_facade_candidate
+                && let Some((qualified_id, (_, target))) =
+                    qualified_members.remove_entry(class.id.as_str())
+            {
+                aliases.insert(qualified_id, target);
+            }
+        }
+        Ok(aliases)
     }
 
     fn add_relation(&mut self, mut rel: RelationData) {
@@ -979,8 +1156,8 @@ impl<'a> ClassDb<'a> {
         action: Action,
         warning_facts: Option<&mut Vec<DiagramWarningFact>>,
         control: &OperationControl,
-    ) -> OperationControlResult<Result<(), String>> {
-        Ok(match action {
+    ) -> Result<(), ReplayError> {
+        match action {
             Action::SetDirection(d) => {
                 self.set_direction(&d);
                 Ok(())
@@ -994,17 +1171,11 @@ impl<'a> ClassDb<'a> {
                 Ok(())
             }
 
-            Action::AddNamespace { id, label } => {
-                self.add_namespace(&id, label);
-                Ok(())
-            }
+            Action::AddNamespace { id, label } => self.add_namespace(&id, label, control),
             Action::AddClassesToNamespace {
                 namespace,
                 class_ids,
-            } => {
-                self.add_classes_to_namespace(&namespace, &class_ids);
-                Ok(())
-            }
+            } => self.add_classes_to_namespace(&namespace, &class_ids, control),
             Action::PopNamespace => {
                 self.pop_namespace();
                 Ok(())
@@ -1020,37 +1191,24 @@ impl<'a> ClassDb<'a> {
             }
             Action::SetCssClass { ids, css_class } => {
                 let style_event_ordinal = self.take_style_event_ordinal();
-                self.set_css_class(&ids, &css_class, Some(style_event_ordinal));
-                Ok(())
+                self.set_css_class(&ids, &css_class, Some(style_event_ordinal), control)
             }
             Action::SetCssStyle { id, raw } => {
-                let styles = Self::parse_styles(&raw);
                 let style_event_ordinal = self.take_style_event_ordinal();
-                self.set_css_style(&id, styles, style_event_ordinal);
-                Ok(())
+                self.set_css_style(&id, &raw, style_event_ordinal, control)
             }
-            Action::DefineClass { id, raw } => {
-                let styles = Self::parse_styles(&raw);
-                let style_event_ordinal = self.take_style_event_ordinal();
-                self.define_class(&id, styles, style_event_ordinal);
-                Ok(())
-            }
-            Action::SetLink { id, url, target } => {
-                self.set_link(&id, &url, target, control)?;
-                Ok(())
-            }
-            Action::SetTooltip { id, tooltip } => {
-                self.set_tooltip(&id, &tooltip, control)?;
-                Ok(())
-            }
+            Action::DefineClasses { ids, raw } => self.define_classes(&ids, &raw, control),
+            Action::SetLink { id, url, target } => self.set_link(&id, &url, target, control),
+            Action::SetTooltip { id, tooltip } => self.set_tooltip(&id, &tooltip, control),
             Action::SetClickEvent { id, function, args } => {
-                self.set_click_event(&id, &function, args);
-                Ok(())
+                self.set_click_event(&id, &function, args, control)
             }
-            Action::AddMembers { id, members } => self.add_members(&id, members),
+            Action::AddMembers { id, members } => {
+                self.add_members(&id, members.into_iter().rev(), control)
+            }
             Action::AddMember { id, member } => {
                 let cleaned = self.cleanup_label(&member);
-                self.add_member(&id, &cleaned)
+                self.add_members(&id, std::iter::once(cleaned), control)
             }
             Action::AddAnnotation { id, annotation } => {
                 self.add_annotation(&id, &annotation);
@@ -1075,10 +1233,7 @@ impl<'a> ClassDb<'a> {
                 self.add_relation(data);
                 Ok(())
             }
-            Action::AddNote { class_id, text } => {
-                self.add_note(class_id, &text);
-                Ok(())
-            }
+            Action::AddNote { class_id, text } => self.add_note(class_id, &text),
             Action::WarnIgnoredStatement { span } => {
                 if let Some(facts) = warning_facts {
                     facts.push(
@@ -1091,25 +1246,26 @@ impl<'a> ClassDb<'a> {
                 }
                 Ok(())
             }
-        })
+        }
     }
 
-    fn rebuild_namespace_memberships(&mut self) {
-        for ns in self.namespaces.values_mut() {
-            ns.class_ids.clear();
-            ns.note_ids.clear();
-        }
-        for (id, class_node) in &self.classes {
-            let Some(parent) = class_node.parent.as_deref() else {
+    fn rebuild_namespace_memberships(
+        &mut self,
+        control: &OperationControl,
+    ) -> OperationControlResult<()> {
+        for (index, (id, class_node)) in self.classes.iter().enumerate() {
+            checkpoint_items(index, control)?;
+            let Some(parent) = class_node.parent else {
                 continue;
             };
             // `classes` is an IndexMap keyed by unique class IDs, so rebuilding
             // membership cannot introduce a duplicate class entry.
-            if let Some(ns) = self.namespaces.get_mut(parent) {
+            if let Some((_, ns)) = self.namespaces.get_index_mut(parent) {
                 ns.class_ids.push(id.clone());
             }
         }
-        for note in &self.notes {
+        for (index, note) in self.notes.iter().enumerate() {
+            checkpoint_items(index, control)?;
             let Some(parent) = note.parent.as_deref() else {
                 continue;
             };
@@ -1119,58 +1275,63 @@ impl<'a> ClassDb<'a> {
                 ns.note_ids.push(note.id.clone());
             }
         }
+        Ok(())
     }
 
     pub(super) fn into_semantic_model(
         mut self,
         diagram_type: &str,
-    ) -> class_typed::ClassDiagramModel {
-        self.rebuild_namespace_memberships();
-        let namespace_facade_aliases = self.namespace_facade_aliases();
+        control: &OperationControl,
+    ) -> OperationControlResult<class_typed::ClassDiagramModel> {
+        self.rebuild_namespace_memberships(control)?;
+        let namespace_facade_aliases = self.namespace_facade_aliases(control)?;
 
-        let classes = self
-            .classes
-            .into_iter()
-            .map(|(id, c)| (id, c.into_typed()))
-            .collect();
+        let classes = collect_controlled(self.classes.into_iter(), control, |(id, class)| {
+            let parent = class
+                .parent
+                .and_then(|index| self.namespaces.get_index(index))
+                .map(|(id, _)| id.clone());
+            Ok((id, class.into_typed(parent, control)?))
+        })?;
 
-        let relations = self
-            .relations
-            .into_iter()
-            .enumerate()
-            .map(|(idx, r)| class_typed::ClassRelation {
-                id: idx.to_string(),
-                id1: r.id1,
-                id2: r.id2,
-                relation_title_1: r.relation_title1,
-                relation_title_2: r.relation_title2,
-                title: r.title.unwrap_or_default(),
-                relation: class_typed::RelationShape {
-                    type1: r.relation.type1,
-                    type2: r.relation.type2,
-                    line_type: r.relation.line_type,
-                },
-            })
-            .collect();
+        let relations = collect_controlled(
+            self.relations.into_iter().enumerate(),
+            control,
+            |(index, relation)| {
+                Ok(class_typed::ClassRelation {
+                    id: index.to_string(),
+                    id1: relation.id1,
+                    id2: relation.id2,
+                    relation_title_1: relation.relation_title1,
+                    relation_title_2: relation.relation_title2,
+                    title: relation.title.unwrap_or_default(),
+                    relation: class_typed::RelationShape {
+                        type1: relation.relation.type1,
+                        type2: relation.relation.type2,
+                        line_type: relation.relation.line_type,
+                    },
+                })
+            },
+        )?;
 
-        let notes = self.notes.into_iter().map(ClassNote::into_typed).collect();
-        let interfaces = self
-            .interfaces
-            .into_iter()
-            .map(Interface::into_typed)
-            .collect();
-        let namespaces = self
-            .namespaces
-            .into_iter()
-            .map(|(k, ns)| (k, ns.into_typed()))
-            .collect();
-        let style_classes = self
-            .style_classes
-            .into_iter()
-            .map(|(k, sc)| (k, sc.into_typed()))
-            .collect();
+        let notes =
+            collect_controlled(
+                self.notes.into_iter(),
+                control,
+                |note| Ok(note.into_typed()),
+            )?;
+        let interfaces = collect_controlled(self.interfaces.into_iter(), control, |interface| {
+            Ok(interface.into_typed())
+        })?;
+        let namespaces = collect_controlled(self.namespaces.into_iter(), control, |(id, ns)| {
+            Ok((id, ns.into_typed()))
+        })?;
+        let style_classes =
+            collect_controlled(self.style_classes.into_iter(), control, |(id, sc)| {
+                Ok((id, sc.into_typed()))
+            })?;
 
-        class_typed::ClassDiagramModel {
+        let model = class_typed::ClassDiagramModel {
             diagram_type: diagram_type.to_string(),
             direction: self.direction,
             acc_title: self.acc_title,
@@ -1204,8 +1365,52 @@ impl<'a> ClassDb<'a> {
                     lollipop: REL_LOLLIPOP,
                 },
             },
-        }
+        };
+        control.checkpoint()?;
+        Ok(model)
     }
+}
+
+fn collect_controlled<Input, Output, Collection: FromIterator<Output>>(
+    items: impl Iterator<Item = Input>,
+    control: &OperationControl,
+    mut convert: impl FnMut(Input) -> OperationControlResult<Output>,
+) -> OperationControlResult<Collection> {
+    items
+        .enumerate()
+        .map(|(index, item)| {
+            checkpoint_items(index, control)?;
+            convert(item)
+        })
+        .collect()
+}
+
+fn extend_styles(
+    output: &mut Vec<String>,
+    styles: &[impl AsRef<str>],
+    control: &OperationControl,
+) -> OperationControlResult<()> {
+    for (index, style) in styles.iter().enumerate() {
+        checkpoint_items(index, control)?;
+        output.push(style.as_ref().to_owned());
+    }
+    Ok(())
+}
+
+fn clone_styles(
+    styles: &[impl AsRef<str>],
+    mut cost: ReplayCost,
+    budget: &mut ReplayBudget,
+    control: &OperationControl,
+) -> Result<Vec<String>, ReplayError> {
+    for (index, style) in styles.iter().enumerate() {
+        checkpoint_items(index, control)?;
+        cost.record(style.as_ref().len());
+    }
+    budget.admit_style(cost)?;
+    let mut output = Vec::new();
+    extend_styles(&mut output, styles, control)?;
+    Ok(output)
 }
 
 fn class_list_contains(classes: &str, expected: &str) -> bool {
