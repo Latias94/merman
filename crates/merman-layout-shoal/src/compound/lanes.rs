@@ -20,6 +20,7 @@ use crate::flat::{
     self, BoundaryRoutes, Expanded,
     lanes::{Column, ColumnOrder, OrderCache, OrderSource, RetainedOrder},
 };
+use crate::scratch::clear_reserve;
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
     Axis, Direction, Graph, GroupId, GroupSpec, LayoutError, LayoutOutput, NodeId, Options, Point,
@@ -46,7 +47,7 @@ pub(super) struct PendingLanes {
     pub(super) width_floor: f64,
     options: Options,
     graph: Graph,
-    wires: Vec<Wire>,
+    trials: LaneTrials,
     owners: Vec<usize>,
     axes: Axes,
     shells: Vec<Shell>,
@@ -56,9 +57,7 @@ pub(super) struct PendingLanes {
     retained: Option<RetainedOrder>,
     drawing: LayoutOutput,
     rects: Vec<(Rect, Option<Point>)>,
-    shells_copy: Vec<Shell>,
     feedback: Vec<Option<usize>>,
-    trial_wires: Vec<Wire>,
     deferred: Vec<bool>,
     required_exits: bool,
     openings: Vec<compact::Gap>,
@@ -771,7 +770,9 @@ enum Openings<'a> {
 }
 
 struct AttemptInputs<'a> {
-    wires: Vec<Wire>,
+    wires: &'a mut [Wire],
+    topology: &'a scene::WireTopology,
+    custom: bool,
     openings: Openings<'a>,
     deferred: &'a [bool],
     required_exits: bool,
@@ -789,7 +790,9 @@ fn finish_attempt(
     work: &mut Work<'_>,
 ) -> LayoutResult<Attempt> {
     let AttemptInputs {
-        mut wires,
+        wires,
+        topology,
+        custom,
         openings,
         deferred,
         required_exits,
@@ -800,11 +803,12 @@ fn finish_attempt(
     let options = ctx.options;
     let shells = &lane_geometry.rects;
     let mut local = std::mem::take(&mut drawing.edges).into_iter();
-    let custom = wires.iter().any(|w| !w.flat());
     let mut boundary_routing = custom;
     for (id, w) in wires.iter_mut().enumerate() {
         work.visit(1)?;
+        w.contacts = [None; 2];
         if !w.flat() {
+            w.route = None;
             continue;
         }
         let edge = local
@@ -868,7 +872,7 @@ fn finish_attempt(
             w.route = Some(edge);
         }
     }
-    fit_title::items(&mut wires, graph, &drawing.nodes, options, work)?;
+    fit_title::items(wires, graph, &drawing.nodes, options, work)?;
     let mut router = BoundaryRoutes::new();
     if boundary_routing {
         for (&id, &(_, title)) in ctx.graph.lane_order.iter().zip(shells) {
@@ -877,7 +881,7 @@ fn finish_attempt(
                 router.obstacle(centered(c, sz), work)?;
             }
         }
-        shell_contacts(&mut wires, shells, options, work)?;
+        shell_contacts(wires, shells, options, work)?;
         for &rect in &drawing.nodes {
             router.obstacle(rect, work)?;
         }
@@ -895,7 +899,7 @@ fn finish_attempt(
     }
     if boundary_routing {
         reserve_shell_leads(
-            &mut wires,
+            wires,
             &drawing.nodes,
             (shells, deferred),
             graph,
@@ -931,7 +935,8 @@ fn finish_attempt(
         &mut lane_geometry,
         frames,
         route::RouteAttempt {
-            wires: &mut wires,
+            wires,
+            topology,
             deferred,
             required_exits,
             current_margins,
@@ -971,26 +976,19 @@ fn finish_attempt(
         graph,
         &mut drawing.nodes,
         (&lane_geometry, lane_shells, frames),
-        &mut wires,
+        (wires, topology),
         work,
     )?;
     handoffs.reserve_rails(&mut lane_geometry)?;
     if options.compact_ranks {
         match openings {
             Openings::Expanded(ranks) => {
-                compact::close(
-                    &mut drawing,
-                    &mut wires,
-                    &mut lane_geometry,
-                    ranks,
-                    ctx,
-                    work,
-                )?;
+                compact::close(&mut drawing, wires, &mut lane_geometry, ranks, ctx, work)?;
             }
             Openings::Saved(gaps) => {
                 compact::close_with_openings(
                     &mut drawing,
-                    &mut wires,
+                    wires,
                     &mut lane_geometry,
                     gaps,
                     ctx,
@@ -1008,7 +1006,7 @@ fn finish_attempt(
         }
     }
     let mut legs = reserved(wires.len())?;
-    for (id, mut w) in wires.into_iter().enumerate() {
+    for (id, w) in wires.iter_mut().enumerate() {
         work.visit(1)?;
         for r in w.label_rects().into_iter().flatten() {
             extent.include(r)?;
@@ -1018,7 +1016,7 @@ fn finish_attempt(
             && deferred[id]
             && !route::clears_closed_lanes(
                 edge.points.iter().copied().map(point),
-                closed.excluding_endpoints(&w, lane_geometry.owners),
+                closed.excluding_endpoints(w, lane_geometry.owners),
                 &lane_geometry.rects,
                 w.spec.shaft_width * 0.5,
                 std::array::from_fn(|end| {
@@ -1027,7 +1025,7 @@ fn finish_attempt(
                         let slot = n.0 as usize;
                         (&graph.nodes[slot], drawing.nodes[slot])
                     });
-                    scene::marker_fp(travel(&w, end), marker, item)
+                    scene::marker_fp(travel(w, end), marker, item)
                 }),
                 work,
             )?
@@ -1046,7 +1044,7 @@ fn finish_attempt(
             .enumerate()
         {
             if m.length > 0.0 && m.width > 0.0 {
-                extent.include(routes::marker_rect(travel(&w, end), m))?;
+                extent.include(routes::marker_rect(travel(w, end), m))?;
             }
         }
         // The proof is rebuilt from the settled lane geometry after FitWidth selection.
@@ -1078,7 +1076,6 @@ fn finish_attempt(
 struct LaneRun<'a> {
     ctx: &'a Pass<'a>,
     graph: &'a Graph,
-    wires: &'a [Wire],
     owners: &'a [usize],
     axes: Axes,
     shells: &'a [Shell],
@@ -1092,56 +1089,116 @@ struct LaneRun<'a> {
 struct FlatStep {
     drawing: LayoutOutput,
     rects: Vec<(Rect, Option<Point>)>,
-    shells_copy: Vec<Shell>,
     feedback: Vec<Option<usize>>,
-    trial_wires: Vec<Wire>,
+}
+
+struct LaneTrials {
+    wires: Vec<Wire>,
+    flat_ids: Vec<usize>,
+    flat_deferred: Vec<bool>,
+    custom: bool,
+    shells: Vec<Shell>,
+    columns: Vec<Column>,
+    margins: Vec<[f64; 2]>,
+    topology: scene::WireTopology,
+}
+
+impl LaneTrials {
+    fn new(wires: Vec<Wire>, flat_count: usize, work: &mut Work<'_>) -> LayoutResult<Self> {
+        let custom = wires.len() != flat_count;
+        let mut flat_ids = Vec::new();
+        if custom {
+            work.charge(flat_count)?;
+            flat_ids = reserved(flat_count)?;
+            for (id, wire) in wires.iter().enumerate() {
+                work.visit(1)?;
+                if wire.flat() {
+                    flat_ids.push(id);
+                }
+            }
+        }
+        Ok(Self {
+            wires,
+            flat_ids,
+            flat_deferred: Vec::new(),
+            custom,
+            shells: Vec::new(),
+            columns: Vec::new(),
+            margins: Vec::new(),
+            topology: scene::WireTopology::default(),
+        })
+    }
+
+    fn update_margins(
+        &mut self,
+        shells: &[Shell],
+        columns: &[Column],
+        margins: &[[f64; 2]],
+        axes: Axes,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        if self.columns.is_empty() {
+            work.charge(
+                columns
+                    .len()
+                    .checked_mul(3)
+                    .ok_or(crate::WorkError::ArithmeticOverflow)?,
+            )?;
+            self.shells = reserved(shells.len())?;
+            self.shells.extend_from_slice(shells);
+            self.columns = reserved(columns.len())?;
+            self.columns.extend_from_slice(columns);
+            self.margins = filled(columns.len(), [0.0; 2])?;
+        }
+        for (lane, &margin) in margins.iter().enumerate() {
+            work.visit(1)?;
+            if self.margins[lane] == margin {
+                continue;
+            }
+            self.margins[lane] = margin;
+            let mut shell = shells[lane];
+            let mut column = columns[lane];
+            for (end, required) in margin.into_iter().enumerate() {
+                if required > 0.0 {
+                    shell.reserve(axes.cross[end], required);
+                }
+                column.padding[end] = column.padding[end].max(required);
+            }
+            self.shells[lane] = shell;
+            self.columns[lane] = column;
+        }
+        Ok(())
+    }
 }
 
 impl LaneRun<'_> {
     fn run_flat(
         &self,
         expanded: &mut Expanded,
-        deferred: &[bool],
-        margins: &[[f64; 2]],
-        retained: Option<&RetainedOrder>,
-        converge_cache: Option<&mut OrderCache>,
+        trials: &mut LaneTrials,
+        (deferred, margins): (&[bool], &[[f64; 2]]),
+        (retained, converge_cache): (Option<&RetainedOrder>, Option<&mut OrderCache>),
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<FlatStep>> {
-        let (graph, wires, shells, columns, axes) =
-            (self.graph, self.wires, self.shells, self.columns, self.axes);
-        work.charge(wires.len() + shells.len() + columns.len() + graph.edges.len())?;
-        let (mut trial_wires, mut flat) = (reserved(wires.len())?, reserved(graph.edges.len())?);
+        let graph = self.graph;
+        trials.update_margins(self.shells, self.columns, margins, self.axes, work)?;
+        let flat = if trials.custom {
+            work.charge(trials.flat_ids.len())?;
+            clear_reserve(&mut trials.flat_deferred, trials.flat_ids.len())?;
+            trials
+                .flat_deferred
+                .extend(trials.flat_ids.iter().map(|&id| deferred[id]));
+            &trials.flat_deferred
+        } else {
+            deferred
+        };
         let mut has_deferred = false;
-        for (id, w) in wires.iter().enumerate() {
-            if w.flat() {
-                let defer = deferred[id];
-                has_deferred |= defer;
-                flat.push(defer);
-            }
-            trial_wires.push(Wire {
-                ends: w.ends,
-                spec: w.spec,
-                route: None,
-                contacts: [None; 2],
-            });
-        }
-        let mut shells_copy = reserved(shells.len())?;
-        shells_copy.extend_from_slice(shells);
-        for (sh, &[lo, hi]) in shells_copy.iter_mut().zip(margins) {
-            if lo > 0.0 {
-                sh.reserve(axes.cross[0], lo);
-            }
-            if hi > 0.0 {
-                sh.reserve(axes.cross[1], hi);
-            }
-        }
-        let mut cols_copy = reserved(columns.len())?;
-        for (lane, &column) in columns.iter().enumerate() {
+        for &defer in flat {
             work.visit(1)?;
-            let padding = std::array::from_fn(|i| {
-                column.padding[i].max(margins.get(lane).map_or(0.0, |m| m[i]))
-            });
-            cols_copy.push(Column { padding, ..column });
+            if defer {
+                has_deferred = true;
+                break;
+            }
         }
         let mut cache = self
             .ctx
@@ -1170,12 +1227,12 @@ impl LaneRun<'_> {
             self.rank_options,
             expanded,
             self.owners,
-            (&mut cols_copy, self.rank_order, &flat, source),
+            (&mut trials.columns, self.rank_order, flat, source),
             |placement, _, work| {
                 let preferred = route::feedback_preferences(
                     placement,
                     graph,
-                    &trial_wires,
+                    &trials.wires,
                     self.owners,
                     deferred,
                     work,
@@ -1188,13 +1245,11 @@ impl LaneRun<'_> {
             Err(LayoutError::Unroutable(_)) if retained.is_some() => return Ok(None),
             Err(err) => return Err(err),
         };
-        let rects = shell_rects(&shells_copy, &placed, drawing.bounds, axes, work)?;
+        let rects = shell_rects(&trials.shells, &placed, drawing.bounds, self.axes, work)?;
         Ok(Some(FlatStep {
             drawing,
             rects,
-            shells_copy,
             feedback,
-            trial_wires,
         }))
     }
 
@@ -1202,13 +1257,18 @@ impl LaneRun<'_> {
         &self,
         frames: FrameView<'_>,
         expanded: &mut Expanded,
+        trials: &mut LaneTrials,
         (deferred, margins, can_retry): (&[bool], &[[f64; 2]], bool),
-        retained: Option<&RetainedOrder>,
-        converge_cache: Option<&mut OrderCache>,
+        (retained, converge_cache): (Option<&RetainedOrder>, Option<&mut OrderCache>),
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Attempt>> {
-        let Some(step) =
-            self.run_flat(expanded, deferred, margins, retained, converge_cache, work)?
+        let Some(step) = self.run_flat(
+            expanded,
+            trials,
+            (deferred, margins),
+            (retained, converge_cache),
+            work,
+        )?
         else {
             return Ok(None);
         };
@@ -1222,9 +1282,11 @@ impl LaneRun<'_> {
             self.ctx,
             self.graph,
             step.drawing,
-            (lane_geom, &step.shells_copy, frames),
+            (lane_geom, &trials.shells, frames),
             AttemptInputs {
-                wires: step.trial_wires,
+                wires: &mut trials.wires,
+                topology: &trials.topology,
+                custom: trials.custom,
                 openings: Openings::Expanded(expanded),
                 deferred,
                 required_exits: self.required_exits,
@@ -1246,7 +1308,7 @@ impl LaneRun<'_> {
         initial_deferred: &[bool],
         retained: Option<&RetainedOrder>,
         frames: FrameView<'_>,
-        expanded: &mut Expanded,
+        (expanded, trials): (&mut Expanded, &mut LaneTrials),
         work: &mut Work<'_>,
     ) -> LayoutResult<Frame> {
         if self.required_exits {
@@ -1266,9 +1328,9 @@ impl LaneRun<'_> {
                 let Some(retried) = self.run_once(
                     frames,
                     expanded,
+                    trials,
                     (initial_deferred, &margins, round + 1 < MAX_CONVERGE_ROUNDS),
-                    retained,
-                    None,
+                    (retained, None),
                     work,
                 )?
                 else {
@@ -1285,19 +1347,20 @@ impl LaneRun<'_> {
         let Some(retained) = retained else {
             return Ok(best.frame);
         };
-        work.charge(self.wires.len() + self.shells.len())?;
-        let mut plain = filled(self.wires.len(), false)?;
+        work.charge(trials.wires.len() + self.shells.len())?;
+        let mut plain = filled(trials.wires.len(), false)?;
         let mut margins = filled(self.shells.len(), [0.0_f64; 2])?;
         let mut converge_cache = OrderCache::default();
         let fit_width = matches!(self.ctx.options.width_policy, WidthPolicy::FitWidth(_));
         let retire_set = |attempt: &Attempt,
+                          wires: &[Wire],
                           try_blocked: bool,
                           work: &mut Work<'_>|
          -> LayoutResult<Vec<bool>> {
-            work.charge(self.wires.len())?;
-            let mut next = filled(self.wires.len(), false)?;
+            work.charge(wires.len())?;
+            let mut next = filled(wires.len(), false)?;
             if (self.ctx.options.compact_ranks || fit_width) && !attempt.accepted.is_empty() {
-                for (id, w) in self.wires.iter().enumerate() {
+                for (id, w) in wires.iter().enumerate() {
                     work.visit(1)?;
                     let Some([a, b]) = route::items(w, self.graph).filter(|_| {
                         w.flat() && w.ends.iter().all(|end| named(end.port()).is_none())
@@ -1337,7 +1400,7 @@ impl LaneRun<'_> {
         // Trials may batch blocked long returns. A failed route keeps its ranked
         // geometry unless every omitted chain can be replaced in the same pass.
         let mut best_score = best.score(0, true, work)?;
-        let mut next_plain = retire_set(&best, fit_width, work)?;
+        let mut next_plain = retire_set(&best, &trials.wires, fit_width, work)?;
         let mut next_margins = std::mem::take(&mut best.next_margins);
         let max_extra = MAX_CONVERGE_ROUNDS.saturating_sub(1);
         for round in 0..max_extra {
@@ -1350,9 +1413,9 @@ impl LaneRun<'_> {
             let Some(mut cand) = self.run_once(
                 frames,
                 expanded,
+                trials,
                 (&plain, &margins, can_retry),
-                Some(retained),
-                Some(&mut converge_cache),
+                (Some(retained), Some(&mut converge_cache)),
                 work,
             )?
             else {
@@ -1368,7 +1431,7 @@ impl LaneRun<'_> {
                 keep.extend_from_slice(&plain);
                 keep
             } else {
-                retire_set(&cand, false, work)?
+                retire_set(&cand, &trials.wires, false, work)?
             };
             if score.admissible && score.cmp(best_score, fit_width).is_lt() {
                 best = cand;
@@ -1840,7 +1903,7 @@ pub(super) fn finish_pending(
         width_floor: _,
         options,
         graph,
-        wires,
+        mut trials,
         owners,
         axes,
         shells,
@@ -1850,9 +1913,7 @@ pub(super) fn finish_pending(
         retained,
         drawing,
         rects,
-        shells_copy,
         feedback,
-        trial_wires,
         deferred,
         required_exits,
         openings,
@@ -1874,9 +1935,11 @@ pub(super) fn finish_pending(
         &root_ctx,
         &graph,
         drawing,
-        (lane_geom, &shells_copy, frames),
+        (lane_geom, &trials.shells, frames),
         AttemptInputs {
-            wires: trial_wires,
+            wires: &mut trials.wires,
+            topology: &trials.topology,
+            custom: trials.custom,
             openings: Openings::Saved(openings),
             deferred: &deferred,
             required_exits,
@@ -1889,7 +1952,6 @@ pub(super) fn finish_pending(
     let run = LaneRun {
         ctx: &root_ctx,
         graph: &graph,
-        wires: &wires,
         owners: &owners,
         axes,
         shells: &shells,
@@ -1899,7 +1961,14 @@ pub(super) fn finish_pending(
         closed: &closed,
         required_exits,
     };
-    run.converge(best, &deferred, retained.as_ref(), frames, expanded, work)
+    run.converge(
+        best,
+        &deferred,
+        retained.as_ref(),
+        frames,
+        (expanded, &mut trials),
+        work,
+    )
 }
 
 pub(super) fn root(
@@ -1985,31 +2054,35 @@ pub(super) fn root(
         filled(wires.len(), false)?
     };
     let margins = initial_margins(&columns, required_exits, work)?;
-    let step = {
-        let run = LaneRun {
-            ctx,
-            graph: &graph,
-            wires: &wires,
-            owners: &owners,
-            axes,
-            shells: &shells,
-            columns: &columns,
-            rank_order: &rank_order,
-            rank_options: &rank_options,
-            closed: &closed,
-            required_exits,
-        };
-        run.run_flat(expanded, &deferred, &margins, None, None, work)?
-            .expect("initial lane solve has no retained order")
+    let mut trials = LaneTrials::new(wires, graph.edges.len(), work)?;
+    let run = LaneRun {
+        ctx,
+        graph: &graph,
+        owners: &owners,
+        axes,
+        shells: &shells,
+        columns: &columns,
+        rank_order: &rank_order,
+        rank_options: &rank_options,
+        closed: &closed,
+        required_exits,
     };
+    let step = run
+        .run_flat(
+            expanded,
+            &mut trials,
+            (&deferred, &margins),
+            (None, None),
+            work,
+        )?
+        .expect("initial lane solve has no retained order");
     let retained = if graph.edges.len() <= 256 {
         Some(RetainedOrder::capture(expanded, graph.nodes.len(), work)?)
     } else {
         None
     };
-    let custom = wires.iter().any(|w| !w.flat());
     let mut saved_openings = None;
-    if !custom
+    if !trials.custom
         && let WidthPolicy::FitWidth(crate::FitWidthOptions { max_width, .. }) =
             ctx.options.width_policy
     {
@@ -2040,7 +2113,7 @@ pub(super) fn root(
             let width_floor = min_width_floor(
                 ctx,
                 &graph,
-                &wires,
+                &trials.wires,
                 &owners,
                 axes,
                 &shells,
@@ -2058,7 +2131,7 @@ pub(super) fn root(
                         width_floor,
                         options: *ctx.options,
                         graph,
-                        wires,
+                        trials,
                         owners,
                         axes,
                         shells,
@@ -2068,9 +2141,7 @@ pub(super) fn root(
                         retained,
                         drawing: step.drawing,
                         rects: step.rects,
-                        shells_copy: step.shells_copy,
                         feedback: step.feedback,
-                        trial_wires: step.trial_wires,
                         deferred,
                         required_exits,
                         openings,
@@ -2092,9 +2163,11 @@ pub(super) fn root(
         ctx,
         &graph,
         step.drawing,
-        (lane_geom, &step.shells_copy, frames),
+        (lane_geom, &trials.shells, frames),
         AttemptInputs {
-            wires: step.trial_wires,
+            wires: &mut trials.wires,
+            topology: &trials.topology,
+            custom: trials.custom,
             openings: match saved_openings {
                 Some(gaps) => Openings::Saved(gaps),
                 None => Openings::Expanded(expanded),
@@ -2107,19 +2180,13 @@ pub(super) fn root(
         },
         work,
     )?;
-    let run = LaneRun {
-        ctx,
-        graph: &graph,
-        wires: &wires,
-        owners: &owners,
-        axes,
-        shells: &shells,
-        columns: &columns,
-        rank_order: &rank_order,
-        rank_options: &rank_options,
-        closed: &closed,
-        required_exits,
-    };
-    run.converge(best, &deferred, retained.as_ref(), frames, expanded, work)
-        .map(LaneRoot::Completed)
+    run.converge(
+        best,
+        &deferred,
+        retained.as_ref(),
+        frames,
+        (expanded, &mut trials),
+        work,
+    )
+    .map(LaneRoot::Completed)
 }

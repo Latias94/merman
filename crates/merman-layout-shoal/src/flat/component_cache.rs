@@ -1,4 +1,4 @@
-//! Bounded snapshots of accepted editor components and their packed orthogonal routes.
+//! Shared local geometry of accepted editor components and packed orthogonal routes.
 
 use super::{Component, Constraint, Drawing};
 use crate::orthogonal::Refinement;
@@ -8,8 +8,10 @@ use crate::{
     Axis, Direction, EdgeGeometry, EdgeSpec, Graph, LayoutError, LayoutOutput, LayoutStats, NodeId,
     NodeSpec, Options, Point, PortSideHint, Rect, RoutePoint, Size,
 };
+use std::{ops::Range, sync::Arc};
 
-const ENTRY_WEIGHT: usize = 424;
+const ENTRY_WEIGHT: usize = 80;
+const GEOMETRY_WEIGHT: usize = 440;
 const NODE_WEIGHT: usize = 296;
 const EDGE_WEIGHT: usize = 296;
 const CONSTRAINT_WEIGHT: usize = 12;
@@ -17,8 +19,11 @@ const ROUTE_POINT_WEIGHT: usize = 24;
 
 retention_weights! {
     Entry => ENTRY_WEIGHT,
+    LocalGeometry => GEOMETRY_WEIGHT,
     Node => NODE_WEIGHT,
+    Witness => 32,
     Edge => EDGE_WEIGHT,
+    LocalEdge => 312,
     Constraint => CONSTRAINT_WEIGHT,
     RoutePoint => ROUTE_POINT_WEIGHT,
     Rect => 32,
@@ -141,7 +146,7 @@ impl ComponentCache {
         graph: &Graph,
         options: Options,
         work: &mut Work<'_>,
-    ) -> LayoutResult<Option<LocalLayout>> {
+    ) -> LayoutResult<Option<ReusedLayout>> {
         let entries = &self.accepted.rows;
         let Some(first) = component.nodes.first().filter(|_| !entries.is_empty()) else {
             return Ok(None);
@@ -171,7 +176,7 @@ impl ComponentCache {
         component: &Component,
         graph: &Graph,
         options: Options,
-        local: &LocalLayout,
+        (tile, stats, editor_choice): (&super::pack::Tile, LayoutStats, bool),
         measured: bool,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
@@ -179,14 +184,47 @@ impl ComponentCache {
             return Ok(());
         }
         let left = self.pending_limit.saturating_sub(self.pending.bytes());
-        let Some(left) = left.checked_sub(ENTRY_WEIGHT) else {
+        let Some(left) = left.checked_sub(ENTRY_WEIGHT + GEOMETRY_WEIGHT) else {
             return Ok(());
         };
         // Prepay the publication sort and witness update. Publication follows the final work check.
         let sort_cost = (self.pending_limit / ENTRY_WEIGHT).ilog2() as usize + 1;
         let entry = work.compare(|work| {
             work.visit(sort_cost)?;
-            optional_allocation(Entry::new(component, graph, options, local, left, work))
+            optional_allocation(Entry::new(
+                component,
+                graph,
+                options,
+                (tile, stats, editor_choice),
+                left,
+                work,
+            ))
+        })?;
+        if let Some(Some(entry)) = entry {
+            self.pending.push(entry, measured, self.pending_limit);
+        }
+        Ok(())
+    }
+
+    pub(super) fn remember_reused(
+        &mut self,
+        ids: &[u32],
+        geometry: &Arc<LocalGeometry>,
+        measured: bool,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        let available = self.pending_limit.saturating_sub(self.pending.bytes());
+        let required = geometry
+            .bytes
+            .saturating_add(ids.len().saturating_mul(Witness::WEIGHT))
+            .saturating_add(ENTRY_WEIGHT);
+        if required > available {
+            return Ok(());
+        }
+        let sort_cost = (self.pending_limit / ENTRY_WEIGHT).ilog2() as usize + 1;
+        let entry = work.compare(|work| {
+            work.visit(sort_cost)?;
+            optional_allocation(Entry::with_geometry(ids, Arc::clone(geometry), work).map(Some))
         })?;
         if let Some(Some(entry)) = entry {
             self.pending.push(entry, measured, self.pending_limit);
@@ -218,11 +256,11 @@ impl Entries {
     }
 
     fn remove_last(&mut self) {
-        self.bytes -= self.rows.pop().unwrap().bytes;
+        self.bytes -= self.rows.pop().unwrap().bytes();
     }
 
     fn push(&mut self, entry: Entry, measured: bool, limit: usize) {
-        let available = limit.saturating_sub(self.bytes.saturating_add(entry.bytes));
+        let available = limit.saturating_sub(self.bytes.saturating_add(entry.bytes()));
         let slots = available / ENTRY_WEIGHT;
         let len = self.rows.len();
         if self.rows.capacity() > slots || len == slots {
@@ -235,7 +273,7 @@ impl Entries {
             }
         }
         if self.rows.capacity() <= slots {
-            self.bytes += entry.bytes;
+            self.bytes += entry.bytes();
             self.unmeasured |= !measured;
             self.rows.push(entry);
         }
@@ -271,25 +309,49 @@ impl Key {
 #[derive(Debug)]
 struct Entry {
     key: Key,
+    witnesses: Vec<Witness>,
+    geometry: Arc<LocalGeometry>,
+}
+
+#[derive(Debug)]
+pub(super) struct LocalGeometry {
     direction: Direction,
     options: Options,
-    nodes: Vec<Node>,
-    edges: Vec<Edge>,
+    pub(super) nodes: Vec<Node>,
+    pub(super) edges: Vec<LocalEdge>,
+    pub(super) points: Vec<RoutePoint>,
     constraints: Vec<Constraint>,
-    stats: LayoutStats,
-    editor_choice: bool,
+    pub(super) stats: LayoutStats,
+    pub(super) editor_choice: bool,
+    pub(super) bounds: Rect,
     bytes: usize,
 }
 
 #[derive(Debug)]
-struct Node {
+struct Witness {
     output_id: usize,
-    spec: NodeSpec,
-    rect: Rect,
-    rank: u32,
     relative: Point,
     absolute_cross: f64,
+}
+
+#[derive(Debug)]
+pub(super) struct Node {
+    spec: NodeSpec,
+    pub(super) rect: Rect,
+    pub(super) rank: u32,
     incident_signature: u64,
+}
+
+#[derive(Debug)]
+pub(super) struct LocalEdge {
+    spec: EdgeSpec,
+    pub(super) geometry: EdgeGeometry,
+    pub(super) points: Range<usize>,
+}
+
+pub(super) struct ReusedLayout {
+    pub(super) geometry: Arc<LocalGeometry>,
+    pub(super) edge_ids: Vec<u32>,
 }
 
 #[derive(Debug)]
@@ -412,26 +474,31 @@ impl Entry {
         c: &Component,
         graph: &Graph,
         options: Options,
-        local: &LocalLayout,
+        (tile, stats, editor_choice): (&super::pack::Tile, LayoutStats, bool),
         limit: usize,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Self>> {
+        let (drawing, ranks) = tile.owned();
         let n = c.nodes.len();
-        let m = local.drawing.edges.len();
+        let m = drawing.edges.len();
         let constraints_len = c.constraints.len();
         let mut bytes = n
-            .saturating_mul(NODE_WEIGHT)
-            .saturating_add(m.saturating_mul(EDGE_WEIGHT))
+            .saturating_mul(NODE_WEIGHT + Witness::WEIGHT)
+            .saturating_add(m.saturating_mul(LocalEdge::WEIGHT))
             .saturating_add(constraints_len.saturating_mul(CONSTRAINT_WEIGHT));
         if bytes > limit {
             return Ok(None);
         }
-        for (_, route) in &local.drawing.edges {
+        let mut point_count = 0usize;
+        for (_, route) in &drawing.edges {
             work.visit(1)?;
             bytes = bytes.saturating_add(route.points.len().saturating_mul(ROUTE_POINT_WEIGHT));
             if bytes > limit {
                 return Ok(None);
             }
+            point_count = point_count
+                .checked_add(route.points.len())
+                .ok_or(crate::WorkError::ArithmeticOverflow)?;
         }
 
         work.charge(
@@ -440,32 +507,38 @@ impl Entry {
                 .ok_or(crate::WorkError::ArithmeticOverflow)?,
         )?;
         let mut nodes = reserved(n)?;
-        for (i, &output_id) in c.ids.iter().enumerate() {
-            work.visit(3)?;
-            let Some(incident_signature) = c.nodes[i].solver.current_incident_signature else {
+        for ((&spec, &rect), &rank) in c.nodes.iter().zip(&drawing.nodes).zip(ranks) {
+            work.visit(1)?;
+            let Some(incident_signature) = spec.solver.current_incident_signature else {
                 return Ok(None);
             };
             nodes.push(Node {
-                output_id: output_id as usize,
-                spec: node_spec(c.nodes[i]),
-                rect: local.drawing.nodes[i],
-                rank: local.ranks[i],
-                relative: Point::default(),
-                absolute_cross: 0.0,
+                spec: node_spec(spec),
+                rect,
+                rank,
                 incident_signature,
             });
         }
         let mut edges = reserved(m)?;
-        for ((id, geometry), (from, to, occurrence)) in
-            local.drawing.edges.iter().zip(occurrences(c))
-        {
+        work.charge(point_count)?;
+        let mut points = reserved(point_count)?;
+        for ((id, geometry), (from, to, occurrence)) in drawing.edges.iter().zip(occurrences(c)) {
             work.visit(1)?;
             if *id != occurrence {
                 return Ok(None);
             }
-            edges.push(Edge {
+            let start = points.len();
+            for chunk in geometry.points.chunks(128) {
+                work.check()?;
+                points.extend_from_slice(chunk);
+            }
+            edges.push(LocalEdge {
                 spec: edge_spec(graph, from, to, occurrence),
-                geometry: copy_edge(geometry, work)?,
+                geometry: EdgeGeometry {
+                    points: Vec::new(),
+                    ..*geometry
+                },
+                points: start..points.len(),
             });
         }
         if edges.len() != m || m != c.links.len() + c.loops.len() {
@@ -476,29 +549,61 @@ impl Entry {
             work.visit(1)?;
             constraints.push(constraint);
         }
-        let bytes = edges.iter().fold(
-            capacity_bytes(&nodes) + capacity_bytes(&edges) + capacity_bytes(&constraints),
-            |bytes, edge| bytes.saturating_add(capacity_bytes(&edge.geometry.points)),
-        );
-        Ok(Some(Self {
-            key: Key {
-                nodes: n,
-                edges: m,
-                ..Key::default()
-            },
+        let bytes = GEOMETRY_WEIGHT
+            .saturating_add(capacity_bytes(&nodes))
+            .saturating_add(capacity_bytes(&edges))
+            .saturating_add(capacity_bytes(&constraints))
+            .saturating_add(capacity_bytes(&points));
+        work.visit(1)?;
+        let geometry = Arc::new(LocalGeometry {
             direction: graph.direction,
             options: cache_options(options),
             nodes,
             edges,
+            points,
             constraints,
-            stats: local.stats,
-            editor_choice: local.editor_choice,
+            stats,
+            editor_choice,
+            bounds: tile.bounds(),
             bytes,
-        }))
+        });
+        Self::with_geometry(tile.ids(), geometry, work).map(Some)
+    }
+
+    fn with_geometry(
+        ids: &[u32],
+        geometry: Arc<LocalGeometry>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Self> {
+        work.charge(ids.len())?;
+        let mut witnesses = reserved(ids.len())?;
+        for &id in ids {
+            work.visit(3)?;
+            witnesses.push(Witness {
+                output_id: id as usize,
+                relative: Point::default(),
+                absolute_cross: 0.0,
+            });
+        }
+        Ok(Self {
+            key: Key {
+                nodes: geometry.nodes.len(),
+                edges: geometry.edges.len(),
+                ..Key::default()
+            },
+            geometry,
+            witnesses,
+        })
+    }
+
+    fn bytes(&self) -> usize {
+        self.geometry
+            .bytes
+            .saturating_add(capacity_bytes(&self.witnesses))
     }
 
     fn capture(&mut self, output: &LayoutOutput) {
-        let origin = self.nodes.iter().fold(
+        let origin = self.witnesses.iter().fold(
             Point {
                 x: f64::INFINITY,
                 y: f64::INFINITY,
@@ -511,18 +616,18 @@ impl Entry {
                 }
             },
         );
-        for node in &mut self.nodes {
+        for node in &mut self.witnesses {
             let center = output.nodes[node.output_id].center();
             node.relative = Point {
                 x: center.x - origin.x,
                 y: center.y - origin.y,
             };
-            node.absolute_cross = match self.direction.axis() {
+            node.absolute_cross = match self.geometry.direction.axis() {
                 Axis::Vertical => center.x,
                 Axis::Horizontal => center.y,
             };
         }
-        let first = &self.nodes[0];
+        let first = &self.witnesses[0];
         self.key.absolute_cross = first.absolute_cross.to_bits();
         self.key.relative = (first.relative.x.to_bits(), first.relative.y.to_bits());
     }
@@ -533,22 +638,29 @@ impl Entry {
         graph: &Graph,
         options: Options,
         work: &mut Work<'_>,
-    ) -> LayoutResult<Option<LocalLayout>> {
+    ) -> LayoutResult<Option<ReusedLayout>> {
+        let local = &self.geometry;
         let options_key = cache_options(options);
-        if self.direction != graph.direction
-            || self.options != options_key
-            || spacing_bits(self.options) != spacing_bits(options_key)
-            || self.constraints.len() != c.constraints.len()
+        if local.direction != graph.direction
+            || local.options != options_key
+            || spacing_bits(local.options) != spacing_bits(options_key)
+            || local.constraints.len() != c.constraints.len()
         {
             return Ok(None);
         }
-        for (current, old) in c.constraints.iter().zip(&self.constraints) {
+        for (current, old) in c.constraints.iter().zip(&local.constraints) {
             work.visit(1)?;
             if current != old {
                 return Ok(None);
             }
         }
-        for (i, (node, old)) in c.nodes.iter().zip(&self.nodes).enumerate() {
+        for (i, ((node, old), witness)) in c
+            .nodes
+            .iter()
+            .zip(&local.nodes)
+            .zip(&self.witnesses)
+            .enumerate()
+        {
             work.visit(1)?;
             let (Some(position), Some(order)) = (node.position_hint, node.order_hint) else {
                 return Ok(None);
@@ -557,7 +669,7 @@ impl Entry {
             // absolute sequence values may shift when another component is edited.
             let same_declaration = (i == 0
                 || c.nodes[i - 1].seq.cmp(&node.seq)
-                    == self.nodes[i - 1].spec.seq.cmp(&old.spec.seq))
+                    == local.nodes[i - 1].spec.seq.cmp(&old.spec.seq))
                 && (node.seq == u32::MAX) == (old.spec.seq == u32::MAX);
             let mut spec = node_spec(*node);
             spec.seq = old.spec.seq;
@@ -567,41 +679,26 @@ impl Entry {
                 || node_bits(spec) != node_bits(old.spec)
                 || node.solver.current_incident_signature != Some(old.incident_signature)
                 || !node
-                    .position_hint_in(self.direction, old.rank)
+                    .position_hint_in(local.direction, old.rank)
                     .is_some_and(|(_, unchanged)| unchanged)
-                || position.center != old.relative
-                || order.cross_key != old.absolute_cross
+                || position.center != witness.relative
+                || order.cross_key != witness.absolute_cross
             {
                 return Ok(None);
             }
         }
-        for ((from, to, id), old) in occurrences(c).zip(&self.edges) {
+        work.charge(local.edges.len())?;
+        let mut edge_ids = reserved(local.edges.len())?;
+        for ((from, to, id), old) in occurrences(c).zip(&local.edges) {
             work.visit(1)?;
             if !same_edge(edge_spec(graph, from, to, id), old.spec) {
                 return Ok(None);
             }
+            edge_ids.push(id);
         }
-
-        work.charge(self.nodes.len())?;
-        let mut nodes = reserved(self.nodes.len())?;
-        nodes.extend(self.nodes.iter().map(|node| node.rect));
-        let mut ranks = Vec::new();
-        if options.capture_node_ranks {
-            work.charge(self.nodes.len())?;
-            ranks = reserved(self.nodes.len())?;
-            ranks.extend(self.nodes.iter().map(|node| node.rank));
-        }
-        work.charge(self.edges.len())?;
-        let mut edges = reserved(self.edges.len())?;
-        for ((_, _, id), edge) in occurrences(c).zip(&self.edges) {
-            work.visit(1)?;
-            edges.push((id, copy_edge(&edge.geometry, work)?));
-        }
-        Ok(Some(LocalLayout {
-            drawing: Drawing { nodes, edges },
-            ranks,
-            stats: self.stats,
-            editor_choice: self.editor_choice,
+        Ok(Some(ReusedLayout {
+            geometry: Arc::clone(local),
+            edge_ids,
         }))
     }
 }

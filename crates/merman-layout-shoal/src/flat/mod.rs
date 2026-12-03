@@ -1125,7 +1125,7 @@ fn run_packed_with_order(
     };
     let mut tiles = crate::work::reserved(components.len())?;
     let mut folded = false;
-    for (comp_index, c) in components.into_iter().enumerate() {
+    for (comp_index, mut c) in components.into_iter().enumerate() {
         let mut local = *options;
         local.caps.max_dummies -= stats.dummy_nodes as usize;
         local.inline_labels &= fold_at.is_none();
@@ -1138,9 +1138,23 @@ fn run_packed_with_order(
         } else {
             None
         };
-        let reused = cached.is_some();
-        let (solution, folded_component) = match cached {
-            Some(solution) => (solution, false),
+        let (tile, component, editor_choice, folded_component) = match cached {
+            Some(reused) => {
+                let stats = reused.geometry.stats;
+                let editor_choice = reused.geometry.editor_choice;
+                g.component_cache.remember_reused(
+                    &c.ids,
+                    &reused.geometry,
+                    accepted_measured,
+                    work,
+                )?;
+                (
+                    pack::Tile::reused(c.ids, reused),
+                    stats,
+                    editor_choice,
+                    false,
+                )
+            }
             None => {
                 let slot = if let Some(leaf) = leaf_slot.take() {
                     ComponentSlot::Leaf(leaf)
@@ -1151,22 +1165,37 @@ fn run_packed_with_order(
                 } else {
                     ComponentSlot::None
                 };
-                solve_component(g, &c, graph, options, local, (mode, slot), work)?
+                let (solution, folded) =
+                    solve_component(g, &c, graph, options, local, (mode, slot), work)?;
+                let component_cache::LocalLayout {
+                    drawing,
+                    ranks,
+                    stats,
+                    editor_choice,
+                } = solution;
+                let tile = pack::Tile::new(
+                    std::mem::take(&mut c.ids),
+                    ranks,
+                    drawing,
+                    graph,
+                    options.width_policy,
+                    work,
+                )?;
+                if cache {
+                    g.component_cache.remember(
+                        &c,
+                        graph,
+                        local,
+                        (&tile, stats, editor_choice),
+                        mode.measure_crossings,
+                        work,
+                    )?;
+                }
+                (tile, stats, editor_choice, folded)
             }
         };
-        if cache {
-            let measured = mode.measure_crossings || (reused && accepted_measured);
-            g.component_cache
-                .remember(&c, graph, local, &solution, measured, work)?;
-        }
-        work.editor_choice = previous_choice || solution.editor_choice;
+        work.editor_choice = previous_choice || editor_choice;
         folded |= folded_component;
-        let component_cache::LocalLayout {
-            drawing,
-            ranks,
-            stats: component,
-            ..
-        } = solution;
         stats.scc_cyclic_count += component.scc_cyclic_count;
         stats.dummy_nodes += component.dummy_nodes;
         stats.direct_fallback_edges += component.direct_fallback_edges;
@@ -1179,14 +1208,7 @@ fn run_packed_with_order(
             .routed_crossings
             .checked_add(component.routed_crossings)
             .ok_or(WorkError::ArithmeticOverflow)?;
-        tiles.push(pack::Tile::new(
-            c.ids,
-            ranks,
-            drawing,
-            graph,
-            options.width_policy,
-            work,
-        )?);
+        tiles.push(tile);
     }
     if let Some(slot) = flat_slot {
         if let Some(reused) = flat_reuse {

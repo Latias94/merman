@@ -9,6 +9,7 @@ use super::{OrthoSegment, project, sort, zero};
 use crate::geom::{Bvh, BvhEntry};
 use crate::model::{Axis, Point, Rect};
 use crate::work::{LayoutError, LayoutResult, Work, WorkError, push, reserved};
+use std::cell::OnceCell;
 use std::ops::ControlFlow::{Break, Continue};
 
 impl Bounds {
@@ -70,6 +71,7 @@ impl SpanQuery {
 pub(super) struct Obstacles {
     rects: Bvh<Bounds>,
     seeds: Option<(Vec<Bounds>, usize)>,
+    blocker_index: OnceCell<Bvh<Bounds>>,
     margin: f64,
 }
 
@@ -114,6 +116,7 @@ impl Obstacles {
         Ok(Self {
             rects: Bvh::from_bounds(rects, work)?,
             seeds,
+            blocker_index: OnceCell::new(),
             margin,
         })
     }
@@ -338,13 +341,38 @@ impl Obstacles {
         work: &mut Work<'_>,
     ) -> LayoutResult<bool> {
         let area = Bounds::between(start, end).pad(slack);
-        for &wall in self.blockers() {
-            work.visit(1)?;
-            if area.overlaps(wall) {
-                return Ok(true);
+        let blockers = self.blockers();
+        if blockers.len() <= 8 {
+            for &wall in blockers {
+                work.visit(1)?;
+                if area.overlaps(wall) {
+                    return Ok(true);
+                }
             }
+            return Ok(false);
         }
-        Ok(false)
+        let index = if let Some(index) = self.blocker_index.get() {
+            index
+        } else {
+            work.charge(blockers.len())?;
+            let mut items = reserved(blockers.len())?;
+            for chunk in blockers.chunks(512) {
+                work.check()?;
+                items.extend_from_slice(chunk);
+            }
+            let index = Bvh::from_bounds(items, work)?;
+            self.blocker_index.get_or_init(|| index)
+        };
+        Ok(index
+            .visit(|entry| -> LayoutResult<_> {
+                work.visit(1)?;
+                Ok(match entry {
+                    BvhEntry::Node(bounds) => Continue(area.overlaps(bounds)),
+                    BvhEntry::Item(&wall) if area.overlaps(wall) => Break(()),
+                    BvhEntry::Item(_) => Continue(true),
+                })
+            })?
+            .is_break())
     }
 
     fn guides(&self) -> &[Bounds] {

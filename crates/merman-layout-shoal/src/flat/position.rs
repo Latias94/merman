@@ -65,6 +65,19 @@ pub(super) fn straighten_exterior_lanes(
     };
     work.charge(g.layers.len())?;
     let mut outside = filled(g.layers.len(), [None; 2])?;
+    work.charge(g.layers.len())?;
+    let mut interior = crate::work::reserved(g.layers.len())?;
+    for row in &g.layers {
+        let mut ends = [None; 2];
+        for &vertex in row {
+            work.visit(1)?;
+            if !reserved[vertex as usize] {
+                ends[0].get_or_insert(vertex);
+                ends[1] = Some(vertex);
+            }
+        }
+        interior.push(ends);
+    }
     for lane in g.exterior_lanes.iter().rev() {
         let chain = &g.chains[lane.edge];
         let bends = &chain[1..chain.len() - 1];
@@ -72,21 +85,14 @@ pub(super) fn straighten_exterior_lanes(
         let sign = if lane.right { 1.0 } else { -1.0 };
         let mut axis = f64::NEG_INFINITY;
         for &v in bends {
+            work.visit(1)?;
             let rank = g.rank[v as usize] as usize;
-            let row = &g.layers[rank];
             let own = if lane.right {
                 extents(g, c, options, v).0
             } else {
                 extents(g, c, options, v).1
             };
-            work.visit(row.len() + 1)?;
-            let next = |v: u32| !reserved[v as usize];
-            let interior = if lane.right {
-                row.iter().rev().copied().find(|&v| next(v))
-            } else {
-                row.iter().copied().find(|&v| next(v))
-            };
-            if let Some(other) = interior {
+            if let Some(other) = interior[rank][side] {
                 let extent = extents(g, c, options, other);
                 let edge = if lane.right { extent.1 } else { extent.0 };
                 axis = axis.max(sign * x[other as usize] + edge + own + label_clearance(other, v));
@@ -942,7 +948,15 @@ pub(super) fn assign_scoped(
         return Ok(Vec::new());
     }
     let mut scratch = std::mem::take(&mut g.position_scratch);
-    let result = assign_with_scratch(g, c, spread_ends, graph_options, lanes, &mut scratch, work);
+    let result = (|| {
+        if lanes.is_none()
+            && spread_ends.is_some()
+            && let Some(centered) = centered_track(g, c, graph_options, &mut scratch.ports, work)?
+        {
+            return Ok(centered);
+        }
+        assign_with_scratch(g, c, spread_ends, graph_options, lanes, &mut scratch, work)
+    })();
     // Keep both allocations for the next solve. Offsets become visible only after balance succeeds.
     if result.is_ok() && spread_ends.is_some() {
         std::mem::swap(&mut g.source_offset, &mut scratch.ports.source);
@@ -951,6 +965,89 @@ pub(super) fn assign_scoped(
     }
     g.position_scratch = scratch;
     result
+}
+
+/// On a centered single track every sweep has one zero-shift block and no row constraints.
+fn centered_track(
+    g: &Expanded,
+    c: &Component,
+    (graph, options): (&Graph, &Options),
+    ports: &mut Ports,
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<Vec<f64>>> {
+    use crate::PortSideHint::Auto;
+
+    let count = g.rank.len();
+    let segments = count - 1;
+    if g.layers.len() != count
+        || c.nodes.len() != count
+        || c.links.len() != segments
+        || g.from.len() != segments
+        || c.boundaries
+        || c.group_proxies
+        || !c.loops.is_empty()
+        || !g.exterior_lanes.is_empty()
+        || g.has_parallel_links
+    {
+        return Ok(None);
+    }
+    let mut previous = None;
+    for row in &g.layers {
+        work.visit(1)?;
+        let &[vertex] = row.as_slice() else {
+            return Ok(None);
+        };
+        let slot = vertex as usize;
+        if g.kind[slot] != Kind::Node
+            || c.nodes[slot].anchor_y.is_some()
+            || c.margin_left[slot] != 0.0
+            || c.margin_right[slot] != 0.0
+        {
+            return Ok(None);
+        }
+        if let Some(upper) = previous {
+            let &[segment] = g.pred.at(vertex) else {
+                return Ok(None);
+            };
+            if g.from[segment as usize] != upper {
+                return Ok(None);
+            }
+        }
+        let (left, right) = extents(g, c, options, vertex);
+        if !left.is_finite() || !right.is_finite() {
+            return Ok(None);
+        }
+        previous = Some(vertex);
+    }
+    for (link, &direct) in c.links.iter().zip(&g.direct) {
+        work.visit(1)?;
+        let spec = &graph.edges[link.edge as usize];
+        let [start, finish] = spec.sweep_runways();
+        if direct
+            || spec.source_port != Auto
+            || spec.target_port != Auto
+            || spec.label.is_some()
+            || spec.start_label.is_some()
+            || spec.end_label.is_some()
+            || start + finish > options.spacing.rank
+        {
+            return Ok(None);
+        }
+    }
+    work.charge(
+        segments
+            .checked_mul(2)
+            .ok_or(WorkError::ArithmeticOverflow)?,
+    )?;
+    for offsets in [&mut ports.source, &mut ports.target] {
+        clear_reserve(offsets, segments)?;
+        offsets.resize(segments, 0.0);
+    }
+    ports.spine.clear();
+    work.charge(count)?;
+    let centered = filled(count, 0.0)?;
+    work.finish()?;
+    Ok(Some(centered))
 }
 
 fn assign_with_scratch(

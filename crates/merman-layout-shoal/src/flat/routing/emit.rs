@@ -30,7 +30,7 @@ fn knot(points: &mut Vec<RoutePoint>, point: RoutePoint) {
 
 pub(super) fn draw_piece(
     points: &mut Vec<RoutePoint>,
-    piece: &Piece,
+    (piece, arena): (&Piece, &[Piece]),
     upper: &Band,
     lower: &Band,
     gap: &Gap,
@@ -48,7 +48,7 @@ pub(super) fn draw_piece(
         && piece.track.is_none()
         && !gap.has_end_labels
         && (2..=MAX_SWEEP_PEERS).contains(&gap.pieces.len())
-        && gap.clear_of_peers(piece.span, options.spacing.edge, work)?
+        && gap.clear_of_peers(arena, piece.span, options.spacing.edge, work)?
     {
         guides[0] = guides[0].min(piece.leads[0]);
         if !piece.keep_landing_runway {
@@ -218,7 +218,7 @@ pub(super) fn emit_routes(
     graph: &Graph,
     options: &Options,
     x: &[f64],
-    gaps: &mut [Gap],
+    (gaps, arena): (&mut [Gap], &mut [Piece]),
     clearance: &[Option<(f64, f64)>],
     bands: &mut [Band],
     index: &[usize],
@@ -291,7 +291,7 @@ pub(super) fn emit_routes(
         if !direct {
             for gap in &gaps[a..b] {
                 work.visit(1)?;
-                let piece = &gap.pieces[gap.cursor];
+                let piece = gap.next_piece(arena);
                 let bends = match piece.track {
                     Some(Track::Row(_) | Track::Shelf { .. }) => 4,
                     _ if piece.span.from != piece.span.to => 2,
@@ -329,8 +329,8 @@ pub(super) fn emit_routes(
             )
         } else {
             (
-                gaps[a].pieces[gaps[a].cursor].span.from,
-                gaps[b - 1].pieces[gaps[b - 1].cursor].span.to,
+                gaps[a].next_piece(arena).span.from,
+                gaps[b - 1].next_piece(arena).span.to,
             )
         };
         if let Some(port) = side_start {
@@ -356,11 +356,12 @@ pub(super) fn emit_routes(
             let mut level = a;
             while level < b {
                 work.visit(1)?;
-                let piece = gaps[level].next_piece();
+                let piece = gaps[level].next_piece(arena);
                 // An adjacent sibling sets the outer limit for a shared departure sweep.
                 let horizon = piece.horizon.unwrap_or(b).min(b).max(level + 1);
                 let merged = super_gap(
                     &gaps[level..horizon],
+                    arena,
                     &bands[level..],
                     clearance,
                     options.spacing.edge,
@@ -377,18 +378,17 @@ pub(super) fn emit_routes(
                         RoutePoint::gap_boundary(sweep.span.to, sweep.end, Axis::Vertical),
                     );
                     work.visit(merge.steps)?;
-                    for (gap, occupied) in gaps[level..level + merge.steps]
-                        .iter_mut()
-                        .zip(merge.occupied)
+                    for (gap, occupied) in
+                        gaps[level..level + merge.steps].iter().zip(merge.occupied)
                     {
-                        gap.pieces[gap.cursor].occupied = occupied;
+                        arena[gap.pieces.start + gap.cursor].occupied = occupied;
                     }
                     level + merge.steps
                 } else {
                     let gap = &gaps[level];
                     draw_piece(
                         &mut points,
-                        gap.next_piece(),
+                        (gap.next_piece(arena), arena),
                         &bands[level],
                         &bands[level + 1],
                         gap,
@@ -398,7 +398,7 @@ pub(super) fn emit_routes(
                     level + 1
                 };
                 if next < b {
-                    let piece = gaps[next - 1].next_piece();
+                    let piece = gaps[next - 1].next_piece(arena);
                     let lower = &bands[next];
                     knot(
                         &mut points,
@@ -503,7 +503,9 @@ pub(super) fn emit_routes(
             && side_end.is_none()
             && b == a + 1
             && g.rank[last] == g.rank[first] + 1
-            && gaps[a].pieces[gaps[a].cursor - 1].track.is_none()
+            && arena[gaps[a].pieces.start + gaps[a].cursor - 1]
+                .track
+                .is_none()
             && (nodes[first].x..=nodes[first].x + nodes[first].width).contains(&source_x)
             && (nodes[last].x..=nodes[last].x + nodes[last].width).contains(&target_x)
         {

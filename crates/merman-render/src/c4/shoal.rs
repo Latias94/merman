@@ -628,10 +628,9 @@ fn layout_c4_shoal_with_work(
     .with_port_span_checks(true);
     let mut fallback: Option<CardGridCandidate> = None;
     let mut rollback = Vec::new();
+    let mut grid = card_grid::CardGridSession::new(&mut measured, &options);
     let narrowed = loop {
-        let attempt = crate::layout_work::measure_layout_solve!(card_grid::layout(
-            &measured, &options, rows, work
-        ));
+        let attempt = crate::layout_work::measure_layout_solve!(grid.layout(rows, work));
         let spans = match attempt {
             Ok(CardGridLayout::Placed(candidate)) => {
                 break fallback
@@ -704,6 +703,13 @@ fn layout_c4_shoal_with_work(
                 seq: node.seq,
                 parent: node.parent,
             };
+            let mut geometry = merman_layout_shoal::NodeSpec::new(size, node.seq);
+            geometry.contour = resized_node.contour;
+            geometry.port_span = resized_node.port_span;
+            geometry.perpendicular_port_span = resized_node.perpendicular_port_span;
+            geometry.anchor_y = resized_node.anchor_y;
+            grid.resize_node(id, geometry, work)
+                .map_err(|error| work.map_shoal_error(error))?;
             if fallback.is_some() {
                 rollback.push(CardPortSnapshot {
                     index: item,
@@ -727,7 +733,6 @@ fn layout_c4_shoal_with_work(
             (shape.width, shape.height) = (paint.width, paint.height);
             shape_offsets[item] = dx;
         }
-        measured = project_input(&graph, &input, work)?;
     };
     let geometry = if let Some(narrowed) = narrowed {
         narrowed

@@ -485,7 +485,7 @@ pub(super) struct LaneScene<'a> {
     pub(super) nodes: &'a [Rect],
     pub(super) spacing: &'a Spacing,
     base: Bvh<Occupied>,
-    wires: Vec<WireInfo>,
+    wires: std::borrow::Cow<'a, [WireInfo]>,
     wire_gen: Vec<u32>,
     next_gen: u32,
     live: Vec<LiveEntry>,
@@ -500,18 +500,20 @@ struct WireInfo {
     half_width: f64,
 }
 
-impl<'a> LaneScene<'a> {
-    pub(super) fn build(
-        ctx: &Pass<'a>,
-        graph: &'a Graph,
-        nodes: &'a [Rect],
-        lanes: &Lanes<'_>,
-        frames: FrameView<'_>,
-        (wires, deferred): (&[Wire], &[bool]),
+#[derive(Default)]
+pub(super) struct WireTopology(std::cell::OnceCell<Vec<WireInfo>>);
+
+impl WireTopology {
+    fn prepare(
+        &self,
+        graph: &Graph,
+        wires: &[Wire],
         work: &mut Work<'_>,
-    ) -> LayoutResult<Self> {
+    ) -> LayoutResult<&[WireInfo]> {
+        if let Some(info) = self.0.get() {
+            return Ok(info);
+        }
         work.charge(wires.len())?;
-        let base = build_base_bvh(ctx, graph, nodes, lanes, frames, (wires, deferred), work)?;
         let mut info = reserved(wires.len())?;
         for wire in wires {
             work.visit(1)?;
@@ -520,12 +522,37 @@ impl<'a> LaneScene<'a> {
                 half_width: wire.spec.shaft_width * 0.5,
             });
         }
+        Ok(self.0.get_or_init(|| info))
+    }
+}
+
+impl<'a> LaneScene<'a> {
+    pub(super) fn build(
+        ctx: &Pass<'a>,
+        graph: &'a Graph,
+        nodes: &'a [Rect],
+        lanes: &Lanes<'_>,
+        frames: FrameView<'_>,
+        (wires, deferred, topology): (&[Wire], &[bool], &'a WireTopology),
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Self> {
+        work.charge(wires.len())?;
+        let info = topology.prepare(graph, wires, work)?;
+        let base = build_base_bvh(
+            ctx,
+            graph,
+            nodes,
+            lanes,
+            frames,
+            (wires, deferred, info),
+            work,
+        )?;
         Ok(Self {
             graph,
             nodes,
             spacing: &ctx.options.spacing,
             base,
-            wires: info,
+            wires: std::borrow::Cow::Borrowed(info),
             wire_gen: filled(wires.len(), 0)?,
             next_gen: 0,
             live: Vec::new(),
@@ -1425,7 +1452,7 @@ impl<'a> LaneScene<'a> {
             nodes,
             spacing,
             base,
-            wires,
+            wires: std::borrow::Cow::Owned(wires),
             wire_gen: filled(wire_count, 0)?,
             next_gen: 0,
             live: Vec::new(),
@@ -1442,7 +1469,7 @@ fn build_base_bvh(
     nodes: &[Rect],
     lanes: &Lanes<'_>,
     frames: FrameView<'_>,
-    (wires, deferred): (&[Wire], &[bool]),
+    (wires, deferred, info): (&[Wire], &[bool], &[WireInfo]),
     work: &mut Work<'_>,
 ) -> LayoutResult<Bvh<Occupied>> {
     let mut occ = reserved(nodes.len())?;
@@ -1485,10 +1512,10 @@ fn build_base_bvh(
             )?;
         }
     }
-    for (id, w) in wires.iter().enumerate() {
+    for (id, (w, spec)) in wires.iter().zip(info).enumerate() {
         work.visit(1)?;
         // Compound boundary routes have already been solved around the foreign shells.
-        if deferred.get(id).copied().unwrap_or(false) && super::route::items(w, graph).is_some() {
+        if deferred.get(id).copied().unwrap_or(false) && spec.pair.is_some() {
             continue;
         }
         let route = w.route.as_ref().expect("resolved lane route");
@@ -1516,7 +1543,7 @@ fn build_base_bvh(
                     &mut occ,
                     owner,
                     Bounds::between(a, b),
-                    Paint::segment(a, b, ends, w.spec.shaft_width * 0.5),
+                    Paint::segment(a, b, ends, spec.half_width),
                 )?;
                 a = b;
             }

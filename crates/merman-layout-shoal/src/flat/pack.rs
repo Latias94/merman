@@ -1,5 +1,6 @@
 //! Translate complete components together, including middle/terminal labels and fixed-side detours.
 
+use super::component_cache::ReusedLayout;
 use super::route_scene::marker_footprints;
 use super::*;
 use crate::geom::Bounds;
@@ -169,9 +170,14 @@ impl Drawing {
 pub(super) struct Tile {
     ids: Vec<u32>,
     ranks: Vec<u32>,
-    drawing: Drawing,
+    drawing: TileDrawing,
     bounds: Rect,
     x_outsets: [f64; 2],
+}
+
+enum TileDrawing {
+    Owned(Drawing),
+    Shared(ReusedLayout),
 }
 
 impl Tile {
@@ -204,10 +210,35 @@ impl Tile {
         Ok(Self {
             ids,
             ranks,
-            drawing,
+            drawing: TileDrawing::Owned(drawing),
             bounds,
             x_outsets,
         })
+    }
+
+    pub(super) fn reused(ids: Vec<u32>, cached: ReusedLayout) -> Self {
+        Self {
+            ids,
+            ranks: Vec::new(),
+            bounds: cached.geometry.bounds,
+            drawing: TileDrawing::Shared(cached),
+            x_outsets: [0.0; 2],
+        }
+    }
+
+    pub(super) fn owned(&self) -> (&Drawing, &[u32]) {
+        match &self.drawing {
+            TileDrawing::Owned(drawing) => (drawing, &self.ranks),
+            TileDrawing::Shared(_) => unreachable!("only fresh tiles record local geometry"),
+        }
+    }
+
+    pub(super) fn bounds(&self) -> Rect {
+        self.bounds
+    }
+
+    pub(super) fn ids(&self) -> &[u32] {
+        &self.ids
     }
 
     fn include_x_paint(&self, [lo, hi]: [f64; 2], x: f64) -> [f64; 2] {
@@ -546,18 +577,13 @@ pub(super) fn assemble(
             x: tile.bounds.x,
             y: tile.bounds.y,
         };
-        tile.drawing.transform(Direction::Down, origin, at);
         let overhang = |ink: Bounds| {
             (at.x - ink.x[0])
                 .max(ink.x[1] - (at.x + tile.bounds.width))
                 .max(at.y - ink.y[0])
                 .max(ink.y[1] - (at.y + tile.bounds.height))
         };
-        for (&id, rank) in tile.ids.iter().zip(tile.ranks) {
-            work.visit(1)?;
-            node_ranks[id as usize] = rank;
-        }
-        for (id, r) in tile.ids.into_iter().zip(tile.drawing.nodes) {
+        let mut place_node = |id: u32, r: Rect, work: &mut Work<'_>| -> LayoutResult<()> {
             work.visit(1)?;
             if (r.width > 0.0 && r.x + r.width <= r.x) || (r.height > 0.0 && r.y + r.height <= r.y)
             {
@@ -571,9 +597,45 @@ pub(super) fn assemble(
                 ink_overhang = ink_overhang.max(overhang(ink));
             }
             nodes[id as usize] = r;
+            Ok(())
+        };
+        let shift = |x: f64, y: f64| Point {
+            x: (x - origin.x) + at.x,
+            y: (y - origin.y) + at.y,
+        };
+        match &mut tile.drawing {
+            TileDrawing::Owned(drawing) => {
+                drawing.transform(Direction::Down, origin, at);
+                for (&id, rank) in tile.ids.iter().zip(tile.ranks) {
+                    work.visit(1)?;
+                    node_ranks[id as usize] = rank;
+                }
+                for (&id, &rect) in tile.ids.iter().zip(&drawing.nodes) {
+                    place_node(id, rect, work)?;
+                }
+            }
+            TileDrawing::Shared(reused) => {
+                for (&id, node) in tile.ids.iter().zip(&reused.geometry.nodes) {
+                    let rect = node.rect;
+                    let far = shift(rect.x + rect.width, rect.y + rect.height);
+                    let near = shift(rect.x, rect.y);
+                    place_node(
+                        id,
+                        Rect {
+                            x: near.x.min(far.x),
+                            y: near.y.min(far.y),
+                            ..rect
+                        },
+                        work,
+                    )?;
+                    if options.capture_node_ranks {
+                        work.visit(1)?;
+                        node_ranks[id as usize] = node.rank;
+                    }
+                }
+            }
         }
-        for (id, e) in tile.drawing.edges {
-            work.visit(e.points.len())?;
+        let mut place_edge = |id: u32, e: EdgeGeometry| -> LayoutResult<()> {
             if check_overhang {
                 let spec = &graph.edges[id as usize];
                 let (Endpoint::Node(source), Endpoint::Node(target)) = (spec.source, spec.target)
@@ -590,6 +652,41 @@ pub(super) fn assemble(
                 }
             }
             edges[id as usize] = Some(e);
+            Ok(())
+        };
+        match tile.drawing {
+            TileDrawing::Owned(drawing) => {
+                for (id, edge) in drawing.edges {
+                    work.visit(edge.points.len())?;
+                    place_edge(id, edge)?;
+                }
+            }
+            TileDrawing::Shared(reused) => {
+                for (id, edge) in reused.edge_ids.into_iter().zip(&reused.geometry.edges) {
+                    work.visit(1)?;
+                    let saved = &reused.geometry.points[edge.points.clone()];
+                    work.charge(saved.len())?;
+                    let mut points = reserved(saved.len())?;
+                    for chunk in saved.chunks(128) {
+                        work.check()?;
+                        points.extend(chunk.iter().map(|&point| {
+                            let Point { x, y } = shift(point.x, point.y);
+                            crate::RoutePoint { x, y, ..point }
+                        }));
+                    }
+                    let shift_label = |point: Point| shift(point.x, point.y);
+                    place_edge(
+                        id,
+                        EdgeGeometry {
+                            points,
+                            label_center: edge.geometry.label_center.map(shift_label),
+                            start_label_center: edge.geometry.start_label_center.map(shift_label),
+                            end_label_center: edge.geometry.end_label_center.map(shift_label),
+                            ..edge.geometry
+                        },
+                    )?;
+                }
+            }
         }
     }
     // Labels are inside the packed tile, but node contours and marker ink can overhang it.
@@ -884,10 +981,10 @@ mod tests {
             tiles.push(Tile {
                 ids: vec![id],
                 ranks: Vec::new(),
-                drawing: Drawing {
+                drawing: TileDrawing::Owned(Drawing {
                     nodes: vec![bounds],
                     edges: Vec::new(),
-                },
+                }),
                 bounds,
                 x_outsets: [0.0; 2],
             });
@@ -911,7 +1008,7 @@ mod tests {
                 let tiles: [Tile; 3] = std::array::from_fn(|_| Tile {
                     ids: Vec::new(),
                     ranks: Vec::new(),
-                    drawing: Default::default(),
+                    drawing: TileDrawing::Owned(Drawing::default()),
                     bounds: Rect {
                         width,
                         height,

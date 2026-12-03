@@ -10,7 +10,7 @@ use crate::validate;
 use crate::work::{LayoutResult, Work, count_u32, filled, push};
 use crate::{
     Axis, ComponentPacking, Endpoint, Graph, LayoutError, LayoutGeometry, LayoutOutput, NodeId,
-    Options, Point, PortSideHint, Rect, Side, Size, WidthPolicy, WorkControl, WorkError,
+    NodeSpec, Options, Point, PortSideHint, Rect, Side, Size, WidthPolicy, WorkControl, WorkError,
 };
 use std::num::NonZeroU32;
 
@@ -228,22 +228,115 @@ pub enum CardGridLayout {
 pub fn layout(
     graph: &Graph,
     options: &Options,
-    mut hints: CardGridOptions,
+    hints: CardGridOptions,
     control: &mut impl WorkControl,
 ) -> Result<CardGridLayout, LayoutError> {
     let mut work = Work::new(control);
     work.check()?;
+    let mut prepared = prepare(graph, options, hints.profile, &mut work)?;
+    place_prepared(graph, options, hints, &mut prepared, &mut work)
+}
+
+/// Retains the card hierarchy while the owner remeasures ports between attempts.
+pub struct CardGridSession<'a> {
+    graph: &'a mut Graph,
+    options: Options,
+    prepared: Option<Prepared>,
+}
+
+impl<'a> CardGridSession<'a> {
+    pub fn new(graph: &'a mut Graph, options: &Options) -> Self {
+        Self {
+            graph,
+            options: *options,
+            prepared: None,
+        }
+    }
+
+    /// Updates only measured geometry. Authored order, memberships, and wire specs stay fixed.
+    pub fn resize_node(
+        &mut self,
+        id: NodeId,
+        geometry: NodeSpec,
+        control: &mut impl WorkControl,
+    ) -> Result<(), LayoutError> {
+        control.charge(1)?;
+        let node = self
+            .graph
+            .nodes
+            .get_mut(id.0 as usize)
+            .ok_or(LayoutError::InvalidInput("unknown card node"))?;
+        let resized = NodeSpec {
+            size: geometry.size,
+            contour: geometry.contour,
+            port_span: geometry.port_span,
+            perpendicular_port_span: geometry.perpendicular_port_span,
+            anchor_y: geometry.anchor_y,
+            ..*node
+        };
+        validate::node(&resized)?;
+        if resized.size.width < node.size.width || resized.size.height < node.size.height {
+            self.prepared = None;
+        }
+        *node = resized;
+        Ok(())
+    }
+
+    pub fn layout(
+        &mut self,
+        hints: CardGridOptions,
+        control: &mut impl WorkControl,
+    ) -> Result<CardGridLayout, LayoutError> {
+        let mut work = Work::new(control);
+        work.check()?;
+        if self
+            .prepared
+            .as_ref()
+            .is_none_or(|prepared| prepared.profile != hints.profile)
+        {
+            self.prepared = Some(prepare(
+                self.graph,
+                &self.options,
+                hints.profile,
+                &mut work,
+            )?);
+        }
+        place_prepared(
+            self.graph,
+            &self.options,
+            hints,
+            self.prepared.as_mut().unwrap(),
+            &mut work,
+        )
+    }
+}
+
+struct Prepared {
+    profile: CardGridGeometryProfile,
+    hierarchy: Hierarchy,
+    metrics: Metrics,
+    projections: Vec<Projection>,
+    borders: route::BorderPlan,
+    demands: Vec<Vec<place::CaptionDemand>>,
+    edges: Vec<(Projection, [Side; 2])>,
+}
+
+fn prepare(
+    graph: &Graph,
+    options: &Options,
+    profile: CardGridGeometryProfile,
+    work: &mut Work<'_>,
+) -> LayoutResult<Prepared> {
     validate::options(options)?;
-    validate::graph(graph, &mut work)?;
+    validate::graph(graph, work)?;
     if !graph.lane_order.is_empty() {
         return Err(LayoutError::Unsupported("swimlanes on a card grid"));
     }
-    let profile = hints.profile;
-    let mut hierarchy = Hierarchy::new(graph, &mut work)?;
-    place::group_items(&mut hierarchy, &mut work)?;
+    let mut hierarchy = Hierarchy::new(graph, work)?;
+    place::group_items(&mut hierarchy, work)?;
     let mut metrics = Metrics::new(options);
-    let projections = hierarchy.edges_for_cards(graph, &mut metrics, profile, &mut work)?;
-    let borders = route::BorderPlan::new(&hierarchy, &projections, options, &mut work)?;
+    let projections = hierarchy.edges_for_cards(graph, &mut metrics, profile, work)?;
+    let borders = route::BorderPlan::new(&hierarchy, &projections, options, work)?;
     let demands = place::caption_demands(
         graph,
         &hierarchy,
@@ -251,9 +344,37 @@ pub fn layout(
         metrics,
         options,
         profile,
-        &mut work,
+        work,
     )?;
-    let mut edges = reserve_batch(projections.len(), &mut work)?;
+    let edges = reserve_batch(projections.len(), work)?;
+    Ok(Prepared {
+        profile,
+        hierarchy,
+        metrics,
+        projections,
+        borders,
+        demands,
+        edges,
+    })
+}
+
+fn place_prepared(
+    graph: &Graph,
+    options: &Options,
+    mut hints: CardGridOptions,
+    prepared: &mut Prepared,
+    work: &mut Work<'_>,
+) -> LayoutResult<CardGridLayout> {
+    let Prepared {
+        profile,
+        hierarchy,
+        metrics,
+        projections,
+        borders,
+        demands,
+        edges,
+    } = prepared;
+    let (profile, metrics) = (*profile, *metrics);
     let mut retry = CongestionRetry::default();
     let max_width = fit_width_target(options);
     let mut best: Option<CardGridCandidate> = None;
@@ -265,21 +386,21 @@ pub fn layout(
             columns,
         } = place::place(
             graph,
-            &hierarchy,
-            &projections,
-            &demands,
+            hierarchy,
+            projections,
+            demands,
             metrics,
             options,
             hints,
             &retry.expansion,
-            &mut work,
+            work,
         )?;
 
         work.charge(projections.len())?;
         edges.clear();
-        for (edge, &projection) in graph.edges.iter().zip(&projections) {
+        for (edge, &projection) in graph.edges.iter().zip(projections.iter()) {
             work.visit(1)?;
-            let mut sides = facing(projection, &hierarchy, &drawing, profile);
+            let mut sides = facing(projection, hierarchy, &drawing, profile);
             for (side, hint) in sides.iter_mut().zip([edge.source_port, edge.target_port]) {
                 if let PortSideHint::Side(fixed) | PortSideHint::FixedOffset { side: fixed, .. } =
                     hint
@@ -293,14 +414,14 @@ pub fn layout(
             route::spread_card_ports(
                 graph,
                 &drawing,
-                &mut edges,
+                edges,
                 &retry.edge_order,
                 options,
                 hints.check_port_spans,
-                &mut work,
+                work,
             )?
         } else if hints.check_port_spans {
-            classic_port_spans(graph, &drawing, &edges, options, &mut work)?
+            classic_port_spans(graph, &drawing, edges, options, work)?
         } else {
             Vec::new()
         };
@@ -308,9 +429,9 @@ pub fn layout(
             let mut congested = None;
             match route::draw(
                 graph,
-                &hierarchy,
-                &edges,
-                &borders,
+                hierarchy,
+                edges,
+                borders,
                 metrics,
                 options,
                 &mut drawing,
@@ -320,11 +441,11 @@ pub fn layout(
                     edge_order: &retry.edge_order,
                     congested: &mut congested,
                 },
-                &mut work,
+                work,
             ) {
                 Ok(_) => {
                     let width = if max_width.is_finite() {
-                        painted_width(graph, &drawing, profile, &mut work)?
+                        painted_width(graph, &drawing, profile, work)?
                     } else {
                         drawing.bounds.width
                     };
@@ -351,9 +472,9 @@ pub fn layout(
                             scope,
                             routes,
                             hierarchy.scopes.len(),
-                            &projections,
+                            projections,
                             track_spacing(options),
-                            &mut work,
+                            work,
                         )?
                     {
                         continue;
@@ -390,7 +511,7 @@ pub fn layout(
             return Ok(CardGridLayout::Placed(candidate));
         }
         hints.limit_columns(columns - 1)?;
-        retry.reset(&mut work)?;
+        retry.reset(work)?;
     }
 }
 

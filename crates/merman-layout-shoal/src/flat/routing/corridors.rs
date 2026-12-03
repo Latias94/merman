@@ -97,6 +97,7 @@ pub(super) fn collect_pieces(
         index,
         ends,
         delta,
+        pieces,
         ..
     } = scratch;
     let g = ranked.expanded;
@@ -118,6 +119,7 @@ pub(super) fn collect_pieces(
     let mut gaps = reserved(gap_count)?;
     let mut crossing = 0i64;
     let mut direct = 0i64;
+    let mut piece_count = 0usize;
     // Flat gap intervals see neither the approach knots of a compound border stitch nor
     // routes that bypass the expansion. Apply the shared runway only to gaps adjacent to
     // compound boundaries or group proxies so interior cluster gaps keep clean local sweeps.
@@ -127,6 +129,9 @@ pub(super) fn collect_pieces(
         direct += direct_change;
         let count = usize::try_from(crossing).map_err(|_| WorkError::ArithmeticOverflow)?;
         work.charge(count)?;
+        let end = piece_count
+            .checked_add(count)
+            .ok_or(WorkError::ArithmeticOverflow)?;
         let distance = pair[1].logical - pair[0].logical;
         // A short edge's inserted label tier shares the original gap with its two
         // neighbors. Gap::grade still reserves the space the actual routes require.
@@ -137,7 +142,7 @@ pub(super) fn collect_pieces(
             distance as f64
         };
         gaps.push(Gap {
-            pieces: reserved(count)?,
+            pieces: piece_count..end,
             height: finite(ranks * options.spacing.rank)?,
             active: count > 0 || direct > 0,
             allow_local_sweeps: can_local_sweep
@@ -147,6 +152,12 @@ pub(super) fn collect_pieces(
             lower_free_band: can_local_sweep && !pair[1].has_compound_seam && !pair[1].has_node,
             ..Gap::default()
         });
+        piece_count = end;
+    }
+    clear_reserve(pieces, piece_count)?;
+    for chunk in (0..piece_count).step_by(512) {
+        work.check()?;
+        pieces.resize_with(chunk + (piece_count - chunk).min(512), Piece::default);
     }
     if ranked.component.boundaries && !gaps.is_empty() {
         let start = g.kind[g.layers[0][0] as usize] == Kind::StartPort;
@@ -322,7 +333,10 @@ pub(super) fn collect_pieces(
                         .coalesced_segments
                         .get(segment)
                         .is_some_and(|flags| flags[1]);
-                gaps[upper].pieces.push(Piece {
+                let gap = &mut gaps[upper];
+                let slot = gap.pieces.start + gap.cursor;
+                debug_assert!(slot < gap.pieces.end);
+                pieces[slot] = Piece {
                     span,
                     occupied: span,
                     leads: [
@@ -341,7 +355,8 @@ pub(super) fn collect_pieces(
                     lower,
                     parallel: bundle,
                     track: None,
-                });
+                };
+                gap.cursor += 1;
                 start_lead = 0.0;
                 start_marked = false;
                 start_coalesced = false;
@@ -416,6 +431,72 @@ pub(super) fn meetings(
             if pieces[other].span.lo() > limit {
                 break;
             }
+            work.visit(1)?;
+            pair(left, right, work)?;
+        }
+    }
+    Ok(())
+}
+
+fn common_fan_end(
+    pieces: &[Piece],
+    ids: &[usize],
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<usize>> {
+    if ids.len() < 2 {
+        return Ok(None);
+    }
+    let first = &pieces[ids[0]];
+    let mut ends = [true; 2];
+    for &id in &ids[1..] {
+        work.visit(1)?;
+        let piece = &pieces[id];
+        ends[0] &= piece.span.from == first.span.from;
+        ends[1] &= piece.span.to == first.span.to;
+        if piece.reversed != first.reversed || ends == [false; 2] {
+            return Ok(None);
+        }
+    }
+    Ok(ends.into_iter().position(|shared| shared))
+}
+
+/// Shared contacts put every pair in the interval sweep. Enumerate only pairs for
+/// which the common end does not already prove equivalence, in original pair order.
+fn fan_pairs(
+    pieces: &[Piece],
+    ids: &[usize],
+    end: usize,
+    minimum_run: Option<f64>,
+    work: &mut Work<'_>,
+    mut pair: impl FnMut(usize, usize, &mut Work<'_>) -> LayoutResult<()>,
+) -> LayoutResult<()> {
+    let mut active = Vec::new();
+    let mut ambiguous = Vec::new();
+    for (slot, &id) in ids.iter().enumerate() {
+        work.visit(1)?;
+        let piece = &pieces[id];
+        if minimum_run.is_some_and(|run| run >= steep_sweep_run_limit(piece.span.width())) {
+            continue;
+        }
+        let dirty = piece.marked[end] || piece.coalesced[end];
+        push(&mut active, (slot, dirty))?;
+        if dirty {
+            push(&mut ambiguous, (slot, true))?;
+        }
+    }
+    if ambiguous.is_empty() {
+        return Ok(());
+    }
+    let mut next = 0;
+    for (index, &(left, dirty)) in active.iter().enumerate() {
+        work.visit(1)?;
+        let candidates = if dirty {
+            next += 1;
+            &active[index + 1..]
+        } else {
+            &ambiguous[next..]
+        };
+        for &(right, _) in candidates {
             work.visit(1)?;
             pair(left, right, work)?;
         }
@@ -511,13 +592,18 @@ fn curved_levels(
     levels: &mut [CurveLevel],
     work: &mut Work<'_>,
 ) -> LayoutResult<bool> {
-    work.charge(ids.len())?;
+    let fan = common_fan_end(pieces, ids, work)?;
+    work.charge(
+        ids.len()
+            .checked_mul(2)
+            .ok_or(WorkError::ArithmeticOverflow)?,
+    )?;
     let mut curves = filled(ids.len(), None)?;
     // None is isolated, Some(false) only meets a shared contact or interval boundary.
-    let mut peers = filled(ids.len(), None)?;
+    let mut peers = filled(ids.len(), fan.map(|_| false))?;
     let crossbar_run = room.max(2.0 * MIN_CROSSBAR_ARM);
     let shelf_run = room.max(2.0 * SHELF_MARGIN);
-    meetings(pieces, ids, work, |left, right, work| {
+    let grade_pair = |left: usize, right: usize, work: &mut Work<'_>| {
         let (pa, pb) = (&pieces[ids[left]], &pieces[ids[right]]);
         let (a, b) = (pa.span, pb.span);
         let clashes = if dense_curves {
@@ -577,10 +663,23 @@ fn curved_levels(
             levels[right] = CurveLevel::Shelf;
         }
         Ok(())
-    })?;
+    };
+    if let Some(end) = fan {
+        fan_pairs(
+            pieces,
+            ids,
+            end,
+            dense_curves.then_some(crossbar_run),
+            work,
+            grade_pair,
+        )?;
+    } else {
+        meetings(pieces, ids, work, grade_pair)?;
+    }
     // A spatially isolated extreme sweep (disjoint in `[lo, hi]` from every peer in this gap)
     // can safely promote to a rounded-orthogonal track without crossing any unpromoted curve.
     if room > 0.0 {
+        work.visit(ids.len())?;
         for (slot, &id) in ids.iter().enumerate() {
             if peers[slot].is_none() {
                 let width = pieces[id].span.width();
@@ -647,6 +746,10 @@ pub(super) fn grade_shelf_neighbors(
     if shelves == 0 {
         return Ok(false);
     }
+    let fan = common_fan_end(pieces, ids, work)?;
+    if fan.is_some() && shelves == levels.len() {
+        return Ok(false);
+    }
     let mut components = reserved(if shelves == levels.len() {
         0
     } else {
@@ -675,7 +778,7 @@ pub(super) fn grade_shelf_neighbors(
         Ok(slot)
     }
     let (mut crossed, mut alongside) = (0u64, 0u64);
-    meetings(pieces, ids, work, |left, right, work| {
+    let grade_pair = |left: usize, right: usize, work: &mut Work<'_>| {
         let (pa, pb) = (&pieces[ids[left]], &pieces[ids[right]]);
         let (a, b) = (pa.span, pb.span);
         let left_shelf = levels[left] == CurveLevel::Shelf;
@@ -701,7 +804,12 @@ pub(super) fn grade_shelf_neighbors(
             }
         }
         Ok(())
-    })?;
+    };
+    if let Some(end) = fan {
+        fan_pairs(pieces, ids, end, None, work, grade_pair)?;
+    } else {
+        meetings(pieces, ids, work, grade_pair)?;
+    }
     if !components.is_empty() {
         work.charge(levels.len())?;
         for (slot, level) in levels.iter_mut().enumerate() {
@@ -738,7 +846,7 @@ pub(super) fn weighed_tracks(
     work.charge(count.checked_mul(5).ok_or(WorkError::ArithmeticOverflow)?)?;
     let mut neighbors = filled(count, Vec::new())?;
     let mut waiting = filled(count, 0usize)?;
-    meetings(pieces, ids, work, |left, right, work| {
+    let add_pair = |left: usize, right: usize, work: &mut Work<'_>| {
         let (pa, pb) = (&pieces[ids[left]], &pieces[ids[right]]);
         let shared_beside_fan = levels.is_some_and(|lv| {
             lv[left] != CurveLevel::Shelf
@@ -776,7 +884,12 @@ pub(super) fn weighed_tracks(
             waiting[right] += usize::from(ab < ba);
         }
         Ok(())
-    })?;
+    };
+    if let Some(end) = common_fan_end(pieces, ids, work)? {
+        fan_pairs(pieces, ids, end, None, work, add_pair)?;
+    } else {
+        meetings(pieces, ids, work, add_pair)?;
+    }
     let mut priority = reserved(count)?;
     priority.extend(0..count);
     work.sort(&mut priority, |&a, &b| {
@@ -1023,18 +1136,19 @@ impl Gap {
         self.has_end_labels |= room.has_label;
     }
 
-    pub(super) fn next_piece(&self) -> &Piece {
-        &self.pieces[self.cursor]
+    pub(super) fn next_piece<'a>(&self, arena: &'a [Piece]) -> &'a Piece {
+        &arena[self.pieces.start + self.cursor]
     }
 
     pub(super) fn clear_of_peers(
         &self,
+        arena: &[Piece],
         span: Span,
         sep: f64,
         work: &mut Work<'_>,
     ) -> LayoutResult<bool> {
         let margin = sep.max(self.marker_half_width);
-        for (i, peer) in self.pieces.iter().enumerate() {
+        for (i, peer) in arena[self.pieces.clone()].iter().enumerate() {
             work.visit(1)?;
             if i != self.cursor
                 && span.lo() - peer.occupied.hi() < margin
@@ -1046,28 +1160,24 @@ impl Gap {
         Ok(true)
     }
 
-    #[cfg(test)]
-    pub(super) fn grade(&mut self, options: &Options, work: &mut Work<'_>) -> LayoutResult<()> {
-        self.grade_with_scratch(options, &mut Vec::new(), work)
-    }
-
-    fn grade_with_scratch(
+    pub(super) fn grade(
         &mut self,
+        pieces: &mut [Piece],
         options: &Options,
         ids: &mut Vec<usize>,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
-        work.charge(self.pieces.len())?;
-        clear_reserve(ids, self.pieces.len())?;
+        work.charge(pieces.len())?;
+        clear_reserve(ids, pieces.len())?;
         ids.extend(
-            self.pieces
+            pieces
                 .iter()
                 .enumerate()
                 .filter_map(|(i, p)| (p.span.from != p.span.to).then_some(i)),
         );
         let curved = options.routing == RoutingStyle::Curved;
         let dense_curves = curved && ids.len() > MAX_SWEEP_PEERS;
-        let isolated_curve = curved && self.pieces.len() == 1 && ids.len() == 1;
+        let isolated_curve = curved && pieces.len() == 1 && ids.len() == 1;
         if !ids.is_empty() && (!curved || !self.allow_local_sweeps && !isolated_curve) {
             let lead = LEAD.max(options.spacing.edge * 0.5);
             let dense_clearance = if dense_curves {
@@ -1100,7 +1210,7 @@ impl Gap {
         let mut crossbar_run_limit = 0.0_f64;
         if curved && !ids.is_empty() {
             for &i in ids.iter() {
-                let width = self.pieces[i].span.width();
+                let width = pieces[i].span.width();
                 widest = widest.max(width);
                 if width <= max_promotable_span {
                     widest_promotable = widest_promotable.max(width);
@@ -1136,7 +1246,7 @@ impl Gap {
         if curved && ids.len() == 1 {
             // An isolated ultra-wide sweep promotes straight to a single horizontal track rather
             // than flattening into a pancake cubic.
-            self.pieces[ids[0]].track = Some(Track::Shelf {
+            pieces[ids[0]].track = Some(Track::Shelf {
                 offset: 0.0,
                 previous: f64::NEG_INFINITY,
             });
@@ -1145,19 +1255,19 @@ impl Gap {
             if curved {
                 return Ok(());
             }
-            self.tracks = greedy_tracks(&mut self.pieces, ids, work)?;
+            self.tracks = greedy_tracks(pieces, ids, work)?;
         } else {
             work.sort(ids, |&a, &b| {
-                self.pieces[a]
+                pieces[a]
                     .span
                     .lo()
-                    .total_cmp(&self.pieces[b].span.lo())
+                    .total_cmp(&pieces[b].span.lo())
                     .then(a.cmp(&b))
             })?;
             if curved {
                 let mut levels = filled(ids.len(), CurveLevel::Free)?;
                 if curved_levels(
-                    &self.pieces,
+                    pieces,
                     ids,
                     (self.height, room, max_promotable_span),
                     dense_curves,
@@ -1181,7 +1291,7 @@ impl Gap {
                 for (&id, &level) in ids.iter().zip(&levels) {
                     work.visit(1)?;
                     if level == CurveLevel::Free {
-                        let limit = steep_sweep_run_limit(self.pieces[id].span.width());
+                        let limit = steep_sweep_run_limit(pieces[id].span.width());
                         if limit <= room {
                             protected_run = protected_run.max(limit);
                         }
@@ -1191,7 +1301,7 @@ impl Gap {
                 // these untracked sweeps stay outside the painter's crossbar range.
                 self.minimum = self.minimum.max(advance(guard, protected_run)?);
                 let (tracks, height) = curved_tracks(
-                    &mut self.pieces,
+                    pieces,
                     ids,
                     &mut levels,
                     options.spacing.edge,
@@ -1201,14 +1311,14 @@ impl Gap {
                 self.tracks = tracks;
                 self.minimum = self.minimum.max(advance(guard, height)?);
             } else {
-                self.tracks = weighed_tracks(&mut self.pieces, ids, None, work)?;
+                self.tracks = weighed_tracks(pieces, ids, None, work)?;
             }
         }
         if options.routing == RoutingStyle::Polyline && self.tracks == 1 {
             // One shelf offers no separation. Leave independent runs on their original chords.
             work.visit(ids.len())?;
             for &id in ids.iter() {
-                self.pieces[id].track = None;
+                pieces[id].track = None;
             }
             self.tracks = 0;
         }
@@ -1266,13 +1376,15 @@ impl Gap {
 
 pub(super) fn place_bands(
     bands: &mut [Band],
-    gaps: &mut [Gap],
+    (gaps, arena): (&mut [Gap], &mut [Piece]),
     options: &Options,
     ids: &mut Vec<usize>,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
     for gap in gaps.iter_mut() {
-        gap.grade_with_scratch(options, ids, work)?;
+        debug_assert_eq!(gap.cursor, gap.pieces.len());
+        gap.cursor = 0;
+        gap.grade(&mut arena[gap.pieces.clone()], options, ids, work)?;
     }
     for row in 1..gaps.len() {
         work.visit(1)?;
@@ -1398,6 +1510,7 @@ pub(super) struct SuperGap {
 
 pub(super) fn prove_sweep(
     gaps: &[Gap],
+    arena: &[Piece],
     bands: &[Band],
     rooms: &[Option<(f64, f64)>],
     sep: f64,
@@ -1406,8 +1519,8 @@ pub(super) fn prove_sweep(
     let first = &gaps[0];
     let last = &gaps[gaps.len() - 1];
     let span = Span {
-        from: first.next_piece().span.from,
-        to: last.next_piece().span.to,
+        from: first.next_piece(arena).span.from,
+        to: last.next_piece(arena).span.to,
     };
     if span.from == span.to || !span.width().is_finite() {
         return Ok(None);
@@ -1429,12 +1542,12 @@ pub(super) fn prove_sweep(
         work.visit(1)?;
         let top = sweep.at(lower.top, work)?;
         let aisle = above.hull(top);
-        if !gap.clear_of_peers(aisle, sep, work)? {
+        if !gap.clear_of_peers(arena, aisle, sep, work)? {
             return Ok(None);
         }
         occupied[step] = aisle;
         if step + 1 < gaps.len() {
-            let (lo, hi) = rooms[gap.next_piece().lower].unwrap();
+            let (lo, hi) = rooms[gap.next_piece(arena).lower].unwrap();
             let bottom = sweep.at(lower.bottom, work)?;
             let through = top.hull(bottom);
             if through.from < lo || through.to > hi {
@@ -1452,6 +1565,7 @@ pub(super) fn prove_sweep(
 
 pub(super) fn super_gap(
     gaps: &[Gap],
+    arena: &[Piece],
     bands: &[Band],
     rooms: &[Option<(f64, f64)>],
     sep: f64,
@@ -1460,12 +1574,12 @@ pub(super) fn super_gap(
     let usable = |gap: &Gap| {
         gap.pieces.len() <= MAX_SWEEP_PEERS
             && !gap.has_end_labels
-            && gap.next_piece().track.is_none()
+            && gap.next_piece(arena).track.is_none()
     };
     if gaps.len() < 2 || rooms.is_empty() || !usable(&gaps[0]) {
         return Ok(None);
     }
-    let mut current = gaps[0].next_piece();
+    let mut current = gaps[0].next_piece(arena);
     if rooms[current.lower].is_none() {
         return Ok(None);
     }
@@ -1473,7 +1587,7 @@ pub(super) fn super_gap(
     let mut steps = 1;
     for gap in gaps.iter().take(MAX_SWEEP_GAPS).skip(1) {
         work.visit(1)?;
-        let next = gap.next_piece();
+        let next = gap.next_piece(arena);
         let previous = current.span.to - start_x;
         let forward = next.span.to - next.span.from;
         if !usable(gap)
@@ -1490,7 +1604,7 @@ pub(super) fn super_gap(
         }
     }
     for count in (2..=steps).rev().take(MAX_SWEEP_TRIALS) {
-        if let Some(merge) = prove_sweep(&gaps[..count], bands, rooms, sep, work)? {
+        if let Some(merge) = prove_sweep(&gaps[..count], arena, bands, rooms, sep, work)? {
             return Ok(Some(merge));
         }
     }

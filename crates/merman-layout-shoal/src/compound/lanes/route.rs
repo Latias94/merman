@@ -476,6 +476,7 @@ fn route_feedback(
 
 pub(super) struct RouteAttempt<'a> {
     pub(super) wires: &'a mut [Wire],
+    pub(super) topology: &'a super::scene::WireTopology,
     pub(super) deferred: &'a [bool],
     pub(super) required_exits: bool,
     pub(super) current_margins: &'a [[f64; 2]],
@@ -497,6 +498,7 @@ pub(super) fn improve(
 ) -> LayoutResult<Handoffs> {
     let RouteAttempt {
         wires,
+        topology,
         deferred,
         required_exits,
         current_margins,
@@ -558,7 +560,15 @@ pub(super) fn improve(
             .then(a.cmp(&b))
     });
 
-    let mut scene = LaneScene::build(ctx, graph, nodes, lanes, frames, (wires, deferred), work)?;
+    let mut scene = LaneScene::build(
+        ctx,
+        graph,
+        nodes,
+        lanes,
+        frames,
+        (wires, deferred, topology),
+        work,
+    )?;
     let mut apron_tracks = ApronTracks::default();
     work.charge(lanes.rects.len().saturating_mul(2))?;
     let mut side_used = filled(lanes.rects.len(), [0usize; 2])?;
@@ -883,7 +893,7 @@ pub(super) fn align(
     graph: &Graph,
     nodes: &mut [Rect],
     (lanes, shells, frames): (&Lanes<'_>, &[Shell], FrameView<'_>),
-    wires: &mut [Wire],
+    (wires, topology): (&mut [Wire], &super::scene::WireTopology),
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
     let axes = lanes.axes;
@@ -934,7 +944,15 @@ pub(super) fn align(
     if cands.is_empty() {
         return Ok(());
     }
-    let scene = LaneScene::build(ctx, graph, nodes, lanes, frames, (wires, &[]), work)?;
+    let scene = LaneScene::build(
+        ctx,
+        graph,
+        nodes,
+        lanes,
+        frames,
+        (wires, &[], topology),
+        work,
+    )?;
     let mut plans = reserved::<Alignment>(cands.len())?;
     let mut conflicts = AlignmentConflictBuilder::default();
     for (id, slots) in cands {
