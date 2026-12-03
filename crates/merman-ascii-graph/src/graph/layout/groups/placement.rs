@@ -1,5 +1,5 @@
 use super::direction::plan_group_direction_overrides;
-use super::side_constraints::reserve_group_left_constraint_space;
+use super::side_constraints::{SideConstraintIndex, reserve_group_left_constraint_space};
 use super::{
     layout_work_allocation_failed, node_bounds, raw_bounds_intersects,
     separate_external_nodes_from_groups, stack_divider_sections, try_bool_slots,
@@ -12,6 +12,7 @@ use crate::operation::AsciiExecution;
 use crate::options::GraphLayoutPolicy;
 use crate::resource::{AsciiResourceLimitId, ResourceContext};
 use merman_model::OperationPhase;
+use rustc_hash::FxHashSet;
 
 mod local_direction;
 
@@ -28,6 +29,7 @@ pub(super) fn apply_group_placement_adjustments(
     let original_root_axis = root_axis_positions(graph.direction, placements, resources)?;
     let endpoint_index =
         GroupEndpointIndex::try_new(graph, topology, &original_root_axis, resources)?;
+    let side_constraints = SideConstraintIndex::try_new(graph, topology, resources)?;
     let mut direction_overrides = plan_group_direction_overrides(graph, topology, resources)?;
     let mut disabled_overrides = try_bool_slots(graph.groups.len(), resources)?;
     let placement_context = GroupPlacementContext {
@@ -37,6 +39,7 @@ pub(super) fn apply_group_placement_adjustments(
         original_placements: &original_placements,
         original_root_axis: &original_root_axis,
         endpoint_index: &endpoint_index,
+        side_constraints: &side_constraints,
     };
     let mut placement_state = solve_group_placement_constraints(
         &placement_context,
@@ -53,7 +56,14 @@ pub(super) fn apply_group_placement_adjustments(
         resources,
         execution,
     )?;
-    reserve_group_left_constraint_space(graph, placements, topology, policy, resources)?;
+    reserve_group_left_constraint_space(
+        graph,
+        placements,
+        topology,
+        policy,
+        &side_constraints,
+        resources,
+    )?;
     separate_external_nodes_from_groups(graph, placements, topology, resources)?;
 
     if !placement_state_is_valid(
@@ -78,7 +88,14 @@ pub(super) fn apply_group_placement_adjustments(
             resources,
             execution,
         )?;
-        reserve_group_left_constraint_space(graph, placements, topology, policy, resources)?;
+        reserve_group_left_constraint_space(
+            graph,
+            placements,
+            topology,
+            policy,
+            &side_constraints,
+            resources,
+        )?;
         separate_external_nodes_from_groups(graph, placements, topology, resources)?;
     }
 
@@ -156,6 +173,7 @@ struct GroupPlacementContext<'context, 'graph> {
     original_placements: &'context [GridCoord],
     original_root_axis: &'context [usize],
     endpoint_index: &'context GroupEndpointIndex,
+    side_constraints: &'context SideConstraintIndex,
 }
 
 fn solve_group_placement_constraints(
@@ -787,24 +805,33 @@ fn separate_placement_blocks_on_cross_axis(
     resources: &mut ResourceContext,
     execution: AsciiExecution<'_>,
 ) -> Result<()> {
-    for current_block_index in 0..blocks.blocks.len() {
-        let current_block = &blocks.blocks[current_block_index];
-        let maximum_passes = blocks.blocks[..current_block_index]
-            .iter()
-            .try_fold(1usize, |passes, block| {
-                resources.checked_work_add(passes, block.members.len())
-            })?;
+    let mut previous_members = FxHashSet::default();
+    let mut prefix_member_count = 0usize;
+    for current_block in &blocks.blocks {
+        checkpoint_layout(execution)?;
+        resources.charge_layout_work(1)?;
+        let maximum_passes = resources.checked_work_add(1, prefix_member_count)?;
         for _ in 0..maximum_passes {
             let mut required_shift = 0;
-            for previous_block in &blocks.blocks[..current_block_index] {
-                required_shift = required_shift.max(required_cross_axis_shift(
-                    direction,
-                    placements,
-                    &current_block.members,
-                    &previous_block.members,
-                    resources,
-                    execution,
-                )?);
+            for &member in &current_block.members {
+                checkpoint_layout(execution)?;
+                resources.charge_layout_work(1)?;
+                let Some(&placement) = placements.get(member) else {
+                    continue;
+                };
+                let (root, cross) = placement_axes(direction, placement);
+                let root_end = resources.checked_grid_add(root, 2)?;
+                let cross_end = resources.checked_grid_add(cross, 2)?;
+                for nearby_root in root.saturating_sub(2)..=root_end {
+                    for nearby_cross in (cross.saturating_sub(2)..=cross_end).rev() {
+                        resources.charge_layout_work(1)?;
+                        if previous_members.contains(&(nearby_root, nearby_cross)) {
+                            let clear_cross = resources.checked_grid_add(nearby_cross, 3)?;
+                            required_shift = required_shift.max(clear_cross - cross);
+                            break;
+                        }
+                    }
+                }
             }
             if required_shift == 0 {
                 break;
@@ -817,70 +844,28 @@ fn separate_placement_blocks_on_cross_axis(
                 resources,
             )?;
         }
+        prefix_member_count =
+            resources.checked_work_add(prefix_member_count, current_block.members.len())?;
+        resources.charge_layout_work(current_block.members.len())?;
+        previous_members
+            .try_reserve(current_block.members.len())
+            .map_err(|_| layout_work_allocation_failed())?;
+        for &member in &current_block.members {
+            checkpoint_layout(execution)?;
+            if let Some(&placement) = placements.get(member) {
+                previous_members.insert(placement_axes(direction, placement));
+            }
+        }
     }
     Ok(())
 }
 
-fn required_cross_axis_shift(
-    direction: GraphDirection,
-    placements: &[GridCoord],
-    current_members: &[usize],
-    previous_members: &[usize],
-    resources: &ResourceContext,
-    execution: AsciiExecution<'_>,
-) -> Result<usize> {
-    const NODE_GRID_SPAN: usize = 3;
-
-    checkpoint_layout(execution)?;
-    resources.charge_layout_work_product(current_members.len(), previous_members.len())?;
-    let mut required_shift = 0;
-    for current_member in current_members {
-        let Some(current) = placements.get(*current_member).copied() else {
-            continue;
-        };
-        for previous_member in previous_members {
-            checkpoint_layout(execution)?;
-            let Some(previous) = placements.get(*previous_member).copied() else {
-                continue;
-            };
-            match direction.canonical() {
-                GraphDirection::LeftRight => {
-                    let current_right = resources.checked_grid_add(current.x, 2)?;
-                    let previous_right = resources.checked_grid_add(previous.x, 2)?;
-                    let current_bottom = resources.checked_grid_add(current.y, 2)?;
-                    let previous_bottom = resources.checked_grid_add(previous.y, 2)?;
-                    if current.x <= previous_right
-                        && previous.x <= current_right
-                        && current.y <= previous_bottom
-                        && previous.y <= current_bottom
-                    {
-                        let minimum_y = resources.checked_grid_add(previous.y, NODE_GRID_SPAN)?;
-                        if current.y < minimum_y {
-                            required_shift = required_shift.max(minimum_y - current.y);
-                        }
-                    }
-                }
-                GraphDirection::TopDown => {
-                    let current_right = resources.checked_grid_add(current.x, 2)?;
-                    let previous_right = resources.checked_grid_add(previous.x, 2)?;
-                    let current_bottom = resources.checked_grid_add(current.y, 2)?;
-                    let previous_bottom = resources.checked_grid_add(previous.y, 2)?;
-                    if current.x <= previous_right
-                        && previous.x <= current_right
-                        && current.y <= previous_bottom
-                        && previous.y <= current_bottom
-                    {
-                        let minimum_x = resources.checked_grid_add(previous.x, NODE_GRID_SPAN)?;
-                        if current.x < minimum_x {
-                            required_shift = required_shift.max(minimum_x - current.x);
-                        }
-                    }
-                }
-                GraphDirection::RightLeft | GraphDirection::BottomTop => unreachable!(),
-            }
-        }
+fn placement_axes(direction: GraphDirection, placement: GridCoord) -> (usize, usize) {
+    match direction.canonical() {
+        GraphDirection::LeftRight => (placement.x, placement.y),
+        GraphDirection::TopDown => (placement.y, placement.x),
+        GraphDirection::RightLeft | GraphDirection::BottomTop => unreachable!(),
     }
-    Ok(required_shift)
 }
 
 fn shift_block_cross_axis(
@@ -932,13 +917,62 @@ fn placement_state_is_valid(
         }
     }
 
-    for left_index in 0..placements.len() {
-        for right_index in resources.checked_work_add(left_index, 1)?..placements.len() {
+    if placements.len() < 2 {
+        return Ok(true);
+    }
+    for &placement in placements {
+        checkpoint_layout(execution)?;
+        resources.charge_layout_work(1)?;
+        if placement.x > isize::MAX as usize - 2 || placement.y > isize::MAX as usize - 2 {
+            return placement_pairs_are_disjoint(placements, resources, execution);
+        }
+    }
+    charge_sort_work(placements.len(), resources)?;
+    let mut sweep = Vec::new();
+    sweep
+        .try_reserve_exact(placements.len())
+        .map_err(|_| layout_work_allocation_failed())?;
+    for &placement in placements {
+        checkpoint_layout(execution)?;
+        sweep.push((placement.x, placement.y));
+    }
+    sweep.sort_unstable();
+    let mut active_y = FxHashSet::default();
+    let mut first_active = 0;
+    for &(x, y) in &sweep {
+        checkpoint_layout(execution)?;
+        while sweep[first_active].0 < x.saturating_sub(2) {
+            checkpoint_layout(execution)?;
+            resources.charge_layout_work(1)?;
+            active_y.remove(&sweep[first_active].1);
+            first_active += 1;
+        }
+        for nearby_y in y.saturating_sub(2)..=y + 2 {
+            resources.charge_layout_work(1)?;
+            if active_y.contains(&nearby_y) {
+                return Ok(false);
+            }
+        }
+        active_y
+            .try_reserve(1)
+            .map_err(|_| layout_work_allocation_failed())?;
+        active_y.insert(y);
+    }
+    Ok(true)
+}
+
+fn placement_pairs_are_disjoint(
+    placements: &[GridCoord],
+    resources: &ResourceContext,
+    execution: AsciiExecution<'_>,
+) -> Result<bool> {
+    for (index, &left) in placements.iter().enumerate() {
+        for &right in &placements[index + 1..] {
             checkpoint_layout(execution)?;
             resources.charge_layout_work(1)?;
             if raw_bounds_intersects(
-                node_bounds(placements[left_index], resources)?,
-                node_bounds(placements[right_index], resources)?,
+                node_bounds(left, resources)?,
+                node_bounds(right, resources)?,
             ) {
                 return Ok(false);
             }
@@ -989,6 +1023,64 @@ mod tests {
         ResourceContext::new(AsciiResourcePolicy::for_profile(
             ResourceProfile::UnboundedForTrustedInput,
         ))
+    }
+
+    #[test]
+    fn placement_sweep_preserves_overlap_before_overflow_priority() {
+        let origin = GridCoord { x: 0, y: 0 };
+        for overflow in [
+            GridCoord {
+                x: isize::MAX as usize,
+                y: 0,
+            },
+            GridCoord {
+                x: 0,
+                y: isize::MAX as usize,
+            },
+        ] {
+            let mut resources = unbounded_resources();
+            let policy = resources.policy();
+            let mut valid = |placements: &[GridCoord]| {
+                placement_state_is_valid(
+                    GraphDirection::TopDown,
+                    placements,
+                    &[],
+                    &mut resources,
+                    AsciiExecution::for_test(&policy),
+                )
+            };
+            assert!(!valid(&[origin, origin, overflow]).unwrap());
+            assert!(matches!(valid(&[origin, overflow, origin]),
+                Err(crate::AsciiError::ResourceLimitExceeded(details))
+                if details.limit == AsciiResourceLimitId::MaxGridCells));
+            assert!(!valid(&[GridCoord { x: 2, y: 2 }, origin]).unwrap());
+            assert!(valid(&[GridCoord { x: 3, y: 2 }, origin]).unwrap());
+        }
+    }
+
+    #[test]
+    fn placement_blocks_probe_only_the_inclusive_root_and_cross_neighborhood() {
+        let mut resources = unbounded_resources();
+        let policy = resources.policy();
+        let blocks = PlacementBlocks {
+            blocks: (0..4)
+                .map(|index| PlacementBlock {
+                    id: PlacementBlockId::Node,
+                    members: vec![index],
+                })
+                .collect(),
+            block_by_node: vec![0, 1, 2, 3],
+        };
+        let mut placements = [(0, 0), (0, 4), (2, 2), (5, 2)].map(|(x, y)| GridCoord { x, y });
+        separate_placement_blocks_on_cross_axis(
+            GraphDirection::LeftRight,
+            &mut placements,
+            &blocks,
+            &mut resources,
+            AsciiExecution::for_test(&policy),
+        )
+        .unwrap();
+        assert_eq!(placements.map(|coord| coord.y), [0, 4, 7, 2]);
     }
 
     #[test]
@@ -1050,7 +1142,7 @@ mod tests {
     }
 
     #[test]
-    fn placement_pair_scan_observes_cancellation_before_work_exhaustion() {
+    fn placement_sweep_observes_cancellation_before_work_exhaustion() {
         let policy = AsciiResourcePolicy::for_profile(ResourceProfile::UnboundedForTrustedInput)
             .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, 1)
             .expect("one work unit should be a valid limit");
@@ -1077,5 +1169,64 @@ mod tests {
                 if cancelled.phase == OperationPhase::Layout
                     && cancelled.reason == merman_model::CancelReason::Requested
         ));
+    }
+
+    #[test]
+    fn block_separation_preserves_cascading_shifts_and_inclusive_node_bounds() {
+        let blocks = PlacementBlocks {
+            blocks: [vec![0], vec![1], vec![2, 3], vec![4]]
+                .into_iter()
+                .map(|members| PlacementBlock {
+                    id: PlacementBlockId::Node,
+                    members,
+                })
+                .collect(),
+            block_by_node: vec![0, 1, 2, 2, 3],
+        };
+        for direction in [GraphDirection::LeftRight, GraphDirection::TopDown] {
+            let coord = |root, cross| {
+                if direction == GraphDirection::LeftRight {
+                    GridCoord { x: root, y: cross }
+                } else {
+                    GridCoord { x: cross, y: root }
+                }
+            };
+            let mut placements = [
+                coord(0, 0),
+                coord(0, 4),
+                coord(2, 1),
+                coord(8, 0),
+                coord(11, 0),
+            ];
+            let mut resources = unbounded_resources();
+            let policy = resources.policy();
+            let execution = AsciiExecution::for_test(&policy);
+            assert!(
+                !placement_state_is_valid(direction, &placements, &[], &mut resources, execution)
+                    .unwrap()
+            );
+            separate_placement_blocks_on_cross_axis(
+                direction,
+                &mut placements,
+                &blocks,
+                &mut resources,
+                execution,
+            )
+            .unwrap();
+            assert_eq!(
+                placements,
+                [
+                    coord(0, 0),
+                    coord(0, 4),
+                    coord(2, 7),
+                    coord(8, 6),
+                    coord(11, 0)
+                ]
+            );
+            assert!(
+                placement_state_is_valid(direction, &placements, &[], &mut resources, execution)
+                    .unwrap()
+            );
+        }
     }
 }

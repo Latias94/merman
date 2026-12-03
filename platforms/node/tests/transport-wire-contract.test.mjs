@@ -1,12 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import vm from "node:vm";
 
-import { normalizeBindingOptions } from "../src/engine.mjs";
+import {
+  ICON_PACK_MAX_ENVELOPE_BYTES,
+  ICON_PACK_MAX_ENVELOPE_PACKS,
+  encodeIconPacks,
+  normalizeBindingOptions,
+} from "../src/engine.mjs";
 import {
   MermanInvalidTransportError,
   MermanOperationError,
   NODE_TRANSPORT_FIELD_LIMITS,
   NODE_TRANSPORT_LIMITS,
+  assertOperationSignal,
   assertUtf8Field,
   decodeWireResponse,
   encodeTransportJson,
@@ -14,7 +21,11 @@ import {
   parseTransportJsonText,
   snapshotTransportJsonValue,
 } from "../src/errors.mjs";
-import { BINDING_OPERATION_EXPECTATIONS } from "../src/generated/binding-contract.mjs";
+import {
+  BINDING_OPERATION_EXPECTATIONS,
+  CONSTRUCTOR_SERVICE_SPECS,
+  ICON_REGISTRY_CONSTRUCTOR_SERVICE_ID,
+} from "../src/generated/binding-contract.mjs";
 
 const EXPECTATION_BY_ID = new Map(
   BINDING_OPERATION_EXPECTATIONS.map((expectation) => [
@@ -1378,4 +1389,201 @@ test("additive operation error details survive the public error projection", () 
       return true;
     },
   );
+});
+
+test("icon pack envelope ceiling matches the fixed constructor service formula", () => {
+  const spec = CONSTRUCTOR_SERVICE_SPECS.find(
+    (entry) => entry.id === ICON_REGISTRY_CONSTRUCTOR_SERVICE_ID,
+  );
+  assert.ok(spec);
+  const limitById = new Map(spec.resource_limits.map((limit) => [limit.id, limit.value]));
+  const maxPacks = limitById.get("max_icon_registry_packs");
+  const maxInputBytes = limitById.get("max_icon_registry_input_bytes");
+  const maxPrefixBytes = limitById.get("max_icon_registry_prefix_bytes");
+  const expected =
+    6 * (maxInputBytes + maxPacks * maxPrefixBytes) +
+    maxPacks * '{"json":"","registrationName":""},'.length +
+    2;
+  assert.equal(ICON_PACK_MAX_ENVELOPE_BYTES, expected);
+});
+
+test("encodeIconPacks enforces exact escaped UTF-8 envelope bytes and rejects isolated UTF-16 surrogates before stringify", (context) => {
+  const mixed = '"\\\u0000\b\t\n\f\r\u001f é北京🧪\u2028\u2029\ufffd';
+  const packs = [
+    { json: mixed, registrationName: mixed },
+    { json: "{}", registrationName: undefined },
+  ];
+  const expected = JSON.stringify([
+    { json: mixed, registrationName: mixed },
+    { json: "{}" },
+  ]);
+  const exactBytes = Buffer.byteLength(expected, "utf8");
+  assert.equal(encodeIconPacks(packs, exactBytes), expected);
+
+  const stringify = context.mock.method(JSON, "stringify");
+  assert.throws(
+    () => encodeIconPacks(packs, exactBytes - 1),
+    {
+      name: "MermanInvalidTransportError",
+      code: "MERMAN_INVALID_TRANSPORT",
+      message: new RegExp(`exceeds the ${exactBytes - 1}-byte wire limit`),
+    },
+  );
+  assert.equal(stringify.mock.callCount(), 0);
+
+  for (const invalidPacks of [
+    [{ json: "\ud800" }],
+    [{ json: "prefix\udc00" }],
+    [{ json: "{}", registrationName: "bad\ud800" }],
+    [{ json: "{}", registrationName: "\udfff" }],
+  ]) {
+    assert.throws(
+      () => encodeIconPacks(invalidPacks),
+      {
+        name: "MermanInvalidTransportError",
+        code: "MERMAN_INVALID_TRANSPORT",
+        message: /isolated UTF-16 surrogate/i,
+      },
+    );
+  }
+  for (const invalidLimit of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5, "1024"]) {
+    assert.throws(
+      () => encodeIconPacks([{ json: "x" }], invalidLimit),
+      { name: "RangeError", message: /non-negative safe integer/i },
+    );
+  }
+  assert.equal(stringify.mock.callCount(), 0);
+
+  const denseOversized = new Array(ICON_PACK_MAX_ENVELOPE_PACKS + 1).fill({ json: "" });
+  assert.throws(
+    () => encodeIconPacks(denseOversized),
+    {
+      name: "MermanInvalidTransportError",
+      code: "MERMAN_INVALID_TRANSPORT",
+      message: new RegExp(`exceeds the ${ICON_PACK_MAX_ENVELOPE_PACKS}-pack wire limit`),
+    },
+  );
+  assert.equal(stringify.mock.callCount(), 0);
+});
+
+test("assertOperationSignal accepts native, timeout, aborted, and cross-realm signals while rejecting EventTarget-like objects", () => {
+  const crossRealmSignal = vm.runInNewContext(
+    "Object.assign(Object.create({ get aborted() { return false; } }), { addEventListener() {}, removeEventListener() {} })",
+  );
+  assert.equal(crossRealmSignal instanceof Object, false);
+  assert.equal(Object.hasOwn(crossRealmSignal, "aborted"), false);
+  for (const validSignal of [
+    undefined,
+    new AbortController().signal,
+    AbortSignal.abort(),
+    AbortSignal.timeout(100),
+    crossRealmSignal,
+  ]) {
+    assert.doesNotThrow(() => assertOperationSignal(validSignal));
+  }
+
+  for (const invalidSignal of [
+    new EventTarget(),
+    { addEventListener() {}, removeEventListener() {} },
+    { aborted: true },
+    null,
+    123,
+  ]) {
+    assert.throws(
+      () => assertOperationSignal(invalidSignal),
+      { name: "TypeError", message: /operation signal must be an AbortSignal/i },
+    );
+  }
+});
+
+test("encodeIconPacks snapshots own data properties once without invoking accessors or prototype JSON hooks", (context) => {
+  let getterCalls = 0;
+  const getter = () => {
+    getterCalls += 1;
+    return "{}";
+  };
+
+  const jsonAccessor = {};
+  Object.defineProperty(jsonAccessor, "json", { enumerable: true, get: getter });
+  const nameAccessor = { json: "{}" };
+  Object.defineProperty(nameAccessor, "registrationName", { enumerable: true, get: getter });
+  const arrayElementAccessor = [{ json: "{}" }];
+  Object.defineProperty(arrayElementAccessor, "0", { enumerable: true, get: getter });
+
+  const nonEnumJson = {};
+  Object.defineProperty(nonEnumJson, "json", { enumerable: false, value: "{}" });
+  const nonEnumName = { json: "{}" };
+  Object.defineProperty(nonEnumName, "registrationName", { enumerable: false, value: "fleet" });
+  const nonEnumUnknown = { json: "{}" };
+  Object.defineProperty(nonEnumUnknown, "toJSON", { enumerable: false, value: getter });
+
+  const symbolOnArray = [{ json: "{}" }];
+  symbolOnArray[Symbol("extra")] = 1;
+  const customPropOnArray = [{ json: "{}" }];
+  customPropOnArray.extra = 1;
+  const arrayToJson = [{ json: "{}" }];
+  arrayToJson.toJSON = getter;
+  const sparse = [];
+  sparse.length = 1;
+  const holeWithCustomProp = new Array(1);
+  holeWithCustomProp.extra = 1;
+  const symbolOnPack = { json: "{}", [Symbol("extra")]: 1 };
+
+  for (const invalid of [
+    [jsonAccessor],
+    [nameAccessor],
+    arrayElementAccessor,
+    [nonEnumJson],
+    [nonEnumName],
+    [nonEnumUnknown],
+    [{ json: "{}", toJSON: getter }],
+    symbolOnArray,
+    customPropOnArray,
+    arrayToJson,
+    sparse,
+    [, { json: "{}" }],
+    holeWithCustomProp,
+    [symbolOnPack],
+  ]) {
+    assert.throws(() => encodeIconPacks(invalid), TypeError);
+  }
+  assert.equal(getterCalls, 0);
+
+  const oversizedSparse = new Array(20_000_000);
+  assert.throws(
+    () => encodeIconPacks(oversizedSparse),
+    { name: "MermanInvalidTransportError", message: /wire limit/i },
+  );
+
+  for (const prototype of [Object.prototype, Array.prototype]) {
+    const descriptor = Object.getOwnPropertyDescriptor(prototype, "toJSON");
+    Object.defineProperty(prototype, "toJSON", { configurable: true, get: getter });
+    context.after(() => {
+      if (descriptor) Object.defineProperty(prototype, "toJSON", descriptor);
+      else Reflect.deleteProperty(prototype, "toJSON");
+    });
+  }
+  for (const [key, value] of [["json", "{}"], ["registrationName", "polluted"]]) {
+    const descriptor = Object.getOwnPropertyDescriptor(Object.prototype, key);
+    Object.defineProperty(Object.prototype, key, {
+      configurable: true,
+      enumerable: true,
+      value,
+    });
+    context.after(() => {
+      if (descriptor) Object.defineProperty(Object.prototype, key, descriptor);
+      else Reflect.deleteProperty(Object.prototype, key);
+    });
+  }
+
+  assert.throws(() => encodeIconPacks([{}]), TypeError);
+  const nullProtoPack = Object.assign(Object.create(null), {
+    registrationName: "fleet",
+    json: '{"prefix":"test","icons":{}}',
+  });
+  assert.equal(
+    encodeIconPacks([nullProtoPack, { json: "{}" }]),
+    '[{"json":"{\\"prefix\\":\\"test\\",\\"icons\\":{}}","registrationName":"fleet"},{"json":"{}"}]',
+  );
+  assert.equal(getterCalls, 0);
 });

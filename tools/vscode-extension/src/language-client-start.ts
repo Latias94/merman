@@ -16,7 +16,7 @@ export interface LanguageClientStartOptions<T extends StartableLanguageClient> {
   updateStatus(stateLabel: string, tooltip?: string): void;
   pushConfiguration(client: T): Promise<void>;
   assignClient(client: T): void;
-  clearClientIfCurrent(client: T): void;
+  stopClient(client: T): Promise<void>;
   showStartError(message: string): void;
   onStaleStartup?(): void;
 }
@@ -32,7 +32,7 @@ export async function startLanguageClientWithCleanup<T extends StartableLanguage
   updateStatus,
   pushConfiguration,
   assignClient,
-  clearClientIfCurrent,
+  stopClient,
   showStartError,
   onStaleStartup,
 }: LanguageClientStartOptions<T>): Promise<void> {
@@ -40,29 +40,24 @@ export async function startLanguageClientWithCleanup<T extends StartableLanguage
   updateStatus("Starting", startingTooltip);
   try {
     await client.start();
-    if (!isCurrentGeneration(generation)) {
-      await client.stop();
-      onStaleStartup?.();
+    if (isCurrentGeneration(generation)) {
+      await validateClient(client);
+    }
+    if (isCurrentGeneration(generation)) {
+      await pushConfiguration(client);
+    }
+    if (isCurrentGeneration(generation)) {
+      assignClient(client);
       return;
     }
-    await validateClient(client);
-    if (!isCurrentGeneration(generation)) {
-      await client.stop();
-      onStaleStartup?.();
-      return;
-    }
-    await pushConfiguration(client);
-    if (!isCurrentGeneration(generation)) {
-      await client.stop();
-      onStaleStartup?.();
-      return;
-    }
-    assignClient(client);
   } catch (error) {
-    clearClientIfCurrent(client);
-    await client.stop().catch(() => undefined);
-    updateStatus("Failed", failedTooltip);
-    showStartError(`Merman language server failed to start: ${errorMessage(error)}`);
+    await stopClient(client).catch(() => undefined);
+    if (isCurrentGeneration(generation)) {
+      updateStatus("Failed", failedTooltip);
+      showStartError(`Merman language server failed to start: ${errorMessage(error)}`);
+    }
     throw error;
   }
+  await stopClient(client);
+  onStaleStartup?.();
 }
