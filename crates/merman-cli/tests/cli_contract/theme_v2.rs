@@ -442,6 +442,63 @@ fn document_limits_apply_before_decoding() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("max_theme_encoded_bytes"));
 }
 
+#[test]
+fn check_json_reports_oversized_documents_and_keeps_io_and_cancellation_on_stderr() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("oversized.json");
+    let length = ThemeCompiler::new().max_bytes() + 1;
+    fs::File::create(&path)
+        .unwrap()
+        .set_len(length as u64)
+        .unwrap();
+
+    for output in [
+        run(
+            directory.path(),
+            &["theme", "check", "oversized.json", "--json"],
+        ),
+        run_with_stdin(&["theme", "check", "-", "--json"], &" ".repeat(length)),
+    ] {
+        assert_eq!(exit_code(output.status), 2);
+        assert!(output.stderr.is_empty(), "{:?}", output.stderr);
+        let report = json(&output);
+        assert_eq!(report["ok"], false);
+        assert_eq!(report["path"], ".");
+        assert_eq!(report["line"], Value::Null);
+        assert_eq!(report["column"], Value::Null);
+        assert!(
+            report["message"]
+                .as_str()
+                .unwrap()
+                .contains("max_theme_encoded_bytes")
+        );
+    }
+
+    fs::create_dir(directory.path().join("directory.json")).unwrap();
+    let io = run(
+        directory.path(),
+        &["theme", "check", "directory.json", "--json"],
+    );
+    assert_eq!(exit_code(io.status), 3);
+    assert!(io.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&io.stderr).contains("directory.json"));
+
+    let expired = run(
+        directory.path(),
+        &[
+            "theme",
+            "check",
+            "oversized.json",
+            "--json",
+            "--operation-timeout-ms",
+            "0",
+        ],
+    );
+    assert_eq!(exit_code(expired.status), 1);
+    assert!(expired.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&expired.stderr).contains("deadline_exceeded"));
+}
+
 #[cfg(feature = "diagram-flowchart")]
 #[test]
 fn custom_theme_file_and_stdin_select_the_same_appearance() {

@@ -1,6 +1,66 @@
 use super::*;
 
 #[test]
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn export_limits_interrupt_usvg_glyph_outlining_after_font_setup() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+    use std::time::{Duration, Instant};
+
+    let start = Instant::now();
+    let timeout = Duration::from_secs(1);
+    let outlining = Arc::new(AtomicBool::new(false));
+    let checkpoints = Arc::new(AtomicUsize::new(0));
+    let control = OperationControl::with_test_clock(Arc::new({
+        let outlining = Arc::clone(&outlining);
+        let checkpoints = Arc::clone(&checkpoints);
+        move || {
+            if outlining.load(Ordering::Relaxed) && checkpoints.fetch_add(1, Ordering::Relaxed) >= 8
+            {
+                start + timeout
+            } else {
+                start
+            }
+        }
+    }))
+    .with_deadline(timeout);
+    let source = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40"><text x="0" y="16" font-family="Cousine">{}</text></svg>"#,
+        "A".repeat(100)
+    );
+    let parse = |control: &OperationControl| {
+        usvg::Tree::try_from_str_with_text_fonts_and_limits(
+            &source,
+            &usvg::Options::default(),
+            usvg::ImageHrefPolicy::DataOnly,
+            &svg_usvg_limits(crate::EmbeddedImageLimit::default_safe(), control),
+            |options| {
+                Arc::make_mut(&mut options.fontdb).load_font_data(
+                    include_bytes!("../../tests/fonts/Cousine-Regular.ttf").to_vec(),
+                );
+                outlining.store(true, Ordering::Relaxed);
+                true
+            },
+        )
+    };
+    assert!(matches!(
+        parse(&control),
+        Err(usvg::Error::ElementsLimitReached)
+    ));
+    assert!(matches!(
+        export_checkpoint(&control),
+        Err(ExportError::Cancelled(merman_model::OperationCancelled {
+            phase: merman_model::OperationPhase::Export,
+            reason: merman_model::CancelReason::DeadlineExceeded,
+        }))
+    ));
+    let active = parse(&OperationControl::new()).unwrap().unwrap();
+    assert!(!active.root().children().is_empty());
+}
+
+#[test]
 fn metadata_reads_only_the_root_svg_attributes() {
     let metadata = parse_root_svg_metadata(
             r#"<svg xmlns="http://www.w3.org/2000/svg" style="content: 'max-width: 9000px'; max-width: 400px"><g viewBox="0 0 9000 9000"/><text>viewBox=&quot;0 0 8000 8000&quot;</text></svg>"#,

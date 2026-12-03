@@ -133,6 +133,21 @@ pub(super) enum PreparedGraphicalOutput {
 
 #[cfg(feature = "svg")]
 impl PreparedGraphicalOutput {
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    pub(super) fn encoded_image_limit(&self) -> Option<merman::svg::export::EmbeddedImageLimit> {
+        match self {
+            Self::Svg => None,
+            #[cfg(feature = "outlined-svg")]
+            Self::OutlinedSvg { .. } => None,
+            #[cfg(feature = "png")]
+            Self::Png { options } => Some(options.embedded_image_limit),
+            #[cfg(feature = "jpeg")]
+            Self::Jpeg { options } => Some(options.embedded_image_limit),
+            #[cfg(feature = "pdf")]
+            Self::Pdf { options } => Some(options.embedded_image_limit),
+        }
+    }
+
     #[allow(
         unused_mut,
         reason = "Encoded formats alone supply an export backdrop."
@@ -630,7 +645,7 @@ pub(crate) fn prepare_graphical_output(
         };
     let pipeline = svg_output_pipeline(pipeline_kind, output_background.as_deref(), css.as_deref())
         .with_native_math_fallback(common.render.native_math_fallback);
-    let pipeline = if mmdc_compat && !raw_svg {
+    let pipeline = if mmdc_compat && !raw_svg && !matches!(pipeline_kind, SvgPipelineKind::Static) {
         pipeline.with_generation(merman::svg::SvgGeneration::Full)
     } else if !raw_svg && !matches!(&output, PreparedGraphicalOutput::Svg) {
         pipeline.with_generation(merman::svg::SvgGeneration::Static)

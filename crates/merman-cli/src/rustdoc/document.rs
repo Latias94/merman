@@ -285,7 +285,7 @@ pub(super) fn verify_input_snapshots(
         &mut buffer,
         control,
     )
-    .map_err(|error| snapshot_error(config.requested_path(), error))?;
+    .map_err(|error| snapshot_verification_error(config.requested_path(), error))?;
     if !config_matches {
         return Err(super::operational_error(
             config.requested_path(),
@@ -305,7 +305,7 @@ pub(super) fn verify_input_snapshots(
             &mut buffer,
             control,
         )
-        .map_err(|error| snapshot_error(input.requested_path(), error))?;
+        .map_err(|error| snapshot_verification_error(input.requested_path(), error))?;
         if !input_matches {
             return Err(super::operational_error(
                 input.requested_path(),
@@ -316,10 +316,14 @@ pub(super) fn verify_input_snapshots(
     Ok(())
 }
 
-fn snapshot_error(path: &Path, error: CliError) -> CliError {
+fn snapshot_verification_error(path: &Path, error: CliError) -> CliError {
+    if matches!(&error, CliError::Render(render) if matches!(render.as_ref(), merman::RenderError::Cancelled(_)))
+    {
+        return error;
+    }
     super::operational_error(
         path,
-        format!("failed to revalidate generated input: {error}"),
+        format!("cannot verify Rustdoc input after generation: {error}"),
     )
 }
 
@@ -1592,6 +1596,97 @@ mod tests {
                 "{changed}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn commit_point_classifies_missing_and_oversized_inputs_as_operational_errors() {
+        for change_config in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let config_path = root.path().join("merman-rustdoc.toml");
+            let source_path = root.path().join("source.mmd");
+            fs::write(
+                &config_path,
+                "schema = 1\n[[fragments]]\nid = \"api\"\nsource = \"source.mmd\"\n",
+            )
+            .unwrap();
+            fs::write(&source_path, "flowchart LR\nA-->B\n").unwrap();
+            let mut resources = resources();
+            resources.apply_override("max_source_bytes", 128).unwrap();
+            let config = load_config(&config_path, &resources).unwrap();
+            let bundle = generate_test(&config, &resources, &stderr()).unwrap();
+
+            let control = OperationControl::new();
+            control.cancel();
+            let error = verify_input_snapshots(&config, &bundle, &resources, &control).unwrap_err();
+            assert_eq!(error.exit_code(), std::process::ExitCode::from(130));
+            let control = OperationControl::new().with_deadline(std::time::Duration::ZERO);
+            let error = verify_input_snapshots(&config, &bundle, &resources, &control).unwrap_err();
+            assert!(
+                error
+                    .as_cancelled()
+                    .is_some_and(|error| error.reason == merman::CancelReason::DeadlineExceeded)
+            );
+
+            let (path, reason) = if change_config {
+                fs::remove_file(&config_path).unwrap();
+                (&config_path, "doesn't exist")
+            } else {
+                fs::write(&source_path, vec![b'x'; 129]).unwrap();
+                (&source_path, "max_source_bytes")
+            };
+            let error = verify_input_snapshots_test(&config, &bundle, &resources).unwrap_err();
+            assert_eq!(
+                error.exit_code(),
+                std::process::ExitCode::from(3),
+                "{error}"
+            );
+            let diagnostic = error.to_string();
+            assert!(
+                diagnostic.contains(path.file_name().unwrap().to_str().unwrap())
+                    && diagnostic.contains(reason),
+                "{diagnostic}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snapshot_verification_rejects_a_fifo_without_waiting_for_a_writer() {
+        let root = tempfile::tempdir().unwrap();
+        let config_path = root.path().join("merman-rustdoc.toml");
+        let source = root.path().join("source.mmd");
+        fs::write(
+            &config_path,
+            "schema = 1\n[[fragments]]\nid = \"api\"\nsource = \"source.mmd\"\n",
+        )
+        .unwrap();
+        fs::write(&source, "flowchart LR\nA-->B\n").unwrap();
+        let resources = resources();
+        let config = load_config(&config_path, &resources).unwrap();
+        let bundle = generate_test(&config, &resources, &stderr()).unwrap();
+        fs::remove_file(&source).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&source)
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let error = verify_input_snapshots_test(&config, &bundle, &resources).unwrap_err();
+            sender.send((error.exit_code(), error.to_string())).unwrap();
+        });
+        let (code, message) = receiver
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .expect("FIFO must not block verification");
+        worker.join().unwrap();
+        assert_eq!(code, std::process::ExitCode::from(3), "{message}");
+        assert!(
+            message.contains("source.mmd") && message.contains("regular file"),
+            "{message}"
+        );
     }
 
     #[cfg(unix)]

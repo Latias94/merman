@@ -21,6 +21,28 @@ fn stdout(output: &Output) -> String {
 }
 
 #[test]
+fn a_rule_selector_conflicts_with_explicitly_disabling_the_same_rule() {
+    let output = run_before_stdin_close_in_dir(
+        &[
+            "fix",
+            "--rule",
+            DIRECTION_RULE,
+            "--disable-rule",
+            DIRECTION_RULE,
+            "-",
+        ],
+        None,
+        Duration::from_secs(5),
+    );
+
+    assert_eq!(exit_code(output.status), 2, "{}", stderr(&output));
+    assert!(output.stdout.is_empty());
+    assert!(stderr(&output).contains(&format!(
+        "lint rule `{DIRECTION_RULE}` cannot be both enabled and disabled"
+    )));
+}
+
+#[test]
 fn repeated_document_fix_is_applied_once() {
     let source = concat!(
         "%%{ init: {\"theme\":\"dark\"} }%%\n",

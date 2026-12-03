@@ -12,6 +12,11 @@ import subprocess
 import sys
 from typing import TypeAlias
 
+if __package__:
+    from .verify_cli_installation import MANPAGE_NAMES
+else:
+    from verify_cli_installation import MANPAGE_NAMES
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ASSET_ROOT = REPO_ROOT / "crates" / "merman-cli" / "assets"
@@ -222,8 +227,16 @@ printf '%s\n' "${COMPREPLY[@]}"
 
 def manpage_paths(asset_root: Path) -> list[Path]:
     paths = sorted((asset_root / "man").glob("*.1"))
-    if not paths:
-        raise AssetValidationError(f"no generated manpages under {asset_root / 'man'}")
+    observed = {path.name for path in paths}
+    expected = set(MANPAGE_NAMES)
+    if observed != expected:
+        raise AssetValidationError(
+            f"generated manpage inventory differs under {asset_root / 'man'}: "
+            f"missing {sorted(expected - observed)}, unexpected {sorted(observed - expected)}"
+        )
+    for path in paths:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
+            raise AssetValidationError(f"invalid generated manpage {path}")
     return paths
 
 
@@ -262,13 +275,14 @@ def verify_assets(
             verify_bash_routing(executable, path, runner)
         checked.add(check_id)
 
+    manpages = manpage_paths(asset_root)
     mandoc = find_executable("mandoc", finder)
     if mandoc is None:
         if "mandoc" in required_set:
             raise AssetValidationError("required mandoc parser is not available on PATH")
         skipped.add("mandoc")
     else:
-        for path in manpage_paths(asset_root):
+        for path in manpages:
             verify_manpage(mandoc, path, runner)
         checked.add("mandoc")
 

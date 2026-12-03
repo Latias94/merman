@@ -11,7 +11,8 @@ use unicode_normalization::UnicodeNormalization;
 pub(crate) const JOURNAL_SCHEMA: &str = "merman-transaction";
 pub(crate) const JOURNAL_VERSION: u32 = 2;
 const MANIFEST_SCHEMA: &str = "merman-generation";
-const MANIFEST_VERSION: u32 = 2;
+const LEGACY_MANIFEST_VERSION: u32 = 2;
+const MANIFEST_VERSION: u32 = 3;
 pub(crate) const MAX_STATE_BYTES: u64 = 1024 * 1024;
 const MAX_ENTRIES: usize = 65_536;
 const MAX_MANIFEST_ARTIFACTS: usize = MAX_ENTRIES - 1;
@@ -875,6 +876,7 @@ pub struct GenerationManifest {
     owner: GenerationOwner,
     document: Option<RelativeTarget>,
     artifacts: Vec<RelativeTarget>,
+    artifact_contents: Option<Vec<([u8; 32], u64)>>,
 }
 
 impl GenerationManifest {
@@ -941,7 +943,22 @@ impl GenerationManifest {
             owner,
             document,
             artifacts,
+            artifact_contents: None,
         })
+    }
+
+    /// Records the SHA-256 and byte length of every artifact written by this generation.
+    pub fn new_with_artifact_digests(
+        generation_id: impl Into<String>,
+        owner: GenerationOwner,
+        document: Option<RelativeTarget>,
+        mut artifacts: Vec<(RelativeTarget, ([u8; 32], u64))>,
+    ) -> Result<Self, TransactionError> {
+        artifacts.sort_by(|left, right| left.0.cmp(&right.0));
+        let (targets, contents) = artifacts.into_iter().unzip();
+        let mut manifest = Self::new(generation_id, owner, document, targets)?;
+        manifest.artifact_contents = Some(contents);
+        Ok(manifest)
     }
 
     #[cfg(test)]
@@ -961,10 +978,31 @@ impl GenerationManifest {
         &self.artifacts
     }
 
+    /// Returns the recorded content digest, if this manifest carries one for the target.
+    pub fn artifact_sha256(&self, target: &RelativeTarget) -> Option<[u8; 32]> {
+        self.artifact_content(target).map(|(sha256, _)| sha256)
+    }
+
+    /// Returns the recorded byte length, if this manifest carries one for the target.
+    pub fn artifact_bytes(&self, target: &RelativeTarget) -> Option<u64> {
+        self.artifact_content(target).map(|(_, bytes)| bytes)
+    }
+
+    fn artifact_content(&self, target: &RelativeTarget) -> Option<([u8; 32], u64)> {
+        let index = self.artifacts.binary_search(target).ok()?;
+        self.artifact_contents
+            .as_ref()
+            .map(|contents| contents[index])
+    }
+
     pub fn encode(&self) -> Result<Vec<u8>, TransactionError> {
         let wire = ManifestWire {
             schema: MANIFEST_SCHEMA.to_owned(),
-            version: MANIFEST_VERSION,
+            version: if self.artifact_contents.is_some() {
+                MANIFEST_VERSION
+            } else {
+                LEGACY_MANIFEST_VERSION
+            },
             generation_id: self.generation_id.clone(),
             owner: self.owner.encoded()?,
             path_encoding: PathEncoding::native(),
@@ -978,6 +1016,16 @@ impl GenerationManifest {
                 .iter()
                 .map(RelativeTarget::encoded)
                 .collect::<Result<Vec<_>, _>>()?,
+            artifact_sha256: self.artifact_contents.as_ref().map(|contents| {
+                contents
+                    .iter()
+                    .map(|(sha256, _)| hex_encode(sha256))
+                    .collect()
+            }),
+            artifact_bytes: self
+                .artifact_contents
+                .as_ref()
+                .map(|contents| contents.iter().map(|(_, bytes)| *bytes).collect()),
         };
         let bytes = serde_json::to_vec_pretty(&wire).map_err(|source| {
             TransactionError::invalid_state(
@@ -1008,21 +1056,36 @@ impl GenerationManifest {
                 format!("generation manifest JSON is malformed: {source}"),
             )
         })?;
+        let schema = value.get("schema").and_then(serde_json::Value::as_str);
+        let version = value
+            .get("version")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|version| u32::try_from(version).ok());
+        if schema != Some(MANIFEST_SCHEMA)
+            || !matches!(version, Some(LEGACY_MANIFEST_VERSION | MANIFEST_VERSION))
+        {
+            return Err(TransactionError::invalid_state(
+                root,
+                format!("unsupported generation manifest schema/version {schema:?}/{version:?}"),
+            ));
+        }
+        let content_fields = ["artifact_sha256", "artifact_bytes"];
+        if version == Some(LEGACY_MANIFEST_VERSION)
+            && content_fields
+                .iter()
+                .any(|field| value.get(field).is_some())
+        {
+            return Err(TransactionError::invalid_state(
+                root,
+                "generation manifest version 2 cannot include artifact_sha256 or artifact_bytes",
+            ));
+        }
         let wire: ManifestWire = serde_json::from_value(value).map_err(|source| {
             TransactionError::invalid_state(
                 root,
                 format!("generation manifest schema is invalid: {source}"),
             )
         })?;
-        if wire.schema != MANIFEST_SCHEMA || wire.version != MANIFEST_VERSION {
-            return Err(TransactionError::invalid_state(
-                root,
-                format!(
-                    "unsupported generation manifest schema/version {:?}/{}",
-                    wire.schema, wire.version
-                ),
-            ));
-        }
         if wire.path_encoding != PathEncoding::native() {
             return Err(TransactionError::invalid_state(
                 root,
@@ -1045,7 +1108,37 @@ impl GenerationManifest {
             .into_iter()
             .map(|target| RelativeTarget::from_encoded(target, wire.path_encoding, root))
             .collect::<Result<Vec<_>, _>>()?;
-        let manifest = Self::new(wire.generation_id, owner, document, artifacts)?;
+        let manifest = if wire.version == MANIFEST_VERSION {
+            let (Some(digests), Some(lengths)) = (wire.artifact_sha256, wire.artifact_bytes) else {
+                return Err(TransactionError::invalid_state(
+                    root,
+                    "generation manifest version 3 requires artifact_sha256 and artifact_bytes",
+                ));
+            };
+            if digests.len() != artifacts.len() {
+                return Err(TransactionError::invalid_state(
+                    root,
+                    "generation manifest artifact_sha256 count does not match artifacts",
+                ));
+            }
+            if lengths.len() != artifacts.len() {
+                return Err(TransactionError::invalid_state(
+                    root,
+                    "generation manifest artifact_bytes count does not match artifacts",
+                ));
+            }
+            let artifacts = artifacts
+                .into_iter()
+                .zip(digests)
+                .zip(lengths)
+                .map(|((target, digest), length)| {
+                    Ok((target, (decode_artifact_sha256(&digest, root)?, length)))
+                })
+                .collect::<Result<Vec<_>, TransactionError>>()?;
+            Self::new_with_artifact_digests(wire.generation_id, owner, document, artifacts)?
+        } else {
+            Self::new(wire.generation_id, owner, document, artifacts)?
+        };
         for target in manifest.artifacts.iter().chain(manifest.document.iter()) {
             let _ = target.to_path(root)?;
         }
@@ -1076,6 +1169,12 @@ struct ManifestWire {
     path_encoding: PathEncoding,
     document: Option<Vec<String>>,
     artifacts: Vec<Vec<String>>,
+    /// Digests are in the same order as `artifacts`. Legacy manifests omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    artifact_sha256: Option<Vec<String>>,
+    /// Byte lengths are in the same order as `artifacts`. Legacy manifests omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    artifact_bytes: Option<Vec<u64>>,
 }
 
 pub(crate) fn validate_entries(
@@ -1500,7 +1599,6 @@ fn decode_component(encoded: &str, evidence: &Path) -> Result<OsString, Transact
     }
 }
 
-#[cfg(not(windows))]
 fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut result = String::with_capacity(bytes.len() * 2);
@@ -1511,7 +1609,6 @@ fn hex_encode(bytes: &[u8]) -> String {
     result
 }
 
-#[cfg(not(windows))]
 fn hex_decode(encoded: &str, evidence: &Path) -> Result<Vec<u8>, TransactionError> {
     if !encoded.len().is_multiple_of(2) || !encoded.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(TransactionError::invalid_state(
@@ -1540,6 +1637,25 @@ fn hex_decode(encoded: &str, evidence: &Path) -> Result<Vec<u8>, TransactionErro
             })
         })
         .collect()
+}
+
+fn decode_artifact_sha256(encoded: &str, evidence: &Path) -> Result<[u8; 32], TransactionError> {
+    let invalid = || {
+        TransactionError::invalid_state(
+            evidence,
+            "generation manifest artifact SHA-256 must be 64 lowercase hexadecimal characters",
+        )
+    };
+    if encoded.len() != 64
+        || !encoded
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(invalid());
+    }
+    hex_decode(encoded, evidence)?
+        .try_into()
+        .map_err(|_| invalid())
 }
 
 #[cfg(unix)]

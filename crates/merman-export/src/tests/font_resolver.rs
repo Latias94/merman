@@ -1,5 +1,4 @@
 use super::*;
-use crate::font_environment::shared_system_fontdb;
 use crate::font_selection::{FontSelectionPolicy, face_family_name};
 use std::sync::{Arc, Mutex};
 
@@ -70,11 +69,13 @@ fn browser_font_resolver_rejects_a_poisoned_generic_but_preserves_valid_serif() 
 }
 
 fn controlled_fontdb() -> (Arc<usvg::fontdb::Database>, usvg::fontdb::ID) {
-    let source_face = shared_system_fontdb()
+    let mut source_db = usvg::fontdb::Database::new();
+    source_db.load_font_data(include_bytes!("../../tests/fonts/Cousine-Regular.ttf").to_vec());
+    let source_face = source_db
         .faces()
         .next()
         .cloned()
-        .expect("native export tests require one valid system font face");
+        .expect("the fixture must contain a usable font face");
 
     let mut fontdb = usvg::fontdb::Database::new();
     let mut fallback = source_face.clone();

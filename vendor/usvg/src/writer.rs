@@ -2408,8 +2408,10 @@ mod tests {
         let mut fontdb = fontdb::Database::new();
         fontdb.load_font_data(include_bytes!("../tests/fonts/slant-only.ttf").to_vec());
         let family = fontdb.faces().next().unwrap().families[0].0.clone();
-        let mut opt = Options::default();
-        opt.fontdb = std::sync::Arc::new(fontdb);
+        let opt = Options {
+            fontdb: std::sync::Arc::new(fontdb),
+            ..Options::default()
+        };
         let input = format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100" height="40">
             <defs><path id="tp" d="M 0 20 L 100 20"/></defs>

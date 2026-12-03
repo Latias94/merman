@@ -78,12 +78,30 @@ VALID_PNG = base64.b64decode(
 )
 VALID_JPEG = verifier.JPEG_START + verifier.JPEG_END
 VALID_PDF = b"%PDF-1.7\n1 0 obj <</Type/Page>> endobj\n%%EOF\n"
+VALID_SHORT_RENDER_HELP = (
+    b"Usage: merman-cli render [OPTIONS] [INPUT]\n"
+    b"--format --output --svg-pipeline --native-math-fallback --svg-outlines --help\n"
+)
+VALID_OUTLINED_SVG = b'<svg xmlns="http://www.w3.org/2000/svg"><path fill="#123abc" d="M0 0L1 1Z"/></svg>\n'
+VALID_MATH_FALLBACK_SVG = (
+    b'<svg xmlns="http://www.w3.org/2000/svg"><text>Area: \\definitelyUnknownCommand</text></svg>\n'
+)
 ROOT_RELEASE_FILES = {
     "CHANGELOG.md": b"Release changes\n",
     "LICENSE-APACHE": b"Apache license\n",
     "LICENSE-MIT": b"MIT license\n",
 }
 PACKAGE_README = b"Merman CLI package readme\n"
+
+
+def render_option_payload(command: list[str]) -> bytes | None:
+    if command[1:] == ["render", "-h"]:
+        return VALID_SHORT_RENDER_HELP
+    if "--svg-outlines" in command:
+        return VALID_OUTLINED_SVG
+    if "--native-math-fallback" in command:
+        return VALID_MATH_FALLBACK_SVG
+    return None
 
 
 def raw_svg_png(*, ink: bool = False, background_alpha: int = 0) -> bytes:
@@ -1632,6 +1650,8 @@ class RuntimeContractTests(unittest.TestCase):
                 stdout = required_files(LINUX_TARGET)[
                     "completions/merman-cli.bash"
                 ]
+            elif (probe := render_option_payload(command)) is not None:
+                stdout = probe
             elif "png" in command:
                 stdout = raw_svg_png(ink=True) if "--input-kind" in command else VALID_PNG
             elif "jpg" in command:
@@ -1671,7 +1691,7 @@ class RuntimeContractTests(unittest.TestCase):
                 host_target_checker=lambda _target: True,
             )
 
-        self.assertEqual(len(calls), 12)
+        self.assertEqual(len(calls), 15)
         self.assertEqual(
             [command[1:] for command, _stdin in calls],
             [
@@ -1685,18 +1705,21 @@ class RuntimeContractTests(unittest.TestCase):
                 ["render", "--input-kind", "svg", "--format", "png", "-"],
                 ["render", "--input-kind", "svg", "--format", "jpg", "-"],
                 ["render", "--input-kind", "svg", "--format", "pdf", "-"],
+                ["render", "-h"],
+                ["render", "--format", "svg", "--svg-pipeline", "resvg-safe", "--svg-outlines", "--quiet", "-"],
+                ["render", "--format", "svg", "--svg-pipeline", "resvg-safe", "--math-renderer", "ratex", "--native-math-fallback", "source-text", "--quiet", "-"],
                 [
                     "rustdoc",
                     "build",
                     "--config",
-                    calls[10][0][4],
+                    calls[13][0][4],
                     "--quiet",
                 ],
                 [
                     "rustdoc",
                     "check",
                     "--config",
-                    calls[11][0][4],
+                    calls[14][0][4],
                     "--quiet",
                 ],
             ],
@@ -1704,8 +1727,42 @@ class RuntimeContractTests(unittest.TestCase):
         self.assertTrue(all(stdin == verifier.SVG_SMOKE_SOURCE for _, stdin in calls[3:7]))
         self.assertTrue(all(stdin == verifier.RAW_SVG_SMOKE_SOURCE for _, stdin in calls[7:10]))
         self.assertEqual(calls[10][1], b"")
-        self.assertEqual(calls[11][1], b"")
-        self.assertEqual(calls[10][0][4], calls[11][0][4])
+        self.assertEqual(calls[11][1], verifier.OUTLINED_SVG_SMOKE_SOURCE)
+        self.assertEqual(calls[12][1], verifier.MATH_FALLBACK_SMOKE_SOURCE)
+        self.assertEqual(calls[13][1], b"")
+        self.assertEqual(calls[14][1], b"")
+        self.assertEqual(calls[13][0][4], calls[14][0][4])
+
+    def test_render_option_probes_reject_missing_behavior(self) -> None:
+        capabilities = {"outlined_svg": True, "capabilities": [{"id": "math"}]}
+        for payloads, message in (
+            ([VALID_SHORT_RENDER_HELP.replace(b"--svg-outlines", b"")], "short help is missing --svg-outlines"),
+            ([VALID_SHORT_RENDER_HELP + b"--resource-limit"], "short help exposes advanced option"),
+            ([VALID_SHORT_RENDER_HELP, VALID_OUTLINED_SVG.replace(b"</svg>", b"<text>A</text></svg>")], "did not convert text to paths"),
+            ([VALID_SHORT_RENDER_HELP, VALID_OUTLINED_SVG, b"<svg><text>Area:</text></svg>"], "did not preserve unavailable math"),
+        ):
+            with self.subTest(message=message):
+                runner = mock.Mock(side_effect=[subprocess.CompletedProcess([], 0, stdout=payload, stderr=b"") for payload in payloads])
+                with self.assertRaisesRegex(verifier.ArchiveVerificationError, message):
+                    verifier._verify_render_options(Path("/synthetic/merman-cli"), capabilities=capabilities, runner=runner)
+
+    def test_outlined_svg_probe_rejects_edge_geometry_without_label_paths(self) -> None:
+        binary = Path("/synthetic/merman-cli")
+        edge_only = b'<svg xmlns="http://www.w3.org/2000/svg"><path fill="none" stroke="#333" d="M0 0L1 1"/></svg>'
+        runner = mock.Mock(side_effect=[
+            subprocess.CompletedProcess([], 0, stdout=payload, stderr=b"")
+            for payload in (VALID_SHORT_RENDER_HELP, edge_only)
+        ])
+        with self.assertRaisesRegex(verifier.ArchiveVerificationError, "did not convert text to paths"):
+            verifier._verify_render_options(binary, capabilities={"outlined_svg": True, "capabilities": []}, runner=runner)
+
+    def test_render_option_probes_skip_undeclared_capabilities(self) -> None:
+        binary = Path("/synthetic/merman-cli")
+        capabilities = {"outlined_svg": False, "capabilities": []}
+        runner = mock.Mock(return_value=subprocess.CompletedProcess([], 0, stdout=VALID_SHORT_RENDER_HELP.replace(b"--svg-outlines", b""), stderr=b""))
+        verifier._verify_render_options(binary, capabilities=capabilities, runner=runner)
+        self.assertEqual(runner.call_count, 1)
+        self.assertEqual(runner.call_args.args[0], [str(binary), "render", "-h"])
 
     def test_macos_mixed_script_png_contract(self) -> None:
         info = (
@@ -1763,6 +1820,8 @@ class RuntimeContractTests(unittest.TestCase):
                 stdout = json.dumps(valid_capabilities_payload(repo_root)).encode()
             elif command[-2:] == ["completion", "bash"]:
                 stdout = (repo_root / "crates/merman-cli/assets/completions/merman-cli.bash").read_bytes()
+            elif (probe := render_option_payload(command)) is not None:
+                stdout = probe
             elif "png" in command:
                 stdout = raw_svg_png(ink=True) if "--input-kind" in command else VALID_PNG
             elif "jpg" in command:
@@ -1785,7 +1844,7 @@ class RuntimeContractTests(unittest.TestCase):
                 runner=runner,
                 host_target_checker=lambda _target: True,
             )
-        self.assertEqual(len(calls), 10)
+        self.assertEqual(len(calls), 13)
         self.assertTrue(all("rustdoc" not in command for command in calls))
 
     def test_runtime_rejects_rustdoc_build_without_managed_outputs(self) -> None:
@@ -1803,6 +1862,8 @@ class RuntimeContractTests(unittest.TestCase):
                 stdout = required_files(LINUX_TARGET)[
                     "completions/merman-cli.bash"
                 ]
+            elif (probe := render_option_payload(command)) is not None:
+                stdout = probe
             elif "png" in command:
                 stdout = raw_svg_png(ink=True) if "--input-kind" in command else VALID_PNG
             elif "jpg" in command:

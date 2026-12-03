@@ -243,8 +243,26 @@ fn site_config_from_parts(
     Ok(cfg)
 }
 
-pub(crate) fn parse_options(parse: &ParseCliArgs) -> ParseOptions {
-    parse_options_from_suppress_errors(parse.source.suppress_errors)
+pub(crate) fn renderer_for_parse(
+    parse: &ParseCliArgs,
+    resources: &ResolvedResourcePolicy,
+) -> Result<merman::Renderer, CliError> {
+    // The CLI times the full parse and compatibility projection as one operation.
+    #[cfg(feature = "system-timing")]
+    let runtime_args = &RuntimeCliArgs {
+        system_timing: false,
+        ..parse.source.runtime.clone()
+    };
+    #[cfg(not(feature = "system-timing"))]
+    let runtime_args = &parse.source.runtime;
+    let runtime = ResolvedCliRuntimePolicy::from_cli(runtime_args)?;
+    let engine = engine_from_config(runtime, site_config_for(parse, resources)?);
+    Ok(merman::Renderer::new()
+        .with_presentation_engine(engine)
+        .with_parse_options(parse_options_from_suppress_errors(
+            parse.source.suppress_errors,
+        ))
+        .with_resource_policy(*resources.input_policy()))
 }
 
 #[cfg(any(feature = "svg", feature = "ascii"))]

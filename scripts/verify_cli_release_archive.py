@@ -48,6 +48,7 @@ if __package__:
         _require_exact_json as _require_installation_json,
         _strict_json_object as _strict_installation_json,
         release_capabilities_subcontract,
+        repository_compatibility,
     )
     from .release_process import (
         CommandRunner,
@@ -88,6 +89,7 @@ else:
         _require_exact_json as _require_installation_json,
         _strict_json_object as _strict_installation_json,
         release_capabilities_subcontract,
+        repository_compatibility,
     )
     from release_process import (
         CommandRunner,
@@ -111,6 +113,14 @@ __all__ = (
 PACKAGE_NAME = "merman-cli"
 CAPABILITIES_SCHEMA_VERSION = 2
 SVG_SMOKE_SOURCE = b"flowchart LR\nA --> B\n"
+OUTLINED_SVG_SMOKE_SOURCE = (
+    b"---\nconfig:\n  htmlLabels: false\n---\n"
+    b"flowchart LR\nA[Outlined]\n"
+    b"classDef probe color:#123abc,fill:none,stroke:none\nclass A probe\n"
+)
+MATH_FALLBACK_SMOKE_SOURCE = (
+    b'flowchart TD\nA["Area: $$\\definitelyUnknownCommand$$"] --> B[Done]\n'
+)
 RAW_SVG_SMOKE_SIZE = (160, 32)
 RAW_SVG_SMOKE_SOURCE = (
     f'<svg xmlns="http://www.w3.org/2000/svg" width="{RAW_SVG_SMOKE_SIZE[0]}" '
@@ -144,8 +154,6 @@ REPOSITORY_CONTRACT_MAX_BYTES = 4 * 1024 * 1024
 
 ARTIFACT_PROFILES_PATH = "capabilities/artifact-profiles-v2.json"
 CAPABILITY_SURFACE_PATH = "capabilities/feature-surface-v1.json"
-UPSTREAM_REPOS_PATH = "tools/upstreams/REPOS.lock.json"
-MERMAID_REFERENCE_BUNDLE_PATH = "tools/upstreams/MERMAID_REFERENCE_BUNDLE.json"
 ASSET_ROOTS = ("completions", "man")
 PACKAGE_README_PATH = "README.md"
 ROOT_RELEASE_PATHS = ("CHANGELOG.md", "LICENSE-APACHE", "LICENSE-MIT")
@@ -431,88 +439,10 @@ def _cli_release_runtime_ids(
 
 
 def _repository_compatibility(repo_root: Path) -> dict[str, str]:
-    repos = _read_repository_json(repo_root, UPSTREAM_REPOS_PATH)
-    bundle = _read_repository_json(repo_root, MERMAID_REFERENCE_BUNDLE_PATH)
-    locked_repos = _require_json_object(
-        repos.get("repos"),
-        label="upstream repository lock repos",
-    )
-    locked_mermaid = _require_json_object(
-        locked_repos.get("mermaid"),
-        label="upstream repository lock mermaid",
-    )
-    locked_mermaid_cli = _require_json_object(
-        locked_repos.get("mermaid-cli"),
-        label="upstream repository lock mermaid-cli",
-    )
-    locked_ref = _require_json_string(
-        locked_mermaid.get("ref"),
-        label="upstream repository lock mermaid.ref",
-    )
-    if not locked_ref.startswith("mermaid@") or len(locked_ref) == len("mermaid@"):
-        raise ArchiveVerificationError(
-            "upstream repository lock mermaid.ref must use mermaid@VERSION"
-        )
-    mermaid_version = locked_ref.removeprefix("mermaid@")
-    release = _require_json_object(
-        bundle.get("release"),
-        label="Mermaid reference bundle release",
-    )
-    _require_exact_json(
-        "Mermaid reference bundle release.version",
-        release.get("version"),
-        mermaid_version,
-    )
-    release_source = _require_json_object(
-        release.get("source"),
-        label="Mermaid reference bundle release.source",
-    )
-    _require_exact_json(
-        "Mermaid source commit",
-        release_source.get("commit"),
-        _require_json_string(
-            locked_mermaid.get("commit"),
-            label="upstream repository lock mermaid.commit",
-        ),
-    )
-
-    reference_cli = _require_json_object(
-        bundle.get("referenceCli"),
-        label="Mermaid reference bundle referenceCli",
-    )
-    reference_package = _require_json_object(
-        reference_cli.get("package"),
-        label="Mermaid reference bundle referenceCli.package",
-    )
-    _require_exact_json(
-        "Mermaid reference CLI package",
-        reference_package.get("package"),
-        "@mermaid-js/mermaid-cli",
-    )
-    reference_source = _require_json_object(
-        reference_package.get("source"),
-        label="Mermaid reference bundle referenceCli.package.source",
-    )
-    locked_url = _require_json_string(
-        locked_mermaid_cli.get("url"),
-        label="upstream repository lock mermaid-cli.url",
-    ).removesuffix(".git")
-    reference_url = _require_json_string(
-        reference_source.get("repository"),
-        label="Mermaid reference bundle referenceCli.package.source.repository",
-    ).removesuffix(".git")
-    _require_exact_json(
-        "Mermaid reference CLI repository",
-        reference_url,
-        locked_url,
-    )
-    return {
-        "mermaid": mermaid_version,
-        "mmdc": _require_json_string(
-            reference_package.get("version"),
-            label="Mermaid reference bundle referenceCli.package.version",
-        ),
-    }
+    try:
+        return repository_compatibility(repo_root)
+    except CliInstallationError as error:
+        raise ArchiveVerificationError(str(error)) from error
 
 
 def _cli_release_commands(runtime_ids: list[str]) -> list[str]:
@@ -783,6 +713,93 @@ def _verify_macos_mixed_script_png(binary: Path, *, runner: CommandRunner) -> No
     _decode_macos_png(default_png)
 
 
+def _parse_svg(payload: bytes, *, label: str) -> ElementTree.Element:
+    try:
+        root = ElementTree.fromstring(payload)
+    except ElementTree.ParseError as error:
+        raise ArchiveVerificationError(f"{label} is not valid XML: {error}") from error
+    if root.tag.rsplit("}", maxsplit=1)[-1] != "svg":
+        raise ArchiveVerificationError(f"{label} root element is not SVG")
+    return root
+
+
+def _verify_render_options(
+    binary: Path, *, capabilities: dict[str, object], runner: CommandRunner
+) -> None:
+    command = str(binary)
+    help_result = run_checked(
+        [command, "render", "-h"],
+        stdin=b"",
+        cwd=binary.parent,
+        runner=runner,
+    )
+    short_help = _require_quiet_success(help_result, label="render -h short help")
+    common = [
+        b"merman-cli render",
+        b"--format",
+        b"--output",
+        b"--svg-pipeline",
+        b"--native-math-fallback",
+        b"--help",
+    ]
+    if capabilities["outlined_svg"] is True:
+        common.append(b"--svg-outlines")
+    for option in common:
+        if option not in short_help:
+            raise ArchiveVerificationError(
+                f"render -h short help is missing {option.decode()}"
+            )
+    for option in (b"--math-renderer", b"--resource-limit", b"--font-system"):
+        if option in short_help:
+            raise ArchiveVerificationError(
+                f"render -h short help exposes advanced option {option.decode()}"
+            )
+
+    svg_command = [command, "render", "--format", "svg", "--svg-pipeline", "resvg-safe"]
+    if capabilities["outlined_svg"] is True:
+        result = run_checked(
+            [*svg_command, "--svg-outlines", "--quiet", "-"],
+            stdin=OUTLINED_SVG_SMOKE_SOURCE,
+            cwd=binary.parent,
+            runner=runner,
+        )
+        root = _parse_svg(
+            _require_quiet_success(result, label="--svg-outlines render"),
+            label="--svg-outlines render",
+        )
+        elements = [(element.tag.rsplit("}", maxsplit=1)[-1], element) for element in root.iter()]
+        # The single node has no edges and its label alone uses the probe fill.
+        glyph_paths = any(
+            tag == "path" and element.get("fill", "").lower() == "#123abc" and element.get("d", "").strip()
+            for tag, element in elements
+        )
+        if not glyph_paths or any(tag in {"text", "foreignObject"} for tag, _ in elements):
+            raise ArchiveVerificationError(
+                "--svg-outlines render did not convert text to paths"
+            )
+
+    if any(capability["id"] == "math" for capability in capabilities["capabilities"]):
+        result = run_checked(
+            [
+                *svg_command,
+                "--math-renderer", "ratex",
+                "--native-math-fallback", "source-text",
+                "--quiet", "-",
+            ],
+            stdin=MATH_FALLBACK_SMOKE_SOURCE,
+            cwd=binary.parent,
+            runner=runner,
+        )
+        root = _parse_svg(
+            _require_quiet_success(result, label="--native-math-fallback render"),
+            label="--native-math-fallback render",
+        )
+        if "definitelyUnknownCommand" not in "".join(root.itertext()):
+            raise ArchiveVerificationError(
+                "--native-math-fallback render did not preserve unavailable math as source text"
+            )
+
+
 def verify_runtime_contract(
     binary: Path,
     *,
@@ -851,12 +868,7 @@ def verify_runtime_contract(
     )
     if render_result.stderr:
         raise ArchiveVerificationError("minimal SVG render emitted unexpected stderr")
-    try:
-        root = ElementTree.fromstring(render_result.stdout)
-    except ElementTree.ParseError as error:
-        raise ArchiveVerificationError(f"minimal render is not valid XML: {error}") from error
-    if root.tag.rsplit("}", maxsplit=1)[-1] != "svg":
-        raise ArchiveVerificationError("minimal render root element is not SVG")
+    _parse_svg(render_result.stdout, label="minimal render")
 
     for source, input_options, label, png_validator in (
         (SVG_SMOKE_SOURCE, [], "Mermaid", _validate_png),
@@ -878,6 +890,8 @@ def verify_runtime_contract(
                 label=f"minimal {output_format.upper()} render of {label}",
             )
             validator(payload)
+
+    _verify_render_options(binary, capabilities=expected_capabilities, runner=runner)
 
     if target.endswith("-apple-darwin"):
         _verify_macos_mixed_script_png(binary, runner=runner)

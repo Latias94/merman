@@ -6,6 +6,7 @@ use super::resolver::GlyphFallback;
 use super::resolver::TriedFont;
 use super::resolver::{AdmittedFont, CandidateRequest, ExpectedFace, FontCandidate};
 use super::*;
+use crate::font_source::read_bounded_into;
 use usvg::fontdb::{Database, FaceInfo, ID, Source};
 
 #[cfg(all(feature = "experimental-system-font-query", target_os = "macos"))]
@@ -1173,90 +1174,6 @@ pub(super) fn checked_cmap_bytes(
     Ok(actual)
 }
 
-pub(super) fn read_bounded_into(
-    path: &Path,
-    budget: FontByteBudget,
-    control: &OperationControl,
-    phase: OperationPhase,
-    bytes: &mut Vec<u8>,
-) -> Result<(), NativeFontError> {
-    let metadata = verify_font_file(path, control, phase)?;
-    let mut file = fs::File::open(path).map_err(|error| source_error(path, error))?;
-    read_bounded_file(
-        path,
-        &mut file,
-        metadata.len(),
-        budget,
-        control,
-        phase,
-        bytes,
-    )
-}
-
-fn read_bounded_file(
-    path: &Path,
-    file: &mut fs::File,
-    length: u64,
-    budget: FontByteBudget,
-    control: &OperationControl,
-    phase: OperationPhase,
-    bytes: &mut Vec<u8>,
-) -> Result<(), NativeFontError> {
-    budget.check(length)?;
-    let size = length as usize;
-    // Keep at most one file length of spare capacity. Release an unsuitable buffer before
-    // reserving so growth never needs to copy the previous font or keep two fonts live.
-    if bytes.capacity() < size || bytes.capacity() > size.saturating_mul(2) {
-        *bytes = Vec::new();
-    } else {
-        bytes.clear();
-    }
-    bytes
-        .try_reserve_exact(size)
-        .map_err(|error| source_error(path, error))?;
-    let mut chunk = [0; 64 * 1024];
-    loop {
-        control.terminal_checkpoint_at(phase)?;
-        let count = file
-            .read(&mut chunk)
-            .map_err(|error| source_error(path, error))?;
-        if count == 0 {
-            break;
-        }
-        budget.check((bytes.len() as u64).saturating_add(count as u64))?;
-        bytes
-            .try_reserve_exact(count)
-            .map_err(|error| source_error(path, error))?;
-        bytes.extend_from_slice(&chunk[..count]);
-    }
-    Ok(())
-}
-
-pub(super) fn verify_font_file(
-    path: &Path,
-    control: &OperationControl,
-    phase: OperationPhase,
-) -> Result<fs::Metadata, NativeFontError> {
-    control.terminal_checkpoint_at(phase)?;
-    // Recheck ancestors as well as the leaf when delayed materialization opens a source.
-    for ancestor in path.ancestors() {
-        if ancestor.as_os_str().is_empty() {
-            continue;
-        }
-        if fs::symlink_metadata(ancestor)
-            .map_err(|error| source_error(ancestor, error))?
-            .is_symlink()
-        {
-            return Err(source_error(path, "font source or ancestor is a symlink"));
-        }
-    }
-    let metadata = fs::symlink_metadata(path).map_err(|error| source_error(path, error))?;
-    if !metadata.is_file() {
-        return Err(source_error(path, "expected a regular font file"));
-    }
-    Ok(metadata)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1270,7 +1187,7 @@ mod tests {
                 registry.selection_gate.try_lock(),
                 Err(std::sync::TryLockError::WouldBlock)
             ));
-            Err(limit_error("font-selections", 1, 0))
+            Err(crate::font_source::limit_error("font-selections", 1, 0))
         });
         assert!(matches!(
             result,

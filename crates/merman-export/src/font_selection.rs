@@ -37,7 +37,7 @@ impl FontSelectionPolicy {
             feature = "pdf",
             feature = "outlined-svg"
         ),
-        any(test, all(feature = "system-fonts", not(target_family = "wasm")))
+        test
     ))]
     pub(crate) fn from_database(database: &Database) -> Self {
         let mut policy = Self::default();

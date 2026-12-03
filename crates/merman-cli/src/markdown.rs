@@ -395,16 +395,11 @@ impl NumberedOutputNamespace {
     }
 }
 
-pub(crate) fn relative_markdown_url(
-    markdown_output: &Path,
-    image_output: &Path,
-    cwd: &Path,
-) -> Result<String, CliError> {
+pub(crate) fn relative_markdown_url(markdown_output: &Path, image_output: &Path) -> String {
     let base_dir = markdown_output.parent().unwrap_or_else(|| Path::new("."));
-    let base = lexical_absolute(base_dir, cwd);
-    let target = lexical_absolute(image_output, cwd);
-    let relative = relative_path(&base, &target).unwrap_or(target);
-    Ok(format!("./{}", path_to_markdown_url(&relative)))
+    let relative =
+        relative_path(base_dir, image_output).unwrap_or_else(|| image_output.to_path_buf());
+    format!("./{}", path_to_markdown_url(&relative))
 }
 
 fn markdown_image(image: &MarkdownImage) -> String {
@@ -520,14 +515,24 @@ fn path_to_markdown_url(path: &Path) -> String {
         match component {
             Component::Prefix(prefix) => push_encoded_url(
                 &mut url,
-                &prefix.as_os_str().to_string_lossy().replace('\\', "/"),
+                prefix
+                    .as_os_str()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .as_bytes(),
             ),
             Component::RootDir => url.push('/'),
             _ => {
                 if separate {
                     url.push('/');
                 }
-                push_encoded_url(&mut url, &component.as_os_str().to_string_lossy());
+                #[cfg(unix)]
+                {
+                    use std::os::unix::ffi::OsStrExt as _;
+                    push_encoded_url(&mut url, component.as_os_str().as_bytes());
+                }
+                #[cfg(not(unix))]
+                push_encoded_url(&mut url, component.as_os_str().to_string_lossy().as_bytes());
                 separate = true;
             }
         }
@@ -535,8 +540,8 @@ fn path_to_markdown_url(path: &Path) -> String {
     url
 }
 
-fn push_encoded_url(out: &mut String, value: &str) {
-    for byte in value.bytes() {
+fn push_encoded_url(out: &mut String, value: &[u8]) {
+    for &byte in value {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'.' | b'-' | b'_' | b'~' => {
                 out.push(byte as char)
@@ -716,5 +721,22 @@ mod tests {
             path_to_markdown_url(Path::new(r"../guide\images/figure\1.svg")),
             "../guide%5Cimages/figure%5C1.svg"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relocated_markdown_links_encode_raw_non_utf8_components() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let source = Path::new(OsStr::from_bytes(b"docs-\x80/source-\xff.md"));
+        let relocation = MarkdownLinkRelocation::between(
+            source,
+            Path::new("output/guide.md"),
+            Path::new("/work"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(relocation.directory_prefix, "../docs-%80/");
+        assert_eq!(relocation.document_path, "../docs-%80/source-%FF.md");
     }
 }

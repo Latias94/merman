@@ -1,6 +1,13 @@
 //! Closed, bounded font acquisition and shared native text measurement.
 
 use super::font_selection::FontSelectionPolicy;
+use super::font_source::{
+    FontByteBudget, MAX_DIRECTORY_DEPTH, MAX_DIRECTORY_ENTRIES, MAX_FONT_BYTES, MAX_SYSTEM_FACES,
+    MAX_SYSTEM_FILES, MAX_SYSTEM_SCAN_BYTES, check_limit, source_error,
+};
+pub use super::font_source::{NativeFontError, NativeFontErrorKind};
+#[cfg(not(target_family = "wasm"))]
+use super::font_source::{is_font_path, open_font_file, read_bounded_file};
 use merman_model::{
     OperationControl, OperationLedgerError, OperationPhase, OperationResourceDomain,
     OperationResourceLimitExceeded, OperationResourceOverride, OperationResourceProvenance,
@@ -18,9 +25,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 #[cfg(not(target_family = "wasm"))]
 use std::fs;
-#[cfg(not(target_family = "wasm"))]
-use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock, RwLock, Weak};
 #[cfg(any(
     feature = "png",
     feature = "jpeg",
@@ -28,8 +34,10 @@ use std::path::{Path, PathBuf};
     feature = "outlined-svg",
     all(not(target_family = "wasm"), any(test, feature = "system-fonts"))
 ))]
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 #[cfg(all(
     feature = "experimental-system-font-query",
@@ -91,19 +99,19 @@ impl Default for NativeFontLimits {
     fn default() -> Self {
         Self {
             max_files: 256,
-            max_bytes: 256 * 1024 * 1024,
+            max_bytes: MAX_FONT_BYTES,
             max_faces: 1024,
-            max_directory_entries: 16_384,
-            max_directory_depth: 16,
+            max_directory_entries: MAX_DIRECTORY_ENTRIES,
+            max_directory_depth: MAX_DIRECTORY_DEPTH,
             max_label_bytes: 64 * 1024,
             max_measurements: 16_384,
             max_cache_entries: 1024,
             max_cache_bytes: 4 * 1024 * 1024,
             max_selection_entries: 16_384,
             max_selection_bytes: 4 * 1024 * 1024,
-            max_system_files: 4096,
-            max_system_scan_bytes: 2 * 1024 * 1024 * 1024,
-            max_system_faces: 16_384,
+            max_system_files: MAX_SYSTEM_FILES,
+            max_system_scan_bytes: MAX_SYSTEM_SCAN_BYTES,
+            max_system_faces: MAX_SYSTEM_FACES,
             max_system_cmap_bytes: 64 * 1024 * 1024,
             max_system_cmap_table_bytes: 1024 * 1024,
         }
@@ -129,6 +137,9 @@ impl NativeFontOptions {
         self
     }
 
+    /// Enables bounded, cancellable discovery from standard platform font roots when loaded
+    /// with [`Self::load`]. On Linux this scan does not interpret `FONTCONFIG_FILE`.
+    /// Use [`Self::with_font_dir`] or [`Self::with_font_file`] to add custom sources.
     pub fn with_system_fonts(mut self, enabled: bool) -> Self {
         self.system_fonts = enabled;
         self
@@ -210,91 +221,6 @@ impl NativeFontOptions {
             ))]
             platform,
         )
-    }
-}
-
-#[derive(Debug, Clone, thiserror::Error)]
-pub enum NativeFontError {
-    #[error(
-        "bounded system font discovery is unavailable; provide font bytes or supported explicit files"
-    )]
-    SystemDiscoveryUnavailable,
-    #[error(
-        "platform system font service {service} is unavailable; select bounded discovery or provide explicit fonts"
-    )]
-    PlatformDiscoveryUnavailable { service: &'static str },
-    #[error("selected font sources contain no usable font faces")]
-    EmptyFontSet,
-    #[error("font source {path}: {message}")]
-    Source { path: PathBuf, message: String },
-    #[error("native font limit {resource} exceeded: {actual} > {limit}")]
-    Limit {
-        resource: &'static str,
-        actual: usize,
-        limit: usize,
-    },
-    #[error(transparent)]
-    Operation(#[from] OperationLedgerError),
-    #[error("native font measurement: {0}")]
-    Measurement(String),
-    #[error("the selected fonts cannot shape this label")]
-    MissingGlyphCoverage,
-}
-
-/// The action a caller can take for a native font failure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum NativeFontErrorKind {
-    ByteBudget,
-    DiscoveryLimit,
-    EmptyFontSet,
-    PlatformUnavailable,
-    SourceIo,
-    Measurement,
-    Operation,
-}
-
-impl NativeFontError {
-    /// Classifies a failure independently of a backend's resource and service names.
-    pub fn kind(&self) -> NativeFontErrorKind {
-        match self {
-            Self::Limit {
-                resource: "font-bytes" | "system-font-bytes",
-                ..
-            } => NativeFontErrorKind::ByteBudget,
-            Self::Limit {
-                resource: "measurements" | "label-bytes",
-                ..
-            }
-            | Self::Measurement(_)
-            | Self::MissingGlyphCoverage => NativeFontErrorKind::Measurement,
-            Self::Limit { .. } => NativeFontErrorKind::DiscoveryLimit,
-            Self::EmptyFontSet => NativeFontErrorKind::EmptyFontSet,
-            Self::SystemDiscoveryUnavailable | Self::PlatformDiscoveryUnavailable { .. } => {
-                NativeFontErrorKind::PlatformUnavailable
-            }
-            Self::Source { .. } => NativeFontErrorKind::SourceIo,
-            Self::Operation(_) => NativeFontErrorKind::Operation,
-        }
-    }
-
-    /// Stable resource ID, first rejected total, and configured ceiling for a quota failure.
-    pub fn resource_limit(&self) -> Option<(&'static str, u64, u64)> {
-        let Self::Limit {
-            resource,
-            actual,
-            limit,
-        } = self
-        else {
-            return None;
-        };
-        let id = match *resource {
-            "font-bytes" | "system-font-bytes" => "native_font_bytes",
-            "label-bytes" => "native_font_label_bytes",
-            "measurements" => "native_font_measurements",
-            _ => "native_font_resources",
-        };
-        Some((id, *actual as u64, *limit as u64))
     }
 }
 
@@ -1038,19 +964,17 @@ impl FontLoader {
         }
         self.begin_source()?;
         let budget = FontByteBudget::new("font-bytes", self.bytes, self.limits.max_bytes);
-        budget.check(metadata.len())?;
-        let mut file = fs::File::open(path).map_err(|e| source_error(path, e))?;
+        let (mut file, length) = open_font_file(path)?;
         let mut bytes = Vec::new();
-        let mut chunk = [0; 16 * 1024];
-        loop {
-            self.checkpoint()?;
-            let count = file.read(&mut chunk).map_err(|e| source_error(path, e))?;
-            if count == 0 {
-                break;
-            }
-            budget.check((bytes.len() as u64).saturating_add(count as u64))?;
-            bytes.extend_from_slice(&chunk[..count]);
-        }
+        read_bounded_file(
+            path,
+            &mut file,
+            length,
+            budget,
+            &self.control,
+            OperationPhase::Admission,
+            &mut bytes,
+        )?;
         let admitted = self.admit_bytes(bytes, path)?;
         #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
         if let Some(bytes) = admitted {
@@ -1147,17 +1071,6 @@ fn face_descriptor(face: &usvg::fontdb::FaceInfo) -> String {
     )
 }
 
-#[cfg(not(target_family = "wasm"))]
-fn is_font_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            ["ttf", "otf", "ttc", "otc"]
-                .iter()
-                .any(|known| extension.eq_ignore_ascii_case(known))
-        })
-}
-
 #[cfg(any(not(all(feature = "system-fonts", not(target_family = "wasm"))), test))]
 fn binary_bytes(database: &usvg::fontdb::Database) -> usize {
     let mut sources = BTreeSet::new();
@@ -1172,61 +1085,6 @@ fn binary_bytes(database: &usvg::fontdb::Database) -> usize {
             _ => None,
         })
         .sum()
-}
-
-fn source_error(path: &Path, error: impl fmt::Display) -> NativeFontError {
-    NativeFontError::Source {
-        path: path.to_path_buf(),
-        message: error.to_string(),
-    }
-}
-
-fn limit_error(resource: &'static str, actual: usize, limit: usize) -> NativeFontError {
-    NativeFontError::Limit {
-        resource,
-        actual,
-        limit,
-    }
-}
-
-/// Checks a growing source against the remaining allowance, reporting operation-wide totals.
-#[derive(Clone, Copy)]
-struct FontByteBudget {
-    resource: &'static str,
-    used: usize,
-    maximum: usize,
-}
-
-impl FontByteBudget {
-    fn new(resource: &'static str, used: usize, maximum: usize) -> Self {
-        Self {
-            resource,
-            used,
-            maximum,
-        }
-    }
-
-    fn remaining(self) -> usize {
-        self.maximum.saturating_sub(self.used)
-    }
-
-    fn check(self, source_bytes: u64) -> Result<(), NativeFontError> {
-        if source_bytes > self.remaining() as u64 {
-            let actual = self
-                .used
-                .saturating_add(usize::try_from(source_bytes).unwrap_or(usize::MAX));
-            return Err(limit_error(self.resource, actual, self.maximum));
-        }
-        Ok(())
-    }
-}
-
-fn check_limit(resource: &'static str, actual: usize, limit: usize) -> Result<(), NativeFontError> {
-    if actual > limit {
-        Err(limit_error(resource, actual, limit))
-    } else {
-        Ok(())
-    }
 }
 
 impl HostTextMeasurer for NativeFontContext {

@@ -509,7 +509,7 @@ fn prepare_raster_on_backend_stack(
     } = parse_svg_tree(
         svg.as_str(),
         svg_usvg_options(&root_metadata),
-        &svg_usvg_limits(options.embedded_image_limit),
+        &svg_usvg_limits(options.embedded_image_limit, control),
         fonts,
         options.conversion_limits,
         control,

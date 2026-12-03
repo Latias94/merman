@@ -302,6 +302,102 @@ fn relative_targets_preserve_non_utf8_unix_components() {
 }
 
 #[test]
+fn generation_manifest_digests_remain_associated_with_sorted_targets() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let first = relative(&root, "output-1.svg");
+    let second = relative(&root, "output-2.svg");
+    let document = relative(&root, "document.md");
+    let owner = generation_owner(&root, &document, &root, "output", "svg");
+    let manifest = GenerationManifest::new_with_artifact_digests(
+        "0123456789abcdef0123456789abcdef",
+        owner,
+        Some(document),
+        vec![
+            (second.clone(), ([2; 32], 20)),
+            (first.clone(), ([1; 32], 10)),
+        ],
+    )
+    .unwrap();
+    let encoded = manifest.encode().unwrap();
+    let decoded = GenerationManifest::decode_bounded(&encoded, &root).unwrap();
+    assert_eq!(decoded, manifest);
+    assert_eq!(decoded.artifact_sha256(&first), Some([1; 32]));
+    assert_eq!(decoded.artifact_sha256(&second), Some([2; 32]));
+    assert_eq!(decoded.artifact_bytes(&first), Some(10));
+    assert_eq!(decoded.artifact_bytes(&second), Some(20));
+
+    let mut wire: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(wire["version"], 3);
+    wire["artifacts"].as_array_mut().unwrap().reverse();
+    wire["artifact_sha256"].as_array_mut().unwrap().reverse();
+    wire["artifact_bytes"].as_array_mut().unwrap().reverse();
+    let decode = |wire: &serde_json::Value| {
+        GenerationManifest::decode_bounded(&serde_json::to_vec(wire).unwrap(), &root)
+    };
+    assert_eq!(decode(&wire).unwrap(), manifest);
+    for invalid in [
+        serde_json::json!(["ab".repeat(32)]),
+        serde_json::json!(["ab".repeat(32), "AB".repeat(32)]),
+        serde_json::json!(["ab".repeat(32), "short"]),
+    ] {
+        let mut invalid_wire = wire.clone();
+        invalid_wire["artifact_sha256"] = invalid;
+        assert!(decode(&invalid_wire).is_err());
+    }
+    let mut invalid_wire = wire.clone();
+    invalid_wire["artifact_bytes"] = serde_json::json!([10]);
+    assert!(
+        decode(&invalid_wire)
+            .unwrap_err()
+            .to_string()
+            .contains("artifact_bytes count")
+    );
+    for field in ["artifact_sha256", "artifact_bytes"] {
+        let mut invalid_wire = wire.clone();
+        invalid_wire.as_object_mut().unwrap().remove(field);
+        assert!(
+            decode(&invalid_wire)
+                .unwrap_err()
+                .to_string()
+                .contains("version 3 requires")
+        );
+    }
+    wire["version"] = serde_json::json!(2);
+    assert!(
+        decode(&wire)
+            .unwrap_err()
+            .to_string()
+            .contains("version 2 cannot include")
+    );
+    wire.as_object_mut().unwrap().remove("artifact_sha256");
+    wire.as_object_mut().unwrap().remove("artifact_bytes");
+    let legacy = decode(&wire).unwrap();
+    assert_eq!(legacy.artifacts(), &[first.clone(), second.clone()]);
+    assert_eq!(legacy.artifact_sha256(&first), None);
+    assert_eq!(legacy.artifact_bytes(&second), None);
+    let encoded = legacy.encode().unwrap();
+    let legacy_wire: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(legacy_wire["version"], 2);
+    assert!(legacy_wire.get("artifact_sha256").is_none());
+    assert!(legacy_wire.get("artifact_bytes").is_none());
+    assert_eq!(decode(&legacy_wire).unwrap(), legacy);
+    for field in ["artifact_sha256", "artifact_bytes"] {
+        let mut invalid_wire = legacy_wire.clone();
+        invalid_wire[field] = serde_json::Value::Null;
+        assert!(decode(&invalid_wire).is_err());
+    }
+    wire["version"] = serde_json::json!(4);
+    wire["future_field"] = serde_json::Value::Null;
+    assert!(
+        decode(&wire)
+            .unwrap_err()
+            .to_string()
+            .contains("unsupported generation manifest schema/version")
+    );
+}
+
+#[test]
 fn transaction_plan_sorts_artifacts_and_keeps_document_last() {
     let temp = tempfile::tempdir().unwrap();
     let targets = Targets::under(temp.path());
@@ -2081,6 +2177,42 @@ fn commit_point_precondition_failure_restores_every_published_target() {
     assert!(matches!(error, TransactionError::CommitRolledBack { .. }));
     assert_standard_old_generation(temp.path());
     assert_eq!(read(&source), b"concurrent source");
+    assert!(!temp.path().join(TRANSACTION_DIR_NAME).exists());
+}
+
+#[test]
+fn commit_verification_returns_the_original_typed_error_after_rollback() {
+    let temp = tempfile::tempdir().unwrap();
+    seed_standard_old_generation(temp.path());
+    let targets = Targets::under(temp.path());
+    let mut staging = LockedRecoveredRoot::acquire(temp.path())
+        .unwrap()
+        .begin(targets.standard_plan())
+        .unwrap();
+    assert!(staging.staged_sha256(&targets.artifact_a).is_err());
+    stage_standard_new_generation(&mut staging, &targets);
+    assert_eq!(
+        staging.staged_sha256(&targets.artifact_a).unwrap(),
+        <[u8; 32]>::from(Sha256::digest(b"new-a"))
+    );
+    let mut verify = || {
+        assert_eq!(read(temp.path().join("a.svg")), b"new-a");
+        Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "verification interrupted",
+        ))
+    };
+    let error = staging
+        .ready()
+        .unwrap()
+        .commit_with_verification(&mut verify)
+        .unwrap_err();
+    let CommitError::Verification(error) = error else {
+        panic!("expected the original verification error: {error}");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    assert_eq!(error.to_string(), "verification interrupted");
+    assert_standard_old_generation(temp.path());
     assert!(!temp.path().join(TRANSACTION_DIR_NAME).exists());
 }
 

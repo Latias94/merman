@@ -1,4 +1,4 @@
-//! Verified directory identities and race-checked directory creation.
+//! Verified filesystem identities and race-checked directory creation.
 
 #[cfg(all(
     feature = "journal",
@@ -13,7 +13,6 @@
 use std::ffi::OsStr;
 #[cfg(feature = "journal")]
 use std::ffi::OsString;
-#[cfg(any(unix, all(windows, feature = "journal")))]
 use std::fs::File;
 use std::io;
 #[cfg(all(
@@ -32,6 +31,27 @@ use std::path::Path;
 use std::path::PathBuf;
 #[cfg(feature = "journal")]
 use std::sync::Arc;
+
+/// Opens a readable handle without waiting for a FIFO writer on Unix. Inspect the opened
+/// handle's type before reading from paths that are required to name regular files.
+pub fn open_file_nonblocking(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{Mode, OFlags, open};
+
+        let fd = open(
+            path,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|source| io::Error::from_raw_os_error(source.raw_os_error()))?;
+        Ok(File::from(fd))
+    }
+    #[cfg(not(unix))]
+    {
+        File::open(path)
+    }
+}
 
 #[derive(Debug)]
 pub struct DirectoryIdentity {

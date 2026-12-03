@@ -393,6 +393,161 @@ fn native_batch_format_options_render_svg() {
 }
 
 #[test]
+fn native_batch_removes_only_stale_artifacts_with_matching_digests() {
+    use merman_fs_tx::engine::{GenerationManifest, RelativeTarget};
+    use sha2::{Digest as _, Sha256};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let run = |quiet: bool| {
+        Command::new(assert_cmd::cargo_bin!("merman-cli"))
+            .current_dir(tmp.path())
+            .args([
+                "batch",
+                "input.md",
+                "--output-dir",
+                "out",
+                "--resource-limit",
+                "max_staged_bytes=1048576",
+            ])
+            .args(quiet.then_some("--quiet"))
+            .output()
+            .unwrap()
+    };
+    let chart = "```mermaid\nflowchart LR\nA-->B\n```\n";
+    let input = tmp.path().join("input.md");
+    let output_root = tmp.path().join("out");
+    let manifest_path = output_root.join(".merman-manifest.json");
+    fs::write(&input, chart.repeat(4)).unwrap();
+    let first = run(false);
+    assert!(first.status.success(), "{:?}", first.stderr);
+    let root = output_root.canonicalize().unwrap();
+    let manifest = GenerationManifest::read_bounded(&manifest_path, &root).unwrap();
+    for index in 1..=4 {
+        let path = root.join(format!("input-{index}.svg"));
+        let target = RelativeTarget::from_absolute(&root, &path).unwrap();
+        let bytes = fs::read(path).unwrap();
+        assert_eq!(
+            manifest.artifact_sha256(&target),
+            Some(Sha256::digest(&bytes).into())
+        );
+        assert_eq!(manifest.artifact_bytes(&target), Some(bytes.len() as u64));
+    }
+
+    let modified = root.join("input-2.svg");
+    let modified_bytes = vec![b'!'; fs::metadata(&modified).unwrap().len() as usize];
+    fs::write(&modified, &modified_bytes).unwrap();
+    let oversized = root.join("input-4.svg");
+    let oversized_length = 8 * 1024 * 1024;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&oversized)
+        .unwrap()
+        .set_len(oversized_length)
+        .unwrap();
+    fs::write(&input, chart).unwrap();
+    let second = run(false);
+    assert!(second.status.success(), "{:?}", second.stderr);
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    assert!(
+        stderr.contains("Retained stale artifact")
+            && stderr.contains("input-2.svg")
+            && stderr.contains("SHA-256 does not match"),
+        "{stderr}"
+    );
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.contains("Retained stale artifact")
+                && line.contains("input-4.svg")
+                && line.contains("byte length")),
+        "{stderr}"
+    );
+    assert_eq!(fs::read(&modified).unwrap(), modified_bytes);
+    assert_eq!(fs::metadata(&oversized).unwrap().len(), oversized_length);
+    assert!(!root.join("input-3.svg").exists());
+    assert!(root.join("input-1.svg").is_file());
+
+    fs::write(&input, "# No charts\n").unwrap();
+    let prior = fs::read(&manifest_path).unwrap();
+    let mut legacy: serde_json::Value = serde_json::from_slice(&prior).unwrap();
+    legacy["version"] = serde_json::json!(2);
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("artifact_bytes")
+        .unwrap();
+    assert!(
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("artifact_sha256")
+            .is_some()
+    );
+    fs::write(&manifest_path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
+    let unverified = root.join("input-1.svg");
+    let unverified_bytes = fs::read(&unverified).unwrap();
+    let third = run(false);
+    assert!(third.status.success(), "{:?}", third.stderr);
+    let stderr = String::from_utf8_lossy(&third.stderr);
+    assert!(
+        stderr.contains("Retained stale artifact")
+            && stderr.contains("input-1.svg")
+            && stderr.contains("no SHA-256 digest"),
+        "{stderr}"
+    );
+    assert_eq!(fs::read(&unverified).unwrap(), unverified_bytes);
+    assert_eq!(fs::read(&modified).unwrap(), modified_bytes);
+
+    fs::write(&input, chart).unwrap();
+    assert!(run(true).status.success());
+    fs::write(&unverified, b"quiet replacement").unwrap();
+    fs::write(&input, "# No charts\n").unwrap();
+    let quiet = run(true);
+    assert!(quiet.status.success(), "{:?}", quiet.stderr);
+    assert!(quiet.stderr.is_empty(), "{:?}", quiet.stderr);
+    assert_eq!(fs::read(&unverified).unwrap(), b"quiet replacement");
+    assert!(!root.join(".merman.transaction").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn strict_batch_image_urls_follow_the_approved_artifact_directory() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("nested/child")).unwrap();
+    symlink("nested/child", root.join("link")).unwrap();
+    fs::write(
+        root.join("input.md"),
+        "```mermaid\nflowchart LR\nA-->B\n```\n",
+    )
+    .unwrap();
+    let output = Command::new(assert_cmd::cargo_bin!("merman-cli"))
+        .current_dir(root)
+        .args([
+            "mmdc",
+            "-i",
+            "input.md",
+            "-o",
+            "out.md",
+            "--artefacts",
+            "link/../images",
+            "--quiet",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert!(root.join("nested/images/out-1.svg").is_file());
+    assert!(!root.join("images/out-1.svg").exists());
+    let document = fs::read_to_string(root.join("out.md")).unwrap();
+    assert!(
+        document.contains("![diagram](./nested/images/out-1.svg)"),
+        "{document}"
+    );
+}
+
+#[test]
 fn mmdc_native_only_formats_point_to_the_native_command() {
     for (format, replacement) in [
         ("jpg", "merman-cli render -f jpg"),

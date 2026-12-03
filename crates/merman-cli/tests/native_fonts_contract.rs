@@ -53,6 +53,104 @@ fn raw_conversion(format: &str, source: &str, options: &[&str]) -> std::process:
     run_with_stdin(&args, source)
 }
 
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+fn repeated_inline_pixel(text: &str) -> String {
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC";
+    let mut defs =
+        format!(r#"<image id="pixel" width="4" height="4" href="data:image/png;base64,{png}"/>"#);
+    let mut target = "pixel".to_owned();
+    for level in 0..6 {
+        let group = format!("pair-{level}");
+        defs.push_str(&format!(
+            r##"<g id="{group}"><use href="#{target}"/><use href="#{target}"/></g>"##
+        ));
+        target = group;
+    }
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><defs>{defs}</defs><use href="#{target}"/>{text}</svg>"##
+    )
+}
+
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[test]
+fn repeated_image_bytes_are_admitted_before_backend_font_loading() {
+    let source = repeated_inline_pixel(r#"<text y="3">Font loading sentinel</text>"#);
+    assert!(source.len() < 1024);
+    for format in [
+        #[cfg(feature = "png")]
+        "png",
+        #[cfg(feature = "jpeg")]
+        "jpeg",
+        #[cfg(feature = "pdf")]
+        "pdf",
+    ] {
+        let options = [
+            "--font-system=off",
+            "--embedded-images-unbounded",
+            "--resource-limit=max_svg_bytes=1024",
+        ];
+        let font_error = raw_conversion(format, &source, &options);
+        assert!(!font_error.status.success(), "{format}");
+        assert!(
+            String::from_utf8_lossy(&font_error.stderr).contains("font"),
+            "{format}: {font_error:?}"
+        );
+
+        let mut options = options.to_vec();
+        let scheduling = format!(
+            "--resource-limit=max_scheduling_weight_bytes={}",
+            9 * 1024 * 1024 + 4 * 1024
+        );
+        options.push(&scheduling);
+        let rejected = raw_conversion(format, &source, &options);
+        let stderr = String::from_utf8_lossy(&rejected.stderr);
+        assert_eq!(rejected.status.code(), Some(1), "{format}: {stderr}");
+        assert!(rejected.stdout.is_empty(), "{format}");
+        assert!(
+            stderr.contains("max_scheduling_weight_bytes"),
+            "{format}: {stderr}"
+        );
+        assert!(!stderr.contains("font source"), "{format}: {stderr}");
+    }
+}
+
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[test]
+fn bounded_encoded_exports_accept_expanded_images_larger_than_the_svg_limit() {
+    let source = repeated_inline_pixel("");
+    assert!(source.len() < 1024);
+    for (format, signature, pixel_flag) in [
+        #[cfg(feature = "png")]
+        (
+            "png",
+            b"\x89PNG\r\n\x1a\n".as_slice(),
+            "--raster-max-pixels=16",
+        ),
+        #[cfg(feature = "jpeg")]
+        ("jpeg", b"\xff\xd8\xff".as_slice(), "--raster-max-pixels=16"),
+        #[cfg(feature = "pdf")]
+        (
+            "pdf",
+            b"%PDF-".as_slice(),
+            "--pdf-max-filter-image-pixels=1",
+        ),
+    ] {
+        let output = raw_conversion(
+            format,
+            &source,
+            &[
+                "--font-system=off",
+                "--resource-limit=max_svg_bytes=1024",
+                "--embedded-image-max-total-bytes=16384",
+                "--embedded-image-max-total-pixels=64",
+                pixel_flag,
+            ],
+        );
+        assert!(output.status.success(), "{format}: {output:?}");
+        assert!(output.stdout.starts_with(signature), "{format}");
+    }
+}
+
 #[test]
 fn native_measurement_diagnostics_describe_the_executing_svg() {
     let font = font();
