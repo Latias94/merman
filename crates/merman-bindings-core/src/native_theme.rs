@@ -1,12 +1,15 @@
 use std::borrow::Cow;
 
 use merman::theme::{
-    Appearance, BuiltinPreset, ThemeCompiler, ThemeError, ThemePrecedence, ThemeSelection,
+    Appearance, BuiltinPreset, ThemeCompiler, ThemeDocumentV2, ThemeError, ThemePrecedence,
+    ThemeSelection,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
 
 use crate::common::{BindingError, internal_json_error};
+
+const MAX_THEME_PRESET_ID_BYTES: usize = 128;
 
 // One document byte can occupy six bytes in a JSON string escape. Leave room for the envelope.
 const RESOLVE_REQUEST_MAX_BYTES: usize = ThemeCompiler::new().max_bytes() * 6 + 1024;
@@ -123,7 +126,7 @@ fn select_preset(
     appearance: Option<Appearance>,
     precedence: ThemePrecedence,
 ) -> Result<ThemeSelection, BindingError> {
-    let preset = preset_from_id(preset)?;
+    let preset = preset_from_id(preset.as_bytes())?;
     if let Some(requested) = appearance
         && !preset.supported_appearances().contains(&requested)
     {
@@ -142,29 +145,119 @@ fn compile_document(
     document: &RawValue,
     appearance: Option<Appearance>,
 ) -> Result<ThemeSelection, BindingError> {
-    ThemeCompiler::new()
-        .compile_json(document.get().as_bytes(), appearance)
+    let compiler = ThemeCompiler::new();
+    let parsed = parse_document(&compiler, document.get().as_bytes()).map_err(|diagnostic| {
+        invalid_theme(
+            "theme.document",
+            diagnostic.path.as_deref(),
+            diagnostic.message,
+        )
+    })?;
+    compiler
+        .compile(&parsed, appearance)
         .map(ThemeSelection::compiled)
         .map_err(|error| compile_error("theme.document", error))
 }
 
-fn preset_from_id(id: &str) -> Result<BuiltinPreset, BindingError> {
-    BuiltinPreset::from_id(id)
-        .ok_or_else(|| BindingError::invalid_argument(format!("unknown theme.preset `{id}`")))
+fn validate_preset_id(id: &[u8]) -> Result<&str, Cow<'static, str>> {
+    if id.is_empty() || id.len() > MAX_THEME_PRESET_ID_BYTES {
+        return Err(format!(
+            "theme preset id must contain 1 to {MAX_THEME_PRESET_ID_BYTES} UTF-8 bytes"
+        )
+        .into());
+    }
+    let id = std::str::from_utf8(id).map_err(|_| "theme preset id must be valid UTF-8")?;
+    if id.chars().any(char::is_control) {
+        return Err("theme preset id must not contain control characters".into());
+    }
+    Ok(id)
+}
+
+fn can_echo_preset_id(id: &str) -> bool {
+    id.bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+fn preset_from_id(id: &[u8]) -> Result<BuiltinPreset, BindingError> {
+    let id = validate_preset_id(id).map_err(BindingError::invalid_argument)?;
+    BuiltinPreset::from_id(id).ok_or_else(|| {
+        if can_echo_preset_id(id) {
+            BindingError::invalid_argument(format!("unknown theme.preset `{id}`"))
+        } else {
+            BindingError::invalid_argument("unknown theme.preset")
+        }
+    })
 }
 
 pub(crate) fn compile_error(field: &str, error: ThemeError) -> BindingError {
-    match error.path().filter(|path| !matches!(*path, "." | "")) {
-        Some(path) => BindingError::invalid_argument(format!("invalid {field}.{path}: {error}")),
-        None => BindingError::invalid_argument(format!("invalid {field}: {error}")),
+    invalid_theme(field, error.path(), &error)
+}
+
+fn invalid_theme(field: &str, path: Option<&str>, message: impl std::fmt::Display) -> BindingError {
+    match path.filter(|path| !matches!(*path, "." | "")) {
+        Some(path) => BindingError::invalid_argument(format!("invalid {field}.{path}: {message}")),
+        None => BindingError::invalid_argument(format!("invalid {field}: {message}")),
     }
 }
 
 /// Exports a built-in preset as its editable v2 theme document.
 pub fn export_theme_preset_json(preset_id: &[u8]) -> Result<Vec<u8>, BindingError> {
-    let preset_id = std::str::from_utf8(preset_id)
-        .map_err(|_| BindingError::invalid_argument("theme preset id must be valid UTF-8"))?;
     Ok(preset_from_id(preset_id)?.json().as_bytes().to_vec())
+}
+
+#[cfg(feature = "svg")]
+impl crate::ValidatedArtifactContract {
+    /// Renders SVG with theme-outcome metadata and a transport pipeline default applied after
+    /// option admission. A caller-supplied pipeline takes precedence over the default.
+    #[doc(hidden)]
+    pub fn execute_svg_with_pipeline_default(
+        &self,
+        request: crate::BindingOperationRequest<'_>,
+        ceiling_profile_id: &str,
+        ceiling_overrides: &[(&str, usize)],
+        allowed_request_limit_ids: &[&str],
+        default_pipeline: &str,
+        normalize: impl FnOnce(&mut Value) -> Result<(), BindingError>,
+    ) -> Result<crate::BindingOperationResult, BindingError> {
+        let operation = request.resolve_operation()?;
+        if operation.key() != crate::OperationKey::Svg {
+            return Err(BindingError::invalid_argument(
+                "an SVG pipeline default requires an svg operation",
+            ));
+        }
+        let control = request.control_or_default();
+        control
+            .checkpoint_at(crate::OperationPhase::Admission)
+            .map_err(BindingError::cancelled)?;
+        let (mut options, base_options) =
+            crate::common::parse_one_shot_options_with_resource_ceiling(
+                request.options_json(),
+                ceiling_profile_id,
+                ceiling_overrides,
+                allowed_request_limit_ids,
+                self,
+                operation.resource_scope(),
+                normalize,
+            )?;
+        options
+            .svg
+            .get_or_insert_with(Default::default)
+            .pipeline
+            .get_or_insert_with(|| default_pipeline.to_owned());
+        let engine = crate::BindingEngine::from_parsed_options_for_contract(
+            std::sync::Arc::new(*self),
+            &options,
+            base_options,
+            crate::BindingEngineServices::new(),
+        )?;
+        control
+            .checkpoint_at(crate::OperationPhase::Admission)
+            .map_err(BindingError::cancelled)?;
+        let admitted = self.admit_operation(operation)?;
+        let output =
+            engine.execute_admitted_output(admitted, request.source(), None, control, true)?;
+        crate::operation::operation_result(operation, engine.runtime_policy_id(), output)
+    }
 }
 
 pub(crate) fn validate_operation_options(
@@ -270,10 +363,54 @@ fn is_object(json: &[u8]) -> bool {
     json.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{')
 }
 
+#[derive(Serialize)]
+struct DocumentDiagnostic {
+    path: Option<Cow<'static, str>>,
+    line: Option<usize>,
+    column: Option<usize>,
+    message: Cow<'static, str>,
+}
+
+impl DocumentDiagnostic {
+    fn extends(message: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            path: Some(Cow::Borrowed("extends")),
+            line: None,
+            column: None,
+            message: message.into(),
+        }
+    }
+}
+
+impl From<ThemeError> for DocumentDiagnostic {
+    fn from(error: ThemeError) -> Self {
+        Self {
+            path: error.path().map(|path| Cow::Owned(path.to_owned())),
+            line: error.line(),
+            column: error.column(),
+            message: Cow::Owned(error.to_string()),
+        }
+    }
+}
+
+fn parse_document(
+    compiler: &ThemeCompiler,
+    bytes: &[u8],
+) -> Result<ThemeDocumentV2, DocumentDiagnostic> {
+    let document = compiler.parse_json(bytes)?;
+    if let Some(id) = document.extends() {
+        let id = validate_preset_id(id.as_bytes()).map_err(DocumentDiagnostic::extends)?;
+        if !can_echo_preset_id(id) && BuiltinPreset::from_id(id).is_none() {
+            return Err(DocumentDiagnostic::extends("unknown built-in preset"));
+        }
+    }
+    Ok(document)
+}
+
 fn resolve_document(document: &[u8], options: ResolveOptions) -> Result<Vec<u8>, BindingError> {
     let base_compiler = ThemeCompiler::new();
-    let compiled = (|| -> Result<_, ThemeError> {
-        let parsed = base_compiler.parse_json(document)?;
+    let compiled = (|| -> Result<_, DocumentDiagnostic> {
+        let parsed = parse_document(&base_compiler, document)?;
         let (resolved, fixed_document) = if options.auto_fix_contrast {
             let before = base_compiler.compile(&parsed, options.appearance)?;
             let after = base_compiler
@@ -324,21 +461,16 @@ fn resolve_document(document: &[u8], options: ResolveOptions) -> Result<Vec<u8>,
                 fixed_document,
             })
         }
-        Err(error) => {
+        Err(diagnostic) => {
             #[derive(Serialize)]
-            struct ResolutionError<'a> {
+            struct ResolutionError {
                 ok: bool,
-                path: Option<&'a str>,
-                line: Option<usize>,
-                column: Option<usize>,
-                message: String,
+                #[serde(flatten)]
+                diagnostic: DocumentDiagnostic,
             }
             serde_json::to_vec(&ResolutionError {
                 ok: false,
-                path: error.path(),
-                line: error.line(),
-                column: error.column(),
-                message: error.to_string(),
+                diagnostic,
             })
         }
     }
@@ -348,6 +480,43 @@ fn resolve_document(document: &[u8], options: ResolveOptions) -> Result<Vec<u8>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exports_every_builtin_preset_within_the_id_budget() {
+        for &preset in BuiltinPreset::ALL {
+            let id = preset.as_str();
+            assert!(id.len() <= MAX_THEME_PRESET_ID_BYTES, "{id}");
+            assert_eq!(
+                export_theme_preset_json(id.as_bytes()).unwrap(),
+                preset.json().as_bytes(),
+            );
+        }
+    }
+
+    #[test]
+    fn preset_export_bounds_and_sanitizes_invalid_id_errors() {
+        let oversized = vec![b'x'; MAX_THEME_PRESET_ID_BYTES + 1];
+        let oversized_escapes = vec![0x01; 8192];
+        let oversized_invalid_utf8 = vec![0xff; 8192];
+        let length_error = "theme preset id must contain 1 to 128 UTF-8 bytes";
+        let control_error = "theme preset id must not contain control characters";
+        for (id, message) in [
+            (oversized.as_slice(), length_error),
+            (oversized_escapes.as_slice(), length_error),
+            (oversized_invalid_utf8.as_slice(), length_error),
+            (b"", length_error),
+            (b"studio\x00", control_error),
+            (b"studio\x7f", control_error),
+            ("studio\u{85}".as_bytes(), control_error),
+            (b"\xff", "theme preset id must be valid UTF-8"),
+            (b"not-a-preset", "unknown theme.preset `not-a-preset`"),
+            (br#"escaped\"preset"#, "unknown theme.preset"),
+        ] {
+            let error = export_theme_preset_json(id).unwrap_err();
+            assert_eq!(error.status(), crate::BindingStatus::InvalidArgument);
+            assert_eq!(error.message(), message);
+        }
+    }
 
     #[cfg(feature = "svg")]
     #[test]
@@ -413,6 +582,48 @@ mod tests {
         assert_eq!(result["ok"], false);
         assert_eq!(result["line"], 3);
         assert!(result["column"].as_u64().is_some_and(|column| column > 0));
+    }
+
+    #[test]
+    fn document_extends_diagnostics_bound_and_sanitize_preset_ids() {
+        let oversized = "x".repeat(MAX_THEME_PRESET_ID_BYTES + 1);
+        for (id, message) in [
+            (
+                "bad\nid",
+                "theme preset id must not contain control characters",
+            ),
+            (
+                oversized.as_str(),
+                "theme preset id must contain 1 to 128 UTF-8 bytes",
+            ),
+            (r#"bad"id"#, "unknown built-in preset"),
+            (
+                "studo",
+                "unknown built-in preset `studo`. Did you mean `studio`?",
+            ),
+        ] {
+            let document = serde_json::json!({ "schema_version": 2, "extends": id });
+            let request = serde_json::to_vec(&serde_json::json!({ "document": document })).unwrap();
+            let response = resolve_theme_request_json(&request).unwrap();
+            let diagnostic: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(
+                diagnostic,
+                serde_json::json!({
+                    "ok": false,
+                    "path": "extends",
+                    "line": null,
+                    "column": null,
+                    "message": message,
+                }),
+            );
+            let options = serde_json::to_vec(&serde_json::json!({ "theme": document })).unwrap();
+            let error = crate::BindingEngine::new(&options).err().unwrap();
+            assert_eq!(error.status(), crate::BindingStatus::InvalidArgument);
+            assert_eq!(
+                error.message(),
+                format!("invalid theme.document.extends: {message}")
+            );
+        }
     }
 
     #[test]
