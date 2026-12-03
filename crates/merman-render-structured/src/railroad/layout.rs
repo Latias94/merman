@@ -1,28 +1,32 @@
 use merman_model::families::railroad::{
-    RailroadAstNode, RailroadDiagramModel, RailroadRepeatBound, RailroadRuleModel,
+    MAX_RAILROAD_EXPR_DEPTH, RailroadAstNode, RailroadDiagramModel, RailroadRepeatBound,
+    RailroadRuleModel,
 };
 use merman_render_core::{
-    Bounds, Result,
+    Bounds, Error, Result,
     text::{TextMeasurer, TextStyle},
 };
 
 use super::{
     RailroadDiagramLayout, RailroadElementLayout, RailroadPathLayout, RailroadRuleLayout,
-    RailroadStyle,
+    RailroadStyle, RailroadWork,
 };
 
-#[derive(Debug, Clone)]
 struct ExprLayout {
     width: f64,
     height: f64,
     up: f64,
     down: f64,
-    elements: Vec<RailroadElementLayout>,
-    paths: Vec<RailroadPathLayout>,
     render_node: RailroadRenderNode,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
+pub(super) struct RailroadRenderDefinition {
+    pub(super) node: RailroadRenderNode,
+    pub(super) up: f64,
+}
+
+#[derive(Debug)]
 pub(super) enum RailroadRenderNode {
     Group {
         class: &'static str,
@@ -37,7 +41,8 @@ pub(super) enum RailroadRenderNode {
 }
 
 impl RailroadRenderNode {
-    fn set_transform(&mut self, x: f64, y: f64) {
+    fn set_transform(&mut self, x: f64, y: f64) -> Result<()> {
+        check_finite([x, y])?;
         match self {
             Self::Group { transform, .. } | Self::Element { transform, .. } => {
                 *transform = Some((x, y));
@@ -47,7 +52,59 @@ impl RailroadRenderNode {
                 path.y = y;
             }
         }
+        Ok(())
     }
+}
+
+fn rendered_children(node: &RailroadAstNode) -> &[RailroadAstNode] {
+    match node {
+        RailroadAstNode::Sequence { elements, .. } => elements,
+        RailroadAstNode::Choice { alternatives, .. } => alternatives,
+        RailroadAstNode::Optional { element, .. } | RailroadAstNode::Repetition { element, .. } => {
+            std::slice::from_ref(element.as_ref())
+        }
+        _ => &[],
+    }
+}
+
+pub(super) fn preflight_railroad_model(
+    model: &RailroadDiagramModel,
+    work: &RailroadWork<'_>,
+) -> Result<()> {
+    work.charge(0)?;
+    model
+        .validate_railroad_nesting_depth_with(MAX_RAILROAD_EXPR_DEPTH, || work.charge(1))?
+        .map_err(|error| Error::InvalidModel {
+            message: error.to_string(),
+        })
+}
+
+pub(super) fn check_finite<const COUNT: usize>(values: [f64; COUNT]) -> Result<()> {
+    if values.into_iter().all(f64::is_finite) {
+        Ok(())
+    } else {
+        Err(non_finite_geometry())
+    }
+}
+
+fn non_finite_geometry() -> Error {
+    Error::InvalidModel {
+        message: "railroad geometry contains a non-finite dimension or coordinate".to_owned(),
+    }
+}
+
+pub(super) fn validate_style_geometry(style: &RailroadStyle) -> Result<()> {
+    check_finite([
+        style.padding * 2.0,
+        style.vertical_separation,
+        style.horizontal_separation,
+        style.arc_radius * 4.0,
+        style.font_size,
+        style.terminal_radius,
+        style.stroke_width,
+        style.connector_width.unwrap_or_default(),
+        style.marker_radius,
+    ])
 }
 
 /// Lays out a typed Railroad diagram using the caller's raw SVG text bbox measurements.
@@ -55,18 +112,25 @@ pub(super) fn layout_railroad_diagram_typed(
     model: &RailroadDiagramModel,
     diagram_type: &str,
     style: &RailroadStyle,
-    measurer: &dyn TextMeasurer,
-) -> Result<RailroadDiagramLayout> {
+    work: &RailroadWork<'_>,
+    retain_definitions: bool,
+) -> Result<(RailroadDiagramLayout, Vec<RailroadRenderDefinition>)> {
+    preflight_railroad_model(model, work)?;
+    validate_style_geometry(style)?;
     let mut y = style.padding;
     let mut max_width: f64 = 0.0;
     let mut rules = Vec::new();
+    let mut render_definitions = Vec::new();
 
     for rule in &model.rules {
-        let mut rule_layout = layout_rule(rule, y, style, measurer);
+        let (rule_layout, render_definition) = layout_rule(rule, y, style, work)?;
         y += rule_layout.height + style.vertical_separation;
+        check_finite([y])?;
         max_width = max_width.max(rule_layout.width);
-        rule_layout.x = 0.0;
         rules.push(rule_layout);
+        if retain_definitions {
+            render_definitions.push(render_definition);
+        }
     }
 
     let width = if rules.is_empty() {
@@ -80,19 +144,23 @@ pub(super) fn layout_railroad_diagram_typed(
         y + style.padding
     };
 
-    Ok(RailroadDiagramLayout {
-        bounds: Some(Bounds {
-            min_x: 0.0,
-            min_y: 0.0,
-            max_x: width,
-            max_y: height,
-        }),
-        diagram_type: normalized_railroad_diagram_type(diagram_type).to_string(),
-        width,
-        height,
-        use_max_width: style.use_max_width,
-        rules,
-    })
+    check_finite([width, height])?;
+    Ok((
+        RailroadDiagramLayout {
+            bounds: Some(Bounds {
+                min_x: 0.0,
+                min_y: 0.0,
+                max_x: width,
+                max_y: height,
+            }),
+            diagram_type: normalized_railroad_diagram_type(diagram_type).to_string(),
+            width,
+            height,
+            use_max_width: style.use_max_width,
+            rules,
+        },
+        render_definitions,
+    ))
 }
 
 fn normalized_railroad_diagram_type(diagram_type: &str) -> &'static str {
@@ -108,31 +176,31 @@ fn layout_rule(
     rule: &RailroadRuleModel,
     y: f64,
     style: &RailroadStyle,
-    measurer: &dyn TextMeasurer,
-) -> RailroadRuleLayout {
+    work: &RailroadWork<'_>,
+) -> Result<(RailroadRuleLayout, RailroadRenderDefinition)> {
+    work.charge(1)?;
     let rule_name = format!("{} =", rule.name);
     let name_width = measure_text(
         &rule_name,
         style.rule_name_font_family(),
         style.font_size,
         style.rule_name_weight(),
-        measurer,
-    )
+        work.measurer(),
+    )?
     .0 + 20.0;
     let definition_x = name_width + 20.0;
-    let definition = layout_expr(&rule.definition, style, measurer);
+    let definition = layout_expr(&rule.definition, style, work)?;
     let baseline_y = 20.0_f64.max(definition.up);
     let definition_y = baseline_y - definition.up;
-    let mut elements = definition.elements;
-    let mut paths = definition.paths;
-    translate_elements(&mut elements, definition_x, definition_y);
-    translate_paths(&mut paths, definition_x, definition_y);
+    let (elements, mut paths) =
+        flatten_definition(&definition.render_node, (definition_x, definition_y), work)?;
 
+    work.charge(2)?;
     paths.push(railroad_path(
         PathBuilder::new()
             .move_to(name_width + style.marker_radius, baseline_y)
             .line_to(definition_x, baseline_y)
-            .build(),
+            .build()?,
     ));
     paths.push(railroad_path(
         PathBuilder::new()
@@ -141,10 +209,10 @@ fn layout_rule(
                 definition_x + definition.width + 10.0 - style.marker_radius,
                 baseline_y,
             )
-            .build(),
+            .build()?,
     ));
 
-    RailroadRuleLayout {
+    let layout = RailroadRuleLayout {
         name: rule.name.clone(),
         x: 0.0,
         y,
@@ -158,40 +226,72 @@ fn layout_rule(
         marker_radius: style.marker_radius,
         elements,
         paths,
-    }
+    };
+    check_finite([layout.width, layout.height, layout.y, layout.end_marker_x])?;
+    Ok((layout, definition.into_render_definition()))
 }
 
 fn layout_expr(
     node: &RailroadAstNode,
     style: &RailroadStyle,
-    measurer: &dyn TextMeasurer,
-) -> ExprLayout {
-    match node {
-        RailroadAstNode::Terminal { value, .. } => layout_box("terminal", value, style, measurer),
-        RailroadAstNode::NonTerminal { name, .. } => {
-            layout_box("nonterminal", name, style, measurer)
+    work: &RailroadWork<'_>,
+) -> Result<ExprLayout> {
+    let mut stack = vec![(node, rendered_children(node).iter(), 0)];
+    let mut layouts = Vec::new();
+    while let Some((node, children, start)) = stack.last_mut() {
+        if let Some(child) = children.next() {
+            stack.push((child, rendered_children(child).iter(), layouts.len()));
+            continue;
         }
-        RailroadAstNode::Special { text, .. } => {
-            layout_box("special", &format!("? {text} ?"), style, measurer)
+        work.charge(1)?;
+        let layout = match node {
+            RailroadAstNode::Terminal { value, .. } => {
+                layout_box("terminal", value, style, work.measurer())?
+            }
+            RailroadAstNode::NonTerminal { name, .. } => {
+                layout_box("nonterminal", name, style, work.measurer())?
+            }
+            RailroadAstNode::Special { text, .. } => {
+                layout_box("special", &format!("? {text} ?"), style, work.measurer())?
+            }
+            RailroadAstNode::Sequence { .. } => {
+                layout_sequence(layouts.drain(*start..), style, work)?
+            }
+            RailroadAstNode::Choice { .. } => layout_choice(layouts.drain(*start..), style, work)?,
+            RailroadAstNode::Optional { .. } => {
+                layout_optional(layouts.pop().expect("laid out optional body"), style, work)?
+            }
+            RailroadAstNode::Repetition { min, max, .. } => layout_repetition(
+                layouts.pop().expect("laid out repetition body"),
+                *min,
+                *max,
+                style,
+                work,
+            )?,
+        };
+        check_finite([layout.width, layout.height, layout.up, layout.down])?;
+        layouts.push(layout);
+        stack.pop();
+    }
+    work.charge(0)?;
+    Ok(layouts.pop().expect("laid out root expression"))
+}
+
+impl ExprLayout {
+    fn into_render_definition(self) -> RailroadRenderDefinition {
+        RailroadRenderDefinition {
+            node: self.render_node,
+            up: self.up,
         }
-        RailroadAstNode::Sequence { elements, .. } => layout_sequence(elements, style, measurer),
-        RailroadAstNode::Choice { alternatives, .. } => {
-            layout_choice(alternatives, style, measurer)
-        }
-        RailroadAstNode::Optional { element, .. } => layout_optional(element, style, measurer),
-        RailroadAstNode::Repetition {
-            element, min, max, ..
-        } => layout_repetition(element, *min, *max, style, measurer),
     }
 }
 
-pub(super) fn railroad_render_node(
+pub(super) fn layout_render_definition(
     node: &RailroadAstNode,
     style: &RailroadStyle,
-    measurer: &dyn TextMeasurer,
-) -> (RailroadRenderNode, f64) {
-    let layout = layout_expr(node, style, measurer);
-    (layout.render_node, layout.up)
+    work: &RailroadWork<'_>,
+) -> Result<RailroadRenderDefinition> {
+    Ok(layout_expr(node, style, work)?.into_render_definition())
 }
 
 fn layout_box(
@@ -199,16 +299,17 @@ fn layout_box(
     label: &str,
     style: &RailroadStyle,
     measurer: &dyn TextMeasurer,
-) -> ExprLayout {
+) -> Result<ExprLayout> {
     let font_family = if kind == "terminal" {
         style.terminal_font_family()
     } else {
         &style.font_family
     };
     let (text_width, text_height) =
-        measure_text(label, font_family, style.font_size, None, measurer);
+        measure_text(label, font_family, style.font_size, None, measurer)?;
     let width = text_width + style.padding * 2.0;
     let height = text_height + style.padding * 2.0;
+    check_finite([width, height])?;
     let element = RailroadElementLayout {
         kind: kind.to_string(),
         label: label.to_string(),
@@ -219,117 +320,98 @@ fn layout_box(
         text_x: width / 2.0,
         text_y: height / 2.0,
     };
-    ExprLayout {
+    Ok(ExprLayout {
         width,
         height,
         up: height / 2.0,
         down: height / 2.0,
-        elements: vec![element.clone()],
-        paths: Vec::new(),
         render_node: RailroadRenderNode::Element {
             layout: element,
             transform: None,
         },
-    }
+    })
 }
 
 fn layout_sequence(
-    elements: &[RailroadAstNode],
+    rendered: std::vec::Drain<'_, ExprLayout>,
     style: &RailroadStyle,
-    measurer: &dyn TextMeasurer,
-) -> ExprLayout {
-    let rendered: Vec<_> = elements
-        .iter()
-        .map(|element| layout_expr(element, style, measurer))
-        .collect();
-    if rendered.is_empty() {
-        return empty_expr();
+    work: &RailroadWork<'_>,
+) -> Result<ExprLayout> {
+    let child_count = rendered.len();
+    if child_count == 0 {
+        return Ok(empty_expr());
     }
 
-    let mut width = rendered.iter().map(|item| item.width).sum::<f64>();
-    width += (rendered.len().saturating_sub(1)) as f64 * style.horizontal_separation;
-    let up = rendered.iter().map(|item| item.up).fold(0.0, f64::max);
-    let down = rendered.iter().map(|item| item.down).fold(0.0, f64::max);
-    let mut out = ExprLayout {
-        width,
-        height: up + down,
-        up,
-        down,
-        elements: Vec::new(),
-        paths: Vec::new(),
-        render_node: RailroadRenderNode::Group {
-            class: "railroad-sequence",
-            transform: None,
-            children: Vec::new(),
-        },
-    };
+    let mut width = -0.0;
+    let mut up = 0.0_f64;
+    let mut down = 0.0_f64;
+    for item in rendered.as_slice() {
+        work.charge(1)?;
+        width += item.width;
+        up = up.max(item.up);
+        down = down.max(item.down);
+    }
+    width += (child_count - 1) as f64 * style.horizontal_separation;
     let mut render_children = Vec::new();
     let mut x = 0.0;
-    for (idx, mut child) in rendered.into_iter().enumerate() {
+    for (idx, mut child) in rendered.enumerate() {
+        let has_connector = idx + 1 < child_count;
+        work.charge(1 + usize::from(has_connector))?;
         let y = up - child.up;
         let child_width = child.width;
-        translate_elements(&mut child.elements, x, y);
-        translate_paths(&mut child.paths, x, y);
-        out.elements.extend(child.elements);
-        out.paths.extend(child.paths);
-        child.render_node.set_transform(x, y);
+        child.render_node.set_transform(x, y)?;
         render_children.push(child.render_node);
-        if idx + 1 < elements.len() {
+        if has_connector {
             let line_x1 = x + child_width;
             let line_x2 = line_x1 + style.horizontal_separation;
             let path = railroad_path(
                 PathBuilder::new()
                     .move_to(line_x1, up)
                     .line_to(line_x2, up)
-                    .build(),
+                    .build()?,
             );
-            out.paths.push(path.clone());
             render_children.push(RailroadRenderNode::Path(path));
         }
         x += child_width + style.horizontal_separation;
     }
-    if let RailroadRenderNode::Group { children, .. } = &mut out.render_node {
-        *children = render_children;
-    }
-    out
+    Ok(ExprLayout {
+        width,
+        height: up + down,
+        up,
+        down,
+        render_node: RailroadRenderNode::Group {
+            class: "railroad-sequence",
+            transform: None,
+            children: render_children,
+        },
+    })
 }
 
 fn layout_choice(
-    alternatives: &[RailroadAstNode],
+    rendered: std::vec::Drain<'_, ExprLayout>,
     style: &RailroadStyle,
-    measurer: &dyn TextMeasurer,
-) -> ExprLayout {
-    let rendered: Vec<_> = alternatives
-        .iter()
-        .map(|alternative| layout_expr(alternative, style, measurer))
-        .collect();
-    if rendered.is_empty() {
-        return empty_expr();
+    work: &RailroadWork<'_>,
+) -> Result<ExprLayout> {
+    if rendered.as_slice().is_empty() {
+        return Ok(empty_expr());
     }
 
-    let max_width = rendered.iter().map(|item| item.width).fold(0.0, f64::max);
-    let mut total_height = rendered.iter().map(|item| item.height).sum::<f64>();
-    total_height += (rendered.len().saturating_sub(1)) as f64 * style.vertical_separation;
+    let mut max_width = 0.0_f64;
+    let mut total_height = -0.0;
+    for item in rendered.as_slice() {
+        work.charge(1)?;
+        max_width = max_width.max(item.width);
+        total_height += item.height;
+    }
+    total_height += (rendered.len() - 1) as f64 * style.vertical_separation;
     let arc_radius = style.arc_radius;
     let total_width = max_width + arc_radius * 4.0;
     let center_y = total_height / 2.0;
-    let mut out = ExprLayout {
-        width: total_width,
-        height: total_height,
-        up: center_y,
-        down: total_height - center_y,
-        elements: Vec::new(),
-        paths: Vec::new(),
-        render_node: RailroadRenderNode::Group {
-            class: "railroad-choice",
-            transform: None,
-            children: Vec::new(),
-        },
-    };
     let mut render_children = Vec::new();
 
     let mut y = 0.0;
     for mut child in rendered {
+        work.charge(3)?;
         let elem_y = y;
         let elem_center_y = elem_y + child.up;
         let elem_x = arc_radius * 2.0 + (max_width - child.width) / 2.0;
@@ -338,7 +420,7 @@ fn layout_choice(
             PathBuilder::new()
                 .move_to(0.0, center_y)
                 .line_to(elem_x, elem_center_y)
-                .build()
+                .build()?
         } else {
             choice_turn(
                 PathBuilder::new().move_to(0.0, center_y),
@@ -348,10 +430,9 @@ fn layout_choice(
                 arc_radius,
             )
             .line_to(elem_x, elem_center_y)
-            .build()
+            .build()?
         };
         let left_path = railroad_path(left_path);
-        out.paths.push(left_path.clone());
 
         let right_start = elem_x + child.width;
         let right_lane_x = total_width - arc_radius * 2.0;
@@ -359,7 +440,7 @@ fn layout_choice(
             PathBuilder::new()
                 .move_to(right_start, elem_center_y)
                 .line_to(total_width, center_y)
-                .build()
+                .build()?
         } else {
             choice_turn(
                 PathBuilder::new()
@@ -370,26 +451,27 @@ fn layout_choice(
                 center_y,
                 arc_radius,
             )
-            .build()
+            .build()?
         };
         let right_path = railroad_path(right_path);
-        out.paths.push(right_path.clone());
-        child.render_node.set_transform(elem_x, elem_y);
+        child.render_node.set_transform(elem_x, elem_y)?;
         render_children.push(child.render_node);
         render_children.push(RailroadRenderNode::Path(left_path));
         render_children.push(RailroadRenderNode::Path(right_path));
-        translate_elements(&mut child.elements, elem_x, elem_y);
-        translate_paths(&mut child.paths, elem_x, elem_y);
-        out.elements.extend(child.elements);
-        out.paths.extend(child.paths);
         y += child.height + style.vertical_separation;
     }
 
-    if let RailroadRenderNode::Group { children, .. } = &mut out.render_node {
-        *children = render_children;
-    }
-
-    out
+    Ok(ExprLayout {
+        width: total_width,
+        height: total_height,
+        up: center_y,
+        down: total_height - center_y,
+        render_node: RailroadRenderNode::Group {
+            class: "railroad-choice",
+            transform: None,
+            children: render_children,
+        },
+    })
 }
 
 fn choice_turn(
@@ -420,11 +502,11 @@ fn same_layout_coordinate(left: f64, right: f64) -> bool {
 }
 
 fn layout_optional(
-    element: &RailroadAstNode,
+    mut inner: ExprLayout,
     style: &RailroadStyle,
-    measurer: &dyn TextMeasurer,
-) -> ExprLayout {
-    let mut inner = layout_expr(element, style, measurer);
+    work: &RailroadWork<'_>,
+) -> Result<ExprLayout> {
+    work.charge(3)?;
     let arc_radius = style.arc_radius;
     let arc_height = arc_radius * 2.0;
     let total_width = inner.width + arc_radius * 4.0;
@@ -432,25 +514,20 @@ fn layout_optional(
     let elem_x = arc_radius * 2.0;
     let elem_y = arc_height;
     let center_y = elem_y + inner.up;
-    translate_elements(&mut inner.elements, elem_x, elem_y);
-    translate_paths(&mut inner.paths, elem_x, elem_y);
-    inner.render_node.set_transform(elem_x, elem_y);
+    inner.render_node.set_transform(elem_x, elem_y)?;
 
-    let mut paths = inner.paths;
     let lower_path = railroad_path(
         PathBuilder::new()
             .move_to(0.0, center_y)
             .line_to(arc_radius * 2.0, center_y)
-            .build(),
+            .build()?,
     );
-    paths.push(lower_path.clone());
     let lower_path_2 = railroad_path(
         PathBuilder::new()
             .move_to(elem_x + inner.width, center_y)
             .line_to(total_width, center_y)
-            .build(),
+            .build()?,
     );
-    paths.push(lower_path_2.clone());
     let bypass_path = railroad_path(
         PathBuilder::new()
             .move_to(0.0, center_y)
@@ -493,17 +570,13 @@ fn layout_optional(
                 total_width,
                 center_y,
             )
-            .build(),
+            .build()?,
     );
-    paths.push(bypass_path.clone());
-
-    ExprLayout {
+    Ok(ExprLayout {
         width: total_width,
         height: total_height,
         up: center_y,
         down: total_height - center_y,
-        elements: inner.elements,
-        paths,
         render_node: RailroadRenderNode::Group {
             class: "railroad-optional",
             transform: None,
@@ -514,19 +587,25 @@ fn layout_optional(
                 RailroadRenderNode::Path(bypass_path),
             ],
         },
-    }
+    })
 }
 
 fn layout_repetition(
-    element: &RailroadAstNode,
+    mut inner: ExprLayout,
     min: RailroadRepeatBound,
     max: RailroadRepeatBound,
     style: &RailroadStyle,
-    measurer: &dyn TextMeasurer,
-) -> ExprLayout {
-    let mut inner = layout_expr(element, style, measurer);
+    work: &RailroadWork<'_>,
+) -> Result<ExprLayout> {
+    let has_bypass = min.is_zero();
+    work.charge(3 + usize::from(has_bypass))?;
     let count = if style.is_native() {
-        repeat_count(min, max).map(|count| layout_box("repeat-count", &count, style, measurer))
+        if let Some(count) = repeat_count(min, max) {
+            work.charge(1)?;
+            Some(layout_box("repeat-count", &count, style, work.measurer())?)
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -536,31 +615,25 @@ fn layout_repetition(
         .as_ref()
         .map_or(inner.width, |count| inner.width.max(count.width));
     let total_width = body_width + arc_radius * 4.0;
-    let has_bypass = min.is_zero();
     let mut total_height = inner.height + arc_height + if has_bypass { arc_height } else { 0.0 };
     let loop_left = arc_radius * 2.0;
     let loop_right = loop_left + body_width;
     let elem_x = loop_left + (body_width - inner.width) / 2.0;
     let elem_y = if has_bypass { arc_height } else { 0.0 };
     let center_y = elem_y + inner.up;
-    translate_elements(&mut inner.elements, elem_x, elem_y);
-    translate_paths(&mut inner.paths, elem_x, elem_y);
-    inner.render_node.set_transform(elem_x, elem_y);
-    let mut paths = inner.paths;
+    inner.render_node.set_transform(elem_x, elem_y)?;
     let forward_path = railroad_path(
         PathBuilder::new()
             .move_to(0.0, center_y)
             .line_to(elem_x, center_y)
-            .build(),
+            .build()?,
     );
-    paths.push(forward_path.clone());
     let forward_path_2 = railroad_path(
         PathBuilder::new()
             .move_to(elem_x + inner.width, center_y)
             .line_to(total_width, center_y)
-            .build(),
+            .build()?,
     );
-    paths.push(forward_path_2.clone());
 
     let loop_y = elem_y + inner.height + arc_radius;
     let loop_path = railroad_path(
@@ -591,9 +664,8 @@ fn layout_repetition(
             .arc_to(
                 arc_radius, arc_radius, 0.0, false, true, loop_left, center_y,
             )
-            .build(),
+            .build()?,
     );
-    paths.push(loop_path.clone());
 
     let mut bypass_render_path = None;
     if has_bypass {
@@ -639,9 +711,8 @@ fn layout_repetition(
                     total_width,
                     center_y,
                 )
-                .build(),
+                .build()?,
         );
-        paths.push(bypass_path.clone());
         bypass_render_path = Some(bypass_path);
     }
 
@@ -656,26 +727,22 @@ fn layout_repetition(
     }
     if let Some(mut count) = count {
         let x = (total_width - count.width) / 2.0;
-        translate_elements(&mut count.elements, x, total_height);
-        count.render_node.set_transform(x, total_height);
+        count.render_node.set_transform(x, total_height)?;
         total_height += count.height;
-        inner.elements.extend(count.elements);
         render_children.push(count.render_node);
     }
 
-    ExprLayout {
+    Ok(ExprLayout {
         width: total_width,
         height: total_height,
         up: center_y,
         down: total_height - center_y,
-        elements: inner.elements,
-        paths,
         render_node: RailroadRenderNode::Group {
             class: "railroad-repetition",
             transform: None,
             children: render_children,
         },
-    }
+    })
 }
 
 fn repeat_count(min: RailroadRepeatBound, max: RailroadRepeatBound) -> Option<String> {
@@ -698,8 +765,6 @@ fn empty_expr() -> ExprLayout {
         height: 0.0,
         up: 0.0,
         down: 0.0,
-        elements: Vec::new(),
-        paths: Vec::new(),
         render_node: RailroadRenderNode::Group {
             class: "railroad-group",
             transform: None,
@@ -714,7 +779,7 @@ fn measure_text(
     font_size: f64,
     font_weight: Option<u16>,
     measurer: &dyn TextMeasurer,
-) -> (f64, f64) {
+) -> Result<(f64, f64)> {
     let text_style = TextStyle {
         font_family: Some(font_family.to_owned()),
         font_size,
@@ -723,24 +788,115 @@ fn measure_text(
     };
     let width = measurer.measure_svg_raw_text_bbox_width_px(text, &text_style);
     let height = measurer.measure_svg_raw_text_bbox_height_px(text, &text_style);
-    (width, height)
+    check_finite([width, height])?;
+    Ok((width, height))
 }
 
-fn translate_elements(elements: &mut [RailroadElementLayout], dx: f64, dy: f64) {
-    for element in elements {
-        element.x += dx;
-        element.y += dy;
+#[derive(Clone, Copy, Default)]
+struct CompensatedSum {
+    sum: f64,
+    compensation: f64,
+}
+
+impl CompensatedSum {
+    fn add(self, value: f64) -> Self {
+        let sum = self.sum + value;
+        let residual = if self.sum.abs() >= value.abs() {
+            (self.sum - sum) + value
+        } else {
+            (value - sum) + self.sum
+        };
+        Self {
+            sum,
+            compensation: self.compensation + residual,
+        }
+    }
+
+    fn value(self) -> f64 {
+        self.sum + self.compensation
     }
 }
 
-fn translate_paths(paths: &mut [RailroadPathLayout], dx: f64, dy: f64) {
-    if dx == 0.0 && dy == 0.0 {
-        return;
+#[derive(Clone, Copy, Default)]
+pub(super) struct RailroadOffset {
+    x: CompensatedSum,
+    y: CompensatedSum,
+}
+
+impl RailroadOffset {
+    pub(super) fn translated(self, (x, y): (f64, f64)) -> Result<Self> {
+        let offset = Self {
+            x: self.x.add(x),
+            y: self.y.add(y),
+        };
+        let (x, y) = offset.coordinates();
+        check_finite([x, y])?;
+        Ok(offset)
     }
-    for path in paths {
-        path.x += dx;
-        path.y += dy;
+
+    fn coordinates(self) -> (f64, f64) {
+        (self.x.value(), self.y.value())
     }
+}
+
+fn flatten_definition(
+    node: &RailroadRenderNode,
+    definition_offset: (f64, f64),
+    work: &RailroadWork<'_>,
+) -> Result<(Vec<RailroadElementLayout>, Vec<RailroadPathLayout>)> {
+    let mut elements = Vec::new();
+    let mut paths = Vec::new();
+    let mut stack = vec![(
+        projection_order(std::slice::from_ref(node), false),
+        RailroadOffset::default().translated(definition_offset)?,
+    )];
+    while let Some((children, offset)) = stack.last_mut() {
+        let Some(node) = children.next() else {
+            stack.pop();
+            continue;
+        };
+        work.charge(1)?;
+        match node {
+            RailroadRenderNode::Group {
+                class,
+                transform,
+                children,
+            } => {
+                let offset = offset.translated(transform.unwrap_or_default())?;
+                stack.push((
+                    projection_order(children, *class == "railroad-choice"),
+                    offset,
+                ));
+            }
+            RailroadRenderNode::Element { layout, transform } => {
+                let mut element = layout.clone();
+                (element.x, element.y) = offset
+                    .translated(transform.unwrap_or_default())?
+                    .coordinates();
+                elements.push(element);
+            }
+            RailroadRenderNode::Path(path) => {
+                let mut path = path.clone();
+                (path.x, path.y) = offset.translated((path.x, path.y))?.coordinates();
+                paths.push(path);
+            }
+        }
+    }
+    Ok((elements, paths))
+}
+
+fn projection_order(
+    children: &[RailroadRenderNode],
+    is_choice: bool,
+) -> impl Iterator<Item = &RailroadRenderNode> {
+    (0..children.len()).map(move |index| {
+        if is_choice {
+            let branch_start = index / 3 * 3;
+            &children[branch_start + (index + 1) % 3]
+        } else {
+            &children[index]
+        }
+    })
 }
 
 fn railroad_path(d: String) -> RailroadPathLayout {
@@ -749,11 +905,15 @@ fn railroad_path(d: String) -> RailroadPathLayout {
 
 struct PathBuilder {
     d: String,
+    finite: bool,
 }
 
 impl PathBuilder {
     fn new() -> Self {
-        Self { d: String::new() }
+        Self {
+            d: String::new(),
+            finite: true,
+        }
     }
 
     fn move_to(mut self, x: f64, y: f64) -> Self {
@@ -788,8 +948,12 @@ impl PathBuilder {
         self
     }
 
-    fn build(self) -> String {
-        self.d.trim().to_string()
+    fn build(self) -> Result<String> {
+        if self.finite {
+            Ok(self.d)
+        } else {
+            Err(non_finite_geometry())
+        }
     }
 
     fn push_cmd(&mut self, cmd: &str, values: &[f64]) {
@@ -807,6 +971,7 @@ impl PathBuilder {
     }
 
     fn push_number(&mut self, value: f64) {
+        self.finite &= value.is_finite();
         if !self.d.is_empty() {
             self.d.push(' ');
         }
@@ -840,8 +1005,11 @@ fn fmt_number(value: f64) -> String {
 mod tests {
     use super::*;
     use crate::railroad::style::railroad_style;
-    use merman_model::SourceSpan;
-    use merman_render_core::text::TextMetrics;
+    use merman_model::{OperationPhase, SourceSpan};
+    use merman_render_core::{
+        resources::{OperationWorkMeter, RenderResourcePolicy},
+        text::TextMetrics,
+    };
     use svgtypes::{PathParser, PathSegment};
 
     const SPAN: SourceSpan = SourceSpan { start: 0, end: 0 };
@@ -874,6 +1042,14 @@ mod tests {
 
     struct TestMeasurer;
 
+    fn test_work(meter: &OperationWorkMeter) -> RailroadWork<'_> {
+        RailroadWork {
+            meter,
+            measurer: Some(&TestMeasurer),
+            phase: OperationPhase::Layout,
+        }
+    }
+
     impl TextMeasurer for TestMeasurer {
         fn measure(&self, text: &str, style: &TextStyle) -> TextMetrics {
             TextMetrics {
@@ -881,6 +1057,83 @@ mod tests {
                 height: style.font_size * 1.1,
                 line_count: 1,
             }
+        }
+    }
+
+    #[test]
+    fn railroad_flattening_preserves_small_offsets_after_large_sequence_offset() {
+        struct WideMeasurer;
+
+        impl TextMeasurer for WideMeasurer {
+            fn measure(&self, text: &str, _: &TextStyle) -> TextMetrics {
+                TextMetrics {
+                    width: if text == "wide" {
+                        (1_u64 << 53) as f64
+                    } else {
+                        2.0
+                    },
+                    height: 2.0,
+                    line_count: 1,
+                }
+            }
+        }
+
+        let optional = |element| RailroadAstNode::Optional {
+            element: Box::new(element),
+            span: SPAN,
+        };
+        let node = RailroadAstNode::Sequence {
+            elements: vec![terminal("wide"), optional(optional(terminal("leaf")))],
+            span: SPAN,
+        };
+        let style = railroad_style(&serde_json::json!({
+            "railroad": { "padding": 0.0, "horizontalSeparation": 0.0, "arcRadius": 0.5 }
+        }));
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::default());
+        let work = RailroadWork {
+            measurer: Some(&WideMeasurer),
+            ..test_work(&meter)
+        };
+        let definition = layout_render_definition(&node, &style, &work).unwrap();
+        let (elements, _) = flatten_definition(&definition.node, (0.0, 0.0), &work).unwrap();
+        assert_eq!(elements[1].label, "leaf");
+        assert_eq!(elements[1].x, ((1_u64 << 53) + 2) as f64);
+    }
+
+    #[test]
+    fn railroad_rejects_non_finite_measurements_and_derived_sizes() {
+        struct InvalidMeasurer(f64);
+
+        impl TextMeasurer for InvalidMeasurer {
+            fn measure_svg_raw_text_bbox_width_px(&self, _: &str, _: &TextStyle) -> f64 {
+                self.0
+            }
+
+            fn measure(&self, _: &str, _: &TextStyle) -> TextMetrics {
+                TextMetrics {
+                    width: self.0,
+                    height: 10.0,
+                    line_count: 1,
+                }
+            }
+        }
+
+        let node = RailroadAstNode::Sequence {
+            elements: vec![terminal("a"), terminal("b")],
+            span: SPAN,
+        };
+        let style = railroad_style(&serde_json::json!({}));
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::default());
+        for width in [f64::NAN, f64::INFINITY, 1e308] {
+            let measurer = InvalidMeasurer(width);
+            let work = RailroadWork {
+                measurer: Some(&measurer),
+                ..test_work(&meter)
+            };
+            assert!(matches!(
+                layout_render_definition(&node, &style, &work),
+                Err(Error::InvalidModel { .. })
+            ));
         }
     }
 
@@ -894,7 +1147,10 @@ mod tests {
             span: SPAN,
         };
         let style = railroad_style(effective_config);
-        let (render_node, _) = railroad_render_node(&choice, &style, &TestMeasurer);
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::default());
+        let render_node = layout_render_definition(&choice, &style, &test_work(&meter))
+            .unwrap()
+            .node;
         let RailroadRenderNode::Group {
             class, children, ..
         } = render_node
@@ -961,11 +1217,14 @@ mod tests {
 
     fn repetition_render_path_count(min: RailroadRepeatBound) -> usize {
         let node = repetition(terminal("item"), min);
-        let (render_node, _) = railroad_render_node(
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::default());
+        let render_node = layout_render_definition(
             &node,
             &railroad_style(&serde_json::json!({})),
-            &TestMeasurer,
-        );
+            &test_work(&meter),
+        )
+        .unwrap()
+        .node;
         let RailroadRenderNode::Group {
             class, children, ..
         } = render_node
@@ -1007,8 +1266,10 @@ mod tests {
             }],
         };
         let style = railroad_style(&serde_json::json!({}));
-        let layout =
-            layout_railroad_diagram_typed(&model, "railroad", &style, &TestMeasurer).unwrap();
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::default());
+        let (layout, _) =
+            layout_railroad_diagram_typed(&model, "railroad", &style, &test_work(&meter), false)
+                .unwrap();
 
         assert_eq!(layout.rules.len(), 1);
         assert!(layout.rules[0].width > 0.0);
@@ -1021,8 +1282,14 @@ mod tests {
         assert_eq!(layout.rules[0].elements.len(), 2);
         assert_eq!(layout.diagram_type, "railroad");
 
-        let ebnf_layout =
-            layout_railroad_diagram_typed(&model, "railroadEbnf", &style, &TestMeasurer).unwrap();
+        let (ebnf_layout, _) = layout_railroad_diagram_typed(
+            &model,
+            "railroadEbnf",
+            &style,
+            &test_work(&meter),
+            false,
+        )
+        .unwrap();
         assert_eq!(ebnf_layout.diagram_type, "railroadEbnf");
         assert_eq!(
             serde_json::to_value(&ebnf_layout).unwrap()["diagram_type"],

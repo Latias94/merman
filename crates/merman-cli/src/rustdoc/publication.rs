@@ -5,7 +5,7 @@ use super::receipt::{
 use crate::diagnostics::DiagnosticSink;
 use crate::error::{CliError, safe_path};
 use crate::output::transaction_targets::observe_target;
-use crate::output::{AcquiredTransaction, PublicationGuards};
+use crate::output::{AcquiredTransaction, PublicationGuards, VerifiedTransactionPreflight};
 use crate::resources::{ByteLedgerKind, CliResourceLimitId, ResolvedResourcePolicy};
 use crate::runtime::RunContext;
 use merman_fs_tx::engine::{
@@ -75,9 +75,10 @@ pub(crate) fn build(
     }
 
     let mut backup_bytes = resources.checked_bytes(ByteLedgerKind::StagedOutput);
+    let preflight = publications.verify_transaction_preflight()?;
     let approved_fragments = approve_fragments(
         &expected,
-        publications,
+        &preflight,
         acquired.root(),
         &mut backup_bytes,
         control,
@@ -85,7 +86,7 @@ pub(crate) fn build(
     let approved_receipt = approve_receipt(
         &expected,
         resources,
-        publications,
+        &preflight,
         acquired.root(),
         &mut backup_bytes,
         control,
@@ -97,7 +98,7 @@ pub(crate) fn build(
         &expected,
         approved_receipt.previous.as_ref(),
         &acquired,
-        publications,
+        &preflight,
         &mut backup_bytes,
         control,
     )?;
@@ -176,14 +177,14 @@ pub(crate) fn build(
 
 fn approve_fragments(
     expected: &ExpectedRustdocBundle,
-    publications: &PublicationGuards,
+    preflight: &VerifiedTransactionPreflight<'_>,
     root: &Path,
     backup_bytes: &mut crate::resources::CheckedBytes,
     control: &merman::OperationControl,
 ) -> Result<Vec<ApprovedFragment>, CliError> {
     let mut approved = Vec::new();
     for (index, fragment) in expected.generated().fragments().iter().enumerate() {
-        let target = publications.approved_transaction_target(fragment.output())?;
+        let target = preflight.approved_target(fragment.output())?;
         let (path, generation) = target.into_parts();
         if path != fragment.output() {
             return Err(publication_error(
@@ -212,12 +213,12 @@ fn approve_fragments(
 fn approve_receipt(
     expected: &ExpectedRustdocBundle,
     resources: &ResolvedResourcePolicy,
-    publications: &PublicationGuards,
+    preflight: &VerifiedTransactionPreflight<'_>,
     root: &Path,
     backup_bytes: &mut crate::resources::CheckedBytes,
     control: &merman::OperationControl,
 ) -> Result<ApprovedReceipt, CliError> {
-    let target = publications.approved_transaction_target(expected.receipt_path())?;
+    let target = preflight.approved_target(expected.receipt_path())?;
     let (path, generation) = target.into_parts();
     if path != expected.receipt_path() {
         return Err(publication_error(
@@ -250,7 +251,7 @@ fn approve_stale(
     expected: &ExpectedRustdocBundle,
     previous: Option<&PreviousRustdocReceipt>,
     acquired: &AcquiredTransaction,
-    publications: &PublicationGuards,
+    preflight: &VerifiedTransactionPreflight<'_>,
     backup_bytes: &mut crate::resources::CheckedBytes,
     control: &merman::OperationControl,
 ) -> Result<Vec<ApprovedStale>, CliError> {
@@ -277,7 +278,7 @@ fn approve_stale(
     {
         let requested = acquired.root().join(name);
         let target = RelativeTarget::from_absolute(acquired.root(), &requested)?;
-        let approved = acquired.approve_stale_artifact(publications, &target)?;
+        let approved = preflight.approve_stale_artifact(acquired, &target)?;
         let (path, generation) = approved.into_parts();
         let approved_target = RelativeTarget::from_absolute(acquired.root(), &path)?;
         if approved_target != target {
@@ -361,10 +362,208 @@ fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::invocation::{InvocationFacts, ResolvedInvocation};
+    use crate::output::{PublicationBackend, SystemPublicationBackend};
+    use crate::runtime::SharedWriter;
+    use clap::Parser as _;
     use merman_fs_tx::same_file;
     use sha2::{Digest as _, Sha256};
-    use std::fs::File;
+    use std::fs::{self, File};
+    use std::path::PathBuf;
     use std::sync::Arc;
+
+    #[derive(Clone, Copy)]
+    enum InputChange {
+        None,
+        ReplaceBeforeApproval,
+        RewriteBeforeCommit,
+    }
+
+    struct InputChangingPublication {
+        input: PathBuf,
+        change: InputChange,
+    }
+
+    impl PublicationBackend for InputChangingPublication {
+        fn publish_file_verified(
+            &mut self,
+            path: &Path,
+            bytes: &[u8],
+            publications: &PublicationGuards,
+            verify: &mut dyn FnMut(&Path) -> Result<(), CliError>,
+        ) -> Result<(), CliError> {
+            SystemPublicationBackend.publish_file_verified(path, bytes, publications, verify)
+        }
+
+        fn acquire_transaction(
+            &mut self,
+            publications: &mut PublicationGuards,
+        ) -> Result<AcquiredTransaction, CliError> {
+            let acquired = SystemPublicationBackend.acquire_transaction(publications)?;
+            if matches!(self.change, InputChange::ReplaceBeforeApproval) {
+                fs::rename(&self.input, self.input.with_extension("original")).unwrap();
+                fs::write(&self.input, "# Replacement\n").unwrap();
+            }
+            Ok(acquired)
+        }
+
+        fn commit_transaction_verified(
+            &mut self,
+            ready: merman_fs_tx::engine::ReadyTransaction,
+            verify: &mut dyn FnMut() -> Result<(), CliError>,
+        ) -> Result<(), CliError> {
+            if matches!(self.change, InputChange::RewriteBeforeCommit) {
+                fs::write(&self.input, "# Edited in place\n").unwrap();
+            }
+            SystemPublicationBackend.commit_transaction_verified(ready, verify)
+        }
+    }
+
+    #[test]
+    fn fragment_and_stale_approval_share_one_input_verification_and_commit_rechecks_content() {
+        const FRAGMENTS: usize = 12;
+        const STALE: usize = 2;
+        for change in [
+            InputChange::None,
+            InputChange::ReplaceBeforeApproval,
+            InputChange::RewriteBeforeCommit,
+        ] {
+            use std::fmt::Write as _;
+
+            let root = tempfile::tempdir().unwrap();
+            let mut config_text = String::from("schema = 1\n");
+            for index in 0..FRAGMENTS {
+                let name = format!("fragment-{index}");
+                fs::write(root.path().join(format!("{name}.md")), "# Original\n").unwrap();
+                writeln!(
+                    config_text,
+                    "[[fragments]]\nid = \"{name}\"\nsource = \"{name}.md\""
+                )
+                .unwrap();
+            }
+            let config_path = "merman-rustdoc.toml";
+            let facts = InvocationFacts {
+                cwd: Some(root.path().to_path_buf()),
+                stdin_is_terminal: false,
+                stdout_is_terminal: false,
+                color: Default::default(),
+            };
+            let preflight = |context: &RunContext| {
+                let cli = crate::cli::Cli::try_parse_from([
+                    "merman-cli",
+                    "rustdoc",
+                    "build",
+                    "-c",
+                    config_path,
+                ])
+                .unwrap();
+                let invocation = crate::invocation::resolve(cli, &facts).unwrap();
+                let (invocation, publications) =
+                    crate::output::preflight(invocation, root.path(), context)
+                        .unwrap()
+                        .into_parts();
+                let ResolvedInvocation::Rustdoc(args) = invocation else {
+                    panic!("expected Rustdoc build");
+                };
+                (args, publications)
+            };
+            let control = merman::OperationControl::new();
+            let mut context = RunContext::for_test(
+                Box::new(std::io::empty()),
+                SharedWriter::new(std::io::sink()),
+                SharedWriter::new(std::io::sink()),
+            );
+            let mut previous_config_text = config_text.clone();
+            for index in 0..STALE {
+                let name = format!("stale-{index}");
+                fs::write(root.path().join(format!("{name}.md")), "# Stale\n").unwrap();
+                writeln!(
+                    previous_config_text,
+                    "[[fragments]]\nid = \"{name}\"\nsource = \"{name}.md\""
+                )
+                .unwrap();
+            }
+            fs::write(root.path().join(config_path), previous_config_text).unwrap();
+            let (args, mut publications) = preflight(&context);
+            let resources = args.resources;
+            let previous_config = args.into_config().unwrap();
+            build(
+                &previous_config,
+                &resources,
+                &control,
+                &mut publications,
+                &mut context,
+                true,
+                1,
+            )
+            .unwrap();
+            let previous_receipt = fs::read(previous_config.receipt_path()).unwrap();
+            let stale_paths = (0..STALE)
+                .map(|index| {
+                    previous_config
+                        .output_root()
+                        .join(format!("stale-{index}.md"))
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                stale_paths.iter().filter(|path| path.is_file()).count(),
+                STALE
+            );
+
+            fs::write(root.path().join(config_path), config_text).unwrap();
+            let mut context = context.with_publication(Box::new(InputChangingPublication {
+                input: root.path().join(format!("fragment-{}.md", FRAGMENTS - 1)),
+                change,
+            }));
+            let (args, mut publications) = preflight(&context);
+            let resources = args.resources;
+            let config = args.into_config().unwrap();
+            let result = build(
+                &config,
+                &resources,
+                &control,
+                &mut publications,
+                &mut context,
+                true,
+                1,
+            );
+
+            match change {
+                InputChange::None => result.unwrap(),
+                InputChange::ReplaceBeforeApproval => {
+                    let error = result.unwrap_err().to_string();
+                    assert!(
+                        error.contains("protected Rustdoc source changed identity after preflight"),
+                        "{error}"
+                    );
+                }
+                InputChange::RewriteBeforeCommit => {
+                    let error = result.unwrap_err().to_string();
+                    assert!(
+                        error.contains("Rustdoc source or include changed after generation"),
+                        "{error}"
+                    );
+                }
+            }
+
+            let committed = matches!(change, InputChange::None);
+            if !matches!(change, InputChange::ReplaceBeforeApproval) {
+                assert_eq!(
+                    publications.protected_input_checks(),
+                    2 * (FRAGMENTS + 1),
+                    "one pass on acquisition and one on approval, including {STALE} stale artifacts"
+                );
+            }
+            assert_eq!(
+                fs::read(config.receipt_path()).unwrap() != previous_receipt,
+                committed
+            );
+            assert_eq!(
+                stale_paths.iter().filter(|path| path.is_file()).count(),
+                if committed { 0 } else { STALE }
+            );
+        }
+    }
 
     fn observed_generation(path: &Path) -> TargetGeneration {
         let identity = same_file::Handle::from_path(path).expect("target identity");

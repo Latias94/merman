@@ -50,6 +50,34 @@ fn plan_svg_conversion_group(
             limits.max_isolation_depth,
         )?;
 
+        let mut clip_link_depth = 0usize;
+        for clip in std::iter::successors(group.clip_path(), |clip| clip.clip_path()) {
+            export_checkpoint(control)?;
+            clip_link_depth = clip_link_depth.saturating_add(1);
+            charge_svg_conversion_subroot(
+                clip.root(),
+                isolation_depth.saturating_add(clip_link_depth),
+                tree_depth.saturating_add(clip_link_depth),
+                limits,
+                plan,
+                &mut stack,
+            )?;
+        }
+
+        let mut mask_link_depth = 0usize;
+        for mask in std::iter::successors(group.mask(), |mask| mask.mask()) {
+            export_checkpoint(control)?;
+            mask_link_depth = mask_link_depth.saturating_add(1);
+            charge_svg_conversion_subroot(
+                mask.root(),
+                isolation_depth.saturating_add(mask_link_depth),
+                tree_depth.saturating_add(mask_link_depth),
+                limits,
+                plan,
+                &mut stack,
+            )?;
+        }
+
         if !group.filters().is_empty() {
             plan.filtered_groups = plan.filtered_groups.saturating_add(1);
         }
@@ -67,48 +95,107 @@ fn plan_svg_conversion_group(
                 plan.filter_primitives,
                 limits.max_total_filter_primitives,
             )?;
-        }
-
-        for node in group.children() {
-            export_checkpoint(control)?;
-            if let usvg::Node::Group(child) = node {
-                stack.push((child, isolation_depth, tree_depth.saturating_add(1)));
-            } else {
-                charge_svg_conversion_tree_node(plan)?;
-            }
-            if let usvg::Node::Image(image) = node
-                && matches!(image.kind(), usvg::ImageKind::SVG(_))
-            {
-                plan.nested_svg_images = plan.nested_svg_images.saturating_add(1);
-                check_svg_conversion_limit(
-                    "max_nested_svg_images",
-                    plan.nested_svg_images,
-                    limits.max_nested_svg_images,
-                )?;
-            }
-
-            let mut subroot_result = Ok(());
-            node.subroots(|subroot| {
-                if subroot_result.is_err() {
-                    return;
-                }
-                plan.subroots = plan.subroots.saturating_add(1);
-                subroot_result =
-                    check_svg_conversion_limit("max_subroots", plan.subroots, limits.max_subroots);
-                if subroot_result.is_ok() {
-                    subroot_result = plan_svg_conversion_group(
-                        subroot,
+            for primitive in filter.primitives() {
+                export_checkpoint(control)?;
+                if let usvg::filter::Kind::Image(image) = primitive.kind() {
+                    charge_svg_conversion_subroot(
+                        image.root(),
                         isolation_depth.saturating_add(1),
                         tree_depth.saturating_add(1),
                         limits,
                         plan,
-                        control,
-                    );
+                        &mut stack,
+                    )?;
                 }
-            });
-            subroot_result?;
+            }
+        }
+
+        for node in group.children() {
+            export_checkpoint(control)?;
+            match node {
+                usvg::Node::Group(child) => {
+                    stack.push((child, isolation_depth, tree_depth.saturating_add(1)));
+                }
+                usvg::Node::Path(path) => {
+                    charge_svg_conversion_tree_node(plan)?;
+                    for paint in [
+                        path.fill().map(usvg::Fill::paint),
+                        path.stroke().map(usvg::Stroke::paint),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        if let usvg::Paint::Pattern(pattern) = paint {
+                            charge_svg_conversion_subroot(
+                                pattern.root(),
+                                isolation_depth.saturating_add(1),
+                                tree_depth.saturating_add(1),
+                                limits,
+                                plan,
+                                &mut stack,
+                            )?;
+                        }
+                    }
+                }
+                usvg::Node::Image(image) => {
+                    charge_svg_conversion_tree_node(plan)?;
+                    if let usvg::ImageKind::SVG(nested) = image.kind() {
+                        plan.nested_svg_images = plan.nested_svg_images.saturating_add(1);
+                        check_svg_conversion_limit(
+                            "max_nested_svg_images",
+                            plan.nested_svg_images,
+                            limits.max_nested_svg_images,
+                        )?;
+                        charge_svg_conversion_subroot(
+                            nested.root(),
+                            isolation_depth.saturating_add(1),
+                            tree_depth.saturating_add(1),
+                            limits,
+                            plan,
+                            &mut stack,
+                        )?;
+                    }
+                }
+                usvg::Node::Text(text) => {
+                    charge_svg_conversion_tree_node(plan)?;
+                    charge_svg_conversion_subroot(
+                        text.flattened(),
+                        isolation_depth.saturating_add(1),
+                        tree_depth.saturating_add(1),
+                        limits,
+                        plan,
+                        &mut stack,
+                    )?;
+                }
+            }
         }
     }
+    Ok(())
+}
+
+fn charge_svg_conversion_subroot<'tree>(
+    subroot: &'tree usvg::Group,
+    sub_isolation_depth: usize,
+    sub_tree_depth: usize,
+    limits: SvgConversionLimits,
+    plan: &mut SvgConversionPlan,
+    stack: &mut Vec<(&'tree usvg::Group, usize, usize)>,
+) -> Result<()> {
+    plan.subroots = plan.subroots.saturating_add(1);
+    check_svg_conversion_limit("max_subroots", plan.subroots, limits.max_subroots)?;
+    plan.max_tree_depth = plan.max_tree_depth.max(sub_tree_depth);
+    check_svg_conversion_limit(
+        merman_render::resources::SVG_BACKEND_TREE_DEPTH_HARD_CAP_ID,
+        plan.max_tree_depth,
+        Some(merman_render::resources::MAX_RESVG_TREE_DEPTH),
+    )?;
+    plan.max_isolation_depth = plan.max_isolation_depth.max(sub_isolation_depth);
+    check_svg_conversion_limit(
+        "max_isolation_depth",
+        plan.max_isolation_depth,
+        limits.max_isolation_depth,
+    )?;
+    stack.push((subroot, sub_isolation_depth, sub_tree_depth));
     Ok(())
 }
 
@@ -565,12 +652,45 @@ fn plan_embedded_images_in_group(
     let mut stack = vec![root];
     while let Some(group) = stack.pop() {
         export_checkpoint(control)?;
+        // SVG images, chained clip paths and masks, patterns, and filter image primitives can own
+        // additional renderable trees. Walk those subroots iteratively so a hidden definition
+        // cannot bypass the decode budget or recurse on the call stack.
+        for clip in std::iter::successors(group.clip_path(), |clip| clip.clip_path()) {
+            export_checkpoint(control)?;
+            stack.push(clip.root());
+        }
+        for mask in std::iter::successors(group.mask(), |mask| mask.mask()) {
+            export_checkpoint(control)?;
+            stack.push(mask.root());
+        }
+        for filter in group.filters() {
+            for primitive in filter.primitives() {
+                export_checkpoint(control)?;
+                if let usvg::filter::Kind::Image(image) = primitive.kind() {
+                    stack.push(image.root());
+                }
+            }
+        }
         for node in group.children() {
             export_checkpoint(control)?;
             match node {
                 usvg::Node::Group(child) => stack.push(child),
+                usvg::Node::Path(path) => {
+                    for paint in [
+                        path.fill().map(usvg::Fill::paint),
+                        path.stroke().map(usvg::Stroke::paint),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        if let usvg::Paint::Pattern(pattern) = paint {
+                            stack.push(pattern.root());
+                        }
+                    }
+                }
+                usvg::Node::Text(text) => stack.push(text.flattened()),
                 usvg::Node::Image(image) => match image.kind() {
-                    usvg::ImageKind::SVG(_) => {}
+                    usvg::ImageKind::SVG(nested) => stack.push(nested.root()),
                     usvg::ImageKind::JPEG(_)
                     | usvg::ImageKind::PNG(_)
                     | usvg::ImageKind::GIF(_)
@@ -609,19 +729,7 @@ fn plan_embedded_images_in_group(
                         }
                     }
                 },
-                _ => {}
             }
-
-            // SVG images, clip paths, masks, patterns, and filter image primitives can own
-            // additional renderable trees. Walk those subroots as well so a hidden definition
-            // cannot bypass the decode budget.
-            let mut subroot_result = Ok(());
-            node.subroots(|subroot| {
-                if subroot_result.is_ok() {
-                    subroot_result = plan_embedded_images_in_group(subroot, limit, plan, control);
-                }
-            });
-            subroot_result?;
         }
     }
     Ok(())

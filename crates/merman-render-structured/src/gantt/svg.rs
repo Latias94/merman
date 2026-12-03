@@ -1,4 +1,4 @@
-use std::fmt::Write as _;
+use std::{collections::HashMap, fmt::Write as _};
 
 use merman_model::{OperationPhase, families::gantt::GanttDiagramRenderModel, time::LocalTimeZone};
 use merman_render_core::{
@@ -520,14 +520,17 @@ pub fn render_gantt_svg(
                 )
             })
             .flatten();
+        let mut category_indexes = HashMap::with_capacity(layout.categories.len());
+        for (index, category) in layout.categories.iter().enumerate() {
+            category_indexes.entry(category.as_str()).or_insert(index);
+        }
         for &(task_index, t) in &tasks_in_draw_order {
             let base_class = &t.label.class;
             let mut task_type_class = String::new();
             let semantic_task = source_task(task_index);
             if let Some(task) = semantic_task {
                 let section_suffix = gantt_section_class_suffix(
-                    &task.task_type,
-                    &layout.categories,
+                    category_indexes.get(task.task_type.as_str()).copied(),
                     layout.number_section_styles,
                 );
                 task_type_class = label_state_classes(task, &section_suffix);

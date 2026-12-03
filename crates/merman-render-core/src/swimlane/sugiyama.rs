@@ -1,7 +1,7 @@
 use super::config::SwimlaneConfig;
 use super::deterministic_identifier_cmp;
 use super::working::{WorkingEdge, WorkingLayout, WorkingNode, WorkingNodeKind};
-use crate::SwimlaneDirection;
+use crate::{Error, Result, SwimlaneDirection};
 use indexmap::map::Entry;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -1061,7 +1061,8 @@ fn assign_coordinates(
     layers: &[Vec<String>],
     edges: &[ProperEdge],
     config: SwimlaneConfig,
-) {
+) -> Result<()> {
+    let lane_gap = finite_coordinate(config.node_gap * 2.0, "lane gap")?;
     let is_horizontal = matches!(
         layout.direction,
         SwimlaneDirection::Lr | SwimlaneDirection::Rl
@@ -1129,6 +1130,7 @@ fn assign_coordinates(
         for (lane, nodes) in by_lane {
             let width = nodes.iter().map(|node| node.width).sum::<f64>()
                 + config.node_gap * nodes.len().saturating_sub(1) as f64;
+            let width = finite_coordinate(width, "lane column width")?;
             lane_width
                 .entry(lane)
                 .and_modify(|current| *current = current.max(width))
@@ -1140,13 +1142,15 @@ fn assign_coordinates(
         .iter()
         .map(|lane| lane_width.get(lane).copied().unwrap_or(0.0))
         .collect();
-    let lane_gap = config.node_gap * 2.0;
-    let total_width =
-        widths.iter().sum::<f64>() + lane_gap * lane_columns.len().saturating_sub(1) as f64;
+    let total_width = finite_coordinate(
+        widths.iter().sum::<f64>() + lane_gap * lane_columns.len().saturating_sub(1) as f64,
+        "total lane column width",
+    )?;
     let mut cursor = -total_width / 2.0;
     let mut lane_centers = HashMap::new();
     for (index, lane) in lane_columns.iter().enumerate() {
-        lane_centers.insert(lane.clone(), cursor + widths[index] / 2.0);
+        let center = finite_coordinate(cursor + widths[index] / 2.0, "lane center")?;
+        lane_centers.insert(lane.clone(), center);
         cursor += widths[index];
         if index + 1 < lane_columns.len() {
             cursor += lane_gap;
@@ -1154,9 +1158,25 @@ fn assign_coordinates(
     }
 
     let mut y_offset = 0.0;
-    let mut gap_centers = Vec::with_capacity(layers.len());
+    let mut layer_centers = Vec::with_capacity(layers.len());
+    let mut gap_centers = Vec::with_capacity(layers.len().saturating_sub(1));
+    for (index, (layer_height, extra_gap)) in layer_heights.into_iter().zip(extra_gaps).enumerate()
+    {
+        layer_centers.push(finite_coordinate(
+            y_offset + layer_height / 2.0,
+            "layer center",
+        )?);
+        if index + 1 == layers.len() {
+            break;
+        }
+        let gap = config.layer_gap + extra_gap;
+        gap_centers.push(finite_coordinate(
+            y_offset + layer_height + gap / 2.0,
+            "layer gap center",
+        )?);
+        y_offset = finite_coordinate(y_offset + (layer_height + gap), "cumulative layer height")?;
+    }
     for (layer_index, layer) in layers.iter().enumerate() {
-        let layer_height = layer_heights[layer_index];
         let mut by_lane: HashMap<Option<String>, Vec<String>> = HashMap::new();
         for id in layer {
             let lane = layout
@@ -1179,17 +1199,14 @@ fn assign_coordinates(
             let mut x = center - width / 2.0;
             for (order, id) in ids.iter().enumerate() {
                 if let Some(node) = layout.nodes.get_mut(id) {
-                    node.x = x + node.width / 2.0;
-                    node.y = y_offset + layer_height / 2.0;
+                    node.x = finite_coordinate(x + node.width / 2.0, "node position")?;
+                    node.y = layer_centers[layer_index];
                     node.layer = layer_index;
                     node.order = order;
                     x += node.width + config.node_gap;
                 }
             }
         }
-        let gap = config.layer_gap + extra_gaps[layer_index];
-        gap_centers.push(y_offset + layer_height + gap / 2.0);
-        y_offset += layer_height + gap;
     }
 
     label_placement.place(layout, &gap_centers, config.node_gap);
@@ -1208,7 +1225,7 @@ fn assign_coordinates(
         let Some(target) = layout.nodes.get(&first.ref_to) else {
             continue;
         };
-        let midpoint = ((source.x + target.x) / 2.0).round();
+        let midpoint = source.x.midpoint(target.x).round();
         let mut involved = HashSet::new();
         for edge in chain {
             involved.insert(edge.from.clone());
@@ -1222,9 +1239,23 @@ fn assign_coordinates(
             }
         }
     }
+    Ok(())
 }
 
-pub(super) fn run(layout: &mut WorkingLayout, config: SwimlaneConfig) -> HashSet<String> {
+fn finite_coordinate(value: f64, quantity: &str) -> Result<f64> {
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(Error::InvalidModel {
+            message: format!("Swimlane has non-finite {quantity}"),
+        })
+    }
+}
+
+pub(super) fn run_checked(
+    layout: &mut WorkingLayout,
+    config: SwimlaneConfig,
+) -> Result<HashSet<String>> {
     #[cfg(feature = "benchmark-stages")]
     let _stage =
         merman_model::benchmark_stages::enter(merman_model::benchmark_stages::Stage::LayoutSolve);
@@ -1239,13 +1270,42 @@ pub(super) fn run(layout: &mut WorkingLayout, config: SwimlaneConfig) -> HashSet
     };
     let mut proper = make_proper_layering(layout, layering, &cycle_result.edges);
     order_layers(layout, &mut proper);
-    assign_coordinates(layout, &proper.layers, &proper.edges, config);
-    cycle_result.reversed_logical_ids
+    assign_coordinates(layout, &proper.layers, &proper.edges, config)?;
+    Ok(cycle_result.reversed_logical_ids)
+}
+
+#[cfg(test)]
+pub(super) fn run(layout: &mut WorkingLayout, config: SwimlaneConfig) -> HashSet<String> {
+    run_checked(layout, config).expect("test layout coordinates should be finite")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swimlane_coordinate_assignment_rejects_spacing_overflow() {
+        for (node_gap, layer_gap, expected) in [
+            (1.2e308, 100.0, "lane gap"),
+            (40.0, 1e308, "cumulative layer height"),
+        ] {
+            let mut layout = WorkingLayout {
+                direction: SwimlaneDirection::Tb,
+                nodes: Default::default(),
+                graph_edges: Vec::new(),
+                original_edges: Vec::new(),
+                top_lane_order: Vec::new(),
+            };
+            let config = SwimlaneConfig {
+                node_gap,
+                layer_gap,
+                ..SwimlaneConfig::from_config(&Default::default())
+            };
+            let error = assign_coordinates(&mut layout, &[vec![], vec![], vec![]], &[], config)
+                .unwrap_err();
+            assert!(matches!(error, Error::InvalidModel { message } if message.contains(expected)));
+        }
+    }
 
     #[test]
     fn mixed_frontier_refills_only_disconnected_content_slots_in_source_order() {

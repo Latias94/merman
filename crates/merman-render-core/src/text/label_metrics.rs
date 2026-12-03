@@ -2,7 +2,7 @@
 
 use super::inline_html::{
     MermaidMarkdownWordType, SvgTextEntityMode, markdown_word_line_plain_text_and_width_px,
-    svg_markdown_word_style,
+    markdown_word_line_text_and_width, measure_single_markdown_word_width, svg_markdown_word_style,
 };
 use super::{
     TextMeasurer, TextMetrics, TextStyle, WrapMode, round_to_1_64_px,
@@ -10,70 +10,9 @@ use super::{
 };
 #[cfg(feature = "markdown-labels")]
 use super::{ceil_to_1_64_px, markdown::mermaid_markdown_to_lines};
-
-fn measure_markdown_word_line_width_px(
-    measurer: &dyn TextMeasurer,
-    words: &[(String, MermaidMarkdownWordType)],
-    style: &TextStyle,
-    wrap_mode: WrapMode,
-    entity_mode: SvgTextEntityMode,
-) -> f64 {
-    markdown_word_line_plain_text_and_width_px(measurer, words, style, wrap_mode, entity_mode).1
-}
-
-fn split_markdown_word_to_width_px(
-    measurer: &dyn TextMeasurer,
-    style: &TextStyle,
-    word: &str,
-    ty: MermaidMarkdownWordType,
-    max_width_px: f64,
-    wrap_mode: WrapMode,
-    entity_mode: SvgTextEntityMode,
-) -> (String, String) {
-    if measurer.cancellation_requested() {
-        return (String::new(), String::new());
-    }
-    if max_width_px <= 0.0 {
-        return (word.to_string(), String::new());
-    }
-    use unicode_segmentation::UnicodeSegmentation;
-
-    let Some(first) = word.graphemes(true).next() else {
-        return (String::new(), String::new());
-    };
-
-    // Mermaid's splitTextToChars uses Intl.Segmenter. An over-wide first grapheme must
-    // still make progress without separating its combining marks or emoji joiners.
-    let mut split_at = first.len();
-    for (index, grapheme) in word.grapheme_indices(true) {
-        if measurer.cancellation_requested() {
-            return (String::new(), String::new());
-        }
-        let end = index + grapheme.len();
-        let head = word[..end].to_string();
-        let width = measure_markdown_word_line_width_px(
-            measurer,
-            &[(head, ty)],
-            style,
-            wrap_mode,
-            entity_mode,
-        );
-        if measurer.cancellation_requested() {
-            return (String::new(), String::new());
-        }
-        if width.is_finite() && width <= max_width_px {
-            split_at = end;
-        } else {
-            break;
-        }
-    }
-
-    if measurer.cancellation_requested() {
-        return (String::new(), String::new());
-    }
-    let (head, tail) = word.split_at(split_at);
-    (head.to_string(), tail.to_string())
-}
+use crate::entities::{HtmlWordEntityView, SvgWordEntityView};
+use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
 
 pub fn wrap_markdown_word_lines(
     measurer: &dyn TextMeasurer,
@@ -92,7 +31,13 @@ pub fn wrap_markdown_word_lines(
         return parsed.to_vec();
     };
 
-    let mut out: Vec<Vec<(String, MermaidMarkdownWordType)>> = Vec::new();
+    let mut out = Vec::new();
+    let finalize = |words: &mut Vec<(&str, MermaidMarkdownWordType)>| {
+        words
+            .drain(..)
+            .map(|(word, kind)| (word.to_owned(), kind))
+            .collect()
+    };
     for line in parsed {
         if measurer.cancellation_requested() {
             return Vec::new();
@@ -102,76 +47,103 @@ pub fn wrap_markdown_word_lines(
             continue;
         }
 
-        // Only split tails need owned storage; unvisited source words remain borrowed.
-        let mut tokens = line
-            .iter()
-            .map(|(word, ty)| (std::borrow::Cow::Borrowed(word.as_str()), *ty));
-        let mut pending = None;
-        let mut cur: Vec<(String, MermaidMarkdownWordType)> = Vec::new();
+        let mut current = Vec::new();
+        for (word, kind) in line {
+            let kind = *kind;
+            let mut graphemes = word.grapheme_indices(true).peekable();
+            let mut svg_entities = None;
+            let mut html_entities = None;
+            let mut measure_word = |range: Range<usize>| {
+                if measurer.cancellation_requested() {
+                    return 0.0;
+                }
+                let measure_visible = |visible: &str| {
+                    measure_single_markdown_word_width(measurer, visible, kind, style, wrap_mode)
+                };
+                match (wrap_mode, entity_mode) {
+                    (WrapMode::HtmlLike, _) => html_entities
+                        .get_or_insert_with(|| HtmlWordEntityView::new(word))
+                        .with_visible(range, measure_visible),
+                    (_, SvgTextEntityMode::CreateTextSource) => svg_entities
+                        .get_or_insert_with(|| SvgWordEntityView::new(word))
+                        .with_visible(range, measure_visible),
+                    (_, SvgTextEntityMode::DecodedModel) => measure_visible(&word[range]),
+                }
+            };
+            let mut start = 0;
+            loop {
+                if measurer.cancellation_requested() {
+                    return Vec::new();
+                }
+                let tail = (&word[start..], kind);
+                current.push(tail);
+                let candidate_width = if current.len() == 1 {
+                    measure_word(start..word.len())
+                } else {
+                    markdown_word_line_text_and_width(
+                        measurer,
+                        &current,
+                        style,
+                        wrap_mode,
+                        entity_mode,
+                    )
+                    .1
+                };
+                if measurer.cancellation_requested() {
+                    return Vec::new();
+                }
+                if candidate_width <= max_width_px {
+                    break;
+                }
+                current.pop();
+                if !current.is_empty() {
+                    out.push(finalize(&mut current));
+                    continue;
+                }
 
-        while let Some((word, ty)) = pending.take().or_else(|| tokens.next()) {
-            if measurer.cancellation_requested() {
-                return Vec::new();
-            }
-            let mut candidate = cur.clone();
-            candidate.push((word.to_string(), ty));
-            let candidate_width = measure_markdown_word_line_width_px(
-                measurer,
-                &candidate,
-                style,
-                wrap_mode,
-                entity_mode,
-            );
-            if measurer.cancellation_requested() {
-                return Vec::new();
-            }
-            if candidate_width <= max_width_px {
-                cur = candidate;
-                continue;
-            }
+                let single_word_width = measure_word(start..word.len());
+                if measurer.cancellation_requested() {
+                    return Vec::new();
+                }
+                if single_word_width <= max_width_px || !break_long_words {
+                    out.push(vec![(tail.0.to_owned(), kind)]);
+                    break;
+                }
 
-            if !cur.is_empty() {
-                out.push(cur);
-                cur = Vec::new();
-                pending = Some((word, ty));
-                continue;
-            }
-
-            let single_word_width = measure_markdown_word_line_width_px(
-                measurer,
-                &[(word.to_string(), ty)],
-                style,
-                wrap_mode,
-                entity_mode,
-            );
-            if measurer.cancellation_requested() {
-                return Vec::new();
-            }
-            if single_word_width <= max_width_px || !break_long_words {
-                out.push(vec![(word.into_owned(), ty)]);
-                continue;
-            }
-
-            let (head, tail) = split_markdown_word_to_width_px(
-                measurer,
-                style,
-                word.as_ref(),
-                ty,
-                max_width_px,
-                wrap_mode,
-                entity_mode,
-            );
-            if measurer.cancellation_requested() {
-                return Vec::new();
-            }
-            out.push(vec![(head, ty)]);
-            if !tail.is_empty() {
-                pending = Some((std::borrow::Cow::Owned(tail), ty));
+                let mut split = start;
+                while let Some(&(offset, grapheme)) = graphemes.peek() {
+                    if measurer.cancellation_requested() {
+                        return Vec::new();
+                    }
+                    let end = offset + grapheme.len();
+                    let width = measure_word(start..end);
+                    if measurer.cancellation_requested() {
+                        return Vec::new();
+                    }
+                    if width.is_finite() && width <= max_width_px {
+                        split = end;
+                        graphemes.next();
+                    } else {
+                        if split == start {
+                            split = end;
+                            graphemes.next();
+                        }
+                        break;
+                    }
+                }
+                if measurer.cancellation_requested() {
+                    return Vec::new();
+                }
+                out.push(vec![(word[start..split].to_owned(), kind)]);
+                if split == word.len() {
+                    break;
+                }
+                start = split;
             }
         }
 
-        if !cur.is_empty() {
-            out.push(cur);
+        if !current.is_empty() {
+            out.push(finalize(&mut current));
         }
     }
 

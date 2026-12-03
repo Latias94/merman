@@ -70,3 +70,44 @@ fn adjacent_quoted_nodes_scan_each_physical_line_once() {
         }
     }
 }
+
+#[test]
+fn tree_view_many_icons_share_one_physical_line_scan() {
+    const HEADER: &str = "treeView-beta\n";
+    let source = format!(
+        "{HEADER}file{} icon(lucide:file)\r\n",
+        " icon(folder)".repeat(1_999)
+    );
+    TREE_VIEW_BODY_LINE_SCAN_BYTES.with(|bytes| bytes.set(0));
+    let parsed = parse_tree_view_source_controlled(&source, &OperationControl::new())
+        .unwrap()
+        .unwrap();
+    let scanned_bytes = TREE_VIEW_BODY_LINE_SCAN_BYTES.with(|bytes| bytes.get());
+    assert_eq!(scanned_bytes, source.len() - HEADER.len() - 1);
+    let icon = parsed.nodes[0].icon.as_ref().unwrap();
+    assert_eq!(icon.value, "lucide:file");
+    #[cfg(feature = "editor-facts")]
+    {
+        assert_eq!(&source[icon.span.start..icon.span.end], "lucide:file");
+        assert_eq!(icon.span.start, source.rfind("lucide:file").unwrap());
+    }
+}
+
+#[test]
+fn tree_view_model_conversion_observes_cancellation_in_both_passes() {
+    use merman_model::{CancelReason, OperationPhase};
+
+    let source = format!("treeView-beta\n{}", "file\n".repeat(12));
+    for successful_checkpoints in [2, 15] {
+        let parsed = parse_tree_view_source_controlled(&source, &OperationControl::new())
+            .unwrap()
+            .unwrap();
+        let control = OperationControl::new().for_phase(OperationPhase::Semantic);
+        control.cancel_after_checkpoints(successful_checkpoints);
+        let error = parsed
+            .into_model_controlled(&MermaidConfig::default(), &control)
+            .unwrap_err();
+        assert_eq!(error.reason, CancelReason::Requested);
+        assert_eq!(error.phase, OperationPhase::Semantic);
+    }
+}

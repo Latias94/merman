@@ -377,13 +377,14 @@ impl SemanticOperationEngine {
             self.resources
                 .check_source_bytes(source)
                 .map_err(common::input_resource_limit_error)?;
+            let classify_error = |error| common::core_error(error, self.resources.profile());
             let parsed = match self.engine.parse_diagram_for_render_model_controlled_sync(
                 source,
                 self.parse_options,
                 control,
             ) {
                 Err(error) => return Err(BindingError::cancelled(error)),
-                Ok(result) => result.map_err(common::core_error)?,
+                Ok(result) => result.map_err(classify_error)?,
             }
             .ok_or_else(common::no_diagram_error)?;
 
@@ -400,7 +401,7 @@ impl SemanticOperationEngine {
             let model = parsed
                 .compatibility_json_controlled(control)
                 .map_err(BindingError::cancelled)?
-                .map_err(common::core_error)?;
+                .map_err(classify_error)?;
             control
                 .checkpoint_at(OperationPhase::Postprocess)
                 .map_err(BindingError::cancelled)?;

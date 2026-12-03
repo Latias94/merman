@@ -43,21 +43,26 @@ fn svg_request<'a>(
 
 #[cfg(feature = "native-compact")]
 pub(super) mod compact {
-    use merman_render_sequence::svg::{SequenceCompactPolicy, render_compact};
+    use merman_render_core::{
+        paint_scene::{PaintScene, SceneEdgeLayers},
+        svg_css::SvgId,
+    };
+    use merman_render_sequence::svg::{SequenceCompactPolicy, with_compact_scene};
 
     pub(in crate::svg::parity) use merman_render_sequence::svg::SequenceCompactError;
 
     use super::*;
 
-    pub(in crate::svg::parity) fn render_sequence_compact(
+    pub(in crate::svg::parity) fn with_sequence_compact_scene<T>(
         prepared: &SequencePreparedArtifact,
         model: &SequenceDiagramModel,
         config: &PresentationConfig,
         execution: &SvgExecution<'_>,
-    ) -> std::result::Result<String, SequenceCompactError> {
+        visit: impl FnOnce(&PaintScene<'_>, SceneEdgeLayers<'_>, SvgId<'_>) -> Result<T>,
+    ) -> std::result::Result<T, SequenceCompactError> {
         let session = execution.family.session();
         let native = session.native_theme().map(|theme| theme.resolved());
-        render_compact(
+        with_compact_scene(
             &svg_request(
                 prepared,
                 model,
@@ -70,6 +75,7 @@ pub(super) mod compact {
                 textures: native.map_or(&[], |theme| theme.canvas().textures.as_slice()),
                 allows_trusted_theme_css: session.allows_trusted_theme_css(),
             },
+            visit,
         )
     }
 }

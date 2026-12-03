@@ -8,7 +8,7 @@ mod model;
 mod style;
 mod svg;
 
-pub use layout::layout_packet_diagram_typed;
+pub use layout::{layout_packet_diagram_typed, layout_packet_diagram_typed_controlled};
 pub use model::{PacketBlockLayout, PacketDiagramLayout, PacketWordLayout};
 pub use style::PacketStyle;
 pub use svg::render_packet_svg;

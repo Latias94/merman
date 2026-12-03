@@ -1346,11 +1346,7 @@ pub fn render_requirement_diagram_svg_model(
                 continue;
             }
         };
-        let rendered_node = label_measurements
-            .node_plan_for_render(prepared_node)
-            .ok_or_else(|| Error::InvalidModel {
-                message: format!("missing Requirement node label measurement for {}", n.id),
-            })?;
+        let rendered_node = label_measurements.node_plan_for_render(prepared_node)?;
 
         let source_requirement = model.requirements.get(source_ordinal);
         let source_classes = source_requirement

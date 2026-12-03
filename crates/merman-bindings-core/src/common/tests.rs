@@ -8,6 +8,7 @@ use crate::artifact_contract::DEFAULT_ARTIFACT_SNAPSHOT;
 use crate::resource_contract::{
     BINDING_OPTIONS_JSON_LIMIT_ID, BINDING_OPTIONS_JSON_MAX_BYTES, BindingResourceScope,
 };
+use merman::model::resources::ResourceProfile;
 use serde_json::Value;
 
 #[test]
@@ -119,7 +120,7 @@ fn runtime_policy_errors_are_terminal_safe_and_structured() {
 #[test]
 fn internal_failures_remain_internal_across_binding_payloads() {
     let error = merman::Error::Internal(merman::InternalFailure::new("fixture subsystem failure"));
-    let error = core_error(error);
+    let error = core_error(error, ResourceProfile::Interactive);
 
     assert_eq!(error.status(), BindingStatus::InternalError);
     let details = error
@@ -184,12 +185,13 @@ fn error_details_projections_share_fields_and_preserve_transport_integer_encodin
 
 #[test]
 fn cancellation_payload_is_structured_and_disjoint_from_resource_details() {
-    let cancelled = core_error(merman::Error::OperationCancelled(
-        merman::OperationCancelled {
+    let cancelled = core_error(
+        merman::Error::OperationCancelled(merman::OperationCancelled {
             phase: merman::OperationPhase::Layout,
             reason: merman::CancelReason::DeadlineExceeded,
-        },
-    ));
+        }),
+        ResourceProfile::Interactive,
+    );
     assert_eq!(cancelled.status(), BindingStatus::Cancelled);
     assert_eq!(cancelled.status().code(), 12);
     assert_eq!(cancelled.status().code_name(), "MERMAN_CANCELLED");
@@ -211,6 +213,32 @@ fn cancellation_payload_is_structured_and_disjoint_from_resource_details() {
     );
     assert_eq!(json["details"]["cancellation"]["phase"], "layout");
     assert!(json["details"].get("resource").is_none());
+}
+
+#[test]
+fn core_resource_arithmetic_overflow_preserves_structured_details() {
+    use merman::model::{
+        OperationLedgerError, OperationPhase, OperationResourceDomain, OperationResourceProvenance,
+    };
+    let error = core_error(
+        merman::Error::OperationResourceTerminal(OperationLedgerError::ArithmeticOverflow {
+            id: "max_packet_expanded_label_bytes",
+            phase: OperationPhase::Parse,
+            resource_phase: "layout_model",
+            actual: u64::MAX,
+            maximum: 16 * 1024 * 1024,
+            provenance: OperationResourceProvenance::new(OperationResourceDomain::Input, None, []),
+        }),
+        ResourceProfile::TrustedNative,
+    );
+    assert_eq!(error.status(), BindingStatus::ResourceLimitExceeded);
+    let details = error.resource_details().unwrap();
+    assert_eq!(details.cause, BindingResourceLimitCause::ArithmeticOverflow);
+    assert_eq!(details.limit_id, "max_packet_expanded_label_bytes");
+    assert_eq!(details.phase, "layout_model");
+    assert_eq!(details.actual, u64::MAX);
+    assert_eq!(details.max, 16 * 1024 * 1024);
+    assert_eq!(details.profile, ResourceProfile::TrustedNative.id());
 }
 
 #[cfg(all(feature = "png", feature = "jpeg", feature = "pdf"))]

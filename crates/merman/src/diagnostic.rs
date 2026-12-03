@@ -60,6 +60,9 @@ impl TerminalDiagnostic {
     pub const fn class(&self) -> TerminalDiagnosticClass {
         match &self.error {
             merman_core::Error::OperationCancelled(_) => TerminalDiagnosticClass::Cancelled,
+            merman_core::Error::OperationResourceTerminal(_) => {
+                TerminalDiagnosticClass::ResourceLimit
+            }
             merman_core::Error::Internal(_) => TerminalDiagnosticClass::Internal,
             #[cfg(feature = "presentation")]
             merman_core::Error::ThemeEvaluationLimit(_) => TerminalDiagnosticClass::ResourceLimit,
@@ -101,6 +104,7 @@ impl TerminalDiagnostic {
     fn kind(&self) -> &'static str {
         match &self.error {
             merman_core::Error::OperationCancelled(_) => "cancelled",
+            merman_core::Error::OperationResourceTerminal(_) => "resource_limit",
             merman_core::Error::Internal(_) => "internal_failure",
             #[cfg(feature = "presentation")]
             merman_core::Error::ThemeColor(_) => "theme_color",
@@ -194,6 +198,9 @@ impl From<merman_model::runtime::RuntimePolicyError> for TerminalRuntimePolicyEr
 fn safe_parse_error(error: &merman_core::Error) -> String {
     match error {
         merman_core::Error::OperationCancelled(_) => "parse operation cancelled".to_string(),
+        merman_core::Error::OperationResourceTerminal(error) => {
+            normalize_terminal_diagnostic(&error.to_string())
+        }
         merman_core::Error::Internal(error) => normalize_terminal_diagnostic(error.message()),
         #[cfg(feature = "presentation")]
         merman_core::Error::ThemeColor(error) => match error {
@@ -275,6 +282,17 @@ fn safe_parse_details(error: &merman_core::Error) -> TerminalDiagnosticDetails {
     match error {
         merman_core::Error::OperationCancelled(_) => {
             details.code = "merman.parse.cancelled".to_string();
+        }
+        merman_core::Error::OperationResourceTerminal(error) => {
+            use merman_model::OperationLedgerError;
+            details.code = "merman.parse.resource_limit".to_string();
+            details.field = match error {
+                OperationLedgerError::ResourceLimitExceeded(details) => {
+                    Some(details.id.to_string())
+                }
+                OperationLedgerError::ArithmeticOverflow { id, .. } => Some(id.to_string()),
+                OperationLedgerError::Cancelled(_) => None,
+            };
         }
         merman_core::Error::Internal(_) => {
             details.code = "merman.internal.failure".to_string();

@@ -817,7 +817,9 @@ fn dompurify_is_valid_attribute(
     value.is_empty()
 }
 
-fn decode_attr_html_entities(input: &str) -> String {
+/// Decodes one layer of HTML character references using attribute-value semantics.
+#[doc(hidden)]
+pub fn decode_attr_html_entities(input: &str) -> String {
     // Serialized SVG callers decode exactly one layer. Parsed HTML attributes already contain
     // DOM values and do not pass through this helper.
     htmlize::unescape_attribute(input).into_owned()

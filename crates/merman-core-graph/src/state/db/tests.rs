@@ -10,6 +10,273 @@ fn parse_document(source: &str, control: &OperationControl) -> StateDocumentScra
     StateDocumentScratch::from_parsed_parts(document.builder, document.root)
 }
 
+fn state_source(source: &str, control: &OperationControl) -> StateSource {
+    StateSyntax::lex(source, control)
+        .unwrap()
+        .into_source(control)
+        .unwrap()
+        .unwrap()
+}
+
+fn state_model(source: &str) -> StateDiagramModel {
+    let control = OperationControl::new();
+    state_source(source, &control)
+        .into_semantic_model_controlled(&MermaidConfig::empty_object(), &control)
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn deep_repeated_state_relations_keep_the_exact_hierarchy() {
+    use std::fmt::Write as _;
+
+    const DEPTH: usize = 128;
+    const RELATIONS: usize = 4_000;
+    for (from, ancestor_visits) in [("Outer", DEPTH), ("A", 0)] {
+        let mut source = String::from("stateDiagram-v2\nstate Outer {\n");
+        for depth in 1..DEPTH {
+            writeln!(source, "state Level{depth} {{").unwrap();
+        }
+        source.push_str(&format!("{from} --> Leaf\n").repeat(RELATIONS));
+        source.push_str(&"}\n".repeat(DEPTH));
+
+        let control = OperationControl::new();
+        let StateSource(db) = state_source(&source, &control);
+        let graph = build_state_graph(
+            &db.document,
+            &db.states,
+            &db.style_classes,
+            &MermaidConfig::empty_object(),
+            true,
+            &control,
+        )
+        .unwrap();
+        assert_eq!(
+            graph.containment_visits,
+            ContainmentVisits {
+                assignments: DEPTH - 1 + 2 * RELATIONS,
+                ancestors: ancestor_visits,
+            }
+        );
+        assert_eq!(
+            graph.nodes.len(),
+            DEPTH + if from == "Outer" { 1 } else { 2 }
+        );
+        assert_eq!(graph.edges.len(), RELATIONS);
+        assert!(
+            graph
+                .edges
+                .iter()
+                .all(|edge| edge.start == from && edge.end == "Leaf")
+        );
+        let mut parent = None;
+        for (depth, node) in graph.nodes[..DEPTH].iter().enumerate() {
+            let expected = if depth == 0 {
+                "Outer".to_owned()
+            } else {
+                format!("Level{depth}")
+            };
+            assert_eq!(node.id, expected);
+            assert_eq!(node.parent_id.as_deref(), parent);
+            assert!(node.is_group);
+            parent = Some(node.id.as_str());
+        }
+        let leaves: Vec<_> = graph.nodes[DEPTH..]
+            .iter()
+            .map(|node| {
+                assert_eq!(node.parent_id.as_deref(), parent);
+                node.id.as_str()
+            })
+            .collect();
+        assert_eq!(
+            leaves,
+            if from == "Outer" {
+                &["Leaf"][..]
+            } else {
+                &["A", "Leaf"][..]
+            }
+        );
+    }
+}
+
+#[test]
+fn deep_state_chain_stops_each_cycle_check_at_the_immediate_parent() {
+    use std::fmt::Write as _;
+
+    const DEPTH: usize = 128;
+    let mut source = String::from("stateDiagram-v2\n");
+    for depth in 0..DEPTH {
+        writeln!(source, "state Level{depth} {{").unwrap();
+    }
+    for depth in (0..DEPTH).rev() {
+        if depth > 0 {
+            writeln!(source, "Level{} --> Leaf{depth}", depth - 1).unwrap();
+        }
+        source.push_str("}\n");
+    }
+
+    let control = OperationControl::new();
+    let StateSource(db) = state_source(&source, &control);
+    let graph = build_state_graph(
+        &db.document,
+        &db.states,
+        &db.style_classes,
+        &MermaidConfig::empty_object(),
+        true,
+        &control,
+    )
+    .unwrap();
+    assert_eq!(graph.containment_visits.ancestors, 2 * (DEPTH - 1));
+    assert_eq!(graph.edges.len(), DEPTH - 1);
+    let parents: HashMap<_, _> = graph
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node.parent_id.as_deref()))
+        .collect();
+    assert_eq!(parents["Level0"], None);
+    for depth in 1..DEPTH {
+        let container = format!("Level{depth}");
+        let parent = format!("Level{}", depth - 1);
+        assert_eq!(parents[container.as_str()], Some(parent.as_str()));
+        assert_eq!(
+            parents[format!("Leaf{depth}").as_str()],
+            Some(container.as_str())
+        );
+    }
+}
+
+#[test]
+fn state_ancestor_cache_resumes_after_cancellation_mid_scan() {
+    const DEPTH: usize = 192;
+    let chain: Vec<_> = (0..DEPTH).map(|depth| format!("Level{depth}")).collect();
+    let mut containment = StateContainment::default();
+    let control = OperationControl::new();
+    for pair in chain.windows(2) {
+        containment
+            .try_set_parent(&pair[1], &pair[0], &control)
+            .unwrap();
+    }
+    let root = chain[0].as_str();
+    let deepest = chain[DEPTH - 1].as_str();
+    control.cancel_after_checkpoints(2);
+    assert!(containment.try_set_parent(root, deepest, &control).is_err());
+    assert!(!containment.parents.contains_key(root));
+    assert_eq!(containment.cached_ancestors_for, Some(deepest));
+    assert_eq!(containment.cached_ancestors.len(), 129);
+    assert_eq!(containment.next_cursor, Some(chain[DEPTH - 130].as_str()));
+    assert_eq!(containment.visits.ancestors, 129);
+
+    let control = OperationControl::new();
+    let immediate_parent = chain[DEPTH - 2].as_str();
+    containment
+        .try_set_parent(immediate_parent, deepest, &control)
+        .unwrap();
+    assert_eq!(containment.visits.ancestors, 129);
+    containment.try_set_parent(root, deepest, &control).unwrap();
+    assert_eq!(containment.next_cursor, None);
+    assert_eq!(containment.visits.ancestors, DEPTH);
+    assert!(!containment.parents.contains_key(root));
+}
+
+#[test]
+fn state_note_group_checks_cancellation_before_inserting_the_note() {
+    let StateSource(mut db) = state_source(
+        "stateDiagram-v2\nstate A\nnote right of A : remember\n",
+        &OperationControl::new(),
+    );
+    db.states
+        .insert(format!("A{NOTE_ID}-0"), db.states["A"].clone());
+    let build = |successful_checkpoints| {
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(successful_checkpoints);
+        build_state_graph(
+            &db.document,
+            &db.states,
+            &db.style_classes,
+            &MermaidConfig::empty_object(),
+            true,
+            &control,
+        )
+    };
+    assert!(matches!(build(1), Err(StateBuildError::Cancelled(_))));
+    assert!(matches!(
+        build(2),
+        Err(StateBuildError::Semantic(message)) if message.contains("conflicts with generated note id")
+    ));
+}
+
+#[test]
+fn state_ancestor_cache_refreshes_after_reparenting_its_leaf_and_checks_cancellation() {
+    let control = OperationControl::new();
+    let mut containment = StateContainment::default();
+    for (child, parent) in [("Inner", "Outer"), ("Leaf", "Inner"), ("Outer", "Leaf")] {
+        containment.try_set_parent(child, parent, &control).unwrap();
+    }
+    assert_eq!(containment.cached_ancestors_for, Some("Leaf"));
+    assert_eq!(containment.visits.ancestors, 3);
+
+    containment
+        .try_set_parent("Leaf", "Other", &control)
+        .unwrap();
+    assert_eq!(containment.cached_ancestors_for, None);
+    containment
+        .try_set_parent("Outer", "Leaf", &control)
+        .unwrap();
+    assert_eq!(containment.visits.ancestors, 5);
+    assert_eq!(containment.parents["Outer"], "Leaf");
+
+    control.cancel();
+    assert!(
+        containment
+            .try_set_parent("Other", "Leaf", &control)
+            .is_err()
+    );
+    assert!(!containment.parents.contains_key("Other"));
+}
+
+#[test]
+fn state_reparenting_drops_cycles_and_keeps_the_last_valid_assignment() {
+    let model = state_model(
+        "\
+stateDiagram-v2
+state A {
+  state B {
+    state C {
+      A --> C
+    }
+  }
+  A --> A
+}
+state D {
+  B --> B
+  state E {
+    C --> C
+  }
+  C --> C
+}
+state C {
+  D --> C
+}
+B --> C
+",
+    );
+    let parents: HashMap<_, _> = model
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node.parent_id.as_deref()))
+        .collect();
+    assert_eq!(
+        parents,
+        HashMap::from([
+            ("A", None),
+            ("B", Some("D")),
+            ("C", Some("D")),
+            ("D", None),
+            ("E", Some("D")),
+        ])
+    );
+}
+
 #[test]
 fn deep_state_memberships_are_linear_and_cycle_ancestor_hops_are_metered() {
     use std::fmt::Write as _;
@@ -56,11 +323,13 @@ fn deep_state_memberships_are_linear_and_cycle_ancestor_hops_are_metered() {
             low = middle + 1;
         }
     }
+    // `StateContainment::would_create_containment_cycle` checks once on entry and every 128 hops.
+    const HOP_CHECKPOINTS: usize = 1 + LINKS.div_ceil(128);
     assert!(matches!(
-        build(&would_cycle, low + LINKS - 1),
+        build(&would_cycle, low + HOP_CHECKPOINTS - 1),
         Err(StateBuildError::Cancelled(_))
     ));
-    let graph = build(&would_cycle, low + LINKS).unwrap();
+    let graph = build(&would_cycle, low + HOP_CHECKPOINTS).unwrap();
     assert_eq!(graph.nodes.len(), LINKS + 1);
     assert_eq!(graph.nodes[0].id, "S0");
     assert_eq!(graph.nodes[0].parent_id, None);

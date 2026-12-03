@@ -7,6 +7,8 @@ use merman_render_core::{
     number_format::{canonical_number, canonicalize_number},
 };
 
+use crate::geometry_limits::nonnegative_svg_number;
+
 #[derive(Debug)]
 pub(crate) struct RadarRoleFontSize(String);
 
@@ -148,11 +150,15 @@ impl RadarCssBinding {
                 .unwrap_or(fallback)
                 .to_owned()
         };
-        let scoped_number = |key: &str, fallback: f64| {
+        let scoped_number = |key: &str, fallback: f64, valid: fn(f64) -> bool| {
+            let valid = |&value: &f64| valid(value);
             config_f64(config, &["radar", key])
-                .or_else(|| config_f64(config, &["themeVariables", "radar", key]))
+                .filter(valid)
+                .or_else(|| config_f64(config, &["themeVariables", "radar", key]).filter(valid))
                 .unwrap_or(fallback)
         };
+        let stroke_width = |key, fallback| scoped_number(key, fallback, nonnegative_svg_number);
+        let opacity = |key, fallback| scoped_number(key, fallback, f64::is_finite);
         Self {
             text_color: color("textColor", "#333"),
             line_color: color("lineColor", "#333333"),
@@ -163,14 +169,14 @@ impl RadarCssBinding {
                 .map_or("#333333", |(color, _)| color)
                 .to_owned(),
             axis_label_color: None,
-            axis_stroke_width: scoped_number("axisStrokeWidth", 2.0),
+            axis_stroke_width: stroke_width("axisStrokeWidth", 2.0),
             axis_label_font_size: RadarRoleFontSize::configured(config, "axisLabelFontSize", 12.0),
             graticule_color: scoped_string("graticuleColor", "#DEDEDE"),
-            graticule_opacity: scoped_number("graticuleOpacity", 0.3),
-            graticule_stroke_width: scoped_number("graticuleStrokeWidth", 1.0),
+            graticule_opacity: opacity("graticuleOpacity", 0.3),
+            graticule_stroke_width: stroke_width("graticuleStrokeWidth", 1.0),
             legend_font_size: RadarRoleFontSize::configured(config, "legendFontSize", 12.0),
-            curve_opacity: scoped_number("curveOpacity", 0.5),
-            curve_stroke_width: scoped_number("curveStrokeWidth", 2.0),
+            curve_opacity: opacity("curveOpacity", 0.5),
+            curve_stroke_width: stroke_width("curveStrokeWidth", 2.0),
         }
     }
 }
@@ -192,5 +198,28 @@ mod tests {
         assert_eq!(binding.text_color, "currentColor");
         assert_eq!(binding.axis_stroke_width, 3.5);
         assert_eq!(binding.legend_font_size.css(), "12px");
+    }
+
+    #[test]
+    fn stroke_width_falls_back_per_layer_without_clamping_css_opacity() {
+        let binding = RadarCssBinding::resolve(&serde_json::json!({
+            "radar": {
+                "axisStrokeWidth": -1.0,
+                "curveStrokeWidth": 1e308,
+                "curveOpacity": -0.25
+            },
+            "themeVariables": {"radar": {
+                "axisStrokeWidth": 3.5,
+                "curveStrokeWidth": 4.0,
+                "graticuleStrokeWidth": -1.0,
+                "curveOpacity": 0.8,
+                "graticuleOpacity": -0.75
+            }}
+        }));
+        assert_eq!(binding.axis_stroke_width, 3.5);
+        assert_eq!(binding.curve_stroke_width, 4.0);
+        assert_eq!(binding.graticule_stroke_width, 1.0);
+        assert_eq!(binding.curve_opacity, -0.25);
+        assert_eq!(binding.graticule_opacity, -0.75);
     }
 }

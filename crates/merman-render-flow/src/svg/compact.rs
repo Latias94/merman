@@ -16,12 +16,13 @@ use merman_render_core::{
     number_format::canonicalize_number,
     paint_scene::{
         self, PaintScene, SceneBox, SceneClipWindow, SceneColor, SceneEdgeLayer, SceneEdgeLayers,
-        SceneFontFamily, SceneItem, SceneMarker, SceneMarkerRef, SceneMetadata, ScenePaint,
-        ScenePath, ScenePathCommand, SceneRole, SceneStroke, SceneSurfaceClip, SceneTextStyle,
-        SceneViewport,
+        SceneFontFamily, SceneInteraction, SceneItem, SceneMarker, SceneMarkerRef, SceneMetadata,
+        ScenePaint, ScenePath, ScenePathCommand, SceneRole, SceneStroke, SceneSurfaceClip,
+        SceneTextStyle, SceneViewport,
     },
     resources::OperationWorkMeter,
     root_svg,
+    svg_css::SvgId,
     svg_output::SvgOutputProfile,
     text::{FontStyle, parse_css_font_stack},
     theme_svg::{elevation::HardShadows, marker::arrow_commands},
@@ -158,6 +159,7 @@ fn admit_request(
     meter: &OperationWorkMeter,
     standard_debug: bool,
     trusted_theme_css: bool,
+    include_interactions: bool,
 ) -> Result<()> {
     meter.checkpoint(OperationPhase::Emit)?;
     if !standard_debug {
@@ -210,7 +212,7 @@ fn admit_request(
         return Err(unsupported(meter, "flowchart-groups-title-or-empty"));
     }
     if !model.class_defs.is_empty()
-        || !model.tooltips.is_empty()
+        || !include_interactions && !model.tooltips.is_empty()
         || !config.default_edge_style.is_empty()
     {
         return Err(unsupported(meter, "flowchart-styles-or-interaction"));
@@ -552,14 +554,19 @@ fn append_shoal_command(
     Ok(())
 }
 
-fn render_scene(
+fn render_scene<T>(
     request: FlowchartSvgModelRequest<'_>,
     ctx: &FlowchartRenderCtx<'_>,
     edges: &[FlowchartRenderEdge<'_>],
     hierarchy: &FlowchartHierarchyPlan<'_>,
-    (canvas, shadows): (Option<SceneColor>, HardShadows<'_>),
-    services: &FlowchartSvgServices<'_>,
-) -> Result<String> {
+    (canvas, shadows, services): (
+        Option<SceneColor>,
+        HardShadows<'_>,
+        &FlowchartSvgServices<'_>,
+    ),
+    interactions: &layers::Interactions<'_>,
+    visit: impl FnOnce(&PaintScene<'_>, SceneEdgeLayers<'_>, SvgId<'_>) -> Result<T>,
+) -> Result<T> {
     let meter = ctx.work_meter;
     let root = hierarchy.root(None)?;
     let grouped = !request.model.subgraphs.is_empty() || !request.layout.clusters.is_empty();
@@ -598,7 +605,7 @@ fn render_scene(
         .ok_or_else(|| meter.arithmetic_overflow())?;
     meter.preflight_svg_element_count(element_count, OperationPhase::Emit)?;
     meter.charge_emit_work(minimum_item_count)?;
-    let mut group_offsets = grouped
+    let mut group_offsets = (grouped || !interactions.is_empty())
         .then(|| GroupOffsets::new(node_count, edges.len(), cluster_count, meter))
         .transpose()?;
 
@@ -635,15 +642,30 @@ fn render_scene(
                 world_y,
                 services.work_meter,
                 &mut element_count,
+                interactions.contains_key(cluster.id.as_str()),
             )?;
             offsets.titles.push(clusters.title_count());
         }
         for &(id, world_y) in &order.nodes {
-            prepared_nodes.push(ctx, (id, world_y), text_style, shadows, &mut element_count)?;
+            prepared_nodes.push(
+                ctx,
+                (id, world_y),
+                text_style,
+                shadows,
+                &mut element_count,
+                interactions.contains_key(id),
+            )?;
         }
     } else {
         for &id in root.dom_order() {
-            prepared_nodes.push(ctx, (id, 0.0), text_style, shadows, &mut element_count)?;
+            prepared_nodes.push(
+                ctx,
+                (id, 0.0),
+                text_style,
+                shadows,
+                &mut element_count,
+                interactions.contains_key(id),
+            )?;
         }
     }
     let shadow_count = prepared_nodes.shadow_count();
@@ -1057,7 +1079,7 @@ fn render_scene(
             captions: &caption_items,
             nodes: &items[..edge_layer_start],
         };
-        grouped_layers = layers.grouped(order, offsets, with_depth, meter)?;
+        grouped_layers = layers.grouped(order, offsets, with_depth, interactions, meter)?;
         &grouped_layers[..]
     } else {
         let end = if caption_items.is_empty() {
@@ -1066,7 +1088,19 @@ fn render_scene(
         } else {
             flat_groups.len()
         };
-        &flat_groups[usize::from(depth_items.is_empty())..end]
+        let flat = &flat_groups[usize::from(depth_items.is_empty())..end];
+        if let Some(offsets) = group_offsets.as_ref() {
+            grouped_layers = layers::with_flat_node_interactions(
+                flat,
+                root.dom_order(),
+                offsets,
+                interactions,
+                meter,
+            )?;
+            &grouped_layers
+        } else {
+            flat
+        }
     };
     if grouped {
         let element_count = element_count
@@ -1091,14 +1125,13 @@ fn render_scene(
         groups,
     };
     let overlay_paths: Vec<_> = overlays.iter().map(Vec::as_slice).collect();
-    paint_scene::write_svg_with_edge_layers(
+    visit(
         &scene,
-        ctx.diagram_id,
-        meter,
         SceneEdgeLayers {
             clips: &clips,
             paths: &overlay_paths,
         },
+        ctx.diagram_id,
     )
 }
 
@@ -1109,18 +1142,101 @@ pub fn render_native_compact(
     standard_debug: bool,
     trusted_theme_css: bool,
 ) -> Result<String> {
+    with_native_compact_scene(
+        request,
+        services,
+        standard_debug,
+        trusted_theme_css,
+        false,
+        |scene, layers, id| {
+            paint_scene::write_svg_with_edge_layers(scene, id, services.work_meter, layers)
+        },
+    )
+}
+
+/// Projects the same positioned and styled scene used by NativeCompact SVG.
+pub fn with_native_compact_scene<T>(
+    request: FlowchartSvgModelRequest<'_>,
+    services: &FlowchartSvgServices<'_>,
+    standard_debug: bool,
+    trusted_theme_css: bool,
+    include_interactions: bool,
+    visit: impl FnOnce(&PaintScene<'_>, SceneEdgeLayers<'_>, SvgId<'_>) -> Result<T>,
+) -> Result<T> {
     admit_request(
         request,
         services.work_meter,
         standard_debug,
         trusted_theme_css,
+        include_interactions,
     )?;
     let paint = admit_native_paint(services)?;
+    let mut navigation = Vec::new();
+    let mut interactions = layers::Interactions::default();
+    if include_interactions {
+        let meter = services.work_meter;
+        let model = request.model;
+        for (id, tooltip) in &model.tooltips {
+            admit_token(id, meter)?;
+            admit_token(tooltip, meter)?;
+            interactions.insert(
+                id,
+                SceneInteraction {
+                    owner_id: id,
+                    href: None,
+                    target: None,
+                    tooltip: Some(tooltip),
+                },
+            );
+        }
+        let security_level_loose =
+            merman_render_core::config::ResolvedRootConfig::from_presentation(
+                request.effective_config,
+            )
+            .is_security_level_loose();
+        for node in &model.nodes {
+            meter.charge_emit_work(1)?;
+            if let Some(href) = node.link.as_deref().filter(|href| !href.is_empty()) {
+                admit_token(href, meter)?;
+                if let Some(target) = node.link_target.as_deref() {
+                    admit_token(target, meter)?;
+                }
+            }
+            if let Some(link) =
+                super::navigation::resolve_node_navigation(node, security_level_loose)
+                && link.href.is_some()
+            {
+                admit_token(&node.id, meter)?;
+                navigation.push((node.id.as_str(), link));
+            }
+        }
+        for (id, link) in &navigation {
+            let interaction = interactions.entry(id).or_insert(SceneInteraction {
+                owner_id: id,
+                href: None,
+                target: None,
+                tooltip: None,
+            });
+            interaction.href = link.href.as_ref().map(|href| href.as_str());
+            interaction.target = link.target;
+        }
+    }
     with_flowchart_paint_context_in_phase(
         request,
         services,
         OperationPhase::Emit,
-        |ctx, edges, hierarchy| render_scene(request, ctx, edges, hierarchy, paint, services),
+        |ctx, edges, hierarchy| {
+            let (canvas, shadows) = paint;
+            render_scene(
+                request,
+                ctx,
+                edges,
+                hierarchy,
+                (canvas, shadows, services),
+                &interactions,
+                visit,
+            )
+        },
     )
 }
 

@@ -6,7 +6,7 @@ use merman_render_core::{
     LayoutCluster, Result,
     math::contains_delimited_math,
     paint_scene::{
-        SceneColor, SceneItem, ScenePaint, SceneRect, SceneStroke, SceneTextAnchor,
+        SceneBox, SceneColor, SceneItem, ScenePaint, SceneRect, SceneStroke, SceneTextAnchor,
         SceneTextBaseline, SceneTextRun, SceneTextRuns, SceneTextStyle,
     },
     resources::OperationWorkMeter,
@@ -34,6 +34,7 @@ struct Title {
     origin: Point,
     size: f64,
     text_length: Option<f64>,
+    reserved_bounds: SceneBox,
 }
 
 #[derive(Default)]
@@ -65,6 +66,7 @@ impl Clusters {
         world_y: f64,
         work: &Arc<OperationWorkMeter>,
         elements: &mut usize,
+        has_interaction: bool,
     ) -> Result<()> {
         work.checkpoint(OperationPhase::Emit)?;
         let id = cluster.id.as_str();
@@ -80,7 +82,9 @@ impl Clusters {
         }
         let terminal = ctx.prepared_nodes.cluster(id)?;
         let (classes, styles) = ctx.model.effective_subgraph_css(index, subgraph);
-        if !classes.is_empty()
+        if classes
+            .iter()
+            .any(|class| !has_interaction || class != "clickable")
             || !styles.is_empty()
             || !terminal.rect_style.is_empty()
             || !terminal.compiled.label_style.is_empty()
@@ -224,6 +228,7 @@ impl Clusters {
             origin,
             size,
             text_length,
+            reserved_bounds: scene_box(Rect::from_origin_size(origin, title)),
         });
         Ok(())
     }
@@ -302,6 +307,7 @@ impl Clusters {
                     ..font
                 },
                 text_length: title.text_length,
+                reserved_bounds: Some(title.reserved_bounds),
             }));
             start = end;
         }

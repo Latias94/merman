@@ -76,8 +76,7 @@ impl<'a, C: ConfigLookup + ?Sized> FlowchartConfigView<'a, C> {
         let node_wrap_mode = flowchart_wrap_mode(node_html_labels);
         let edge_wrap_mode = flowchart_wrap_mode(edge_html_labels);
         let cluster_wrap_mode = flowchart_wrap_mode(cluster_html_labels);
-        let title_margin_top = self.layout_subgraph_title_margin("top");
-        let title_margin_bottom = self.layout_subgraph_title_margin("bottom");
+        let (title_margin_top, title_margin_bottom) = self.subgraph_title_margins();
         #[cfg(feature = "layout-dagre")]
         let title_total_margin = title_margin_top + title_margin_bottom;
         let text_style = self.layout_text_style();
@@ -163,9 +162,8 @@ impl<'a, C: ConfigLookup + ?Sized> FlowchartConfigView<'a, C> {
     }
 
     pub fn render_subgraph_title_y_shift(&self) -> f64 {
-        let top = self.layout_subgraph_title_margin("top").max(0.0);
-        let bottom = self.layout_subgraph_title_margin("bottom").max(0.0);
-        (top + bottom) / 2.0
+        let (top, bottom) = self.subgraph_title_margins();
+        (top.max(0.0) + bottom.max(0.0)) / 2.0
     }
 
     pub fn render_curve(&self) -> Option<&'a str> {
@@ -270,12 +268,17 @@ impl<'a, C: ConfigLookup + ?Sized> FlowchartConfigView<'a, C> {
             .and_then(parse_font_size_px)
     }
 
-    fn layout_subgraph_title_margin(&self, key: &str) -> f64 {
-        self.flowchart_config
-            .get("subGraphTitleMargin")
-            .and_then(|margin| margin.get(key))
-            .and_then(config::json_f64)
-            .unwrap_or(0.0)
+    fn subgraph_title_margins(&self) -> (f64, f64) {
+        let margins = self.flowchart_config.get("subGraphTitleMargin");
+        let read = |key| {
+            margins
+                .and_then(|margin| margin.get(key))
+                .and_then(config::json_f64)
+                .unwrap_or(0.0)
+        };
+        let (top, bottom) = (read("top"), read("bottom"));
+        let [top, bottom] = finite_title_margins([top, bottom]);
+        (top, bottom)
     }
 
     fn flowchart_bool(&self, key: &str) -> Option<bool> {
@@ -407,13 +410,14 @@ impl FlowchartLayoutSettings {
             |plan| plan.layout_settings(effective_config),
         );
         if let Some(density) = density {
-            let (padding, spacing) = density_scales(density);
-            settings.node_padding = FlowchartConfigView::new(effective_config)
-                .resolved_node_padding()
-                .scaled(padding)
-                .value;
-            settings.nodesep *= spacing;
-            settings.ranksep *= spacing;
+            let config = FlowchartConfigView::new(effective_config);
+            let (_, spacing) = density_scales(density);
+            settings.node_padding =
+                scale_resolved_node_padding(config.resolved_node_padding(), density);
+            settings.nodesep = scale_density_dimension(settings.nodesep, spacing)
+                .unwrap_or(DEFAULT_NODE_SPACING * spacing);
+            settings.ranksep = scale_density_dimension(settings.ranksep, spacing)
+                .unwrap_or(DEFAULT_RANK_SPACING * spacing);
         }
         settings
     }
@@ -427,6 +431,27 @@ pub fn density_scales(density: Density) -> (f64, f64) {
     }
 }
 
+pub(crate) fn scale_resolved_node_padding(padding: ResolvedMetric, density: Density) -> f64 {
+    let (scale, _) = density_scales(density);
+    match scale_density_dimension(padding.value, scale) {
+        Some(scaled) if !padding.explicit => scaled,
+        Some(_) => padding.value,
+        None => DEFAULT_NODE_PADDING * scale,
+    }
+}
+
+pub(crate) fn finite_title_margins(margins: [f64; 2]) -> [f64; 2] {
+    if (margins[0] + margins[1]).is_finite() {
+        margins
+    } else {
+        [0.0; 2]
+    }
+}
+
+pub(crate) fn scale_density_dimension(value: f64, scale: f64) -> Option<f64> {
+    let scaled = value * scale;
+    scaled.is_finite().then_some(scaled)
+}
 fn flowchart_wrap_mode(html_labels: bool) -> WrapMode {
     if html_labels {
         WrapMode::HtmlLike
@@ -435,36 +460,21 @@ fn flowchart_wrap_mode(html_labels: bool) -> WrapMode {
     }
 }
 
-fn parse_font_size_px(v: &Value) -> Option<f64> {
-    if let Some(n) = v.as_f64() {
-        return Some(n);
-    }
-    if let Some(n) = v.as_i64() {
-        return Some(n as f64);
-    }
-    if let Some(n) = v.as_u64() {
-        return Some(n as f64);
-    }
-    let s = v.as_str()?.trim();
-    if s.is_empty() {
-        return None;
-    }
-    let mut num = String::new();
-    for (idx, ch) in s.chars().enumerate() {
-        if ch.is_ascii_digit() {
-            num.push(ch);
-            continue;
+fn parse_font_size_px(value: &Value) -> Option<f64> {
+    let size = value.as_f64().or_else(|| {
+        let text = value.as_str()?.trim();
+        let text = text.strip_prefix('+').unwrap_or(text);
+        let end = text.bytes().take_while(u8::is_ascii_digit).count();
+        let integer = &text[..end];
+        if integer.bytes().all(|digit| digit == b'0')
+            && let Some(fraction) = text[end..].strip_prefix('.')
+        {
+            let decimals = fraction.bytes().take_while(u8::is_ascii_digit).count();
+            return text[..end + 1 + decimals].parse::<f64>().ok();
         }
-        if idx == 0 && (ch == '-' || ch == '+') {
-            num.push(ch);
-            continue;
-        }
-        break;
-    }
-    if num.trim().is_empty() {
-        return None;
-    }
-    num.parse::<f64>().ok()
+        integer.parse::<f64>().ok()
+    })?;
+    (size > 0.0 && (size * 1.5).is_finite()).then_some(size)
 }
 
 #[cfg(test)]
@@ -605,6 +615,74 @@ mod tests {
     }
 
     #[test]
+    fn flowchart_invalid_font_size_uses_default() {
+        for value in [
+            json!(format!("{}px", "9".repeat(310))),
+            json!("-100px"),
+            json!(-100),
+            json!(0),
+            json!(1.5e308),
+            json!("0px"),
+            json!("-1px"),
+            json!("NaN"),
+            json!("Infinity"),
+        ] {
+            let cfg = json!({"themeVariables": {"fontSize": value}});
+            let config = FlowchartConfigView::new(&cfg);
+            let settings = config.layout_settings();
+            assert_eq!(settings.text_style.font_size, 16.0, "{value}");
+            assert_eq!(config.render_font_size(), 16.0, "{value}");
+        }
+    }
+
+    #[test]
+    fn flowchart_fractional_subpixel_font_sizes_use_the_render_floor() {
+        for value in [json!(0.5), json!("0.5px"), json!(".5px"), json!("+.5px")] {
+            let cfg = json!({"themeVariables": {"fontSize": value}});
+            let config = FlowchartConfigView::new(&cfg);
+            assert_eq!(config.layout_settings().text_style.font_size, 0.5);
+            assert_eq!(config.render_font_size(), 1.0);
+        }
+    }
+
+    #[test]
+    fn flowchart_overflowing_title_margins_use_defaults() {
+        for margin in [1e308, -1e308] {
+            let cfg =
+                json!({"flowchart": {"subGraphTitleMargin": {"top": margin, "bottom": margin}}});
+            let config = FlowchartConfigView::new(&cfg);
+            let settings = config.layout_settings();
+            assert_eq!(settings.title_margin_top, 0.0);
+            assert_eq!(settings.title_margin_bottom, 0.0);
+            assert_eq!(config.render_subgraph_title_y_shift(), 0.0);
+            #[cfg(feature = "layout-dagre")]
+            {
+                assert_eq!(settings.title_total_margin, 0.0);
+                assert_eq!(settings.y_shift, 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn flowchart_airy_density_uses_scaled_defaults_on_overflow() {
+        let cfg = PresentationConfig::from_config_controlled(
+            merman_model::MermaidConfig::from_value(
+                json!({"flowchart": {"nodeSpacing": 1.5e308, "rankSpacing": 1.5e308, "padding": 1.5e308}}),
+            ),
+            &merman_model::resources::InputResourcePolicy::for_profile(
+                merman_model::resources::ResourceProfile::UnboundedForTrustedInput,
+            ),
+            &merman_model::OperationControl::default(),
+        )
+        .unwrap()
+        .unwrap();
+        let settings = FlowchartLayoutSettings::resolve(&cfg, None, Some(Density::Airy));
+        assert_eq!(settings.nodesep, 60.0);
+        assert_eq!(settings.ranksep, 60.0);
+        assert_eq!(settings.node_padding, 18.75);
+    }
+
+    #[test]
     fn flowchart_html_font_size_matches_the_emitted_root_value() {
         for value in [
             json!(24),
@@ -646,7 +724,7 @@ mod tests {
         });
         let config = FlowchartConfigView::new(&cfg);
 
-        assert_eq!(config.render_font_size(), 1.0);
+        assert_eq!(config.render_font_size(), 16.0);
         assert_eq!(config.render_wrapping_width(), 1.0);
         assert_eq!(config.render_diagram_padding(), 0.0);
         assert!(!config.render_use_max_width());

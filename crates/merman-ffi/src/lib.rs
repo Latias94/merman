@@ -707,7 +707,7 @@ fn metadata_collect_impl(
     if let Err(failure) = unsafe { result_is_writable(out_result) } {
         return failure.status;
     }
-    if let Err(failure) = validate_disjoint_storage(
+    if let Err(failure) = validate_declared_record_array_disjoint(
         metadata_id.data,
         metadata_id.len,
         "metadata_id",
@@ -986,9 +986,6 @@ unsafe fn operation_control_new_impl(
         );
         return unsafe { write_native_failure(out_result, MERMAN_NATIVE_OPERATION_NONE, &failure) };
     }
-    if let Err(failure) = validate_pointer_alignment(out_control, "out_control") {
-        return failure.status;
-    }
     if let Err(failure) = validate_disjoint_storage(
         out_control.cast::<u8>(),
         size_of::<MermanNativeOperationControlToken>(),
@@ -998,6 +995,9 @@ unsafe fn operation_control_new_impl(
         "out_result",
     ) {
         return failure.status;
+    }
+    if let Err(failure) = validate_pointer_alignment(out_control, "out_control") {
+        return unsafe { write_native_failure(out_result, MERMAN_NATIVE_OPERATION_NONE, &failure) };
     }
     if has_timeout_ms > 1 {
         let failure = NativeFailure::new(
@@ -1187,3 +1187,111 @@ unsafe extern "C" fn native_result_free(result: *mut MermanNativeResult) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod output_contract_tests {
+    use super::*;
+    use crate::result::initialized_native_result;
+    use std::mem::align_of;
+
+    #[test]
+    fn metadata_collect_rejects_overlapping_declared_bytes_without_writing() {
+        for len in [1, usize::MAX] {
+            let mut result = initialized_native_result();
+            let out_result = &raw mut result;
+            let metadata_id = MermanNativeSlice {
+                struct_size: native_struct_size::<MermanNativeSlice>(),
+                data: out_result.cast(),
+                len,
+            };
+
+            let status = unsafe { native_metadata_collect(metadata_id, out_result) };
+
+            assert_eq!(status, MERMAN_NATIVE_STATUS_INVALID_ARGUMENT);
+            assert!(unsafe { result_is_writable(out_result) }.is_ok());
+        }
+    }
+
+    #[test]
+    fn metadata_collect_writes_error_for_disjoint_wrapping_range() {
+        let mut result = initialized_native_result();
+        let metadata_id = MermanNativeSlice {
+            struct_size: native_struct_size::<MermanNativeSlice>(),
+            data: ptr::without_provenance(usize::MAX - 1),
+            len: 4,
+        };
+
+        let status = unsafe { native_metadata_collect(metadata_id, &mut result) };
+
+        assert_eq!(status, MERMAN_NATIVE_STATUS_INVALID_ARGUMENT);
+        assert_invalid_argument_result(&mut result, "metadata_id address range overflows usize");
+    }
+
+    #[test]
+    fn operation_control_new_rejects_aligned_and_misaligned_overlap_without_writing() {
+        for offset in [0, 1] {
+            let mut result = initialized_native_result();
+            let out_result = &raw mut result;
+            let out_control = out_result
+                .cast::<u8>()
+                .wrapping_add(offset)
+                .cast::<MermanNativeOperationControlToken>();
+            assert_eq!(out_control.is_aligned(), offset == 0);
+
+            let status = unsafe { native_operation_control_new(0, 0, out_control, out_result) };
+
+            assert_eq!(status, MERMAN_NATIVE_STATUS_INVALID_ARGUMENT);
+            assert!(unsafe { result_is_writable(out_result) }.is_ok());
+        }
+    }
+
+    #[test]
+    fn operation_control_new_writes_error_for_disjoint_misaligned_output() {
+        let sentinel = MermanNativeOperationControlToken::from_ne_bytes([0xA5; 8]);
+        let mut storage = [sentinel; 2];
+        let before = storage.map(MermanNativeOperationControlToken::to_ne_bytes);
+        let out_control = storage
+            .as_mut_ptr()
+            .cast::<u8>()
+            .wrapping_add(1)
+            .cast::<MermanNativeOperationControlToken>();
+        assert!(!out_control.is_aligned());
+        let mut result = initialized_native_result();
+
+        let status = unsafe { native_operation_control_new(0, 0, out_control, &mut result) };
+
+        assert_eq!(status, MERMAN_NATIVE_STATUS_INVALID_ARGUMENT);
+        assert_eq!(
+            storage.map(MermanNativeOperationControlToken::to_ne_bytes),
+            before
+        );
+        assert_invalid_argument_result(
+            &mut result,
+            &format!(
+                "out_control must be aligned to {} bytes for its native record type",
+                align_of::<MermanNativeOperationControlToken>()
+            ),
+        );
+    }
+
+    fn assert_invalid_argument_result(result: &mut MermanNativeResult, message: &str) {
+        assert_eq!(result.status, MERMAN_NATIVE_STATUS_INVALID_ARGUMENT);
+        assert_eq!(result.operation, MERMAN_NATIVE_OPERATION_NONE);
+        assert_ne!(result.allocation_token, 0);
+        assert!(
+            !result.metadata_or_error_json.data.is_null() && result.metadata_or_error_json.len > 0
+        );
+        let payload = unsafe {
+            std::slice::from_raw_parts(
+                result.metadata_or_error_json.data,
+                result.metadata_or_error_json.len,
+            )
+        };
+        let payload = serde_json::from_slice::<serde_json::Value>(payload);
+        unsafe { native_result_free(result) };
+        let payload = payload.expect("structured error JSON");
+        assert_eq!(payload["ok"], false);
+        assert_eq!(payload["status_name"], "invalid-argument");
+        assert_eq!(payload["message"], message);
+    }
+}

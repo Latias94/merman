@@ -63,6 +63,14 @@ pub struct SankeyStyle {
     pub(crate) palette: SankeyNodePalette,
 }
 
+fn round_label_value(value: f64) -> f64 {
+    if value.abs() <= f64::MAX / 100.0 {
+        (value * 100.0).round() / 100.0
+    } else {
+        value
+    }
+}
+
 impl SankeyStyle {
     pub(super) fn resolve(
         config: &PresentationConfig,
@@ -221,7 +229,7 @@ impl SankeyNodePalette {
             work_meter.checkpoint(OperationPhase::Layout)?;
             let mut bytes = text_allowance(&node.id);
             if render_settings.show_values {
-                let value = (node.value * 100.0).round() / 100.0;
+                let value = round_label_value(node.value);
                 let mut number = ryu_js::Buffer::new();
                 bytes = bytes
                     .saturating_add(affix_bytes)
@@ -246,7 +254,7 @@ impl SankeyNodePalette {
         for (node_index, node) in layout.nodes.iter().enumerate() {
             work_meter.checkpoint(OperationPhase::Layout)?;
             let text = if render_settings.show_values {
-                let value = (node.value * 100.0).round() / 100.0;
+                let value = round_label_value(node.value);
                 let mut number = ryu_js::Buffer::new();
                 Cow::Owned(format!(
                     "{}\n{}{}{}",

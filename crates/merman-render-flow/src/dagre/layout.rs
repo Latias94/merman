@@ -46,9 +46,8 @@ use crate::{
         project_flowchart_edge,
     },
     style::{
-        self, FlowchartEdgeStylePlan, flowchart_apply_html_node_class_box_metrics,
-        flowchart_effective_text_style_for_classes,
-        flowchart_effective_text_style_for_classes_with_provenance,
+        FlowchartEdgeStylePlan, FlowchartLayoutCascade, FlowchartLayoutClassStyles,
+        validate_measured_node_dimensions,
     },
     svg_label::{
         FlowchartSvgLabelOwner, FlowchartSvgLabelSidecarBuilder,
@@ -775,6 +774,19 @@ fn layout_flowchart_with_model(
         }
     }
     work_control.charge_adapter(model.subgraphs.len())?;
+    let mut layout_styles = FlowchartLayoutClassStyles::default();
+    let mut subgraph_styles = HashMap::with_capacity(canonical_subgraphs_in_order.len());
+    for &(index, subgraph) in &canonical_subgraphs_in_order {
+        if model.collapsed_replacement(&subgraph.id).is_none() {
+            let (classes, styles) = model.effective_subgraph_css(index, subgraph);
+            subgraph_styles.insert(
+                index,
+                layout_styles.prepare(class_defs.source(), classes, styles, false, |units| {
+                    work_control.charge_adapter(units)
+                })?,
+            );
+        }
+    }
     let subgraph_ids: std::collections::HashSet<&str> =
         model.subgraphs.iter().map(|sg| sg.id.as_str()).collect();
     let collapsed_subgraph_ids: HashSet<&str> = model
@@ -878,12 +890,15 @@ fn layout_flowchart_with_model(
         )?;
         let node_parent =
             structural.apply_to_parent(std::borrow::Cow::Borrowed(node_label_base_style));
-        let (mut node_text_style, rectangle_size) = style::flowchart_node_layout_style(
+        let cascade =
+            layout_styles.prepare(class_defs.source(), &n.classes, &n.styles, true, |units| {
+                work_control.charge_adapter(units)
+            })?;
+        let (mut node_text_style, rectangle_size) = cascade.resolve(
             node_parent.as_ref(),
-            &model.class_defs,
-            &n.classes,
-            &n.styles,
-        );
+            |_| {},
+            |units| work_control.charge_adapter(units),
+        )?;
         structural.apply_to_content(&mut node_text_style.style);
         let svg_width_mode = flowchart_node_svg_width_mode(
             raw_label,
@@ -909,14 +924,13 @@ fn layout_flowchart_with_model(
             svg_width_mode,
         );
         if node_wrap_mode == WrapMode::HtmlLike && edge_html_labels {
-            flowchart_apply_html_node_class_box_metrics(
-                &mut metrics,
-                raw_label,
-                label_type,
-                node_text_style.as_ref(),
-                &model.class_defs,
+            layout_styles.apply_box_metrics(
+                class_defs.source(),
                 &n.classes,
-            );
+                (raw_label, label_type, node_text_style.font_size),
+                &mut metrics,
+                |units| work_control.charge_adapter(units),
+            )?;
         }
         metrics = metrics.with_label_min_width(
             raw_label,
@@ -950,6 +964,7 @@ fn layout_flowchart_with_model(
             svg_label_sidecar.map(|builder| (builder, owner)),
             |units| work_control.charge_adapter(units),
         )?;
+        validate_measured_node_dimensions(&n.id, width, height)?;
         leaf_node_labels.insert(
             n.id.clone(),
             NodeLabel {
@@ -968,7 +983,7 @@ fn layout_flowchart_with_model(
             continue;
         }
         let label_type = sg.label_type.as_deref().unwrap_or("text");
-        let (classes, styles) = model.effective_subgraph_css(subgraph_index, sg);
+        let (classes, _) = model.effective_subgraph_css(subgraph_index, sg);
         let title = model.subgraph_title_for_render(subgraph_index, sg);
         let label_dom = (
             edge_html_labels,
@@ -988,12 +1003,11 @@ fn layout_flowchart_with_model(
         )?;
         let parent_style =
             structural.apply_to_parent(std::borrow::Cow::Borrowed(cluster_label_base_style));
-        let mut sg_text_style = flowchart_effective_text_style_for_classes_with_provenance(
+        let (mut sg_text_style, _) = subgraph_styles[&subgraph_index].resolve(
             parent_style.as_ref(),
-            &model.class_defs,
-            classes,
-            styles,
-        );
+            |_| {},
+            |units| work_control.charge_adapter(units),
+        )?;
         structural.apply_to_content(&mut sg_text_style.style);
         // Mermaid renders an empty subgraph through the ordinary node `labelHelper`: wrapping
         // probes use `flowchart.wrappingWidth` and `getComputedTextLength()`, while the final label
@@ -1017,14 +1031,13 @@ fn layout_flowchart_with_model(
             FlowchartSvgWidthMode::Bbox,
         );
         if node_wrap_mode == WrapMode::HtmlLike && edge_html_labels {
-            flowchart_apply_html_node_class_box_metrics(
-                &mut metrics,
-                title,
-                label_type,
-                sg_text_style.as_ref(),
-                &model.class_defs,
+            layout_styles.apply_box_metrics(
+                class_defs.source(),
                 classes,
-            );
+                (title, label_type, sg_text_style.font_size),
+                &mut metrics,
+                |units| work_control.charge_adapter(units),
+            )?;
         }
         leaf_label_metrics_by_id.insert(sg.id.clone(), (metrics.width, metrics.height));
         let ((width, height), _) = NodeLayoutDimensionsRequest {
@@ -1044,6 +1057,7 @@ fn layout_flowchart_with_model(
             node_asset_height: None,
         }
         .measure([None; 2], false, None, |_| Ok(()))?;
+        validate_measured_node_dimensions(&sg.id, width, height)?;
         leaf_node_labels.insert(
             sg.id.clone(),
             NodeLabel {
@@ -1063,7 +1077,7 @@ fn layout_flowchart_with_model(
             continue;
         }
         let label_type = sg.label_type.as_deref().unwrap_or("text");
-        let (classes, styles) = model.effective_subgraph_css(subgraph_index, sg);
+        let (classes, _) = model.effective_subgraph_css(subgraph_index, sg);
         let title = model.subgraph_title_for_render(subgraph_index, sg);
         let label_dom = (
             edge_html_labels,
@@ -1087,12 +1101,14 @@ fn layout_flowchart_with_model(
             &text_style
         };
         let base_style = structural.apply_to_parent(std::borrow::Cow::Borrowed(base_style));
-        let mut text_style_for_label = flowchart_effective_text_style_for_classes(
-            base_style.as_ref(),
-            &model.class_defs,
-            classes,
-            styles,
-        );
+        let mut text_style_for_label = subgraph_styles[&subgraph_index]
+            .resolve(
+                base_style.as_ref(),
+                |_| {},
+                |units| work_control.charge_adapter(units),
+            )?
+            .0
+            .style;
         structural.apply_to_content(&mut text_style_for_label);
         let mut metrics = measure_flowchart_svg_label_for_layout_with_source_style(
             svg_label_sidecar,
@@ -1112,21 +1128,23 @@ fn layout_flowchart_with_model(
             FlowchartSvgWidthMode::Bbox,
         );
         if node_wrap_mode == WrapMode::HtmlLike && edge_html_labels {
-            flowchart_apply_html_node_class_box_metrics(
-                &mut metrics,
-                title,
-                label_type,
-                text_style_for_label.as_ref(),
-                &model.class_defs,
+            layout_styles.apply_box_metrics(
+                class_defs.source(),
                 classes,
-            );
+                (title, label_type, text_style_for_label.font_size),
+                &mut metrics,
+                |units| work_control.charge_adapter(units),
+            )?;
         }
         leaf_label_metrics_by_id.insert(sg.id.clone(), (metrics.width, metrics.height));
+        let width = (metrics.width + 16.0).max(80.0);
+        let height = metrics.height + 44.0;
+        validate_measured_node_dimensions(&sg.id, width, height)?;
         leaf_node_labels.insert(
             sg.id.clone(),
             NodeLabel {
-                width: (metrics.width + 16.0).max(80.0),
-                height: metrics.height + 44.0,
+                width,
+                height,
                 ..Default::default()
             },
         );
@@ -1496,8 +1514,7 @@ fn layout_flowchart_with_model(
             if !cluster_subgraph_ids.contains(subgraph.id.as_str()) {
                 continue;
             }
-            let (classes, styles) = model.effective_subgraph_css(index, subgraph);
-            let size = style::flowchart_subgraph_css_size(&model.class_defs, classes, styles);
+            let size = subgraph_styles[&index].rectangle_size();
             if size != [None; 2] {
                 subgraph_css_sizes.insert(subgraph.id.as_str(), size);
             }
@@ -1508,7 +1525,7 @@ fn layout_flowchart_with_model(
         model: &'a FlowchartRenderModelRef<'a>,
         subgraphs_by_id: &'a FlowSubgraphIndex<'a>,
         subgraph_index_by_id: &'a HashMap<&'a str, usize>,
-        class_defs: &'a indexmap::IndexMap<String, Vec<String>>,
+        subgraph_styles: &'a HashMap<usize, FlowchartLayoutCascade<'a>>,
         measurer: &'a dyn TextMeasurer,
         text_style: &'a TextStyle,
         html_label_text_style: &'a TextStyle,
@@ -1522,9 +1539,14 @@ fn layout_flowchart_with_model(
     fn cluster_title_metrics_for_layout(
         id: &str,
         ctx: &ClusterTitleMetricsContext<'_>,
-    ) -> Option<(f64, f64)> {
-        let sg = ctx.subgraphs_by_id.get(id)?;
-        let subgraph_index = ctx.subgraph_index_by_id.get(id).copied()?;
+        work_control: &mut OperationLayoutWorkControl,
+    ) -> Result<Option<(f64, f64)>> {
+        let Some(sg) = ctx.subgraphs_by_id.get(id) else {
+            return Ok(None);
+        };
+        let Some(&subgraph_index) = ctx.subgraph_index_by_id.get(id) else {
+            return Ok(None);
+        };
         let title = ctx.model.subgraph_title_for_render(subgraph_index, sg);
         let label_type = sg.label_type.as_deref().unwrap_or("text");
         let title_width_limit = (label_type == "markdown").then_some(ctx.title_wrapping_width);
@@ -1533,13 +1555,14 @@ fn layout_flowchart_with_model(
         } else {
             ctx.text_style
         };
-        let (classes, styles) = ctx.model.effective_subgraph_css(subgraph_index, sg);
-        let text_style = flowchart_effective_text_style_for_classes_with_provenance(
+        let Some(cascade) = ctx.subgraph_styles.get(&subgraph_index) else {
+            return Ok(None);
+        };
+        let (text_style, _) = cascade.resolve(
             base_style,
-            ctx.class_defs,
-            classes,
-            styles,
-        );
+            |_| {},
+            |units| work_control.charge_adapter(units),
+        )?;
         let owner = Some(FlowchartSvgLabelOwner::SubgraphTitle(subgraph_index));
         let metrics = measure_flowchart_svg_label_for_layout_with_source_style(
             ctx.svg_label_sidecar,
@@ -1558,7 +1581,7 @@ fn layout_flowchart_with_model(
             Some(&text_style),
             FlowchartSvgWidthMode::Bbox,
         );
-        Some((metrics.width.max(1.0), metrics.height.max(1.0)))
+        Ok(Some((metrics.width.max(1.0), metrics.height.max(1.0))))
     }
 
     fn measure_extracted_graph(
@@ -1606,7 +1629,8 @@ fn layout_flowchart_with_model(
                 if ctx.title_total_margin > 0.0 {
                     height = (height + ctx.title_total_margin).max(1.0);
                 }
-                title = cluster_title_metrics_for_layout(&id, ctx.title_metrics_ctx);
+                title =
+                    cluster_title_metrics_for_layout(&id, ctx.title_metrics_ctx, ctx.work_control)?;
                 if let Some((title_w, title_h)) = title {
                     width = width.max(title_w + ctx.cluster_padding);
                     height = height.max(title_h + ctx.title_total_margin);
@@ -1963,7 +1987,7 @@ fn layout_flowchart_with_model(
             model,
             subgraphs_by_id: &subgraphs_by_id,
             subgraph_index_by_id: &subgraph_index_by_id,
-            class_defs: &model.class_defs,
+            subgraph_styles: &subgraph_styles,
             measurer,
             text_style: &text_style,
             html_label_text_style: &html_label_text_style,
@@ -2274,7 +2298,7 @@ fn layout_flowchart_with_model(
         subgraphs_by_id: &'a FlowSubgraphIndex<'a>,
         subgraph_index_by_id: &'a HashMap<&'a str, usize>,
         subgraph_members_by_id: &'a HashMap<&'a str, Vec<&'a str>>,
-        class_defs: &'a indexmap::IndexMap<String, Vec<String>>,
+        subgraph_styles: &'a HashMap<usize, FlowchartLayoutCascade<'a>>,
         leaf_rects: &'a std::collections::HashMap<String, Rect>,
         extra_children: &'a std::collections::HashMap<String, Vec<String>>,
         measurer: &'a dyn TextMeasurer,
@@ -2299,6 +2323,7 @@ fn layout_flowchart_with_model(
         id: &str,
         ctx: &ClusterRectContext<'_>,
         state: &mut ClusterRectState<'_>,
+        work_control: &mut OperationLayoutWorkControl,
     ) -> Result<(Rect, f64)> {
         if let Some(r) = state.cluster_rects.get(id).copied() {
             let base_width = state
@@ -2419,13 +2444,11 @@ fn layout_flowchart_with_model(
             } else {
                 ctx.text_style
             };
-            let (classes, styles) = ctx.model.effective_subgraph_css(subgraph_index, sg);
-            let text_style = flowchart_effective_text_style_for_classes_with_provenance(
+            let (text_style, _) = ctx.subgraph_styles[&subgraph_index].resolve(
                 base_style,
-                ctx.class_defs,
-                classes,
-                styles,
-            );
+                |_| {},
+                |units| work_control.charge_adapter(units),
+            )?;
             let owner = Some(FlowchartSvgLabelOwner::SubgraphTitle(subgraph_index));
             let title_metrics = measure_flowchart_svg_label_for_layout_with_source_style(
                 ctx.svg_label_sidecar,
@@ -2505,8 +2528,7 @@ fn layout_flowchart_with_model(
     }
 
     struct ClusterTitleAdjustContext<'a> {
-        model: &'a FlowchartRenderModelRef<'a>,
-        class_defs: &'a indexmap::IndexMap<String, Vec<String>>,
+        subgraph_styles: &'a HashMap<usize, FlowchartLayoutCascade<'a>>,
         subgraph_index_by_id: &'a HashMap<&'a str, usize>,
         measurer: &'a dyn TextMeasurer,
         text_style: &'a TextStyle,
@@ -2527,21 +2549,22 @@ fn layout_flowchart_with_model(
         title: &str,
         label_type: &str,
         add_title_total_margin: bool,
-        ctx: &ClusterTitleAdjustContext<'_>,
-    ) -> Rect {
+        (ctx, work_control): (
+            &ClusterTitleAdjustContext<'_>,
+            &mut OperationLayoutWorkControl,
+        ),
+    ) -> Result<Rect> {
         let title_width_limit = (label_type == "markdown").then_some(ctx.title_wrapping_width);
         let base_style = if ctx.wrap_mode == WrapMode::HtmlLike {
             ctx.html_label_text_style
         } else {
             ctx.text_style
         };
-        let (classes, styles) = ctx.model.effective_subgraph_css(declaration_ordinal, sg);
-        let text_style = flowchart_effective_text_style_for_classes_with_provenance(
+        let (text_style, _) = ctx.subgraph_styles[&declaration_ordinal].resolve(
             base_style,
-            ctx.class_defs,
-            classes,
-            styles,
-        );
+            |_| {},
+            |units| work_control.charge_adapter(units),
+        )?;
         let owner = ctx
             .subgraph_index_by_id
             .get(sg.id.as_str())
@@ -2588,7 +2611,7 @@ fn layout_flowchart_with_model(
             rect = Rect::from_center(cx, cy, rect.width(), min_h);
         }
 
-        rect
+        Ok(rect)
     }
 
     let cluster_rect_ctx = ClusterRectContext {
@@ -2596,7 +2619,7 @@ fn layout_flowchart_with_model(
         subgraphs_by_id: &subgraphs_by_id,
         subgraph_index_by_id: &subgraph_index_by_id,
         subgraph_members_by_id: &subgraph_members_by_id,
-        class_defs: &model.class_defs,
+        subgraph_styles: &subgraph_styles,
         leaf_rects: &leaf_rects,
         extra_children: &extra_children,
         measurer,
@@ -2616,8 +2639,7 @@ fn layout_flowchart_with_model(
         visiting: &mut visiting,
     };
     let title_adjust_ctx = ClusterTitleAdjustContext {
-        model,
-        class_defs: &model.class_defs,
+        subgraph_styles: &subgraph_styles,
         subgraph_index_by_id: &subgraph_index_by_id,
         measurer,
         text_style: &text_style,
@@ -2643,7 +2665,12 @@ fn layout_flowchart_with_model(
         } else if let Some(rect) = cluster_rects_from_graph.get(&sg.id).copied() {
             (rect, rect.width())
         } else {
-            compute_cluster_rect(&sg.id, &cluster_rect_ctx, &mut cluster_rect_state)?
+            compute_cluster_rect(
+                &sg.id,
+                &cluster_rect_ctx,
+                &mut cluster_rect_state,
+                work_control,
+            )?
         };
         let footprint = extracted.and_then(|placed| placed.styled_footprint);
         let rect = if footprint.is_none()
@@ -2656,8 +2683,8 @@ fn layout_flowchart_with_model(
                 title,
                 sg.label_type.as_deref().unwrap_or("text"),
                 extracted.is_none(),
-                &title_adjust_ctx,
-            )
+                (&title_adjust_ctx, work_control),
+            )?
         } else {
             rect
         };
@@ -2670,13 +2697,11 @@ fn layout_flowchart_with_model(
         } else {
             &text_style
         };
-        let (classes, styles) = model.effective_subgraph_css(subgraph_index, sg);
-        let title_text_style = flowchart_effective_text_style_for_classes_with_provenance(
+        let (title_text_style, _) = subgraph_styles[&subgraph_index].resolve(
             base_style,
-            &model.class_defs,
-            classes,
-            styles,
-        );
+            |_| {},
+            |units| work_control.charge_adapter(units),
+        )?;
         let title_metrics = measure_flowchart_svg_label_for_layout_with_source_style(
             svg_label_sidecar,
             Some(FlowchartSvgLabelOwner::SubgraphTitle(subgraph_index)),
@@ -2993,3 +3018,109 @@ fn layout_flowchart_with_model(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn dagre_measures_large_default_class_with_a_shared_work_budget() {
+    use merman_render_core::{
+        resources::{RenderResourcePolicy, ResourceLimitId},
+        text::DeterministicTextMeasurer,
+    };
+
+    let mut model: FlowchartModel = serde_json::from_value(serde_json::json!({
+        "nodes": (0..256).map(|index| serde_json::json!({
+            "id": format!("node{index}"), "label": "label", "layoutShape": "squareRect"
+        })).collect::<Vec<_>>(),
+        "edges": [],
+    }))
+    .unwrap();
+    let mut declarations = (0..4_000)
+        .map(|index| format!("--custom-{index}:1"))
+        .collect::<Vec<_>>();
+    declarations.push("font-size:20px,width:80px,padding:0.5em".to_owned());
+    model.class_defs.insert("default".to_owned(), declarations);
+    let render_context = FlowchartRenderContext::from_model(&model);
+    let config = PresentationConfig::default();
+    let class_defs = FlowchartClassDefinitions::new(&model.class_defs);
+    let policy = RenderResourcePolicy::interactive();
+    let run = |meter: Arc<OperationWorkMeter>| {
+        let edge_styles = FlowchartEdgeStylePlan::prepare_with_class_definitions(
+            &model,
+            &config,
+            false,
+            &class_defs,
+            &meter,
+        )?;
+        layout(
+            &model,
+            &render_context,
+            &class_defs,
+            &config,
+            &DeterministicTextMeasurer::default(),
+            None,
+            None,
+            &edge_styles,
+            meter,
+        )
+    };
+    let budget = policy
+        .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 150_000)
+        .unwrap();
+    let result = run(Arc::new(OperationWorkMeter::new(budget))).unwrap();
+    assert_eq!(result.nodes.len(), model.nodes.len());
+    assert!(
+        result
+            .nodes
+            .iter()
+            .all(|node| node.width == 80.0 && node.height.is_finite())
+    );
+
+    let tight = policy
+        .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 2_000)
+        .unwrap();
+    assert!(matches!(
+        run(Arc::new(OperationWorkMeter::new(tight))),
+        Err(Error::ResourceLimitExceeded(_)),
+    ));
+}
+
+#[cfg(test)]
+#[test]
+fn dagre_rejects_non_finite_shape_dimensions_from_finite_box_metrics() {
+    use merman_render_core::{resources::RenderResourcePolicy, text::DeterministicTextMeasurer};
+
+    let model: FlowchartModel = serde_json::from_value(serde_json::json!({
+        "nodes": [{ "id": "A", "label": "label", "layoutShape": "doublecircle" }],
+        "edges": [],
+        "classDefs": { "default": ["padding-left:1e308px"] },
+    }))
+    .unwrap();
+    let render_context = FlowchartRenderContext::from_model(&model);
+    let config = PresentationConfig::default();
+    let class_defs = FlowchartClassDefinitions::new(&model.class_defs);
+    let meter = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::interactive()));
+    let edge_styles = FlowchartEdgeStylePlan::prepare_with_class_definitions(
+        &model,
+        &config,
+        false,
+        &class_defs,
+        &meter,
+    )
+    .unwrap();
+    let result = layout(
+        &model,
+        &render_context,
+        &class_defs,
+        &config,
+        &DeterministicTextMeasurer::default(),
+        None,
+        None,
+        &edge_styles,
+        meter,
+    );
+    assert!(matches!(
+        result,
+        Err(Error::InvalidModel { message })
+            if message.contains("DoubleCircle") && message.contains("invalid outer dimensions")
+    ));
+}

@@ -12,9 +12,7 @@ use merman_model::families::state::{
     StateStatementNote, StateStatementState, StateStyleClass,
 };
 use merman_model::text::is_ecmascript_whitespace;
-use merman_model::{
-    ContainmentForest, MermaidConfig, OperationCancelled, OperationControl, OperationControlResult,
-};
+use merman_model::{MermaidConfig, OperationCancelled, OperationControl, OperationControlResult};
 use serde_json::{Value, json};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -505,6 +503,8 @@ impl StateDb {
         let StateGraphConstruction {
             nodes,
             edges,
+            #[cfg(all(test, feature = "presentation"))]
+                containment_visits: _,
             #[cfg(feature = "presentation")]
             presentation,
         } = match build_state_graph(
@@ -817,6 +817,8 @@ struct ConstructedStateNode {
 struct StateGraphConstruction {
     nodes: Vec<StateNode>,
     edges: Vec<StateEdge>,
+    #[cfg(all(test, feature = "presentation"))]
+    containment_visits: ContainmentVisits,
     #[cfg(feature = "presentation")]
     presentation: Vec<StateNodePresentation>,
 }
@@ -906,6 +908,99 @@ impl From<OperationCancelled> for StateBuildError {
     }
 }
 
+#[cfg(all(test, feature = "presentation"))]
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ContainmentVisits {
+    assignments: usize,
+    ancestors: usize,
+}
+
+#[derive(Default)]
+struct StateContainment<'doc> {
+    parents: HashMap<&'doc str, &'doc str>,
+    child_counts: HashMap<&'doc str, usize>,
+    cached_ancestors_for: Option<&'doc str>,
+    cached_ancestors: HashSet<&'doc str>,
+    next_cursor: Option<&'doc str>,
+    #[cfg(all(test, feature = "presentation"))]
+    visits: ContainmentVisits,
+}
+
+impl<'doc> StateContainment<'doc> {
+    fn cache_ancestor(&mut self, ancestor: &'doc str) {
+        #[cfg(all(test, feature = "presentation"))]
+        {
+            self.visits.ancestors += 1;
+        }
+        self.cached_ancestors.insert(ancestor);
+        self.next_cursor = self.parents.get(ancestor).copied();
+    }
+
+    fn would_create_containment_cycle(
+        &mut self,
+        parent: &'doc str,
+        child: &'doc str,
+        control: &OperationControl,
+    ) -> OperationControlResult<bool> {
+        control.checkpoint()?;
+        if self.cached_ancestors_for != Some(parent) {
+            self.cached_ancestors_for = Some(parent);
+            self.cached_ancestors = HashSet::new();
+            self.cache_ancestor(parent);
+        }
+        if self.cached_ancestors.contains(child) {
+            return Ok(true);
+        }
+
+        let mut visited = 0usize;
+        while let Some(ancestor) = self.next_cursor {
+            if visited.is_multiple_of(128) {
+                control.checkpoint()?;
+            }
+            visited += 1;
+            self.cache_ancestor(ancestor);
+            if ancestor == child {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn try_set_parent(
+        &mut self,
+        child: &'doc str,
+        parent: &'doc str,
+        control: &OperationControl,
+    ) -> OperationControlResult<()> {
+        #[cfg(all(test, feature = "presentation"))]
+        {
+            self.visits.assignments += 1;
+        }
+        let previous = self.parents.get(child).copied();
+        if child == parent || previous == Some(parent) {
+            return Ok(());
+        }
+
+        if self.child_counts.get(child).copied().unwrap_or(0) > 0
+            && self.would_create_containment_cycle(parent, child, control)?
+        {
+            return Ok(());
+        }
+
+        if self.cached_ancestors.contains(child) {
+            self.cached_ancestors_for = None;
+            self.cached_ancestors = HashSet::new();
+            self.next_cursor = None;
+        }
+        self.parents.insert(child, parent);
+        if let Some(count) = previous.and_then(|id| self.child_counts.get_mut(id)) {
+            *count -= 1;
+        }
+        *self.child_counts.entry(parent).or_default() += 1;
+        Ok(())
+    }
+}
+
 fn build_state_graph(
     document: &StateDocumentScratch,
     states: &HashMap<String, StateDbRecord>,
@@ -919,26 +1014,25 @@ fn build_state_graph(
     reserved_ids
         .try_reserve(states.len())
         .map_err(identity_allocation_failed)?;
-    for (index, id) in states.keys().enumerate() {
-        if index.is_multiple_of(128) {
+    let mut scanned = 0usize;
+    let mut tick = || -> OperationControlResult<()> {
+        scanned = scanned.saturating_add(1);
+        if scanned.is_multiple_of(128) {
             control.checkpoint()?;
         }
+        Ok(())
+    };
+    for id in states.keys() {
+        tick()?;
         reserved_ids.insert(id.as_str());
     }
     let mut pending = Vec::new();
     pending.try_reserve(1).map_err(identity_allocation_failed)?;
     pending.extend(document.root);
     while let Some(doc) = pending.pop() {
-        control.checkpoint()?;
-        for (index, statement) in document
-            .get(doc)
-            .expect("scratch document exists")
-            .iter()
-            .enumerate()
-        {
-            if index.is_multiple_of(128) {
-                control.checkpoint()?;
-            }
+        tick()?;
+        for statement in document.get(doc).expect("scratch document exists").iter() {
+            tick()?;
             match statement {
                 StateStatement::State(state) => {
                     reserved_ids
@@ -969,13 +1063,13 @@ fn build_state_graph(
 
     let mut node_db: HashMap<String, NodeScratch> = HashMap::new();
     let mut graph_item_count: usize = 0;
+    let mut containment = StateContainment::default();
 
-    struct StateGraphContext<'a> {
-        document: &'a StateDocumentScratch,
+    struct StateGraphContext<'a, 'doc> {
+        document: &'doc StateDocumentScratch,
         control: &'a OperationControl,
         states: &'a HashMap<String, StateDbRecord>,
         reserved_ids: &'a HashSet<&'a str>,
-        parents: ContainmentForest<'a>,
         classes: &'a IndexMap<String, StyleClass>,
         config: &'a MermaidConfig,
         #[cfg(feature = "presentation")]
@@ -986,6 +1080,7 @@ fn build_state_graph(
         node_index: &'a mut HashMap<String, usize>,
         edges: &'a mut Vec<StateEdge>,
         node_db: &'a mut HashMap<String, NodeScratch>,
+        containment: &'a mut StateContainment<'doc>,
         graph_item_count: &'a mut usize,
         #[cfg(feature = "presentation")]
         next_color_index: usize,
@@ -993,9 +1088,9 @@ fn build_state_graph(
         container_color_index: HashMap<String, Option<usize>>,
     }
 
-    fn setup_doc<'a>(
-        ctx: &mut StateGraphContext<'a>,
-        parent: Option<&'a StateStatementState>,
+    fn setup_doc<'doc>(
+        ctx: &mut StateGraphContext<'_, 'doc>,
+        parent: Option<&'doc StateStatementState>,
         doc: StateDocumentId,
         alt_flag: bool,
     ) -> std::result::Result<(), StateBuildError> {
@@ -1100,22 +1195,16 @@ fn build_state_graph(
         effective
     }
 
-    fn data_fetcher<'a>(
-        ctx: &mut StateGraphContext<'a>,
-        parent: Option<&'a StateStatementState>,
-        parsed_item: &'a StateStatementState,
+    fn data_fetcher<'doc>(
+        ctx: &mut StateGraphContext<'_, 'doc>,
+        parent: Option<&'doc StateStatementState>,
+        parsed_item: &'doc StateStatementState,
         alt_flag: bool,
     ) -> std::result::Result<(), StateBuildError> {
         let id = parsed_item.id.as_str();
         if id == "root" || id.is_empty() {
             return Ok(());
         }
-        if let Some(parent) = parent.filter(|parent| parent.id != "root") {
-            let control = ctx.control;
-            ctx.parents
-                .try_set_parent(id, &parent.id, || control.checkpoint())?;
-        }
-        let parent_id = ctx.parents.parent_of(id).map(str::to_owned);
         let item_id = id.to_owned();
 
         let states = ctx.states;
@@ -1220,6 +1309,13 @@ fn build_state_graph(
             entry.css_classes = css;
         }
 
+        if let Some(p) = parent
+            && p.id != "root"
+        {
+            ctx.containment
+                .try_set_parent(&parsed_item.id, &p.id, ctx.control)?;
+        }
+
         #[cfg(feature = "presentation")]
         let entry = if needs_color_slot {
             let shape = entry.shape.clone();
@@ -1253,7 +1349,11 @@ fn build_state_graph(
             description: None,
             is_group: entry.is_group,
             node_type: entry.node_type.clone(),
-            parent_id,
+            parent_id: ctx
+                .containment
+                .parents
+                .get(item_id.as_str())
+                .map(|id| (*id).to_owned()),
             css_classes: entry.css_classes.clone(),
             css_compiled_styles: Vec::new(),
             css_styles: entry.css_styles.clone(),
@@ -1346,6 +1446,7 @@ fn build_state_graph(
                 "note group",
                 &item_id,
             )?;
+            ctx.control.checkpoint()?;
 
             let mut note_model = StateNode {
                 id: note_id.clone(),
@@ -1430,7 +1531,6 @@ fn build_state_graph(
             control,
             states,
             reserved_ids: &reserved_ids,
-            parents: ContainmentForest::new(),
             classes,
             config,
             #[cfg(feature = "presentation")]
@@ -1441,6 +1541,7 @@ fn build_state_graph(
             node_index: &mut node_index,
             edges: &mut edges,
             node_db: &mut node_db,
+            containment: &mut containment,
             graph_item_count: &mut graph_item_count,
             #[cfg(feature = "presentation")]
             next_color_index: 0,
@@ -1482,6 +1583,8 @@ fn build_state_graph(
     Ok(StateGraphConstruction {
         nodes,
         edges,
+        #[cfg(all(test, feature = "presentation"))]
+        containment_visits: containment.visits,
         #[cfg(feature = "presentation")]
         presentation,
     })

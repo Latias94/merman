@@ -149,12 +149,16 @@ pub use diagnostic::{
     TerminalDiagnostic, TerminalDiagnosticClass, TerminalDiagnosticDetails,
     TerminalRuntimePolicyError, normalize_terminal_diagnostic, normalize_terminal_text,
 };
+#[cfg(feature = "native-compact")]
+pub use merman_render::draw_list;
 #[cfg(feature = "ascii")]
 pub use render::AsciiRequest;
 #[cfg(feature = "native-fonts")]
 pub use render::NativeFontDiagnostics;
 #[cfg(any(feature = "png", feature = "jpeg"))]
 pub use render::RasterOutput;
+#[cfg(feature = "native-compact")]
+pub use render::{DRAW_LIST_SCHEMA_VERSION, DrawList, DrawListRequest};
 #[cfg(feature = "svg")]
 pub use render::{
     DocumentPortabilityReport, OperationExecutionPath, RenderArtifactKind, RenderEvidence,

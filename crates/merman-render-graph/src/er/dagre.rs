@@ -14,7 +14,7 @@ use merman_render_core::text::TextMeasurer;
 use merman_render_core::{
     Bounds, Error, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint, Result,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 #[cfg(test)]
 mod tests;
@@ -103,11 +103,13 @@ pub fn layout(
     // Groups are first-class compound nodes in Mermaid's ER graph. Keep the source names in the
     // semantic model and translate entity members to their renderer-facing `entity-*` ids only
     // at this boundary.
-    let subgraph_ids: HashSet<&str> = model
-        .subgraphs
-        .iter()
-        .map(|subgraph| subgraph.id.as_str())
-        .collect();
+    let mut subgraphs_by_id = HashMap::with_capacity(model.subgraphs.len());
+    for subgraph in &model.subgraphs {
+        work_control.charge_adapter(1)?;
+        subgraphs_by_id
+            .entry(subgraph.id.as_str())
+            .or_insert(subgraph);
+    }
     let entity_id_by_name: HashMap<&str, &str> = model
         .entities
         .iter()
@@ -121,9 +123,9 @@ pub fn layout(
     let mut subgraph_title_metrics: HashMap<String, (f64, f64)> = HashMap::new();
 
     let resolve_member = |member: &str| {
-        subgraph_ids
+        subgraphs_by_id
             .get(member)
-            .copied()
+            .map(|subgraph| subgraph.id.as_str())
             .or_else(|| entity_id_by_name.get(member).copied())
     };
     let mut first_claims = HashMap::new();
@@ -204,7 +206,7 @@ pub fn layout(
         // Mermaid's `getData()` omits an entity whose source name collides with a subgraph id.
         if entity_name_by_id
             .get(e.id.as_str())
-            .is_some_and(|name| subgraph_ids.contains(*name))
+            .is_some_and(|name| subgraphs_by_id.contains_key(*name))
         {
             continue;
         }
@@ -403,12 +405,13 @@ pub fn layout(
         let Some(n) = g.node(&id) else {
             continue;
         };
-        let is_cluster = subgraph_ids.contains(id.as_str());
+        work_control.charge_adapter(1)?;
+        let subgraph = subgraphs_by_id.get(id.as_str());
         let x = n.x.unwrap_or(0.0);
         let y = n.y.unwrap_or(0.0);
         let mut width = n.width.max(1.0);
         let mut height = n.height.max(1.0);
-        if is_cluster {
+        if let Some(subgraph) = subgraph {
             let (title_width, title_height) = subgraph_title_metrics
                 .get(&id)
                 .copied()
@@ -417,35 +420,33 @@ pub fn layout(
                 width = width.max(title_width + 2.0 * GROUP_TITLE_INSET);
                 height = height.max(title_height + 2.0 * GROUP_TITLE_INSET);
             }
-            if let Some(subgraph) = model.subgraphs.iter().find(|subgraph| subgraph.id == id) {
-                let padding = GROUP_TITLE_INSET;
-                let title_label = LayoutLabel {
-                    x,
-                    y: y - height / 2.0 + padding + title_height / 2.0,
-                    width: title_width,
-                    height: title_height,
-                };
-                let effective_dir = subgraph
-                    .dir
-                    .clone()
-                    .unwrap_or_else(|| model.direction.clone());
-                clusters.push(LayoutCluster {
-                    id: id.clone(),
-                    x,
-                    y,
-                    width,
-                    height,
-                    diff: (title_width - width) / 2.0 - padding / 2.0,
-                    offset_y: title_height - padding / 2.0,
-                    title: subgraph.title.clone(),
-                    title_label,
-                    requested_dir: subgraph.dir.clone(),
-                    effective_dir,
-                    padding,
-                    title_margin_top: 0.0,
-                    title_margin_bottom: 0.0,
-                });
-            }
+            let padding = GROUP_TITLE_INSET;
+            let title_label = LayoutLabel {
+                x,
+                y: y - height / 2.0 + padding + title_height / 2.0,
+                width: title_width,
+                height: title_height,
+            };
+            let effective_dir = subgraph
+                .dir
+                .clone()
+                .unwrap_or_else(|| model.direction.clone());
+            clusters.push(LayoutCluster {
+                id: id.clone(),
+                x,
+                y,
+                width,
+                height,
+                diff: (title_width - width) / 2.0 - padding / 2.0,
+                offset_y: title_height - padding / 2.0,
+                title: subgraph.title.clone(),
+                title_label,
+                requested_dir: subgraph.dir.clone(),
+                effective_dir,
+                padding,
+                title_margin_top: 0.0,
+                title_margin_bottom: 0.0,
+            });
         }
         nodes.push(LayoutNode {
             id: id.clone(),
@@ -453,7 +454,7 @@ pub fn layout(
             y,
             width,
             height,
-            is_cluster,
+            is_cluster: subgraph.is_some(),
             label_width: None,
             label_height: None,
         });
@@ -654,7 +655,9 @@ pub fn layout(
                 label.y = y;
                 label
             });
-            let self_loop_cluster = subgraph_ids.contains(source).then(|| source.to_owned());
+            let self_loop_cluster = subgraphs_by_id
+                .contains_key(source)
+                .then(|| source.to_owned());
 
             render_edges.push(LayoutEdge {
                 id: edge_id.clone(),

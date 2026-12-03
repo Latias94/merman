@@ -357,14 +357,14 @@ impl RequirementRenderLabelMeasurements<'_> {
         typography: &RequirementNodeTypography,
         styles: &RequirementMeasurementStyles,
         line: &RequirementNodeLabelLine,
-    ) -> Option<RequirementLabelMetrics> {
+    ) -> Result<Option<RequirementLabelMetrics>> {
         if self.reuse_prepared {
-            return Some(line.metrics);
+            return Ok(Some(line.metrics));
         }
         // Mermaid 12.3's `requirementBox.addText` performs `calculateTextWidth`/`createText`
         // during SVG emission. Replaying that request keeps host callback order and provenance
         // observable whenever the private built-in binding cannot prove safe reuse.
-        measure_requirement_label_metrics(
+        Ok(measure_requirement_label_metrics(
             self.measurer,
             typography,
             styles,
@@ -372,16 +372,16 @@ impl RequirementRenderLabelMeasurements<'_> {
             line.html.as_ref().map(|html| html.as_str()),
             line.measurement_bold,
             line.fit_wrap_width_px,
-        )
-        .map(|metrics| requirement_node_label_metrics(metrics, styles.node_wrap_mode))
+        )?
+        .map(|metrics| requirement_node_label_metrics(metrics, styles.node_wrap_mode)))
     }
 
     pub(crate) fn node_plan_for_render<'a>(
         &self,
         prepared: &'a RequirementNodeLabelPlan,
-    ) -> Option<Cow<'a, RequirementNodeLabelPlan>> {
+    ) -> Result<Cow<'a, RequirementNodeLabelPlan>> {
         if self.reuse_prepared {
-            return Some(Cow::Borrowed(prepared));
+            return Ok(Cow::Borrowed(prepared));
         }
         let styles = prepared.typography.apply_to(
             self.styles
@@ -392,15 +392,22 @@ impl RequirementRenderLabelMeasurements<'_> {
             .lines
             .iter()
             .map(|line| {
-                let metrics = self.resolve(&prepared.typography, &styles, line)?;
-                Some((line.source_index, line.to_spec(), metrics))
+                let metrics = self
+                    .resolve(&prepared.typography, &styles, line)?
+                    .ok_or_else(|| Error::InvalidModel {
+                        message: format!(
+                            "missing Requirement node label measurement for row {}",
+                            line.source_index
+                        ),
+                    })?;
+                Ok((line.source_index, line.to_spec(), metrics))
             })
-            .collect::<Option<Vec<_>>>()?;
+            .collect::<Result<Vec<_>>>()?;
         let (_, _, mut plan) =
             requirement_box_layout_from_measured_lines(lines, 20.0, REQUIREMENT_BOX_PADDING)
                 .into_node_plan();
         plan.typography = prepared.typography.clone();
-        Some(Cow::Owned(plan))
+        Ok(Cow::Owned(plan))
     }
 
     pub(crate) fn measure_edge_label_for_render(
@@ -545,9 +552,9 @@ fn measure_requirement_label_metrics(
     prepared_html: Option<&str>,
     bold: bool,
     fit_wrap_width_px: Option<i64>,
-) -> Option<RequirementLabelMetrics> {
+) -> Result<Option<RequirementLabelMetrics>> {
     if display_text.trim().is_empty() {
-        return None;
+        return Ok(None);
     }
 
     let html_style = if bold {
@@ -556,10 +563,14 @@ fn measure_requirement_label_metrics(
         &styles.html_regular
     };
     let wrap_mode = styles.node_wrap_mode;
-    let max_width_px = fit_wrap_width_px.unwrap_or_else(|| {
-        (calculate_text_width_like_mermaid_px(measurer, &styles.calculation, display_text) + 50)
-            .max(0)
-    });
+    let max_width_px = match fit_wrap_width_px {
+        Some(width) => width,
+        None => merman_render_core::text::measure_mermaid_padded_text_width(
+            measurer,
+            display_text,
+            &styles.calculation,
+        )?,
+    };
     let max_width = (max_width_px > 0).then_some(max_width_px as f64);
     let (measured, bbox_y, html_width_limited) = if wrap_mode == WrapMode::HtmlLike {
         let html = prepared_html.expect("Requirement HTML labels are prepared before measurement");
@@ -610,13 +621,13 @@ fn measure_requirement_label_metrics(
     // plain paragraphs that can now use the prepared-XHTML shortcut. Height keeps host precision.
     let width = merman_render_core::text::round_to_1_64_px(width).max(1.0);
 
-    Some(RequirementLabelMetrics {
+    Ok(Some(RequirementLabelMetrics {
         width,
         height,
         bbox_y,
         max_width_px,
         fit_wrapped,
-    })
+    }))
 }
 
 fn measure_node_row(
@@ -641,7 +652,7 @@ fn measure_node_row(
             spec.fit_wrap_width_px,
         )
     };
-    let metrics = measure(spec);
+    let metrics = measure(spec)?;
     #[cfg(feature = "layout-shoal")]
     let metrics = if let (Some(metrics), Some(limit), Some(html), Some(work)) =
         (metrics, spec.fit_wrap_width_px, &spec.html, work)
@@ -662,7 +673,7 @@ fn measure_node_row(
             let original = spec
                 .html
                 .replace(RequirementHtmlLabel::retain(xhtml, work)?);
-            match measure(spec) {
+            match measure(spec)? {
                 Some(fitted) if fitted.width < metrics.width => {
                     spec.unbroken_html = original;
                     Some(fitted)
@@ -1707,6 +1718,7 @@ mod tests {
             false,
             None,
         )
+        .unwrap()
         .expect("text line should be measured");
         let layout = requirement_box_layout(
             &measurer,
@@ -1860,6 +1872,7 @@ mod tests {
                 None,
             )
             .unwrap();
+            let metrics = metrics.unwrap();
             assert_eq!(metrics.max_width_px, 60);
             assert_eq!(metrics.width, expected_width, "{declarations:?}/{text}");
             assert!(
@@ -1991,6 +2004,7 @@ mod tests {
             None,
         )
         .unwrap();
+        let metrics = metrics.unwrap();
         assert_eq!(metrics.width, 14.40625);
         assert_eq!(metrics.height, 31.12345);
     }
@@ -2135,6 +2149,7 @@ mod tests {
             None,
         )
         .unwrap();
+        let raw = raw.unwrap();
         assert_eq!(layout.lines[0].metrics.height, raw.height + 6.0);
         assert_eq!(layout.height, raw.height + 6.0 + 20.0);
         let edge = measure_requirement_edge_label_metrics(&measurer, &styles, "line").unwrap();
@@ -2149,6 +2164,34 @@ mod tests {
         };
         let rendered = measurements.node_plan_for_render(&prepared).unwrap();
         assert_eq!(rendered.lines[0].metrics.height, raw.height + 6.0);
+    }
+
+    #[test]
+    fn requirement_rejects_oversized_host_text_dimensions() {
+        use merman_render_core::text::measurement::TextMeasurementPhase;
+
+        let model: RequirementDiagramModel = serde_json::from_value(serde_json::json!({
+            "direction": "TB",
+            "requirements": [{"name": "demo", "type": "Requirement", "text": "A requirement"}],
+        }))
+        .unwrap();
+        let session = crate::test_support::oversized_text_dimensions_session();
+        for html_labels in [true, false] {
+            let config = merman_model::MermaidConfig::from_value(
+                serde_json::json!({"htmlLabels": html_labels}),
+            );
+            let settings = RequirementConfigView::new(config.as_value()).layout_settings();
+            let meter = Arc::new(OperationWorkMeter::new(
+                RenderResourcePolicy::unbounded_for_trusted_input(),
+            ));
+            let measurer = session.routed(&meter, TextMeasurementPhase::Layout, None);
+            let result = measure_requirement(&model, &config, &measurer, &settings, &meter);
+            let error = result.err().expect("oversized host measurement must fail");
+            assert!(
+                matches!(&error, Error::InvalidModel { message } if message.contains("text dimension")),
+                "{error:?}"
+            );
+        }
     }
 
     #[test]

@@ -31,7 +31,7 @@ pub fn prepare_quadrantchart_diagram(
         &settings,
         &point_theme.css,
         point_theme.native_point_inks(),
-    );
+    )?;
     Ok((layout, point_theme))
 }
 
@@ -110,10 +110,11 @@ impl QuadrantChartPointThemePlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use merman_render_core::Error;
+    use serde_json::json;
 
-    #[test]
-    fn point_layout_keeps_source_and_class_values() {
-        let model: QuadrantChartDiagramModel = serde_json::from_value(serde_json::json!({
+    fn point_model() -> QuadrantChartDiagramModel {
+        serde_json::from_value(json!({
             "title": null, "accTitle": null, "accDescr": null,
             "quadrants": {
                 "quadrant1Text": "", "quadrant2Text": "",
@@ -135,7 +136,12 @@ mod tests {
             ],
             "classes": { "custom": { "color": "#abcdef", "radius": 7 } }
         }))
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn point_layout_keeps_source_and_class_values() {
+        let model = point_model();
         let config = PresentationConfig::empty_object();
         let work_meter = OperationWorkMeter::new(
             merman_render_core::resources::RenderResourcePolicy::unbounded_for_trusted_input(),
@@ -149,5 +155,47 @@ mod tests {
         assert_eq!(layout.points[1].radius, 7.0);
         assert_eq!(layout.points[1].fill, "#abcdef");
         assert_eq!(plan.point_count(), layout.points.len());
+    }
+
+    #[test]
+    fn quadrant_rejects_negative_dimensions_and_padding() {
+        let model = point_model();
+        let theme = QuadrantChartCssBinding::resolve(&json!({}));
+        for field in [
+            "chartWidth",
+            "chartHeight",
+            "xAxisLabelPadding",
+            "yAxisLabelPadding",
+            "quadrantPadding",
+        ] {
+            let config = json!({"quadrantChart": {(field): -1e308}});
+            let settings = QuadrantChartLayoutSettings::from_effective_config(&config);
+            let result = layout_quadrantchart_diagram_typed(&model, None, &settings, &theme, None);
+            assert!(
+                matches!(result, Err(Error::InvalidModel { message }) if message.contains(field))
+            );
+        }
+    }
+
+    #[test]
+    fn quadrant_rejects_invalid_point_and_class_radii() {
+        let config = PresentationConfig::empty_object();
+        let meter = OperationWorkMeter::new(
+            merman_render_core::resources::RenderResourcePolicy::unbounded_for_trusted_input(),
+        );
+        for radius in [-10.0, f64::NAN, 1e308] {
+            for from_class in [false, true] {
+                let mut model = point_model();
+                if from_class {
+                    model.classes.get_mut("custom").unwrap().radius = Some(radius);
+                } else {
+                    model.points[0].styles.radius = Some(radius);
+                }
+                let result = prepare_quadrantchart_diagram(&model, None, &config, None, &meter);
+                assert!(
+                    matches!(result, Err(Error::InvalidModel { message }) if message.contains("point radius"))
+                );
+            }
+        }
     }
 }

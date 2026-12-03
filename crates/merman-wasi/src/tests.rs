@@ -507,6 +507,47 @@ fn bundled_font_constructor_needs_no_host_font_blob() {
     assert_eq!(runtime.engine_close(engine), 0);
 }
 
+#[cfg(feature = "bundled-fonts")]
+#[test]
+fn bundled_fonts_report_count_and_byte_limits_separately() {
+    let mut runtime = Runtime::default();
+    let (blob_off, blob_len) = input(&mut runtime, b"x");
+    let max_files = merman_export::NativeFontLimits::default().max_files;
+    let fonts: Vec<_> = (0..max_files)
+        .map(|_| json!({"offset": 0, "length": 1}))
+        .collect();
+    let config = json!({"version": 1, "fonts": fonts, "bundled_fonts": true});
+    let (config_off, config_len) = input(&mut runtime, &serde_json::to_vec(&config).unwrap());
+    let result = runtime.engine_new(config_off, config_len, blob_off, blob_len);
+    let error = error_json(&runtime, result);
+    assert_eq!(error["code_name"], "MERMAN_RESOURCE_LIMIT_EXCEEDED");
+    assert_eq!(error["details"]["resource"]["limit_id"], "wasi-font-count");
+    let actual = error["details"]["resource"]["actual"].as_u64().unwrap();
+    let max = error["details"]["resource"]["max"].as_u64().unwrap();
+    assert_eq!(max, max_files as u64);
+    assert_eq!(actual, max + 1);
+    assert!(actual > max);
+    assert_eq!(runtime.counts().0, 0);
+    assert_eq!(runtime.counts().2, 0);
+
+    let mut runtime = Runtime::default();
+    runtime.limits.engine_font_bytes = 1;
+    let (config_off, config_len) = input(
+        &mut runtime,
+        br#"{"version":1,"fonts":[],"bundled_fonts":true}"#,
+    );
+    let result = runtime.engine_new(config_off, config_len, 0, 0);
+    let error = error_json(&runtime, result);
+    assert_eq!(error["code_name"], "MERMAN_RESOURCE_LIMIT_EXCEEDED");
+    assert_eq!(error["details"]["resource"]["limit_id"], "wasi-font-bytes");
+    let actual = error["details"]["resource"]["actual"].as_u64().unwrap();
+    let max = error["details"]["resource"]["max"].as_u64().unwrap();
+    assert_eq!(max, 1);
+    assert!(actual > max);
+    assert_eq!(runtime.counts().0, 0);
+    assert_eq!(runtime.counts().2, 0);
+}
+
 #[cfg(all(
     feature = "native-fonts",
     feature = "diagram-flowchart",

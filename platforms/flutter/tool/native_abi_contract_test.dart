@@ -27,6 +27,7 @@ void main() {
   normalizesEmptyIconRegistryToNoService();
   rejectsUnboundedIconRegistryStaging();
   rejectsMalformedIconRegistryUtf16();
+  splitsOneShotOptionsWithoutSwallowingNestedOrDuplicatePolicy();
   rejectsCatalogsMissingCurrentBindingSchemas();
   decodesTypedOperationMetadata();
   projectsSvgPlanOperationFromGeneratedAbi();
@@ -798,6 +799,15 @@ void rejectsUnboundedIconRegistryStaging() {
             native.MERMAN_NATIVE_STATUS_RESOURCE_LIMIT_EXCEEDED &&
         countError.resourceDetails?.limitId.id == 'max_icon_registry_packs' &&
         countError.resourceDetails?.actual == 17 &&
+        countError.exactResourceDetails?.cause == 'ceiling' &&
+        countError.exactResourceDetails?.limitId.id ==
+            'max_icon_registry_packs' &&
+        countError.exactResourceDetails?.phase ==
+            countError.resourceDetails?.phase &&
+        countError.exactResourceDetails?.actual == '17' &&
+        countError.exactResourceDetails?.max ==
+            countError.resourceDetails?.max.toString() &&
+        countError.exactResourceDetails?.profile == 'constructor-fixed' &&
         countError.iconRegistryDetails?.kindId == 'resource_limit_exceeded',
     'icon registry factory must stop at limit plus one before unbounded staging',
   );
@@ -814,6 +824,12 @@ void rejectsUnboundedIconRegistryStaging() {
     prefixError.resourceDetails?.limitId.id ==
             'max_icon_registry_prefix_bytes' &&
         prefixError.resourceDetails?.actual == 65 &&
+        prefixError.exactResourceDetails?.limitId.id ==
+            'max_icon_registry_prefix_bytes' &&
+        prefixError.exactResourceDetails?.actual == '65' &&
+        prefixError.exactResourceDetails?.max ==
+            prefixError.resourceDetails?.max.toString() &&
+        prefixError.exactResourceDetails?.profile == 'constructor-fixed' &&
         prefixError.iconRegistryDetails?.packIndex == 0 &&
         prefixError.iconRegistryDetails?.registrationName == null,
     'icon registry factory must enforce exact UTF-8 registration-name bytes',
@@ -833,9 +849,72 @@ void rejectsUnboundedIconRegistryStaging() {
         overLimitMalformedPrefix.resourceDetails?.limitId.id ==
             'max_icon_registry_prefix_bytes' &&
         overLimitMalformedPrefix.resourceDetails?.actual == 67 &&
+        overLimitMalformedPrefix.exactResourceDetails?.actual == '67' &&
         overLimitMalformedPrefix.iconRegistryDetails?.registrationName == null,
     'registration-name byte limits must win before malformed UTF-16 decoding',
   );
+}
+
+void splitsOneShotOptionsWithoutSwallowingNestedOrDuplicatePolicy() {
+  final rawCatalog = _clonedCatalog();
+  for (final rawProfile
+      in _resources(rawCatalog)['profiles'] as List<Object?>) {
+    final limits =
+        (rawProfile as Map<String, Object?>)['limits'] as Map<String, Object?>;
+    limits['max_options_json_bytes'] = 4096;
+  }
+  final catalog = MermanRuntimeCatalog.fromJson(rawCatalog);
+
+  const deterministicInput =
+      '{"runtime_policy":"deterministic","theme":"studio"}';
+  final deterministic = ffi_transport.oneShotOptionsJsonForTesting(
+    deterministicInput,
+    catalog,
+  );
+  _expect(
+    deterministic.engine == '{"runtime_policy":"deterministic"}' &&
+        deterministic.request?.trimRight() == '{"theme":"studio"}' &&
+        utf8.encode(deterministic.request!).length ==
+            utf8.encode(deterministicInput).length,
+    'root deterministic runtime_policy must extract cleanly to engine',
+  );
+
+  const nativeInput =
+      '{"runtime_policy":"native",'
+      '"analysis":{"resources":{"limits":{"max_source_bytes":512}}}}';
+  final nativeOptions = ffi_transport.oneShotOptionsJsonForTesting(
+    nativeInput,
+    catalog,
+  );
+  _expect(
+    nativeOptions.engine ==
+            '{"runtime_policy":"native",'
+                '"analysis":{"resources":{"limits":{"max_source_bytes":512}}}}' &&
+        nativeOptions.request?.trimRight() ==
+            '{"analysis":{"resources":{"limits":{"max_source_bytes":512}}}}' &&
+        utf8.encode(nativeOptions.request!).length ==
+            utf8.encode(nativeInput).length,
+    'root native runtime_policy must extract cleanly alongside nested resources',
+  );
+
+  for (final passthrough in const [
+    '{"runtime_policy":"deterministic","runtime_policy":"native"}',
+    '{"merman":{"runtime_policy":"native"}}',
+    '{"analysis":{"runtime_policy":"bogus"}}',
+    '{"analysis":{"runtime_policy":"bogus","resources":{"profile":"interactive"}}}',
+    '{"runtime_policy":"deterministic","merman":{"runtime_policy":"native"}}',
+    '{"merman":{"runtime_policy":"native"},"runtime_policy":"deterministic"}',
+  ]) {
+    final split = ffi_transport.oneShotOptionsJsonForTesting(
+      passthrough,
+      catalog,
+    );
+    _expect(
+      split.engine == null && split.request == passthrough,
+      'duplicate or nested runtime_policy must pass through intact to native: '
+      '$passthrough',
+    );
+  }
 }
 
 void rejectsMalformedIconRegistryUtf16() {
@@ -1823,11 +1902,33 @@ void textMeasurementFactoriesRejectMalformedValues() {
   _expectThrows<RangeError>(() {
     MermanTextMeasureResult.metrics(width: 1, height: 1, lineCount: 0);
   });
+  _expectThrows<RangeError>(() {
+    MermanTextMeasureResult.wrappedWithRawWidth(
+      width: 1,
+      height: 1,
+      lineCount: 0,
+    );
+  });
   _expectThrows<ArgumentError>(() {
     MermanTextMeasureResult.length(length: double.nan);
   });
   _expectThrows<RangeError>(() {
     MermanTextMeasureResult.horizontalExtents(left: -1, right: 1);
+  });
+  ffi_transport.validateTextMeasurementLineCountForTesting(0xffffffff, 4);
+  ffi_transport.validateTextMeasurementLineCountForTesting(0x100000000, 8);
+  ffi_transport.validateTextMeasurementLineCountForTesting(
+    0x7fffffffffffffff,
+    8,
+  );
+  _expectThrows<RangeError>(() {
+    ffi_transport.validateTextMeasurementLineCountForTesting(0, 4);
+  });
+  _expectThrows<RangeError>(() {
+    ffi_transport.validateTextMeasurementLineCountForTesting(-1, 4);
+  });
+  _expectThrows<RangeError>(() {
+    ffi_transport.validateTextMeasurementLineCountForTesting(0x100000000, 4);
   });
 }
 

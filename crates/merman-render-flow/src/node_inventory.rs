@@ -34,11 +34,8 @@ use crate::{
     shape_geometry::{FlowchartShapeGeometry, LocalShapeInput},
     shapes::FlowchartShape,
     style::{
-        compiled::{
-            FlowchartCompiledStyles, FlowchartNodeClassStyles, FlowchartPreparedClassStyles,
-            flowchart_compile_prepared_solved_group_styles, flowchart_compile_prepared_styles,
-        },
-        flowchart_effective_text_style_for_classes,
+        FlowchartLayoutClassStyles,
+        compiled::{FlowchartCompiledStyles, FlowchartNodeClassStyles},
         flowchart_effective_text_style_for_node_classes,
         node::{NodeSelectionInputs, PreparedNodeTerminal},
     },
@@ -339,6 +336,7 @@ pub struct FlowchartPreparedNodes {
     clusters: FxHashMap<String, FlowchartPreparedCluster>,
     pub(super) shape_geometries: Vec<FlowchartShapeGeometry>,
     _cluster_retained_reservation: PreparedTextRetainedReservation,
+    _cluster_paint_reservations: Vec<PreparedTextRetainedReservation>,
 }
 
 #[cfg(all(feature = "test-support", feature = "diagram-flowchart"))]
@@ -406,6 +404,41 @@ fn cluster_rect_style(
         }
     }
     Ok(style)
+}
+
+impl FlowchartPreparedCluster {
+    fn prepare(
+        compiled: FlowchartCompiledStyles,
+        (fill, stroke): (&str, &str),
+        agentflow: bool,
+        solved_frame: Option<[f64; 2]>,
+        title_text_style: Option<std::sync::Arc<FlowchartNodeSourceTypography>>,
+        work: &std::sync::Arc<OperationWorkMeter>,
+    ) -> Result<(Option<Self>, PreparedTextRetainedReservation)> {
+        let fill = if agentflow {
+            compiled.fill.as_deref().unwrap_or(fill)
+        } else {
+            fill
+        };
+        let rect_style = cluster_rect_style(&compiled, solved_frame, work)?;
+        let bytes = rect_style
+            .len()
+            .saturating_add(fill.len())
+            .saturating_add(stroke.len());
+        work.charge(bytes.div_ceil(64))?;
+        let reservation = work.reserve_prepared_text_retained_bytes(bytes)?;
+        let Some(title_text_style) = title_text_style else {
+            return Ok((None, reservation));
+        };
+        let cluster = Self {
+            rect_style,
+            fill: fill.to_owned(),
+            stroke: stroke.to_owned(),
+            compiled,
+            title_text_style,
+        };
+        Ok((Some(cluster), reservation))
+    }
 }
 
 impl FlowchartPreparedNodes {
@@ -528,6 +561,7 @@ impl FlowchartPreparedNodes {
         )
         .with_agentflow_palette_border(model.keyword == "agentflow-beta");
         let mut node_classes = FlowchartNodeClassStyles::new(class_defs.source());
+        let mut layout_styles = FlowchartLayoutClassStyles::default();
         let mut terminals = FxHashMap::default();
         let mut admitted_nodes = FxHashSet::default();
         let mut shape_geometries = Vec::new();
@@ -611,13 +645,21 @@ impl FlowchartPreparedNodes {
                 None => {
                     let parent =
                         structural.apply_to_parent(std::borrow::Cow::Borrowed(source_base));
-                    let mut style = if include_default_class {
-                        flowchart_effective_text_style_for_node_classes
-                    } else {
-                        flowchart_effective_text_style_for_classes
-                    }(
-                        parent.as_ref(), &model.class_defs, classes, styles
-                    );
+                    let cascade = layout_styles.prepare(
+                        class_defs.source(),
+                        classes,
+                        styles,
+                        include_default_class,
+                        |units| work.charge(units).map_err(Into::into),
+                    )?;
+                    let mut style = cascade
+                        .resolve(
+                            parent.as_ref(),
+                            |_| {},
+                            |units| work.charge(units).map_err(Into::into),
+                        )?
+                        .0
+                        .style;
                     structural.apply_to_content(&mut style);
                     std::borrow::Cow::Owned(std::sync::Arc::new(
                         FlowchartNodeSourceTypography::prepare(
@@ -671,21 +713,19 @@ impl FlowchartPreparedNodes {
                 } else {
                     selection_inputs
                 };
+            let prepare_radii = geometry.is_some_and(|(_, _, shape, _)| {
+                matches!(
+                    shape,
+                    FlowchartShape::Process | FlowchartShape::RoundedRectangle
+                )
+            });
             let (terminal, radii) = PreparedNodeTerminal::prepare(
                 class_defs,
                 &mut node_classes,
                 (classes, styles, include_default_class),
                 terminal_shape,
                 &structural,
-                (
-                    source_text_style,
-                    geometry.is_some_and(|(_, _, shape, _)| {
-                        matches!(
-                            shape,
-                            FlowchartShape::Process | FlowchartShape::RoundedRectangle
-                        )
-                    }),
-                ),
+                (source_text_style, prepare_radii),
                 ordinals
                     .as_ref()
                     .and_then(|ordinals| ordinals.get(id.as_str()).copied()),
@@ -751,35 +791,19 @@ impl FlowchartPreparedNodes {
                 });
             }
         }
-        drop(node_classes);
         let cluster_ids = prepared_cluster_ids(model, layout, &input, &schedule)?;
         let render_model = FlowchartRenderModelRef::new(model, render_context);
-        let class_styles = FlowchartPreparedClassStyles::prepare(
-            &model.class_defs,
-            cluster_ids
-                .iter()
-                .flat_map(|id| {
-                    input
-                        .subgraphs_by_id
-                        .get(id.as_str())
-                        .zip(input.subgraph_indices_by_id.get(id.as_str()))
-                        .map(|(subgraph, index)| {
-                            render_model.effective_subgraph_css(*index, subgraph).0
-                        })
-                        .unwrap_or_default()
-                        .iter()
-                        .map(String::as_str)
-                })
-                .chain(use_solved_group_size.then_some("cluster")),
-            Some(work),
-        )?;
         let mut clusters = FxHashMap::default();
-        let mut cluster_retained_bytes = cluster_ids.iter().fold(0usize, |bytes, id| {
+        let cluster_retained_bytes = cluster_ids.iter().fold(0usize, |bytes, id| {
             bytes
                 .saturating_add(std::mem::size_of::<FlowchartPreparedCluster>())
+                .saturating_add(std::mem::size_of::<PreparedTextRetainedReservation>())
                 .saturating_add(std::mem::size_of::<String>() * 2)
                 .saturating_add(id.len().saturating_mul(2))
         });
+        let cluster_retained_reservation =
+            work.reserve_prepared_text_retained_bytes(cluster_retained_bytes)?;
+        let mut cluster_paint_reservations = Vec::with_capacity(cluster_ids.len());
         let mut remaining = cluster_ids
             .iter()
             .map(String::as_str)
@@ -815,39 +839,6 @@ impl FlowchartPreparedNodes {
                 .zip(input.subgraph_indices_by_id.get(id))
                 .map(|(subgraph, index)| render_model.effective_subgraph_css(*index, subgraph))
                 .unwrap_or_default();
-            let compiled = if use_solved_group_size {
-                flowchart_compile_prepared_solved_group_styles(
-                    &class_styles,
-                    source.0,
-                    source.1,
-                    work,
-                )?
-            } else {
-                flowchart_compile_prepared_styles(
-                    &class_styles,
-                    source.0,
-                    source.1,
-                    &[],
-                    Some(work),
-                )?
-            };
-            let fill = (model.keyword == "agentflow-beta")
-                .then_some(compiled.fill.as_deref())
-                .flatten()
-                .unwrap_or(&render_config.cluster_fill_color)
-                .to_owned();
-            let stroke = render_config.cluster_stroke_color.clone();
-            let solved_frame = if use_solved_group_size {
-                match input.layout_clusters_by_id.get(id) {
-                    Some(ClusterGeometry::Flowchart(cluster)) => {
-                        Some([cluster.width, cluster.height])
-                    }
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            let rect_style = cluster_rect_style(&compiled, solved_frame, work)?;
             let lane = top_lane_ids.contains(id);
             let owner = if lane {
                 svg_labels.swimlane_group_title_owner(id)
@@ -865,38 +856,62 @@ impl FlowchartPreparedNodes {
                     } else {
                         &render_config.text_style
                     };
-                    let style = flowchart_effective_text_style_for_classes(
-                        base,
-                        &model.class_defs,
+                    let cascade = layout_styles.prepare(
+                        class_defs.source(),
                         source.0,
                         source.1,
-                    )
-                    .into_owned();
+                        false,
+                        |units| work.charge(units).map_err(Into::into),
+                    )?;
+                    let style = cascade
+                        .resolve(base, |_| {}, |units| work.charge(units).map_err(Into::into))?
+                        .0
+                        .style
+                        .into_owned();
                     std::sync::Arc::new(FlowchartNodeSourceTypography::prepare(
                         std::borrow::Cow::Owned(style),
                         Some(work),
                     )?)
                 }
             };
-            cluster_retained_bytes = cluster_retained_bytes
-                .saturating_add(rect_style.len())
-                .saturating_add(fill.len())
-                .saturating_add(stroke.len());
-            if prepare_paint {
-                #[cfg(all(feature = "test-support", feature = "diagram-flowchart"))]
-                PAINT_TABLE_ENTRIES_BUILT.set(PAINT_TABLE_ENTRIES_BUILT.get() + 1);
-                clusters.insert(
-                    id.to_owned(),
-                    FlowchartPreparedCluster {
-                        compiled,
-                        rect_style,
-                        fill,
-                        stroke,
-                        title_text_style,
-                    },
-                );
+            let compiled = if use_solved_group_size {
+                node_classes.compile_group_with_meter(source.0, source.1, work)?
+            } else {
+                node_classes
+                    .compile_with_charge(source.0, source.1, false, |units| work.charge(units))?
+            };
+            let solved_frame = if use_solved_group_size {
+                match input.layout_clusters_by_id.get(id) {
+                    Some(ClusterGeometry::Flowchart(cluster)) => {
+                        Some([cluster.width, cluster.height])
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let paint_title = if prepare_paint {
+                Some(title_text_style)
             } else {
                 layout_typography.push(title_text_style);
+                None
+            };
+            let (cluster, reservation) = FlowchartPreparedCluster::prepare(
+                compiled,
+                (
+                    &render_config.cluster_fill_color,
+                    &render_config.cluster_stroke_color,
+                ),
+                model.keyword == "agentflow-beta",
+                solved_frame,
+                paint_title,
+                work,
+            )?;
+            cluster_paint_reservations.push(reservation);
+            if let Some(cluster) = cluster {
+                #[cfg(all(feature = "test-support", feature = "diagram-flowchart"))]
+                PAINT_TABLE_ENTRIES_BUILT.set(PAINT_TABLE_ENTRIES_BUILT.get() + 1);
+                clusters.insert(id.to_owned(), cluster);
             }
         }
         if !remaining.is_empty() {
@@ -910,8 +925,8 @@ impl FlowchartPreparedNodes {
             cluster_ids,
             clusters,
             shape_geometries,
-            _cluster_retained_reservation: work
-                .reserve_prepared_text_retained_bytes(cluster_retained_bytes)?,
+            _cluster_retained_reservation: cluster_retained_reservation,
+            _cluster_paint_reservations: cluster_paint_reservations,
         })
     }
 
@@ -1103,6 +1118,46 @@ pub(crate) fn flowchart_node_theme_ordinals<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expanded_clusters_reserve_each_copy_of_shared_rectangle_style() {
+        use merman_render_core::resources::{RenderResourcePolicy, ResourceLimitId};
+        use std::sync::Arc;
+
+        let definitions = IndexMap::from([(
+            "shared".to_owned(),
+            vec![format!("--custom:{}", "x".repeat(16_384))],
+        )]);
+        let compiled =
+            FlowchartNodeClassStyles::new(&definitions).compile(&["shared".to_owned()], &[], false);
+        let colors = ("#fff", "#000");
+        let budget = compiled.node_style.len() + colors.0.len() + colors.1.len();
+        let work = Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::default()
+                .with_limit(ResourceLimitId::MaxPreparedTextRetainedBytes, budget)
+                .unwrap(),
+        ));
+        let title = Arc::new(
+            FlowchartNodeSourceTypography::prepare(Cow::Owned(TextStyle::default()), None).unwrap(),
+        );
+        let (first, reservation) = FlowchartPreparedCluster::prepare(
+            compiled.clone(),
+            colors,
+            false,
+            None,
+            Some(Arc::clone(&title)),
+            &work,
+        )
+        .unwrap();
+        assert_eq!(first.as_ref().unwrap().rect_style, compiled.node_style);
+        assert_eq!(work.prepared_text_retained_bytes(), budget);
+        assert!(matches!(
+            FlowchartPreparedCluster::prepare(compiled, colors, false, None, Some(title), &work),
+            Err(Error::ResourceLimitExceeded(error)) if error.limit == "max_prepared_text_retained_bytes"
+        ));
+        drop((first, reservation));
+        assert_eq!(work.prepared_text_retained_bytes(), 0);
+    }
 
     fn node(id: &str) -> FlowNode {
         FlowNode {

@@ -304,6 +304,13 @@ pub(super) fn match_direction(input: &str, prefix: &str) -> Option<DirectionMatc
     })
 }
 
+#[derive(Clone, Copy)]
+struct LinkLookahead {
+    whitespace_end: usize,
+    can_start_link: bool,
+    odd_node_label: Option<bool>,
+}
+
 /// Stateful Mermaid lexer. Offsets refer to the supplied parser input.
 pub struct Lexer<'input> {
     pub(super) input: &'input str,
@@ -315,6 +322,15 @@ pub struct Lexer<'input> {
     // The direction rules look through the rest of a statement. Cache misses across its tokens.
     direction_checked_until: usize,
     direction_statement_ends: VecDeque<usize>,
+    edge_id_region_end: usize,
+    last_edge_id_at: Option<usize>,
+    link_lookahead: Option<LinkLookahead>,
+    #[cfg(test)]
+    edge_id_scan_bytes: usize,
+    #[cfg(test)]
+    link_whitespace_scan_bytes: usize,
+    #[cfg(test)]
+    odd_arrow_label_scan_bytes: usize,
     #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
     pub(super) accessibility: super::accessibility::FlowchartAccessibility,
     #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
@@ -339,6 +355,15 @@ impl<'input> Lexer<'input> {
             recover_partial_node_labels: false,
             direction_checked_until: 0,
             direction_statement_ends: VecDeque::new(),
+            edge_id_region_end: 0,
+            last_edge_id_at: None,
+            link_lookahead: None,
+            #[cfg(test)]
+            edge_id_scan_bytes: 0,
+            #[cfg(test)]
+            link_whitespace_scan_bytes: 0,
+            #[cfg(test)]
+            odd_arrow_label_scan_bytes: 0,
             #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
             accessibility: super::accessibility::FlowchartAccessibility::default(),
             #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
@@ -941,32 +966,31 @@ impl<'input> Lexer<'input> {
 
     pub(super) fn lex_edge_id(&mut self) -> Option<(usize, Tok, usize)> {
         let start = self.pos;
-        if start >= self.input.len() {
-            return None;
-        }
-
-        let mut cursor = start;
-        let mut at = None;
-        while cursor < self.input.len() {
-            let ch = self.input[cursor..]
-                .chars()
-                .next()
-                .expect("edge id scan position must contain a character");
-            if is_ecmascript_trim_char(ch)
-                || matches!(ch, '"' | '[' | ']' | '(' | ')' | '{' | '}' | '|')
-            {
-                break;
-            }
-            if ch == '@' {
-                let next = self.input[cursor + 1..].chars().next();
-                if cursor > start && matches!(next, Some(next) if next != '{' && next != '"') {
-                    at = Some(cursor);
+        if start >= self.edge_id_region_end {
+            let mut end = start;
+            let mut last_at = None;
+            for ch in self.input[start..].chars() {
+                if is_ecmascript_trim_char(ch)
+                    || matches!(ch, '"' | '[' | ']' | '(' | ')' | '{' | '}' | '|')
+                {
+                    break;
                 }
+                if ch == '@'
+                    && matches!(self.input.as_bytes().get(end + 1), Some(next) if !matches!(next, b'{' | b'"'))
+                {
+                    last_at = Some(end);
+                }
+                end += ch.len_utf8();
             }
-            cursor += ch.len_utf8();
+            self.edge_id_region_end = end;
+            self.last_edge_id_at = last_at;
+            #[cfg(test)]
+            {
+                self.edge_id_scan_bytes += end - start;
+            }
         }
 
-        let at = at?;
+        let at = self.last_edge_id_at.filter(|at| *at > start)?;
         self.pos = at + 1;
         Some((
             start,
@@ -1443,10 +1467,61 @@ impl<'input> Lexer<'input> {
         Some((start, Tok::Id(id), self.pos))
     }
 
+    fn link_operator_start(&mut self) -> Option<usize> {
+        let start = self.pos;
+        let lookahead = match self.link_lookahead {
+            Some(cached) if start <= cached.whitespace_end => cached,
+            _ => {
+                let whitespace_end = skip_ecmascript_whitespace(self.input, start);
+                let rest = &self.input.as_bytes()[whitespace_end..];
+                let lookahead = LinkLookahead {
+                    whitespace_end,
+                    can_start_link: rest.starts_with(b"~~~")
+                        || rest.starts_with(b"->")
+                        || link_prefix_len(rest).is_some(),
+                    odd_node_label: None,
+                };
+                self.link_lookahead = Some(lookahead);
+                #[cfg(test)]
+                {
+                    self.link_whitespace_scan_bytes += whitespace_end - start;
+                }
+                lookahead
+            }
+        };
+        lookahead.can_start_link.then_some(lookahead.whitespace_end)
+    }
+
+    fn has_odd_arrow_label(&mut self, label_start: usize) -> Result<bool, LexError> {
+        let close = self.find_label_end(label_start, "]")?;
+        if let Some(cached) = self
+            .link_lookahead
+            .and_then(|lookahead| lookahead.odd_node_label)
+        {
+            return Ok(cached);
+        }
+        let is_odd = if let Some(close) = close {
+            let label = &self.input[label_start..close];
+            // An unquoted `[` starts a square node, including on a later line.
+            #[cfg(test)]
+            if !label.starts_with('"') {
+                self.odd_arrow_label_scan_bytes += label.len();
+            }
+            !label.is_empty() && (label.starts_with('"') || !label.contains('['))
+        } else {
+            false
+        };
+        if let Some(lookahead) = &mut self.link_lookahead {
+            lookahead.odd_node_label = Some(is_odd);
+        }
+        Ok(is_odd)
+    }
+
     pub(super) fn lex_arrow_and_label(
         &mut self,
     ) -> Option<std::result::Result<(usize, Tok, usize), LexError>> {
         let start = self.pos;
+        let operator_start = self.link_operator_start()?;
         let input = self.input;
         let bytes = input.as_bytes();
 
@@ -1465,10 +1540,8 @@ impl<'input> Lexer<'input> {
             match_end: usize,
         }
 
-        let match_link_end = |pos: usize, family: LinkFamily| -> Option<LinkEndMatch> {
+        let match_link_end = |label_end, operator_start, family| -> Option<LinkEndMatch> {
             let len = bytes.len();
-            let label_end = pos;
-            let operator_start = skip_ecmascript_whitespace(input, pos);
             if operator_start >= len {
                 return None;
             }
@@ -1603,7 +1676,7 @@ impl<'input> Lexer<'input> {
             LinkFamily::Dotted,
         ];
         for family in families {
-            if let Some(link_match) = match_link_end(self.pos, family) {
+            if let Some(link_match) = match_link_end(start, operator_start, family) {
                 self.pos = link_match.match_end;
                 let arrow_end = link_match.match_end;
                 let link = match compute_link(link_match.operator, None) {
@@ -1668,8 +1741,7 @@ impl<'input> Lexer<'input> {
         }
 
         // 2) START_LINK + edgeText + LINK (new notation): A-- text -->B
-        let parse_start_link = |pos: usize| -> Option<StartLinkMatch> {
-            let operator_start = skip_ecmascript_whitespace(input, pos);
+        let parse_start_link = || -> Option<StartLinkMatch> {
             let marker = usize::from(matches!(
                 bytes.get(operator_start),
                 Some(b'x' | b'o' | b'<')
@@ -1685,23 +1757,15 @@ impl<'input> Lexer<'input> {
             })
         };
 
-        let Some(start_match) = parse_start_link(self.pos) else {
-            let operator_start = skip_ecmascript_whitespace(self.input, self.pos);
+        let Some(start_match) = parse_start_link() else {
             if self.input[operator_start..].starts_with("->") {
                 let label_start = operator_start + 2;
                 // At a vertex position, MINUS can be the ID of an odd node: `->label]`.
                 // Reuse the odd-label scanner so quoted brackets and cancellation agree.
                 if !self.after_vertex || input[start..operator_start].contains('\n') {
-                    match self.find_label_end(label_start, "]") {
-                        Ok(Some(close)) => {
-                            let label = &input[label_start..close];
-                            // An unquoted `[` starts a square node, including on a later line.
-                            if !label.is_empty() && (label.starts_with('"') || !label.contains('['))
-                            {
-                                return None;
-                            }
-                        }
-                        Ok(None) => {}
+                    match self.has_odd_arrow_label(label_start) {
+                        Ok(true) => return None,
+                        Ok(false) => {}
                         Err(error) => return Some(Err(error)),
                     }
                 }
@@ -1738,7 +1802,7 @@ impl<'input> Lexer<'input> {
             }
             if state.is_plain() {
                 let whitespace_end = skip_ecmascript_whitespace(self.input, scan);
-                if let Some(link_match) = match_link_end(scan, family) {
+                if let Some(link_match) = match_link_end(scan, whitespace_end, family) {
                     let match_start = link_match.label_end;
                     let match_end = link_match.match_end;
                     let raw_text = &self.input[edge_text_start..match_start];
@@ -2346,6 +2410,120 @@ fn labeled_text_with_spans(
 mod tests {
     use super::super::{StatementEvent, Stmt, parse_flowchart};
     use super::*;
+
+    #[test]
+    fn named_edges_keep_longest_matches_and_utf8_spans() {
+        let source = "A[\"x@y\"] e1@--> 乙@{ label: \"x@y\" }\n甲;乙-->e@名@-->丙";
+        let tokens = Lexer::new(source).collect::<Result<Vec<_>, _>>().unwrap();
+        let edge_ids = tokens
+            .iter()
+            .filter_map(|(start, token, end)| match token {
+                Tok::EdgeId(id) => {
+                    assert_eq!(&source[*start..*end - 1], id);
+                    assert_eq!(&source[*end - 1..*end], "@");
+                    Some(id.as_str())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(edge_ids, ["e1", "甲;乙-->e@名"]);
+        assert!(matches!(&tokens[1].1, Tok::NodeLabel(label) if label.text.text == "x@y"));
+        assert!(matches!(&tokens[4].1, Tok::Id(id) if id == "乙"));
+        assert!(matches!(&tokens[5].1, Tok::ShapeData(data) if data.contains("x@y")));
+        assert!(matches!(&tokens.last().unwrap().1, Tok::Id(id) if id == "丙"));
+        assert!(Lexer::new("A@\"quoted\"").lex_edge_id().is_none());
+    }
+
+    #[test]
+    fn compact_statements_scan_edge_id_regions_once() {
+        let source = format!("flowchart TB\n{}B", "A;".repeat(8_192));
+        let mut lexer = Lexer::new(&source);
+        let tokens = lexer.by_ref().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(tokens.len(), 3 + 2 * 8_192 + 1);
+        let (statements, last) = tokens[3..].as_chunks::<2>();
+        for (index, statement) in statements.iter().enumerate() {
+            let start = "flowchart TB\n".len() + index * 2;
+            assert!(
+                matches!(&statement[0], (pos, Tok::Id(id), end) if *pos == start && id == "A" && *end == start + 1)
+            );
+            assert!(
+                matches!(&statement[1], (pos, Tok::Sep, end) if *pos == start + 1 && *end == start + 2)
+            );
+        }
+        assert!(matches!(last, [(_, Tok::Id(id), end)] if id == "B" && *end == source.len()));
+        assert_eq!(
+            lexer.edge_id_scan_bytes,
+            source.len() - "flowchart TB\n".len()
+        );
+    }
+
+    #[test]
+    fn links_keep_precedence_over_blank_lines_and_unicode_space() {
+        let leading = "\n\r\n\u{2003}\t";
+        for operator in ["-->", "<==>", "-.->", "o.->", "~~~"] {
+            let source = format!("A{leading}{operator} B");
+            let tokens = Lexer::new(&source).collect::<Result<Vec<_>, _>>().unwrap();
+            assert_eq!(tokens.len(), 3, "{tokens:?}");
+            assert!(matches!(&tokens[0], (0, Tok::Id(id), 1) if id == "A"));
+            assert!(matches!(&tokens[1], (1, Tok::Arrow(arrow), end)
+                if arrow.link.end == operator && *end == source.len() - 1));
+            assert!(matches!(&tokens[2].1, Tok::Id(id) if id == "B"));
+        }
+        let source = format!("A{leading}-- text --> B");
+        let tokens = Lexer::new(&source).collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(tokens.len(), 4, "{tokens:?}");
+        assert!(matches!(&tokens[1], (1, Tok::Arrow(_), _)));
+        assert!(matches!(&tokens[2].1, Tok::EdgeLabel(label) if label.text == "text"));
+    }
+
+    #[test]
+    fn blank_lines_reuse_link_lookahead_and_emit_every_separator() {
+        let blank = "\n\r\u{2003}\t";
+        let count = 8_192;
+        let source = format!("A{}B", blank.repeat(count));
+        let mut lexer = Lexer::new(&source);
+        let tokens = lexer.by_ref().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(tokens.len(), count + 2);
+        assert!(matches!(&tokens[0].1, Tok::Id(id) if id == "A"));
+        for (index, token) in tokens[1..=count].iter().enumerate() {
+            let offset = 1 + index * blank.len();
+            assert!(
+                matches!(token, (start, Tok::Sep, end) if *start == offset && *end == offset + 1)
+            );
+        }
+        assert!(matches!(&tokens[count + 1].1, Tok::Id(id) if id == "B"));
+        assert_eq!(lexer.link_whitespace_scan_bytes, count * blank.len());
+    }
+
+    #[test]
+    fn odd_nodes_reuse_the_label_check_across_blank_lines() {
+        let count = 4_096;
+        let label = "字x".repeat(2_048);
+        let source = format!("A{}->{label}]", "\n".repeat(count));
+        let mut lexer = Lexer::new(&source);
+        assert!(matches!(lexer.next().unwrap().unwrap(), (0, Tok::Id(id), 1) if id == "A"));
+        for offset in 1..=count {
+            assert!(
+                matches!(lexer.next().unwrap().unwrap(), (start, Tok::Sep, end)
+                if start == offset && end == offset + 1)
+            );
+        }
+        assert!(
+            matches!(lexer.next().unwrap().unwrap(), (start, Tok::Id(id), end)
+            if start == count + 1 && id == "-" && end == count + 2)
+        );
+        assert!(
+            matches!(lexer.next().unwrap().unwrap(), (start, Tok::NodeLabel(node), end)
+            if start == count + 2 && node.text.text == label && end == source.len())
+        );
+        assert!(lexer.next().is_none());
+        assert_eq!(lexer.odd_arrow_label_scan_bytes, label.len());
+
+        let mut inline = Lexer::new("A ->label]");
+        assert!(matches!(inline.next().unwrap().unwrap().1, Tok::Id(id) if id == "A"));
+        let error = inline.next().unwrap().unwrap_err();
+        assert_eq!(error.message, "incomplete flowchart edge operator");
+    }
 
     fn authored_labels(source: &str) -> Vec<String> {
         let control = OperationControl::new();

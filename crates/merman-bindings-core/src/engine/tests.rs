@@ -539,13 +539,14 @@ fn delayed_render_engine_preserves_constructor_services_and_prepared_ownership()
 #[cfg(feature = "compat-json")]
 #[test]
 fn theme_evaluation_limits_keep_resource_status_at_the_binding_boundary() {
-    let error = common::core_error(merman::Error::ThemeEvaluationLimit(
-        merman::ThemeEvaluationLimitExceeded {
+    let error = common::core_error(
+        merman::Error::ThemeEvaluationLimit(merman::ThemeEvaluationLimitExceeded {
             limit: "THEME_COLOR_LIMIT",
             requested: "65".to_string(),
             max: 64,
-        },
-    ));
+        }),
+        merman::model::resources::ResourceProfile::Interactive,
+    );
 
     assert_eq!(error.status(), crate::BindingStatus::ResourceLimitExceeded);
     assert!(error.message().contains("THEME_COLOR_LIMIT"));
@@ -576,10 +577,10 @@ fn semantic_parse_errors_are_terminal_safe_and_structured() {
     let diagnostic = merman::ParseDiagnostic::new("missing\u{7}value")
         .with_span(span, merman::ParseDiagnosticSpanKind::InsertionPoint)
         .with_code("merman.semantic\u{1b}");
-    let error = common::core_error(merman::Error::diagram_parse_diagnostic(
-        "state\u{1b}",
-        diagnostic,
-    ));
+    let error = common::core_error(
+        merman::Error::diagram_parse_diagnostic("state\u{1b}", diagnostic),
+        merman::model::resources::ResourceProfile::Interactive,
+    );
 
     assert_eq!(error.status(), crate::BindingStatus::ParseError);
     assert!(!error.message().contains('\u{1b}'));
@@ -914,6 +915,24 @@ fn semantic_parse_resource_boundaries_match_the_typed_model() {
 #[test]
 fn semantic_parse_enforces_model_text_budget() {
     assert_semantic_model_limit("max_model_text_bytes", b"flowchart TD\nA[Long label]");
+}
+
+#[cfg(all(feature = "compat-json", feature = "diagram-packet"))]
+#[test]
+fn semantic_json_preserves_packet_resource_details_and_request_profile() {
+    let source = format!("packet\n0-319999: '{}'\n", "x".repeat(2_000));
+    let error = BindingEngine::new(br#"{"resources":{"profile":"constrained"}}"#)
+        .unwrap()
+        .parse_json(source.as_bytes())
+        .unwrap_err();
+    assert_eq!(error.status(), crate::BindingStatus::ResourceLimitExceeded);
+    let details = error.resource_details().unwrap();
+    assert_eq!(details.cause, crate::BindingResourceLimitCause::Ceiling);
+    assert_eq!(details.limit_id, "max_packet_expanded_label_bytes");
+    assert_eq!(details.phase, "layout_model");
+    assert_eq!(details.actual, 20_000_000);
+    assert_eq!(details.max, 16 * 1024 * 1024);
+    assert_eq!(details.profile, "constrained");
 }
 
 #[cfg(feature = "compat-json")]

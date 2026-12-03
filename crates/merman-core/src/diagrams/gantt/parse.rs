@@ -4,7 +4,8 @@ use merman_core_structured::gantt::{
     GanttExpectedSyntax, GanttObservation, GanttSymbolKind, parse_gantt_syntax_observed_controlled,
 };
 use merman_core_structured::gantt::{
-    GanttIssueLocation, GanttSource, GanttSourceIssue, parse_gantt_syntax_controlled,
+    GanttIssueLocation, GanttSource, GanttSourceIssue, GanttTaskError,
+    parse_gantt_syntax_controlled,
 };
 
 use crate::family::{CombinedSemanticFailure, SemanticConstruction};
@@ -239,7 +240,18 @@ fn construct_gantt_semantic_source_controlled(
         Ok(Some(syntax)) => {
             control.checkpoint()?;
             let runtime = crate::runtime::active_operation_context();
-            syntax.into_source(runtime, control)?.map(Some)
+            match syntax.into_source(runtime, control) {
+                Ok(source) => Ok(Some(source)),
+                Err(GanttTaskError::Source(issue)) => Err(issue),
+                Err(GanttTaskError::Cancelled(error)) => return Err(error),
+                Err(GanttTaskError::ResourceLimit(error)) => {
+                    return Ok(Err(CombinedSemanticFailure::new(
+                        Error::OperationResourceTerminal(error),
+                        #[cfg(feature = "editor-facts")]
+                        editor_facts,
+                    )));
+                }
+            }
         }
         Ok(None) => Ok(None),
         Err(issue) => Err(issue),

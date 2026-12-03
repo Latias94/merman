@@ -132,7 +132,7 @@ pub mod model;
 #[cfg(feature = "diagram-packet")]
 pub mod packet {
     pub(crate) use merman_render_structured::packet::{
-        PacketStyle, layout_packet_diagram_typed, render_packet_svg,
+        PacketStyle, layout_packet_diagram_typed_controlled, render_packet_svg,
     };
 }
 #[cfg(feature = "diagram-pie")]
@@ -189,6 +189,8 @@ pub mod xychart;
 pub mod zenuml;
 
 pub use merman_model::family::DiagramFamilyId;
+#[cfg(feature = "native-compact")]
+pub use merman_render_core::paint_scene::draw_list;
 pub use merman_render_core::{Error, RenderCapability, RenderCapabilityPolicy, Result};
 
 /// Workspace-internal implementation seams with no compatibility promise.

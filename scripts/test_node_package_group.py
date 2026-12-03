@@ -398,6 +398,153 @@ class NodePackageGroupTests(unittest.TestCase):
                 target_dist_tag="alpha",
             )
 
+    def test_verify_artifact_rejects_cross_platform_tarball_traversal_names(self) -> None:
+        manifest_path = node_package_group.create_manifest(
+            self.artifacts,
+            DESCRIPTOR,
+            version=self.version,
+            source_sha="d" * 40,
+            target_dist_tag="alpha",
+        )
+        base_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        for bad_name in (
+            "..\\..\\outside.tgz",
+            "C:\\outside.tgz",
+            "..",
+            ".",
+            ".tgz",
+            "--prefix=x.tgz",
+            "-x.tgz",
+            "CON.tgz",
+            "sub/a.tgz",
+            "a.tgz\x00",
+        ):
+            with self.subTest(tarball=bad_name):
+                tampered = json.loads(json.dumps(base_manifest))
+                tampered["packages"][0]["tarball"] = bad_name
+                bad_manifest = self.artifacts / "bad-manifest.json"
+                bad_manifest.write_text(json.dumps(tampered), encoding="utf-8")
+                with self.assertRaisesRegex(PackageGroupError, "simple .tgz filename"):
+                    node_package_group.verify_artifact(
+                        bad_manifest,
+                        self.artifacts,
+                        descriptor_path=DESCRIPTOR,
+                    )
+
+    def test_read_tarball_manifest_and_verify_reject_symlinked_tarball(self) -> None:
+        manifest_path = node_package_group.create_manifest(
+            self.artifacts,
+            DESCRIPTOR,
+            version=self.version,
+            source_sha="e" * 40,
+            target_dist_tag="alpha",
+        )
+        outside_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(outside_dir.cleanup)
+        tarball = next(self.artifacts.glob("*.tgz"))
+        relocated = Path(outside_dir.name) / tarball.name
+        shutil.move(str(tarball), str(relocated))
+        tarball.symlink_to(relocated)
+
+        with self.assertRaisesRegex(PackageGroupError, "symlink"):
+            node_package_group.read_tarball_manifest(tarball)
+        with self.assertRaisesRegex(PackageGroupError, "symlink"):
+            node_package_group.verify_artifact(
+                manifest_path,
+                self.artifacts,
+                descriptor_path=DESCRIPTOR,
+            )
+
+    def test_read_tarball_manifest_rejects_excessive_members_incrementally(self) -> None:
+        tarball = self.artifacts / "too-many-members.tgz"
+        with tarfile.open(tarball, "w:gz") as archive:
+            manifest_bytes = json.dumps({"name": "@mermanjs/node"}).encode("utf-8")
+            info = tarfile.TarInfo("package/package.json")
+            info.size = len(manifest_bytes)
+            archive.addfile(info, io.BytesIO(manifest_bytes))
+            for index in range(10):
+                extra = tarfile.TarInfo(f"package/file-{index}.txt")
+                extra.size = 1
+                archive.addfile(extra, io.BytesIO(b"x"))
+        with mock.patch.object(node_package_group, "MAX_MEMBERS", 5):
+            with self.assertRaisesRegex(PackageGroupError, "too many files"):
+                node_package_group.read_tarball_manifest(tarball)
+
+    def test_read_tarball_manifest_caps_package_json_and_decompressed_stream(self) -> None:
+        oversized_json = self.artifacts / "oversized-json.tgz"
+        payload = json.dumps(
+            {"name": "@mermanjs/node", "pad": "a" * (node_package_group.MAX_PACKAGE_JSON_BYTES + 64)}
+        ).encode("utf-8")
+        with tarfile.open(oversized_json, "w:gz") as archive:
+            info = tarfile.TarInfo("package/package.json")
+            info.size = len(payload)
+            archive.addfile(info, io.BytesIO(payload))
+        with self.assertRaisesRegex(PackageGroupError, "package.json exceeds"):
+            node_package_group.read_tarball_manifest(oversized_json)
+
+        bomb = self.artifacts / "gzip-bomb.tgz"
+        with tarfile.open(bomb, "w:gz", format=tarfile.PAX_FORMAT) as archive:
+            manifest_bytes = json.dumps({"name": "@mermanjs/node"}).encode("utf-8")
+            info = tarfile.TarInfo("package/package.json")
+            info.size = len(manifest_bytes)
+            info.pax_headers["comment"] = "x" * (64 * 1024)
+            archive.addfile(info, io.BytesIO(manifest_bytes))
+        with (
+            mock.patch.object(node_package_group, "MAX_UNPACKED_BYTES", 16 * 1024),
+            mock.patch.object(node_package_group, "MAX_TAR_METADATA_BYTES", 16 * 1024),
+        ):
+            with self.assertRaisesRegex(PackageGroupError, "decompressed stream exceeds"):
+                node_package_group.read_tarball_manifest(bomb)
+
+    def test_directory_member_cannot_satisfy_required_files_and_sparse_or_fifo_rejected(self) -> None:
+        target = self.descriptor["targets"][0]
+        pkg_manifest = {
+            "name": target["name"],
+            "version": self.version,
+            "engines": {"node": self.descriptor["node_engine"]},
+            "repository": node_package_group.REPOSITORY,
+            "homepage": node_package_group.HOMEPAGE,
+            "publishConfig": {"access": "public"},
+            "license": "MIT OR Apache-2.0",
+            "main": f"./{target['node_artifact']}",
+            "os": [target["os"]],
+            "cpu": [target["cpu"]],
+        }
+        dir_readme_tarball = self.artifacts / "dir-readme.tgz"
+        with tarfile.open(dir_readme_tarball, "w:gz") as archive:
+            for member_name, data in (
+                ("package/package.json", json.dumps(pkg_manifest).encode("utf-8")),
+                ("package/LICENSE-APACHE", b"apache"),
+                ("package/LICENSE-MIT", b"mit"),
+                ("package/THIRD_PARTY_NOTICES.md", b"notices"),
+                (f"package/{target['node_artifact']}", b"native"),
+            ):
+                info = tarfile.TarInfo(member_name)
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+            readme_dir = tarfile.TarInfo("package/README.md")
+            readme_dir.type = tarfile.DIRTYPE
+            archive.addfile(readme_dir)
+
+        _manifest, names, _unpacked = node_package_group.read_tarball_manifest(dir_readme_tarball)
+        self.assertNotIn("package/README.md", names)
+        with self.assertRaisesRegex(PackageGroupError, "missing required files: package/README.md"):
+            node_package_group.inspect_tarball(dir_readme_tarball, self.descriptor, self.version)
+
+        fifo_tarball = self.artifacts / "fifo-member.tgz"
+        with tarfile.open(fifo_tarball, "w:gz") as archive:
+            fifo = tarfile.TarInfo("package/pipe")
+            fifo.type = tarfile.FIFOTYPE
+            archive.addfile(fifo)
+        with self.assertRaisesRegex(PackageGroupError, "unsupported npm tarball member type"):
+            node_package_group.read_tarball_manifest(fifo_tarball)
+
+        sparse_member = tarfile.TarInfo("package/sparse.bin")
+        sparse_member.type = tarfile.REGTYPE
+        sparse_member.sparse = [(0, 10)]
+        with self.assertRaisesRegex(PackageGroupError, "unsupported npm tarball member type"):
+            node_package_group.safe_member_name(sparse_member)
+
 
 if __name__ == "__main__":
     unittest.main()

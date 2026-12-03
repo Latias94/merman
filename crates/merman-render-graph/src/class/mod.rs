@@ -5,7 +5,7 @@ use merman_render_core::layout_work::OperationLayoutWorkControl;
 use merman_render_core::math::MathRenderer;
 use merman_render_core::text::{
     MERMAID_CREATE_TEXT_DEFAULT_WIDTH_PX, MermaidMarkdownAnalysis, TextMeasurer, TextStyle,
-    WrapMode, analyze_mermaid_markdown, measure_mermaid_text_dimensions,
+    WrapMode, analyze_mermaid_markdown, measure_mermaid_padded_text_width,
 };
 use merman_render_core::{Bounds, Error, Result};
 use rustc_hash::FxHashMap;
@@ -380,7 +380,7 @@ fn mermaid_class_svg_create_text_width_px(
     text: &str,
     style: &TextStyle,
     wrap_probe_font_size: f64,
-) -> Option<f64> {
+) -> Result<Option<f64>> {
     let wrap_probe_style = TextStyle {
         font_family: style
             .font_family
@@ -390,24 +390,16 @@ fn mermaid_class_svg_create_text_width_px(
         font_weight: None,
         font_style: None,
     };
-    let width = class_html_create_text_width_px(text, measurer, &wrap_probe_style);
-    (width > 0).then_some(width as f64)
-}
-
-pub(crate) fn class_calculate_text_width_like_mermaid_px(
-    text: &str,
-    measurer: &dyn TextMeasurer,
-    calc_text_style: &TextStyle,
-) -> i64 {
-    measure_mermaid_text_dimensions(measurer, text, calc_text_style).width
+    let width = class_html_create_text_width_px(text, measurer, &wrap_probe_style)?;
+    Ok((width > 0).then_some(width as f64))
 }
 
 pub(crate) fn class_html_create_text_width_px(
     text: &str,
     measurer: &dyn TextMeasurer,
     calc_text_style: &TextStyle,
-) -> i64 {
-    class_calculate_text_width_like_mermaid_px(text, measurer, calc_text_style) + 50
+) -> Result<i64> {
+    measure_mermaid_padded_text_width(measurer, text, calc_text_style)
 }
 
 pub(crate) fn class_effective_text_style<'a>(
@@ -1040,9 +1032,11 @@ impl ClassSvgLabel {
         probe_style: &TextStyle,
         wrap_probe_font_size: f64,
         wrap_mode: WrapMode,
-    ) -> Self {
+        mut charge: impl FnMut(usize) -> Result<()>,
+    ) -> Result<Self> {
         use merman_render_core::text::inline_html::SvgTextEntityMode;
 
+        charge(source.len())?;
         let source = source.strip_prefix('\\').unwrap_or(source);
         let mut label = Self::new(source);
         // Protect type delimiters while tokenizing Markdown, then wrap the literal words.
@@ -1062,19 +1056,18 @@ impl ClassSvgLabel {
                 source,
                 probe_style,
                 wrap_probe_font_size,
-            );
-            label.analysis.lines = merman_render_core::text::wrap_markdown_word_lines(
+            )?;
+            label.analysis.lines = merman_render_core::text::wrap_class_svg_type_lines(
                 measurer,
                 label.lines(),
                 style,
                 width,
-                wrap_mode,
-                true,
-                SvgTextEntityMode::DecodedModel,
-            );
+                &mut charge,
+            )?;
             label.analysis.line_count = label.analysis.lines.len();
         }
-        label
+        charge(0)?;
+        Ok(label)
     }
 
     pub(crate) fn type_metrics(

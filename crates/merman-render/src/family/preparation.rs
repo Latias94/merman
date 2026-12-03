@@ -809,12 +809,14 @@ fn prepare_gitgraph_family<'parsed>(
     meta: &PresentationMetadata,
     execution: &LayoutExecution<'_>,
 ) -> Result<BuiltinFamilyArtifact<'parsed>> {
-    let (layout, typography_theme) = merman_render_graph::gitgraph::prepare_gitgraph_diagram(
-        model,
-        &meta.effective_config,
-        execution.native_family_theme(),
-        execution.text_measurer(),
-    )?;
+    let (layout, typography_theme) =
+        merman_render_graph::gitgraph::prepare_gitgraph_diagram_with_work_meter(
+            model,
+            &meta.effective_config,
+            execution.native_family_theme(),
+            execution.text_measurer(),
+            execution.work_meter_ref(),
+        )?;
     Ok(BuiltinFamilyArtifact::GitGraph(Box::new(
         GitGraphFamilyArtifact {
             pair: FamilyPair::new(model, layout),
@@ -855,10 +857,11 @@ fn prepare_packet_family<'parsed>(
 ) -> Result<BuiltinFamilyArtifact<'parsed>> {
     let native = execution.native_family_theme();
     let style = crate::packet::PacketStyle::resolve(native, &meta.effective_config);
-    let layout = crate::packet::layout_packet_diagram_typed(
+    let layout = crate::packet::layout_packet_diagram_typed_controlled(
         model,
         meta.title.as_deref(),
         &meta.effective_config,
+        execution.work_meter_ref().control(),
     )?;
     Ok(BuiltinFamilyArtifact::Packet(Box::new(
         PacketFamilyArtifact {
@@ -956,6 +959,7 @@ fn prepare_zenuml_family<'parsed>(
         execution.native_family_theme(),
         execution.family.session().canvas_background(),
         execution.text_measurer(),
+        execution.work_meter_ref(),
     )?;
     Ok(BuiltinFamilyArtifact::Zenuml(Box::new(
         ZenumlFamilyArtifact {

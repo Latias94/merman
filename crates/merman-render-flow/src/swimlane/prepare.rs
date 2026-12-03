@@ -10,7 +10,7 @@ use merman_render_core::{
     Error, Result, SwimlaneDirection,
     config::{DiagramLook, mermaid_config_diagram_look},
     math::MathRenderer,
-    resources::OperationWorkMeter,
+    resources::{OperationWorkError, OperationWorkMeter, RenderResourcePolicy},
     text::{
         TextMeasurer, WrapMode, create_text_html::FlowchartLabelMetricsRequest,
         inline_html::SvgTextEntityMode, literal_label::FlowchartSvgWidthMode,
@@ -37,8 +37,8 @@ use crate::{
         ProjectedFlowchartEdge,
     },
     style::{
-        FlowchartEdgeStylePlan, flowchart_apply_swimlane_html_node_class_box_metrics,
-        flowchart_effective_text_style_for_classes_with_provenance, flowchart_node_layout_style,
+        FlowchartEdgeStylePlan, FlowchartLayoutClassStyles,
+        flowchart_apply_swimlane_html_node_class_box_metrics, validate_measured_node_dimensions,
     },
     svg_label::{
         FlowchartSvgLabelOwner, FlowchartSvgLabelSidecarBuilder,
@@ -75,16 +75,42 @@ pub fn measure_zero_width_lane_titles(
     measurer: &dyn TextMeasurer,
     svg_label_sidecar: Option<&FlowchartSvgLabelSidecarBuilder>,
 ) {
+    let work = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+    measure_zero_width_lane_titles_with_work(
+        layout,
+        model,
+        render_context,
+        config,
+        measurer,
+        svg_label_sidecar,
+        &work,
+    )
+    .expect("standalone lane title measurement has no operation limits");
+}
+
+/// Measures zero-width vector lane titles using the active layout work budget.
+pub fn measure_zero_width_lane_titles_with_work(
+    layout: &mut WorkingLayout,
+    model: &FlowchartModel,
+    render_context: &FlowchartRenderContext,
+    config: &PresentationConfig,
+    measurer: &dyn TextMeasurer,
+    svg_label_sidecar: Option<&FlowchartSvgLabelSidecarBuilder>,
+    work: &OperationWorkMeter,
+) -> std::result::Result<(), OperationWorkError> {
+    work.charge(0)?;
     let config_view = FlowchartConfigView::new(config);
     if config_view.swimlane_title_html_labels() {
-        return;
+        return Ok(());
     }
     let settings = svg_label_sidecar.map_or_else(
         || config_view.layout_settings(),
         |sidecar| sidecar.layout_settings(config),
     );
     let render_model = FlowchartRenderModelRef::new(model, render_context);
+    let mut class_styles = FlowchartLayoutClassStyles::default();
     for (index, subgraph) in model.subgraphs.iter().enumerate() {
+        work.charge(1)?;
         let Some(lane) = layout.nodes.get_mut(&subgraph.id) else {
             continue;
         };
@@ -92,14 +118,21 @@ pub fn measure_zero_width_lane_titles(
             continue;
         }
         let (classes, styles) = render_model.effective_subgraph_css(index, subgraph);
-        let style = flowchart_effective_text_style_for_classes_with_provenance(
-            &settings.text_style,
+        let cascade = class_styles.prepare_with_charge(
             &model.class_defs,
             classes,
             styles,
-        );
-        let rows =
-            zero_width_lane_title_rows(render_model.subgraph_title_for_render(index, subgraph));
+            false,
+            |units| work.charge(units),
+        )?;
+        let (style, _) = cascade.resolve_with_charge(
+            &settings.text_style,
+            |_| {},
+            |units| work.charge(units),
+        )?;
+        let title = render_model.subgraph_title_for_render(index, subgraph);
+        work.charge(1 + title.len().div_ceil(64))?;
+        let rows = zero_width_lane_title_rows(title);
         let metrics = measure_svg_markdown_word_lines(
             measurer,
             &rows,
@@ -109,6 +142,7 @@ pub fn measure_zero_width_lane_titles(
         lane.label_width = metrics.width;
         lane.label_height = metrics.height;
     }
+    Ok(())
 }
 
 pub fn normalize_direction(direction: Option<&str>) -> SwimlaneDirection {
@@ -142,6 +176,7 @@ struct MeasureContext<'a> {
     svg_label_sidecar: Option<&'a FlowchartSvgLabelSidecarBuilder>,
     edge_style_plan: &'a FlowchartEdgeStylePlan,
     work_meter: &'a OperationWorkMeter,
+    class_styles: std::cell::RefCell<FlowchartLayoutClassStyles<'a>>,
 }
 
 fn measure_content_node(
@@ -159,24 +194,21 @@ fn measure_content_node(
     } else {
         &ctx.settings.text_style
     };
-    let (style, rectangle_size) = if use_default_class {
-        flowchart_node_layout_style(
-            base_style,
-            &ctx.model.class_defs,
-            &node.classes,
-            &node.styles,
-        )
-    } else {
-        (
-            flowchart_effective_text_style_for_classes_with_provenance(
-                base_style,
-                &ctx.model.class_defs,
-                &node.classes,
-                &node.styles,
-            ),
-            [None; 2],
-        )
-    };
+    let cascade = ctx.class_styles.borrow_mut().prepare(
+        &ctx.model.class_defs,
+        &node.classes,
+        &node.styles,
+        use_default_class,
+        |units| ctx.work_meter.charge(units).map_err(Into::into),
+    )?;
+    let (style, mut rectangle_size) = cascade.resolve(
+        base_style,
+        |_| {},
+        |units| ctx.work_meter.charge(units).map_err(Into::into),
+    )?;
+    if !use_default_class {
+        rectangle_size = [None; 2];
+    }
     let label = render_label;
     let semantic_label = node.label.as_deref().unwrap_or(&node.id);
     let label_type = node.label_type.as_deref().unwrap_or("text");
@@ -275,6 +307,7 @@ fn measure_content_node(
         (width, height)
     };
 
+    validate_measured_node_dimensions(&node.id, width, height)?;
     Ok(WorkingNode {
         id: node.id.clone(),
         // Geometry follows the parser-owned render spelling, while the public layout projection
@@ -417,7 +450,7 @@ fn measure_group_title(
     render_title: &str,
     lane_shell: bool,
     ctx: &MeasureContext<'_>,
-) -> (f64, f64) {
+) -> Result<(f64, f64)> {
     // The dedicated Mermaid Swimlane cluster renderer reads `flowchart.htmlLabels` directly.
     // This deliberately differs from ordinary Flowchart clusters, which use the effective
     // root-first compatibility setting.
@@ -448,12 +481,18 @@ fn measure_group_title(
     let (classes, styles) = ctx
         .model
         .effective_subgraph_css(declaration_ordinal, subgraph);
-    let style = flowchart_effective_text_style_for_classes_with_provenance(
-        base_style,
+    let cascade = ctx.class_styles.borrow_mut().prepare(
         &ctx.model.class_defs,
         classes,
         styles,
-    );
+        false,
+        |units| ctx.work_meter.charge(units).map_err(Into::into),
+    )?;
+    let (style, _) = cascade.resolve(
+        base_style,
+        |_| {},
+        |units| ctx.work_meter.charge(units).map_err(Into::into),
+    )?;
     let metrics = measure_flowchart_svg_label_for_layout_with_source_style(
         ctx.svg_label_sidecar,
         Some(owner),
@@ -471,7 +510,7 @@ fn measure_group_title(
         Some(&style),
         FlowchartSvgWidthMode::Bbox,
     );
-    (metrics.width.max(0.0), metrics.height.max(0.0))
+    Ok((metrics.width.max(0.0), metrics.height.max(0.0)))
 }
 
 /// Prepares nodes, lanes and edge labels in the admitted projection's order.
@@ -527,6 +566,7 @@ pub(super) fn prepare_working_layout(
         svg_label_sidecar,
         edge_style_plan,
         work_meter,
+        class_styles: std::cell::RefCell::default(),
     };
 
     let parent_id = |id: &str| hierarchy.parent(id).map(str::to_owned);
@@ -762,7 +802,7 @@ pub(super) fn prepare_working_layout(
             render_title,
             kind.is_shell(),
             &measure_ctx,
-        );
+        )?;
     }
 
     let mut original_edges = Vec::with_capacity(visible_edges.len());

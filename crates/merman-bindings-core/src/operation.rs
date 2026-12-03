@@ -511,6 +511,54 @@ fn execute_controlled_output(
     Ok(output)
 }
 
+pub(crate) fn finish_semantic_json(
+    result: Result<Vec<u8>, BindingError>,
+    control: &OperationControl,
+) -> Result<BindingOperationOutput, BindingError> {
+    use crate::BindingResourceLimitCause;
+    use merman::model::operation::OperationLedgerError;
+
+    if let Err(terminal) = control.terminal_checkpoint_at(OperationPhase::Semantic) {
+        return Err(match terminal {
+            OperationLedgerError::Cancelled(cancelled) => BindingError::cancelled(cancelled),
+            OperationLedgerError::ResourceLimitExceeded(limit) => {
+                let actual = limit.consumed.saturating_add(limit.requested);
+                BindingError::resource_limit(
+                    limit.resource_phase,
+                    limit.id,
+                    actual,
+                    limit.limit,
+                    limit
+                        .provenance
+                        .profile
+                        .map_or("unknown", |profile| profile.id()),
+                    format!(
+                        "resource limit exceeded during {}: {} actual={actual} max={}",
+                        limit.resource_phase, limit.id, limit.limit
+                    ),
+                )
+            }
+            ref overflow @ OperationLedgerError::ArithmeticOverflow {
+                id,
+                resource_phase,
+                actual,
+                maximum,
+                ref provenance,
+                ..
+            } => BindingError::resource_limit_with_cause(
+                BindingResourceLimitCause::ArithmeticOverflow,
+                resource_phase,
+                id,
+                actual,
+                maximum,
+                provenance.profile.map_or("unknown", |profile| profile.id()),
+                overflow.to_string(),
+            ),
+        });
+    }
+    result.map(BindingOperationOutput::plain)
+}
+
 /// Actual layout width retained beside operation metadata, independently of terminal output plans.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[non_exhaustive]
@@ -1395,9 +1443,13 @@ impl BindingEngine {
             OperationKey::Ascii => self
                 .render_ascii_data(source, control.clone())
                 .map(BindingOperationOutput::plain),
-            OperationKey::SemanticJson => self
-                .parse_json_data_controlled(source, &control)
-                .map(BindingOperationOutput::plain),
+            OperationKey::SemanticJson => {
+                let control = control
+                    .clone()
+                    .with_input_resource_policy(self.semantic_resources);
+                let result = self.parse_json_data_controlled(source, &control);
+                finish_semantic_json(result, &control)
+            }
             OperationKey::LayoutJson => self
                 .layout_json_data(source, control.clone())
                 .map(BindingOperationOutput::plain),

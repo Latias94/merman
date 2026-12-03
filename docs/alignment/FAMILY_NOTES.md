@@ -503,6 +503,8 @@ For `A:a,2026-01-01,1d;B:b,after a,1d`, the second task's label is `;B`, and its
 retain their authored offsets. Empty comma fields retain their positions when classifying explicit
 task IDs for editor navigation. Exclusion validation rejects an all-weekdays mask only when a
 nonempty day scan needs a working day; zero-duration milestones and shorter empty scans remain valid.
+Date adjustment checks cancellation throughout and caps cumulative adjustment work at 1,000,000
+steps per parse. Repeating weekday exclusions can skip whole weeks in fixed-offset time zones.
 Replayed input retains the selected comment-rule priority at its cursor; literal percent markers
 inside an already-started task label or task-data token remain payload.
 
@@ -810,6 +812,8 @@ tails preserve the selected DB's redundant width, which can differ from `end - s
 geometry derives inclusive width from the endpoints. Row width accepts finite numeric values at
 least one, including fractions. Row splitting keeps the materialized row limit and rejects
 arithmetic that cannot make progress before allocating repeated fragments.
+Packet parsing and SVG layout cap the combined UTF-8 bytes of the expanded field labels at 16 MiB.
+Each row fragment contributes its full label length to this limit.
 Fractional rows can retain a negative redundant `bits` or an `end` below `start` while the inclusive
 extent stays positive. SVG uses that extent and the unmodified Number remainder for positioning;
 ASCII reports the DB fields without a second integer-range or row-containment interpretation.

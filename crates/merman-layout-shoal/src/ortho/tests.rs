@@ -323,6 +323,49 @@ fn parallel_spans_can_take_a_separate_track_without_static_walls() {
 }
 
 #[test]
+fn initial_parallel_tracks_have_order_independent_geometry_and_bounded_work() {
+    let span = OrthogonalSpan {
+        start: (point(0.0, 0.0), Side::Right),
+        end: (point(80.0, 0.0), Side::Left),
+    };
+    for count in [256_usize, 2048] {
+        let tracks: Vec<_> = (0..count)
+            .map(|index| {
+                let y = 2.0 * index as f64;
+                [point(-10.0, y), point(90.0, y)]
+            })
+            .collect();
+        let route = |tracks: Vec<&[RoutePoint]>| {
+            let mut control = CheckLimit {
+                budget: Some(count * (3 * (count.ilog2() as usize + 1) + 8) + 16_384),
+                ..Default::default()
+            };
+            let result = route_separated_spans(
+                &[],
+                Some(rect(-20.0, -20.0, 120.0, 40.0)),
+                4.0,
+                (8.0, &tracks),
+                &[span],
+                RoutingStyle::Orthogonal,
+                &mut control,
+            )
+            .unwrap();
+            assert!(result[0].as_ref().is_some_and(|path| path.len() > 2));
+            (result, control.units)
+        };
+        let ascending = route(tracks.iter().map(|track| track.as_slice()).collect());
+        let descending = route(tracks.iter().rev().map(|track| track.as_slice()).collect());
+        let shuffled = route(
+            (0..count)
+                .map(|slot| tracks[(slot * 73 + 19) % count].as_slice())
+                .collect(),
+        );
+        assert_eq!(ascending, descending);
+        assert_eq!(ascending, shuffled);
+    }
+}
+
+#[test]
 fn bounds_and_lead_directions_are_hard_constraints() {
     let mut control = NoopWorkControl;
     let mut work = Work::new(&mut control);
@@ -490,6 +533,7 @@ struct CheckLimit {
     checks: usize,
     limit: Option<usize>,
     units: usize,
+    budget: Option<usize>,
 }
 
 impl WorkControl for CheckLimit {
@@ -502,6 +546,12 @@ impl WorkControl for CheckLimit {
     }
 
     fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        if self
+            .budget
+            .is_some_and(|budget| units > budget - self.units)
+        {
+            return Err(WorkError::Interrupted);
+        }
         self.units += units;
         Ok(())
     }

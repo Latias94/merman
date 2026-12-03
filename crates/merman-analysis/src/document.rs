@@ -611,11 +611,20 @@ fn capture_source_cancellable(
     let mut analyzed_diagrams = Vec::new();
     for diagram in document.diagrams() {
         cancellation.checkpoint()?;
+        let diagram_cancellation = cancellation.child();
+        let diagram_control = match control {
+            CaptureCancellation::RecoverParserCancellation(_) => {
+                CaptureCancellation::RecoverParserCancellation(&diagram_cancellation)
+            }
+            CaptureCancellation::Propagate(_) => {
+                CaptureCancellation::Propagate(&diagram_cancellation)
+            }
+        };
         let captured = operation_analyzer.capture_document_diagram_cancellable(
             diagram,
             document.source_map(),
             mode,
-            control,
+            diagram_control,
         )?;
         match mode {
             CaptureMode::DiagnosticsOnly => {
@@ -866,6 +875,69 @@ mod tests {
         ))
         .unwrap()
         .cases
+    }
+
+    #[test]
+    #[cfg(all(feature = "diagram-packet", feature = "diagram-flowchart"))]
+    fn cancellable_document_diagnostics_and_facts_isolate_fence_resource_limits() {
+        let analyzer = Analyzer::new();
+        let text: Arc<str> = Arc::from(format!(
+            "```mermaid\npacket\n0-319999: '{}'\n```\n\n```mermaid\nflowchart TD\nA --> B\n```\n",
+            "x".repeat(2_000)
+        ));
+        for path in ["diagram.md", "diagram.mdx"] {
+            let descriptor = source_descriptor_for_markdown_path(Some(path));
+            let control = merman_model::OperationControl::new();
+            let cancellation = crate::AnalysisCancellationToken::from_operation_control(&control);
+            let diagnostics = analyzer
+                .analyze_source_cancellable(text.clone(), descriptor.clone(), &cancellation)
+                .unwrap()
+                .diagnostics;
+            let [diagnostic] = diagnostics.as_slice() else {
+                panic!("expected a single diagnostic for {path}, got {diagnostics:?}");
+            };
+            assert_eq!(diagnostic.id, crate::rules::OPERATION_LIMIT_RULE_ID);
+            assert_eq!(diagnostic.category, DiagnosticCategory::Resource);
+            assert!(
+                diagnostic
+                    .message
+                    .contains("max_packet_expanded_label_bytes")
+            );
+            assert_eq!(
+                control.terminal_checkpoint_at(merman_model::OperationPhase::Analysis),
+                Ok(())
+            );
+
+            let facts = analyzer
+                .analyze_source_facts_cancellable(text.clone(), descriptor, &cancellation)
+                .unwrap();
+            assert_eq!(facts.diagnostics, diagnostics);
+            let [rejected, parsed] = facts.diagrams.as_slice() else {
+                panic!("expected two diagrams for {path}");
+            };
+            assert_eq!(rejected.source.diagram_index, Some(0));
+            assert_eq!(parsed.source.diagram_index, Some(1));
+            assert_eq!(
+                rejected.parse_disposition,
+                crate::DiagramParseDisposition::Unavailable
+            );
+            assert_eq!(
+                parsed.parse_disposition,
+                crate::DiagramParseDisposition::Parsed
+            );
+            assert!(parsed.syntax.parser_backed);
+            assert!(
+                parsed
+                    .syntax
+                    .semantic_items
+                    .iter()
+                    .any(|item| item.name == "B")
+            );
+            assert_eq!(
+                control.terminal_checkpoint_at(merman_model::OperationPhase::Analysis),
+                Ok(())
+            );
+        }
     }
 
     #[test]

@@ -1074,6 +1074,41 @@ fn build_jni_icon_registry<'local>(
         ));
     }
 
+    // Phase one and two run inside a dedicated JNI local frame sized for up to `2 * json_len`
+    // simultaneous `JString` references plus transient `JClass` references during UTF-8 preflight,
+    // so JNI's 16-local-reference guarantee is never exceeded and every local reference is freed
+    // before building the icon registry.
+    let local_capacity = json_len.saturating_mul(4).saturating_add(4);
+    let inputs = env
+        .with_local_frame(local_capacity, |env| -> JniResult<_> {
+            Ok(collect_jni_icon_pack_inputs(
+                env,
+                icon_pack_json,
+                icon_pack_registration_names,
+                json_len,
+            ))
+        })
+        .map_err(|error| {
+            jni_icon_input_error("allocate JNI local frame for icon packs", error)
+        })??;
+
+    build_icon_registry(inputs.iter().map(|input| {
+        let pack = IconPack::new(input.json.as_bytes());
+        match input.registration_name.as_deref() {
+            Some(registration_name) => pack.with_registration_name(registration_name),
+            None => pack,
+        }
+    }))
+    .map(Some)
+}
+
+#[cfg(feature = "svg")]
+fn collect_jni_icon_pack_inputs<'local>(
+    env: &mut Env<'local>,
+    icon_pack_json: &JObjectArray<'_, JString<'_>>,
+    icon_pack_registration_names: &JObjectArray<'_, JString<'_>>,
+    json_len: usize,
+) -> Result<Vec<JniIconPackInput>, BindingError> {
     // Phase one keeps only bounded local references and exact byte counts. No Java string is
     // copied or decoded until every pack and registration name passes the complete preflight.
     let mut references = Vec::with_capacity(json_len);
@@ -1149,14 +1184,7 @@ fn build_jni_icon_registry<'local>(
         });
     }
 
-    build_icon_registry(inputs.iter().map(|input| {
-        let pack = IconPack::new(input.json.as_bytes());
-        match input.registration_name.as_deref() {
-            Some(registration_name) => pack.with_registration_name(registration_name),
-            None => pack,
-        }
-    }))
-    .map(Some)
+    Ok(inputs)
 }
 
 fn icon_pack_array_len<'local>(
@@ -1324,7 +1352,20 @@ fn result_to_java_string<'local>(
 ) -> JniResult<JString<'local>> {
     match result {
         Ok(bytes) => match String::from_utf8(bytes) {
-            Ok(text) => env.new_string(text),
+            Ok(text) => match env.new_string(text) {
+                Ok(value) => Ok(value),
+                Err(error) => {
+                    if !env.exception_check() {
+                        throw_binding_error(
+                            env,
+                            BindingError::internal(format!(
+                                "failed to allocate Java string: {error}"
+                            )),
+                        );
+                    }
+                    Ok(JString::null())
+                }
+            },
             Err(error) => {
                 throw_binding_error(
                     env,
@@ -1352,7 +1393,12 @@ fn throw_binding_error(env: &mut Env<'_>, error: BindingError) {
                 jni::jni_str!("io/merman/MermanException"),
             )
         })
-        .or_else(|_| env.find_class(jni::jni_str!("io/merman/MermanException")));
+        .or_else(|_| {
+            if env.exception_check() {
+                env.exception_clear();
+            }
+            env.find_class(jni::jni_str!("io/merman/MermanException"))
+        });
     if let Ok(exception_class) = exception_class {
         let message = JNIString::new(binding_error_text(error));
         let _ = env.throw_new(&exception_class, &message);

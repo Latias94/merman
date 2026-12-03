@@ -40,19 +40,9 @@ fn intersect(node: &LayoutNode, ellipse: bool, target: &LayoutPoint) -> LayoutPo
 
 pub(super) fn edge_points(
     edge: &LayoutEdge,
-    nodes: &[LayoutNode],
-    plans: &[UsecaseNodePlan],
+    (start, start_ellipse): (&LayoutNode, bool),
+    (end, end_ellipse): (&LayoutNode, bool),
 ) -> Vec<LayoutPoint> {
-    let Some(start) = nodes.iter().find(|node| node.id == edge.from) else {
-        return edge.points.clone();
-    };
-    let Some(end) = nodes.iter().find(|node| node.id == edge.to) else {
-        return edge.points.clone();
-    };
-    let start_ellipse = plans
-        .iter()
-        .any(|plan| plan.id == edge.from && plan.ellipse);
-    let end_ellipse = plans.iter().any(|plan| plan.id == edge.to && plan.ellipse);
     let mut points = edge.points.clone();
     if points.is_empty() {
         points = vec![
@@ -146,6 +136,11 @@ pub(super) fn prepare_edge_paths(
     work.charge_adapter(edge_plans.len())?;
     let mut route_layout_indexes = Vec::with_capacity(edge_plans.len());
     let mut routes = Vec::with_capacity(edge_plans.len());
+    let endpoint = |id: &str| {
+        let node = &layout.nodes[*node_indexes.get(id)?];
+        let ellipse = plan_by_id.get(id).is_some_and(|plan| plan.ellipse);
+        Some((node, ellipse))
+    };
     for plan in edge_plans {
         let Some(&index) = edge_indexes.get(plan.id.as_str()) else {
             return Err(Error::InvalidModel {
@@ -154,50 +149,61 @@ pub(super) fn prepare_edge_paths(
         };
         let edge = &layout.edges[index];
         work.charge_adapter(work.checked_add(edge.points.len(), 50)?)?;
-        let points = if elk {
-            let start = Shape {
-                intersection: None,
-                node: &layout.nodes[node_indexes[&edge.from]],
-                outline: if plan_by_id[edge.from.as_str()].ellipse {
-                    Outline::Ellipse
-                } else {
-                    Outline::Rect
-                },
-            };
-            let end = Shape {
-                intersection: None,
-                node: &layout.nodes[node_indexes[&edge.to]],
-                outline: if plan_by_id[edge.to.as_str()].ellipse {
-                    Outline::Ellipse
-                } else {
-                    Outline::Rect
-                },
-            };
-            let mut input = Vec::with_capacity(edge.points.len() + 2);
-            input.push(LayoutPoint {
-                x: start.node.x,
-                y: start.node.y,
-            });
-            input.extend_from_slice(&edge.points);
-            input.push(LayoutPoint {
-                x: end.node.x,
-                y: end.node.y,
-            });
-            let mut points = geometry::sanitize(&input, start, end);
-            if !edge.points.is_empty() {
-                geometry::marker_segment(&mut points, end, plan.end_marker.as_deref(), false);
-                geometry::marker_segment(&mut points, start, plan.start_marker.as_deref(), true);
+        // Recursive Dagre paint uses the helper node even when the top-level edge has
+        // been normalized back to its original self-loop endpoint.
+        let helper = (!elk).then(|| plan.dagre_self_loop_endpoint()).flatten();
+        let start_id = helper.unwrap_or(&edge.from);
+        let end_id = helper.unwrap_or(&edge.to);
+        let points = if let (Some(start), Some(end)) = (endpoint(start_id), endpoint(end_id)) {
+            if !elk {
+                edge_points(edge, start, end)
+            } else {
+                let start = Shape {
+                    intersection: None,
+                    node: start.0,
+                    outline: if start.1 {
+                        Outline::Ellipse
+                    } else {
+                        Outline::Rect
+                    },
+                };
+                let end = Shape {
+                    intersection: None,
+                    node: end.0,
+                    outline: if end.1 {
+                        Outline::Ellipse
+                    } else {
+                        Outline::Rect
+                    },
+                };
+                let mut input = Vec::with_capacity(edge.points.len() + 2);
+                input.push(LayoutPoint {
+                    x: start.node.x,
+                    y: start.node.y,
+                });
+                input.extend_from_slice(&edge.points);
+                input.push(LayoutPoint {
+                    x: end.node.x,
+                    y: end.node.y,
+                });
+                let mut points = geometry::sanitize(&input, start, end);
+                if !edge.points.is_empty() {
+                    geometry::marker_segment(&mut points, end, plan.end_marker.as_deref(), false);
+                    geometry::marker_segment(
+                        &mut points,
+                        start,
+                        plan.start_marker.as_deref(),
+                        true,
+                    );
+                }
+                points
             }
-            points
-        } else if let Some(id) = plan.dagre_self_loop_endpoint() {
-            // Top-level normalization retains the original self-edge endpoints. Recursive
-            // Dagre paint instead receives the actual helper-node endpoints.
-            let mut paint_edge = edge.clone();
-            paint_edge.from = id.to_owned();
-            paint_edge.to = id.to_owned();
-            edge_points(&paint_edge, &layout.nodes, plans)
+        } else if elk {
+            return Err(Error::InvalidModel {
+                message: format!("Usecase layout omitted an endpoint of edge {}", plan.id),
+            });
         } else {
-            edge_points(edge, &layout.nodes, plans)
+            edge.points.clone()
         };
         // Empty diagrams can have one coincident endpoint after source deduplication.
         // Do not synthesize a second terminal, which would change the source fallback.
@@ -296,4 +302,159 @@ pub(super) fn prepare_edge_paths(
         }
     }
     Ok(paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::usecase::{UsecaseLabelPlan, layout};
+    use merman_render_core::{
+        resources::{OperationWorkMeter, RenderResourcePolicy},
+        text::TextMetrics,
+    };
+    use std::sync::Arc;
+
+    fn node_plan(id: String, ellipse: bool) -> UsecaseNodePlan {
+        let metrics = TextMetrics {
+            width: 0.0,
+            height: 0.0,
+            line_count: 1,
+        };
+        UsecaseNodePlan {
+            id,
+            label: UsecaseLabelPlan {
+                text: String::new(),
+                label_type: Default::default(),
+                metrics,
+                text_metrics: metrics,
+                style: Default::default(),
+                max_width: None,
+                styles: Default::default(),
+                html: None,
+                #[cfg(feature = "layout-layered")]
+                layered_svg: None,
+            },
+            source_style: String::new(),
+            _source_style_retained: None,
+            parent: None,
+            source_label: String::new(),
+            stereotype: None,
+            folded_stereotype: false,
+            width: 20.0,
+            height: 20.0,
+            is_boundary: false,
+            package: false,
+            ellipse,
+            #[cfg(feature = "layout-layered")]
+            layered_ellipse: None,
+            table: None,
+            dagre_helper: !ellipse,
+        }
+    }
+
+    fn edge_plan(id: String, source: String, target: String) -> UsecaseEdgePlan {
+        UsecaseEdgePlan {
+            id,
+            source,
+            target,
+            source_style: String::new(),
+            _source_style_retained: None,
+            stroke_width: 1.0,
+            solid_marker_stem: false,
+            #[cfg(feature = "layout-layered")]
+            layered_marker_stroke: None,
+            animated: false,
+            original_id: None,
+            self_loop_node: None,
+            dagre_recursive: false,
+            label: None,
+            minlen: 1,
+            start_marker: None,
+            end_marker: None,
+            dotted: false,
+            internal: false,
+        }
+    }
+
+    #[test]
+    fn dagre_routes_keep_ellipse_clipping_and_self_loop_helpers_on_large_graphs() {
+        const NODE_COUNT: usize = 2_048;
+        let mut plans = (0..NODE_COUNT)
+            .map(|index| node_plan(format!("node-{index}"), true))
+            .collect::<Vec<_>>();
+        let mut nodes = plans
+            .iter()
+            .enumerate()
+            .map(|(index, plan)| {
+                layout::node(
+                    plan,
+                    index as f64 * 60.0,
+                    index as f64 * 80.0,
+                    plan.width,
+                    plan.height,
+                )
+            })
+            .collect::<Vec<_>>();
+        let helper = node_plan("helper".to_owned(), false);
+        nodes.push(layout::node(
+            &helper,
+            150.0,
+            250.0,
+            helper.width,
+            helper.height,
+        ));
+        plans.push(helper);
+        let mut edge_plans = plans[..NODE_COUNT]
+            .windows(2)
+            .enumerate()
+            .map(|(index, pair)| {
+                edge_plan(
+                    format!("edge-{index}"),
+                    pair[0].id.clone(),
+                    pair[1].id.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut edges = edge_plans
+            .iter()
+            .map(|plan| layout::edge(plan, Vec::new(), None))
+            .collect::<Vec<_>>();
+        let mut self_loop = edge_plan("loop".to_owned(), plans[0].id.clone(), plans[0].id.clone());
+        self_loop.self_loop_node = Some("helper".to_owned());
+        edges.push(layout::edge(
+            &self_loop,
+            vec![
+                LayoutPoint { x: 150.0, y: 250.0 },
+                LayoutPoint { x: 180.0, y: 290.0 },
+                LayoutPoint { x: 120.0, y: 210.0 },
+                LayoutPoint { x: 150.0, y: 250.0 },
+            ],
+            None,
+        ));
+        edge_plans.push(self_loop);
+
+        let mut layout = UsecaseDiagramLayout {
+            nodes,
+            edges,
+            bounds: None,
+        };
+        let meter = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::interactive()));
+        let paths = OperationLayoutWorkControl::scope(Arc::clone(&meter), |work| {
+            prepare_edge_paths(&mut layout, &plans, &edge_plans, &Value::Null, false, work)
+        })
+        .unwrap();
+        assert_eq!(paths.len(), NODE_COUNT);
+        assert_eq!(meter.used(), NODE_COUNT * 51 + 4);
+        for (index, plan) in edge_plans[..NODE_COUNT - 1].iter().enumerate() {
+            let (x, y) = (index as f64 * 60.0, index as f64 * 80.0);
+            let points = &paths[&plan.id];
+            assert_eq!(points.len(), 2);
+            assert_eq!((points[0].x, points[0].y), (x + 6.0, y + 8.0));
+            assert_eq!((points[1].x, points[1].y), (x + 54.0, y + 72.0));
+        }
+        let loop_points = &paths["loop"];
+        assert_eq!(loop_points.len(), 4);
+        assert_eq!((loop_points[0].x, loop_points[0].y), (157.5, 260.0));
+        assert_eq!((loop_points[3].x, loop_points[3].y), (142.5, 240.0));
+    }
 }

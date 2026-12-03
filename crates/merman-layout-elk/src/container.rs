@@ -4,8 +4,6 @@
 //! only visits children. SPOrE's margin calculation consumes that existing title rectangle.
 //! Source: https://github.com/eclipse-elk/elk/blob/323312916048544e4e594eab3303cdb0d01e2929/plugins/org.eclipse.elk.alg.spore/src/org/eclipse/elk/alg/spore/ElkGraphImporter.java
 
-use std::collections::HashSet;
-
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +82,7 @@ pub(super) fn resolve(
     graph: &Graph,
     parent: &[Option<usize>],
     children: &[Vec<usize>],
+    roots: &[usize],
     node_by_id: &HashMap<&str, usize>,
     work: &mut dyn WorkControl,
 ) -> Result<(Vec<ContainerMode>, Vec<bool>)> {
@@ -116,7 +115,25 @@ pub(super) fn resolve(
     {
         return Ok((modes, include));
     }
-    let mut source_chain = HashSet::new();
+    work.check(graph.nodes.len())?;
+    work.charge(graph.nodes.len())?;
+    let mut depths: Vec<usize> = vec![0; graph.nodes.len()];
+    let mut pending = roots.to_vec();
+    while let Some(node) = pending.pop() {
+        for &child in &children[node] {
+            depths[child] = depths[node] + 1;
+            pending.push(child);
+        }
+    }
+    let mut mark = |node: usize| -> Result<()> {
+        work.check(1)?;
+        work.charge(1)?;
+        include[node] = true;
+        if matches!(modes[node], ContainerMode::Explicit(_)) {
+            modes[node] = ContainerMode::Cleared;
+        }
+        Ok(())
+    };
     for edge in &graph.edges {
         let endpoint = |id: &str| {
             node_by_id.get(id).copied().ok_or_else(|| {
@@ -131,36 +148,19 @@ pub(super) fn resolve(
         if parent[source] == parent[target] {
             continue;
         }
-        source_chain.clear();
-        let mut current = Some(source);
-        while let Some(node) = current {
-            work.check(1)?;
-            work.charge(1)?;
-            source_chain.insert(node);
-            current = parent[node];
-        }
-        let mut ancestor = Some(target);
-        while let Some(node) = ancestor {
-            work.check(1)?;
-            work.charge(1)?;
-            if source_chain.contains(&node) {
+        let (mut source, mut target) = (Some(source), Some(target));
+        while let (Some(left), Some(right)) = (source, target) {
+            if left == right {
+                mark(left)?;
                 break;
             }
-            ancestor = parent[node];
-        }
-        for endpoint in [source, target] {
-            let mut current = Some(endpoint);
-            while let Some(node) = current {
-                work.check(1)?;
-                work.charge(1)?;
-                include[node] = true;
-                if matches!(modes[node], ContainerMode::Explicit(_)) {
-                    modes[node] = ContainerMode::Cleared;
-                }
-                if Some(node) == ancestor {
-                    break;
-                }
-                current = parent[node];
+            if depths[left] >= depths[right] {
+                mark(left)?;
+                source = parent[left];
+            }
+            if depths[right] >= depths[left] {
+                mark(right)?;
+                target = parent[right];
             }
         }
     }
@@ -221,6 +221,145 @@ mod tests {
                 inside_self_loops_yo: false,
             }],
             ..Default::default()
+        }
+    }
+
+    fn forest_graph(parent: &[Option<usize>]) -> Graph {
+        let template = graph();
+        let mut groups = vec![false; parent.len()];
+        for &index in parent.iter().flatten() {
+            groups[index] = true;
+        }
+        Graph {
+            nodes: parent
+                .iter()
+                .enumerate()
+                .map(|(index, parent)| {
+                    let mut node = template.nodes[usize::from(!groups[index])].clone();
+                    node.id = index.to_string();
+                    node.parent = parent.map(|index| index.to_string());
+                    node
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn resolve_forest(
+        graph: &Graph,
+        parent: &[Option<usize>],
+        work: &mut dyn WorkControl,
+    ) -> Result<(Vec<ContainerMode>, Vec<bool>)> {
+        let mut children = vec![Vec::new(); parent.len()];
+        let mut roots = Vec::new();
+        for (index, &parent) in parent.iter().enumerate() {
+            match parent {
+                Some(parent) => children[parent].push(index),
+                None => roots.push(index),
+            }
+        }
+        let node_by_id = graph
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| (node.id.as_str(), index))
+            .collect();
+        resolve(graph, parent, &children, &roots, &node_by_id, work)
+    }
+
+    #[test]
+    fn normalization_marks_both_paths_and_the_lca_but_preserves_unvisited_containers() {
+        let parent = [
+            None,
+            Some(0),
+            Some(1),
+            Some(2),
+            Some(3),
+            Some(2),
+            Some(5),
+            None,
+            Some(7),
+        ];
+        let mut forest = forest_graph(&parent);
+        forest.nodes[5].container.algorithm = None;
+        let mut edge = graph().edges.remove(0);
+        for (source, target, path) in [
+            (4, 6, &[2, 3, 4, 5, 6][..]),
+            (2, 4, &[2, 3, 4]),
+            (0, 7, &[]),
+            (3, 5, &[]),
+            (4, 8, &[0, 1, 2, 3, 4, 7, 8]),
+        ] {
+            for (source, target) in [(source, target), (target, source)] {
+                edge.source = source.to_string();
+                edge.target = target.to_string();
+                forest.edges = vec![edge.clone()];
+                let (modes, include) =
+                    resolve_forest(&forest, &parent, &mut NoopWorkControl).unwrap();
+                for (index, node) in forest.nodes.iter().enumerate() {
+                    assert_eq!(
+                        include[index],
+                        path.contains(&index),
+                        "edge {source}->{target}, node {index}"
+                    );
+                    let expected = match node.container.algorithm {
+                        Some(_) if include[index] => ContainerMode::Cleared,
+                        Some(algorithm) => ContainerMode::Explicit(algorithm),
+                        None => ContainerMode::Ordinary,
+                    };
+                    assert_eq!(
+                        modes[index], expected,
+                        "edge {source}->{target}, node {index}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn short_cross_container_paths_fit_a_depth_plus_edges_budget() {
+        struct Budget(usize);
+
+        impl WorkControl for Budget {
+            fn check(&mut self, units: usize) -> std::result::Result<(), WorkError> {
+                if units > self.0 {
+                    Err(WorkError::Interrupted)
+                } else {
+                    Ok(())
+                }
+            }
+
+            fn charge(&mut self, units: usize) -> std::result::Result<(), WorkError> {
+                self.0 = self.0.checked_sub(units).ok_or(WorkError::Interrupted)?;
+                Ok(())
+            }
+        }
+
+        for depth in [128, 512, 2048] {
+            let mut parent: Vec<_> = (1..depth).map(Some).chain([None]).collect();
+            parent.extend([Some(0), Some(depth), Some(0), Some(depth + 2)]);
+            let mut forest = forest_graph(&parent);
+            let mut edge = graph().edges.remove(0);
+            edge.source = (depth + 1).to_string();
+            edge.target = (depth + 3).to_string();
+            for edge_count in [1, depth] {
+                forest.edges = (0..edge_count)
+                    .map(|index| Edge {
+                        id: index.to_string(),
+                        ..edge.clone()
+                    })
+                    .collect();
+                let units = parent.len() + 5 * edge_count;
+                let mut budget = Budget(units);
+                let (_, include) = resolve_forest(&forest, &parent, &mut budget).unwrap();
+                assert_eq!(budget.0, 0);
+                assert!(include[0] && include[depth..].iter().all(|&marked| marked));
+                assert!(include[1..depth].iter().all(|&marked| !marked));
+                assert!(matches!(
+                    resolve_forest(&forest, &parent, &mut Budget(units - 1)),
+                    Err(Error::Work(WorkError::Interrupted))
+                ));
+            }
         }
     }
 

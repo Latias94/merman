@@ -12,7 +12,7 @@ use merman_render_core::{
     },
     text::{self, TextMetrics, TextStyle},
 };
-use rustc_hash::FxBuildHasher;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::borrow::Cow;
 use std::hash::Hash;
 
@@ -92,13 +92,11 @@ fn parse_style_decl(s: &str) -> Option<(&str, &str, bool)> {
 pub fn flowchart_split_mermaid_style_decls(s: &str) -> impl Iterator<Item = &str> {
     fn looks_like_key_start(s: &str) -> bool {
         let s = s.trim_start();
-        let Some((k, _)) = s.split_once(':') else {
-            return false;
-        };
-        let k = k.trim();
-        !k.is_empty()
-            && k.chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        let key_len = s
+            .bytes()
+            .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            .count();
+        key_len != 0 && s[key_len..].trim_start().starts_with(':')
     }
 
     let mut parts: Vec<&str> = Vec::new();
@@ -429,6 +427,278 @@ fn rectangle_dimension_index(property: &str) -> Option<usize> {
         "width" => Some(0),
         "height" => Some(1),
         _ => None,
+    }
+}
+
+#[derive(Default)]
+struct FlowchartLayoutStyles<'a> {
+    layout: IndexMap<&'a str, std::sync::Arc<ParsedStyleDeclaration<'a>>, FxBuildHasher>,
+    html_box: FxHashMap<String, Vec<(usize, HtmlSpanBoxPatch<CssBoxLength>)>>,
+}
+
+impl<'a> FlowchartLayoutStyles<'a> {
+    fn parse<E>(
+        groups: &'a [String],
+        for_class: bool,
+        charge: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let mut styles = Self::default();
+        let mut order = 0;
+        for group in groups {
+            charge(1 + group.len().div_ceil(64))?;
+            for raw in flowchart_split_mermaid_style_decls(group) {
+                charge(1)?;
+                let Some(declaration) = mermaid_style::parse_style_declaration(raw) else {
+                    continue;
+                };
+                let spelling = declaration.property_source();
+                let property = declaration.property();
+                if for_class {
+                    let key = spelling.trim().to_ascii_lowercase();
+                    if let Some(patch) = html_span_box_patch(&key, declaration.value()) {
+                        let candidates = styles.html_box.entry(key).or_default();
+                        if patch.is_absolute() {
+                            candidates.clear();
+                        }
+                        candidates.push((order, patch));
+                        order += 1;
+                    }
+                }
+                let key = match property {
+                    "rx" => "rx",
+                    "ry" => "ry",
+                    "all" => "all",
+                    "width" | "height" => spelling,
+                    _ if flowchart_is_source_spelled_label_style_key(spelling) => spelling,
+                    _ => continue,
+                };
+                flowchart_insert_style_by_spelling(
+                    &mut styles.layout,
+                    key,
+                    std::sync::Arc::new(declaration),
+                    |declaration| declaration.important(),
+                );
+            }
+        }
+        Ok(styles)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct FlowchartLayoutClassStyles<'a> {
+    classes: FxHashMap<usize, FlowchartLayoutStyles<'a>>,
+}
+
+impl<'a> FlowchartLayoutClassStyles<'a> {
+    fn prepare_class<E>(
+        &mut self,
+        index: usize,
+        declarations: &'a [String],
+        charge: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<&FlowchartLayoutStyles<'a>, E> {
+        Ok(match self.classes.entry(index) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(FlowchartLayoutStyles::parse(declarations, true, charge)?)
+            }
+        })
+    }
+
+    pub(crate) fn prepare<'s>(
+        &mut self,
+        source: &'a IndexMap<String, Vec<String>>,
+        classes: &[String],
+        inline: &'s [String],
+        include_default: bool,
+        charge: impl FnMut(usize) -> merman_render_core::Result<()>,
+    ) -> merman_render_core::Result<FlowchartLayoutCascade<'s>>
+    where
+        'a: 's,
+    {
+        self.prepare_with_charge(source, classes, inline, include_default, charge)
+    }
+
+    pub(crate) fn prepare_with_charge<'s, E>(
+        &mut self,
+        source: &'a IndexMap<String, Vec<String>>,
+        classes: &[String],
+        inline: &'s [String],
+        include_default: bool,
+        mut charge: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<FlowchartLayoutCascade<'s>, E>
+    where
+        'a: 's,
+    {
+        let mut cascade = FlowchartLayoutCascade::default();
+        for name in IMPLICIT_NODE_CLASSES
+            .into_iter()
+            .filter(|_| include_default)
+            .chain(classes.iter().map(String::as_str))
+        {
+            charge(1)?;
+            if let Some((index, _, declarations)) = source.get_full(name) {
+                let styles = self.prepare_class(index, declarations, &mut charge)?;
+                charge(styles.layout.len())?;
+                for (spelling, declaration) in &styles.layout {
+                    cascade.observe(
+                        spelling,
+                        declaration.clone(),
+                        FlowchartTerminalForegroundProvenance::AssignedClass,
+                    );
+                }
+            }
+        }
+        let inline = FlowchartLayoutStyles::parse(inline, false, &mut charge)?;
+        for (spelling, declaration) in inline.layout {
+            cascade.observe(
+                spelling,
+                declaration,
+                FlowchartTerminalForegroundProvenance::InlineStyle,
+            );
+        }
+        let mut dimensions = FlowchartRectangleCssSize::default();
+        for (declaration, _) in cascade.winners.values() {
+            if rectangle_dimension_index(declaration.property()).is_some() {
+                charge(1 + declaration.source_value().len().div_ceil(64))?;
+            }
+        }
+        cascade.winners.retain(|_, (declaration, _)| {
+            if rectangle_dimension_index(declaration.property()).is_some() {
+                dimensions.observe(declaration.property(), declaration.important(), || {
+                    declaration.svg_rect_length_px()
+                });
+                false
+            } else {
+                true
+            }
+        });
+        cascade.rectangle_size = dimensions.size;
+        Ok(cascade)
+    }
+
+    pub(crate) fn apply_box_metrics(
+        &mut self,
+        source: &'a IndexMap<String, Vec<String>>,
+        classes: &[String],
+        (label, label_type, font_size): (&str, &str, f64),
+        metrics: &mut TextMetrics,
+        mut charge: impl FnMut(usize) -> merman_render_core::Result<()>,
+    ) -> merman_render_core::Result<()> {
+        if label.is_empty() || source.is_empty() {
+            return Ok(());
+        }
+        let mut winners = FxHashMap::default();
+        for name in IMPLICIT_NODE_CLASSES
+            .into_iter()
+            .chain(classes.iter().map(String::as_str))
+        {
+            charge(1)?;
+            let Some((index, _, declarations)) = source.get_full(name) else {
+                continue;
+            };
+            let styles = self.prepare_class(index, declarations, &mut charge)?;
+            for (property, candidates) in &styles.html_box {
+                for &(order, candidate) in candidates.iter().rev() {
+                    charge(1)?;
+                    let Some(patch) = candidate.resolve(font_size) else {
+                        continue;
+                    };
+                    let position = (index, order);
+                    let winner = winners.entry(property.clone()).or_insert((position, patch));
+                    if position > winner.0 {
+                        *winner = (position, patch);
+                    }
+                    break;
+                }
+            }
+        }
+        if winners.is_empty() {
+            return Ok(());
+        }
+        let mut winners: Vec<_> = winners.into_values().collect();
+        winners.sort_unstable_by_key(|(position, _)| *position);
+        let mut style = HtmlSpanBoxStyle::new(font_size);
+        for (_, patch) in winners {
+            patch.apply(&mut style);
+        }
+        apply_html_box_metrics(metrics, style, html_span_has_block_child(label, label_type));
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct FlowchartLayoutCascade<'a> {
+    winners: IndexMap<
+        &'a str,
+        (
+            std::sync::Arc<ParsedStyleDeclaration<'a>>,
+            FlowchartTerminalForegroundProvenance,
+        ),
+        FxBuildHasher,
+    >,
+    rectangle_size: [Option<f64>; 2],
+}
+
+impl<'a> FlowchartLayoutCascade<'a> {
+    fn observe(
+        &mut self,
+        spelling: &'a str,
+        declaration: std::sync::Arc<ParsedStyleDeclaration<'a>>,
+        provenance: FlowchartTerminalForegroundProvenance,
+    ) {
+        flowchart_insert_style_by_spelling(
+            &mut self.winners,
+            spelling,
+            (declaration, provenance),
+            |(declaration, _)| declaration.important(),
+        );
+    }
+
+    pub(crate) const fn rectangle_size(&self) -> [Option<f64>; 2] {
+        self.rectangle_size
+    }
+
+    pub(crate) fn resolve<'b>(
+        &self,
+        base: &'b TextStyle,
+        observe: impl FnMut(&ParsedStyleDeclaration<'_>),
+        charge: impl FnMut(usize) -> merman_render_core::Result<()>,
+    ) -> merman_render_core::Result<(FlowchartTextStyleResolution<'b>, [Option<f64>; 2])> {
+        self.resolve_with_charge(base, observe, charge)
+    }
+
+    pub(crate) fn resolve_with_charge<'b, E>(
+        &self,
+        base: &'b TextStyle,
+        mut observe: impl FnMut(&ParsedStyleDeclaration<'_>),
+        mut charge: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<(FlowchartTextStyleResolution<'b>, [Option<f64>; 2]), E> {
+        let mut resolver = FlowchartTextStyleResolver::new(base);
+        for (declaration, provenance) in self.winners.values() {
+            charge(1 + declaration.source_value().len().div_ceil(64))?;
+            observe(declaration);
+            resolver.observe(
+                declaration.property_source(),
+                declaration.value(),
+                *provenance,
+                declaration.important(),
+            );
+        }
+        Ok((resolver.finish(), self.rectangle_size()))
+    }
+}
+
+pub(crate) fn validate_measured_node_dimensions(
+    id: &str,
+    width: f64,
+    height: f64,
+) -> merman_render_core::Result<()> {
+    if width.is_finite() && height.is_finite() {
+        Ok(())
+    } else {
+        Err(merman_render_core::Error::InvalidModel {
+            message: format!("Flowchart node {id:?} has non-finite measured dimensions"),
+        })
     }
 }
 
@@ -789,43 +1059,81 @@ impl HtmlSpanBoxStyle {
     }
 }
 
-fn css_box_length_px(raw: &str, font_size: f64, allow_negative: bool) -> Option<f64> {
+#[derive(Clone, Copy)]
+enum CssBoxLength {
+    Pixels(f64),
+    Em(f64),
+    Percent(f64),
+}
+
+impl CssBoxLength {
+    fn resolve(self, font_size: f64) -> Option<f64> {
+        let value = match self {
+            Self::Pixels(value) => value,
+            Self::Em(value) => font_size * value,
+            Self::Percent(value) => font_size * value / 100.0,
+        };
+        value.is_finite().then_some(value)
+    }
+}
+
+fn css_box_length(raw: &str, allow_negative: bool) -> Option<CssBoxLength> {
     let raw = raw.trim().trim_end_matches("!important").trim();
     if raw.eq_ignore_ascii_case("auto") {
-        return Some(0.0);
+        return Some(CssBoxLength::Pixels(0.0));
     }
     let lower = raw.to_ascii_lowercase();
-    let value = if let Some(value) = lower.strip_suffix("px") {
-        value.trim().parse::<f64>().ok()?
-    } else if let Some(value) = lower.strip_suffix("rem") {
-        value.trim().parse::<f64>().ok()? * font_size
-    } else if let Some(value) = lower.strip_suffix("em") {
-        value.trim().parse::<f64>().ok()? * font_size
+    let length = if let Some(value) = lower.strip_suffix("px") {
+        CssBoxLength::Pixels(value.trim().parse().ok()?)
+    } else if let Some(value) = lower
+        .strip_suffix("rem")
+        .or_else(|| lower.strip_suffix("em"))
+    {
+        CssBoxLength::Em(value.trim().parse().ok()?)
     } else if lower == "0" || lower == "+0" || lower == "-0" {
-        0.0
+        CssBoxLength::Pixels(0.0)
     } else {
         return None;
     };
-    if !value.is_finite() || (!allow_negative && value < 0.0) {
-        return None;
+    let value = length.resolve(1.0)?;
+    (allow_negative || value >= 0.0).then_some(length)
+}
+
+#[derive(Clone, Copy)]
+enum BoxSides<T> {
+    All([T; 4]),
+    One(usize, T),
+}
+
+impl<T: Copy> BoxSides<T> {
+    fn shorthand(raw: &str, parse: impl Fn(&str) -> Option<T>) -> Option<Self> {
+        let mut values = raw.split_ascii_whitespace().take(5);
+        let top = parse(values.next()?)?;
+        let right = values.next().map_or(Some(top), &parse)?;
+        let bottom = values.next().map_or(Some(top), &parse)?;
+        let left = values.next().map_or(Some(right), parse)?;
+        values
+            .next()
+            .is_none()
+            .then_some(Self::All([top, right, bottom, left]))
     }
-    Some(value)
+
+    fn map<U>(self, map: impl Fn(T) -> Option<U>) -> Option<BoxSides<U>> {
+        Some(match self {
+            Self::All([top, right, bottom, left]) => {
+                BoxSides::All([map(top)?, map(right)?, map(bottom)?, map(left)?])
+            }
+            Self::One(side, value) => BoxSides::One(side, map(value)?),
+        })
+    }
 }
 
-fn css_box_shorthand_px(raw: &str, font_size: f64, allow_negative: bool) -> Option<Vec<f64>> {
-    let values = raw
-        .split_ascii_whitespace()
-        .map(|value| css_box_length_px(value, font_size, allow_negative))
-        .collect::<Option<Vec<_>>>()?;
-    (1..=4).contains(&values.len()).then_some(values)
-}
-
-fn css_border_width_px(raw: &str, font_size: f64) -> Option<f64> {
+fn css_border_width(raw: &str) -> Option<CssBoxLength> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "thin" => Some(1.0),
-        "medium" => Some(3.0),
-        "thick" => Some(5.0),
-        _ => css_box_length_px(raw, font_size, false),
+        "thin" => Some(CssBoxLength::Pixels(1.0)),
+        "medium" => Some(CssBoxLength::Pixels(3.0)),
+        "thick" => Some(CssBoxLength::Pixels(5.0)),
+        _ => css_box_length(raw, false),
     }
 }
 
@@ -839,11 +1147,11 @@ fn css_border_style_visible(raw: &str) -> Option<bool> {
     }
 }
 
-fn css_border_shorthand(raw: &str, font_size: f64) -> (f64, bool) {
-    let mut width = 3.0;
+fn css_border_shorthand(raw: &str) -> (CssBoxLength, bool) {
+    let mut width = CssBoxLength::Pixels(3.0);
     let mut visible = false;
     for token in raw.split_ascii_whitespace() {
-        if let Some(value) = css_border_width_px(token, font_size) {
+        if let Some(value) = css_border_width(token) {
             width = value;
         }
         if let Some(value) = css_border_style_visible(token) {
@@ -863,142 +1171,135 @@ fn set_border_width_side(edges: &mut CssBoxEdges, side: usize, width: f64) {
     }
 }
 
-fn apply_html_span_box_decl(
-    style: &mut HtmlSpanBoxStyle,
-    property: &str,
-    value: &str,
-    font_size: f64,
-) {
-    let property = property.trim().to_ascii_lowercase();
-    match property.as_str() {
-        "display" => {
-            style.display = match value.trim().to_ascii_lowercase().as_str() {
-                "inline" => HtmlSpanDisplay::Inline,
-                "inline-block" => HtmlSpanDisplay::InlineBlock,
-                _ => HtmlSpanDisplay::Other,
-            };
+#[derive(Clone, Copy)]
+enum HtmlSpanBoxPatch<T> {
+    Display(HtmlSpanDisplay),
+    Margin(BoxSides<T>),
+    Padding(BoxSides<T>),
+    BorderWidth(BoxSides<T>),
+    BorderStyle(BoxSides<bool>),
+    Border(BoxSides<T>, BoxSides<bool>),
+    LineHeight(T),
+}
+
+fn html_span_box_patch(property: &str, value: &str) -> Option<HtmlSpanBoxPatch<CssBoxLength>> {
+    use HtmlSpanBoxPatch as Patch;
+    let side = || match property.split('-').nth(1) {
+        Some("top") => 0,
+        Some("right") => 1,
+        Some("bottom") => 2,
+        Some("left") => 3,
+        _ => unreachable!("matched CSS box side"),
+    };
+    Some(match property {
+        "display" => Patch::Display(match value.trim().to_ascii_lowercase().as_str() {
+            "inline" => HtmlSpanDisplay::Inline,
+            "inline-block" => HtmlSpanDisplay::InlineBlock,
+            _ => HtmlSpanDisplay::Other,
+        }),
+        "margin" => Patch::Margin(BoxSides::shorthand(value, |token| {
+            css_box_length(token, true)
+        })?),
+        "padding" => Patch::Padding(BoxSides::shorthand(value, |token| {
+            css_box_length(token, false)
+        })?),
+        "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
+            Patch::Margin(BoxSides::One(side(), css_box_length(value, true)?))
         }
-        "margin" => {
-            if let Some(values) = css_box_shorthand_px(value, font_size, true) {
-                style.margin.set_shorthand(&values);
-            }
+        "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
+            Patch::Padding(BoxSides::One(side(), css_box_length(value, false)?))
         }
-        "padding" => {
-            if let Some(values) = css_box_shorthand_px(value, font_size, false) {
-                style.padding.set_shorthand(&values);
-            }
-        }
-        "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "padding-top"
-        | "padding-right" | "padding-bottom" | "padding-left" => {
-            let is_margin = property.starts_with("margin-");
-            let allow_negative = is_margin;
-            let Some(length) = css_box_length_px(value, font_size, allow_negative) else {
-                return;
-            };
-            let edges = if is_margin {
-                &mut style.margin
-            } else {
-                &mut style.padding
-            };
-            match property.rsplit('-').next() {
-                Some("top") => edges.top = length,
-                Some("right") => edges.right = length,
-                Some("bottom") => edges.bottom = length,
-                Some("left") => edges.left = length,
-                _ => unreachable!("matched CSS box side"),
-            }
-        }
-        "border" => {
-            let (width, visible) = css_border_shorthand(value, font_size);
-            style.border_width.set_shorthand(&[width]);
-            style.border_visible.fill(visible);
-        }
-        "border-width" => {
-            let values = value
-                .split_ascii_whitespace()
-                .map(|token| css_border_width_px(token, font_size))
-                .collect::<Option<Vec<_>>>();
-            if let Some(values) = values.filter(|values| (1..=4).contains(&values.len())) {
-                style.border_width.set_shorthand(&values);
-            }
-        }
-        "border-style" => {
-            let values = value
-                .split_ascii_whitespace()
-                .map(css_border_style_visible)
-                .collect::<Option<Vec<_>>>();
-            if let Some(values) = values.filter(|values| (1..=4).contains(&values.len())) {
-                let mut expanded = CssBoxEdges::default();
-                expanded.set_shorthand(
-                    &values
-                        .iter()
-                        .map(|visible| f64::from(*visible))
-                        .collect::<Vec<_>>(),
-                );
-                style.border_visible = [
-                    expanded.top != 0.0,
-                    expanded.right != 0.0,
-                    expanded.bottom != 0.0,
-                    expanded.left != 0.0,
-                ];
-            }
-        }
-        "border-top" | "border-right" | "border-bottom" | "border-left" => {
-            let side = match property.as_str() {
-                "border-top" => 0,
-                "border-right" => 1,
-                "border-bottom" => 2,
-                "border-left" => 3,
-                _ => unreachable!("matched CSS border side"),
-            };
-            let (width, visible) = css_border_shorthand(value, font_size);
-            set_border_width_side(&mut style.border_width, side, width);
-            style.border_visible[side] = visible;
-        }
+        "border-width" => Patch::BorderWidth(BoxSides::shorthand(value, css_border_width)?),
+        "border-style" => Patch::BorderStyle(BoxSides::shorthand(value, css_border_style_visible)?),
         "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" => {
-            let Some(width) = css_border_width_px(value, font_size) else {
-                return;
-            };
-            let side = match property.as_str() {
-                "border-top-width" => 0,
-                "border-right-width" => 1,
-                "border-bottom-width" => 2,
-                "border-left-width" => 3,
-                _ => unreachable!("matched CSS border width side"),
-            };
-            set_border_width_side(&mut style.border_width, side, width);
+            Patch::BorderWidth(BoxSides::One(side(), css_border_width(value)?))
         }
         "border-top-style" | "border-right-style" | "border-bottom-style" | "border-left-style" => {
-            let Some(visible) = css_border_style_visible(value) else {
-                return;
-            };
-            let side = match property.as_str() {
-                "border-top-style" => 0,
-                "border-right-style" => 1,
-                "border-bottom-style" => 2,
-                "border-left-style" => 3,
-                _ => unreachable!("matched CSS border style side"),
-            };
-            style.border_visible[side] = visible;
+            Patch::BorderStyle(BoxSides::One(side(), css_border_style_visible(value)?))
+        }
+        "border" => {
+            let (width, visible) = css_border_shorthand(value);
+            Patch::Border(BoxSides::All([width; 4]), BoxSides::All([visible; 4]))
+        }
+        "border-top" | "border-right" | "border-bottom" | "border-left" => {
+            let (width, visible) = css_border_shorthand(value);
+            let side = side();
+            Patch::Border(BoxSides::One(side, width), BoxSides::One(side, visible))
         }
         "line-height" => {
             let value = value.trim().trim_end_matches("!important").trim();
-            let parsed = if let Some(percent) = value.strip_suffix('%') {
-                percent
-                    .trim()
-                    .parse::<f64>()
-                    .ok()
-                    .map(|percent| font_size * percent / 100.0)
+            let length = if let Some(percent) = value.strip_suffix('%') {
+                CssBoxLength::Percent(percent.trim().parse().ok()?)
             } else if let Ok(factor) = value.parse::<f64>() {
-                Some(font_size * factor)
+                CssBoxLength::Em(factor)
             } else {
-                css_box_length_px(value, font_size, false)
+                css_box_length(value, false)?
             };
-            if let Some(line_height) = parsed.filter(|line_height| *line_height > 0.0) {
-                style.line_height = line_height;
+            if length.resolve(1.0)? <= 0.0 {
+                return None;
+            }
+            Patch::LineHeight(length)
+        }
+        _ => return None,
+    })
+}
+
+impl HtmlSpanBoxPatch<CssBoxLength> {
+    fn is_absolute(self) -> bool {
+        let pixels = |value: CssBoxLength| matches!(value, CssBoxLength::Pixels(_)).then_some(());
+        match self {
+            Self::Display(_) | Self::BorderStyle(_) => true,
+            Self::Margin(sides)
+            | Self::Padding(sides)
+            | Self::BorderWidth(sides)
+            | Self::Border(sides, _) => sides.map(pixels).is_some(),
+            Self::LineHeight(length) => pixels(length).is_some(),
+        }
+    }
+
+    fn resolve(self, font_size: f64) -> Option<HtmlSpanBoxPatch<f64>> {
+        use HtmlSpanBoxPatch as Patch;
+        let resolve = |value: CssBoxLength| value.resolve(font_size);
+        Some(match self {
+            Self::Display(value) => Patch::Display(value),
+            Self::Margin(sides) => Patch::Margin(sides.map(resolve)?),
+            Self::Padding(sides) => Patch::Padding(sides.map(resolve)?),
+            Self::BorderWidth(sides) => Patch::BorderWidth(sides.map(resolve)?),
+            Self::BorderStyle(sides) => Patch::BorderStyle(sides),
+            Self::Border(width, visible) => Patch::Border(width.map(resolve)?, visible),
+            Self::LineHeight(length) => {
+                Patch::LineHeight(resolve(length).filter(|height| *height > 0.0)?)
+            }
+        })
+    }
+}
+
+impl HtmlSpanBoxPatch<f64> {
+    fn apply(self, style: &mut HtmlSpanBoxStyle) {
+        fn apply_lengths(target: &mut CssBoxEdges, sides: BoxSides<f64>) {
+            match sides {
+                BoxSides::All(values) => target.set_shorthand(&values),
+                BoxSides::One(side, value) => set_border_width_side(target, side, value),
             }
         }
-        _ => {}
+        fn apply_visibility(target: &mut [bool; 4], sides: BoxSides<bool>) {
+            match sides {
+                BoxSides::All(values) => *target = values,
+                BoxSides::One(side, value) => target[side] = value,
+            }
+        }
+        match self {
+            Self::Display(value) => style.display = value,
+            Self::Margin(sides) => apply_lengths(&mut style.margin, sides),
+            Self::Padding(sides) => apply_lengths(&mut style.padding, sides),
+            Self::BorderWidth(sides) => apply_lengths(&mut style.border_width, sides),
+            Self::BorderStyle(sides) => apply_visibility(&mut style.border_visible, sides),
+            Self::Border(width, visible) => {
+                apply_lengths(&mut style.border_width, width);
+                apply_visibility(&mut style.border_visible, visible);
+            }
+            Self::LineHeight(height) => style.line_height = height,
+        }
     }
 }
 
@@ -1031,7 +1332,12 @@ fn flowchart_html_span_box_style(
                 let Some((property, value, _important)) = parse_style_decl(declaration) else {
                     continue;
                 };
-                apply_html_span_box_decl(&mut style, property, value, font_size);
+                if let Some(patch) =
+                    html_span_box_patch(&property.trim().to_ascii_lowercase(), value)
+                        .and_then(|patch| patch.resolve(font_size))
+                {
+                    patch.apply(&mut style);
+                }
             }
         }
     }
@@ -1096,32 +1402,59 @@ fn apply_html_span_box_metrics(
     label_type: &str,
     box_style: HtmlSpanBoxStyle,
 ) {
-    let has_block_child = if label_type == "markdown" {
+    apply_html_box_metrics(
+        metrics,
+        box_style,
+        html_span_has_block_child(raw_label, label_type),
+    );
+}
+
+fn html_span_has_block_child(raw_label: &str, label_type: &str) -> bool {
+    if label_type == "markdown" {
         text::mermaid_markdown_wants_paragraph_wrap(raw_label)
     } else {
         // Mermaid's `nonMarkdownToHTML()` wraps every non-empty label in `<p>...</p>`.
         true
-    };
+    }
+}
+
+fn apply_html_box_metrics(
+    metrics: &mut TextMetrics,
+    box_style: HtmlSpanBoxStyle,
+    has_block_child: bool,
+) {
+    fn add_finite(size: &mut f64, delta: f64) -> bool {
+        let sum = *size + delta;
+        if sum.is_finite() {
+            *size = sum.max(0.0);
+            true
+        } else {
+            false
+        }
+    }
     let border = box_style.visible_border_width();
     let horizontal =
         box_style.margin.horizontal() + box_style.padding.horizontal() + border.horizontal();
     let vertical = box_style.margin.vertical() + box_style.padding.vertical() + border.vertical();
 
     match box_style.display {
-        HtmlSpanDisplay::Inline if has_block_child && horizontal.abs() > f64::EPSILON => {
+        HtmlSpanDisplay::Inline
+            if has_block_child && horizontal.is_finite() && horizontal.abs() > f64::EPSILON =>
+        {
             // An inline span containing a block `<p>` is split into an inline fragment before the
             // block, the block itself, and a fragment after it. Horizontal box edges give both
             // otherwise-empty fragments inline advance, so each occupies one inherited line box.
             metrics.width = metrics.width.max(horizontal.abs());
-            metrics.height += 2.0 * box_style.line_height;
-            metrics.line_count += 2;
+            if add_finite(&mut metrics.height, 2.0 * box_style.line_height) {
+                metrics.line_count = metrics.line_count.saturating_add(2);
+            }
         }
         HtmlSpanDisplay::Inline => {
-            metrics.width = (metrics.width + horizontal).max(0.0);
+            add_finite(&mut metrics.width, horizontal);
         }
         HtmlSpanDisplay::InlineBlock => {
-            metrics.width = (metrics.width + horizontal).max(0.0);
-            metrics.height = (metrics.height + vertical).max(0.0);
+            add_finite(&mut metrics.width, horizontal);
+            add_finite(&mut metrics.height, vertical);
         }
         HtmlSpanDisplay::Other => {}
     }
@@ -1130,6 +1463,164 @@ fn apply_html_span_box_metrics(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use merman_render_core::resources::{
+        OperationWorkMeter, RenderResourcePolicy, ResourceLimitId,
+    };
+
+    #[test]
+    fn mermaid_style_split_preserves_value_commas_and_property_boundaries() {
+        let content = format!(r#"content:"{}""#, ",".repeat(65_536));
+        let source =
+            format!(" fill:rgb(1, 2, 3), {content}, \u{2003}font-family : 'A,B', ,stroke:red, ");
+        assert_eq!(
+            flowchart_split_mermaid_style_decls(&source).collect::<Vec<_>>(),
+            [
+                "fill:rgb(1, 2, 3)",
+                &content,
+                "font-family : 'A,B',",
+                "stroke:red,"
+            ]
+        );
+    }
+
+    #[test]
+    fn html_class_box_metrics_ignore_nonfinite_edges_and_line_boxes() {
+        let base = TextStyle {
+            font_size: 16.0,
+            ..TextStyle::default()
+        };
+        for (declarations, initial_width, expected_width, expected_height, expected_lines) in [
+            (
+                "display:inline-block,padding-left:8px,padding-left:1e308em",
+                10.0,
+                18.0,
+                20.0,
+                1,
+            ),
+            (
+                "display:inline-block,padding-left:8px,padding:2px,padding-left:1e308em",
+                10.0,
+                14.0,
+                24.0,
+                1,
+            ),
+            ("padding:2px,line-height:1e308", 10.0, 10.0, 68.0, 3),
+            ("padding:2px,line-height:Infinity", 10.0, 10.0, 68.0, 3),
+            ("padding:2px,line-height:1e308%", 10.0, 10.0, 68.0, 3),
+            ("padding:2px,line-height:1e308px", 10.0, 10.0, 20.0, 1),
+            (
+                "display:inline-block,padding:1e308px,margin:1e308px",
+                10.0,
+                10.0,
+                20.0,
+                1,
+            ),
+            (
+                "display:inline-block,padding-left:1e308px",
+                1e308,
+                1e308,
+                20.0,
+                1,
+            ),
+        ] {
+            let classes = IndexMap::from([("default".to_owned(), vec![declarations.to_owned()])]);
+            let initial = TextMetrics {
+                width: initial_width,
+                height: 20.0,
+                line_count: 1,
+            };
+            let mut metrics = initial;
+            flowchart_apply_html_node_class_box_metrics(
+                &mut metrics,
+                "label",
+                "text",
+                &base,
+                &classes,
+                &[],
+            );
+            assert_eq!(
+                (metrics.width, metrics.height, metrics.line_count),
+                (expected_width, expected_height, expected_lines),
+                "{declarations}"
+            );
+
+            let mut cached = initial;
+            FlowchartLayoutClassStyles::default()
+                .apply_box_metrics(
+                    &classes,
+                    &[],
+                    ("label", "text", base.font_size),
+                    &mut cached,
+                    |_| Ok(()),
+                )
+                .unwrap();
+            assert_eq!(
+                (cached.width, cached.height, cached.line_count),
+                (expected_width, expected_height, expected_lines),
+                "{declarations}"
+            );
+        }
+    }
+
+    #[test]
+    fn layout_class_facts_are_metered_once_for_hundreds_of_labels() {
+        let mut declarations = (0..4_000)
+            .map(|index| format!("--custom-{index}:1"))
+            .collect::<Vec<_>>();
+        declarations
+            .extend(["font-size:20px,width:80px,padding:0.5em,display:inline-block".to_owned()]);
+        let classes = IndexMap::from([("default".to_owned(), declarations)]);
+        let policy = RenderResourcePolicy::interactive();
+        let run = |meter: &OperationWorkMeter| -> merman_render_core::Result<()> {
+            let mut cache = FlowchartLayoutClassStyles::default();
+            let base = TextStyle::default();
+            for index in 0..512 {
+                let node_styles = [format!("color:#{index:06x}")];
+                let charge = |units| meter.charge(units).map_err(Into::into);
+                let cascade = cache.prepare(&classes, &[], &node_styles, true, charge)?;
+                let (style, size) = cascade.resolve(&base, |_| {}, charge)?;
+                assert_eq!(style.font_size, 20.0);
+                assert_eq!(size, [Some(80.0), None]);
+                let mut metrics = TextMetrics {
+                    width: 20.0,
+                    height: 20.0,
+                    line_count: 1,
+                };
+                cache.apply_box_metrics(
+                    &classes,
+                    &[],
+                    ("label", "text", style.font_size),
+                    &mut metrics,
+                    charge,
+                )?;
+                assert_eq!((metrics.width, metrics.height), (40.0, 40.0));
+            }
+            Ok(())
+        };
+        let meter = OperationWorkMeter::new(
+            policy
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 22_000)
+                .unwrap(),
+        );
+        run(&meter).unwrap();
+
+        let tight = OperationWorkMeter::new(
+            policy
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 100)
+                .unwrap(),
+        );
+        assert!(matches!(
+            run(&tight),
+            Err(merman_render_core::Error::ResourceLimitExceeded(_))
+        ));
+
+        let cancelled = OperationWorkMeter::new(policy);
+        cancelled.control().cancel_after_checkpoints(100);
+        assert!(matches!(
+            run(&cancelled),
+            Err(merman_render_core::Error::Cancelled(_))
+        ));
+    }
 
     #[test]
     fn html_class_box_styles_follow_stylesheet_order() {

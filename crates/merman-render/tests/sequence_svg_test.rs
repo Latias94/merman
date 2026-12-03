@@ -4057,6 +4057,140 @@ fn sequence_zed_59651_nested_frame_headers_follow_the_preceding_note() {
 }
 
 #[test]
+fn sequence_nested_control_envelopes_match_parity_svg_baseline() {
+    use sha2::{Digest, Sha256};
+
+    let body = "\
+sequenceDiagram
+participant A
+participant B
+loop Outer
+  alt First
+    opt Optional
+      rect rgb(233,234,235)
+        A->>+B: Start
+        Note left of A: Left extent
+        rect rgb(224,225,226)
+          B->>B: Self signal
+          B-->>-A: Reply
+        end
+      end
+    end
+  else Alternate
+    par Parallel
+      critical Primary
+        A->>B: Primary signal
+      option Recovery
+        break Early exit
+          Note right of B: Right extent
+          B->>A: Exit
+        end
+      end
+    and Concurrent
+      B-->>A: Complete
+    end
+  end
+end
+";
+    let baselines = [
+        (
+            "10",
+            "fbcfb0e3d797f0b0be14edcefd8c1b3ba1d6db3f6e8d1a7a41c762c24593fd18",
+            [
+                ("Optional", "-120", "385", "174", "496", &[][..]),
+                ("Early exit", "64", "460", "732", "872", &[][..]),
+                ("Primary", "-9", "470", "596", "882", &["692"][..]),
+                ("Parallel", "44", "480", "551", "983", &["897"][..]),
+                ("First", "-130", "490", "129", "993", &["511"][..]),
+                ("Outer", "-140", "500", "84", "1003", &[][..]),
+            ],
+        ),
+        (
+            "7.3",
+            "0983762bc5d490b9c0304d1a8708174430c70af40b05327b54c7e40521ceedbe",
+            [
+                (
+                    "Optional",
+                    "-114.6",
+                    "376.9",
+                    "160.5",
+                    "450.1000000000001",
+                    &[][..],
+                ),
+                ("Early exit", "66.7", "457.3", "659.1", "788.3", &[][..]),
+                (
+                    "Primary",
+                    "-9",
+                    "464.6",
+                    "536.6",
+                    "795.5999999999999",
+                    &["624.5"][..],
+                ),
+                (
+                    "Parallel",
+                    "52.1",
+                    "471.9",
+                    "497",
+                    "885.7999999999998",
+                    &["807.8999999999999"][..],
+                ),
+                (
+                    "First",
+                    "-121.9",
+                    "479.20000000000005",
+                    "120.89999999999999",
+                    "893.0999999999998",
+                    &["462.4000000000001"][..],
+                ),
+                (
+                    "Outer",
+                    "-129.2",
+                    "486.50000000000006",
+                    "81.3",
+                    "900.3999999999997",
+                    &[][..],
+                ),
+            ],
+        ),
+    ];
+    for (margin, digest, frames) in baselines {
+        let source = format!("---\nconfig:\n  sequence:\n    boxMargin: {margin}\n---\n{body}");
+        let svg = render_sequence_svg_from_text(&source);
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let blocks: Vec<_> = document
+            .descendants()
+            .filter(|node| node.attribute("data-et") == Some("control-structure"))
+            .collect();
+        assert_eq!(blocks.len(), frames.len());
+        for (block, (label, left, right, top, bottom, divider_ys)) in blocks.into_iter().zip(frames)
+        {
+            assert!(
+                block
+                    .descendants()
+                    .filter(roxmltree::Node::is_text)
+                    .any(|text| text.text() == Some(&format!("[{label}]")))
+            );
+            let lines: Vec<_> = block
+                .children()
+                .filter(|line| {
+                    line.has_tag_name("line") && line.attribute("class") == Some("loopLine")
+                })
+                .map(|line| ["x1", "y1", "x2", "y2"].map(|name| line.attribute(name).unwrap()))
+                .collect();
+            let mut expected = vec![
+                [left, top, right, top],
+                [right, top, right, bottom],
+                [left, bottom, right, bottom],
+                [left, top, left, bottom],
+            ];
+            expected.extend(divider_ys.iter().map(|&y| [left, y, right, y]));
+            assert_eq!(lines, expected, "{label} with boxMargin {margin}");
+        }
+        assert_eq!(merman_model::hex_lower(&Sha256::digest(svg)), digest);
+    }
+}
+
+#[test]
 fn sequence_issue_86_nested_loop_and_alt_frames_follow_nested_depth() {
     let svg = render_sequence_svg_from_text(
         r#"sequenceDiagram

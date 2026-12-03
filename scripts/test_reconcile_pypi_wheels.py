@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from email.message import Message
 import hashlib
 import io
 import json
@@ -11,6 +12,8 @@ import tempfile
 import unittest
 from zipfile import ZipFile, ZIP_DEFLATED
 from unittest import mock
+import urllib.request
+import urllib.response
 
 from scripts import reconcile_pypi_wheels as reconcile
 
@@ -33,17 +36,7 @@ class PyPIWheelReconciliationTests(unittest.TestCase):
         )
 
     def response(self, payload: dict):
-        class Response:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_args):
-                return False
-
-            def read(self):
-                return json.dumps(payload).encode()
-
-        return Response()
+        return io.BytesIO(json.dumps(payload).encode())
 
     def test_missing_project_is_safe_to_upload(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -151,6 +144,88 @@ class PyPIWheelReconciliationTests(unittest.TestCase):
                     ]
                 )
         self.assertEqual(status, 3)
+
+    def test_require_https_url_rejects_insecure_schemes_and_credentials(self) -> None:
+        for bad_url in (
+            "file:///etc/passwd",
+            "http://pypi.org/pypi/merman/json",
+            "ftp://pypi.org/pypi/merman/json",
+            "https://user:pass@pypi.org/pypi/merman/json",
+            "https://@pypi.org/pypi/merman/json",
+            "https:///pypi/merman/json",
+            "https://pypi.org/pypi/merman/json\r\nX-Test: 1",
+        ):
+            with self.subTest(url=bad_url):
+                with self.assertRaisesRegex(reconcile.PyPIReconciliationError, "HTTPS"):
+                    reconcile._require_https_url(bad_url, label="PyPI URL")
+
+    def test_rejects_non_https_redirect_before_fetching_target(self) -> None:
+        for bad_location in (
+            "http://evil.example/pypi/merman/json",
+            "file:///etc/passwd",
+            "ftp://evil.example/pypi/merman/json",
+            "https://user:pass@pypi.org/pypi/merman/json",
+            "https://[invalid",
+        ):
+            with self.subTest(location=bad_location):
+                seen_urls: list[str] = []
+                bodies: list[io.BytesIO] = []
+
+                class FakeHttpsHandler(urllib.request.HTTPSHandler):
+                    def https_open(self, req):
+                        seen_urls.append(req.full_url)
+                        headers = Message()
+                        headers["Location"] = bad_location
+                        body = io.BytesIO(b"")
+                        bodies.append(body)
+                        response = urllib.response.addinfourl(
+                            body, headers, req.full_url, code=302
+                        )
+                        response.msg = "Found"
+                        return response
+
+                class FailDisallowedSchemeHandler(
+                    urllib.request.HTTPHandler,
+                    urllib.request.FileHandler,
+                    urllib.request.FTPHandler,
+                ):
+                    def http_open(self, req):
+                        raise AssertionError(f"unexpected HTTP fetch: {req.full_url}")
+
+                    def file_open(self, req):
+                        raise AssertionError(f"unexpected file fetch: {req.full_url}")
+
+                    def ftp_open(self, req):
+                        raise AssertionError(f"unexpected FTP fetch: {req.full_url}")
+
+                opener = urllib.request.build_opener(
+                    FakeHttpsHandler(),
+                    FailDisallowedSchemeHandler(),
+                    reconcile._HttpsRedirectHandler(),
+                )
+                with self.assertRaisesRegex(reconcile.PyPIReconciliationError, "HTTPS|valid URL"):
+                    reconcile.fetch_release("merman", opener=opener.open)
+                self.assertEqual(seen_urls, ["https://pypi.org/pypi/merman/json"])
+                self.assertTrue(bodies and bodies[0].closed)
+
+    def test_rejects_oversized_json_metadata_response(self) -> None:
+        oversized = io.BytesIO(json.dumps({"releases": {}, "pad": "x" * 256}).encode())
+        with mock.patch.object(reconcile, "MAX_JSON_BYTES", 64):
+            with self.assertRaisesRegex(reconcile.PyPIReconciliationError, "size limit"):
+                reconcile.fetch_release(
+                    "merman",
+                    opener=lambda *_args, **_kwargs: oversized,
+                )
+
+    def test_rejects_non_positive_json_size_limits(self) -> None:
+        for bad_limit in (0, -1, -2):
+            with self.subTest(max_json_bytes=bad_limit):
+                with self.assertRaisesRegex(reconcile.PyPIReconciliationError, "positive integer"):
+                    reconcile.fetch_release(
+                        "merman",
+                        opener=lambda *_args, **_kwargs: self.response({"releases": {}}),
+                        max_json_bytes=bad_limit,
+                    )
 
 
 if __name__ == "__main__":

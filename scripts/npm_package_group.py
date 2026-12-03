@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Protocol
 from urllib.parse import unquote, urlsplit
 
@@ -25,6 +25,14 @@ NPMJS_REGISTRY_URL = "https://registry.npmjs.org"
 DEFAULT_REGISTRY_OBSERVATION_ATTEMPTS = 12
 DEFAULT_REGISTRY_OBSERVATION_DELAY_SECONDS = 5.0
 REGISTRY_OBSERVATION_SECONDS = 300.0
+WINDOWS_RESERVED_DEVICES = frozenset({
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+})
 
 
 def npm_executable(*, os_name: str | None = None) -> str:
@@ -141,6 +149,10 @@ class NpmCli:
         return observed
 
     def publish(self, tarball: Path, tag: str) -> None:
+        if str(tarball).startswith("-"):
+            raise PackageGroupError(f"tarball path must not start with '-': {tarball}")
+        if tarball.is_symlink() or (hasattr(tarball, "is_junction") and tarball.is_junction()):
+            raise PackageGroupError(f"tarball must not be a symlink: {tarball}")
         self._run(
             "publish",
             str(tarball),
@@ -177,6 +189,50 @@ class DryRunNpmClient:
         self.tags[(record["name"], tag)] = self.manifest["version"]
 
 
+def validate_tarball_name(value: object, *, owner: str = "tarball") -> str:
+    if (
+        not isinstance(value, str)
+        or not value
+        or value in {".", ".."}
+        or value.startswith((".", "-"))
+        or not value.endswith(".tgz")
+        or any(character in value for character in '/\\:<>|"?*')
+        or any(ord(character) < 32 or ord(character) == 127 for character in value)
+        or value.split(".", 1)[0].upper() in WINDOWS_RESERVED_DEVICES
+        or Path(value).name != value
+        or PurePosixPath(value).name != value
+        or PureWindowsPath(value).name != value
+    ):
+        raise PackageGroupError(f"{owner} must be a simple .tgz filename, found {value!r}")
+    return value
+
+
+def resolve_tarball_path(
+    artifact_dir: Path,
+    tarball: object,
+    *,
+    owner: str = "tarball",
+    require_file: bool = False,
+) -> Path:
+    name = validate_tarball_name(tarball, owner=owner)
+    candidate = artifact_dir / name
+    if candidate.is_symlink() or (hasattr(candidate, "is_junction") and candidate.is_junction()):
+        raise PackageGroupError(f"{owner} must not be a symlink: {candidate}")
+    try:
+        root = artifact_dir.resolve()
+        resolved = candidate.resolve()
+    except OSError as exc:
+        raise PackageGroupError(f"cannot resolve {owner} {candidate}: {exc}") from exc
+    if resolved.parent != root or resolved.name != name:
+        raise PackageGroupError(f"{owner} resolves outside artifact directory: {candidate}")
+    if require_file:
+        if not candidate.is_file():
+            raise PackageGroupError(f"missing package tarball {candidate}")
+    elif candidate.exists() and not candidate.is_file():
+        raise PackageGroupError(f"{owner} must be a regular file: {candidate}")
+    return candidate
+
+
 def validate_registry_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
     version = manifest.get("version")
     target_tag = manifest.get("target_dist_tag")
@@ -199,8 +255,7 @@ def validate_registry_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
         integrity = record.get("integrity")
         if not isinstance(name, str) or not name.startswith("@") or "/" not in name:
             raise PackageGroupError(f"{owner}.name must be a scoped npm package")
-        if not isinstance(tarball, str) or PurePosixPath(tarball).name != tarball:
-            raise PackageGroupError(f"{owner}.tarball must be a file name")
+        tarball = validate_tarball_name(tarball, owner=f"{owner}.tarball")
         if not isinstance(integrity, str) or not INTEGRITY_RE.fullmatch(integrity):
             raise PackageGroupError(f"{owner}.integrity must be an npm sha512 integrity")
         if name in names:
@@ -290,8 +345,9 @@ def publish_rejection_status(
     exact package endpoint before allowing recovery from a retained diagnostic.
     """
 
+    tarball_path = resolve_tarball_path(artifact_dir, record["tarball"])
     command = (
-        f"npm publish {artifact_dir / record['tarball']} --ignore-scripts "
+        f"npm publish {tarball_path} --ignore-scripts "
         f"--access public --tag {target_tag}"
     )
     commands = [command + " --fetch-retries=0 failed: "]
@@ -362,6 +418,8 @@ def reconcile_group(
             # An older surviving report cannot rule out an upload in a missing attempt.
             observe_only = True
     manifest = validate_registry_manifest(manifest)
+    for record in manifest["packages"]:
+        resolve_tarball_path(artifact_dir, record["tarball"], owner=f"{record['name']} tarball")
     version = manifest["version"]
     target_tag = manifest["target_dist_tag"]
     identity = hashlib.sha256(
@@ -505,11 +563,16 @@ def reconcile_group(
 
     for record in missing:
         name = record["name"]
+        tarball_path = resolve_tarball_path(
+            artifact_dir,
+            record["tarball"],
+            owner=f"{name} tarball",
+        )
         publish_error: PackageGroupError | None = None
         states[name] = "upload_started"
         persist()
         try:
-            client.publish(artifact_dir / record["tarball"], target_tag)
+            client.publish(tarball_path, target_tag)
             states[name] = "accepted_pending_visibility"
             report["published"].append(name)
         except PackageGroupError as exc:
@@ -558,6 +621,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--registry", default=NPMJS_REGISTRY_URL)
     args = parser.parse_args(argv)
     try:
+        if args.tarball.is_symlink() or not args.tarball.is_file():
+            raise PackageGroupError(f"tarball must be a regular file: {args.tarball}")
         integrity = "sha512-" + base64.b64encode(hashlib.sha512(args.tarball.read_bytes()).digest()).decode()
         record = {"name": args.package, "tarball": args.tarball.name, "integrity": integrity}
         validate_registry_manifest({"version": args.version, "target_dist_tag": args.tag, "packages": [record]})

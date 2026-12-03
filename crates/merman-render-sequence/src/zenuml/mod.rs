@@ -12,6 +12,7 @@ use merman_model::families::zenuml::{
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
     Bounds, Error, Result, config,
+    resources::OperationWorkMeter,
     text::{TextMeasurer, TextStyle},
 };
 use merman_theme_contract::v2::{Color, FamilyTheme};
@@ -427,6 +428,7 @@ pub fn prepare_zenuml_diagram(
     native_theme: Option<&FamilyTheme>,
     background: Option<Color>,
     measurer: &dyn TextMeasurer,
+    work_meter: &OperationWorkMeter,
 ) -> Result<(ZenumlDiagramLayout, ZenumlSourceStyle)> {
     let mut style = if let Some(native) = native_theme {
         ZenumlSourceStyle::for_native(native, background)
@@ -438,7 +440,7 @@ pub fn prepare_zenuml_diagram(
             style
         }
     };
-    let mut layout = layout_zenuml_diagram_typed(model, &style.typography, measurer)?;
+    let mut layout = layout_zenuml_diagram_typed(model, &style.typography, measurer, work_meter)?;
     if let Some(native) = style.native.as_mut() {
         if let Some(title) = resolve_zenuml_title(model, diagram_title) {
             let title = resolve_zenuml_emojis_in_text(title);
@@ -456,12 +458,14 @@ fn layout_zenuml_diagram_typed(
     model: &ZenumlDiagramModel,
     typography: &ZenumlTypography,
     measurer: &dyn TextMeasurer,
+    work_meter: &OperationWorkMeter,
 ) -> Result<ZenumlDiagramLayout> {
     let participant_style = typography.style(16.0);
     let stereotype_style = typography.style(16.0);
     let message_geometry_style = typography.message_style();
     let fragment_label_style = typography.style(14.0);
 
+    work_meter.charge(model.participants.len())?;
     let mut participants = Vec::with_capacity(model.participants.len());
     let mut internal_widths = Vec::with_capacity(model.participants.len());
     for participant in &model.participants {
@@ -533,7 +537,8 @@ fn layout_zenuml_diagram_typed(
         measurer,
         typography,
         &message_geometry_style,
-    );
+        work_meter,
+    )?;
     let positions: HashMap<String, f64> = participants
         .iter()
         .map(|participant| (participant.name.clone(), participant.x))
@@ -598,7 +603,8 @@ fn layout_zenuml_diagram_typed(
             measurer,
             typography,
             &message_geometry_style,
-        ))
+            work_meter,
+        )?)
     .max(FRAGMENT_MIN_WIDTH);
     for message in &builder.messages {
         let label_width = measurer
@@ -897,38 +903,75 @@ fn finite_layout_geometry(layout: &ZenumlDiagramLayout) -> bool {
             .all(|group| finite(&[group.x, group.y, group.width, group.height]))
 }
 
+struct ParticipantShifts {
+    tree: Vec<f64>,
+}
+
+impl ParticipantShifts {
+    fn new(participant_count: usize) -> Self {
+        Self {
+            tree: vec![0.0; participant_count + 1],
+        }
+    }
+
+    fn prefix_shift(&self, position: usize) -> f64 {
+        if position == 0 {
+            return 0.0;
+        }
+        self.prefix_shift(position & (position - 1)) + self.tree[position]
+    }
+
+    fn add_suffix(&mut self, mut position: usize, delta: f64) {
+        while position < self.tree.len() {
+            self.tree[position] += delta;
+            position += 1 << position.trailing_zeros();
+        }
+    }
+
+    fn apply(mut self, participants: &mut [ZenumlParticipantLayout]) {
+        for (index, participant) in participants.iter_mut().enumerate() {
+            let position = index + 1;
+            self.tree[position] += self.tree[position & (position - 1)];
+            participant.x += self.tree[position];
+        }
+    }
+}
+
 fn apply_message_width_constraints(
     model: &ZenumlDiagramModel,
     participants: &mut [ZenumlParticipantLayout],
     measurer: &dyn TextMeasurer,
     typography: &ZenumlTypography,
     message_geometry_style: &TextStyle,
-) {
-    let index: HashMap<String, usize> = participants
+    work_meter: &OperationWorkMeter,
+) -> Result<()> {
+    let index: HashMap<&str, usize> = participants
         .iter()
         .enumerate()
-        .map(|(index, participant)| (participant.name.clone(), index))
+        .map(|(index, participant)| (participant.name.as_str(), index))
         .collect();
-    let mut constraints = Vec::new();
-    collect_message_constraints(&model.statements, &mut constraints);
-    for MessageConstraint {
-        from,
-        to,
-        label,
-        comment,
-    } in constraints
-    {
+    let mut shifts = ParticipantShifts::new(participants.len());
+    visit_message_constraints(&model.statements, work_meter, &mut |constraint| {
+        let MessageConstraint {
+            from,
+            to,
+            label,
+            comment,
+        } = constraint;
         let (Some(&from_index), Some(&to_index)) = (index.get(from), index.get(to)) else {
-            continue;
+            return Ok(());
         };
         if from_index == to_index {
-            continue;
+            return Ok(());
         }
         let (left, right) = if from_index < to_index {
             (from_index, to_index)
         } else {
             (to_index, from_index)
         };
+        let left_position = left + 1;
+        let right_position = right + 1;
+        work_meter.charge((left_position.count_ones() + right_position.count_ones()) as usize)?;
         let required = measurer
             .measure(
                 label,
@@ -937,14 +980,17 @@ fn apply_message_width_constraints(
             .width
             + ARROW_HEAD_WIDTH
             + OCCURRENCE_WIDTH;
-        let actual = participants[right].x - participants[left].x;
+        let right_x = participants[right].x + shifts.prefix_shift(right_position);
+        let left_x = participants[left].x + shifts.prefix_shift(left_position);
+        let actual = right_x - left_x;
         if required > actual {
-            let delta = required - actual;
-            for participant in &mut participants[right..] {
-                participant.x += delta;
-            }
+            work_meter.charge(shifts.tree.len().ilog2() as usize + 1)?;
+            shifts.add_suffix(right_position, required - actual);
         }
-    }
+        Ok(())
+    })?;
+    shifts.apply(participants);
+    Ok(())
 }
 
 struct MessageConstraint<'a> {
@@ -954,11 +1000,13 @@ struct MessageConstraint<'a> {
     comment: Option<&'a str>,
 }
 
-fn collect_message_constraints<'a>(
-    statements: &'a [ZenumlStatement],
-    out: &mut Vec<MessageConstraint<'a>>,
-) {
+fn visit_message_constraints(
+    statements: &[ZenumlStatement],
+    work_meter: &OperationWorkMeter,
+    visit: &mut impl FnMut(MessageConstraint<'_>) -> Result<()>,
+) -> Result<()> {
     for statement in statements {
+        work_meter.charge(1)?;
         match &statement.kind {
             ZenumlStatementKind::Message {
                 resolved_from,
@@ -973,13 +1021,13 @@ fn collect_message_constraints<'a>(
                     resolved_from.as_deref(),
                     resolved_to.as_deref(),
                 );
-                out.push(MessageConstraint {
+                visit(MessageConstraint {
                     from,
                     to,
                     label,
                     comment: statement.comment.as_deref(),
-                });
-                collect_message_constraints(body, out);
+                })?;
+                visit_message_constraints(body, work_meter, visit)?;
             }
             ZenumlStatementKind::Creation {
                 resolved_from,
@@ -989,33 +1037,35 @@ fn collect_message_constraints<'a>(
                 ..
             } => {
                 let from = resolved_from.as_deref().unwrap_or(DEFAULT_STARTER);
-                out.push(MessageConstraint {
+                visit(MessageConstraint {
                     from,
                     to: resolved_to,
                     label,
                     comment: statement.comment.as_deref(),
-                });
-                collect_message_constraints(body, out);
+                })?;
+                visit_message_constraints(body, work_meter, visit)?;
             }
             ZenumlStatementKind::Return {
                 resolved_from,
                 resolved_to,
                 label,
                 ..
-            } => out.push(MessageConstraint {
+            } => visit(MessageConstraint {
                 from: resolved_from.as_deref().unwrap_or(DEFAULT_STARTER),
                 to: resolved_to.as_deref().unwrap_or(DEFAULT_STARTER),
                 label,
                 comment: None,
-            }),
+            })?,
             ZenumlStatementKind::Fragment { sections, .. } => {
                 for section in sections {
-                    collect_message_constraints(&section.statements, out);
+                    work_meter.charge(1)?;
+                    visit_message_constraints(&section.statements, work_meter, visit)?;
                 }
             }
             ZenumlStatementKind::Reference { .. } | ZenumlStatementKind::Divider { .. } => {}
         }
     }
+    Ok(())
 }
 
 fn message_render_endpoints<'a>(
@@ -1149,39 +1199,37 @@ fn self_message_extra_width(
     measurer: &dyn TextMeasurer,
     typography: &ZenumlTypography,
     message_geometry_style: &TextStyle,
-) -> f64 {
+    work_meter: &OperationWorkMeter,
+) -> Result<f64> {
     let Some((right_name, right_position)) = positions
         .iter()
         .max_by(|left, right| left.1.total_cmp(right.1))
     else {
-        return 0.0;
+        return Ok(0.0);
     };
     let right_half = half_widths.get(right_name).copied().unwrap_or_default();
-    let mut constraints = Vec::new();
-    collect_message_constraints(&model.statements, &mut constraints);
-    constraints
-        .into_iter()
-        .filter(|constraint| constraint.from == constraint.to)
-        .filter_map(
-            |MessageConstraint {
-                 from,
-                 label,
-                 comment,
-                 ..
-             }| {
-                positions.get(from).map(|from_position| {
-                    measurer
-                        .measure(
-                            label,
-                            &typography.statement_message_style(message_geometry_style, comment),
-                        )
-                        .width
-                        - (right_position - from_position)
-                        - right_half
-                })
-            },
-        )
-        .fold(0.0, f64::max)
+    let mut extra: f64 = 0.0;
+    visit_message_constraints(&model.statements, work_meter, &mut |constraint| {
+        let MessageConstraint {
+            from,
+            to,
+            label,
+            comment,
+        } = constraint;
+        if from == to
+            && let Some(from_position) = positions.get(from)
+        {
+            let width = measurer
+                .measure(
+                    label,
+                    &typography.statement_message_style(message_geometry_style, comment),
+                )
+                .width;
+            extra = extra.max(width - (right_position - from_position) - right_half);
+        }
+        Ok(())
+    })?;
+    Ok(extra)
 }
 
 struct VerticalLayoutBuilder<'a> {
@@ -2476,7 +2524,12 @@ mod tests {
     use super::*;
     use merman_core::{MermaidEngine, ParseOptions};
     use merman_model::presentation::RenderSemanticModel;
+    use merman_render_core::resources::{RenderResourcePolicy, ResourceLimitId};
     use merman_render_core::text::DeterministicTextMeasurer;
+
+    fn test_meter() -> OperationWorkMeter {
+        OperationWorkMeter::new(RenderResourcePolicy::interactive())
+    }
 
     #[test]
     fn presentation_typography_measures_selected_fonts_and_preserves_vertical_clearance() {
@@ -2511,6 +2564,7 @@ mod tests {
                 model,
                 &ZenumlSourceStyle::new(&config).typography,
                 &measurer,
+                &test_meter(),
             )
             .unwrap();
             let typography = ZenumlSourceStyle::new(&config).typography;
@@ -2614,6 +2668,7 @@ mod tests {
             Some(theme.family("zenuml")),
             None,
             &measurer,
+            &test_meter(),
         )
         .unwrap();
         let measurements = measurer.0.lock().unwrap();
@@ -2655,6 +2710,7 @@ mod tests {
             model,
             &ZenumlSourceStyle::new(&config).typography,
             &DeterministicTextMeasurer::default(),
+            &test_meter(),
         )
         .expect_err("finite font size must not produce non-finite SVG geometry");
         assert!(
@@ -2663,6 +2719,14 @@ mod tests {
     }
 
     fn layout(source: &str) -> ZenumlDiagramLayout {
+        layout_with(source, &DeterministicTextMeasurer::default(), &test_meter()).unwrap()
+    }
+
+    fn layout_with(
+        source: &str,
+        measurer: &dyn TextMeasurer,
+        meter: &OperationWorkMeter,
+    ) -> Result<ZenumlDiagramLayout> {
         let parsed = MermaidEngine::new()
             .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
             .unwrap()
@@ -2671,12 +2735,219 @@ mod tests {
         let RenderSemanticModel::Zenuml(model) = parsed.model() else {
             panic!("expected ZenUML model");
         };
-        layout_zenuml_diagram_typed(
-            model,
-            &ZenumlTypography::default(),
-            &DeterministicTextMeasurer::default(),
+        layout_zenuml_diagram_typed(model, &ZenumlTypography::default(), measurer, meter)
+    }
+
+    struct IntegerWidthMeasurer;
+
+    impl TextMeasurer for IntegerWidthMeasurer {
+        fn measure(&self, text: &str, style: &TextStyle) -> merman_render_core::text::TextMetrics {
+            let mut metrics = DeterministicTextMeasurer::default().measure(text, style);
+            metrics.width = (text.len() * 4) as f64;
+            metrics
+        }
+    }
+
+    #[test]
+    fn wide_messages_keep_exact_ordered_suffix_constraint_positions() {
+        use std::fmt::Write as _;
+
+        let mut source = "zenuml\nP0\nP1\nP2\nP3\nP4\nP5\n".to_owned();
+        let mut expected = [50.0_f64, 150.0, 250.0, 350.0, 450.0, 550.0];
+        for (from, to, length) in [
+            (1, 3, 70),
+            (5, 0, 150),
+            (1, 2, 40),
+            (3, 4, 50),
+            (0, 3, 130),
+            (2, 5, 45),
+            (2, 2, 80),
+        ] {
+            writeln!(source, "P{from}->P{to}: {}", "m".repeat(length)).unwrap();
+            let (left, right) = (from.min(to), from.max(to));
+            if left != right {
+                let shift =
+                    (4.0 * length as f64 + 25.0 - (expected[right] - expected[left])).max(0.0);
+                for position in &mut expected[right..] {
+                    *position += shift;
+                }
+            }
+        }
+        let layout = layout_with(&source, &IntegerWidthMeasurer, &test_meter()).unwrap();
+        assert_eq!(
+            layout
+                .participants
+                .iter()
+                .map(|participant| participant.x)
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+
+    #[test]
+    fn adjacent_wide_messages_charge_logarithmic_work_and_enforce_the_shared_budget() {
+        use std::fmt::Write as _;
+
+        const PARTICIPANT_COUNT: usize = 600;
+        const REQUIRED_SPACING: f64 = 185.0;
+        let mut source = "zenuml\n".to_owned();
+        for index in 0..PARTICIPANT_COUNT {
+            writeln!(source, "P{index}").unwrap();
+        }
+        let label = "m".repeat(40);
+        for index in 1..PARTICIPANT_COUNT {
+            writeln!(source, "P{}->P{index}: {label}", index - 1).unwrap();
+        }
+        let meter = test_meter();
+        let layout = layout_with(&source, &IntegerWidthMeasurer, &meter).unwrap();
+        assert_eq!(layout.participants.len(), PARTICIPANT_COUNT);
+        assert_eq!(
+            layout.participants.last().unwrap().x,
+            50.0 + (PARTICIPANT_COUNT - 1) as f64 * REQUIRED_SPACING
+        );
+        let charged = meter.used();
+        assert!(charged >= PARTICIPANT_COUNT * 2);
+        assert!(charged < PARTICIPANT_COUNT * 24);
+        let policy = RenderResourcePolicy::interactive()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, charged - 1)
+            .unwrap();
+        let error = layout_with(
+            &source,
+            &IntegerWidthMeasurer,
+            &OperationWorkMeter::new(policy),
         )
-        .unwrap()
+        .unwrap_err();
+        assert!(
+            matches!(error, Error::ResourceLimitExceeded(error) if error.limit == "max_layout_work_units" && error.actual == charged)
+        );
+    }
+
+    #[test]
+    fn insufficient_remaining_participant_budget_rejects_before_any_text_measurement() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Default)]
+        struct CountingMeasurer(AtomicUsize);
+
+        impl TextMeasurer for CountingMeasurer {
+            fn measure(
+                &self,
+                text: &str,
+                style: &TextStyle,
+            ) -> merman_render_core::text::TextMetrics {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                IntegerWidthMeasurer.measure(text, style)
+            }
+        }
+
+        let policy = RenderResourcePolicy::interactive()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 2)
+            .unwrap();
+        let meter = OperationWorkMeter::new(policy);
+        meter.charge(1).unwrap();
+        let measurer = CountingMeasurer::default();
+        let error = layout_with("zenuml\nAlice\nBob\n", &measurer, &meter).unwrap_err();
+        assert!(
+            matches!(error, Error::ResourceLimitExceeded(details) if details.actual == 3 && details.max == 2)
+        );
+        assert_eq!(meter.used(), 1);
+        assert_eq!(measurer.0.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn participant_only_budget_rejects_before_measuring_the_first_message() {
+        struct ParticipantMeasurer;
+
+        impl TextMeasurer for ParticipantMeasurer {
+            fn measure(
+                &self,
+                text: &str,
+                style: &TextStyle,
+            ) -> merman_render_core::text::TextMetrics {
+                assert!(matches!(text, "Alice" | "Bob"));
+                IntegerWidthMeasurer.measure(text, style)
+            }
+        }
+
+        let policy = RenderResourcePolicy::interactive()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 2)
+            .unwrap();
+        let meter = OperationWorkMeter::new(policy);
+        let error = layout_with(
+            "zenuml\nAlice\nBob\nAlice->Bob: message\n",
+            &ParticipantMeasurer,
+            &meter,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, Error::ResourceLimitExceeded(details) if details.actual == 3 && details.max == 2)
+        );
+        assert_eq!(meter.used(), 2);
+    }
+
+    #[test]
+    fn empty_else_if_sections_charge_each_visit_and_enforce_the_budget() {
+        for empty_sections in [0, 1, 8] {
+            let source = format!(
+                "zenuml\nAlice\nBob\nif(ready) {{}}{}\n",
+                " else if(waiting) {}".repeat(empty_sections)
+            );
+            let meter = test_meter();
+            layout_with(&source, &IntegerWidthMeasurer, &meter).unwrap();
+            let expected = 2 + 2 * (2 + empty_sections);
+            assert_eq!(meter.used(), expected);
+
+            let budget = expected - 1;
+            let policy = RenderResourcePolicy::interactive()
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, budget)
+                .unwrap();
+            let meter = OperationWorkMeter::new(policy);
+            let error = layout_with(&source, &IntegerWidthMeasurer, &meter).unwrap_err();
+            assert!(
+                matches!(error, Error::ResourceLimitExceeded(details) if details.actual == expected && details.max == budget)
+            );
+        }
+    }
+
+    #[test]
+    fn divider_and_reference_trees_charge_each_visit_and_observe_cancellation() {
+        const SOURCE: &str =
+            "zenuml\nAlice\nBob\n== Start ==\nif(ready) {\n  ref(Alice, Bob);\n  == Nested ==\n}\n";
+        let meter = test_meter();
+        let layout = layout_with(SOURCE, &IntegerWidthMeasurer, &meter).unwrap();
+        assert_eq!(layout.participants.len(), 2);
+        assert_eq!(layout.dividers.len(), 2);
+        assert_eq!(layout.fragments.len(), 2);
+        assert_eq!(meter.used(), 2 + 2 * 5);
+
+        let policy = RenderResourcePolicy::interactive()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 5)
+            .unwrap();
+        let meter = OperationWorkMeter::new(policy);
+        let error = layout_with(SOURCE, &IntegerWidthMeasurer, &meter).unwrap_err();
+        assert!(
+            matches!(error, Error::ResourceLimitExceeded(details) if details.actual == 6 && details.max == 5)
+        );
+
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(SOURCE, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let RenderSemanticModel::Zenuml(model) = parsed.model() else {
+            panic!("expected ZenUML model");
+        };
+        let meter = test_meter();
+        meter.charge(2).unwrap();
+        meter.control().cancel();
+        let error = visit_message_constraints(&model.statements, &meter, &mut |_| {
+            panic!("divider and reference trees contain no message constraints")
+        })
+        .unwrap_err();
+        assert!(
+            matches!(error, Error::Cancelled(details) if details.phase == merman_model::OperationPhase::Layout)
+        );
+        assert_eq!(meter.used(), 2);
     }
 
     #[test]

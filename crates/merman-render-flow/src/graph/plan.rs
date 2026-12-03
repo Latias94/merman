@@ -185,39 +185,79 @@ fn flowchart_sort_rendered_clusters<'a>(
     clusters: Vec<&'a LayoutCluster>,
 ) -> Result<Vec<&'a LayoutCluster>> {
     let sort_work = flowchart_checked_sort_work(clusters.len(), ctx.work_meter)?
-        .checked_add(clusters.len())
+        .checked_mul(2)
+        .and_then(|work| work.checked_add(clusters.len()))
         .ok_or_else(|| ctx.work_meter.arithmetic_overflow())?;
     ctx.charge(sort_work)?;
+    if clusters.len() <= 1 {
+        return Ok(clusters);
+    }
 
     let mut keyed = clusters
         .into_iter()
         .map(|cluster| FlowchartRenderedClusterOrderKey::prepare(ctx, cluster))
         .collect::<Vec<_>>();
-    keyed.sort_by(|a, b| {
-        let a_id = a.cluster.id.as_str();
-        let b_id = b.cluster.id.as_str();
-        if a_id != b_id {
-            if ancestry.is_strict_ancestor(a_id, b_id) {
-                return std::cmp::Ordering::Less;
-            }
-            if ancestry.is_strict_ancestor(b_id, a_id) {
-                return std::cmp::Ordering::Greater;
-            }
-        }
-
-        if let (Some(ai), Some(bi)) = (a.subgraph_index, b.subgraph_index) {
-            bi.cmp(&ai)
-                .then_with(|| b.top_y.total_cmp(&a.top_y))
-                .then_with(|| b.top_x.total_cmp(&a.top_x))
-                .then_with(|| a_id.cmp(b_id))
-        } else {
-            b.top_y
-                .total_cmp(&a.top_y)
-                .then_with(|| b.top_x.total_cmp(&a.top_x))
-                .then_with(|| a_id.cmp(b_id))
-        }
+    keyed.sort_unstable_by(|left, right| {
+        right
+            .subgraph_index
+            .cmp(&left.subgraph_index)
+            .then_with(|| right.top_y.total_cmp(&left.top_y))
+            .then_with(|| right.top_x.total_cmp(&left.top_x))
+            .then_with(|| left.cluster.id.cmp(&right.cluster.id))
     });
-    Ok(keyed.into_iter().map(|entry| entry.cluster).collect())
+
+    let mut by_ancestry = keyed
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            let (start, end) = ancestry.interval(&entry.cluster.id)?;
+            Some((start, end, index))
+        })
+        .collect::<Vec<_>>();
+    by_ancestry.sort_unstable();
+
+    let bucket_root = keyed.len();
+    let mut nearest_in_bucket = vec![bucket_root; keyed.len()];
+    let mut ancestors = Vec::<(usize, usize)>::new();
+    for (start, end, index) in by_ancestry {
+        while ancestors.last().is_some_and(|&(exit, _)| exit < start) {
+            ancestors.pop();
+        }
+        if let Some(&(_, parent)) = ancestors.last() {
+            nearest_in_bucket[index] = parent;
+        }
+        ancestors.push((end, index));
+    }
+
+    let mut children = vec![Vec::new(); keyed.len() + 1];
+    for (index, parent) in nearest_in_bucket.into_iter().enumerate().rev() {
+        children[parent].push(index);
+    }
+    let mut ordered = Vec::with_capacity(keyed.len());
+    if ctx.swimlane_lanes_by_id.is_empty() {
+        let mut groups = vec![bucket_root];
+        while let Some(parent) = groups.pop() {
+            ordered.extend(
+                children[parent]
+                    .iter()
+                    .rev()
+                    .map(|&index| keyed[index].cluster),
+            );
+            groups.extend(
+                children[parent]
+                    .iter()
+                    .copied()
+                    .filter(|&index| !children[index].is_empty()),
+            );
+        }
+    } else {
+        let mut pending = std::mem::take(&mut children[bucket_root]);
+        while let Some(index) = pending.pop() {
+            ordered.push(keyed[index].cluster);
+            pending.extend_from_slice(&children[index]);
+        }
+    }
+    Ok(ordered)
 }
 
 #[derive(Default)]
@@ -655,4 +695,200 @@ fn flowchart_lca_with_work_meter<'a>(
     let left = first_render_root(ctx, parent_index, a, include_cluster_endpoints);
     let right = first_render_root(ctx, parent_index, b, include_cluster_endpoints);
     parent_index.common_root(left, right, ctx.work_meter, ctx.work_phase)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merman_render_core::{LayoutLabel, resources::RenderResourcePolicy};
+
+    fn cluster(id: impl Into<String>, top_y: f64) -> LayoutCluster {
+        LayoutCluster {
+            id: id.into(),
+            x: 0.0,
+            y: top_y,
+            width: 0.0,
+            height: 0.0,
+            diff: 0.0,
+            offset_y: 0.0,
+            title: String::new(),
+            title_label: LayoutLabel {
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 0.0,
+            },
+            requested_dir: None,
+            effective_dir: "TB".into(),
+            padding: 0.0,
+            title_margin_top: 0.0,
+            title_margin_bottom: 0.0,
+        }
+    }
+
+    fn paint_order<'a>(
+        clusters: Vec<&'a LayoutCluster>,
+        indices: &FxHashMap<&str, usize>,
+        parent: &FxHashMap<&str, &str>,
+    ) -> Vec<&'a str> {
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let effective_parents =
+            FlowchartEffectiveParentIndex::prepare(parent, |_| false, &meter).unwrap();
+        let node_schedule =
+            FlowchartNodeRootSchedule::new(effective_parents, FlowchartNodeRootOrder::flat(vec![]));
+        let layout_clusters_by_id = clusters
+            .iter()
+            .map(|cluster| (cluster.id.as_str(), *cluster))
+            .collect();
+        let ctx = FlowchartHierarchyInputs {
+            uses_flat_adapter_dom: false,
+            node_schedule: &node_schedule,
+            edge_order: &[],
+            subgraphs_by_id: &FxHashMap::default(),
+            subgraph_indices_by_id: indices,
+            subgraph_ids_with_children: &FxHashSet::default(),
+            recursive_clusters: &FxHashSet::default(),
+            parent,
+            layout_clusters_by_id: &layout_clusters_by_id,
+            swimlane_lanes_by_id: &FxHashMap::default(),
+            tx: 0.0,
+            ty: 0.0,
+            work_meter: &meter,
+            work_phase: OperationPhase::Emit,
+        };
+        let ancestry = FlowchartAncestryIndex::prepare(
+            ctx.subgraphs_by_id,
+            ctx.layout_clusters_by_id,
+            ctx.parent,
+            ctx.work_meter,
+            ctx.work_phase,
+        )
+        .unwrap();
+        flowchart_sort_rendered_clusters(&ctx, &ancestry, clusters)
+            .unwrap()
+            .into_iter()
+            .map(|cluster| cluster.id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn cluster_paint_orders_forward_referenced_subgraph_after_its_ancestor() {
+        let clusters = std::iter::once(cluster("A", 0.0))
+            .chain((0..25).map(|index| cluster(format!("S{index}"), 0.0)))
+            .chain(std::iter::once(cluster("B", 0.0)))
+            .collect::<Vec<_>>();
+        let indices: FxHashMap<&str, usize> = clusters
+            .iter()
+            .enumerate()
+            .map(|(index, cluster)| (cluster.id.as_str(), index))
+            .collect();
+        let expected = clusters[1..26]
+            .iter()
+            .rev()
+            .map(|cluster| cluster.id.as_str())
+            .chain(["A", "B"])
+            .collect::<Vec<_>>();
+
+        let panic_order = [
+            "S2", "S11", "S4", "S22", "S7", "S9", "A", "S18", "S3", "S23", "S19", "S8", "B", "S13",
+            "S24", "S12", "S14", "S17", "S5", "S16", "S15", "S0", "S20", "S10", "S6", "S1", "S21",
+        ];
+        for parent in [
+            FxHashMap::from_iter([("B", "A")]),
+            FxHashMap::from_iter([("B", "other-root"), ("other-root", "A")]),
+        ] {
+            let mut bucket = panic_order
+                .iter()
+                .map(|id| &clusters[indices[id]])
+                .collect::<Vec<_>>();
+            for _ in 0..bucket.len() {
+                assert_eq!(paint_order(bucket.clone(), &indices, &parent), expected);
+                bucket.rotate_left(1);
+            }
+        }
+    }
+
+    #[test]
+    fn dagre_cluster_paint_emits_each_sibling_group_before_its_children() {
+        let clusters =
+            ["child_dash", "parent_space", "child_space", "parent_dash"].map(|id| cluster(id, 0.0));
+        let indices = clusters
+            .iter()
+            .enumerate()
+            .map(|(index, cluster)| (cluster.id.as_str(), index))
+            .collect();
+        let parents = FxHashMap::from_iter([
+            ("child_dash", "parent_space"),
+            ("child_space", "parent_dash"),
+        ]);
+        assert_eq!(
+            paint_order(clusters.iter().collect(), &indices, &parents),
+            ["parent_dash", "parent_space", "child_space", "child_dash"],
+        );
+    }
+
+    #[test]
+    fn dagre_cluster_paint_expands_first_sibling_subtree_before_the_next() {
+        let clusters = ["b", "x", "a", "B", "A"].map(|id| cluster(id, 0.0));
+        let indices = clusters
+            .iter()
+            .enumerate()
+            .map(|(index, cluster)| (cluster.id.as_str(), index))
+            .collect();
+        let parents = FxHashMap::from_iter([("a", "A"), ("x", "a"), ("b", "B")]);
+        assert_eq!(
+            paint_order(clusters.iter().collect(), &indices, &parents),
+            ["A", "B", "a", "x", "b"],
+        );
+    }
+
+    #[test]
+    fn dagre_cluster_paint_is_iterative_at_ten_thousand_levels() {
+        let clusters = (0..10_000)
+            .map(|index| cluster(format!("G{index}"), 0.0))
+            .collect::<Vec<_>>();
+        let indices = clusters
+            .iter()
+            .enumerate()
+            .map(|(index, cluster)| (cluster.id.as_str(), index))
+            .collect();
+        let parents = clusters
+            .windows(2)
+            .map(|pair| (pair[1].id.as_str(), pair[0].id.as_str()))
+            .collect();
+        let order = paint_order(clusters.iter().rev().collect(), &indices, &parents);
+        assert!(
+            order
+                .iter()
+                .copied()
+                .eq(clusters.iter().map(|cluster| cluster.id.as_str()))
+        );
+    }
+
+    #[test]
+    fn cluster_paint_orders_authored_swimlanes_before_the_synthetic_lane() {
+        let clusters = [
+            cluster("X", 0.0),
+            cluster("Y", 200.0),
+            cluster("__swimlane_default__", 100.0),
+        ];
+        let indices = FxHashMap::from_iter([("X", 1), ("Y", 0)]);
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            assert_eq!(
+                paint_order(
+                    order.map(|index| &clusters[index]).to_vec(),
+                    &indices,
+                    &FxHashMap::default()
+                ),
+                ["X", "Y", "__swimlane_default__"],
+            );
+        }
+    }
 }

@@ -6,6 +6,10 @@ use merman_render_core::{
 };
 use serde_json::Value;
 
+use crate::geometry_limits::{
+    invalid_literal_length, invalid_signed_literal_length, nonnegative_svg_number,
+};
+
 use super::{WardleyLayoutFontSizes, theme::WardleyTextRole};
 
 /// The four configurable SVG font-size expressions in the pinned Wardley renderer.
@@ -26,7 +30,7 @@ pub(super) struct WardleyFontSize {
 
 impl WardleyFontSize {
     pub(super) fn numeric(size: f64) -> Self {
-        if !size.is_finite() {
+        if size.is_nan() {
             return Self::css("NaN".to_owned());
         }
         Self::css(canonical_number(size).to_string())
@@ -83,37 +87,38 @@ impl WardleyFontSizes {
         let config = &config["wardley-beta"];
         let axis = config.get("axisFontSize").filter(|value| !value.is_null());
         let label = config.get("labelFontSize").filter(|value| !value.is_null());
-        let axis_number = axis.map_or(Some(12.0), json_f64);
-        let direct = |value: Option<&Value>, fallback| {
+        let axis_number = match axis {
+            None => Some(12.0),
+            Some(Value::String(css)) if invalid_literal_length(css) => Some(12.0),
+            Some(value) => json_f64(value),
+        };
+        let direct = |value: Option<&Value>, fallback, invalid_length: fn(&str) -> bool| {
             value.map_or_else(
                 || WardleyFontSize::numeric(fallback),
                 |value| match value {
                     Value::Number(number) => {
-                        WardleyFontSize::numeric(number.as_f64().unwrap_or(f64::NAN))
+                        WardleyFontSize::numeric(number.as_f64().unwrap_or(fallback))
                     }
-                    Value::String(css) => WardleyFontSize::css(css.clone()),
-                    _ => WardleyFontSize::css("NaN".to_owned()),
+                    Value::String(css) if !invalid_length(css) => WardleyFontSize::css(css.clone()),
+                    _ => WardleyFontSize::numeric(fallback),
                 },
             )
         };
-        // Only these two upstream expressions perform arithmetic. A CSS length string does
-        // not become its numeric prefix before multiplication or subtraction.
-        let arithmetic = |value: Option<f64>| {
-            value.map_or_else(
-                || WardleyFontSize::css("NaN".to_owned()),
-                WardleyFontSize::numeric,
-            )
-        };
         Self {
-            title: arithmetic(axis_number.map(|size| size * 1.05)),
-            axis: direct(axis, 12.0),
-            stage: arithmetic(axis_number.map(|size| size - 2.0)),
-            label: direct(label, 10.0),
+            title: WardleyFontSize::numeric(axis_number.map_or(f64::NAN, |size| size * 1.05)),
+            axis: direct(axis, 12.0, invalid_literal_length),
+            stage: WardleyFontSize::numeric(axis_number.map_or(f64::NAN, |size| size - 2.0)),
+            label: direct(label, 10.0, invalid_signed_literal_length),
             native_base: None,
         }
     }
 
     pub(super) fn apply_native(&mut self, config: &PresentationConfig, base_size: f64) {
+        let base_size = if nonnegative_svg_number(base_size * 1.05) {
+            base_size
+        } else {
+            16.0
+        };
         if !config.explicit_config_owns_path("wardley-beta.axisFontSize") {
             self.title = WardleyFontSize::numeric(base_size * 1.05);
             self.axis = WardleyFontSize::numeric(base_size);

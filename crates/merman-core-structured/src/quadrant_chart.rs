@@ -140,7 +140,7 @@ impl QuadrantDb {
             class_name,
             styles: styles_obj,
         };
-        self.points.insert(0, p);
+        self.points.push(p);
         Ok(())
     }
 }
@@ -1297,6 +1297,7 @@ fn parse_quadrant_source(
     }
 
     control.checkpoint()?;
+    db.points.reverse();
     Ok(Ok(QuadrantChartDiagramModel {
         title,
         acc_title,

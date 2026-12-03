@@ -4,6 +4,9 @@
 //! containers, metadata, and edge operators.
 
 use crate::grid::{InlineGridCoordinates, InlineGridReplay};
+use merman_core_preprocess::scan::controlled::{
+    ControlledScanCheckpoints, find_ascii_pattern_controlled, trim_start_whitespace_controlled,
+};
 use merman_core_preprocess::yaml::{
     InlineGridNonfinite, parse_mermaid_inline_yaml_with_root_fields_controlled,
 };
@@ -793,7 +796,14 @@ impl<'a> Parser<'a> {
         line_start: usize,
         line: &str,
     ) -> std::result::Result<bool, ParseFailure> {
-        let Some(mut operator) = find_operator(statement, 0) else {
+        let mut checkpoints =
+            ControlledScanCheckpoints::new(self.control).map_err(ParseFailure::Cancelled)?;
+        let mut arrows_exhausted = false;
+        let mut find_operator = |from| {
+            find_operator(statement, from, &mut arrows_exhausted, &mut checkpoints)
+                .map_err(ParseFailure::Cancelled)
+        };
+        let Some(mut operator) = find_operator(0)? else {
             return Ok(false);
         };
         let statement_start = line_start + line.find(statement).unwrap_or(0);
@@ -801,7 +811,7 @@ impl<'a> Parser<'a> {
         let mut sources = self.parse_node_group(source, statement_start, true)?;
         let mut members = vec![sources.clone()];
         loop {
-            let next = find_operator(statement, operator.end);
+            let next = find_operator(operator.end)?;
             let target_end = next
                 .as_ref()
                 .map_or(statement.len(), |operator| operator.start);
@@ -1434,7 +1444,12 @@ fn span_of(line_start: usize, line: &str, value: &str) -> SourceSpan {
     SourceSpan::new(line_start + start, line_start + start + value.len())
 }
 
-fn find_operator(source: &str, from: usize) -> Option<Operator> {
+fn find_operator(
+    source: &str,
+    from: usize,
+    arrows_exhausted: &mut bool,
+    checkpoints: &mut ControlledScanCheckpoints<'_>,
+) -> OperationControlResult<Option<Operator>> {
     let bytes = source.as_bytes();
     let mut depth = 0usize;
     let mut in_label = false;
@@ -1442,6 +1457,7 @@ fn find_operator(source: &str, from: usize) -> Option<Operator> {
     let mut escaped = false;
     let mut index = from;
     while index < bytes.len() {
+        checkpoints.scanned(1)?;
         let ch = bytes[index] as char;
         if let Some(q) = quote {
             if escaped {
@@ -1460,9 +1476,8 @@ fn find_operator(source: &str, from: usize) -> Option<Operator> {
             continue;
         }
         if in_label && bytes[index..].starts_with(b"%%") && bytes.get(index + 2) != Some(&b'{') {
-            index = source[index..]
-                .find('\n')
-                .map_or(source.len(), |end| index + end);
+            index = find_ascii_pattern_controlled(source, index, b"\n", checkpoints)?
+                .unwrap_or(source.len());
             continue;
         }
         if matches!(ch, '[' | '(' | '{') {
@@ -1480,77 +1495,117 @@ fn find_operator(source: &str, from: usize) -> Option<Operator> {
             continue;
         }
         if depth == 0 && bytes[index] == b'-' {
-            if let Some(mut operator) = link_at(source, index) {
+            let run_end = if *arrows_exhausted {
+                index + 1
+            } else {
+                marker_run_end(bytes, index + 1, b'-', checkpoints)?
+            };
+            let mut operator = dash_link(bytes, index, run_end);
+            if operator.is_none() {
+                if run_end - index >= 2 && !*arrows_exhausted {
+                    if let Some(mut arrow) = find_labeled_arrow(source, run_end, checkpoints)? {
+                        let label = source[index + 2..arrow.start].trim();
+                        if !label.is_empty() {
+                            let (label, label_type) = parse_label_text(label);
+                            arrow.label = Some(label);
+                            arrow.label_type = Some(label_type);
+                        }
+                        arrow.start = index;
+                        return Ok(Some(arrow));
+                    }
+                    *arrows_exhausted = true;
+                }
+                if bytes.get(run_end) == Some(&b'.') {
+                    let dots_end = marker_run_end(bytes, run_end, b'.', checkpoints)?;
+                    if bytes.get(dots_end) == Some(&b'-') {
+                        operator = Some(Operator {
+                            start: run_end - 1,
+                            end: dots_end + 1,
+                            semantic: AgentflowEdgeSemantic::Reference,
+                            length: (dots_end - run_end).min(10),
+                            label: None,
+                            label_type: None,
+                        });
+                    } else {
+                        index = dots_end;
+                        continue;
+                    }
+                }
+            }
+            if let Some(mut operator) = operator {
                 let end = operator.end;
-                let label_start = end + source[end..].len() - source[end..].trim_start().len();
+                let label_start =
+                    end + trim_start_whitespace_controlled(&source[end..], checkpoints)?;
                 if source[label_start..].starts_with('|')
-                    && let Some(close) = source[label_start + 1..].find('|')
+                    && let Some(close) =
+                        find_ascii_pattern_controlled(source, label_start + 1, b"|", checkpoints)?
                 {
-                    let close = label_start + 1 + close;
                     let (label, label_type) = parse_label_text(&source[label_start + 1..close]);
                     operator.label = Some(label);
                     operator.label_type = Some(label_type);
                     operator.end = close + 1;
                 }
-                return Some(operator);
+                return Ok(Some(operator));
             }
-            if source[index..].starts_with("--") {
-                let label_start = index + 2;
-                if let Some(arrow) = find_labeled_arrow(source, label_start) {
-                    let label = source[label_start..arrow.start].trim();
-                    return Some(Operator {
-                        start: index,
-                        end: arrow.end,
-                        semantic: arrow.semantic,
-                        length: arrow.length,
-                        label: (!label.is_empty()).then(|| parse_label_text(label).0),
-                        label_type: (!label.is_empty()).then(|| parse_label_text(label).1),
-                    });
-                }
-            }
+            index = run_end;
+            continue;
         }
         index += 1;
     }
-    None
+    Ok(None)
 }
 
-fn link_at(source: &str, start: usize) -> Option<Operator> {
-    let bytes = &source.as_bytes()[start..];
-    let (width, semantic, length) = if bytes.starts_with(b"--") {
-        let dashes = bytes.iter().take_while(|&&byte| byte == b'-').count();
-        let semantic = match bytes.get(dashes) {
-            Some(b'>') => AgentflowEdgeSemantic::Sequence,
-            Some(b'x') => AgentflowEdgeSemantic::Failure,
-            _ => return None,
-        };
-        (dashes + 1, semantic, dashes - 1)
-    } else if bytes.starts_with(b"-.") {
-        let dots = bytes[1..].iter().take_while(|&&byte| byte == b'.').count();
-        if bytes.get(dots + 1) != Some(&b'-') {
-            return None;
-        }
-        (dots + 2, AgentflowEdgeSemantic::Reference, dots)
-    } else {
+fn marker_run_end(
+    bytes: &[u8],
+    mut index: usize,
+    marker: u8,
+    checkpoints: &mut ControlledScanCheckpoints<'_>,
+) -> OperationControlResult<usize> {
+    while bytes.get(index) == Some(&marker) {
+        checkpoints.scanned(1)?;
+        index += 1;
+    }
+    Ok(index)
+}
+
+fn dash_link(bytes: &[u8], start: usize, run_end: usize) -> Option<Operator> {
+    if run_end - start < 2 {
         return None;
+    }
+    let semantic = match bytes.get(run_end) {
+        Some(b'>') => AgentflowEdgeSemantic::Sequence,
+        Some(b'x') => AgentflowEdgeSemantic::Failure,
+        _ => return None,
     };
     Some(Operator {
         start,
-        end: start + width,
+        end: run_end + 1,
         semantic,
-        length: length.min(10),
+        length: (run_end - start - 1).min(10),
         label: None,
         label_type: None,
     })
 }
 
-fn find_labeled_arrow(source: &str, from: usize) -> Option<Operator> {
-    source[from..]
-        .char_indices()
-        .filter(|(_, ch)| *ch == '-')
-        .find_map(|(offset, _)| {
-            link_at(source, from + offset)
-                .filter(|operator| operator.semantic != AgentflowEdgeSemantic::Reference)
-        })
+fn find_labeled_arrow(
+    source: &str,
+    mut index: usize,
+    checkpoints: &mut ControlledScanCheckpoints<'_>,
+) -> OperationControlResult<Option<Operator>> {
+    let bytes = source.as_bytes();
+    while index < bytes.len() {
+        checkpoints.scanned(1)?;
+        if bytes[index] == b'-' {
+            let run_end = marker_run_end(bytes, index + 1, b'-', checkpoints)?;
+            if let Some(arrow) = dash_link(bytes, index, run_end) {
+                return Ok(Some(arrow));
+            }
+            index = run_end;
+        } else {
+            index += 1;
+        }
+    }
+    Ok(None)
 }
 
 struct Declaration {
@@ -2130,6 +2185,71 @@ mod tests {
     use merman_core_preprocess::grid_coordinate::{GridCoordinateField, GridCoordinateValue};
     use serde_json::json;
 
+    #[test]
+    fn edge_marker_runs_preserve_spans_labels_length_and_precedence() {
+        use AgentflowEdgeSemantic::{Failure, Reference, Sequence};
+
+        let control = OperationControl::new();
+        for (source, marker, semantic, length, label) in [
+            ("A --> B", "-->", Sequence, 1, None),
+            ("A---x B", "---x", Failure, 2, None),
+            ("A -...- B", "-...-", Reference, 3, None),
+            ("A---.-B", "-.-", Reference, 1, None),
+            ("A ---> |café| B", "---> |café|", Sequence, 2, Some("café")),
+            ("A -- café ---x B", "-- café ---x", Failure, 2, Some("café")),
+            (
+                "A ---- café -.- note ---> B",
+                "---- café -.- note --->",
+                Sequence,
+                2,
+                Some("-- café -.- note"),
+            ),
+        ] {
+            let mut checkpoints = ControlledScanCheckpoints::new(&control).unwrap();
+            let operator = find_operator(source, 0, &mut false, &mut checkpoints)
+                .unwrap()
+                .unwrap();
+            assert_eq!(&source[operator.start..operator.end], marker);
+            assert_eq!(operator.semantic, semantic);
+            assert_eq!(operator.length, length);
+            assert_eq!(operator.label.as_deref(), label);
+            assert_eq!(operator.label_type, label.map(|_| "text"));
+        }
+    }
+
+    #[test]
+    fn truncated_dash_runs_finish_with_linear_checkpoints_and_observe_cancellation() {
+        let dash_run = "-".repeat(16_384);
+        let statement = format!("A {dash_run} {dash_run}");
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(16);
+        let mut checkpoints = ControlledScanCheckpoints::new(&control).unwrap();
+        assert!(
+            find_operator(&statement, 0, &mut false, &mut checkpoints)
+                .unwrap()
+                .is_none()
+        );
+        checkpoints.finish().unwrap();
+
+        let source = format!("agentflow LR\n{statement}\nB --> C\n");
+        let config = MermaidConfig::empty_object();
+        let issue =
+            parse_agentflow_source_controlled(&source, &config, None, &OperationControl::new())
+                .unwrap()
+                .err()
+                .unwrap();
+        assert_eq!(issue.span, SourceSpan::new(13, 13 + statement.len()));
+
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(2);
+        let mut checkpoints = ControlledScanCheckpoints::new(&control).unwrap();
+        assert!(find_operator(&statement, 0, &mut false, &mut checkpoints).is_err());
+
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(5);
+        assert!(parse_agentflow_source_controlled(&source, &config, None, &control).is_err());
+    }
+
     fn parse_grid(source: &str, control: &OperationControl) -> ParsedAgentflow {
         let config = MermaidConfig::from_value(json!({"layout": "grid"}));
         match parse_agentflow_source_controlled(source, &config, None, control).unwrap() {
@@ -2440,7 +2560,8 @@ mod tests {
     fn agentflow_edge_limit_is_reported_after_the_terminal_checkpoint() {
         let source = "agentflow-beta LR; A & B --> C & D";
         let config = MermaidConfig::from_value(serde_json::json!({"maxEdges": 3}));
-        for successful_checkpoints in 0..=7 {
+        let checkpoints_before_edge_limit = 8;
+        for successful_checkpoints in 0..=checkpoints_before_edge_limit {
             reset_agentflow_syntax_construction_count();
             let control = OperationControl::new();
             control.cancel_after_checkpoints(successful_checkpoints);
@@ -2449,7 +2570,7 @@ mod tests {
                 agentflow_syntax_construction_count(),
                 usize::from(successful_checkpoints != 0),
             );
-            if successful_checkpoints < 7 {
+            if successful_checkpoints < checkpoints_before_edge_limit {
                 assert!(result.is_err(), "checkpoint {successful_checkpoints}");
             } else {
                 let Err(issue) = result.unwrap() else {

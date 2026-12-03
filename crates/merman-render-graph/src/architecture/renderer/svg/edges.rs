@@ -16,7 +16,7 @@ mod canonical;
 
 use super::super::labels::{
     SvgLine, svg_line_formatted_bbox_width_px, svg_line_plain_text, svg_lines_have_visible_text,
-    svg_service_title_bounds, wrap_svg_words_to_lines,
+    svg_service_title_bounds, wrap_svg_words_to_lines_controlled,
 };
 #[cfg(feature = "layout-shoal")]
 use super::ArchitectureCanonicalSvg;
@@ -563,12 +563,12 @@ fn architecture_edge_label_plan(
     } else {
         ARCHITECTURE_CREATE_TEXT_DEFAULT_WRAP_WIDTH_PX
     };
-    let lines = wrap_svg_words_to_lines(
+    let lines = wrap_svg_words_to_lines_controlled(
         label,
         wrap_width,
         text_measurer,
         &settings.text_style,
-        |bytes| work_meter.charge_emit_work(bytes),
+        work_meter,
     )?;
 
     if self_loop {

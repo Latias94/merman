@@ -1,10 +1,12 @@
 //! Gantt statement parsing, task resolution, and canonical model construction.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[cfg(feature = "presentation")]
 use merman_model::families::gantt::{GanttDiagramRenderModel, GanttOutputData, GanttRenderTask};
 use merman_model::{
+    OperationCancelled, OperationControl, OperationLedgerError, OperationPhase,
+    OperationResourceDomain, OperationResourceLimitExceeded, OperationResourceProvenance,
     SourceSpan,
     families::gantt::{
         GanttClickEvent, GanttDiagramModel, GanttTask, GanttTaskEnd, GanttTaskEndConstraint,
@@ -76,121 +78,289 @@ impl GanttSourceIssue {
 
 const ALL_WEEKDAYS_MASK: u8 = 0b0111_1111;
 const MAX_CONSECUTIVE_EXCLUDED_DAYS: usize = 366;
+const MAX_GANTT_DATE_WORK: usize = 1_000_000;
+const GANTT_DATE_WORK_CHECK_INTERVAL: usize = 128;
+const GANTT_DATE_WORK_LIMIT_ID: &str = "max_gantt_date_adjustment_steps";
+const MILLIS_PER_DAY: i64 = 86_400_000;
+
+/// Failure while resolving task dependencies and adjusting their dates.
+#[derive(Debug)]
+pub enum GanttTaskError {
+    Source(GanttSourceIssue),
+    Cancelled(OperationCancelled),
+    ResourceLimit(OperationLedgerError),
+}
+
+impl From<GanttSourceIssue> for GanttTaskError {
+    fn from(error: GanttSourceIssue) -> Self {
+        Self::Source(error)
+    }
+}
+
+impl From<OperationCancelled> for GanttTaskError {
+    fn from(error: OperationCancelled) -> Self {
+        Self::Cancelled(error)
+    }
+}
+
+impl From<OperationLedgerError> for GanttTaskError {
+    fn from(error: OperationLedgerError) -> Self {
+        match error {
+            OperationLedgerError::Cancelled(error) => Self::Cancelled(error),
+            error => Self::ResourceLimit(error),
+        }
+    }
+}
+
+struct GanttDateWork<'a> {
+    control: &'a OperationControl,
+    steps: usize,
+}
+
+impl GanttDateWork<'_> {
+    fn charge_step(&mut self) -> std::result::Result<(), GanttTaskError> {
+        self.charge_steps(1)
+    }
+
+    fn charge_steps(&mut self, requested: usize) -> std::result::Result<(), GanttTaskError> {
+        let exceeds_limit = requested > MAX_GANTT_DATE_WORK - self.steps;
+        let batch_offset = self.steps % GANTT_DATE_WORK_CHECK_INTERVAL;
+        if exceeds_limit
+            || batch_offset == 0
+            || requested > GANTT_DATE_WORK_CHECK_INTERVAL - batch_offset
+        {
+            self.control.terminal_checkpoint_at(OperationPhase::Parse)?;
+        }
+        if exceeds_limit {
+            return Err(self
+                .control
+                .terminate_resource_limit(OperationResourceLimitExceeded {
+                    id: GANTT_DATE_WORK_LIMIT_ID,
+                    phase: OperationPhase::Parse,
+                    resource_phase: "layout_model",
+                    limit: MAX_GANTT_DATE_WORK as u64,
+                    consumed: self.steps as u64,
+                    requested: requested as u64,
+                    provenance: OperationResourceProvenance::new(
+                        OperationResourceDomain::Input,
+                        None,
+                        [],
+                    ),
+                })
+                .into());
+        }
+        self.steps += requested;
+        Ok(())
+    }
+}
 
 fn weekday_mask_monday_based(iso_weekday: u32) -> u8 {
     1u8 << (iso_weekday.saturating_sub(1) as u8)
 }
 
-fn excluded_weekdays_mask(excludes: &[String], weekend: &str) -> u8 {
-    let mut mask = 0u8;
-
-    if excludes.iter().any(|v| v == "weekends") {
-        let weekend_start = match weekend {
-            "friday" => 5u32,
-            _ => 6u32,
-        };
-        mask |= weekday_mask_monday_based(weekend_start);
-        mask |= weekday_mask_monday_based(weekend_start + 1);
-    }
-
-    for value in excludes {
-        let weekday = match value.as_str() {
-            "monday" => Some(1),
-            "tuesday" => Some(2),
-            "wednesday" => Some(3),
-            "thursday" => Some(4),
-            "friday" => Some(5),
-            "saturday" => Some(6),
-            "sunday" => Some(7),
-            _ => None,
-        };
-        if let Some(weekday) = weekday {
-            mask |= weekday_mask_monday_based(weekday);
+fn excluded_weekday_mask(value: &str, weekend: &str) -> Option<u8> {
+    let weekday = match value {
+        "monday" => 1,
+        "tuesday" => 2,
+        "wednesday" => 3,
+        "thursday" => 4,
+        "friday" => 5,
+        "saturday" => 6,
+        "sunday" => 7,
+        "weekends" => {
+            let start = if weekend == "friday" { 5 } else { 6 };
+            return Some(0b11 << (start - 1));
         }
-    }
-
-    mask
+        _ => return None,
+    };
+    Some(weekday_mask_monday_based(weekday))
 }
 
-fn validate_excludes_leave_a_working_weekday(db: &GanttDb) -> Result<()> {
-    if db.includes.is_empty()
-        && excluded_weekdays_mask(&db.excludes, &db.weekend) == ALL_WEEKDAYS_MASK
-    {
-        return Err(GanttSourceIssue::fallback(
-            "invalid excludes: excludes every weekday".to_string(),
-        ));
-    }
-    Ok(())
+struct GanttDateIndex<'a> {
+    includes: HashSet<String>,
+    excludes: HashSet<String>,
+    excluded_weekdays: u8,
+    literal_included: bool,
+    literal_excluded: bool,
+    canonical_lookup: bool,
+    custom_format: Option<GanttCustomDateFormat<'a>>,
 }
 
-fn is_invalid_date(
-    db: &GanttDb,
-    date: OffsetDateTime,
-    date_format: &str,
-    runtime: &OperationContext,
-) -> bool {
-    let formatted = format_dayjs_like(date, date_format, runtime);
-    let date_only = format_dayjs_like(date, "YYYY-MM-DD", runtime);
+struct GanttCustomDateFormat<'a> {
+    format: &'a DayjsFormat,
+    check_includes: bool,
+    check_excludes: bool,
+}
 
-    if db
-        .includes
-        .iter()
-        .any(|v| v == &formatted || v == &date_only)
-    {
-        return false;
-    }
-
-    if db.excludes.iter().any(|v| v == "weekends") {
-        let weekend_start = match db.weekend.as_str() {
-            "friday" => 5u32,
-            _ => 6u32,
+impl<'a> GanttDateIndex<'a> {
+    fn new(
+        db: &GanttDb,
+        format: &'a DayjsFormat,
+        control: &OperationControl,
+    ) -> std::result::Result<Self, OperationCancelled> {
+        let mut index = Self {
+            includes: HashSet::new(),
+            excludes: HashSet::new(),
+            excluded_weekdays: 0,
+            literal_included: false,
+            literal_excluded: false,
+            canonical_lookup: !db.includes.is_empty(),
+            custom_format: None,
         };
-        let local = datetime_to_local_civil(date, runtime);
-        let iso = local.weekday().number_from_monday(); // 1..=7
-        if iso == weekend_start || iso == weekend_start + 1 {
-            return true;
+        let literal = format.literal();
+        let mut include_max_bytes = 0;
+        let mut exclude_max_bytes = 0;
+        for (offset, value) in db.excludes.iter().enumerate() {
+            if offset.is_multiple_of(128) {
+                control.checkpoint()?;
+            }
+            if let Some(mask) = excluded_weekday_mask(value, &db.weekend) {
+                index.excluded_weekdays |= mask;
+                index.literal_excluded |= literal == Some(value.as_str());
+                continue;
+            }
+            index.canonical_lookup = true;
+            exclude_max_bytes = exclude_max_bytes.max(value.len());
+            index.excludes.insert(value.clone());
         }
+        for (offset, value) in db.includes.iter().enumerate() {
+            if offset.is_multiple_of(128) {
+                control.checkpoint()?;
+            }
+            include_max_bytes = include_max_bytes.max(value.len());
+            index.includes.insert(value.clone());
+        }
+        if let Some(literal) = literal {
+            index.literal_included = index.includes.contains(literal);
+            index.literal_excluded |= index.excludes.contains(literal);
+        } else if !format.is_canonical() && index.canonical_lookup {
+            let min_bytes = format.min_output_bytes();
+            let check_includes = min_bytes <= include_max_bytes;
+            let check_excludes = min_bytes <= exclude_max_bytes;
+            if check_includes || check_excludes {
+                index.custom_format = Some(GanttCustomDateFormat {
+                    format,
+                    check_includes,
+                    check_excludes,
+                });
+            }
+        }
+        Ok(index)
     }
 
-    let weekday = datetime_to_local_civil(date, runtime)
-        .weekday()
-        .full_name()
-        .to_lowercase();
-    if db.excludes.iter().any(|v| v == &weekday) {
-        return true;
+    fn weekdays_only(&self) -> bool {
+        !self.literal_excluded && self.includes.is_empty() && self.excludes.is_empty()
     }
 
-    db.excludes
-        .iter()
-        .any(|v| v == &formatted || v == &date_only)
+    fn is_invalid_date(
+        &self,
+        date: OffsetDateTime,
+        runtime: &OperationContext,
+        work: &mut GanttDateWork<'_>,
+    ) -> std::result::Result<bool, GanttTaskError> {
+        if self.literal_included {
+            return Ok(false);
+        }
+        let local = datetime_to_local(date, runtime);
+        let civil = local.local_datetime();
+        let weekday = civil.weekday().number_from_monday();
+        let weekday_excluded = self.literal_excluded
+            || self.excluded_weekdays & weekday_mask_monday_based(weekday) != 0;
+        if weekday_excluded && self.includes.is_empty() {
+            return Ok(true);
+        }
+        let canonical = self.canonical_lookup.then(|| {
+            format!(
+                "{:04}-{:02}-{:02}",
+                civil.year(),
+                civil.month(),
+                civil.day()
+            )
+        });
+        let contains_canonical =
+            |dates: &HashSet<String>| canonical.as_ref().is_some_and(|date| dates.contains(date));
+        if contains_canonical(&self.includes) {
+            return Ok(false);
+        }
+        let excluded = weekday_excluded || contains_canonical(&self.excludes);
+        let Some(custom) = self
+            .custom_format
+            .as_ref()
+            .filter(|custom| custom.check_includes || (!excluded && custom.check_excludes))
+        else {
+            return Ok(excluded);
+        };
+        let formatted = format_dayjs_like(date, custom.format, local, work)?;
+        if custom.check_includes && self.includes.contains(&formatted) {
+            return Ok(false);
+        }
+        Ok(excluded || (custom.check_excludes && self.excludes.contains(&formatted)))
+    }
 }
 
 fn fix_task_dates(
-    db: &GanttDb,
+    dates: &GanttDateIndex<'_>,
     mut start_time: OffsetDateTime,
     mut end_time: OffsetDateTime,
-    date_format: &str,
     runtime: &OperationContext,
-) -> Result<(OffsetDateTime, Option<OffsetDateTime>)> {
+    work: &mut GanttDateWork<'_>,
+) -> std::result::Result<(OffsetDateTime, Option<OffsetDateTime>), GanttTaskError> {
+    work.control.checkpoint()?;
     if start_time > end_time {
         return Ok((end_time, None));
     }
-    validate_excludes_leave_a_working_weekday(db)?;
+    let excluded = dates.excluded_weekdays;
+    if excluded == ALL_WEEKDAYS_MASK && dates.includes.is_empty() {
+        return Err(GanttSourceIssue::fallback(
+            "invalid excludes: excludes every weekday".to_string(),
+        )
+        .into());
+    }
+    let skip_weeks = excluded != 0 && runtime.local_time_zone().fixed_offset_minutes().is_some();
+    let excluded_days = i64::from(excluded.count_ones());
+    let working_days = 7 - excluded_days;
 
     let mut invalid = false;
     let mut render_end_time: Option<OffsetDateTime> = None;
     let mut consecutive_invalid_days = 0usize;
     while start_time <= end_time {
+        work.charge_step()?;
+        let excluded_today = if dates.weekdays_only() {
+            let weekday = datetime_to_local_civil(start_time, runtime)
+                .weekday()
+                .number_from_monday();
+            let previous_weekday = if weekday == 1 { 7 } else { weekday - 1 };
+            if skip_weeks && !invalid && excluded & weekday_mask_monday_based(previous_weekday) == 0
+            {
+                let remaining_days = end_time
+                    .timestamp_millis()
+                    .saturating_sub(start_time.timestamp_millis())
+                    / MILLIS_PER_DAY;
+                let weeks = remaining_days / working_days;
+                if weeks > 0
+                    && let Some(start) = add_days_local(start_time, weeks * 7, runtime)
+                    && let Some(end) = add_days_local(end_time, weeks * excluded_days, runtime)
+                {
+                    start_time = start;
+                    end_time = end;
+                    continue;
+                }
+            }
+            excluded & weekday_mask_monday_based(weekday) != 0
+        } else {
+            dates.is_invalid_date(start_time, runtime, work)?
+        };
         if !invalid {
             render_end_time = Some(end_time);
         }
-        invalid = is_invalid_date(db, start_time, date_format, runtime);
+        invalid = excluded_today;
         if invalid {
             consecutive_invalid_days += 1;
             if consecutive_invalid_days > MAX_CONSECUTIVE_EXCLUDED_DAYS {
                 return Err(GanttSourceIssue::fallback(
                     "invalid excludes: no includable date found within one year".to_string(),
-                ));
+                )
+                .into());
             }
             end_time = add_days_local(end_time, 1, runtime).ok_or_else(|| {
                 GanttSourceIssue::fallback(

@@ -77,11 +77,17 @@ impl Color {
 
     /// Composites this foreground color over `background` using straight alpha in sRGB.
     ///
-    /// The foreground alpha is multiplied by `opacity` clamped to `0.0..=1.0`.
+    /// The foreground alpha is multiplied by `opacity` clamped to `0.0..=1.0`, treating
+    /// non-finite values as `0.0`.
     pub fn composite(self, background: Self, opacity: f64) -> Self {
         let [r, g, b, a] = self.0;
         let [bg_r, bg_g, bg_b, bg_a] = background.0;
-        let foreground_alpha = normalize_channel(a) * opacity.clamp(0.0, 1.0);
+        let opacity = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let foreground_alpha = normalize_channel(a) * opacity;
         let background_weight = normalize_channel(bg_a) * (1.0 - foreground_alpha);
         let alpha = foreground_alpha + background_weight;
         if alpha == 0.0 {
@@ -386,5 +392,23 @@ mod tests {
             Color::rgb(1, 3, 5).composite(Color::rgb(0, 0, 0), 0.5),
             Color::rgb(0, 2, 2)
         );
+    }
+
+    #[test]
+    fn composite_treats_non_finite_opacity_as_transparent_foreground() {
+        let foreground = Color::rgb(255, 0, 0);
+        let opaque_bg = Color::rgb(12, 34, 56);
+        let translucent_bg = Color::rgba(12, 34, 56, 128);
+        for opacity in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(foreground.composite(opaque_bg, opacity), opaque_bg);
+            assert_eq!(
+                foreground.composite(translucent_bg, opacity),
+                translucent_bg
+            );
+            assert_eq!(
+                foreground.composite(Color::TRANSPARENT, opacity),
+                Color::TRANSPARENT
+            );
+        }
     }
 }

@@ -34,7 +34,9 @@ mod root;
 mod settings;
 
 #[cfg(feature = "native-compact")]
-pub use compact::{SequenceCompactError, SequenceCompactPolicy, render_compact};
+pub use compact::{
+    SequenceCompactError, SequenceCompactPolicy, render_compact, with_compact_scene,
+};
 pub use render::render_parity;
 
 use crate::preparation::SequenceOperationCheckpoints as SequenceEmitCheckpoints;

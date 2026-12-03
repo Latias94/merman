@@ -1816,10 +1816,10 @@ fn non_string_parser_panic_preserves_the_public_fallback_message() {
 
 #[test]
 fn policy_neutral_candidate_corpus_covers_available_backend_rules() {
-    struct CorpusCase {
+    struct CorpusCase<'a> {
         name: &'static str,
         analyzer: Analyzer,
-        source: &'static str,
+        source: &'a str,
     }
 
     #[cfg(feature = "compat-json")]
@@ -1878,7 +1878,15 @@ fn policy_neutral_candidate_corpus_covers_available_backend_rules() {
         format!("%%{{ init: {nested_directive_config} }}%%\nflowchart TD\nA-->B\n")
             .into_boxed_str(),
     );
+    #[cfg(feature = "diagram-packet")]
+    let packet_resource_source = format!("packet\n0-319999: '{}'\n", "x".repeat(2_000));
     let cases = vec![
+        #[cfg(feature = "diagram-packet")]
+        CorpusCase {
+            name: "packet label expansion limit",
+            analyzer: Analyzer::new(),
+            source: &packet_resource_source,
+        },
         CorpusCase {
             name: "source config rules",
             analyzer: Analyzer::new(),
@@ -2102,6 +2110,10 @@ fn policy_neutral_candidate_corpus_covers_available_backend_rules() {
 
     let catalog_rule_ids = crate::rules::rule_descriptors()
         .iter()
+        .filter(|descriptor| {
+            cfg!(feature = "diagram-packet")
+                || descriptor.id != crate::rules::OPERATION_LIMIT_RULE_ID
+        })
         .filter(|descriptor| {
             cfg!(feature = "compat-json")
                 || !matches!(
@@ -2477,6 +2489,42 @@ fn parser_panic_reprojects_from_captured_evidence() {
             .message
             .contains("fixture parser panic")
     );
+}
+
+#[cfg(feature = "diagram-packet")]
+#[test]
+fn packet_resource_terminal_reports_unavailable_analysis_with_the_limit_id() {
+    let source = format!("packet\n0-319999: '{}'\n", "x".repeat(2_000));
+    let analyzers = [
+        Analyzer::new(),
+        #[cfg(feature = "compat-json")]
+        Analyzer::with_mermaid_engine(
+            merman_core::MermaidEngine::new(),
+            AnalysisOptions::default(),
+        ),
+    ];
+    for analyzer in analyzers {
+        let facts = analyzer.analyze_facts(&source);
+        assert_eq!(
+            facts.diagrams[0].parse_disposition,
+            crate::DiagramParseDisposition::Unavailable
+        );
+        let diagnostic = facts
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.id == crate::rules::OPERATION_LIMIT_RULE_ID)
+            .unwrap();
+        assert_eq!(diagnostic.category, crate::DiagnosticCategory::Resource);
+        assert_eq!(
+            diagnostic.code,
+            Some(crate::AnalysisStatus::ResourceLimitExceeded.code())
+        );
+        assert!(
+            diagnostic
+                .message
+                .contains("max_packet_expanded_label_bytes")
+        );
+    }
 }
 
 #[test]

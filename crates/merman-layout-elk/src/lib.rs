@@ -72,6 +72,11 @@ impl ElkOperationSeed {
 pub enum Error {
     #[error(transparent)]
     NodeSize(#[from] source_port::NodeSizeError),
+    #[error("edge `{edge_id}` has invalid {} label dimensions: width and height must be finite and non-negative", terminal.map_or("center", |_| "terminal"))]
+    InvalidEdgeLabelSize {
+        edge_id: String,
+        terminal: Option<TerminalLabelKey>,
+    },
     #[error("phase diagnostics require the Layered algorithm")]
     LayeredDiagnosticsRequired,
     #[error("phase diagnostics require one scope; use layout for separately scheduled containers")]

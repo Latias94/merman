@@ -122,16 +122,39 @@ fn font_count_and_bytes_are_bounded_before_array_reads_and_copies() {
     let mut excessive = config(&[]);
     excessive.fonts = ptr::without_provenance(usize::MAX & !(align_of::<MermanNativeSlice>() - 1));
     excessive.font_count = limits.max_files + 1;
-    assert_failure(&excessive, MERMAN_NATIVE_STATUS_RESOURCE_LIMIT_EXCEEDED);
+    let count_error = assert_failure(&excessive, MERMAN_NATIVE_STATUS_RESOURCE_LIMIT_EXCEEDED);
+    let count_resource = &count_error["details"]["resource"];
+    assert!(
+        count_resource.is_object(),
+        "expected structured details.resource for font count limit: {count_error}"
+    );
+    assert_eq!(count_resource["limit_id"], "native_font_resources");
+    assert_eq!(count_resource["phase"], "native-font-admission");
+    assert_eq!(count_resource["actual"], limits.max_files + 1);
+    assert_eq!(count_resource["max"], limits.max_files);
+    assert_eq!(count_resource["profile"], "constructor-fixed");
+    assert_eq!(count_resource["cause"], "ceiling");
+
     let oversized = [MermanNativeSlice {
         data: ptr::without_provenance(1),
         len: limits.max_bytes + 1,
         ..slice(b"")
     }];
-    assert_failure(
+    let bytes_error = assert_failure(
         &config(&oversized),
         MERMAN_NATIVE_STATUS_RESOURCE_LIMIT_EXCEEDED,
     );
+    let bytes_resource = &bytes_error["details"]["resource"];
+    assert!(
+        bytes_resource.is_object(),
+        "expected structured details.resource for font byte limit: {bytes_error}"
+    );
+    assert_eq!(bytes_resource["limit_id"], "native_font_bytes");
+    assert_eq!(bytes_resource["phase"], "native-font-admission");
+    assert_eq!(bytes_resource["actual"], limits.max_bytes + 1);
+    assert_eq!(bytes_resource["max"], limits.max_bytes);
+    assert_eq!(bytes_resource["profile"], "constructor-fixed");
+    assert_eq!(bytes_resource["cause"], "ceiling");
 }
 
 #[cfg(feature = "native-fonts")]

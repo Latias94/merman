@@ -1,5 +1,8 @@
+use merman_render_core::Result;
 use merman_render_core::config::{ConfigLookup, config_bool, config_f64, config_string};
 use serde_json::Value;
+
+use crate::geometry_limits::{nonnegative_svg_number, require_geometry};
 
 const DEFAULT_CHART_WIDTH: f64 = 500.0;
 const DEFAULT_CHART_HEIGHT: f64 = 500.0;
@@ -44,6 +47,43 @@ pub struct QuadrantChartLayoutSettings {
 }
 
 impl QuadrantChartLayoutSettings {
+    pub(super) fn validate(&self) -> Result<()> {
+        require_geometry(
+            self.chart_width > 0.0 && nonnegative_svg_number(self.chart_width),
+            "Quadrant Chart chartWidth",
+        )?;
+        require_geometry(
+            self.chart_height > 0.0 && nonnegative_svg_number(self.chart_height),
+            "Quadrant Chart chartHeight",
+        )?;
+        for (field, value) in [
+            ("titlePadding", self.title_padding),
+            ("titleFontSize", self.title_font_size),
+            ("quadrantPadding", self.quadrant_padding),
+            ("xAxisLabelPadding", self.x_axis_label_padding),
+            ("yAxisLabelPadding", self.y_axis_label_padding),
+            ("xAxisLabelFontSize", self.x_axis_label_font_size),
+            ("yAxisLabelFontSize", self.y_axis_label_font_size),
+            ("quadrantLabelFontSize", self.quadrant_label_font_size),
+            ("quadrantTextTopPadding", self.quadrant_text_top_padding),
+            ("pointTextPadding", self.point_text_padding),
+            ("pointLabelFontSize", self.point_label_font_size),
+            (
+                "quadrantInternalBorderStrokeWidth",
+                self.quadrant_internal_border_stroke_width,
+            ),
+            (
+                "quadrantExternalBorderStrokeWidth",
+                self.quadrant_external_border_stroke_width,
+            ),
+        ] {
+            if !nonnegative_svg_number(value) {
+                require_geometry(false, &format!("Quadrant Chart {field}"))?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn from_effective_config(effective_config: &(impl ConfigLookup + ?Sized)) -> Self {
         let quadrant_config = effective_config
             .get("quadrantChart")

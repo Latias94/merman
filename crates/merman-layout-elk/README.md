@@ -43,6 +43,10 @@ and SPOrE routes preserve their source handling; remaining unsupported boundary 
 `UnsupportedCrossProviderEdge`. Packing results retain empty edge routes so the renderer can
 distinguish absent sections from routed two-point sections.
 
+Center and terminal edge labels must have finite, non-negative width and height. The adapter
+validates them before provider selection and returns `Error::InvalidEdgeLabelSize` with the edge
+ID and any terminal key.
+
 SPOrE's source uses ambient `Math.random` only to separate coincident centers. The adapter uses
 a separate operation-owned deterministic stream when an operation seed is supplied, or the
 configured nonzero seed for raw calls. This preserves replayability, not the browser's random

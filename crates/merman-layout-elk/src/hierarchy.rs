@@ -3,8 +3,9 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::{
-    Algorithm, ContainerMode, Direction, Error, Graph, HierarchyHandling, HierarchyIndex, NodeKind,
-    Result, ScopePlan, ScopedEdge, ScopedEndpoint, WorkControl, WorkError, container, source_port,
+    Algorithm, ContainerMode, Direction, Error, Graph, HierarchyHandling, HierarchyIndex, Label,
+    NodeKind, Result, ScopePlan, ScopedEdge, ScopedEndpoint, WorkControl, WorkError, container,
+    source_port,
 };
 
 type ScopeEdgePiece = (
@@ -47,6 +48,29 @@ impl<'a> HierarchyIndex<'a> {
                 }
                 .into());
             }
+            let validate_label = |label: Label, terminal| {
+                if [label.width, label.height]
+                    .into_iter()
+                    .all(|size| size.is_finite() && size >= 0.0)
+                {
+                    Ok(())
+                } else {
+                    Err(Error::InvalidEdgeLabelSize {
+                        edge_id: edge.id.clone(),
+                        terminal,
+                    })
+                }
+            };
+            if let Some(label) = edge.label {
+                validate_label(label, None)?;
+            }
+            if !edge.terminal_labels.is_empty() {
+                work_control.check(edge.terminal_labels.len())?;
+                work_control.charge(edge.terminal_labels.len())?;
+                for terminal in &edge.terminal_labels {
+                    validate_label(terminal.label, Some(terminal.key))?;
+                }
+            }
         }
 
         let mut parent = vec![None; graph.nodes.len()];
@@ -70,7 +94,7 @@ impl<'a> HierarchyIndex<'a> {
         detect_parent_cycles(graph, &parent)?;
 
         let (container_modes, include_children) =
-            container::resolve(graph, &parent, &children, &node_by_id, work_control)?;
+            container::resolve(graph, &parent, &children, &roots, &node_by_id, work_control)?;
 
         work_control.check(1)?;
         work_control.charge(1)?;

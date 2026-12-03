@@ -87,6 +87,31 @@ fn resolve(
     cache: &mut converter::Cache,
     parent: &mut Group,
 ) -> Option<()> {
+    if !cache.enter_resource(state.opt.max_depth) {
+        return None;
+    }
+    let result = resolve_guarded(
+        shape_node,
+        path,
+        marker_node,
+        marker_kind,
+        state,
+        cache,
+        parent,
+    );
+    cache.leave_resource();
+    result
+}
+
+fn resolve_guarded(
+    shape_node: SvgNode,
+    path: &tiny_skia_path::Path,
+    marker_node: SvgNode,
+    marker_kind: MarkerKind,
+    state: &converter::State,
+    cache: &mut converter::Cache,
+    parent: &mut Group,
+) -> Option<()> {
     let stroke_scale = stroke_scale(shape_node, marker_node, state)?.get();
 
     let r = convert_rect(marker_node, state)?;
@@ -162,6 +187,9 @@ fn resolve(
     }
 
     let draw_marker = |p: tiny_skia_path::Point, idx: usize| {
+        if cache.conversion_aborted() || !cache.charge_work(1) {
+            return;
+        }
         let mut ts = Transform::from_translate(p.x, p.y);
 
         let angle = match convert_orientation(marker_node) {

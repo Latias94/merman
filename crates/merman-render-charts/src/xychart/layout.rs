@@ -474,6 +474,14 @@ fn legend_drawable_elements(
 }
 
 fn d3_ticks(start: f64, stop: f64, count: usize) -> Vec<f64> {
+    fn rounded_index(value: f64) -> Option<i64> {
+        let rounded = value.round();
+        if !((i64::MIN as f64)..(-(i64::MIN as f64))).contains(&rounded) {
+            return None;
+        }
+        Some(rounded as i64)
+    }
+
     fn tick_spec(start: f64, stop: f64, count: f64) -> Option<(i64, i64, f64)> {
         if count <= 0.0 {
             return None;
@@ -505,37 +513,36 @@ fn d3_ticks(start: f64, stop: f64, count: usize) -> Vec<f64> {
 
         let (i1, i2, inc) = if power < 0.0 {
             let inc = 10f64.powf(-power) / factor;
-            let mut i1 = (start * inc).round() as i64;
-            let mut i2 = (stop * inc).round() as i64;
+            if !inc.is_finite() || inc == 0.0 {
+                return None;
+            }
+            let mut i1 = rounded_index(start * inc)?;
+            let mut i2 = rounded_index(stop * inc)?;
             if (i1 as f64) / inc < start {
-                i1 += 1;
+                i1 = i1.checked_add(1)?;
             }
             if (i2 as f64) / inc > stop {
-                i2 -= 1;
+                i2 = i2.checked_sub(1)?;
             }
             (i1, i2, -inc)
         } else {
             let inc = 10f64.powf(power) * factor;
-            let mut i1 = (start / inc).round() as i64;
-            let mut i2 = (stop / inc).round() as i64;
+            if !inc.is_finite() || inc == 0.0 {
+                return None;
+            }
+            let mut i1 = rounded_index(start / inc)?;
+            let mut i2 = rounded_index(stop / inc)?;
             if (i1 as f64) * inc < start {
-                i1 += 1;
+                i1 = i1.checked_add(1)?;
             }
             if (i2 as f64) * inc > stop {
-                i2 -= 1;
+                i2 = i2.checked_sub(1)?;
             }
             (i1, i2, inc)
         };
 
         if i2 < i1 && (0.5..2.0).contains(&count) {
             return tick_spec(start, stop, count * 2.0);
-        }
-
-        if !inc.is_finite() {
-            return None;
-        }
-        if inc == 0.0 {
-            return None;
         }
 
         Some((i1, i2, inc))
@@ -565,30 +572,18 @@ fn d3_ticks(start: f64, stop: f64, count: usize) -> Vec<f64> {
         return Vec::new();
     }
 
-    let n = (i2 - i1 + 1).max(0) as usize;
-    let mut out = Vec::with_capacity(n);
-
-    if reverse {
+    let tick = |index: i64| {
         if inc < 0.0 {
-            for i in 0..n {
-                out.push((i2 - i as i64) as f64 / -inc);
-            }
+            index as f64 / -inc
         } else {
-            for i in 0..n {
-                out.push((i2 - i as i64) as f64 * inc);
-            }
+            index as f64 * inc
         }
-    } else if inc < 0.0 {
-        for i in 0..n {
-            out.push((i1 + i as i64) as f64 / -inc);
-        }
+    };
+    if reverse {
+        (i1..=i2).rev().map(tick).collect()
     } else {
-        for i in 0..n {
-            out.push((i1 + i as i64) as f64 * inc);
-        }
+        (i1..=i2).map(tick).collect()
     }
-
-    out
 }
 
 fn build_tick_values(kind: &AxisKind, axis_position: AxisPosition) -> Vec<String> {
@@ -1942,6 +1937,12 @@ mod tests {
             reserved_plot_span(1.7e308, 200.0),
             Err(Error::InvalidModel { .. })
         ));
+    }
+
+    #[test]
+    fn linear_ticks_preserve_d3_endpoint_rounding_and_order() {
+        assert_eq!(d3_ticks(0.19, 0.81, 4), [0.2, 0.4, 0.6, 0.8]);
+        assert_eq!(d3_ticks(9.0, -9.0, 4), [5.0, 0.0, -5.0]);
     }
 
     #[test]

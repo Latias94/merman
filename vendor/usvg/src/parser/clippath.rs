@@ -16,6 +16,29 @@ pub(crate) fn convert(
     missing_bbox_text: &dyn Fn() -> TextFontOmissions,
     omissions: &mut TextFontOmissions,
 ) -> Option<Arc<ClipPath>> {
+    if !cache.enter_resource(state.opt.max_depth) {
+        return None;
+    }
+    let result = convert_guarded(
+        node,
+        state,
+        object_bbox,
+        cache,
+        missing_bbox_text,
+        omissions,
+    );
+    cache.leave_resource();
+    result
+}
+
+fn convert_guarded(
+    node: SvgNode,
+    state: &converter::State,
+    object_bbox: &dyn Fn() -> Option<NonZeroRect>,
+    cache: &mut converter::Cache,
+    missing_bbox_text: &dyn Fn() -> TextFontOmissions,
+    omissions: &mut TextFontOmissions,
+) -> Option<Arc<ClipPath>> {
     // A `clip-path` attribute must reference a `clipPath` element.
     if node.tag_name() != Some(EId::ClipPath) {
         return None;
@@ -89,6 +112,9 @@ pub(crate) fn convert(
     let mut clip_state = state.clone();
     clip_state.parent_clip_path = Some(node);
     converter::convert_clip_path_elements(node, &clip_state, cache, &mut clip.root);
+    if cache.conversion_aborted() {
+        return None;
+    }
 
     if clip.root.has_children() {
         let clip = Arc::new(clip);

@@ -1,7 +1,9 @@
 use merman_model::families::wardley::{WardleyDiagramModel, WardleyNode};
 use merman_render_core::{
-    Bounds, entities::decode_mermaid_entities_for_render_text, text::TextMeasurer,
+    Bounds, Result, entities::decode_mermaid_entities_for_render_text, text::TextMeasurer,
 };
+
+use crate::geometry_limits::{require_geometry, svg_bounds, svg_number};
 
 use super::{
     WardleyAnnotationMeasurement, WardleyDiagramLayout, WardleyDominantBaseline, WardleyNodeLayout,
@@ -19,7 +21,7 @@ pub(super) fn fit_native_geometry(
     style: &WardleyStyle,
     measurer: &dyn TextMeasurer,
     measure_annotation: impl FnMut(&str, f64, WardleyAnnotationMeasurement) -> f64,
-) {
+) -> Result<()> {
     let canvas = Bounds {
         min_x: 0.0,
         min_y: 0.0,
@@ -144,6 +146,9 @@ pub(super) fn fit_native_geometry(
     for obstacle in &occupied {
         include_bounds(&mut viewport, &obstacle.bounds);
     }
+    for pipeline in &layout.pipeline_boxes {
+        include_bounds(&mut viewport, &rect_bounds(pipeline.rect));
+    }
     if model.annotations_box.is_none()
         && model
             .annotations
@@ -161,7 +166,7 @@ pub(super) fn fit_native_geometry(
                 x: layout.padding,
                 y: viewport.max_y + LEGEND_GAP,
             },
-        );
+        )?;
         if let Some(rect) = legend.rect {
             include_bounds(&mut viewport, &rect_bounds(rect));
         }
@@ -181,12 +186,15 @@ pub(super) fn fit_native_geometry(
             max_x: pad_expanded_side(viewport.max_x, canvas.max_x, LABEL_CLEARANCE),
             max_y: pad_expanded_side(viewport.max_y, canvas.max_y, LABEL_CLEARANCE),
         };
-        layout.bounds = Some(if finite_bounds(&padded) {
+        let viewport = if finite_bounds(&padded) {
             padded
         } else {
             viewport
-        });
+        };
+        require_geometry(svg_bounds(&viewport), "Wardley native viewport")?;
+        layout.bounds = Some(viewport);
     }
+    Ok(())
 }
 
 fn automatic_node_label(node: &WardleyNode) -> bool {
@@ -256,7 +264,14 @@ fn measure_text_bounds(
     style: &WardleyStyle,
     measurer: &dyn TextMeasurer,
 ) -> Option<(Bounds, Option<RotatedRect>, f64)> {
-    if label.text.trim().is_empty() || !label.x.is_finite() || !label.y.is_finite() {
+    if label.text.trim().is_empty()
+        || !label.x.is_finite()
+        || !label.y.is_finite()
+        || (matches!(
+            role,
+            WardleyTextRole::NodeLabel | WardleyTextRole::AnchorLabel
+        ) && !(svg_number(label.x) && svg_number(label.y)))
+    {
         return None;
     }
     let text_style = style.native_text_style(role)?;

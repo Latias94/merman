@@ -3,8 +3,12 @@
 #[cfg(feature = "native-fonts")]
 use merman::OperationControl;
 #[cfg(feature = "native-fonts")]
+use merman::model::OperationLedgerError;
+#[cfg(feature = "native-fonts")]
 use merman::svg::export::{NativeFontError, NativeFontLimits};
 use merman_bindings_core::BindingEngineServices;
+#[cfg(feature = "native-fonts")]
+use merman_bindings_core::BindingResourceLimitCause;
 #[cfg(feature = "svg")]
 use merman_bindings_core::{
     BindingError, IconPack, IconRegistryResourceLimitId, build_icon_registry,
@@ -13,6 +17,8 @@ use merman_bindings_core::{
 use std::mem::size_of;
 use std::ptr;
 
+#[cfg(feature = "native-fonts")]
+use super::MermanNativeSlice;
 #[cfg(feature = "native-fonts")]
 use super::records::native_struct_size;
 #[cfg(feature = "svg")]
@@ -29,8 +35,6 @@ use super::{
     MermanNativeResult, MermanNativeStatus, NativeFailure, create_native_engine_state,
     publish_native_engine_result,
 };
-#[cfg(feature = "native-fonts")]
-use super::{MERMAN_NATIVE_STATUS_RESOURCE_LIMIT_EXCEEDED, MermanNativeSlice};
 #[cfg(feature = "svg")]
 use super::{MermanNativeIconPack, native_failure_from_binding};
 
@@ -549,12 +553,54 @@ unsafe fn engine_new_with_fonts_impl(
 
 #[cfg(feature = "native-fonts")]
 fn native_failure_from_font(error: NativeFontError) -> NativeFailure {
-    let status = if matches!(error, NativeFontError::Limit { .. }) {
-        MERMAN_NATIVE_STATUS_RESOURCE_LIMIT_EXCEEDED
-    } else {
-        MERMAN_NATIVE_STATUS_INVALID_ARGUMENT
-    };
-    NativeFailure::new(status, error.to_string())
+    if let NativeFontError::Operation(operation) = &error {
+        return native_failure_from_binding(match operation {
+            OperationLedgerError::Cancelled(cancelled) => BindingError::cancelled(*cancelled),
+            OperationLedgerError::ResourceLimitExceeded(limit) => {
+                BindingError::resource_limit_with_cause(
+                    BindingResourceLimitCause::Ceiling,
+                    limit.resource_phase,
+                    limit.id,
+                    limit.consumed.saturating_add(limit.requested),
+                    limit.limit,
+                    limit
+                        .provenance
+                        .profile
+                        .map_or("constructor-fixed", |profile| profile.id()),
+                    error.to_string(),
+                )
+            }
+            OperationLedgerError::ArithmeticOverflow {
+                id,
+                resource_phase,
+                actual,
+                maximum,
+                provenance,
+                ..
+            } => BindingError::resource_limit_with_cause(
+                BindingResourceLimitCause::ArithmeticOverflow,
+                resource_phase,
+                id,
+                *actual,
+                *maximum,
+                provenance
+                    .profile
+                    .map_or("constructor-fixed", |profile| profile.id()),
+                error.to_string(),
+            ),
+        });
+    }
+    if let Some((id, actual, max)) = error.resource_limit() {
+        return native_failure_from_binding(BindingError::resource_limit(
+            "native-font-admission",
+            id,
+            actual,
+            max,
+            "constructor-fixed",
+            error.to_string(),
+        ));
+    }
+    NativeFailure::new(MERMAN_NATIVE_STATUS_INVALID_ARGUMENT, error.to_string())
 }
 
 unsafe fn engine_new_with_services_impl(
@@ -977,4 +1023,79 @@ fn native_icon_pack_count_limit_failure(actual: usize) -> NativeFailure {
             limit.fixed_value()
         ),
     ))
+}
+
+#[cfg(all(test, feature = "native-fonts"))]
+mod font_failure_tests {
+    use super::*;
+    use crate::{MERMAN_NATIVE_STATUS_CANCELLED, MERMAN_NATIVE_STATUS_RESOURCE_LIMIT_EXCEEDED};
+    use merman::model::{
+        CancelReason, OperationCancelled, OperationPhase, OperationResourceDomain,
+        OperationResourceLimitExceeded, OperationResourceProvenance, resources::ResourceProfile,
+    };
+
+    #[test]
+    fn native_failure_from_font_classifies_operation_ledger_terminals() {
+        let cancelled = native_failure_from_font(NativeFontError::Operation(
+            OperationLedgerError::Cancelled(OperationCancelled {
+                phase: OperationPhase::Admission,
+                reason: CancelReason::Requested,
+            }),
+        ));
+        assert_eq!(cancelled.status, MERMAN_NATIVE_STATUS_CANCELLED);
+        let details = cancelled.details.expect("cancellation details");
+        assert_eq!(details["cancellation"]["phase"], "admission");
+        assert_eq!(details["cancellation"]["reason"], "requested");
+
+        let limited = native_failure_from_font(NativeFontError::Operation(
+            OperationResourceLimitExceeded {
+                id: "native_font_bytes",
+                phase: OperationPhase::Admission,
+                resource_phase: "native-font-admission",
+                limit: 1024,
+                consumed: 1000,
+                requested: 25,
+                provenance: OperationResourceProvenance::new(
+                    OperationResourceDomain::Render,
+                    None,
+                    [],
+                ),
+            }
+            .into(),
+        ));
+        assert_eq!(limited.status, MERMAN_NATIVE_STATUS_RESOURCE_LIMIT_EXCEEDED);
+        let details = limited.details.expect("limit resource details");
+        assert_eq!(details["resource"]["limit_id"], "native_font_bytes");
+        assert_eq!(details["resource"]["phase"], "native-font-admission");
+        assert_eq!(details["resource"]["actual"], 1025);
+        assert_eq!(details["resource"]["max"], 1024);
+        assert_eq!(details["resource"]["profile"], "constructor-fixed");
+        assert_eq!(details["resource"]["cause"], "ceiling");
+
+        let overflow = native_failure_from_font(NativeFontError::Operation(
+            OperationLedgerError::ArithmeticOverflow {
+                id: "native_font_bytes",
+                phase: OperationPhase::Admission,
+                resource_phase: "native-font-admission",
+                actual: 9_007_199_254_740_991,
+                maximum: 1024,
+                provenance: OperationResourceProvenance::new(
+                    OperationResourceDomain::Render,
+                    Some(ResourceProfile::Constrained),
+                    [],
+                ),
+            },
+        ));
+        assert_eq!(
+            overflow.status,
+            MERMAN_NATIVE_STATUS_RESOURCE_LIMIT_EXCEEDED
+        );
+        let details = overflow.details.expect("overflow resource details");
+        assert_eq!(details["resource"]["limit_id"], "native_font_bytes");
+        assert_eq!(details["resource"]["phase"], "native-font-admission");
+        assert_eq!(details["resource"]["actual"], 9_007_199_254_740_991_u64);
+        assert_eq!(details["resource"]["max"], 1024);
+        assert_eq!(details["resource"]["profile"], "constrained");
+        assert_eq!(details["resource"]["cause"], "arithmetic_overflow");
+    }
 }

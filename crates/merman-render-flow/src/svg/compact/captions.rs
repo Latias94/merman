@@ -260,6 +260,7 @@ struct Caption {
     size: f64,
     ink: SceneColor,
     plate: Option<SceneRect>,
+    reserved_bounds: Rect,
 }
 
 #[derive(Default)]
@@ -429,6 +430,7 @@ impl Captions {
             size,
             ink,
             plate,
+            reserved_bounds: gap,
         });
         Ok(Some(cutout))
     }
@@ -498,6 +500,7 @@ impl Captions {
                 anchor: SceneTextAnchor::Middle,
                 baseline: SceneTextBaseline::Alphabetic,
                 text_length: None,
+                reserved_bounds: Some(scene_box(caption.reserved_bounds)),
                 style: SceneTextStyle {
                     size: caption.size,
                     fill: caption.ink,

@@ -519,6 +519,7 @@ impl ConfiguredExportFonts {
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 struct ParsedExportSvg {
     tree: usvg::Tree,
+    conversion_plan: SvgConversionPlan,
     font_plan: ExportFontPlan,
     #[cfg(feature = "native-fonts")]
     font_context: Option<NativeFontContext>,
@@ -529,6 +530,7 @@ fn parse_svg_tree(
     source: &str,
     mut options: usvg::Options<'static>,
     fonts: SvgExportFonts<'_>,
+    conversion_limits: SvgConversionLimits,
     control: &OperationControl,
 ) -> Result<ParsedExportSvg> {
     export_checkpoint(control)?;
@@ -566,6 +568,7 @@ fn parse_svg_tree(
             .ok_or_else(|| ExportError::svg_parse("font setup did not complete"))?
             .configure(false, &mut options, control)?,
     };
+    let conversion_plan = conversion::plan_svg_conversion(&tree, conversion_limits, control)?;
     let font_plan = configured.plan.finish_with_tree(&tree, control)?;
     #[cfg(feature = "native-fonts")]
     if let Some(context) = &configured.context {
@@ -573,6 +576,7 @@ fn parse_svg_tree(
     }
     Ok(ParsedExportSvg {
         tree,
+        conversion_plan,
         font_plan,
         #[cfg(feature = "native-fonts")]
         font_context: configured.context,

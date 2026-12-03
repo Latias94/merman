@@ -58,6 +58,7 @@ def run_git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedP
         cwd=root,
         check=check,
         text=True,
+        encoding="utf-8",
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
@@ -78,8 +79,8 @@ def read_toml_at(root: Path, revision: str, relative: str) -> dict[str, object]:
     return tomllib.loads(result.stdout)
 
 
-def verify_manifest_recovery(root: Path, tag_sha: str, relative: str) -> None:
-    current = tomllib.loads((root / relative).read_text(encoding="utf-8"))
+def verify_manifest_recovery(root: Path, tag_sha: str, source_sha: str, relative: str) -> None:
+    current = read_toml_at(root, source_sha, relative)
     tagged = read_toml_at(root, tag_sha, relative)
     actual_include = current["package"]["metadata"]["dist"]["include"]
     expected_include = EXPECTED_DIST_INCLUDES[relative]
@@ -152,7 +153,7 @@ def verify_recovery(
     verify_recovery_paths(changed)
 
     for relative in EXPECTED_DIST_INCLUDES:
-        verify_manifest_recovery(root, tag_sha, relative)
+        verify_manifest_recovery(root, tag_sha, source_sha, relative)
 
     for relative in TRUSTED_FILES:
         if blob_oid(root, source_sha, relative) != blob_oid(root, trusted_sha, relative):

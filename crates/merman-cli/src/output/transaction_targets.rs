@@ -120,11 +120,14 @@ fn read_contents(
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; TARGET_CHUNK_BYTES];
     while remaining > 0 {
-        checkpoint(control)?;
         let requested = remaining.min(buffer.len() as u64) as usize;
-        let read = reader.read(&mut buffer[..requested]);
-        checkpoint(control)?;
-        let read = read.map_err(|source| io_error(path, "read managed target", source))?;
+        let read = read_interruptible(
+            &mut reader,
+            &mut buffer[..requested],
+            path,
+            "read managed target",
+            control,
+        )?;
         if read == 0 {
             return Err(changed(path, "managed target became shorter while reading"));
         }
@@ -136,13 +139,36 @@ fn read_contents(
         visit_chunk(chunk);
         remaining -= read as u64;
     }
-    checkpoint(control)?;
-    let extra = reader.read(&mut [0u8; 1]);
-    checkpoint(control)?;
-    if extra.map_err(|source| io_error(path, "probe managed target length", source))? != 0 {
+    let extra = read_interruptible(
+        &mut reader,
+        &mut [0u8; 1],
+        path,
+        "probe managed target length",
+        control,
+    )?;
+    if extra != 0 {
         return Err(changed(path, "managed target became longer while reading"));
     }
     Ok((hasher.finalize().into(), captured_bytes))
+}
+
+fn read_interruptible(
+    reader: &mut impl Read,
+    buffer: &mut [u8],
+    path: &Path,
+    operation: &'static str,
+    control: &OperationControl,
+) -> Result<usize, CliError> {
+    loop {
+        checkpoint(control)?;
+        let result = reader.read(buffer);
+        checkpoint(control)?;
+        match result {
+            Ok(read) => return Ok(read),
+            Err(source) if source.kind() == io::ErrorKind::Interrupted => continue,
+            Err(source) => return Err(io_error(path, operation, source)),
+        }
+    }
 }
 
 fn checkpoint(control: &OperationControl) -> Result<(), CliError> {
@@ -203,6 +229,111 @@ mod tests {
             ));
             assert_eq!(reads, cancel_on);
         }
+    }
+
+    #[test]
+    fn read_contents_retries_eintr_during_data_and_eof_probe() {
+        let payload = b"flowchart LR\nA-->B\n";
+        let mut cursor = 0usize;
+        let mut step = 0usize;
+        let control = OperationControl::new();
+        let reader = TestReader(|buffer: &mut [u8]| {
+            step += 1;
+            match step {
+                1 | 3 | 5 => Err(io::Error::from(io::ErrorKind::Interrupted)),
+                2 => {
+                    let count = 9.min(buffer.len());
+                    buffer[..count].copy_from_slice(&payload[cursor..cursor + count]);
+                    cursor += count;
+                    Ok(count)
+                }
+                4 => {
+                    let remaining = &payload[cursor..];
+                    let count = remaining.len().min(buffer.len());
+                    buffer[..count].copy_from_slice(&remaining[..count]);
+                    cursor += count;
+                    Ok(count)
+                }
+                6 => Ok(0),
+                _ => panic!("unexpected extra read attempt {step}"),
+            }
+        });
+
+        let mut visited = Vec::new();
+        let (digest, captured) = read_contents(
+            reader,
+            Path::new("target.md"),
+            payload.len() as u64,
+            Some(Vec::new()),
+            &control,
+            |chunk| visited.extend_from_slice(chunk),
+        )
+        .expect("EINTR during read and EOF probe should retry cleanly");
+
+        let expected_digest: [u8; 32] = Sha256::digest(payload).into();
+        assert_eq!(digest, expected_digest);
+        assert_eq!(captured.as_deref(), Some(payload.as_slice()));
+        assert_eq!(visited, payload);
+        assert_eq!(step, 6);
+    }
+
+    #[test]
+    fn read_contents_detects_growth_after_eintr_on_eof_probe() {
+        let payload = b"abc";
+        let mut step = 0usize;
+        let control = OperationControl::new();
+        let reader = TestReader(|buffer: &mut [u8]| {
+            step += 1;
+            match step {
+                1 => {
+                    buffer[..payload.len()].copy_from_slice(payload);
+                    Ok(payload.len())
+                }
+                2 => Err(io::Error::from(io::ErrorKind::Interrupted)),
+                3 => {
+                    buffer[0] = b'!';
+                    Ok(1)
+                }
+                _ => panic!("unexpected extra read attempt {step}"),
+            }
+        });
+
+        let err = read_contents(
+            reader,
+            Path::new("target.md"),
+            payload.len() as u64,
+            None,
+            &control,
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("became longer while reading"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(step, 3);
+    }
+
+    #[test]
+    fn read_contents_honors_cancellation_triggered_during_eintr() {
+        let control = OperationControl::new();
+        let mut calls = 0usize;
+        let reader = TestReader(|_buffer: &mut [u8]| {
+            calls += 1;
+            control.cancel();
+            Err(io::Error::from(io::ErrorKind::Interrupted))
+        });
+
+        let err =
+            read_contents(reader, Path::new("target.md"), 4, None, &control, |_| {}).unwrap_err();
+        assert!(matches!(
+            err.as_cancelled(),
+            Some(merman::OperationCancelled {
+                phase: OperationPhase::Emit,
+                reason: merman::CancelReason::Requested,
+            })
+        ));
+        assert_eq!(calls, 1);
     }
 
     struct TestReader<F>(F);

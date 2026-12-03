@@ -761,6 +761,46 @@ class WebPackageArtifactTests(unittest.TestCase):
         with self.assertRaisesRegex(web_package_group.PackageGroupError, "integrity differs"):
             web_package_group.reconcile_group(manifest, self.artifacts, client)
 
+    def test_tarball_name_validation_rejects_cross_platform_traversal_and_control_chars(self) -> None:
+        path = self.create_manifest()
+        base_manifest = json.loads(path.read_text(encoding="utf-8"))
+        for bad_name in (
+            "..\\..\\outside.tgz",
+            "C:\\outside.tgz",
+            "C:outside.tgz",
+            "..",
+            ".",
+            ".tgz",
+            ".hidden.tgz",
+            "--prefix=x.tgz",
+            "-x.tgz",
+            "CON.tgz",
+            "a*b.tgz",
+            "sub/a.tgz",
+            "a.tgz\x00",
+        ):
+            with self.subTest(tarball=bad_name):
+                with self.assertRaisesRegex(web_package_group.PackageGroupError, "simple .tgz filename"):
+                    web_package_group.safe_tarball_name(bad_name)
+                tampered = json.loads(json.dumps(base_manifest))
+                tampered["packages"][0]["tarball"] = bad_name
+                bad_manifest = self.root / "bad-web-manifest.json"
+                write_json(bad_manifest, tampered)
+                with self.assertRaisesRegex(web_package_group.PackageGroupError, "simple .tgz filename"):
+                    web_package_group.verify_artifact(bad_manifest, self.artifacts)
+
+    def test_verify_and_create_manifest_reject_symlinked_tarball(self) -> None:
+        path = self.create_manifest()
+        tarball = next(self.artifacts.glob("*.tgz"))
+        outside = self.root / ("outside-" + tarball.name)
+        shutil.move(str(tarball), str(outside))
+        tarball.symlink_to(outside)
+
+        with self.assertRaisesRegex(web_package_group.PackageGroupError, "symlink"):
+            web_package_group.verify_artifact(path, self.artifacts)
+        with self.assertRaisesRegex(web_package_group.PackageGroupError, "symlink"):
+            self.create_manifest()
+
 
 if __name__ == "__main__":
     unittest.main()

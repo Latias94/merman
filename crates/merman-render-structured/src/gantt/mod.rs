@@ -1,6 +1,7 @@
 //! Gantt preparation, time and task layout, and SVG emission.
 
-use std::collections::{HashMap, hash_map::Entry};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, hash_map::Entry};
 use std::fmt::Write as _;
 
 use merman_model::{
@@ -287,41 +288,91 @@ fn scale_time(ms: i64, min_ms: i64, max_ms: i64, range: f64) -> f64 {
     (t * range).round()
 }
 
-fn collect_categories(tasks: &[GanttRenderTask]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for t in tasks {
-        if t.vert {
-            continue;
-        }
-        if !out.iter().any(|x| x == &t.task_type) {
-            out.push(t.task_type.clone());
-        }
-    }
-    out
+#[derive(Default)]
+struct GanttCategories<'a> {
+    indexes: HashMap<&'a str, usize>,
+    counts: Vec<(&'a str, i64)>,
+    row_count: usize,
 }
 
-fn get_max_intersections(tasks: &mut [GanttRenderTask], order_offset: i64) -> i64 {
-    let mut timeline: Vec<i64> = vec![i64::MIN; tasks.len()];
-    let mut sorted: Vec<usize> = (0..tasks.len()).collect();
-    sorted.sort_by(|&a, &b| {
+impl<'a> GanttCategories<'a> {
+    fn from_tasks(tasks: &'a [GanttRenderTask]) -> Self {
+        let mut categories = Self::default();
+        for task in tasks.iter().filter(|task| !task.vert) {
+            let name = task.task_type.as_str();
+            let index = *categories.indexes.entry(name).or_insert_with(|| {
+                let index = categories.counts.len();
+                categories.counts.push((name, 0));
+                index
+            });
+            categories.counts[index].1 += 1;
+            categories.row_count += 1;
+        }
+        categories
+    }
+}
+
+fn sorting_work_units(count: usize) -> usize {
+    let passes = (usize::BITS - count.saturating_sub(1).leading_zeros()) as usize;
+    count.saturating_mul(passes)
+}
+
+fn get_max_intersections(
+    tasks: &mut [GanttRenderTask],
+    section: &mut [usize],
+    order_offset: i64,
+    work_meter: &OperationWorkMeter,
+) -> Result<i64> {
+    const BATCH_WORK_UNITS: usize = 64;
+    work_meter.charge(
+        section
+            .len()
+            .saturating_add(sorting_work_units(section.len())),
+    )?;
+    let heap_pair_work = 2 * (section.len().max(1).ilog2() as usize + 1);
+    section.sort_by(|&a, &b| {
         let ta = tasks[a].start_ms;
         let tb = tasks[b].start_ms;
         ta.cmp(&tb)
             .then_with(|| tasks[a].order.cmp(&tasks[b].order))
     });
 
-    let mut max_i: i64 = 0;
-    for idx in sorted {
-        for (j, slot) in timeline.iter_mut().enumerate() {
-            if tasks[idx].start_ms >= *slot {
-                *slot = tasks[idx].end_ms;
-                tasks[idx].order = j as i64 + order_offset;
-                max_i = max_i.max(j as i64);
-                break;
-            }
+    let mut active = BinaryHeap::<Reverse<(i64, usize)>>::new();
+    let mut available = BinaryHeap::<Reverse<usize>>::new();
+    let mut lane_count = 0usize;
+    let mut pending_work = 0;
+    let mut account_heap_pair = || -> Result<()> {
+        pending_work += heap_pair_work;
+        if pending_work >= BATCH_WORK_UNITS {
+            work_meter.charge(pending_work)?;
+            pending_work = 0;
         }
+        Ok(())
+    };
+    for &idx in section.iter() {
+        let task = &mut tasks[idx];
+        while let Some(&Reverse((_, lane))) = active
+            .peek()
+            .filter(|Reverse((end, _))| *end <= task.start_ms)
+        {
+            account_heap_pair()?;
+            active.pop();
+            available.push(Reverse(lane));
+        }
+        account_heap_pair()?;
+        let lane = available.pop().map_or_else(
+            || {
+                let lane = lane_count;
+                lane_count += 1;
+                lane
+            },
+            |Reverse(lane)| lane,
+        );
+        task.order = lane as i64 + order_offset;
+        active.push(Reverse((task.end_ms, lane)));
     }
-    max_i
+    work_meter.charge(pending_work)?;
+    Ok(lane_count.saturating_sub(1) as i64)
 }
 
 fn tick_step(start: f64, stop: f64, count: f64) -> i64 {
@@ -1131,12 +1182,8 @@ fn supports_exclude_range(min_ms: i64, max_ms: i64, local_time_zone: &LocalTimeZ
 /// In particular, `index % 0` is `NaN` in JavaScript rather than a thrown division error. The
 /// class suffix is observable in Mermaid SVG, so preserve that behavior at the language boundary
 /// instead of relying on Rust's integer remainder operator at every call site.
-fn gantt_section_class_suffix(
-    task_type: &str,
-    categories: &[String],
-    number_section_styles: i64,
-) -> String {
-    let Some(index) = categories.iter().position(|category| category == task_type) else {
+fn gantt_section_class_suffix(index: Option<usize>, number_section_styles: i64) -> String {
+    let Some(index) = index else {
         return "0".to_string();
     };
     if number_section_styles == 0 {
@@ -1194,6 +1241,8 @@ fn layout_gantt_diagram_typed(
     local_time_zone: &merman_model::time::LocalTimeZone,
     work_meter: &OperationWorkMeter,
 ) -> Result<(GanttDiagramLayout, Vec<usize>)> {
+    work_meter.charge(model.tasks.len())?;
+    let categories = GanttCategories::from_tasks(&model.tasks);
     let mut m = model.clone();
     let title = m.title.as_deref().or(diagram_title).map(str::to_owned);
 
@@ -1240,12 +1289,15 @@ fn layout_gantt_diagram_typed(
         .unwrap_or(container_width);
     let gap = bar_height + bar_gap;
 
-    let row_task_count = m.tasks.iter().filter(|task| !task.vert).count();
-    let categories = collect_categories(&m.tasks);
     let is_compact = m.display_mode == "compact" || cfg_display_mode == "compact";
 
-    let mut category_heights: Vec<(String, i64)> = Vec::new();
-    if is_compact {
+    let category_key = |section: &str| match section_array_index(section) {
+        Some(index) => (false, index),
+        None => (true, 0),
+    };
+    let category_heights: Vec<(String, i64)> = if is_compact {
+        work_meter.charge(m.tasks.len())?;
+        let mut heights = Vec::new();
         let mut section_order: Vec<String> = Vec::new();
         let mut section_map: HashMap<String, Vec<usize>> = HashMap::new();
         for (idx, t) in m.tasks.iter().enumerate() {
@@ -1262,39 +1314,29 @@ fn layout_gantt_diagram_typed(
         }
         // Object.keys enumerates canonical array indices numerically, then other keys in
         // insertion order. The stable sort preserves the latter without reordering semantics.
-        section_order.sort_by_key(|section| match section_array_index(section) {
-            Some(index) => (false, index),
-            None => (true, 0),
-        });
+        work_meter.charge(sorting_work_units(section_order.len()))?;
+        section_order.sort_by_key(|section| category_key(section));
 
         let mut order_offset: i64 = 0;
         for sec in section_order {
-            let idxs = section_map.get(&sec).cloned().unwrap_or_default();
-            let mut subset: Vec<GanttRenderTask> =
-                idxs.iter().map(|&i| m.tasks[i].clone()).collect();
-            let max_i = get_max_intersections(&mut subset, order_offset);
-            for (pos, &orig_idx) in idxs.iter().enumerate() {
-                m.tasks[orig_idx].order = subset[pos].order;
-            }
+            let mut indexes = section_map.remove(&sec).unwrap_or_default();
+            let max_i =
+                get_max_intersections(&mut m.tasks, &mut indexes, order_offset, work_meter)?;
             let height = max_i + 1;
             order_offset += height;
-            category_heights.push((sec, height));
+            heights.push((sec, height));
         }
+        heights
     } else {
-        for c in &categories {
-            let count = m
-                .tasks
-                .iter()
-                .filter(|t| !t.vert && &t.task_type == c)
-                .count() as i64;
-            category_heights.push((c.clone(), count));
-        }
-    }
-    // Section titles enumerate categoryHeights through Object.keys in both display modes.
-    category_heights.sort_by_key(|(section, _)| match section_array_index(section) {
-        Some(index) => (false, index),
-        None => (true, 0),
-    });
+        work_meter.charge(sorting_work_units(categories.counts.len()))?;
+        let mut heights: Vec<_> = categories
+            .counts
+            .iter()
+            .map(|&(name, count)| (name.to_owned(), count))
+            .collect();
+        heights.sort_by_key(|(section, _)| category_key(section));
+        heights
+    };
 
     let rows_height = if is_compact {
         category_heights
@@ -1302,7 +1344,7 @@ fn layout_gantt_diagram_typed(
             .map(|(_, rows)| *rows as f64 * gap)
             .sum()
     } else {
-        row_task_count as f64 * gap
+        categories.row_count as f64 * gap
     };
     let native = style.native();
     let (height, grid_line_start_padding) =
@@ -1415,29 +1457,24 @@ fn layout_gantt_diagram_typed(
     // Mermaid draws the row rectangles by iterating the tasks in their render order (sorted by
     // `startTime`). This means the row insertion order is *not* necessarily ascending by `order`
     // (e.g. forward references can cause `order=0` to have the latest start date).
-    let mut row_orders: Vec<i64> = Vec::new();
+    let mut row_types = HashMap::new();
+    let mut rows: Vec<GanttRowLayout> = Vec::new();
     for (_, t) in &indexed_tasks {
-        if t.vert {
+        let (task_type, drawn) = row_types
+            .entry(t.order)
+            .or_insert((t.task_type.as_str(), false));
+        if t.vert || *drawn {
             continue;
         }
-        if !row_orders.contains(&t.order) {
-            row_orders.push(t.order);
-        }
-    }
+        *drawn = true;
+        let sec_num = gantt_section_class_suffix(
+            categories.indexes.get(*task_type).copied(),
+            number_section_styles,
+        );
 
-    let mut rows: Vec<GanttRowLayout> = Vec::new();
-    for order in &row_orders {
-        let ttype = indexed_tasks
-            .iter()
-            .find(|(_, t)| t.order == *order)
-            .map(|(_, t)| t.task_type.clone())
-            .unwrap_or_default();
-
-        let sec_num = gantt_section_class_suffix(&ttype, &categories, number_section_styles);
-
-        let y = *order as f64 * gap + top_padding - 2.0;
+        let y = t.order as f64 * gap + top_padding - 2.0;
         rows.push(GanttRowLayout {
-            index: *order,
+            index: t.order,
             x: 0.0,
             y,
             width: width - right_padding / 2.0,
@@ -1509,7 +1546,10 @@ fn layout_gantt_diagram_typed(
             bar_height
         };
 
-        let sec_num = gantt_section_class_suffix(&t.task_type, &categories, number_section_styles);
+        let sec_num = gantt_section_class_suffix(
+            categories.indexes.get(t.task_type.as_str()).copied(),
+            number_section_styles,
+        );
 
         let task_state_class = GanttTaskBarState::from_task(t).bar_class_prefix();
         let mut task_class = format!(" {task_state_class}");
@@ -1666,7 +1706,10 @@ fn layout_gantt_diagram_typed(
             .collect::<Vec<_>>();
         let dy_em = -((lines.len().saturating_sub(1)) as f64) / 2.0;
 
-        let sec_num = gantt_section_class_suffix(sec, &categories, number_section_styles);
+        let sec_num = gantt_section_class_suffix(
+            categories.indexes.get(sec.as_str()).copied(),
+            number_section_styles,
+        );
 
         let y = if idx == 0 {
             (*h as f64 * gap) / 2.0 + top_padding
@@ -1778,7 +1821,11 @@ fn layout_gantt_diagram_typed(
         tick_interval: m.tick_interval.clone(),
         top_axis: top_axis_enabled,
         today_marker: m.today_marker.clone(),
-        categories,
+        categories: categories
+            .counts
+            .into_iter()
+            .map(|(name, _)| name.to_owned())
+            .collect(),
         rows,
         section_titles,
         tasks,
@@ -1800,22 +1847,213 @@ mod tests {
         ElapsedTickState, ceil_elapsed_tick_start_with, ceil_tick_start, format_axis_tick_label,
         format_dayjs_like, layout_gantt_diagram_typed,
     };
-    use merman_model::families::gantt::{GanttDiagramRenderModel, GanttRenderTask};
+    use merman_model::families::gantt::{GanttDiagramRenderModel, GanttRenderTask, GanttTask};
     use merman_model::time::{CivilDate, OffsetDateTime, UtcOffset};
+    use merman_render_core::resources::{RenderResourcePolicy, ResourceLimitId};
     use merman_render_core::text::DeterministicTextMeasurer;
 
     #[test]
-    fn zero_section_styles_preserves_javascript_nan_class_suffix() {
-        let categories = vec!["first".to_string(), "second".to_string()];
+    fn noncompact_sections_count_rows_and_keep_first_seen_style_indexes() {
+        use merman_model::family::DiagramFamilyId;
+        use merman_render_core::{root_svg::RootViewportContext, svg_css::SvgId};
 
+        let sections = ["10".to_owned(), "2".to_owned(), "02".to_owned()]
+            .into_iter()
+            .chain((0..600).map(|index| format!("Section {index}")))
+            .collect::<Vec<_>>();
+        let mut model = GanttDiagramRenderModel::default();
+        for (order, section) in sections.iter().chain([&sections[0]]).enumerate() {
+            model.tasks.push(GanttRenderTask {
+                semantic: GanttTask {
+                    id: format!("task-{order}"),
+                    task: "Task".to_owned(),
+                    section: section.clone(),
+                    task_type: section.clone(),
+                    start_ms: 0,
+                    end_ms: super::MS_PER_DAY,
+                    order: order as i64,
+                    active: true,
+                    ..Default::default()
+                },
+                render_end_ms: Some(super::MS_PER_DAY),
+            });
+        }
+        let config = merman_model::presentation::PresentationConfig::empty_object();
+        let style = super::GanttStyle::resolve(&config, None);
+        let utc = merman_model::time::LocalTimeZone::utc();
+        let meter = super::OperationWorkMeter::new(
+            merman_render_core::resources::RenderResourcePolicy::interactive(),
+        );
+        let (layout, source_indices) = layout_gantt_diagram_typed(
+            &model,
+            None,
+            &config,
+            &style,
+            &DeterministicTextMeasurer::default(),
+            800.0,
+            &utc,
+            &meter,
+        )
+        .unwrap();
+        assert_eq!(layout.categories, sections);
+        assert_eq!(layout.rows.len(), 604);
+        assert_eq!(layout.section_titles.len(), 603);
+        for (title, (name, class, y)) in layout.section_titles.iter().zip([
+            ("2", "sectionTitle sectionTitle1", 62.0),
+            ("10", "sectionTitle sectionTitle0", 98.0),
+            ("02", "sectionTitle sectionTitle2", 134.0),
+        ]) {
+            assert_eq!(
+                (title.section.as_str(), title.class.as_str(), title.y),
+                (name, class, y)
+            );
+        }
+        for (order, row) in layout.rows.iter().enumerate() {
+            let style_index = if order == 603 { 0 } else { order % 4 };
+            assert_eq!(row.class, format!("section section{style_index}"));
+        }
+        let diagram_id = SvgId::new("gantt-numeric-sections").unwrap();
+        let svg = super::render_gantt_svg(
+            &layout,
+            &model,
+            &style,
+            &source_indices,
+            &config,
+            super::GanttSvgContext {
+                diagram_id,
+                viewport: RootViewportContext::new(DiagramFamilyId::GANTT, diagram_id),
+                local_time_zone: &utc,
+                unix_ms: 0,
+                work_meter: &meter,
+            },
+        )
+        .unwrap();
+        let doc = roxmltree::Document::parse(svg.as_str()).unwrap();
+        let texts = doc.descendants().filter(|node| node.has_tag_name("text"));
         assert_eq!(
-            super::gantt_section_class_suffix("second", &categories, 0),
-            "NaN"
+            texts
+                .clone()
+                .filter(|node| node
+                    .attribute("class")
+                    .is_some_and(|class| class.starts_with("sectionTitle ")))
+                .take(3)
+                .map(|node| (
+                    node.attribute("class").unwrap(),
+                    node.descendants()
+                        .filter_map(|child| child.text())
+                        .next_back()
+                        .unwrap()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("sectionTitle sectionTitle1", "2"),
+                ("sectionTitle sectionTitle0", "10"),
+                ("sectionTitle sectionTitle2", "02")
+            ]
+        );
+        let label = texts
+            .filter_map(|node| node.attribute("class"))
+            .find(|class| class.split_whitespace().any(|token| token == "activeText1"));
+        assert!(label.is_some());
+    }
+
+    fn tasks_for_lanes(
+        intervals: impl IntoIterator<Item = (i64, i64, i64)>,
+    ) -> Vec<GanttRenderTask> {
+        intervals
+            .into_iter()
+            .map(|(start_ms, end_ms, order)| GanttRenderTask {
+                semantic: GanttTask {
+                    start_ms,
+                    end_ms,
+                    order,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn compact_lanes_reuse_the_smallest_available_id_including_touching_tasks() {
+        let mut tasks = tasks_for_lanes([
+            (0, 5, 4),
+            (0, 9, 0),
+            (0, 3, 1),
+            (5, 12, 7),
+            (5, 5, 6),
+            (5, 10, 8),
+            (9, 14, 9),
+            (10, 12, 10),
+            (12, 14, 11),
+        ]);
+        let mut section = (0..tasks.len()).collect::<Vec<_>>();
+        let meter = super::OperationWorkMeter::new(RenderResourcePolicy::interactive());
+        assert_eq!(
+            super::get_max_intersections(&mut tasks, &mut section, 10, &meter).unwrap(),
+            2
         );
         assert_eq!(
-            super::gantt_section_class_suffix("missing", &categories, 0),
-            "0"
+            tasks.iter().map(|task| task.order).collect::<Vec<_>>(),
+            [12, 10, 11, 11, 11, 12, 10, 12, 11]
         );
+    }
+
+    #[test]
+    fn compact_lanes_pack_thousands_of_overlapping_tasks_in_order() {
+        const COUNT: i64 = 8_192;
+        let mut tasks = tasks_for_lanes((0..COUNT).rev().map(|order| (0, 1, order)));
+        let mut section = (0..tasks.len()).collect::<Vec<_>>();
+        let meter = super::OperationWorkMeter::new(RenderResourcePolicy::interactive());
+        assert_eq!(
+            super::get_max_intersections(&mut tasks, &mut section, 20, &meter).unwrap(),
+            COUNT - 1
+        );
+        assert!(
+            tasks
+                .iter()
+                .zip((0..COUNT).rev())
+                .all(|(task, order)| task.order == order + 20)
+        );
+    }
+
+    #[test]
+    fn compact_lane_meter_rejects_during_bulk_expiry_before_assigning_the_next_task() {
+        const OVERLAPPING: usize = 256;
+        let intervals = (0..OVERLAPPING).map(|order| (0, 1, order as i64));
+        let mut tasks = tasks_for_lanes(intervals.chain([(1, 2, -1)]));
+        let mut section = (0..tasks.len()).collect::<Vec<_>>();
+        let count = section.len();
+        let sort_work = count + super::sorting_work_units(count);
+        let heap_work_per_task = 2 * (count.ilog2() as usize + 1);
+        let max = sort_work + OVERLAPPING * heap_work_per_task;
+        let policy = RenderResourcePolicy::interactive()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, max)
+            .unwrap();
+        let meter = super::OperationWorkMeter::new(policy);
+        let error = super::get_max_intersections(&mut tasks, &mut section, 10, &meter).unwrap_err();
+        assert!(
+            matches!(error, merman_render_core::Error::ResourceLimitExceeded(details)
+            if details.limit == "max_layout_work_units" && details.max == max)
+        );
+        assert_eq!(meter.used(), max);
+        assert_eq!(tasks[OVERLAPPING - 1].order, OVERLAPPING as i64 + 9);
+        assert_eq!(tasks[OVERLAPPING].order, -1);
+
+        let meter = super::OperationWorkMeter::new(RenderResourcePolicy::interactive());
+        meter.control().cancel();
+        let error = super::get_max_intersections(&mut tasks, &mut section, 20, &meter).unwrap_err();
+        assert!(
+            matches!(error, merman_render_core::Error::Cancelled(details) if details.phase == super::OperationPhase::Layout)
+        );
+        assert_eq!(meter.used(), 0);
+        assert_eq!(tasks[0].order, 10);
+    }
+
+    #[test]
+    fn zero_section_styles_preserves_javascript_nan_class_suffix() {
+        assert_eq!(super::gantt_section_class_suffix(Some(1), 0), "NaN");
+        assert_eq!(super::gantt_section_class_suffix(None, 0), "0");
     }
 
     #[test]

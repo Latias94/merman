@@ -1,6 +1,10 @@
 //! Pure full-data and paired-context accounting.
 
 use super::*;
+#[cfg(feature = "diagram-railroad")]
+use crate::families::railroad::{
+    MAX_RAILROAD_EXPR_DEPTH, RailroadAstNode, RailroadDiagramModel, RailroadNestingDepthExceeded,
+};
 use crate::presentation::{PresentationContext, PresentationDiagram, RenderSemanticModel};
 
 /// Applies absolute construction limits before family depth accounting builds graph indexes.
@@ -45,6 +49,33 @@ pub(crate) fn check_presentation_construction(
                 .text_bytes
                 .saturating_add(model.presentation().retained_bytes());
             complexity
+        }
+        #[cfg(feature = "diagram-railroad")]
+        RenderSemanticModel::Railroad(model) => {
+            let mut visited = 0usize;
+            let result = railroad_complexity(model, MAX_RAILROAD_EXPR_DEPTH, || {
+                if visited.is_multiple_of(COMPLEXITY_CHECKPOINT_STRIDE) {
+                    control.checkpoint()?;
+                }
+                visited = visited.wrapping_add(1);
+                Ok::<(), crate::OperationCancelled>(())
+            })?;
+            match result {
+                Ok(complexity) => complexity,
+                Err(error) => {
+                    return Ok(Err(InputResourceLimitExceeded {
+                        phase: InputResourceLimitPhase::Model,
+                        limit: InputResourceLimitId::MaxModelNestingDepth.as_str(),
+                        actual: error.depth,
+                        max: error.max_depth,
+                        profile: policy.profile(),
+                        explicit_overrides: policy
+                            .explicit_overrides()
+                            .map(|(id, value)| InputResourceLimitOverride { id, value })
+                            .collect(),
+                    }));
+                }
+            }
         }
         _ => model_complexity_from_render_model(model),
     };
@@ -125,7 +156,12 @@ pub fn model_complexity_from_render_model(model: &RenderSemanticModel) -> ModelC
         #[cfg(feature = "diagram-cynefin")]
         RenderSemanticModel::Cynefin(model) => ModelComplexity::from_serializable(model),
         #[cfg(feature = "diagram-railroad")]
-        RenderSemanticModel::Railroad(model) => ModelComplexity::from_serializable(model),
+        RenderSemanticModel::Railroad(model) => {
+            match railroad_complexity(model, usize::MAX, || Ok::<_, std::convert::Infallible>(())) {
+                Ok(result) => result.expect("expression depth fits usize"),
+                Err(never) => match never {},
+            }
+        }
         #[cfg(feature = "diagram-kanban")]
         RenderSemanticModel::Kanban(model) => model_complexity_from_kanban(model),
         #[cfg(feature = "diagram-gantt")]
@@ -176,6 +212,78 @@ pub fn model_complexity_from_render_model(model: &RenderSemanticModel) -> ModelC
         RenderSemanticModel::Usecase(model) => ModelComplexity::from_serializable(model),
         #[cfg(feature = "diagram-agentflow")]
         RenderSemanticModel::Agentflow(model) => ModelComplexity::from_serializable(model),
+    }
+}
+
+#[cfg(feature = "diagram-railroad")]
+fn railroad_complexity<E>(
+    model: &RailroadDiagramModel,
+    max_depth: usize,
+    mut checkpoint: impl FnMut() -> Result<(), E>,
+) -> Result<Result<ModelComplexity, RailroadNestingDepthExceeded>, E> {
+    let mut counts = ModelComplexity::new(model.rules.len(), 0, 1);
+    for text in [&model.acc_title, &model.acc_descr, &model.title]
+        .into_iter()
+        .flatten()
+    {
+        counts.text_bytes = counts.text_bytes.saturating_add(text.len());
+    }
+    for rule in &model.rules {
+        checkpoint()?;
+        counts.text_bytes = counts.text_bytes.saturating_add(rule.name.len());
+    }
+    let validation = model.try_visit_expressions(max_depth, |node, depth| {
+        checkpoint()?;
+        let (tag, text_len, list_len) = match node {
+            RailroadAstNode::Terminal { value, .. } => ("terminal", value.len(), None),
+            RailroadAstNode::NonTerminal { name, .. } => ("nonterminal", name.len(), None),
+            RailroadAstNode::Special { text, .. } => ("special", text.len(), None),
+            RailroadAstNode::Sequence { elements, .. } => ("sequence", 0, Some(elements.len())),
+            RailroadAstNode::Choice { alternatives, .. } => ("choice", 0, Some(alternatives.len())),
+            RailroadAstNode::Optional { .. } => ("optional", 0, None),
+            RailroadAstNode::Repetition { .. } => ("repetition", 0, None),
+        };
+        counts.text_bytes = counts
+            .text_bytes
+            .saturating_add(tag.len())
+            .saturating_add(text_len);
+        counts.items = counts.items.saturating_add(list_len.unwrap_or_default());
+        counts.nesting_depth = counts
+            .nesting_depth
+            .max(depth + usize::from(list_len.is_some()));
+        Ok(())
+    })?;
+    counts.items = counts.items.max(1);
+    Ok(validation.map(|()| counts))
+}
+
+#[cfg(all(test, feature = "diagram-railroad"))]
+mod railroad_tests {
+    use super::*;
+
+    #[test]
+    fn railroad_iterative_complexity_matches_serialized_shape() {
+        for value in [
+            serde_json::json!({}),
+            serde_json::json!({"rules": [{"name": "empty", "definition": {
+                "type": "sequence", "elements": []
+            }}]}),
+            serde_json::json!({"accTitle": "A", "accDescr": "description", "title": "Rules", "rules": [{
+                "name": "first", "definition": {"type": "choice", "alternatives": [
+                    {"type": "nonterminal", "name": "second"},
+                    {"type": "optional", "element": {"type": "repetition", "min": 1, "max": null,
+                        "element": {"type": "terminal", "value": "λ"},
+                        "separator": {"type": "special", "text": "∎"}}}
+                ]}
+            }, {"name": "second", "definition": {"type": "terminal", "value": "item"}}]}),
+        ] {
+            let model: RailroadDiagramModel = serde_json::from_value(value).unwrap();
+            let expected = ModelComplexity::from_serializable(&model);
+            assert_eq!(
+                model_complexity_from_render_model(&RenderSemanticModel::Railroad(model)),
+                expected
+            );
+        }
     }
 }
 
