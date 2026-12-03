@@ -726,9 +726,7 @@ fn layout_timeline_horizontal(
         y2: depth_y,
     };
 
-    let mut all_nodes_full: Vec<TimelineNodeLayout> = all_nodes_pre_title.clone();
-    let mut all_lines_full: Vec<TimelineLineLayout> = all_lines_pre_title.clone();
-    all_lines_full.push(activity_line.clone());
+    let mut all_nodes_full = all_nodes_pre_title;
 
     if let Some(t) = title.as_deref().filter(|_| render_font_size > 0.0) {
         // Approximate the title bounds so the viewBox can include it (Mermaid uses a bold 4ex).
@@ -752,8 +750,13 @@ fn layout_timeline_horizontal(
     }
 
     let (mut full_min_x, mut full_min_y, mut full_max_x, mut full_max_y) =
-        bounds_from_nodes_and_lines(&all_nodes_full, &all_lines_full)
-            .unwrap_or((pre_min_x, pre_min_y, pre_max_x, pre_max_y));
+        bounds_from_nodes_and_lines(
+            &all_nodes_full,
+            all_lines_pre_title
+                .iter()
+                .chain(std::iter::once(&activity_line)),
+        )
+        .unwrap_or((pre_min_x, pre_min_y, pre_max_x, pre_max_y));
     expand_bounds_for_node_text(
         &mut full_min_x,
         &mut full_min_y,
@@ -1107,7 +1110,7 @@ fn layout_timeline_vertical(
         .map(str::to_string);
     let title_x = pre_title_box_width / 2.0 - left_margin;
 
-    let mut all_nodes_full = all_nodes_pre_title.clone();
+    let mut all_nodes_full = all_nodes_pre_title;
     if let Some(title) = title.as_deref().filter(|_| render_font_size > 0.0) {
         let title_style = settings.title_text_style();
         let metrics = measurer.measure(title, &title_style);
@@ -1135,12 +1138,14 @@ fn layout_timeline_vertical(
         x2: timeline_x,
         y2: content_max_y + layout_font_size * 0.5 + 20.0,
     };
-    let mut all_lines_full = all_lines_pre_title;
-    all_lines_full.push(activity_line.clone());
-
     let (mut full_min_x, mut full_min_y, mut full_max_x, mut full_max_y) =
-        bounds_from_nodes_and_lines(&all_nodes_full, &all_lines_full)
-            .unwrap_or((0.0, 0.0, 0.0, 0.0));
+        bounds_from_nodes_and_lines(
+            &all_nodes_full,
+            all_lines_pre_title
+                .iter()
+                .chain(std::iter::once(&activity_line)),
+        )
+        .unwrap_or((0.0, 0.0, 0.0, 0.0));
     expand_bounds_for_node_text(
         &mut full_min_x,
         &mut full_min_y,
@@ -1311,6 +1316,41 @@ mod tests {
                     .map(|task| task.node.label.as_str())
                     .collect::<Vec<_>>(),
                 ["First", "Second", "Third"]
+            );
+        }
+    }
+
+    #[test]
+    fn timeline_final_bounds_include_title_and_activity_in_both_directions() {
+        let title = "Timeline with a long title that extends past the last task";
+        for direction in [TimelineDirection::LeftToRight, TimelineDirection::TopDown] {
+            let mut task = timeline_task(0, "", None, "Task");
+            task.events.push("First line<br/>Second line".into());
+            let layout = layout_timeline_model(&TimelineDiagramModel {
+                direction,
+                title: Some(title.into()),
+                tasks: vec![task],
+                ..Default::default()
+            });
+
+            let bounds = layout.bounds.unwrap();
+            let activity = &layout.activity_line;
+            assert!(bounds.min_x < activity.x1.min(activity.x2));
+            assert!(bounds.min_y < activity.y1.min(activity.y2));
+            assert!(bounds.max_x > activity.x1.max(activity.x2));
+            assert!(bounds.max_y > activity.y1.max(activity.y2));
+
+            let settings = TimelineConfigView::new(&serde_json::json!({})).layout_settings();
+            let title_style = settings.title_text_style();
+            let title_width = DeterministicTextMeasurer::default()
+                .measure(title, &title_style)
+                .width;
+            assert_eq!(
+                bounds.max_x,
+                layout.title_x + title_width + settings.viewbox_padding
+            );
+            assert!(
+                bounds.min_y <= layout.title_y - title_style.font_size - settings.viewbox_padding
             );
         }
     }

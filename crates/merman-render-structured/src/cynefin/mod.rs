@@ -280,7 +280,7 @@ pub(crate) fn generate_fold_path(
     height: f64,
     seed: f64,
     amplitude_override: Option<f64>,
-) -> String {
+) -> Result<String> {
     let cx = width / 2.0;
     let amplitude = amplitude_override.unwrap_or(width * 0.015);
     let segments = 7usize;
@@ -290,7 +290,7 @@ pub(crate) fn generate_fold_path(
         let jitter = seeded_random(seed + i as f64 * 17.0) * amplitude * 2.0 - amplitude;
         points.push((cx + jitter, i as f64 * seg_height));
     }
-    let mut d = format!("M{},{}", fmt_number(points[0].0), fmt_number(points[0].1));
+    let mut d = format!("M{},{}", fmt_number(points[0].0)?, fmt_number(points[0].1)?);
     for i in 0..points.len() - 1 {
         let p0 = points[i];
         let p1 = points[i + 1];
@@ -299,15 +299,15 @@ pub(crate) fn generate_fold_path(
         let offset = amplitude * 1.5 * dir * seeded_random(seed + i as f64 * 31.0 + 7.0);
         d.push_str(&format!(
             " C{},{} {},{} {},{}",
-            fmt_number(p0.0 + offset),
-            fmt_number(mid_y),
-            fmt_number(p1.0 - offset),
-            fmt_number(mid_y),
-            fmt_number(p1.0),
-            fmt_number(p1.1)
+            fmt_number(p0.0 + offset)?,
+            fmt_number(mid_y)?,
+            fmt_number(p1.0 - offset)?,
+            fmt_number(mid_y)?,
+            fmt_number(p1.0)?,
+            fmt_number(p1.1)?
         ));
     }
-    d
+    Ok(d)
 }
 
 pub(crate) fn generate_horizontal_boundary(
@@ -315,7 +315,7 @@ pub(crate) fn generate_horizontal_boundary(
     height: f64,
     seed: f64,
     amplitude_override: Option<f64>,
-) -> String {
+) -> Result<String> {
     let cy = height / 2.0;
     let amplitude = amplitude_override.unwrap_or(height * 0.015);
     let segments = 7usize;
@@ -325,7 +325,7 @@ pub(crate) fn generate_horizontal_boundary(
         let jitter = seeded_random(seed + i as f64 * 23.0) * amplitude * 2.0 - amplitude;
         points.push((i as f64 * seg_width, cy + jitter));
     }
-    let mut d = format!("M{},{}", fmt_number(points[0].0), fmt_number(points[0].1));
+    let mut d = format!("M{},{}", fmt_number(points[0].0)?, fmt_number(points[0].1)?);
     for i in 0..points.len() - 1 {
         let p0 = points[i];
         let p1 = points[i + 1];
@@ -334,55 +334,55 @@ pub(crate) fn generate_horizontal_boundary(
         let offset = amplitude * 1.5 * dir * seeded_random(seed + i as f64 * 37.0 + 11.0);
         d.push_str(&format!(
             " C{},{} {},{} {},{}",
-            fmt_number(mid_x),
-            fmt_number(p0.1 + offset),
-            fmt_number(mid_x),
-            fmt_number(p1.1 - offset),
-            fmt_number(p1.0),
-            fmt_number(p1.1)
+            fmt_number(mid_x)?,
+            fmt_number(p0.1 + offset)?,
+            fmt_number(mid_x)?,
+            fmt_number(p1.1 - offset)?,
+            fmt_number(p1.0)?,
+            fmt_number(p1.1)?
         ));
     }
-    d
+    Ok(d)
 }
 
-pub(crate) fn generate_cliff_path(width: f64, height: f64) -> String {
+pub(crate) fn generate_cliff_path(width: f64, height: f64) -> Result<String> {
     let cx = width / 2.0;
     let top_y = height * 0.5;
     let bottom_y = height;
     let amplitude = width * 0.03;
-    format!(
+    Ok(format!(
         "M{},{} C{},{} {},{} {},{} C{},{} {},{} {},{}",
-        fmt_number(cx),
-        fmt_number(top_y),
-        fmt_number(cx + amplitude),
-        fmt_number(top_y + (bottom_y - top_y) * 0.2),
-        fmt_number(cx - amplitude * 1.5),
-        fmt_number(top_y + (bottom_y - top_y) * 0.55),
-        fmt_number(cx + amplitude * 0.5),
-        fmt_number(top_y + (bottom_y - top_y) * 0.75),
-        fmt_number(cx - amplitude),
-        fmt_number(top_y + (bottom_y - top_y) * 0.85),
-        fmt_number(cx + amplitude * 0.3),
-        fmt_number(top_y + (bottom_y - top_y) * 0.95),
-        fmt_number(cx),
-        fmt_number(bottom_y)
-    )
+        fmt_number(cx)?,
+        fmt_number(top_y)?,
+        fmt_number(cx + amplitude)?,
+        fmt_number(top_y + (bottom_y - top_y) * 0.2)?,
+        fmt_number(cx - amplitude * 1.5)?,
+        fmt_number(top_y + (bottom_y - top_y) * 0.55)?,
+        fmt_number(cx + amplitude * 0.5)?,
+        fmt_number(top_y + (bottom_y - top_y) * 0.75)?,
+        fmt_number(cx - amplitude)?,
+        fmt_number(top_y + (bottom_y - top_y) * 0.85)?,
+        fmt_number(cx + amplitude * 0.3)?,
+        fmt_number(top_y + (bottom_y - top_y) * 0.95)?,
+        fmt_number(cx)?,
+        fmt_number(bottom_y)?
+    ))
 }
 
-pub(crate) fn generate_confusion_path(cx: f64, cy: f64, rx: f64, ry: f64) -> String {
-    format!(
+pub(crate) fn generate_confusion_path(cx: f64, cy: f64, rx: f64, ry: f64) -> Result<String> {
+    Ok(format!(
         "M{},{} A{},{} 0 1,1 {},{} A{},{} 0 1,1 {},{} Z",
-        fmt_number(cx - rx),
-        fmt_number(cy),
-        fmt_number(rx),
-        fmt_number(ry),
-        fmt_number(cx + rx),
-        fmt_number(cy),
-        fmt_number(rx),
-        fmt_number(ry),
-        fmt_number(cx - rx),
-        fmt_number(cy)
-    )
+        fmt_number(cx - rx)?,
+        fmt_number(cy)?,
+        fmt_number(rx)?,
+        fmt_number(ry)?,
+        fmt_number(cx + rx)?,
+        fmt_number(cy)?,
+        fmt_number(rx)?,
+        fmt_number(ry)?,
+        fmt_number(cx - rx)?,
+        fmt_number(cy)?
+    ))
 }
 
 fn build_domain_layouts(width: f64, height: f64) -> Vec<CynefinDomainLayout> {
@@ -700,14 +700,20 @@ fn hash_string(value: &str) -> i32 {
     hash
 }
 
-fn fmt_number(value: f64) -> String {
-    if !value.is_finite() || value.abs() < 0.0005 {
-        return "0".to_string();
+fn fmt_number(value: f64) -> Result<String> {
+    if !value.is_finite() {
+        return Err(Error::InvalidModel {
+            message: "Cynefin path coordinates exceed finite geometry".to_owned(),
+        });
     }
-    let mut rounded = (value * 1000.0).round() / 1000.0;
-    if rounded.abs() < 0.0005 {
-        rounded = 0.0;
+    if value.abs() < 0.0005 {
+        return Ok("0".to_string());
     }
+    let rounded = if value.abs() < f64::MAX / 1000.0 {
+        (value * 1000.0).round() / 1000.0
+    } else {
+        value
+    };
     let mut s = format!("{rounded:.3}");
     while s.contains('.') && s.ends_with('0') {
         s.pop();
@@ -715,13 +721,85 @@ fn fmt_number(value: f64) -> String {
     if s.ends_with('.') {
         s.pop();
     }
-    if s == "-0" { "0".to_string() } else { s }
+    Ok(if s == "-0" { "0".to_string() } else { s })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use merman_render_core::text::{DeterministicTextMeasurer, TextMetrics};
+
+    #[test]
+    fn cynefin_boundary_amplitude_preserves_finite_svg_path_coordinates() {
+        use merman_model::family::DiagramFamilyId;
+        use merman_model::resources::{InputResourcePolicy, ResourceProfile};
+        use merman_model::{MermaidConfig, OperationControl};
+        use merman_render_core::{
+            resources::{OperationWorkMeter, RenderResourcePolicy},
+            root_svg::RootViewportContext,
+            svg_css::SvgId,
+        };
+
+        let model = CynefinDiagramModel::default();
+        let diagram_id = SvgId::new("amplitude").unwrap();
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let render = |amplitude| {
+            let config = PresentationConfig::from_config_controlled(
+                MermaidConfig::from_value(serde_json::json!({
+                    "cynefin": {"boundaryAmplitude": amplitude, "seed": 42},
+                })),
+                &InputResourcePolicy::for_profile(ResourceProfile::UnboundedForTrustedInput),
+                &OperationControl::new(),
+            )
+            .unwrap()
+            .unwrap();
+            let (layout, style) = prepare_cynefin_diagram(
+                &model,
+                &config,
+                None,
+                &DeterministicTextMeasurer::default(),
+            )
+            .unwrap();
+            render_cynefin_svg(
+                &layout,
+                &model,
+                None,
+                &style,
+                CynefinSvgContext {
+                    diagram_id,
+                    viewport: RootViewportContext::new(DiagramFamilyId::CYNEFIN, diagram_id),
+                    work_meter: &meter,
+                },
+            )
+        };
+
+        let svg = render(1e306).unwrap();
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let paths = doc
+            .descendants()
+            .filter(|node| node.attribute("class") == Some("cynefinBoundary"))
+            .collect::<Vec<_>>();
+        assert_eq!(paths.len(), 2);
+        for path in paths {
+            let data = path.attribute("d").unwrap();
+            let coordinates = data
+                .split(['M', 'C', ',', ' '])
+                .filter(|token| !token.is_empty())
+                .map(|token| token.parse::<f64>().unwrap())
+                .collect::<Vec<_>>();
+            assert!(coordinates.iter().all(|value| value.is_finite()));
+            assert!(
+                coordinates
+                    .iter()
+                    .any(|value| value.abs() > f64::MAX / 1000.0)
+            );
+        }
+        assert!(
+            matches!(render(f64::MAX), Err(Error::InvalidModel { message }) if message.contains("finite geometry"))
+        );
+        assert_eq!(fmt_number(12.3456).unwrap(), "12.346");
+        assert_eq!(fmt_number(-0.0004).unwrap(), "0");
+    }
 
     #[test]
     fn inherited_colors_fall_back_for_absent_and_non_string_values() {

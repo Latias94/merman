@@ -45,7 +45,8 @@ impl TreeViewParseOutcome {
     fn into_combined(
         self,
         meta: &SourcePresentationMetadata,
-    ) -> crate::family::CombinedSemanticParse {
+        control: &OperationControl,
+    ) -> OperationControlResult<crate::family::CombinedSemanticParse> {
         let editor_facts = self
             .editor_facts
             .expect("combined parsing requests editor facts");
@@ -56,17 +57,26 @@ impl TreeViewParseOutcome {
                 Some(editor_facts),
             )),
         };
-        crate::family::CombinedSemanticParse::from_construction(
+        crate::family::CombinedSemanticParse::from_construction_controlled(
             construction,
+            control,
             |(syntax, mut editor_facts)| {
-                let model = syntax
-                    .into_model(meta.effective_config.as_config())
-                    .map_err(|message| {
+                let model = match syntax
+                    .into_model_controlled(meta.effective_config.as_config(), control)?
+                {
+                    Ok(model) => merman_model::families::tree_view::compat::project_controlled(
+                        &model,
+                        &meta.compat_json_metadata(),
+                        control,
+                    )?
+                    .map(Into::into)
+                    .map_err(Into::into),
+                    Err(message) => {
                         editor_facts.mark_recovered_from_parse_error(message.clone(), None);
-                        Error::diagram_parse_fallback(&meta.diagram_type, message)
-                    })
-                    .and_then(|model| render_model_to_compat_json(&model, meta));
-                (model, editor_facts)
+                        Err(Error::diagram_parse_fallback(&meta.diagram_type, message))
+                    }
+                };
+                Ok((model, editor_facts))
             },
             crate::family::CombinedSemanticFailure::into_parts,
         )
@@ -88,7 +98,7 @@ pub(crate) fn parse_tree_view_json_and_editor_facts(
     control: &OperationControl,
 ) -> OperationControlResult<crate::family::CombinedSemanticParse> {
     let parsed = parse_tree_view_input_controlled(code, EditorFactsDemand::Capture, control)?
-        .into_combined(meta);
+        .into_combined(meta, control)?;
     control.checkpoint()?;
     Ok(parsed)
 }
@@ -166,13 +176,15 @@ fn construct_tree_view_model_controlled(
             });
         }
     };
-    let model = syntax.into_model(config).map_err(|message| {
-        #[cfg(feature = "editor-facts")]
-        if let Some(facts) = &mut editor_facts {
-            facts.mark_recovered_from_parse_error(message.clone(), None);
-        }
-        Error::diagram_parse_fallback(diagram_type, message)
-    });
+    let model = syntax
+        .into_model_controlled(config, control)?
+        .map_err(|message| {
+            #[cfg(feature = "editor-facts")]
+            if let Some(facts) = &mut editor_facts {
+                facts.mark_recovered_from_parse_error(message.clone(), None);
+            }
+            Error::diagram_parse_fallback(diagram_type, message)
+        });
     control.checkpoint()?;
     Ok(crate::family::SemanticConstruction {
         model,
@@ -1589,6 +1601,26 @@ treeView-beta
         let standalone_json = parse_tree_view(text, &meta).unwrap();
         assert_eq!(combined_json, standalone_json);
         assert!(!combined_editor.symbols.is_empty());
+    }
+
+    #[test]
+    #[cfg(feature = "editor-facts")]
+    fn tree_view_combined_model_and_projection_share_caller_cancellation() {
+        use merman_model::{CancelReason, OperationPhase};
+
+        let source = format!("treeView-beta\n{}", "file\n".repeat(12));
+        let meta = meta();
+        for successful_checkpoints in [2, 60] {
+            let control = OperationControl::new().for_phase(OperationPhase::Semantic);
+            let parsed =
+                parse_tree_view_input_controlled(&source, EditorFactsDemand::Capture, &control)
+                    .unwrap();
+            control.cancel_after_checkpoints(successful_checkpoints);
+            assert!(matches!(
+                parsed.into_combined(&meta, &control),
+                Err(error) if error.reason == CancelReason::Requested && error.phase == OperationPhase::Semantic
+            ));
+        }
     }
 
     #[test]
