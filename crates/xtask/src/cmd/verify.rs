@@ -3,12 +3,6 @@ use crate::cmd;
 use std::process::Command;
 
 const NODE_TRANSPORT_PACKAGE: &str = "merman-node-candidate";
-const VENDORED_RENDER_PACKAGES: &[&str] = &[
-    "merman-krilla",
-    "merman-krilla-svg",
-    "merman-resvg",
-    "merman-usvg",
-];
 const STRICT_WEB_SCRIPTS: [&str; 3] = ["build", "test", "smoke"];
 const STRICT_PLAYGROUND_SCRIPTS: [&str; 8] = [
     "verify:dependencies",
@@ -118,7 +112,7 @@ pub(crate) fn verify(args: Vec<String>) -> Result<(), XtaskError> {
     }
 
     println!("\n== cargo fmt ==");
-    run_format_checks(&workspace_root, &mut run_checked)?;
+    cmd::run_format_checks(&workspace_root, "cargo", &mut run_checked)?;
 
     if !options.strict {
         println!("\n== editor language contract ==");
@@ -140,9 +134,7 @@ pub(crate) fn verify(args: Vec<String>) -> Result<(), XtaskError> {
     if options.clippy {
         let mut clippy_cmd = Command::new("cargo");
         clippy_cmd.args(["clippy", "--workspace", "--all-targets", "--no-deps"]);
-        for package in VENDORED_RENDER_PACKAGES {
-            clippy_cmd.args(["--exclude", package]);
-        }
+        clippy_cmd.args(cmd::vendored_render_clippy_exclusions());
         if options.all_features {
             clippy_cmd.args(["--all-features", "--exclude", NODE_TRANSPORT_PACKAGE]);
         } else {
@@ -313,34 +305,6 @@ pub(crate) fn verify(args: Vec<String>) -> Result<(), XtaskError> {
     Ok(())
 }
 
-fn run_format_checks(
-    workspace_root: &std::path::Path,
-    run_checked: &mut impl FnMut(&str, &mut Command) -> Result<(), XtaskError>,
-) -> Result<(), XtaskError> {
-    #[cfg(windows)]
-    {
-        let packages = super::artifact_profiles::load_workspace_packages(workspace_root, true)
-            .map_err(XtaskError::VerifyFailed)?;
-        for package in packages {
-            let what = format!("cargo fmt --package {} --check", package.name);
-            let mut command = Command::new("cargo");
-            command
-                .args(["fmt", "--package", &package.name, "--check"])
-                .current_dir(workspace_root);
-            run_checked(&what, &mut command)?;
-        }
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    {
-        let mut command = Command::new("cargo");
-        command
-            .args(["fmt", "--all", "--check"])
-            .current_dir(workspace_root);
-        run_checked("cargo fmt --all --check", &mut command)
-    }
-}
-
 fn run_npm_script(
     workspace_root: &std::path::Path,
     package_dir: &str,
@@ -377,103 +341,6 @@ mod tests {
     fn root_verification_extends_the_single_dom_suite() {
         assert_eq!(verification_dom_modes(false), "structure,parity");
         assert_eq!(verification_dom_modes(true), "structure,parity,parity-root");
-    }
-
-    #[test]
-    fn windows_python_discovery_preserves_order_and_launcher_arguments() {
-        let programs = ["python", "py", "python3"];
-        let workspace_root = std::path::Path::new("workspace");
-
-        for (index, program) in programs.into_iter().enumerate() {
-            let mut attempted = Vec::new();
-            let python = cmd::VerificationPython::resolve_windows(|candidate| {
-                attempted.push(candidate.program);
-                candidate.program == program
-            })
-            .unwrap();
-            assert_eq!(attempted, programs[..=index]);
-
-            let mut command = python.command(workspace_root);
-            command.args(["scripts/generate-rust-license-report.py", "--check"]);
-            let mut expected_args = Vec::new();
-            if program == "py" {
-                expected_args.push("-3");
-            }
-            expected_args.extend(["-B", "scripts/generate-rust-license-report.py", "--check"]);
-            assert_eq!(command.get_program(), program);
-            assert_eq!(command.get_current_dir(), Some(workspace_root));
-            assert_eq!(
-                command
-                    .get_args()
-                    .map(|arg| arg.to_str().unwrap())
-                    .collect::<Vec<_>>(),
-                expected_args
-            );
-        }
-    }
-
-    #[test]
-    fn windows_python_discovery_fails_when_no_candidate_runs() {
-        let result = cmd::VerificationPython::resolve_windows(|_| false);
-        assert!(matches!(result, Err(XtaskError::VerifyFailed(_))));
-    }
-
-    #[cfg(windows)]
-    fn formatting_workspace() -> tempfile::TempDir {
-        let workspace = tempfile::tempdir().unwrap();
-        std::fs::write(
-            workspace.path().join("Cargo.toml"),
-            "[workspace]\nmembers = [\"first\", \"second\"]\nresolver = \"3\"\n",
-        )
-        .unwrap();
-        for package in ["first", "second"] {
-            let dir = workspace.path().join(package);
-            std::fs::create_dir_all(dir.join("src")).unwrap();
-            std::fs::write(
-                dir.join("Cargo.toml"),
-                format!(
-                    "[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"
-                ),
-            )
-            .unwrap();
-            std::fs::write(dir.join("src/lib.rs"), "pub fn example() {}\n").unwrap();
-        }
-        workspace
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_format_checks_cover_each_workspace_package_separately() {
-        let workspace = formatting_workspace();
-        let mut packages = std::collections::BTreeSet::new();
-        run_format_checks(workspace.path(), &mut |_, command| {
-            assert_eq!(command.get_program(), "cargo");
-            assert_eq!(command.get_current_dir(), Some(workspace.path()));
-            let args = command.get_args().collect::<Vec<_>>();
-            assert_eq!(args.len(), 4);
-            assert_eq!(args[0], "fmt");
-            assert_eq!(args[1], "--package");
-            assert_eq!(args[3], "--check");
-            assert!(packages.insert(args[2].to_str().unwrap().to_owned()));
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(packages, ["first".into(), "second".into()].into());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_format_checks_propagate_package_failure() {
-        let workspace = formatting_workspace();
-        let mut calls = 0;
-        let result = run_format_checks(workspace.path(), &mut |_, _| {
-            calls += 1;
-            Err(XtaskError::VerifyFailed("formatting failed".into()))
-        });
-        assert_eq!(calls, 1);
-        assert!(
-            matches!(result, Err(XtaskError::VerifyFailed(message)) if message == "formatting failed")
-        );
     }
 
     fn assert_manifest_scripts(manifest: &str, expected: &[&str]) {
