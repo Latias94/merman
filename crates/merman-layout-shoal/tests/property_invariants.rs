@@ -342,15 +342,20 @@ fn geometry_bits(graph: &Graph, geometry: &LayoutGeometry, case: &str) -> Vec<u6
             width,
             height,
         } = group.rect;
-        let (actual, face) = match stitch.side {
-            Side::Top => (point.y, y),
-            Side::Right => (point.x, x + width),
-            Side::Bottom => (point.y, y + height),
-            Side::Left => (point.x, x),
+        let (actual, face, along, start, end) = match stitch.side {
+            Side::Top => (point.y, y, point.x, x, x + width),
+            Side::Right => (point.x, x + width, point.y, y, y + height),
+            Side::Bottom => (point.y, y + height, point.x, x, x + width),
+            Side::Left => (point.x, x, point.y, y, y + height),
         };
         assert!(
             (actual - face).abs() <= 128.0 * f64::EPSILON * face.abs().max(1.0),
             "{case}: {stitch:?} at {point:?} is off its face {face}"
+        );
+        let slack = 128.0 * f64::EPSILON * start.abs().max(end.abs()).max(1.0);
+        assert!(
+            (start - slack..=end + slack).contains(&along),
+            "{case}: {stitch:?} at {point:?} lies beyond the face span {start}..={end}"
         );
     }
     bits
@@ -770,12 +775,26 @@ fn seeded_obstacle_spans_keep_their_fixed_knots() {
                     "{case}: escaped the routing box"
                 );
                 if routing == RoutingStyle::Orthogonal {
-                    assert!(
-                        points
-                            .windows(2)
-                            .all(|pair| pair[0].x == pair[1].x || pair[0].y == pair[1].y),
-                        "{case}: diagonal orthogonal leg"
-                    );
+                    for [a, b] in points.array_windows() {
+                        assert!(a.x == b.x || a.y == b.y, "{case}: diagonal orthogonal leg");
+                        for wall in walls {
+                            let right = wall.x + wall.width;
+                            let bottom = wall.y + wall.height;
+                            let crosses = if a.y == b.y {
+                                wall.y < a.y
+                                    && a.y < bottom
+                                    && a.x.min(b.x).max(wall.x) < a.x.max(b.x).min(right)
+                            } else {
+                                wall.x < a.x
+                                    && a.x < right
+                                    && a.y.min(b.y).max(wall.y) < a.y.max(b.y).min(bottom)
+                            };
+                            assert!(
+                                !crosses,
+                                "{case}: {a:?} to {b:?} crosses the interior of {wall:?}"
+                            );
+                        }
+                    }
                 }
             }
         }

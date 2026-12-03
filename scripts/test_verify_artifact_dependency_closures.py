@@ -1071,6 +1071,8 @@ class ClaimTests(unittest.TestCase):
                         baseline = dict.fromkeys(names, ())
                         if not normal_build and "layout-dagre" in current.recipe.features:
                             baseline.update(DAGRE_SVG_FIXTURE_PACKAGES)
+                        if not normal_build and profile_id == "typst-wasm":
+                            baseline["merman-layout-shoal"] = ()
                         document = metadata_document(current.recipe.package, baseline)
                         closure = parse_fixture_metadata(document, root_package=current.recipe.package)
                         return check_case(current, closure, normal_build=normal_build)[0]
@@ -1086,6 +1088,17 @@ class ClaimTests(unittest.TestCase):
                             failures(set()),
                             ["required packages missing: " + ", ".join(sorted(required))],
                         )
+
+    def test_typst_wasm_rejects_a_closure_without_shoal(self) -> None:
+        current = next(case for case in load_verification_cases() if case.recipe.profile_id == "typst-wasm")
+        packages = dict.fromkeys(current.claim.required_packages, ())
+        packages.update(DAGRE_SVG_FIXTURE_PACKAGES)
+        packages.pop("merman-layout-shoal", None)
+        closure = parse_fixture_metadata(
+            metadata_document(current.recipe.package, packages), root_package=current.recipe.package,
+        )
+
+        self.assertEqual(check_case(current, closure)[0], ["required packages missing: merman-layout-shoal"])
 
     def test_native_binding_claim_rejects_tooling_and_application_dependencies(
         self,

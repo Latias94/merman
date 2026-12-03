@@ -693,6 +693,12 @@ jobs:
           test(=shoal_auto_labels_keep_light_text_legible_on_an_exterior_transparent_canvas)'
           --cargo-quiet
 
+      - name: Test Shoal render profiles and frame replay
+        run: >-
+          cargo nextest run --locked -p merman --no-default-features
+          --features all-diagrams,layout-shoal,native-compact,svg
+          --test shoal_profiles_matrix --cargo-quiet
+
   feature-contracts:
     name: feature-contracts (${{ matrix.shard }}/3)
     needs: ci-plan
@@ -1279,7 +1285,7 @@ jobs:
         run: |
           cargo nextest run --locked -p merman-typst-plugin --no-default-features
           cargo nextest run --locked -p merman-typst-plugin --no-default-features \
-            --features all-diagrams,analysis,layout-cytoscape,layout-dagre,layout-elk,svg
+            --features all-diagrams,analysis,layout-cytoscape,layout-dagre,layout-elk,layout-shoal,svg
 
       - name: Prefetch locked dependencies for offline metadata
         # Metadata loads cross-platform packages even with --filter-platform.

@@ -548,6 +548,41 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(report["coverage"]["A05"]["checks"]["node_clearance_witness"]["skipped"], 1)
         self.assertIn("INSUFFICIENT_COVERAGE", {i["code"] for i in report["issues"]})
 
+    def test_ambiguous_clearance_witness_keeps_general_clearance_checks(self):
+        endpoints = 'data-source="start" data-target="end"'
+        shaft = edge("route", "M0 0 H100", endpoints)
+        obstacle = node_rect("wall", 40, 1, 10, 10)
+        for duplicate in (edge("route", "M0 60 H100", endpoints), node_rect("wall", 40, 30, 10, 10)):
+            with self.subTest(duplicate=duplicate):
+                path = self.write(obstacle + shaft + duplicate)
+                root, _ = aesthetic.read_svg(path)
+                witness = {"node_clearance": {"edge": "route", "node": "wall", "minimum": 0.5}}
+                report = aesthetic.audit_tree(path, root, witnesses=witness)
+                checks = report["coverage"]["A05"]["checks"]
+                self.assertEqual(checks["node_clearance"]["evaluated"], 2)
+                self.assertEqual(checks["node_clearance_witness"]["skipped"], 1)
+                self.assertEqual(
+                    {issue["code"] for issue in report["issues"] if issue["rule"] == "A05"},
+                    {"NODE_CLEARANCE", "INSUFFICIENT_COVERAGE"},
+                )
+
+    def test_clearance_witness_can_select_exact_dom_ids_with_repeated_names(self):
+        endpoints = 'data-source="start" data-target="end"'
+        diagram = (
+            node_rect("wall", 40, 1, 10, 10).replace('data-id="wall"', 'data-id="wall" id="near-wall"')
+            + node_rect("wall", 40, 30, 10, 10)
+            + edge("route", "M0 0 H100", f'{endpoints} id="near-route"')
+            + edge("route", "M0 60 H100", endpoints)
+        )
+        path = self.write(diagram)
+        root, _ = aesthetic.read_svg(path)
+        witness = {"node_clearance": {"edge": "near-route", "node": "near-wall", "minimum": 0.5}}
+        report = aesthetic.audit_tree(path, root, witnesses=witness)
+        checks = report["coverage"]["A05"]["checks"]
+        self.assertEqual(checks["node_clearance"]["evaluated"], 3)
+        self.assertEqual(checks["node_clearance_witness"]["evaluated"], 1)
+        self.assertFalse([issue for issue in report["issues"] if issue["rule"] == "A05"])
+
     def test_route_length_requires_both_detour_thresholds_and_distinct_owners(self):
         for distance, height, found in ((80, 80, False), (20, 70, False), (20, 71, True), (80, 90, True)):
             with self.subTest(distance=distance, height=height):
@@ -1186,15 +1221,21 @@ class AuditTest(unittest.TestCase):
         for check in ("backtrack", "self_intersection", "hairpin"):
             self.assertEqual(report["coverage"]["A04"]["checks"][check]["evaluated"], 0)
 
-    def test_orthogonal_route_witness_checks_painted_tangents(self):
-        for data, fallback in (("M0 0 H40 A10 10 0 0 1 50 10 V40", False),
-                               ("M0 0 C13 1 27 2 40 3", True)):
-            path = self.write(edge("audit", data))
-            root, _ = aesthetic.read_svg(path)
-            report = aesthetic.audit_tree(path, root, witnesses={"orthogonal_routes": ["audit"]})
-            self.assertEqual(report["coverage"]["A04"]["checks"]["orthogonal_route"]["evaluated"], 1)
-            self.assertEqual([i["code"] for i in report["issues"]],
-                             ["DIAGONAL_ROUTE_FALLBACK"] if fallback else [])
+    def test_orthogonal_route_witness_checks_tangents_and_interior_segments(self):
+        for shaft, fallback in (
+            (edge("audit", "M0 0 H40 A10 10 0 0 1 50 10 V40"), False),
+            (edge("audit", "M0 0 H40 C46 0 50 4 50 10 V40"), False),
+            (edge("audit", "M0 0 C13 1 27 2 40 3"), True),
+            (edge("audit", "M0 0 H10 C23 0 37 3 50 3 H60"), True),
+            (edge("audit", "M0 0 C-20 0 20 40 20 20"), True),
+            ('<polyline class="edge" id="audit" points="0,0 40,0 50,8 80,8" stroke="black"/>', True),
+        ):
+            with self.subTest(shaft=shaft):
+                path = self.write(shaft)
+                root, _ = aesthetic.read_svg(path)
+                report = aesthetic.audit_tree(path, root, witnesses={"orthogonal_routes": ["audit"]})
+                self.assertEqual(report["coverage"]["A04"]["checks"]["orthogonal_route"]["evaluated"], 1)
+                self.assertEqual("DIAGONAL_ROUTE_FALLBACK" in {i["code"] for i in report["issues"]}, fallback)
         sketch = "M0 0 Q20 1 40 0 M0 0 Q20 -1 40 0"
         for end_y in (0, 3):
             receipt = base64.b64encode(json.dumps([{"x": 0, "y": 0}, {"x": 40, "y": end_y}]).encode()).decode()
@@ -1203,6 +1244,23 @@ class AuditTest(unittest.TestCase):
             report = aesthetic.audit_tree(path, root, witnesses={"orthogonal_routes": ["audit"]})
             self.assertEqual(report["coverage"]["A04"]["checks"]["orthogonal_route"]["evaluated"], 1)
             self.assertEqual(bool(report["issues"]), end_y != 0)
+
+    def test_view_box_requires_resolved_dash_ink_inside_the_viewport(self):
+        for data, style, count in (
+            ("M0 5 H8", 'stroke-dasharray="0 10"', 0),
+            ("M0 5 H8", 'stroke-dasharray="0 10" pathLength="50"', 0),
+            ("M0 5 Q4 8 8 5", 'stroke-dasharray="0 10"', 0),
+            ("M-20 5 H20", 'stroke-dasharray="10 100"', 0),
+            ("M-5 5 H20", 'stroke-dasharray="10 100"', 1),
+            ("M0 5 H8", 'stroke-dasharray="0 0"', 1),
+            ("M0 5 H8", 'stroke-dasharray="0 0" pathLength="50"', 1),
+        ):
+            with self.subTest(data=data, style=style):
+                path = self.write(edge("route", data, style))
+                root, _ = aesthetic.read_svg(path)
+                report = aesthetic.audit_tree(path, root, view_box=(0, 0, 10, 10), check_geometry=False)
+                self.assertEqual(report["visible_shafts"], count)
+                self.assertEqual([issue["code"] for issue in report["issues"]], [] if count else ["NO_VISIBLE_SHAFTS"])
 
     def test_solid_node_intersection_uses_contours_and_endpoint_identity(self):
         body = '<g class="node" data-id="node" transform="translate(50 20)"><circle r="10" fill="gray"/></g>'

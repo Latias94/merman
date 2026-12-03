@@ -3250,16 +3250,17 @@ def check_text_geometry(scene, parts, outlines, view_box):
 
 
 def painted_chains(scene, edge):
-    """Resolve dash placement on linear SVG shafts in their local units."""
+    """Resolve empty dash ink and dash placement on linear shafts."""
     if edge.dash_gap == 0:
         return edge.chains
     item = edge.item
-    if (edge.dash_gap is None or item.local.get("vector-effect", "none") != "none"
-            or edge.approximation or item.element.get("pathLength")):
-        return None
     pattern = dash_pattern(item.paint["stroke-dasharray"])
+    if pattern and any(pattern[1::2]) and not any(pattern[::2]):
+        # Length scaling and offset leave zero-length dashes empty with butt caps.
+        return [] if item.paint["stroke-linecap"] == "butt" else None
     offset = length(item.paint["stroke-dashoffset"])
-    if not pattern or offset is None or max(pattern) <= geo.EPSILON:
+    if (edge.dash_gap is None or not pattern or offset is None or max(pattern) <= geo.EPSILON
+            or item.local.get("vector-effect", "none") != "none" or edge.approximation):
         return None
     period = tuple(accumulate(pattern))
     phase = offset % period[-1]
@@ -3369,9 +3370,40 @@ def clearance_gap(chains, shape, limit, work):
     return gap
 
 
+def witness_matches(candidates, name):
+    matches = (candidate for candidate in candidates
+               if name in (candidate.item.name, candidate.item.element.get("id")))
+    return list(islice(matches, 2))
+
+
+def check_node_clearance_witness(scene, bodies, witness):
+    report, work = scene.report, scene.work
+    edge_name, node_name = witness["edge"], witness["node"]
+    edges = witness_matches(scene.edges, edge_name)
+    nodes = witness_matches(bodies, node_name)
+    reason = "Declared clearance witness has no measurable shaft and node contour"
+    if len(edges) > 1 or len(nodes) > 1:
+        reason = "Declared clearance witness matches multiple shafts or nodes"
+    elif edges and nodes:
+        edge, node = edges[0], nodes[0]
+        shapes = [shape for _, shape in bodies[node] if shape and shape.box]
+        if shapes:
+            report.measured("node_clearance_witness")
+            limit = witness["minimum"]
+            gap = min(clearance_gap(edge.chains, shape, limit, work) for shape in shapes)
+            if gap + geo.FLATNESS < limit:
+                report.add("A05", "NODE_CLEARANCE", "Shaft leaves too little room beside a non-endpoint node",
+                           edge_name, node_name, gap=round(gap, 3), required_gap=limit)
+            return edge, node
+    report.skip("node_clearance_witness", reason)
+    report.add("A05", "INSUFFICIENT_COVERAGE", reason, edge_name, node_name,
+               check="node_clearance_witness", evaluated=0, minimum=1)
+    return None
+
+
 def check_clearances(scene, bodies, outlines, owners, painted, witness):
     report, work = scene.report, scene.work
-    expected = (witness.get("edge"), witness.get("node"))
+    witnessed_pair = check_node_clearance_witness(scene, bodies, witness) if witness else None
     contacts = {}
 
     def check(edge, name, shape, *, filled=False, unresolved=()):
@@ -3420,7 +3452,7 @@ def check_clearances(scene, bodies, outlines, owners, painted, witness):
             if shape is None:
                 report.skip("node_clearance", "Node has no measurable outer contour")
                 continue
-            if (edge.item.name, node.item.name) == expected:
+            if (edge, node) == witnessed_pair:
                 continue  # The declared witness has its own measurement and tolerance.
             unresolved = tuple(end for end, owner in enumerate(pair) if owner is None and edge.endpoints[end] is None)
             check(edge, node.item.name, shape, filled=bool(paint_alpha(parts[0][0].paint["fill"])), unresolved=unresolved)
@@ -3436,7 +3468,7 @@ def check_clearances(scene, bodies, outlines, owners, painted, witness):
                 check(edge, name, shape)
 
 
-def check_terminal_geometry(scene, bodies, view_box, witnesses):
+def check_terminal_geometry(scene, bodies, view_box, witnesses, painted):
     containers = (*scene.containers, *(node for node in scene.nodes if node.container))
     parts = bodies | {node: body_shapes(scene, node, container_boundary=True) for node in containers}
     split_container_parts(scene, parts)
@@ -3447,10 +3479,6 @@ def check_terminal_geometry(scene, bodies, view_box, witnesses):
     check_marker_tips(scene, owners, enclosures, parts)
     check_detours(scene, owners, paths, enclosures, parts)
     check_text_geometry(scene, parts, enclosures, view_box)
-
-    @lru_cache(maxsize=None)
-    def painted(edge):
-        return painted_chains(scene, edge)
 
     check_sibling_crossings(scene, owners, painted)
     check_clearances(scene, bodies, enclosures, owners, painted, witnesses.get("node_clearance", {}))
@@ -4336,9 +4364,22 @@ def check_caption_surfaces(scene, witnesses):
                                label.item.name)
 
 
+def route_curve_directions(curve):
+    start, end = curve.start_direction, curve.end_direction
+    yield start
+    yield end
+    # A rounded right angle interpolates between perpendicular, forward-running arms.
+    x_sign, y_sign = (math.copysign(1, a + b) for a, b in zip(start, end))
+    if (curve.curved and abs(cosine(start, end)) <= geo.EPSILON
+            and all(x_sign * (b[0] - a[0]) >= -geo.EPSILON and y_sign * (b[1] - a[1]) >= -geo.EPSILON
+                    for a, b in pairwise(curve.points))):
+        return
+    yield from (geo.difference(b, a) for a, b in pairwise(curve.points))
+
+
 def route_directions(edge):
     if len(edge.subpaths) == 1:
-        return (direction for curve in edge.subpaths[0] for direction in (curve.start_direction, curve.end_direction))
+        return chain.from_iterable(map(route_curve_directions, edge.subpaths[0]))
     if edge.recovered:
         return (geo.difference(b, a) for a, b in pairwise(edge.recovered.path))
     return None
@@ -4364,8 +4405,11 @@ def check_witness_geometry(scene, bodies, witnesses):
                 report.add("A12", "ARCHITECTURE_CHAIN_ORDER", "The authored service chain must grow down the page",
                            *chain)
     for name in witnesses.get("orthogonal_routes", ()):
-        edge = edges.get(name)
-        directions = route_directions(edge) if edge else None
+        matches = witness_matches(scene.edges, name)
+        if len(matches) > 1:
+            report.skip("orthogonal_route", "Expected shaft matches multiple routes")
+            continue
+        directions = route_directions(matches[0]) if matches else None
         if directions is None:
             report.skip("orthogonal_route", "Expected shaft has no single route or canonical route receipt")
             continue
@@ -4389,21 +4433,6 @@ def check_witness_geometry(scene, bodies, witnesses):
                         break
         if not ordered or crosses or not (a.box[0] < b.box[0] and b.box[2] < a.box[2]):
             report.add("A12", "RETURN_TRACK_ORDER", "Outer return must surround and avoid the inner return", outer, inner)
-    if expected := witnesses.get("node_clearance"):
-        name, edge_name = expected["node"], expected["edge"]
-        if edge_name in edges:
-            shapes = [shape for node, parts in bodies.items() if node.item.name == name
-                      for _, shape in parts if shape and shape.box]
-            if shapes:
-                report.measured("node_clearance_witness")
-                gap = min(clearance_gap(edges[edge_name].chains, shape, expected["minimum"], work) for shape in shapes)
-                if gap + geo.FLATNESS < expected["minimum"]:
-                    report.add("A05", "NODE_CLEARANCE", "Shaft leaves too little room beside a non-endpoint node",
-                               edge_name, name, gap=round(gap, 3), required_gap=expected["minimum"])
-                return
-        report.skip("node_clearance_witness", "Declared clearance witness has no measurable shaft and node contour")
-        report.add("A05", "INSUFFICIENT_COVERAGE", "Declared clearance witness has no measurable shaft and node contour",
-                   edge_name, name, check="node_clearance_witness", evaluated=0, minimum=1)
 
 
 def check_unavailable(scene, witnesses):
@@ -4431,7 +4460,7 @@ def check_unavailable(scene, witnesses):
                 report.skip(check, reason)
 
 
-def run_checks(scene, witnesses, view_box):
+def run_checks(scene, witnesses, view_box, painted):
     bodies = {node: body_shapes(scene, node) for node in scene.nodes if not node.container}
     containers = {node: body_shapes(scene, node, container_boundary=True)
                   for node in (*scene.nodes, *scene.containers, *scene.container_surfaces) if node.container}
@@ -4449,7 +4478,7 @@ def run_checks(scene, witnesses, view_box):
     check_caption_surfaces(scene, witnesses)
     check_contrast(scene, bodies | containers)
     check_witness_geometry(scene, bodies, witnesses)
-    check_terminal_geometry(scene, bodies, view_box, witnesses)
+    check_terminal_geometry(scene, bodies, view_box, witnesses, painted)
     check_unavailable(scene, witnesses)
 
 
@@ -4496,17 +4525,23 @@ def read_svg(path):
     return root, data
 
 
-def visible_shafts_in_view_box(scene, view_box):
+def visible_shafts_in_view_box(scene, view_box, painted):
     x, y, width, height = view_box
     right, bottom = x + width, y + height
     box = x, y, right, bottom
     viewport = ((geo.Fill((geo.rectangle(box),)),),)
     count = 0
     for edge in scene.edges:
+        if not geo.boxes_touch(edge.box, box):
+            continue
+        ink = painted(edge)
+        if ink is None:
+            ink = edge.chains
+        if not ink:
+            continue
         left, top, edge_right, edge_bottom = edge.box
-        if x <= left and y <= top and edge_right <= right and edge_bottom <= bottom:
-            count += 1
-        elif geo.boxes_touch(edge.box, box) and geo.visible_chains(edge.chains, viewport, scene.work):
+        if (x <= left and y <= top and edge_right <= right and edge_bottom <= bottom
+                or geo.visible_chains(ink, viewport, scene.work)):
             count += 1
     return count
 
@@ -4518,11 +4553,17 @@ def audit_tree(path, root, *, view_box=None, check_geometry=True, witnesses=None
     report.measured("svg_input")
     try:
         scene = Scene(root, report)
-        report.visible_shafts = len(scene.edges) if view_box is None else visible_shafts_in_view_box(scene, view_box)
+
+        @lru_cache(maxsize=None)
+        def painted(edge):
+            return painted_chains(scene, edge)
+
+        report.visible_shafts = (len(scene.edges) if view_box is None
+                                 else visible_shafts_in_view_box(scene, view_box, painted))
         if view_box is not None and not report.visible_shafts:
             report.add("A00", "NO_VISIBLE_SHAFTS", "Stress SVG has no visible edge shafts in the root viewBox")
         if check_geometry:
-            run_checks(scene, witnesses or {}, view_box)
+            run_checks(scene, witnesses or {}, view_box, painted)
     except geo.WorkLimit as error:
         report.stop("AUDIT_LIMIT", str(error), "Audit stopped at a resource limit")
     except geo.GeometryError as error:

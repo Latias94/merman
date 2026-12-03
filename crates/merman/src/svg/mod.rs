@@ -50,9 +50,13 @@ pub use merman_render::theme::ThemePortabilityRequirement;
 pub use merman_render::{
     Error as RenderError, LayoutAdaptation, LayoutAdaptationObservation, LayoutOptions,
     RenderCapability, RenderCapabilityPolicy, Result as RenderResult, ShoalLayoutFrame,
-    layout_cytoscape_available, layout_dagre_available, layout_elk_available,
-    layout_shoal_available, math_available,
+    layout_cytoscape_available, layout_dagre_available, layout_elk_available, math_available,
 };
+
+/// Reports whether the Shoal layout backend is enabled on this facade.
+pub const fn layout_shoal_available() -> bool {
+    cfg!(feature = "layout-shoal") && merman_render::layout_shoal_available()
+}
 
 /// Reports whether this facade includes Mermaid Grid for any compiled family.
 /// Consult the operation's capability plan for session admission.

@@ -350,6 +350,44 @@ fn request_options_deeply_override_engine_options() {
     assert_eq!(resources.limits.get("max_model_items"), Some(&128));
 }
 
+#[cfg(feature = "svg")]
+#[test]
+fn request_options_replace_the_entire_previous_shoal_frame() {
+    let base = br#"{
+        "layout": {
+            "capture_shoal_frame": true,
+            "container_width": 480,
+            "previous_shoal_frame": {
+                "family": "flowchart",
+                "groups": ["OldGroup"],
+                "nodes": {"OldNode": {"parent": 0, "rank": 0, "cross_key": 0, "direction": "right"}}
+            }
+        }
+    }"#;
+    let replacement = serde_json::json!({
+        "family": "flowchart",
+        "nodes": {"NewNode": {"rank": 1, "cross_key": 0, "direction": "right"}}
+    });
+    for frame in [replacement, Value::Null] {
+        let overlay = serde_json::json!({
+            "layout": {"previous_shoal_frame": frame, "container_width": 420}
+        });
+        let options = resolve_request_options(
+            base,
+            &serde_json::to_vec(&overlay).unwrap(),
+            BindingResourceScope::Svg,
+        )
+        .unwrap();
+        let layout = options.layout.unwrap();
+        let actual = layout
+            .previous_shoal_frame
+            .map_or(Value::Null, |raw| serde_json::from_str(raw.get()).unwrap());
+        assert_eq!(actual, frame);
+        assert_eq!(layout.capture_shoal_frame, Some(true));
+        assert_eq!(layout.container_width, Some(420.0));
+    }
+}
+
 #[test]
 fn request_options_cannot_select_runtime_policy() {
     let error = resolve_request_options(

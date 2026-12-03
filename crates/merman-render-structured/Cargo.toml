@@ -26,16 +26,16 @@ diagram-block = [
     "merman-render-core/rough-svg", "merman-render-core/svg-edge-parity", "merman-render-core/svg-parse",
     "merman-render-core/theme-elevation", "merman-render-core/theme-label-background", "merman-render-core/xhtml-labels",
 ]
-diagram-cynefin = ["dep:cssparser", "dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract", "dep:ryu-js", "dep:serde", "dep:serde_json", "merman-model/diagram-cynefin", "merman-render-core/root-svg", "merman-render-core/text-layout"]
+diagram-cynefin = ["dep:cssparser", "dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract", "dep:ryu-js", "dep:serde", "dep:serde_json", "merman-model/diagram-cynefin", "merman-render-core/root-svg", "merman-render-core/text-layout", "merman-render-core/theme-svg"]
 diagram-event-modeling = [
     "dep:merman-markup", "dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract",
     "dep:serde", "dep:serde_json", "merman-model/diagram-event-modeling", "merman-render-core/html",
     "merman-render-core/root-svg", "merman-render-core/text-layout",
 ]
-diagram-gantt = ["dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract", "dep:serde", "dep:serde_json", "merman-model/diagram-gantt", "merman-render-core/root-svg", "merman-render-core/text-layout"]
+diagram-gantt = ["dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract", "dep:serde", "dep:serde_json", "merman-model/diagram-gantt", "merman-render-core/root-svg", "merman-render-core/text-layout", "merman-render-core/theme-svg"]
 diagram-info = ["dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract", "dep:serde", "merman-render-core/root-svg", "merman-render-core/theme-svg"]
 diagram-ishikawa = ["dep:cssparser", "dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract", "dep:roughr", "dep:serde", "dep:serde_json", "merman-model/diagram-ishikawa", "merman-render-core/root-svg", "merman-render-core/rough-svg"]
-diagram-journey = ["dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract", "dep:serde", "dep:serde_json", "merman-model/diagram-journey", "merman-render-core/root-svg", "merman-render-core/text-layout"]
+diagram-journey = ["dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract", "dep:serde", "dep:serde_json", "merman-model/diagram-journey", "merman-render-core/root-svg", "merman-render-core/text-layout", "merman-render-core/theme-svg"]
 diagram-kanban = [
     "dep:kurbo", "dep:merman-markup", "dep:merman-model", "dep:merman-render-core",
     "dep:merman-theme-contract", "dep:serde", "dep:serde_json", "merman-model/diagram-kanban",

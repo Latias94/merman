@@ -102,7 +102,7 @@ fn shoal_preview_options_use_typed_validation_and_existing_adaptation_metadata()
 
 #[cfg(feature = "layout-shoal")]
 #[test]
-fn empty_shoal_fit_width_metadata_round_trips_a_zero_actual_width() {
+fn empty_shoal_fit_width_metadata_reports_the_svg_viewport_and_accepts_zero_layout_width() {
     use merman_bindings_core::BindingOperationMetadata;
     use serde_json::{Value, json};
 
@@ -114,8 +114,19 @@ fn empty_shoal_fit_width_metadata_round_trips_a_zero_actual_width() {
         .unwrap();
     let decoded = BindingOperationMetadata::from_json_bytes(result.metadata_json()).unwrap();
     let observation = decoded.layout_adaptation().unwrap();
+    let svg = roxmltree::Document::parse(std::str::from_utf8(result.data()).unwrap()).unwrap();
+    let viewport_width: f64 = svg
+        .root_element()
+        .attribute("viewBox")
+        .unwrap()
+        .split_ascii_whitespace()
+        .nth(2)
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(viewport_width > 0.0);
     assert_eq!(observation.requested_width(), 640.0);
-    assert_eq!(observation.actual_width(), 0.0);
+    assert_eq!(observation.actual_width(), viewport_width);
     assert!(!observation.overflowed());
 
     let mut wire: Value = serde_json::from_slice(result.metadata_json()).unwrap();
@@ -124,6 +135,9 @@ fn empty_shoal_fit_width_metadata_round_trips_a_zero_actual_width() {
         BindingOperationMetadata::from_json_bytes(&serde_json::to_vec(&wire).unwrap()).is_err()
     );
     wire["layout_adaptation"]["actual_width"] = json!(0);
+    let zero_width =
+        BindingOperationMetadata::from_json_bytes(&serde_json::to_vec(&wire).unwrap()).unwrap();
+    assert_eq!(zero_width.layout_adaptation().unwrap().actual_width(), 0.0);
     wire["layout_adaptation"]["requested_width"] = json!(0);
     assert!(
         BindingOperationMetadata::from_json_bytes(&serde_json::to_vec(&wire).unwrap()).is_err()

@@ -55,6 +55,20 @@ fn transport_api_version_is_independent_from_host_measurement_protocol() {
     assert_eq!(WASM_TRANSPORT_API_VERSION, 12);
 }
 
+#[cfg(any(feature = "svg", feature = "ascii"))]
+#[test]
+fn text_result_json_preserves_literal_frame_node_ids() {
+    let metadata = serde_json::json!({
+        "shoal_layout_frame": {"nodes": {"__proto__": {"rank": 2}}}
+    });
+    let json =
+        text_operation_json("svg", "<svg/>".to_string(), metadata.to_string().as_bytes()).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&json).unwrap(),
+        serde_json::json!({"svg": "<svg/>", "metadata": metadata}),
+    );
+}
+
 #[cfg(feature = "ascii")]
 #[test]
 fn ascii_metadata_exposes_the_total_capability_contract() {

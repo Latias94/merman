@@ -259,6 +259,77 @@ fn shoal_frames_capture_and_replay_across_families() {
     }
 }
 
+#[cfg(feature = "diagram-flowchart")]
+#[test]
+fn shoal_frame_replays_after_adding_a_node() {
+    let renderer = Renderer::new();
+    let source = shoal("flowchart LR\nA[Start] --> B[Review]");
+    let layout = LayoutOptions::headless_svg_defaults().with_shoal_layout_frame(None);
+    let request = SvgRequest {
+        layout: layout.clone(),
+        ..SvgRequest::default()
+    };
+    let captured = render(&renderer, &source, request, "original flowchart");
+    let frame = captured.shoal_layout_frame().unwrap().clone();
+
+    let edited = format!("{source}\nB --> C[Publish]");
+    let request = SvgRequest {
+        layout: layout.with_shoal_layout_frame(Some(Arc::new(frame))),
+        ..SvgRequest::default()
+    };
+    let replayed = render(&renderer, &edited, request, "edited flowchart");
+    let document = svg_document(replayed.svg(), "edited flowchart");
+    assert!(
+        document
+            .descendants()
+            .any(|node| node.text() == Some("Publish"))
+    );
+    let updated = serde_json::to_value(replayed.shoal_layout_frame().unwrap()).unwrap();
+    assert!(updated["nodes"]["C"].is_object());
+}
+
+#[cfg(feature = "diagram-architecture")]
+#[test]
+fn empty_edge_geometry_admits_shoal_without_running_layout() {
+    use merman::svg::{
+        RenderCapability, RenderCapabilityPolicy, RenderResourcePolicy, ResourceLimitId,
+    };
+    use merman::{RenderError, RenderOutput, RenderRequest, SvgEnvironment};
+
+    let source = shoal("architecture-beta\nservice api(server)[API]\nservice db(database)[DB]");
+    let resources = RenderResourcePolicy::default()
+        .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 1)
+        .unwrap();
+    let renderer = Renderer::new();
+    let render = |policy| {
+        renderer.render(RenderRequest::edge_geometry_json(
+            &source,
+            OperationControl::new(),
+            SvgRequest {
+                environment: SvgEnvironment::default()
+                    .with_resource_policy(resources)
+                    .with_capability_policy(policy),
+                ..SvgRequest::default()
+            },
+        ))
+    };
+
+    let allowed = RenderCapabilityPolicy::unrestricted();
+    let RenderOutput::EdgeGeometryJson(Some(geometry)) = render(allowed).unwrap() else {
+        panic!("expected edge geometry output");
+    };
+    assert!(geometry.edges().is_empty());
+
+    let error = render(allowed.with_denied(RenderCapability::LayoutShoal)).unwrap_err();
+    assert!(matches!(
+        error,
+        RenderError::Svg(merman::svg::RenderError::MissingCapability {
+            capability: RenderCapability::LayoutShoal,
+            ..
+        })
+    ));
+}
+
 #[cfg(all(feature = "native-compact", feature = "diagram-flowchart"))]
 mod compact {
     use super::*;

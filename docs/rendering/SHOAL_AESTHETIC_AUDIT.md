@@ -50,7 +50,8 @@ profile with the manifest's layout ceiling. SVGs from both budget lanes must mat
 regular SVG byte for byte. The report keeps the hashes and any CLI rejection text, including the
 limit identifier and the first rejected work total. `--fit-width` is checked against the emitted
 `viewBox`. Cases with a best-effort target record their overflow and continue through the geometry
-checks.
+checks. When dash placement can be resolved, the visible-shaft check counts only painted portions
+inside the root `viewBox`.
 
 Use the same auditor revision when comparing baseline and candidate renderers. Compare findings by
 case ID, font mode, and rule. The report summary rolls up rule counts and coverage for each font mode.
@@ -164,7 +165,10 @@ A05 checks every measurable non-endpoint node for a 4-unit centerline-to-contour
 including a directly painted lollipop circle or a supported circle in a referenced lollipop marker.
 The audit reads shafts emitted as `path`, `line`, or `polyline`. It records missing contours,
 ambiguous terminal contacts, and unresolved dash placement beside a node. The declared S90 clearance
-witness has its own coverage observation, `node_clearance_witness`.
+witness requires a unique shaft and node by their exact audit name or SVG `id`. It records missing
+or ambiguous geometry in `node_clearance_witness` and leaves the general clearance checks active.
+The S91 orthogonal-route witness checks both tangents and interior segments and admits monotone
+rounded right angles.
 
 For a single SVG, run the audit tool directly. [Audit CLI](../../tools/audit/shoal_aesthetic_audit.py)
 

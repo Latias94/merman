@@ -444,8 +444,9 @@ compiled by a sibling package and verify that the macro requires its own layout 
 ### Shoal stress corpus
 
 The dedicated Linux `shoal-stress` job (selected alongside `core` via the `shoal_stress` sub-lane)
-builds `merman-cli` from the checked-out revision and renders the 109 manifest cases with
-deterministic font measurement. It also renders 14 cases
+runs `shoal_profiles_matrix` with all diagram families, Shoal, and compact SVG enabled. It builds
+`merman-cli` from the checked-out revision and renders the 109 manifest cases with deterministic
+font measurement. It also renders 14 cases
 under the constrained resource profile (`S43`, `S64`, `S65b`, `S68`, `S71`, `S88`, `S90`, `S96`,
 `S105`, `P01`, `P09`, `P09b`, `P10`, and `c4_8b_64c`). This profile caps layout work at 125,000 units.
 Each budgeted SVG must match the trusted-native SVG for the same

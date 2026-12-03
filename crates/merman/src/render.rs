@@ -1792,7 +1792,11 @@ impl PresentationArtifact {
             crate::operation_runner::checkpoint(self.control(), OperationPhase::Layout)?;
             if !merman_render::family::has_edge_geometry(self.parsed())? {
                 check_edge_geometry_portability(request)?;
-                merman_render::family::validate_layout_options(self.parsed(), &request.layout)?;
+                merman_render::family::validate_layout_options(
+                    self.parsed(),
+                    &request.layout,
+                    request.environment.capability_policy(),
+                )?;
                 crate::operation_runner::checkpoint(self.control(), OperationPhase::Emit)?;
                 return Ok(RenderOutput::EdgeGeometryJson(Some(
                     merman_render::model::EdgePaintGeometryOutput::new(
