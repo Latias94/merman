@@ -598,10 +598,6 @@ pub(crate) fn sanitize_common_db_fields(model: &mut RenderSemanticModel, config:
         RenderSemanticModel::Ishikawa(v) => {
             crate::diagrams::ishikawa::sanitize_common_db_fields(v, config)
         }
-        #[cfg(feature = "diagram-event-modeling")]
-        RenderSemanticModel::EventModeling(v) => {
-            crate::diagrams::eventmodeling::sanitize_common_db_fields(v, config)
-        }
         #[cfg(feature = "diagram-venn")]
         RenderSemanticModel::Venn(v) => crate::diagrams::venn::sanitize_common_db_fields(v, config),
         #[cfg(feature = "diagram-usecase")]

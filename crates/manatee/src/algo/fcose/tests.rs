@@ -2382,6 +2382,36 @@ fn rejected_seed_offset_charge_does_not_mutate_the_random_stream() {
 }
 
 #[test]
+fn large_seed_offsets_check_cancellation_without_charging_again() {
+    let offset = 1_000_001;
+    let policy = FcoseRandomPolicy::xorshift(42)
+        .with_seed_offset(offset)
+        .with_reset_seed_each_run(true);
+    let mut expected = new_fcose_random(policy);
+    super::advance_random(&mut expected, 8_192);
+    let next_after_two_chunks = expected.next_f64_unit();
+
+    for reset in [false, true] {
+        let mut rng = new_fcose_random(policy);
+        let mut control = RejectingPreflight {
+            reject_on_check: 2,
+            ..Default::default()
+        };
+        let result = if reset {
+            rng.next_f64_unit();
+            reset_fcose_random_for_run(&mut rng, policy, 1, offset, &mut control).map(|_| ())
+        } else {
+            super::advance_random_with_work_control(&mut rng, offset, &mut control)
+        };
+
+        assert_eq!(result, Err(WorkFailure::Interrupted));
+        assert_eq!(control.checks, [0, 0]);
+        assert_eq!(control.charges, [offset]);
+        assert_eq!(rng.next_f64_unit(), next_after_two_chunks);
+    }
+}
+
+#[test]
 fn repulsion_grid_surrounding_excludes_processed_nodes() {
     // Build a tiny 1D-ish layout:
     //

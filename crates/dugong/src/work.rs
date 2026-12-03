@@ -10,6 +10,7 @@
 pub enum WorkError {
     Interrupted,
     ArithmeticOverflow,
+    AllocationLimit,
 }
 
 impl std::fmt::Display for WorkError {
@@ -17,6 +18,7 @@ impl std::fmt::Display for WorkError {
         f.write_str(match self {
             Self::Interrupted => "layout work was interrupted by the caller",
             Self::ArithmeticOverflow => "layout work arithmetic overflowed",
+            Self::AllocationLimit => "layout allocation exceeds the supported limit",
         })
     }
 }
@@ -46,6 +48,24 @@ pub(crate) fn checked_add(left: usize, right: usize) -> Result<usize, WorkError>
 
 pub(crate) fn checked_mul(left: usize, right: usize) -> Result<usize, WorkError> {
     left.checked_mul(right).ok_or(WorkError::ArithmeticOverflow)
+}
+
+pub(crate) const MAX_LAYER_COUNT: usize = 1_000_000;
+
+pub(crate) fn checked_layer_count(count: i64) -> Result<usize, WorkError> {
+    let count = usize::try_from(count).map_err(|_| WorkError::AllocationLimit)?;
+    if count > MAX_LAYER_COUNT {
+        return Err(WorkError::AllocationLimit);
+    }
+    Ok(count)
+}
+
+pub(crate) fn try_vec_with_capacity<T>(capacity: usize) -> Result<Vec<T>, WorkError> {
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(capacity)
+        .map_err(|_| WorkError::AllocationLimit)?;
+    Ok(values)
 }
 
 pub(crate) fn ceil_log2(value: usize) -> usize {

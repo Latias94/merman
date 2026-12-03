@@ -2,6 +2,8 @@
 
 use crate::IO_CHUNK_BYTES;
 use crate::identity::{ApprovedTransactionRoot, FileIdentity};
+#[cfg(windows)]
+use crate::identity::{FileSystemIdentity, windows_path_filesystem_identity};
 
 pub use crate::journal::{
     ArtifactNamespace, GenerationDialect, GenerationManifest, GenerationOwner, RelativeTarget,
@@ -43,7 +45,9 @@ pub struct NoopObserver;
 impl TransactionObserver for NoopObserver {}
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::fs::{File, OpenOptions, TryLockError};
+#[cfg(any(test, not(unix)))]
+use std::fs::OpenOptions;
+use std::fs::{File, TryLockError};
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -500,8 +504,20 @@ impl<O: TransactionObserver + Clone> LockedRecoveredRoot<O> {
         };
         validate_journal_capacity(&state, &transaction_dir)?;
 
-        create_private_directory(&transaction_dir)?;
-        sync_directory(&self.context.root)?;
+        self.context
+            .create_transaction_directory(&transaction_dir)?;
+        #[cfg(unix)]
+        let transaction_identity = Arc::new({
+            let transaction_fd = self.context.open_directory_within_root(&transaction_dir)?;
+            same_file::Handle::from_file(transaction_fd).map_err(|source| {
+                TransactionError::operational(
+                    "inspect transaction directory identity",
+                    &transaction_dir,
+                    source,
+                )
+            })?
+        });
+        #[cfg(not(unix))]
         let transaction_identity = Arc::new(
             same_file::Handle::from_path(&transaction_dir).map_err(|source| {
                 TransactionError::operational(
@@ -829,6 +845,13 @@ impl<O: TransactionObserver> StageSlot<O> {
         mut checkpoint: impl FnMut() -> Result<(), E>,
     ) -> Result<(), StageWriteError<E>> {
         verify_private_directory(&self.transaction_dir, &self.transaction_identity)?;
+        #[cfg(unix)]
+        let mut file = create_private_file_in_dir(
+            self.transaction_identity.as_file(),
+            std::ffi::OsStr::new(&stage_name(self.index)),
+            &self.path,
+        )?;
+        #[cfg(not(unix))]
         let mut file = create_private_file(&self.path)?;
         let mut hasher = Sha256::new();
         for chunk in bytes.chunks(IO_CHUNK_BYTES) {
@@ -1096,6 +1119,8 @@ struct RootContext<O = NoopObserver> {
     _lock_file: Arc<File>,
     #[cfg(unix)]
     root_device: u64,
+    #[cfg(windows)]
+    root_filesystem: FileSystemIdentity,
     approved_root: Option<ApprovedTransactionRoot>,
     observer: O,
 }
@@ -1112,6 +1137,8 @@ impl<O> RootContext<O> {
             _lock_file: self._lock_file,
             #[cfg(unix)]
             root_device: self.root_device,
+            #[cfg(windows)]
+            root_filesystem: self.root_filesystem,
             approved_root: self.approved_root,
             observer,
         }
@@ -1149,9 +1176,20 @@ impl<O: TransactionObserver + Clone> RootContext<O> {
             ));
         }
         #[cfg(unix)]
-        let root_directory = File::open(&root).map_err(|source| {
-            TransactionError::operational("open transaction root", &root, source)
-        })?;
+        let root_directory =
+            open_directory_nofollow(&root, "open transaction root", &root, || {
+                "canonical transaction root is a symlink or non-directory".to_owned()
+            })?;
+        #[cfg(unix)]
+        let root_device = {
+            use std::os::unix::fs::MetadataExt;
+            root_directory
+                .metadata()
+                .map_err(|source| {
+                    TransactionError::operational("inspect transaction root", &root, source)
+                })?
+                .dev()
+        };
         #[cfg(unix)]
         let root_identity =
             same_file::Handle::from_file(root_directory.try_clone().map_err(|source| {
@@ -1164,7 +1202,14 @@ impl<O: TransactionObserver + Clone> RootContext<O> {
         let root_identity = same_file::Handle::from_path(&root).map_err(|source| {
             TransactionError::operational("inspect transaction root identity", &root, source)
         })?;
+        #[cfg(windows)]
+        let root_filesystem = windows_path_filesystem_identity(&root).map_err(|source| {
+            TransactionError::operational("inspect transaction root filesystem", &root, source)
+        })?;
         let lock_path = root.join(LOCK_FILE_NAME);
+        #[cfg(unix)]
+        let (lock_file, created) = open_stable_lock_file(&root_directory, &lock_path)?;
+        #[cfg(not(unix))]
         let (lock_file, created) = open_stable_lock_file(&lock_path)?;
         let lock_identity =
             same_file::Handle::from_file(lock_file.try_clone().map_err(|source| {
@@ -1173,14 +1218,21 @@ impl<O: TransactionObserver + Clone> RootContext<O> {
             .map_err(|source| {
                 TransactionError::operational("inspect transaction lock handle", &lock_path, source)
             })?;
-        let path_identity = same_file::Handle::from_path(&lock_path).map_err(|source| {
-            TransactionError::operational("inspect transaction lock identity", &lock_path, source)
-        })?;
-        if lock_identity != path_identity {
-            return Err(TransactionError::invalid_state(
-                &lock_path,
-                "transaction lock identity changed while it was opened",
-            ));
+        #[cfg(not(unix))]
+        {
+            let path_identity = same_file::Handle::from_path(&lock_path).map_err(|source| {
+                TransactionError::operational(
+                    "inspect transaction lock identity",
+                    &lock_path,
+                    source,
+                )
+            })?;
+            if lock_identity != path_identity {
+                return Err(TransactionError::invalid_state(
+                    &lock_path,
+                    "transaction lock identity changed while it was opened",
+                ));
+            }
         }
         match lock_file.try_lock() {
             Ok(()) => {}
@@ -1210,10 +1262,9 @@ impl<O: TransactionObserver + Clone> RootContext<O> {
             lock_identity,
             _lock_file: Arc::new(lock_file),
             #[cfg(unix)]
-            root_device: {
-                use std::os::unix::fs::MetadataExt;
-                root_metadata.dev()
-            },
+            root_device,
+            #[cfg(windows)]
+            root_filesystem,
             approved_root,
             observer,
         };
@@ -1239,14 +1290,33 @@ impl<O: TransactionObserver + Clone> RootContext<O> {
                 "transaction root became a symlink or non-directory",
             ));
         }
-        let current_root = same_file::Handle::from_path(&self.root).map_err(|source| {
-            TransactionError::operational("reinspect transaction root identity", &self.root, source)
-        })?;
-        if current_root != self.root_identity {
-            return Err(TransactionError::invalid_state(
-                &self.root,
-                "transaction root identity changed",
-            ));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if root_metadata.dev() != self.root_identity.dev()
+                || root_metadata.ino() != self.root_identity.ino()
+            {
+                return Err(TransactionError::invalid_state(
+                    &self.root,
+                    "transaction root identity changed",
+                ));
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let current_root = same_file::Handle::from_path(&self.root).map_err(|source| {
+                TransactionError::operational(
+                    "reinspect transaction root identity",
+                    &self.root,
+                    source,
+                )
+            })?;
+            if current_root != self.root_identity {
+                return Err(TransactionError::invalid_state(
+                    &self.root,
+                    "transaction root identity changed",
+                ));
+            }
         }
         let lock_metadata = std::fs::symlink_metadata(&self.lock_path).map_err(|source| {
             TransactionError::operational("reinspect transaction lock", &self.lock_path, source)
@@ -1258,18 +1328,33 @@ impl<O: TransactionObserver + Clone> RootContext<O> {
             ));
         }
         verify_private_file_mode(&self.lock_path, &lock_metadata)?;
-        let current_lock = same_file::Handle::from_path(&self.lock_path).map_err(|source| {
-            TransactionError::operational(
-                "reinspect transaction lock identity",
-                &self.lock_path,
-                source,
-            )
-        })?;
-        if current_lock != self.lock_identity {
-            return Err(TransactionError::invalid_state(
-                &self.lock_path,
-                "transaction lock identity changed",
-            ));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if lock_metadata.dev() != self.lock_identity.dev()
+                || lock_metadata.ino() != self.lock_identity.ino()
+            {
+                return Err(TransactionError::invalid_state(
+                    &self.lock_path,
+                    "transaction lock identity changed",
+                ));
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let current_lock = same_file::Handle::from_path(&self.lock_path).map_err(|source| {
+                TransactionError::operational(
+                    "reinspect transaction lock identity",
+                    &self.lock_path,
+                    source,
+                )
+            })?;
+            if current_lock != self.lock_identity {
+                return Err(TransactionError::invalid_state(
+                    &self.lock_path,
+                    "transaction lock identity changed",
+                ));
+            }
         }
         Ok(())
     }
@@ -1283,6 +1368,22 @@ impl<O: TransactionObserver + Clone> RootContext<O> {
         {
             use std::os::unix::fs::MetadataExt;
             if _metadata.dev() != self.root_device {
+                return Err(TransactionError::invalid_state(
+                    path,
+                    "transaction-owned directory crosses a nested filesystem",
+                ));
+            }
+        }
+        #[cfg(windows)]
+        {
+            let filesystem = windows_path_filesystem_identity(path).map_err(|source| {
+                TransactionError::operational(
+                    "inspect transaction directory filesystem",
+                    path,
+                    source,
+                )
+            })?;
+            if filesystem != self.root_filesystem {
                 return Err(TransactionError::invalid_state(
                     path,
                     "transaction-owned directory crosses a nested filesystem",
@@ -1306,6 +1407,7 @@ impl<O: TransactionObserver + Clone> RootContext<O> {
         path: &Path,
     ) -> Result<(File, std::ffi::OsString), TransactionError> {
         use rustix::fs::{Mode, OFlags, openat};
+        use std::os::unix::fs::MetadataExt;
 
         let relative = path.strip_prefix(&self.root).map_err(|_| {
             TransactionError::invalid_state(
@@ -1333,22 +1435,162 @@ impl<O: TransactionObserver + Clone> RootContext<O> {
             TransactionError::operational("clone pinned transaction root", &self.root, source)
         })?;
         for component in components {
-            let child = openat(
+            let child = match openat(
                 &parent,
                 &component,
                 OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                 Mode::empty(),
+            ) {
+                Ok(child) => File::from(child),
+                Err(errno)
+                    if is_nofollow_symlink_errno(errno) || errno == rustix::io::Errno::NOTDIR =>
+                {
+                    return Err(TransactionError::invalid_state(
+                        &self.root,
+                        format!(
+                            "transaction ancestor directory is a symlink or non-directory: {path:?}"
+                        ),
+                    ));
+                }
+                Err(source) => {
+                    return Err(TransactionError::operational(
+                        "open transaction path below pinned root",
+                        path,
+                        std::io::Error::from_raw_os_error(source.raw_os_error()),
+                    ));
+                }
+            };
+            let child_metadata = child.metadata().map_err(|source| {
+                TransactionError::operational(
+                    "inspect transaction ancestor below pinned root",
+                    path,
+                    source,
+                )
+            })?;
+            if child_metadata.dev() != self.root_device {
+                return Err(TransactionError::invalid_state(
+                    &self.root,
+                    format!("transaction path crosses a nested filesystem: {path:?}"),
+                ));
+            }
+            parent = child;
+        }
+        Ok((parent, name))
+    }
+
+    fn create_transaction_directory(&self, transaction_dir: &Path) -> Result<(), TransactionError> {
+        #[cfg(unix)]
+        {
+            rustix::fs::mkdirat(
+                &self.root_directory,
+                TRANSACTION_DIR_NAME,
+                rustix::fs::Mode::from_bits_truncate(0o700),
             )
             .map_err(|source| {
                 TransactionError::operational(
-                    "open transaction path below pinned root",
-                    path,
+                    "create transaction directory",
+                    transaction_dir,
                     std::io::Error::from_raw_os_error(source.raw_os_error()),
                 )
             })?;
-            parent = child.into();
+            self.root_directory.sync_all().map_err(|source| {
+                TransactionError::operational("sync directory", &self.root, source)
+            })
         }
-        Ok((parent, name))
+        #[cfg(not(unix))]
+        {
+            create_private_directory(transaction_dir)?;
+            sync_directory(&self.root)
+        }
+    }
+
+    #[cfg(unix)]
+    fn open_directory_within_root(&self, path: &Path) -> Result<File, TransactionError> {
+        use rustix::fs::{Mode, OFlags, openat};
+
+        if path == self.root {
+            return self.root_directory.try_clone().map_err(|source| {
+                TransactionError::operational("clone pinned transaction root", &self.root, source)
+            });
+        }
+        let (parent, name) = self.open_relative_parent(path)?;
+        match openat(
+            &parent,
+            &name,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => Ok(File::from(fd)),
+            Err(errno)
+                if is_nofollow_symlink_errno(errno) || errno == rustix::io::Errno::NOTDIR =>
+            {
+                Err(TransactionError::invalid_state(
+                    path,
+                    format!("transaction directory is a symlink or non-directory: {path:?}"),
+                ))
+            }
+            Err(errno) => Err(TransactionError::operational(
+                "open transaction directory below pinned root",
+                path,
+                std::io::Error::from_raw_os_error(errno.raw_os_error()),
+            )),
+        }
+    }
+
+    #[cfg(unix)]
+    fn open_regular_within_root(
+        &self,
+        path: &Path,
+        evidence: &Path,
+        operation: &'static str,
+        non_regular_reason: impl FnOnce() -> String,
+    ) -> Result<File, TransactionError> {
+        let (parent, name) = self.open_relative_parent(path)?;
+        open_regular_at(
+            &parent,
+            &name,
+            path,
+            evidence,
+            rustix::fs::OFlags::RDONLY,
+            operation,
+            non_regular_reason,
+        )
+    }
+
+    fn open_verified_regular_within_root(
+        &self,
+        path: &Path,
+        evidence: &Path,
+    ) -> Result<File, TransactionError> {
+        #[cfg(unix)]
+        {
+            let file =
+                self.open_regular_within_root(path, evidence, "open regular file", || {
+                    format!("expected a regular file without symlink traversal: {path:?}")
+                })?;
+            verify_open_regular_identity(path, &file, "regular transaction file")?;
+            Ok(file)
+        }
+        #[cfg(not(unix))]
+        {
+            open_verified_regular(path, evidence)
+        }
+    }
+
+    fn promote_pending_journal_within_root(
+        &self,
+        transaction_dir: &Path,
+        target_slot: StateSlot,
+    ) -> Result<(), TransactionError> {
+        #[cfg(unix)]
+        {
+            let dir_fd = self.open_directory_within_root(transaction_dir)?;
+            promote_pending_journal_in_dir(&dir_fd, transaction_dir, target_slot)
+        }
+        #[cfg(not(unix))]
+        {
+            promote_pending_journal(transaction_dir, target_slot)
+        }
     }
 
     #[cfg(unix)]
@@ -1487,24 +1729,32 @@ impl<O: TransactionObserver + Clone> RootContext<O> {
         path: &Path,
         sync_now: bool,
     ) -> Result<(), TransactionError> {
-        use rustix::fs::{Mode, OFlags, openat};
+        use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, statat};
 
         let (parent, name) = self.open_relative_parent(path)?;
         let opened = match openat(
             &parent,
             &name,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
             Mode::empty(),
         ) {
             Ok(opened) => opened,
             Err(source) if source == rustix::io::Errno::NOENT => return Ok(()),
-            Err(source) if source == rustix::io::Errno::LOOP => {
+            Err(source) if is_nofollow_symlink_errno(source) => {
                 return Err(TransactionError::invalid_state(
                     evidence,
                     format!("cleanup path is a symlink: {path:?}"),
                 ));
             }
             Err(source) => {
+                if statat(&parent, &name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|stat| {
+                    FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+                }) {
+                    return Err(TransactionError::invalid_state(
+                        evidence,
+                        format!("cleanup path is a non-regular file: {path:?}"),
+                    ));
+                }
                 return Err(TransactionError::operational(
                     "open transaction cleanup file below pinned root",
                     path,
@@ -1703,6 +1953,20 @@ impl<O: TransactionObserver + Clone> WorkingTransaction<O> {
         match self.inspect_target(target)? {
             TargetPresence::Missing => Ok(None),
             TargetPresence::Regular => {
+                #[cfg(unix)]
+                let identity = {
+                    let file = self
+                        .context
+                        .open_verified_regular_within_root(target, &self.transaction_dir)?;
+                    same_file::Handle::from_file(file).map_err(|source| {
+                        TransactionError::operational(
+                            "inspect publication target generation",
+                            target,
+                            source,
+                        )
+                    })?
+                };
+                #[cfg(not(unix))]
                 let identity = same_file::Handle::from_path(target).map_err(|source| {
                     TransactionError::operational(
                         "inspect publication target generation",
@@ -1800,9 +2064,16 @@ impl<O: TransactionObserver + Clone> WorkingTransaction<O> {
         self.checkpoint(Checkpoint::PersistBefore { slot: target_slot })?;
         let pending = self.transaction_dir.join(STATE_PENDING_NAME);
         self.verify_internal_missing(&pending)?;
-        write_new_private_file(&pending, &bytes, "write pending transaction journal")?;
+        write_new_private_file_in_tx(
+            self,
+            STATE_PENDING_NAME,
+            &pending,
+            &bytes,
+            "write pending transaction journal",
+        )?;
         self.checkpoint(Checkpoint::PersistPrepared { slot: target_slot })?;
-        promote_pending_journal(&self.transaction_dir, target_slot)?;
+        self.context
+            .promote_pending_journal_within_root(&self.transaction_dir, target_slot)?;
         self.state = next_state;
         self.active_slot = Some(target_slot);
         self.checkpoint(Checkpoint::PersistAfter { slot: target_slot })?;
@@ -1811,32 +2082,54 @@ impl<O: TransactionObserver + Clone> WorkingTransaction<O> {
 
     fn verify_internal_regular(&self, path: &Path) -> Result<(), TransactionError> {
         self.verify_owned_state()?;
-        let metadata = std::fs::symlink_metadata(path).map_err(|source| {
-            TransactionError::operational("inspect transaction-owned file", path, source)
-        })?;
-        if !metadata.file_type().is_file() {
-            return Err(TransactionError::invalid_state(
+        #[cfg(unix)]
+        {
+            let opened = self.context.open_regular_within_root(
+                path,
                 &self.transaction_dir,
-                format!("transaction-owned path is a symlink or non-regular file: {path:?}"),
-            ));
+                "inspect transaction-owned file",
+                || format!("transaction-owned path is a symlink or non-regular file: {path:?}"),
+            )?;
+            let opened_metadata = opened.metadata().map_err(|source| {
+                TransactionError::operational("inspect transaction-owned file", path, source)
+            })?;
+            verify_private_file_mode(path, &opened_metadata)?;
+            verify_open_regular_identity(path, &opened, "transaction-owned file")?;
+            Ok(())
         }
-        verify_private_file_mode(path, &metadata)?;
-        let opened = File::open(path).map_err(|source| {
-            TransactionError::operational("open transaction-owned file", path, source)
-        })?;
-        let opened_identity = same_file::Handle::from_file(opened).map_err(|source| {
-            TransactionError::operational("inspect transaction-owned file handle", path, source)
-        })?;
-        let path_identity = same_file::Handle::from_path(path).map_err(|source| {
-            TransactionError::operational("inspect transaction-owned file identity", path, source)
-        })?;
-        if opened_identity != path_identity {
-            return Err(TransactionError::invalid_state(
-                &self.transaction_dir,
-                format!("transaction-owned file identity changed: {path:?}"),
-            ));
+        #[cfg(not(unix))]
+        {
+            let metadata = std::fs::symlink_metadata(path).map_err(|source| {
+                TransactionError::operational("inspect transaction-owned file", path, source)
+            })?;
+            if !metadata.file_type().is_file() {
+                return Err(TransactionError::invalid_state(
+                    &self.transaction_dir,
+                    format!("transaction-owned path is a symlink or non-regular file: {path:?}"),
+                ));
+            }
+            verify_private_file_mode(path, &metadata)?;
+            let opened = File::open(path).map_err(|source| {
+                TransactionError::operational("open transaction-owned file", path, source)
+            })?;
+            let opened_identity = same_file::Handle::from_file(opened).map_err(|source| {
+                TransactionError::operational("inspect transaction-owned file handle", path, source)
+            })?;
+            let path_identity = same_file::Handle::from_path(path).map_err(|source| {
+                TransactionError::operational(
+                    "inspect transaction-owned file identity",
+                    path,
+                    source,
+                )
+            })?;
+            if opened_identity != path_identity {
+                return Err(TransactionError::invalid_state(
+                    &self.transaction_dir,
+                    format!("transaction-owned file identity changed: {path:?}"),
+                ));
+            }
+            Ok(())
         }
-        Ok(())
     }
 
     fn verify_internal_missing(&self, path: &Path) -> Result<(), TransactionError> {
@@ -1892,6 +2185,31 @@ impl<O: TransactionObserver + Clone> WorkingTransaction<O> {
                         &self.transaction_dir,
                         format!("transaction target crosses a nested filesystem: {current:?}"),
                     ));
+                }
+            }
+            #[cfg(windows)]
+            {
+                let ancestor_filesystem =
+                    windows_path_filesystem_identity(&current).map_err(|source| {
+                        TransactionError::operational(
+                            "inspect transaction target ancestor filesystem",
+                            &current,
+                            source,
+                        )
+                    })?;
+                if ancestor_filesystem != self.context.root_filesystem {
+                    return Err(TransactionError::invalid_state(
+                        &self.transaction_dir,
+                        format!("transaction target crosses a nested filesystem: {current:?}"),
+                    ));
+                }
+                if let Some(approved) = &self.context.approved_root {
+                    approved.verify_same_filesystem(&current).map_err(|error| {
+                        TransactionError::invalid_state(
+                            &self.transaction_dir,
+                            format!("transaction target crosses a nested filesystem: {error}"),
+                        )
+                    })?;
                 }
             }
         }
@@ -2082,7 +2400,8 @@ impl<O: TransactionObserver + Clone> WorkingTransaction<O> {
         let target_digest = if can_short_circuit_len {
             None
         } else if need_old_hash || need_new_hash || need_expected_content {
-            let (identity, len, sha256) = hash_verified_regular(&target, &self.transaction_dir)?;
+            let (identity, len, sha256) =
+                hash_verified_regular(&self.context, &target, &self.transaction_dir)?;
             if let Some(expected) = expected_prior {
                 if !expected.matches_identity(Some(&identity)) {
                     return Err(TransactionError::invalid_state(
@@ -2110,13 +2429,23 @@ impl<O: TransactionObserver + Clone> WorkingTransaction<O> {
         let matches_old_bytes = match (backup_cached, target_digest) {
             (Some(cached), Some((len, sha256))) => len == cached.len && sha256 == cached.sha256,
             (Some(_), None) => false,
-            (None, _) => files_equal(&target, &self.backup_path(index), &self.transaction_dir)?,
+            (None, _) => files_equal(
+                &self.context,
+                &target,
+                &self.backup_path(index),
+                &self.transaction_dir,
+            )?,
         };
         let matches_new_bytes = match entry.operation {
             TransactionOperation::Write => match (stage_cached, target_digest) {
                 (Some(cached), Some((len, sha256))) => len == cached.len && sha256 == cached.sha256,
                 (Some(_), None) => false,
-                (None, _) => files_equal(&target, &self.stage_path(index), &self.transaction_dir)?,
+                (None, _) => files_equal(
+                    &self.context,
+                    &target,
+                    &self.stage_path(index),
+                    &self.transaction_dir,
+                )?,
             },
             TransactionOperation::Delete => false,
         };
@@ -2149,7 +2478,9 @@ impl<O: TransactionObserver + Clone> WorkingTransaction<O> {
         if cached.is_some_and(|cached| cached.len != target_len) {
             return Ok(GenerationMatch::Unknown);
         }
-        let mut file = open_verified_regular(target, &self.transaction_dir)?;
+        let mut file = self
+            .context
+            .open_verified_regular_within_root(target, &self.transaction_dir)?;
         if read_file_identity(&file, target)? != expected {
             return Ok(GenerationMatch::Unknown);
         }
@@ -2157,7 +2488,10 @@ impl<O: TransactionObserver + Clone> WorkingTransaction<O> {
             let (len, sha256) = hash_open_regular(&mut file, target, &self.transaction_dir)?;
             len == cached.len && sha256 == cached.sha256
         } else {
-            let mut staged = open_verified_regular(&self.stage_path(index), &self.transaction_dir)?;
+            let mut staged = self.context.open_verified_regular_within_root(
+                &self.stage_path(index),
+                &self.transaction_dir,
+            )?;
             opened_files_equal(&mut file, &mut staged, &self.transaction_dir)?
         };
         Ok(if matches_stage {
@@ -2218,6 +2552,24 @@ impl<O: TransactionObserver + Clone> WorkingTransaction<O> {
                             source,
                         )
                     })?;
+                #[cfg(unix)]
+                let matches_published = if self.inspect_target(&target)? == TargetPresence::Regular
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    let metadata = std::fs::symlink_metadata(&target).map_err(|source| {
+                        TransactionError::operational(
+                            "inspect published target identity",
+                            &target,
+                            source,
+                        )
+                    })?;
+                    metadata.file_type().is_file()
+                        && metadata.dev() == expected_identity.dev()
+                        && metadata.ino() == expected_identity.ino()
+                } else {
+                    false
+                };
+                #[cfg(not(unix))]
                 let matches_published = self.inspect_target(&target)? == TargetPresence::Regular
                     && same_file::Handle::from_path(&target).map_err(|source| {
                         TransactionError::operational(
@@ -2578,6 +2930,18 @@ fn recover_existing_transaction<O: TransactionObserver + Clone>(
         }
         Ok(_) => {}
     }
+    #[cfg(unix)]
+    let transaction_identity = Arc::new({
+        let transaction_fd = context.open_directory_within_root(&transaction_dir)?;
+        same_file::Handle::from_file(transaction_fd).map_err(|source| {
+            TransactionError::operational(
+                "inspect recovery transaction directory identity",
+                &transaction_dir,
+                source,
+            )
+        })?
+    });
+    #[cfg(not(unix))]
     let transaction_identity = Arc::new(same_file::Handle::from_path(&transaction_dir).map_err(
         |source| {
             TransactionError::operational(
@@ -2591,31 +2955,17 @@ fn recover_existing_transaction<O: TransactionObserver + Clone>(
     context.verify_transaction_filesystem(&transaction_dir, &transaction_metadata)?;
     context.checkpoint(Checkpoint::RecoveryBefore)?;
     if directory_is_empty(&transaction_dir)? {
-        std::fs::remove_dir(&transaction_dir).map_err(|source| {
-            TransactionError::operational(
-                "remove empty recovered transaction directory",
-                &transaction_dir,
-                source,
-            )
-        })?;
-        sync_directory(&context.root)?;
+        context.remove_directory_within_root(&transaction_dir)?;
         context.checkpoint(Checkpoint::RecoveryAfter)?;
         return Ok(context);
     }
-    resolve_pending_journal(&transaction_dir)?;
+    resolve_pending_journal(&context, &transaction_dir)?;
     if directory_is_empty(&transaction_dir)? {
-        std::fs::remove_dir(&transaction_dir).map_err(|source| {
-            TransactionError::operational(
-                "remove recovered bootstrap transaction directory",
-                &transaction_dir,
-                source,
-            )
-        })?;
-        sync_directory(&context.root)?;
+        context.remove_directory_within_root(&transaction_dir)?;
         context.checkpoint(Checkpoint::RecoveryAfter)?;
         return Ok(context);
     }
-    let (state, active_slot) = load_journal_slots(&transaction_dir)?;
+    let (state, active_slot) = load_journal_slots_within_root(&context, &transaction_dir)?;
     let entry_count = state.entries.len();
     let mut working = WorkingTransaction {
         context,
@@ -2765,6 +3115,58 @@ impl StateSlot {
     }
 }
 
+fn load_journal_slots_within_root<O: TransactionObserver + Clone>(
+    context: &RootContext<O>,
+    transaction_dir: &Path,
+) -> Result<(JournalState, StateSlot), TransactionError> {
+    #[cfg(unix)]
+    {
+        let dir_fd = context.open_directory_within_root(transaction_dir)?;
+        load_journal_slots_in_dir(&dir_fd, transaction_dir)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = context;
+        load_journal_slots(transaction_dir)
+    }
+}
+
+#[cfg(unix)]
+fn load_journal_slots_in_dir(
+    dir_fd: &File,
+    transaction_dir: &Path,
+) -> Result<(JournalState, StateSlot), TransactionError> {
+    load_journal_slots_optional_in_dir(dir_fd, transaction_dir)?.ok_or_else(|| {
+        TransactionError::invalid_state(
+            transaction_dir,
+            "non-empty transaction directory has no journal slot",
+        )
+    })
+}
+
+#[cfg(unix)]
+fn load_journal_slots_optional_in_dir(
+    dir_fd: &File,
+    transaction_dir: &Path,
+) -> Result<Option<(JournalState, StateSlot)>, TransactionError> {
+    let a = load_journal_file_in_dir(
+        dir_fd,
+        StateSlot::A.file_name(),
+        &transaction_dir.join(StateSlot::A.file_name()),
+        transaction_dir,
+        false,
+    )?;
+    let b = load_journal_file_in_dir(
+        dir_fd,
+        StateSlot::B.file_name(),
+        &transaction_dir.join(StateSlot::B.file_name()),
+        transaction_dir,
+        false,
+    )?;
+    merge_journal_slots(a, b, transaction_dir)
+}
+
+#[cfg(any(test, not(unix)))]
 fn load_journal_slots(
     transaction_dir: &Path,
 ) -> Result<(JournalState, StateSlot), TransactionError> {
@@ -2776,11 +3178,20 @@ fn load_journal_slots(
     })
 }
 
+#[cfg(any(test, not(unix)))]
 fn load_journal_slots_optional(
     transaction_dir: &Path,
 ) -> Result<Option<(JournalState, StateSlot)>, TransactionError> {
     let a = load_journal_slot(transaction_dir, StateSlot::A)?;
     let b = load_journal_slot(transaction_dir, StateSlot::B)?;
+    merge_journal_slots(a, b, transaction_dir)
+}
+
+fn merge_journal_slots(
+    a: JournalRead,
+    b: JournalRead,
+    transaction_dir: &Path,
+) -> Result<Option<(JournalState, StateSlot)>, TransactionError> {
     match (a, b) {
         (JournalRead::Valid(a), JournalRead::Valid(b)) => match a.sequence.cmp(&b.sequence) {
             std::cmp::Ordering::Greater => {
@@ -2811,6 +3222,7 @@ enum JournalRead {
     Valid(JournalState),
 }
 
+#[cfg(any(test, not(unix)))]
 fn load_journal_slot(
     transaction_dir: &Path,
     slot: StateSlot,
@@ -2819,36 +3231,95 @@ fn load_journal_slot(
     load_journal_file(&path, transaction_dir, false)
 }
 
+#[cfg(unix)]
+fn load_journal_file_in_dir(
+    dir_fd: &File,
+    file_name: &str,
+    path: &Path,
+    transaction_dir: &Path,
+    permit_eof_truncation: bool,
+) -> Result<JournalRead, TransactionError> {
+    let Some(mut file) = open_regular_at_optional(
+        dir_fd,
+        std::ffi::OsStr::new(file_name),
+        path,
+        transaction_dir,
+        "open transaction journal slot",
+        || format!("journal slot is a symlink or non-regular file: {path:?}"),
+    )?
+    else {
+        return Ok(JournalRead::Missing);
+    };
+    let metadata = file.metadata().map_err(|source| {
+        TransactionError::operational("inspect transaction journal slot", path, source)
+    })?;
+    verify_private_file_mode(path, &metadata)?;
+    verify_open_regular_identity(path, &file, "transaction journal slot")?;
+    parse_journal_file(&mut file, path, transaction_dir, permit_eof_truncation)
+}
+
+#[cfg(any(test, not(unix)))]
 fn load_journal_file(
     path: &Path,
     transaction_dir: &Path,
     permit_eof_truncation: bool,
 ) -> Result<JournalRead, TransactionError> {
-    let metadata = match std::fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
+    #[cfg(unix)]
+    let mut file = {
+        let Some(file) = open_regular_path_optional(
+            path,
+            transaction_dir,
+            "open transaction journal slot",
+            || format!("journal slot is a symlink or non-regular file: {path:?}"),
+        )?
+        else {
             return Ok(JournalRead::Missing);
-        }
-        Err(source) => {
-            return Err(TransactionError::operational(
-                "inspect transaction journal slot",
-                path,
-                source,
+        };
+        let metadata = file.metadata().map_err(|source| {
+            TransactionError::operational("inspect transaction journal slot", path, source)
+        })?;
+        verify_private_file_mode(path, &metadata)?;
+        verify_open_regular_identity(path, &file, "transaction journal slot")?;
+        file
+    };
+    #[cfg(not(unix))]
+    let mut file = {
+        let metadata = match std::fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(JournalRead::Missing);
+            }
+            Err(source) => {
+                return Err(TransactionError::operational(
+                    "inspect transaction journal slot",
+                    path,
+                    source,
+                ));
+            }
+        };
+        if !metadata.file_type().is_file() {
+            return Err(TransactionError::invalid_state(
+                transaction_dir,
+                format!("journal slot is a symlink or non-regular file: {path:?}"),
             ));
         }
+        verify_private_file_mode(path, &metadata)?;
+        let file = File::open(path).map_err(|source| {
+            TransactionError::operational("open transaction journal slot", path, source)
+        })?;
+        verify_open_regular_identity(path, &file, "transaction journal slot")?;
+        file
     };
-    if !metadata.file_type().is_file() {
-        return Err(TransactionError::invalid_state(
-            transaction_dir,
-            format!("journal slot is a symlink or non-regular file: {path:?}"),
-        ));
-    }
-    verify_private_file_mode(path, &metadata)?;
-    let mut file = File::open(path).map_err(|source| {
-        TransactionError::operational("open transaction journal slot", path, source)
-    })?;
-    verify_open_regular_identity(path, &file, "transaction journal slot")?;
-    let bytes = read_at_most(&mut file, MAX_STATE_BYTES, path)?;
+    parse_journal_file(&mut file, path, transaction_dir, permit_eof_truncation)
+}
+
+fn parse_journal_file(
+    file: &mut File,
+    path: &Path,
+    transaction_dir: &Path,
+    permit_eof_truncation: bool,
+) -> Result<JournalRead, TransactionError> {
+    let bytes = read_at_most(file, MAX_STATE_BYTES, path)?;
     let value = match serde_json::from_slice::<serde_json::Value>(&bytes) {
         Ok(value) => value,
         Err(source)
@@ -2869,35 +3340,84 @@ fn load_journal_file(
     )?))
 }
 
-fn resolve_pending_journal(transaction_dir: &Path) -> Result<(), TransactionError> {
+fn resolve_pending_journal<O: TransactionObserver + Clone>(
+    context: &RootContext<O>,
+    transaction_dir: &Path,
+) -> Result<(), TransactionError> {
     let pending_path = transaction_dir.join(STATE_PENDING_NAME);
-    let pending = load_journal_file(&pending_path, transaction_dir, true)?;
-    match pending {
-        JournalRead::Missing => Ok(()),
-        JournalRead::EofTruncated => {
-            if load_journal_slots_optional(transaction_dir)?.is_none() {
-                verify_bootstrap_contains_only_pending(transaction_dir)?;
-            }
-            remove_owned_regular_if_present(transaction_dir, &pending_path)?;
-            sync_directory(transaction_dir)
-        }
-        JournalRead::Valid(pending_state) => {
-            let target_slot = if let Some((current, active_slot)) =
-                load_journal_slots_optional(transaction_dir)?
-            {
-                current.validate_successor(&pending_state, transaction_dir)?;
-                active_slot.other()
-            } else {
-                verify_bootstrap_contains_only_pending(transaction_dir)?;
-                if pending_state.sequence != 1 || pending_state.phase != JournalPhase::Staging {
-                    return Err(TransactionError::invalid_state(
-                        transaction_dir,
-                        "bootstrap pending journal is not the initial staging state",
-                    ));
+    #[cfg(unix)]
+    {
+        let dir_fd = context.open_directory_within_root(transaction_dir)?;
+        let pending = load_journal_file_in_dir(
+            &dir_fd,
+            STATE_PENDING_NAME,
+            &pending_path,
+            transaction_dir,
+            true,
+        )?;
+        match pending {
+            JournalRead::Missing => Ok(()),
+            JournalRead::EofTruncated => {
+                if load_journal_slots_optional_in_dir(&dir_fd, transaction_dir)?.is_none() {
+                    verify_bootstrap_contains_only_pending(transaction_dir)?;
                 }
-                StateSlot::A
-            };
-            promote_pending_journal(transaction_dir, target_slot)
+                context.remove_owned_regular_within_root_if_present(
+                    transaction_dir,
+                    &pending_path,
+                    true,
+                )
+            }
+            JournalRead::Valid(pending_state) => {
+                let target_slot = if let Some((current, active_slot)) =
+                    load_journal_slots_optional_in_dir(&dir_fd, transaction_dir)?
+                {
+                    current.validate_successor(&pending_state, transaction_dir)?;
+                    active_slot.other()
+                } else {
+                    verify_bootstrap_contains_only_pending(transaction_dir)?;
+                    if pending_state.sequence != 1 || pending_state.phase != JournalPhase::Staging {
+                        return Err(TransactionError::invalid_state(
+                            transaction_dir,
+                            "bootstrap pending journal is not the initial staging state",
+                        ));
+                    }
+                    StateSlot::A
+                };
+                promote_pending_journal_in_dir(&dir_fd, transaction_dir, target_slot)
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = context;
+        let pending = load_journal_file(&pending_path, transaction_dir, true)?;
+        match pending {
+            JournalRead::Missing => Ok(()),
+            JournalRead::EofTruncated => {
+                if load_journal_slots_optional(transaction_dir)?.is_none() {
+                    verify_bootstrap_contains_only_pending(transaction_dir)?;
+                }
+                remove_owned_regular_if_present(transaction_dir, &pending_path)?;
+                sync_directory(transaction_dir)
+            }
+            JournalRead::Valid(pending_state) => {
+                let target_slot = if let Some((current, active_slot)) =
+                    load_journal_slots_optional(transaction_dir)?
+                {
+                    current.validate_successor(&pending_state, transaction_dir)?;
+                    active_slot.other()
+                } else {
+                    verify_bootstrap_contains_only_pending(transaction_dir)?;
+                    if pending_state.sequence != 1 || pending_state.phase != JournalPhase::Staging {
+                        return Err(TransactionError::invalid_state(
+                            transaction_dir,
+                            "bootstrap pending journal is not the initial staging state",
+                        ));
+                    }
+                    StateSlot::A
+                };
+                promote_pending_journal(transaction_dir, target_slot)
+            }
         }
     }
 }
@@ -2995,6 +3515,64 @@ fn publication_target_identity(path: &Path) -> Result<same_file::Handle, Transac
     })
 }
 
+#[cfg(unix)]
+fn open_stable_lock_file(
+    root_directory: &File,
+    path: &Path,
+) -> Result<(File, bool), TransactionError> {
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, statat};
+
+    match openat(
+        root_directory,
+        LOCK_FILE_NAME,
+        OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_bits_truncate(0o600),
+    ) {
+        Ok(fd) => {
+            let file = File::from(fd);
+            let metadata = file.metadata().map_err(|source| {
+                TransactionError::operational("inspect transaction lock", path, source)
+            })?;
+            verify_open_regular_identity(path, &file, "transaction lock")?;
+            verify_private_file_mode(path, &metadata)?;
+            Ok((file, true))
+        }
+        Err(rustix::io::Errno::EXIST) => {
+            let file = open_regular_at(
+                root_directory,
+                std::ffi::OsStr::new(LOCK_FILE_NAME),
+                path,
+                path,
+                OFlags::RDWR,
+                "open transaction lock",
+                || "transaction lock is a symlink or non-regular file".to_owned(),
+            )?;
+            let metadata = file.metadata().map_err(|source| {
+                TransactionError::operational("inspect transaction lock", path, source)
+            })?;
+            verify_open_regular_identity(path, &file, "transaction lock")?;
+            verify_private_file_mode(path, &metadata)?;
+            Ok((file, false))
+        }
+        Err(create_error) => {
+            if statat(root_directory, LOCK_FILE_NAME, AtFlags::SYMLINK_NOFOLLOW)
+                .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile)
+            {
+                return Err(TransactionError::invalid_state(
+                    path,
+                    "transaction lock is a symlink or non-regular file",
+                ));
+            }
+            Err(TransactionError::operational(
+                "create transaction lock",
+                path,
+                std::io::Error::from_raw_os_error(create_error.raw_os_error()),
+            ))
+        }
+    }
+}
+
+#[cfg(not(unix))]
 fn open_stable_lock_file(path: &Path) -> Result<(File, bool), TransactionError> {
     let mut create = OpenOptions::new();
     create.read(true).write(true).create_new(true);
@@ -3076,25 +3654,40 @@ fn verify_open_regular_identity(
             format!("{role} is a symlink or non-regular file"),
         ));
     }
-    let opened = same_file::Handle::from_file(
-        file.try_clone()
-            .map_err(|source| TransactionError::operational("clone opened file", path, source))?,
-    )
-    .map_err(|source| {
-        TransactionError::operational("inspect opened file identity", path, source)
-    })?;
-    let current = same_file::Handle::from_path(path).map_err(|source| {
-        TransactionError::operational("inspect opened path identity", path, source)
-    })?;
-    if opened != current {
-        return Err(TransactionError::invalid_state(
-            path,
-            format!("{role} identity changed while it was opened"),
-        ));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if path_metadata.dev() != file_metadata.dev() || path_metadata.ino() != file_metadata.ino()
+        {
+            return Err(TransactionError::invalid_state(
+                path,
+                format!("{role} identity changed while it was opened"),
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let opened =
+            same_file::Handle::from_file(file.try_clone().map_err(|source| {
+                TransactionError::operational("clone opened file", path, source)
+            })?)
+            .map_err(|source| {
+                TransactionError::operational("inspect opened file identity", path, source)
+            })?;
+        let current = same_file::Handle::from_path(path).map_err(|source| {
+            TransactionError::operational("inspect opened path identity", path, source)
+        })?;
+        if opened != current {
+            return Err(TransactionError::invalid_state(
+                path,
+                format!("{role} identity changed while it was opened"),
+            ));
+        }
     }
     Ok(())
 }
 
+#[cfg(any(test, not(unix)))]
 fn create_private_directory(path: &Path) -> Result<(), TransactionError> {
     let builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -3125,26 +3718,68 @@ fn verify_private_directory(
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         if metadata.permissions().mode() & 0o077 != 0 {
             return Err(TransactionError::invalid_state(
                 path,
                 "transaction directory permissions are not owner-only",
             ));
         }
+        if metadata.dev() != expected.dev() || metadata.ino() != expected.ino() {
+            return Err(TransactionError::invalid_state(
+                path,
+                "transaction directory identity changed",
+            ));
+        }
     }
-    let current = same_file::Handle::from_path(path).map_err(|source| {
-        TransactionError::operational("inspect transaction directory identity", path, source)
-    })?;
-    if &current != expected {
-        return Err(TransactionError::invalid_state(
-            path,
-            "transaction directory identity changed",
-        ));
+    #[cfg(not(unix))]
+    {
+        let current = same_file::Handle::from_path(path).map_err(|source| {
+            TransactionError::operational("inspect transaction directory identity", path, source)
+        })?;
+        if &current != expected {
+            return Err(TransactionError::invalid_state(
+                path,
+                "transaction directory identity changed",
+            ));
+        }
     }
     Ok(metadata)
 }
 
+#[cfg(unix)]
+fn create_private_file_in_dir(
+    dir_fd: &File,
+    name: &std::ffi::OsStr,
+    path: &Path,
+) -> Result<File, TransactionError> {
+    use rustix::fs::{Mode, OFlags, openat};
+
+    let fd = openat(
+        dir_fd,
+        name,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_bits_truncate(0o600),
+    )
+    .map_err(|source| {
+        TransactionError::operational(
+            "create transaction-owned file",
+            path,
+            std::io::Error::from_raw_os_error(source.raw_os_error()),
+        )
+    })?;
+    let file = File::from(fd);
+    verify_open_regular_identity(path, &file, "transaction-owned file")?;
+    verify_private_file_mode(
+        path,
+        &file.metadata().map_err(|source| {
+            TransactionError::operational("inspect transaction-owned file", path, source)
+        })?,
+    )?;
+    Ok(file)
+}
+
+#[cfg(any(test, not(unix)))]
 fn create_private_file(path: &Path) -> Result<File, TransactionError> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -3162,6 +3797,33 @@ fn create_private_file(path: &Path) -> Result<File, TransactionError> {
     Ok(file)
 }
 
+#[cfg(unix)]
+fn create_put_file_in_dir(
+    dir_fd: &File,
+    name: &std::ffi::OsStr,
+    path: &Path,
+) -> Result<File, TransactionError> {
+    use rustix::fs::{Mode, OFlags, openat};
+
+    let fd = openat(
+        dir_fd,
+        name,
+        OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_bits_truncate(0o666),
+    )
+    .map_err(|source| {
+        TransactionError::operational(
+            "create deterministic publication file",
+            path,
+            std::io::Error::from_raw_os_error(source.raw_os_error()),
+        )
+    })?;
+    let file = File::from(fd);
+    verify_open_put_identity(path, &file, None)?;
+    Ok(file)
+}
+
+#[cfg(not(unix))]
 fn create_put_file(path: &Path) -> Result<File, TransactionError> {
     let file = OpenOptions::new()
         .read(true)
@@ -3199,41 +3861,91 @@ fn apply_ordinary_file_mode(
     Ok(())
 }
 
-fn write_new_private_file(
+fn write_new_private_file_in_tx<O: TransactionObserver + Clone>(
+    working: &WorkingTransaction<O>,
+    file_name: &str,
     path: &Path,
     bytes: &[u8],
     operation: &'static str,
 ) -> Result<(), TransactionError> {
-    let mut file = create_private_file(path)?;
-    file.write_all(bytes)
-        .map_err(|source| TransactionError::operational(operation, path, source))?;
-    file.sync_all().map_err(|source| {
-        TransactionError::operational("sync transaction-owned file", path, source)
-    })?;
-    if let Some(parent) = path.parent() {
-        sync_directory(parent)?;
+    #[cfg(unix)]
+    {
+        let dir_fd = working.transaction_identity.as_file();
+        let mut file = create_private_file_in_dir(dir_fd, std::ffi::OsStr::new(file_name), path)?;
+        file.write_all(bytes)
+            .map_err(|source| TransactionError::operational(operation, path, source))?;
+        file.sync_all().map_err(|source| {
+            TransactionError::operational("sync transaction-owned file", path, source)
+        })?;
+        dir_fd.sync_all().map_err(|source| {
+            TransactionError::operational("sync directory", &working.transaction_dir, source)
+        })
     }
-    Ok(())
+    #[cfg(not(unix))]
+    {
+        let _ = (working, file_name);
+        let mut file = create_private_file(path)?;
+        file.write_all(bytes)
+            .map_err(|source| TransactionError::operational(operation, path, source))?;
+        file.sync_all().map_err(|source| {
+            TransactionError::operational("sync transaction-owned file", path, source)
+        })?;
+        if let Some(parent) = path.parent() {
+            sync_directory(parent)?;
+        }
+        Ok(())
+    }
 }
 
-fn promote_pending_journal(
+#[cfg(unix)]
+fn promote_pending_journal_in_dir(
+    dir_fd: &File,
     transaction_dir: &Path,
     target_slot: StateSlot,
 ) -> Result<(), TransactionError> {
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags, renameat, statat};
+
     let pending = transaction_dir.join(STATE_PENDING_NAME);
-    verify_private_regular(&pending, transaction_dir)?;
-    let target = transaction_dir.join(target_slot.file_name());
-    match std::fs::symlink_metadata(&target) {
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+    let pending_file = open_regular_at(
+        dir_fd,
+        std::ffi::OsStr::new(STATE_PENDING_NAME),
+        &pending,
+        transaction_dir,
+        OFlags::RDONLY,
+        "open private transaction file",
+        || format!("private transaction path is a symlink or non-regular file: {pending:?}"),
+    )?;
+    let pending_metadata = pending_file.metadata().map_err(|source| {
+        TransactionError::operational("inspect private transaction file", &pending, source)
+    })?;
+    verify_private_file_mode(&pending, &pending_metadata)?;
+    verify_open_regular_identity(&pending, &pending_file, "private transaction file")?;
+    drop(pending_file);
+
+    let target_name = target_slot.file_name();
+    let target = transaction_dir.join(target_name);
+    match statat(dir_fd, target_name, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(rustix::io::Errno::NOENT) => {}
         Err(source) => {
             return Err(TransactionError::operational(
                 "inspect transaction journal destination",
                 &target,
-                source,
+                std::io::Error::from_raw_os_error(source.raw_os_error()),
             ));
         }
-        Ok(metadata) if metadata.file_type().is_file() => {
-            verify_private_file_mode(&target, &metadata)?;
+        Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => {
+            if Mode::from_raw_mode(stat.st_mode).bits() & 0o077 != 0 {
+                return Err(TransactionError::invalid_state(
+                    &target,
+                    "transaction-owned file permissions are not owner-only",
+                ));
+            }
+            if stat.st_nlink != 1 {
+                return Err(TransactionError::invalid_state(
+                    &target,
+                    "transaction-owned file has an unexpected hard-link count",
+                ));
+            }
         }
         Ok(_) => {
             return Err(TransactionError::invalid_state(
@@ -3242,10 +3954,62 @@ fn promote_pending_journal(
             ));
         }
     }
-    std::fs::rename(&pending, &target).map_err(|source| {
-        TransactionError::operational("promote pending transaction journal", &target, source)
+    renameat(dir_fd, STATE_PENDING_NAME, dir_fd, target_name).map_err(|source| {
+        TransactionError::operational(
+            "promote pending transaction journal",
+            &target,
+            std::io::Error::from_raw_os_error(source.raw_os_error()),
+        )
     })?;
-    sync_directory(transaction_dir)
+    dir_fd
+        .sync_all()
+        .map_err(|source| TransactionError::operational("sync directory", transaction_dir, source))
+}
+
+#[cfg(any(test, not(unix)))]
+fn promote_pending_journal(
+    transaction_dir: &Path,
+    target_slot: StateSlot,
+) -> Result<(), TransactionError> {
+    #[cfg(unix)]
+    {
+        let dir_fd = open_directory_nofollow(
+            transaction_dir,
+            "open transaction directory",
+            transaction_dir,
+            || format!("transaction directory is a symlink or non-directory: {transaction_dir:?}"),
+        )?;
+        promote_pending_journal_in_dir(&dir_fd, transaction_dir, target_slot)
+    }
+    #[cfg(not(unix))]
+    {
+        let pending = transaction_dir.join(STATE_PENDING_NAME);
+        verify_private_regular(&pending, transaction_dir)?;
+        let target = transaction_dir.join(target_slot.file_name());
+        match std::fs::symlink_metadata(&target) {
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(TransactionError::operational(
+                    "inspect transaction journal destination",
+                    &target,
+                    source,
+                ));
+            }
+            Ok(metadata) if metadata.file_type().is_file() => {
+                verify_private_file_mode(&target, &metadata)?;
+            }
+            Ok(_) => {
+                return Err(TransactionError::invalid_state(
+                    transaction_dir,
+                    format!("journal destination is a symlink or non-regular file: {target:?}"),
+                ));
+            }
+        }
+        std::fs::rename(&pending, &target).map_err(|source| {
+            TransactionError::operational("promote pending transaction journal", &target, source)
+        })?;
+        sync_directory(transaction_dir)
+    }
 }
 
 fn copy_regular_to_private<O: TransactionObserver + Clone, E: From<TransactionError>>(
@@ -3255,7 +4019,9 @@ fn copy_regular_to_private<O: TransactionObserver + Clone, E: From<TransactionEr
     expected: &TargetGeneration,
     checkpoint: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<(Option<u32>, CachedFileDigest), E> {
-    let mut source_file = open_verified_regular(source, &working.transaction_dir)?;
+    let mut source_file = working
+        .context
+        .open_verified_regular_within_root(source, &working.transaction_dir)?;
     let prior_mode = ordinary_file_mode(
         source,
         &source_file.metadata().map_err(|source_error| {
@@ -3277,6 +4043,21 @@ fn copy_regular_to_private<O: TransactionObserver + Clone, E: From<TransactionEr
         .into());
     }
     checkpoint()?;
+    #[cfg(unix)]
+    let mut destination_file = {
+        let dest_name = destination.file_name().ok_or_else(|| {
+            TransactionError::invalid_state(
+                &working.transaction_dir,
+                format!("backup path has no file name: {destination:?}"),
+            )
+        })?;
+        create_private_file_in_dir(
+            working.transaction_identity.as_file(),
+            dest_name,
+            destination,
+        )?
+    };
+    #[cfg(not(unix))]
     let mut destination_file = create_private_file(destination)?;
     let (copied_len, copied_sha256) = if let Some(content) = expected.content() {
         copy_content_pinned(
@@ -3311,20 +4092,22 @@ fn copy_regular_to_private<O: TransactionObserver + Clone, E: From<TransactionEr
                 source_error,
             )
         })?;
-    let current_source = same_file::Handle::from_path(source).map_err(|source_error| {
-        TransactionError::operational("reinspect backup source identity", source, source_error)
+    let current_metadata = std::fs::symlink_metadata(source).map_err(|source_error| {
+        TransactionError::operational("reinspect backup source permissions", source, source_error)
     })?;
-    let current_mode = ordinary_file_mode(
-        source,
-        &std::fs::symlink_metadata(source).map_err(|source_error| {
-            TransactionError::operational(
-                "reinspect backup source permissions",
-                source,
-                source_error,
-            )
-        })?,
-    )?;
-    if current_source != source_identity || current_mode != prior_mode {
+    let current_mode = ordinary_file_mode(source, &current_metadata)?;
+    #[cfg(unix)]
+    let source_matches = {
+        use std::os::unix::fs::MetadataExt;
+        current_metadata.file_type().is_file()
+            && current_metadata.dev() == source_identity.dev()
+            && current_metadata.ino() == source_identity.ino()
+    };
+    #[cfg(not(unix))]
+    let source_matches = same_file::Handle::from_path(source).map_err(|source_error| {
+        TransactionError::operational("reinspect backup source identity", source, source_error)
+    })? == source_identity;
+    if !source_matches || current_mode != prior_mode {
         return Err(TransactionError::invalid_state(
             &working.transaction_dir,
             format!("publication target changed while it was backed up: {source:?}"),
@@ -3372,8 +4155,8 @@ fn copy_and_hash<E: From<TransactionError>>(
 }
 
 fn copy_content_pinned<E: From<TransactionError>>(
-    source: &mut File,
-    destination: &mut File,
+    source: &mut impl Read,
+    destination: &mut impl Write,
     expected: TargetContentGeneration,
     evidence: &Path,
     source_path: &Path,
@@ -3387,9 +4170,8 @@ fn copy_content_pinned<E: From<TransactionError>>(
         checkpoint()?;
         let requested = usize::try_from(remaining.min(buffer.len() as u64))
             .expect("the bounded transaction buffer length fits usize");
-        let read = source
-            .read(&mut buffer[..requested])
-            .map_err(|source_error| {
+        let read =
+            read_comparison_chunk(source, &mut buffer[..requested]).map_err(|source_error| {
                 TransactionError::operational(
                     "read content-pinned backup source",
                     source_path,
@@ -3418,7 +4200,7 @@ fn copy_content_pinned<E: From<TransactionError>>(
     }
     let mut extra = [0u8; 1];
     checkpoint()?;
-    if source.read(&mut extra).map_err(|source_error| {
+    if read_comparison_chunk(source, &mut extra).map_err(|source_error| {
         TransactionError::operational(
             "probe content-pinned backup source length",
             source_path,
@@ -3563,7 +4345,9 @@ fn deterministic_replace_from<O: TransactionObserver + Clone>(
     };
     working.verify_internal_regular(source)?;
     let _ = working.inspect_target(target)?;
-    let mut source_file = open_verified_regular(source, &working.transaction_dir)?;
+    let mut source_file = working
+        .context
+        .open_verified_regular_within_root(source, &working.transaction_dir)?;
     let source_identity =
         same_file::Handle::from_file(source_file.try_clone().map_err(|source_error| {
             TransactionError::operational("clone retained publication source", source, source_error)
@@ -3579,6 +4363,13 @@ fn deterministic_replace_from<O: TransactionObserver + Clone>(
     working
         .context
         .remove_owned_regular_within_root_if_present(&working.transaction_dir, &put, false)?;
+    #[cfg(unix)]
+    let mut destination = create_put_file_in_dir(
+        working.transaction_identity.as_file(),
+        std::ffi::OsStr::new(&put_name(index)),
+        &put,
+    )?;
+    #[cfg(not(unix))]
     let mut destination = create_put_file(&put)?;
     let (copied_len, copied_sha256) = copy_and_hash(
         &mut source_file,
@@ -3599,13 +4390,28 @@ fn deterministic_replace_from<O: TransactionObserver + Clone>(
     }
     working.verify_internal_regular(source)?;
     verify_open_put_identity(&put, &destination, working.state.entries[index].prior_mode)?;
-    let current_source = same_file::Handle::from_path(source).map_err(|source_error| {
+    #[cfg(unix)]
+    let source_matches = {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = std::fs::symlink_metadata(source).map_err(|source_error| {
+            TransactionError::operational(
+                "reinspect retained publication source",
+                source,
+                source_error,
+            )
+        })?;
+        metadata.file_type().is_file()
+            && metadata.dev() == source_identity.dev()
+            && metadata.ino() == source_identity.ino()
+    };
+    #[cfg(not(unix))]
+    let source_matches = same_file::Handle::from_path(source).map_err(|source_error| {
         TransactionError::operational(
             "reinspect retained publication source",
             source,
             source_error,
         )
-    })?;
+    })? == source_identity;
     let cached_source = match change {
         TargetChange::Publish(_) => working.stage_digests[index].get(),
         TargetChange::Restore(_) => working.backup_digests[index].as_ref(),
@@ -3617,7 +4423,7 @@ fn deterministic_replace_from<O: TransactionObserver + Clone>(
     } else {
         opened_files_equal(&mut source_file, &mut destination, &working.transaction_dir)?
     };
-    if current_source != source_identity || !copied_matches {
+    if !source_matches || !copied_matches {
         return Err(TransactionError::invalid_state(
             &working.transaction_dir,
             format!("retained publication source changed while it was copied: {source:?}"),
@@ -3709,6 +4515,7 @@ fn remove_regular_if_present<O: TransactionObserver + Clone>(
     Ok(())
 }
 
+#[cfg(not(unix))]
 fn remove_owned_regular_if_present(
     transaction_dir: &Path,
     path: &Path,
@@ -3733,6 +4540,7 @@ fn remove_owned_regular_if_present(
     }
 }
 
+#[cfg(not(unix))]
 fn open_verified_regular(path: &Path, evidence: &Path) -> Result<File, TransactionError> {
     let metadata = std::fs::symlink_metadata(path).map_err(|source| {
         TransactionError::operational("inspect regular transaction file", path, source)
@@ -3749,6 +4557,7 @@ fn open_verified_regular(path: &Path, evidence: &Path) -> Result<File, Transacti
     Ok(file)
 }
 
+#[cfg(not(unix))]
 fn verify_private_regular(path: &Path, evidence: &Path) -> Result<(), TransactionError> {
     let metadata = std::fs::symlink_metadata(path).map_err(|source| {
         TransactionError::operational("inspect private transaction file", path, source)
@@ -3806,11 +4615,12 @@ fn verify_open_put_identity(
     Ok(())
 }
 
-fn hash_verified_regular(
+fn hash_verified_regular<O: TransactionObserver + Clone>(
+    context: &RootContext<O>,
     path: &Path,
     evidence: &Path,
 ) -> Result<(same_file::Handle, u64, [u8; 32]), TransactionError> {
-    let mut file = open_verified_regular(path, evidence)?;
+    let mut file = context.open_verified_regular_within_root(path, evidence)?;
     let identity =
         same_file::Handle::from_file(file.try_clone().map_err(|source| {
             TransactionError::operational("clone comparison file", path, source)
@@ -3860,11 +4670,16 @@ fn sync_dirty_directories(dirty_dirs: &mut BTreeSet<PathBuf>) -> Result<(), Tran
     Ok(())
 }
 
-fn files_equal(left: &Path, right: &Path, evidence: &Path) -> Result<bool, TransactionError> {
+fn files_equal<O: TransactionObserver + Clone>(
+    context: &RootContext<O>,
+    left: &Path,
+    right: &Path,
+    evidence: &Path,
+) -> Result<bool, TransactionError> {
     let left_path = left;
     let right_path = right;
-    let mut left = open_verified_regular(left_path, evidence)?;
-    let mut right = open_verified_regular(right_path, evidence)?;
+    let mut left = context.open_verified_regular_within_root(left_path, evidence)?;
+    let mut right = context.open_verified_regular_within_root(right_path, evidence)?;
     opened_files_equal(&mut left, &mut right, evidence)
 }
 
@@ -3881,6 +4696,14 @@ fn target_matches_content<O: TransactionObserver + Clone, E: From<TransactionErr
             "a missing target generation cannot carry an approved content digest",
         )
     })?;
+    #[cfg(unix)]
+    let mut file = working.context.open_regular_within_root(
+        target,
+        &working.transaction_dir,
+        "open approved publication target",
+        || format!("approved publication target is a symlink or non-regular file: {target:?}"),
+    )?;
+    #[cfg(not(unix))]
     let mut file = File::open(target).map_err(|source| {
         TransactionError::operational("open approved publication target", target, source)
     })?;
@@ -3904,6 +4727,47 @@ fn target_matches_content<O: TransactionObserver + Clone, E: From<TransactionErr
         return Ok(false);
     }
 
+    if !reader_matches_content_pinned(&mut file, expected, target, checkpoint)? {
+        return Ok(false);
+    }
+
+    let final_metadata = std::fs::symlink_metadata(target).map_err(|source| {
+        TransactionError::operational("reinspect approved publication target", target, source)
+    })?;
+    if !final_metadata.file_type().is_file() || final_metadata.len() != expected.length {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if final_metadata.dev() != opened_metadata.dev()
+            || final_metadata.ino() != opened_metadata.ino()
+        {
+            return Ok(false);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let final_identity = same_file::Handle::from_path(target).map_err(|source| {
+            TransactionError::operational(
+                "reinspect approved publication target identity",
+                target,
+                source,
+            )
+        })?;
+        if &final_identity != expected_identity {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn reader_matches_content_pinned<E: From<TransactionError>>(
+    reader: &mut impl Read,
+    expected: TargetContentGeneration,
+    target: &Path,
+    checkpoint: &mut impl FnMut() -> Result<(), E>,
+) -> Result<bool, E> {
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; BACKUP_CHUNK_BYTES];
     let mut remaining = expected.length;
@@ -3911,7 +4775,7 @@ fn target_matches_content<O: TransactionObserver + Clone, E: From<TransactionErr
         checkpoint()?;
         let requested = usize::try_from(remaining.min(buffer.len() as u64))
             .expect("the bounded transaction buffer length fits usize");
-        let read = file.read(&mut buffer[..requested]).map_err(|source| {
+        let read = read_comparison_chunk(reader, &mut buffer[..requested]).map_err(|source| {
             TransactionError::operational("hash approved publication target", target, source)
         })?;
         if read == 0 {
@@ -3922,27 +4786,10 @@ fn target_matches_content<O: TransactionObserver + Clone, E: From<TransactionErr
     }
     let mut extra = [0u8; 1];
     checkpoint()?;
-    if file.read(&mut extra).map_err(|source| {
+    if read_comparison_chunk(reader, &mut extra).map_err(|source| {
         TransactionError::operational("probe approved publication target length", target, source)
     })? != 0
     {
-        return Ok(false);
-    }
-
-    let final_metadata = std::fs::symlink_metadata(target).map_err(|source| {
-        TransactionError::operational("reinspect approved publication target", target, source)
-    })?;
-    if !final_metadata.file_type().is_file() || final_metadata.len() != expected.length {
-        return Ok(false);
-    }
-    let final_identity = same_file::Handle::from_path(target).map_err(|source| {
-        TransactionError::operational(
-            "reinspect approved publication target identity",
-            target,
-            source,
-        )
-    })?;
-    if &final_identity != expected_identity {
         return Ok(false);
     }
     let actual: [u8; 32] = hasher.finalize().into();
@@ -4065,6 +4912,7 @@ fn transaction_id(root: &Path) -> String {
     format!("{first:016x}{:016x}", second.finish())
 }
 
+#[cfg(any(test, not(unix)))]
 fn set_private_create_mode(options: &mut OpenOptions) {
     #[cfg(unix)]
     {
@@ -4135,9 +4983,238 @@ fn ordinary_file_mode(
 }
 
 #[cfg(unix)]
+pub(crate) fn is_nofollow_symlink_errno(errno: rustix::io::Errno) -> bool {
+    #[cfg(any(target_os = "freebsd", target_os = "dragonfly"))]
+    if errno == rustix::io::Errno::MLINK {
+        return true;
+    }
+    #[cfg(target_os = "netbsd")]
+    if errno == rustix::io::Errno::FTYPE {
+        return true;
+    }
+    errno == rustix::io::Errno::LOOP
+}
+
+#[cfg(unix)]
+pub(crate) fn clear_nonblocking(
+    file: &File,
+    path: &Path,
+    operation: &'static str,
+) -> Result<(), TransactionError> {
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+
+    let flags = fcntl_getfl(file).map_err(|source| {
+        TransactionError::operational(
+            operation,
+            path,
+            std::io::Error::from_raw_os_error(source.raw_os_error()),
+        )
+    })?;
+    if flags.contains(OFlags::NONBLOCK) {
+        fcntl_setfl(file, flags.difference(OFlags::NONBLOCK)).map_err(|source| {
+            TransactionError::operational(
+                operation,
+                path,
+                std::io::Error::from_raw_os_error(source.raw_os_error()),
+            )
+        })?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn open_directory_nofollow(
+    path: &Path,
+    operation: &'static str,
+    evidence: &Path,
+    non_dir_reason: impl FnOnce() -> String,
+) -> Result<File, TransactionError> {
+    use rustix::fs::{Mode, OFlags, open};
+
+    match open(
+        path,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => Ok(File::from(fd)),
+        Err(errno) if is_nofollow_symlink_errno(errno) || errno == rustix::io::Errno::NOTDIR => {
+            Err(TransactionError::invalid_state(evidence, non_dir_reason()))
+        }
+        Err(errno) => Err(TransactionError::operational(
+            operation,
+            path,
+            std::io::Error::from_raw_os_error(errno.raw_os_error()),
+        )),
+    }
+}
+
+#[cfg(unix)]
+fn finalize_opened_regular_fd(
+    fd: rustix::fd::OwnedFd,
+    path: &Path,
+    evidence: &Path,
+    operation: &'static str,
+    non_regular_reason: impl FnOnce() -> String,
+) -> Result<File, TransactionError> {
+    let file = File::from(fd);
+    let metadata = file
+        .metadata()
+        .map_err(|source| TransactionError::operational("inspect opened file", path, source))?;
+    if !metadata.file_type().is_file() {
+        return Err(TransactionError::invalid_state(
+            evidence,
+            non_regular_reason(),
+        ));
+    }
+    clear_nonblocking(&file, path, operation)?;
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn map_open_regular_errno(
+    errno: rustix::io::Errno,
+    path: &Path,
+    evidence: &Path,
+    operation: &'static str,
+    is_non_regular: impl FnOnce() -> bool,
+    non_regular_reason: impl FnOnce() -> String,
+) -> TransactionError {
+    if is_nofollow_symlink_errno(errno) || errno == rustix::io::Errno::ISDIR || is_non_regular() {
+        TransactionError::invalid_state(evidence, non_regular_reason())
+    } else {
+        TransactionError::operational(
+            operation,
+            path,
+            std::io::Error::from_raw_os_error(errno.raw_os_error()),
+        )
+    }
+}
+
+#[cfg(unix)]
+fn open_regular_at(
+    parent: &File,
+    name: &std::ffi::OsStr,
+    path: &Path,
+    evidence: &Path,
+    access_flags: rustix::fs::OFlags,
+    operation: &'static str,
+    non_regular_reason: impl FnOnce() -> String,
+) -> Result<File, TransactionError> {
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, statat};
+
+    let fd = match openat(
+        parent,
+        name,
+        access_flags | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(errno) => {
+            return Err(map_open_regular_errno(
+                errno,
+                path,
+                evidence,
+                operation,
+                || {
+                    statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|stat| {
+                        FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+                    })
+                },
+                non_regular_reason,
+            ));
+        }
+    };
+    finalize_opened_regular_fd(fd, path, evidence, operation, non_regular_reason)
+}
+
+#[cfg(unix)]
+fn open_regular_at_optional(
+    parent: &File,
+    name: &std::ffi::OsStr,
+    path: &Path,
+    evidence: &Path,
+    operation: &'static str,
+    non_regular_reason: impl FnOnce() -> String,
+) -> Result<Option<File>, TransactionError> {
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, statat};
+
+    let fd = match openat(
+        parent,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(errno) => {
+            return Err(map_open_regular_errno(
+                errno,
+                path,
+                evidence,
+                operation,
+                || {
+                    statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|stat| {
+                        FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+                    })
+                },
+                non_regular_reason,
+            ));
+        }
+    };
+    finalize_opened_regular_fd(fd, path, evidence, operation, non_regular_reason).map(Some)
+}
+
+#[cfg(all(unix, test))]
+fn open_regular_path_optional(
+    path: &Path,
+    evidence: &Path,
+    operation: &'static str,
+    non_regular_reason: impl FnOnce() -> String,
+) -> Result<Option<File>, TransactionError> {
+    use rustix::fs::{Mode, OFlags, open};
+
+    let fd = match open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(errno) => {
+            return Err(map_open_regular_errno(
+                errno,
+                path,
+                evidence,
+                operation,
+                || {
+                    std::fs::symlink_metadata(path)
+                        .is_ok_and(|metadata| !metadata.file_type().is_file())
+                },
+                non_regular_reason,
+            ));
+        }
+    };
+    finalize_opened_regular_fd(fd, path, evidence, operation, non_regular_reason).map(Some)
+}
+
+#[cfg(unix)]
 fn sync_directory(path: &Path) -> Result<(), TransactionError> {
-    File::open(path)
-        .and_then(|directory| directory.sync_all())
+    use rustix::fs::{Mode, OFlags, open};
+
+    let fd = open(
+        path,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|source| {
+        TransactionError::operational(
+            "sync directory",
+            path,
+            std::io::Error::from_raw_os_error(source.raw_os_error()),
+        )
+    })?;
+    File::from(fd)
+        .sync_all()
         .map_err(|source| TransactionError::operational("sync directory", path, source))
 }
 
