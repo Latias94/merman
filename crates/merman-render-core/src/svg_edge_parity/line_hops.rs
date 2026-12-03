@@ -11,6 +11,7 @@ use crate::resources::{RenderResourcePolicy, ResourceLimitId};
 use merman_model::OperationPhase;
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, BinaryHeap, HashMap};
+use std::fmt::Write as _;
 
 // Kept in sync with Mermaid's `generateRoundedPath` radius.
 const ROUNDED_CORNER_RADIUS: f64 = 5.0;
@@ -654,7 +655,7 @@ fn crossing_sits_in_rounded_corner(
         .is_some_and(|corner| length - distance < corner.cut_length)
 }
 
-fn fmt_number(value: f64) -> String {
+fn write_number(out: &mut String, value: f64) {
     let scaled = value * 1000.0;
     let rounded = if scaled.is_finite() {
         (scaled + 0.5).floor() / 1000.0
@@ -663,18 +664,20 @@ fn fmt_number(value: f64) -> String {
     };
 
     if rounded == 0.0 {
-        "0".to_owned()
+        out.push('0');
     } else if rounded == f64::INFINITY {
-        "Infinity".to_owned()
+        out.push_str("Infinity");
     } else if rounded == f64::NEG_INFINITY {
-        "-Infinity".to_owned()
+        out.push_str("-Infinity");
     } else {
-        rounded.to_string()
+        let _ = write!(out, "{rounded}");
     }
 }
 
-fn point_to_string(point: &LayoutPoint) -> String {
-    format!("{},{}", fmt_number(point.x), fmt_number(point.y))
+fn write_point(out: &mut String, x: f64, y: f64) {
+    write_number(out, x);
+    out.push(',');
+    write_number(out, y);
 }
 
 fn arc_sweep_flag(segment: Segment<'_>) -> u8 {
@@ -775,26 +778,27 @@ fn emit_jump(
     unit_y: f64,
     sweep: u8,
     style: LineHopStyle,
-    parts: &mut Vec<String>,
+    out: &mut String,
 ) {
-    let before = LayoutPoint {
-        x: jump.point.x - unit_x * jump.radius,
-        y: jump.point.y - unit_y * jump.radius,
-    };
-    let after = LayoutPoint {
-        x: jump.point.x + unit_x * jump.radius,
-        y: jump.point.y + unit_y * jump.radius,
-    };
-    parts.push(format!("L{}", point_to_string(&before)));
+    let before_x = jump.point.x - unit_x * jump.radius;
+    let before_y = jump.point.y - unit_y * jump.radius;
+    let after_x = jump.point.x + unit_x * jump.radius;
+    let after_y = jump.point.y + unit_y * jump.radius;
+    out.push_str(" L");
+    write_point(out, before_x, before_y);
     match style {
-        LineHopStyle::Arc => parts.push(format!(
-            "A{},{} 0 0 {} {}",
-            fmt_number(jump.radius),
-            fmt_number(jump.radius),
-            sweep,
-            point_to_string(&after)
-        )),
-        LineHopStyle::Gap => parts.push(format!("M{}", point_to_string(&after))),
+        LineHopStyle::Arc => {
+            out.push_str(" A");
+            write_number(out, jump.radius);
+            out.push(',');
+            write_number(out, jump.radius);
+            let _ = write!(out, " 0 0 {sweep} ");
+            write_point(out, after_x, after_y);
+        }
+        LineHopStyle::Gap => {
+            out.push_str(" M");
+            write_point(out, after_x, after_y);
+        }
     }
 }
 
@@ -874,7 +878,9 @@ fn rewrite_edge_path(
     }
 
     let rounded = edge.curve == Some("rounded");
-    let mut parts = vec![format!("M{}", point_to_string(&points[0]))];
+    let mut path = String::with_capacity(segments.len() * 24 + jumps.len() * 48);
+    path.push('M');
+    write_point(&mut path, points[0].x, points[0].y);
 
     for (segment_index, segment) in segments.iter().enumerate() {
         let segment_length =
@@ -926,28 +932,23 @@ fn rewrite_edge_path(
             config.jump_radius,
         );
         for jump in &segment_jumps {
-            emit_jump(jump, unit_x, unit_y, sweep, config.jump_style, &mut parts);
+            emit_jump(jump, unit_x, unit_y, sweep, config.jump_style, &mut path);
         }
 
         if let Some(corner) = upcoming_corner {
-            parts.push(format!(
-                "L{},{}",
-                fmt_number(corner.start_x),
-                fmt_number(corner.start_y)
-            ));
-            parts.push(format!(
-                "Q{},{} {},{}",
-                fmt_number(corner.control_x),
-                fmt_number(corner.control_y),
-                fmt_number(corner.end_x),
-                fmt_number(corner.end_y)
-            ));
+            path.push_str(" L");
+            write_point(&mut path, corner.start_x, corner.start_y);
+            path.push_str(" Q");
+            write_point(&mut path, corner.control_x, corner.control_y);
+            path.push(' ');
+            write_point(&mut path, corner.end_x, corner.end_y);
         } else {
-            parts.push(format!("L{}", point_to_string(segment.end)));
+            path.push_str(" L");
+            write_point(&mut path, segment.end.x, segment.end.y);
         }
     }
 
-    parts.join(" ")
+    path
 }
 
 #[cfg(test)]
