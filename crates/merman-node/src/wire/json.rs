@@ -162,7 +162,7 @@ pub(super) fn validate_bounded_json_text(
     scan_bounded_json_text(source, label, limits)
 }
 
-pub(super) fn validate_document_bytes(
+pub(crate) fn validate_document_bytes(
     bytes: usize,
     label: &str,
     max_utf8_bytes: usize,

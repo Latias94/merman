@@ -213,13 +213,20 @@ fn connected_components_dfs(
 ) {
     visited[node] = true;
     component.push(node);
+    let mut stack = vec![(node, graph.node_connected_edges(node).into_iter())];
 
-    for edge_index in graph.node_connected_edges(node) {
-        let Some(opposite) = opposite_node(graph, node, edge_index) else {
+    while let Some((node, edges)) = stack.last_mut() {
+        let Some(edge_index) = edges.next() else {
+            stack.pop();
+            continue;
+        };
+        let Some(opposite) = opposite_node(graph, *node, edge_index) else {
             continue;
         };
         if !visited[opposite] {
-            connected_components_dfs(graph, opposite, visited, component);
+            visited[opposite] = true;
+            component.push(opposite);
+            stack.push((opposite, graph.node_connected_edges(opposite).into_iter()));
         }
     }
 }
@@ -337,6 +344,31 @@ mod tests {
         assert_eq!(graph.layers.len(), 3);
         assert_layer_order(&graph, "A", "B");
         assert_layer_order(&graph, "B", "C");
+    }
+
+    #[test]
+    fn network_simplex_layerer_handles_a_deep_chain() {
+        let ids: Vec<_> = (0..20_001).map(|index| format!("node-{index}")).collect();
+        let nodes = ids.iter().map(|id| node(id)).collect();
+        let edges = ids
+            .windows(2)
+            .enumerate()
+            .flat_map(|(index, pair)| {
+                [
+                    edge(&format!("first-{index}"), &pair[0], &pair[1]),
+                    edge(&format!("second-{index}"), &pair[0], &pair[1]),
+                ]
+            })
+            .collect();
+        let mut graph = graph(nodes, edges);
+
+        layer_network_simplex(&mut graph).unwrap();
+
+        assert_eq!(graph.layers.len(), ids.len());
+        for (index, layer) in graph.layers.iter().enumerate() {
+            assert_eq!(layer.nodes, [index]);
+            assert_eq!(graph.layerless_nodes[index].layer_index, Some(index));
+        }
     }
 
     #[test]

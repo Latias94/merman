@@ -57,65 +57,92 @@ use crate::XtaskError;
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use std::fs;
 use std::path::Path;
-#[cfg(feature = "render-parity")]
-use std::process::Command;
+use std::process::{Command, Output};
 
-#[cfg(feature = "render-parity")]
+const VENDORED_RENDER_PACKAGES: &[&str] = &[
+    "merman-krilla",
+    "merman-krilla-svg",
+    "merman-resvg",
+    "merman-usvg",
+];
+
+fn vendored_render_clippy_exclusions() -> impl Iterator<Item = &'static str> {
+    VENDORED_RENDER_PACKAGES
+        .iter()
+        .flat_map(|&package| ["--exclude", package])
+}
+
+fn run_format_checks(
+    workspace_root: &Path,
+    cargo: &str,
+    run_checked: &mut impl FnMut(&str, &mut Command) -> Result<(), XtaskError>,
+) -> Result<(), XtaskError> {
+    #[cfg(windows)]
+    {
+        let packages = artifact_profiles::load_workspace_packages(workspace_root, cargo, true)
+            .map_err(XtaskError::VerifyFailed)?;
+        for package in packages {
+            let what = format!("cargo fmt --package {} --check", package.name);
+            let mut command = Command::new(cargo);
+            command
+                .args(["fmt", "--package", &package.name, "--check"])
+                .current_dir(workspace_root);
+            run_checked(&what, &mut command)?;
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let mut command = Command::new(cargo);
+        command
+            .args(["fmt", "--all", "--check"])
+            .current_dir(workspace_root);
+        run_checked("cargo fmt --all --check", &mut command)
+    }
+}
+
 struct VerificationPython {
     program: &'static str,
     launcher_args: &'static [&'static str],
 }
 
-#[cfg(feature = "render-parity")]
 impl VerificationPython {
-    #[cfg(windows)]
     fn resolve(workspace_root: &Path) -> Result<Self, XtaskError> {
-        // The verification scripts depend on tomllib.
-        Self::resolve_windows(|candidate| {
-            candidate
-                .command(workspace_root)
-                .args([
+        Self::resolve_with_probe(workspace_root, cfg!(windows), |command| command.output())
+    }
+
+    fn resolve_with_probe(
+        workspace_root: &Path,
+        windows: bool,
+        mut probe: impl FnMut(&mut Command) -> std::io::Result<Output>,
+    ) -> Result<Self, XtaskError> {
+        let (candidates, tried): (&[(&str, &[&str])], _) = if windows {
+            (
+                &[("python", &[]), ("py", &["-3"]), ("python3", &[])],
+                "python, py -3, and python3",
+            )
+        } else {
+            (&[("python3", &[]), ("python", &[])], "python3 and python")
+        };
+        candidates
+            .iter()
+            .map(|&(program, launcher_args)| Self {
+                program,
+                launcher_args,
+            })
+            .find(|candidate| {
+                // The verification scripts depend on tomllib.
+                probe(candidate.command(workspace_root).args([
                     "-c",
                     "import sys, tomllib; sys.stdout.write('merman-xtask-python')",
-                ])
-                .output()
+                ]))
                 .is_ok_and(|output| {
                     output.status.success() && output.stdout.ends_with(b"merman-xtask-python")
                 })
-        })
-    }
-
-    #[cfg(not(windows))]
-    fn resolve(_: &Path) -> Result<Self, XtaskError> {
-        Ok(Self {
-            program: "python3",
-            launcher_args: &[],
-        })
-    }
-
-    #[cfg(any(windows, test))]
-    fn resolve_windows(probe: impl FnMut(&Self) -> bool) -> Result<Self, XtaskError> {
-        [
-            Self {
-                program: "python",
-                launcher_args: &[],
-            },
-            Self {
-                program: "py",
-                launcher_args: &["-3"],
-            },
-            Self {
-                program: "python3",
-                launcher_args: &[],
-            },
-        ]
-        .into_iter()
-        .find(probe)
-        .ok_or_else(|| {
-            XtaskError::VerifyFailed(
-                "no runnable Python with tomllib (tried python, py -3, and python3)".into(),
-            )
-        })
+            })
+            .ok_or_else(|| {
+                XtaskError::VerifyFailed(format!("no runnable Python with tomllib (tried {tried})"))
+            })
     }
 
     fn command(&self, workspace_root: &Path) -> Command {
@@ -209,4 +236,153 @@ fn write_pretty_json(path: &Path, value: &JsonValue) -> Result<(), XtaskError> {
         path: path.display().to_string(),
         source,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_python_discovery_rejects_aliases_and_preserves_launcher_arguments() {
+        let programs = ["python", "py", "python3"];
+        let workspace_root = Path::new("workspace");
+
+        for (index, program) in programs.into_iter().enumerate() {
+            let mut attempted = Vec::new();
+            let python = VerificationPython::resolve_with_probe(workspace_root, true, |command| {
+                let candidate = command.get_program().to_str().unwrap();
+                attempted.push(candidate.to_owned());
+                let mut expected_args = Vec::new();
+                if candidate == "py" {
+                    expected_args.push("-3");
+                }
+                expected_args.extend([
+                    "-B",
+                    "-c",
+                    "import sys, tomllib; sys.stdout.write('merman-xtask-python')",
+                ]);
+                assert_eq!(command.get_current_dir(), Some(workspace_root));
+                assert!(command.get_args().eq(expected_args));
+                Ok(Output {
+                    status: Default::default(),
+                    stdout: if candidate == program {
+                        b"merman-xtask-python".to_vec()
+                    } else {
+                        Vec::new()
+                    },
+                    stderr: Vec::new(),
+                })
+            })
+            .unwrap();
+            assert_eq!(attempted, programs[..=index]);
+
+            let mut command = python.command(workspace_root);
+            command.args(["scripts/ci_plan.py", "plan"]);
+            let mut expected_args = Vec::new();
+            if program == "py" {
+                expected_args.push("-3");
+            }
+            expected_args.extend(["-B", "scripts/ci_plan.py", "plan"]);
+            assert_eq!(command.get_program(), program);
+            assert_eq!(command.get_current_dir(), Some(workspace_root));
+            assert!(command.get_args().eq(expected_args));
+        }
+    }
+
+    #[test]
+    fn python_discovery_fails_when_no_candidate_runs() {
+        let result = VerificationPython::resolve_with_probe(Path::new("workspace"), true, |_| {
+            Err(std::io::ErrorKind::NotFound.into())
+        });
+        assert!(matches!(result, Err(XtaskError::VerifyFailed(_))));
+    }
+
+    #[cfg(windows)]
+    fn formatting_workspace() -> tempfile::TempDir {
+        let workspace = tempfile::tempdir().unwrap();
+        fs::write(
+            workspace.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"first\", \"second\"]\nresolver = \"3\"\n",
+        )
+        .unwrap();
+        for package in ["first", "second"] {
+            let dir = workspace.path().join(package);
+            fs::create_dir_all(dir.join("src")).unwrap();
+            fs::write(
+                dir.join("Cargo.toml"),
+                format!(
+                    "[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"
+                ),
+            )
+            .unwrap();
+            fs::write(dir.join("src/lib.rs"), "pub fn example() {}\n").unwrap();
+        }
+        workspace
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_format_checks_cover_each_workspace_package_separately() {
+        let workspace = formatting_workspace();
+        let cargo = env!("CARGO");
+        let mut packages = std::collections::BTreeSet::new();
+        run_format_checks(workspace.path(), cargo, &mut |_, command| {
+            assert_eq!(command.get_program(), cargo);
+            assert_eq!(command.get_current_dir(), Some(workspace.path()));
+            let args = command.get_args().collect::<Vec<_>>();
+            assert_eq!(args.len(), 4);
+            assert_eq!(args[0], "fmt");
+            assert_eq!(args[1], "--package");
+            assert_eq!(args[3], "--check");
+            assert!(packages.insert(args[2].to_str().unwrap().to_owned()));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(packages, ["first".into(), "second".into()].into());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_format_checks_use_selected_cargo_for_metadata() {
+        let workspace = formatting_workspace();
+        let missing_cargo = workspace.path().join("missing-cargo.exe");
+        let result = run_format_checks(
+            workspace.path(),
+            missing_cargo.to_str().unwrap(),
+            &mut |_, _| panic!("formatting cannot run when the selected Cargo cannot run metadata"),
+        );
+        assert!(
+            matches!(result, Err(XtaskError::VerifyFailed(message)) if message.contains("cannot execute") && message.contains("missing-cargo.exe"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_format_checks_propagate_package_failure() {
+        let workspace = formatting_workspace();
+        let mut calls = 0;
+        let result = run_format_checks(workspace.path(), env!("CARGO"), &mut |_, _| {
+            calls += 1;
+            Err(XtaskError::VerifyFailed("formatting failed".into()))
+        });
+        assert_eq!(calls, 1);
+        assert!(
+            matches!(result, Err(XtaskError::VerifyFailed(message)) if message == "formatting failed")
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn non_windows_format_checks_run_one_workspace_command() {
+        let workspace_root = Path::new("workspace");
+        let mut calls = 0;
+        run_format_checks(workspace_root, "cargo", &mut |_, command| {
+            calls += 1;
+            assert_eq!(command.get_current_dir(), Some(workspace_root));
+            assert!(command.get_args().eq(["fmt", "--all", "--check"]));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(calls, 1);
+    }
 }

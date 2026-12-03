@@ -1,7 +1,10 @@
 //! Resolve diagram appearance while the source and initialization layers are still distinct.
 
-use super::appearance_selection::{APPEARANCE_KEYS, AppearanceOrigin, select_appearance_value};
-use crate::{MermaidConfig, MermaidThemeId, family};
+use super::appearance_selection::{
+    APPEARANCE_KEYS, AppearanceOrigin, appearance_value_matches, select_appearance_value,
+};
+use crate::json_value::clone_value_nonrecursive_with_control;
+use crate::{MermaidConfig, MermaidThemeId, OperationControl, OperationControlResult, family};
 use serde_json::Value;
 use std::borrow::Cow;
 
@@ -102,10 +105,20 @@ impl<'a> AppearanceDecision<'a> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn apply_to_presentation(
         &self,
         effective: &mut super::presentation::SourcePresentationConfig,
     ) {
+        self.apply_to_presentation_controlled(effective, &OperationControl::new())
+            .expect("a private operation control cannot be cancelled");
+    }
+
+    pub(crate) fn apply_to_presentation_controlled(
+        &self,
+        effective: &mut super::presentation::SourcePresentationConfig,
+        control: &OperationControl,
+    ) -> OperationControlResult<()> {
         for (key, winner) in APPEARANCE_KEYS.into_iter().zip(&self.winners) {
             let Some(winner) = winner else {
                 continue;
@@ -120,21 +133,36 @@ impl<'a> AppearanceDecision<'a> {
             let section_has_key = scoped.is_some();
             if explicit {
                 // Equal values can still acquire a different owner.
-                effective.set_value(key, value.clone());
-            } else if effective.get(key) != Some(value) {
-                effective.set_computed_value(key, value.clone());
+                effective.set_value(key, clone_value_nonrecursive_with_control(value, control)?);
+            } else if !appearance_value_matches(effective.get(key), value, control)? {
+                effective.set_computed_value(
+                    key,
+                    clone_value_nonrecursive_with_control(value, control)?,
+                );
             }
             if section_has_key
-                && (explicit || effective.get_path(&[self.section, key]) != Some(value))
+                && (explicit
+                    || !appearance_value_matches(
+                        effective.get_path(&[self.section, key]),
+                        value,
+                        control,
+                    )?)
             {
                 let scoped_key = format!("{}.{key}", self.section);
                 if explicit {
-                    effective.set_value(&scoped_key, value.clone());
+                    effective.set_value(
+                        &scoped_key,
+                        clone_value_nonrecursive_with_control(value, control)?,
+                    );
                 } else {
-                    effective.set_computed_value(&scoped_key, value.clone());
+                    effective.set_computed_value(
+                        &scoped_key,
+                        clone_value_nonrecursive_with_control(value, control)?,
+                    );
                 }
             }
         }
+        Ok(())
     }
 }
 

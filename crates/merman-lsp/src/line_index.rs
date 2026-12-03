@@ -3,6 +3,21 @@ use std::sync::{Arc, Mutex, TryLockError};
 
 use crate::sync::lock_recovering_poison;
 
+pub(crate) fn byte_offset_for_lsp_column(line_suffix: &str, column: u32) -> Option<usize> {
+    let target = column as usize;
+    let mut utf16 = 0;
+    for (byte, ch) in line_suffix.char_indices() {
+        if utf16 == target || matches!(ch, '\r' | '\n') {
+            return Some(byte);
+        }
+        utf16 += ch.len_utf16();
+        if utf16 > target {
+            return None;
+        }
+    }
+    Some(line_suffix.len())
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct LineIndexBudget {
     inner: Arc<BudgetState>,

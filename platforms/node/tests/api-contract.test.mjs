@@ -8,10 +8,12 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import vm from "node:vm";
 
 import { assembleWasmPackage } from "../scripts/assemble-packages.mjs";
 import { stageWasmPackage } from "../scripts/benchmark/footprint.mjs";
 import {
+  ICON_PACK_MAX_ENVELOPE_PACKS,
   MermanEngine,
   createNodeEngine,
   normalizeBindingOptions,
@@ -875,6 +877,78 @@ test("icon pack wire shape rejects host acquisition and non-string content befor
       createNodeEngine({ iconPacks }, { loadTransport: factory.loadTransport }), TypeError,
     );
     assert.equal(factory.createdWith.length, 0);
+  }
+});
+
+test("createNodeEngine rejects control-char icon pack envelope overflow before stringify while forwarding fixed-limit violations", async (context) => {
+  const sharedControlChunk = "\u0000".repeat(2_000_000);
+  const oversizedPacks = Array.from({ length: 17 }, () => ({ json: sharedControlChunk }));
+  let arrayStringifyCalls = 0;
+  const originalStringify = JSON.stringify;
+  context.mock.method(JSON, "stringify", (value, ...rest) => {
+    if (Array.isArray(value)) arrayStringifyCalls += 1;
+    return originalStringify(value, ...rest);
+  });
+
+  const overflowFactory = transportFactory();
+  await assert.rejects(
+    createNodeEngine({ iconPacks: oversizedPacks }, { loadTransport: overflowFactory.loadTransport }),
+    {
+      name: "MermanInvalidTransportError",
+      code: "MERMAN_INVALID_TRANSPORT",
+      message: /iconPacks exceeds the \d+-byte wire limit/i,
+    },
+  );
+  assert.equal(arrayStringifyCalls, 0);
+  assert.equal(overflowFactory.createdWith.length, 0);
+  assert.equal(overflowFactory.createdIconPacks.length, 0);
+
+  let toctouCalls = 0;
+  const toctouPack = {
+    get json() {
+      toctouCalls += 1;
+      return toctouCalls === 1 ? "{}" : { toJSON: () => "evil" };
+    },
+  };
+  const toctouFactory = transportFactory();
+  await assert.rejects(
+    createNodeEngine({ iconPacks: [toctouPack] }, { loadTransport: toctouFactory.loadTransport }),
+    TypeError,
+  );
+  assert.equal(toctouCalls, 0);
+  assert.equal(toctouFactory.createdWith.length, 0);
+
+  const densePackLimitFactory = transportFactory();
+  const denseTooManyPacks = new Array(ICON_PACK_MAX_ENVELOPE_PACKS + 1).fill({ json: "" });
+  await assert.rejects(
+    createNodeEngine(
+      { iconPacks: denseTooManyPacks },
+      { loadTransport: densePackLimitFactory.loadTransport },
+    ),
+    {
+      name: "MermanInvalidTransportError",
+      code: "MERMAN_INVALID_TRANSPORT",
+      message: new RegExp(`exceeds the ${ICON_PACK_MAX_ENVELOPE_PACKS}-pack wire limit`),
+    },
+  );
+  assert.equal(arrayStringifyCalls, 0);
+  assert.equal(densePackLimitFactory.createdWith.length, 0);
+
+  // Small payloads violating Rust fixed constructor limits (17/32 packs, 65-byte registrationName)
+  // must still cross to the transport so Rust produces canonical MERMAN_RESOURCE_LIMIT_EXCEEDED.
+  const seventeenSmallPacks = Array.from({ length: 17 }, () => ({
+    json: '{"prefix":"test","icons":{}}',
+  }));
+  const thirtyTwoSmallPacks = Array.from({ length: 32 }, () => ({
+    json: '{"prefix":"test","icons":{}}',
+  }));
+  const longRegistrationName = [{ json: '{"icons":{}}', registrationName: "a".repeat(65) }];
+  for (const iconPacks of [seventeenSmallPacks, thirtyTwoSmallPacks, longRegistrationName]) {
+    const factory = transportFactory();
+    const engine = await createNodeEngine({ iconPacks }, { loadTransport: factory.loadTransport });
+    assert.equal(factory.createdIconPacks.length, 1);
+    assert.equal(factory.createdIconPacks[0], originalStringify(iconPacks));
+    await engine.dispose();
   }
 });
 
@@ -3245,4 +3319,149 @@ test("sync methods re-check lifecycle after reading caller options", async () =>
   };
   assert.throws(() => engine.renderSvgSync("flowchart TD\nA", options), MermanDisposedError);
   assert.equal(syncCalls, 0);
+});
+
+test("async operations validate signal upfront with TypeError before transport execution and preserve duck-typed signals", async () => {
+  const started = deferred();
+  const release = deferred();
+  let holdFirst = false;
+  let executions = 0;
+  const factory = transportFactory({
+    async execute(requestJson) {
+      executions += 1;
+      if (holdFirst) {
+        holdFirst = false;
+        started.resolve();
+        await release.promise;
+      }
+      const parsed = JSON.parse(requestJson);
+      if (parsed.operation_id === "export-theme-preset" || parsed.operation_id === "resolve-theme") {
+        return jsonSuccess(parsed.operation_id, {}, false);
+      }
+      return success("<svg />", parsed.include_metadata !== false);
+    },
+  });
+  const engine = await createNodeEngine(
+    { concurrency: 1, maxQueue: 2 },
+    { loadTransport: factory.loadTransport },
+  );
+
+  const invalidSignals = [
+    null,
+    {},
+    new EventTarget(),
+    { addEventListener() {}, removeEventListener() {} },
+    { aborted: false, addEventListener() {} },
+    { aborted: false, removeEventListener() {} },
+    { aborted: true },
+    123,
+    "abort",
+    false,
+    () => {},
+  ];
+  const assertInvalidSignalError = (error) => {
+    assert.ok(error instanceof TypeError);
+    assert.ok(!(error instanceof MermanInvalidTransportError));
+    assert.match(error.message, /operation signal must be an AbortSignal/i);
+    return true;
+  };
+
+  for (const signal of invalidSignals) {
+    await assert.rejects(
+      engine.renderSvg("flowchart TD\nA", { signal }),
+      assertInvalidSignalError,
+    );
+    await assert.rejects(
+      engine.svgPlanJson("flowchart TD\nA", { signal }),
+      assertInvalidSignalError,
+    );
+    await assert.rejects(
+      engine.exportThemePreset("default", { signal }),
+      assertInvalidSignalError,
+    );
+    await assert.rejects(
+      engine.resolveTheme({ schema_version: 2 }, { signal }),
+      assertInvalidSignalError,
+    );
+    await assert.rejects(
+      engine.executeOperation({ operationId: "svg", source: "flowchart TD\nA" }, { signal }),
+      assertInvalidSignalError,
+    );
+  }
+  assert.equal(executions, 0);
+
+  // Verify the same TypeError when the executor is busy/queued.
+  holdFirst = true;
+  const active = engine.renderSvg("flowchart TD\nA");
+  await started.promise;
+  try {
+    for (const signal of invalidSignals) {
+      await assert.rejects(
+        engine.renderSvg("flowchart TD\nB", { signal }),
+        assertInvalidSignalError,
+      );
+    }
+    assert.equal(engine.queueState.pending, 0);
+  } finally {
+    release.resolve();
+    await active;
+  }
+  assert.equal(executions, 1);
+
+  // Duck-typed AbortSignal-compatible objects and undefined still work cleanly.
+  const added = [];
+  const removed = [];
+  const duckSignal = {
+    aborted: false,
+    addEventListener(type, listener) {
+      added.push([type, listener]);
+    },
+    removeEventListener(type, listener) {
+      removed.push([type, listener]);
+    },
+  };
+  assert.equal(await engine.renderSvg("flowchart TD\nC", { signal: duckSignal }), "<svg />");
+  assert.equal(added.length, 1);
+  assert.equal(added[0][0], "abort");
+  assert.deepEqual(removed, added);
+  assert.equal(await engine.renderSvg("flowchart TD\nD", { signal: undefined }), "<svg />");
+  assert.equal(
+    await engine.renderSvg("flowchart TD\nE", { signal: AbortSignal.timeout(100) }),
+    "<svg />",
+  );
+  const crossRealmSignal = vm.runInNewContext(
+    "Object.assign(Object.create({ get aborted() { return false; } }), { addEventListener() {}, removeEventListener() {} })",
+  );
+  assert.equal(crossRealmSignal instanceof Object, false);
+  assert.equal(
+    await engine.renderSvg("flowchart TD\nF", { signal: crossRealmSignal }),
+    "<svg />",
+  );
+  await assert.rejects(
+    engine.renderSvg("flowchart TD\nG", { signal: AbortSignal.abort() }),
+    (error) => error?.name === "AbortError",
+  );
+
+  // Direct BoundedExecutor.submit also enforces the same upfront TypeError.
+  const executor = new BoundedExecutor({ concurrency: 1, maxQueue: 1 });
+  let executorRan = 0;
+  for (const signal of invalidSignals) {
+    await assert.rejects(
+      executor.submit(() => {
+        executorRan += 1;
+        return Promise.resolve();
+      }, { signal }),
+      assertInvalidSignalError,
+    );
+  }
+  assert.equal(executorRan, 0);
+
+  await executor.dispose();
+  await engine.dispose();
+
+  // Disposed engine still preserves MermanDisposedError precedence even when signal is invalid.
+  await assert.rejects(
+    engine.renderSvg("flowchart TD\nH", { signal: {} }),
+    MermanDisposedError,
+  );
 });

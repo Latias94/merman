@@ -25,6 +25,8 @@ pub(crate) use merman_model::families::railroad::{RailroadRepeatBound, RailroadR
 use serde_json::Value;
 #[cfg(test)]
 use std::cell::Cell;
+#[cfg(feature = "editor-facts")]
+use std::collections::HashMap;
 
 #[cfg(test)]
 thread_local! {
@@ -272,7 +274,7 @@ fn parse_railroad_semantic_model_for_dialect_controlled(
             #[cfg(feature = "editor-facts")]
             let editor_facts = source.editor_facts.take();
             crate::family::SemanticConstruction {
-                model: Ok(source.into_model(&metadata.semantic_config)),
+                model: Ok(source.into_model_controlled(&metadata.semantic_config, control)?),
                 #[cfg(feature = "editor-facts")]
                 editor_facts,
             }
@@ -292,26 +294,32 @@ struct RailroadSemanticSource {
 }
 
 impl RailroadSemanticSource {
-    fn into_model(mut self, config: &crate::MermaidConfig) -> RailroadDiagramModel {
+    fn into_model_controlled(
+        mut self,
+        config: &crate::MermaidConfig,
+        control: &OperationControl,
+    ) -> OperationControlResult<RailroadDiagramModel> {
+        control.checkpoint()?;
         crate::common_db::sanitize_optional_title(&mut self.model.title, config);
         crate::common_db::sanitize_optional_acc_title(&mut self.model.acc_title, config);
         crate::common_db::sanitize_optional_acc_descr(&mut self.model.acc_descr, config);
+        let mut walk = AstCheckpoint::new(control);
         for rule in &mut self.model.rules {
             rule.name = sanitize_text(&rule.name, config);
-            sanitize_ast_node(&mut rule.definition, config);
+            sanitize_ast_node(&mut rule.definition, config, &mut walk)?;
         }
-        self.model
+        control.checkpoint()?;
+        Ok(self.model)
     }
 
     #[cfg(feature = "compat-json")]
-    fn into_compat_json(self, meta: &SourcePresentationMetadata) -> Result<Value> {
-        let model = self.into_model(meta.effective_config.as_config());
-        render_model_to_compat_json(&model, meta)
-    }
-
-    #[cfg(feature = "presentation")]
-    fn into_render_model(self, meta: &SourcePresentationMetadata) -> RailroadDiagramModel {
-        self.into_model(meta.effective_config.as_config())
+    fn into_compat_json_controlled(
+        self,
+        meta: &SourcePresentationMetadata,
+        control: &OperationControl,
+    ) -> OperationControlResult<Result<Value>> {
+        let model = self.into_model_controlled(meta.effective_config.as_config(), control)?;
+        Ok(render_model_to_compat_json(&model, meta))
     }
 }
 
@@ -327,7 +335,9 @@ fn parse_railroad_for_dialect(
     meta: &SourcePresentationMetadata,
     dialect: RailroadDialect,
 ) -> Result<Value> {
-    parse_railroad_semantic_source(code, meta, dialect)?.into_compat_json(meta)
+    parse_railroad_semantic_source(code, meta, dialect)?
+        .into_compat_json_controlled(meta, &OperationControl::new())
+        .expect("a private operation control cannot be cancelled")
 }
 
 #[cfg(feature = "presentation")]
@@ -346,7 +356,9 @@ fn parse_railroad_model_for_render_dialect_controlled(
         control,
     )?;
     match construction {
-        Ok(source) => Ok(Ok(source.into_render_model(meta))),
+        Ok(source) => Ok(Ok(
+            source.into_model_controlled(meta.effective_config.as_config(), control)?
+        )),
         Err(failure) => Ok(Err(*failure.error)),
     }
 }
@@ -366,11 +378,15 @@ fn parse_railroad_json_and_editor_facts_for_dialect(
         EditorFactsDemand::Capture,
         control,
     )?;
-    let parsed = crate::family::CombinedSemanticParse::from_construction(
+    let parsed = crate::family::CombinedSemanticParse::from_construction_controlled(
         construction,
+        control,
         |mut source| {
             let editor_facts = source.editor_facts.take().unwrap_or_default();
-            (source.into_compat_json(meta), editor_facts)
+            let model = source
+                .into_compat_json_controlled(meta, control)?
+                .map(Into::into);
+            Ok((model, editor_facts))
         },
         |failure| {
             (
@@ -378,7 +394,7 @@ fn parse_railroad_json_and_editor_facts_for_dialect(
                 failure.editor_facts.map(|facts| *facts).unwrap_or_default(),
             )
         },
-    );
+    )?;
     control.checkpoint()?;
     Ok(parsed)
 }
@@ -432,7 +448,8 @@ fn construct_railroad_semantic_source(
         EditorFactsDemand::Capture => parsed
             .trace
             .as_ref()
-            .map(|trace| editor_facts_from_model(&parsed.model, dialect, trace)),
+            .map(|trace| editor_facts_from_model(&parsed.model, dialect, trace, control))
+            .transpose()?,
     };
     control.checkpoint()?;
 
@@ -483,44 +500,85 @@ fn railroad_error_span(error: &Error, fallback: SourceSpan) -> SourceSpan {
     }
 }
 
-fn sanitize_ast_node(node: &mut RailroadAstNode, config: &crate::MermaidConfig) {
+struct AstCheckpoint<'a> {
+    control: &'a OperationControl,
+    visited: usize,
+}
+
+impl<'a> AstCheckpoint<'a> {
+    fn new(control: &'a OperationControl) -> Self {
+        Self {
+            control,
+            visited: 0,
+        }
+    }
+
+    fn visit(&mut self) -> OperationControlResult<()> {
+        if self.visited.is_multiple_of(128) {
+            self.control.checkpoint()?;
+        }
+        self.visited += 1;
+        Ok(())
+    }
+}
+
+fn sanitize_ast_node(
+    node: &mut RailroadAstNode,
+    config: &crate::MermaidConfig,
+    walk: &mut AstCheckpoint<'_>,
+) -> OperationControlResult<()> {
+    walk.visit()?;
     match node {
         RailroadAstNode::Terminal { value, .. } => *value = sanitize_text(value, config),
         RailroadAstNode::NonTerminal { name, .. } => *name = sanitize_text(name, config),
         RailroadAstNode::Sequence { elements, .. } => {
             for element in elements {
-                sanitize_ast_node(element, config);
+                sanitize_ast_node(element, config, walk)?;
             }
         }
         RailroadAstNode::Choice { alternatives, .. } => {
             for alternative in alternatives {
-                sanitize_ast_node(alternative, config);
+                sanitize_ast_node(alternative, config, walk)?;
             }
         }
-        RailroadAstNode::Optional { element, .. } => sanitize_ast_node(element, config),
+        RailroadAstNode::Optional { element, .. } => sanitize_ast_node(element, config, walk)?,
         RailroadAstNode::Repetition {
             element, separator, ..
         } => {
-            sanitize_ast_node(element, config);
+            sanitize_ast_node(element, config, walk)?;
             if let Some(separator) = separator {
-                sanitize_ast_node(separator, config);
+                sanitize_ast_node(separator, config, walk)?;
             }
         }
         RailroadAstNode::Special { text, .. } => *text = sanitize_text(text, config),
     }
+    Ok(())
 }
+
+#[cfg(feature = "editor-facts")]
+type PegPredicateIndex<'a> = HashMap<(usize, usize), &'a RailroadAstNode>;
 
 #[cfg(feature = "editor-facts")]
 fn editor_facts_from_model(
     model: &RailroadDiagramModel,
     dialect: RailroadDialect,
     trace: &RailroadParserTrace,
-) -> EditorSemanticFacts {
+    control: &OperationControl,
+) -> OperationControlResult<EditorSemanticFacts> {
     #[cfg(test)]
     crate::editor::test_work::record_collection();
     let mut facts = EditorSemanticFacts::new();
     let detail_prefix = common_detail_prefix(dialect);
     let rename_policy = editor_rename_policy(dialect);
+    let mut predicates = PegPredicateIndex::with_capacity(trace.peg_predicates.len());
+    for (index, predicate) in trace.peg_predicates.iter().enumerate() {
+        if index.is_multiple_of(128) {
+            control.checkpoint()?;
+        }
+        predicates
+            .entry((predicate.span.start, predicate.span.end))
+            .or_insert(&predicate.inner);
+    }
 
     if let (Some(title), Some(span)) = (&model.title, trace.title_span) {
         facts.push_directive_prefix("title");
@@ -550,6 +608,7 @@ fn editor_facts_from_model(
         );
     }
 
+    let mut walk = AstCheckpoint::new(control);
     for (rule, &name_span) in model.rules.iter().zip(&trace.rule_name_spans) {
         facts.push_expected_syntax(EditorExpectedSyntax::new(
             EditorExpectedSyntaxKind::NodeIdentifier,
@@ -569,12 +628,13 @@ fn editor_facts_from_model(
             &mut facts,
             &rule.definition,
             detail_prefix,
-            trace,
+            &predicates,
             rename_policy,
-        );
+            &mut walk,
+        )?;
     }
 
-    facts
+    Ok(facts)
 }
 
 #[cfg(feature = "editor-facts")]
@@ -582,9 +642,11 @@ fn push_ast_facts(
     facts: &mut EditorSemanticFacts,
     node: &RailroadAstNode,
     detail_prefix: &str,
-    trace: &RailroadParserTrace,
+    predicates: &PegPredicateIndex<'_>,
     rename_policy: EditorRenamePolicy,
-) {
+    walk: &mut AstCheckpoint<'_>,
+) -> OperationControlResult<()> {
+    walk.visit()?;
     match node {
         RailroadAstNode::Terminal {
             value, selection, ..
@@ -621,12 +683,8 @@ fn push_ast_facts(
             span,
             selection,
         } => {
-            if let Some(predicate) = trace
-                .peg_predicates
-                .iter()
-                .find(|predicate| predicate.span == *span)
-            {
-                push_ast_facts(facts, &predicate.inner, detail_prefix, trace, rename_policy);
+            if let Some(inner) = predicates.get(&(span.start, span.end)) {
+                push_ast_facts(facts, inner, detail_prefix, predicates, rename_policy, walk)?;
             } else {
                 push_payload_fact(
                     facts,
@@ -638,26 +696,62 @@ fn push_ast_facts(
         }
         RailroadAstNode::Sequence { elements, .. } => {
             for element in elements {
-                push_ast_facts(facts, element, detail_prefix, trace, rename_policy);
+                push_ast_facts(
+                    facts,
+                    element,
+                    detail_prefix,
+                    predicates,
+                    rename_policy,
+                    walk,
+                )?;
             }
         }
         RailroadAstNode::Choice { alternatives, .. } => {
             for alternative in alternatives {
-                push_ast_facts(facts, alternative, detail_prefix, trace, rename_policy);
+                push_ast_facts(
+                    facts,
+                    alternative,
+                    detail_prefix,
+                    predicates,
+                    rename_policy,
+                    walk,
+                )?;
             }
         }
         RailroadAstNode::Optional { element, .. } => {
-            push_ast_facts(facts, element, detail_prefix, trace, rename_policy)
+            push_ast_facts(
+                facts,
+                element,
+                detail_prefix,
+                predicates,
+                rename_policy,
+                walk,
+            )?;
         }
         RailroadAstNode::Repetition {
             element, separator, ..
         } => {
-            push_ast_facts(facts, element, detail_prefix, trace, rename_policy);
+            push_ast_facts(
+                facts,
+                element,
+                detail_prefix,
+                predicates,
+                rename_policy,
+                walk,
+            )?;
             if let Some(separator) = separator {
-                push_ast_facts(facts, separator, detail_prefix, trace, rename_policy);
+                push_ast_facts(
+                    facts,
+                    separator,
+                    detail_prefix,
+                    predicates,
+                    rename_policy,
+                    walk,
+                )?;
             }
         }
     }
+    Ok(())
 }
 
 #[cfg(feature = "editor-facts")]
@@ -793,6 +887,54 @@ mod semantic_tests {
         parse();
         #[cfg(feature = "editor-facts")]
         assert!(models.iter().all(|model| model == &models[0]));
+    }
+
+    #[cfg(feature = "editor-facts")]
+    #[test]
+    fn wide_peg_predicates_keep_reference_order_and_allow_cancellation() {
+        const PREDICATES: usize = 4_096;
+        let dialect = RailroadDialect::Peg;
+        let prefix = "railroad-peg-beta\nentry <- ";
+        let source = format!("{prefix}{};\na <- \"ok\" ;\n", "&a ".repeat(PREDICATES));
+        let parsed =
+            railroad_parser::parse_recovering(&source, dialect, true, &OperationControl::new())
+                .unwrap();
+        assert!(parsed.diagnostic.is_none());
+        let trace = parsed.trace.as_ref().unwrap();
+        assert_eq!(trace.peg_predicates.len(), PREDICATES);
+
+        let facts =
+            editor_facts_from_model(&parsed.model, dialect, trace, &OperationControl::new())
+                .unwrap();
+        let references = facts
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.detail.as_deref() == Some("railroad peg nonterminal reference"))
+            .collect::<Vec<_>>();
+        assert_eq!(references.len(), PREDICATES);
+        for (index, symbol) in references.into_iter().enumerate() {
+            let start = prefix.len() + index * 3 + 1;
+            assert_eq!(symbol.name, "a");
+            assert_eq!(symbol.selection, SourceSpan::new(start, start + 1));
+        }
+
+        for budget in [1, PREDICATES / 128 + 1] {
+            let control = OperationControl::new();
+            control.cancel_after_checkpoints(budget);
+            assert!(editor_facts_from_model(&parsed.model, dialect, trace, &control).is_err());
+        }
+
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(2);
+        let source = RailroadSemanticSource {
+            model: parsed.model,
+            editor_facts: None,
+        };
+        assert!(
+            source
+                .into_model_controlled(&metadata(dialect).semantic_config, &control)
+                .is_err()
+        );
     }
 
     #[test]
