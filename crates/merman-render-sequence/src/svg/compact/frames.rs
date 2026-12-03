@@ -322,6 +322,7 @@ impl<'a> FrameProjection<'a> {
             dy: 0.0,
             anchor: SceneTextAnchor::Middle,
             baseline: SceneTextBaseline::Middle,
+            reserved_bounds: None,
         })?;
 
         let label_box_right = x1 + self.label_box_width;
@@ -420,6 +421,7 @@ impl<'a> FrameProjection<'a> {
                 dy: block_row_dy(index, self.box_text_margin, self.style.font_size).unwrap_or(0.0),
                 anchor: SceneTextAnchor::Middle,
                 baseline: SceneTextBaseline::Alphabetic,
+                reserved_bounds: None,
             });
         }
         checks.checkpoint()?;

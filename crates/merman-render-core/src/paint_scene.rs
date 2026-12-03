@@ -17,6 +17,8 @@ use crate::{Error, Result};
 
 pub use merman_markup::theme_color::RgbaChannels as SceneColor;
 
+pub mod draw_list;
+
 /// A view of already positioned paint in painter order. No part is raw SVG or CSS.
 #[derive(Debug)]
 pub struct PaintScene<'a> {
@@ -82,7 +84,17 @@ pub struct SceneGroup<'a> {
     pub id: Option<SvgId<'a>>,
     pub role: SceneRole,
     pub effects: Option<&'a SceneGroupEffects>,
+    pub interaction: Option<&'a SceneInteraction<'a>>,
     pub items: &'a [SceneItem<'a>],
+}
+
+/// Non-paint metadata for a semantic owner. The SVG writer does not emit it.
+#[derive(Debug, Clone, Copy)]
+pub struct SceneInteraction<'a> {
+    pub owner_id: &'a str,
+    pub href: Option<&'a str>,
+    pub target: Option<&'a str>,
+    pub tooltip: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -290,6 +302,7 @@ pub struct SceneText<'a> {
     pub anchor: SceneTextAnchor,
     pub baseline: SceneTextBaseline,
     pub style: SceneTextStyle<'a>,
+    pub reserved_bounds: Option<SceneBox>,
 }
 
 /// A positioned span within a text object. Positions are in diagram coordinates.
@@ -307,6 +320,7 @@ pub struct SceneTextRuns<'a> {
     pub baseline: SceneTextBaseline,
     pub style: SceneTextStyle<'a>,
     pub text_length: Option<f64>,
+    pub reserved_bounds: Option<SceneBox>,
 }
 
 /// Emits the complete SVG through the existing exact-byte sink under the caller's operation.

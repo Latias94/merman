@@ -4,9 +4,7 @@ use std::borrow::Cow;
 
 use merman_render_core::{
     icon_registry::{IconIdScopePrefix, IconRenderRequest, mermaid_unknown_icon_svg, render_icon},
-    svg_security::{
-        MermaidNavigationSecurity, SerializedMermaidNavigationHref, prepare_mermaid_navigation_href,
-    },
+    svg_security::ResolvedMermaidNavigationHref,
     xml::escape_attr_into,
 };
 #[cfg(feature = "canonical-edge-paint")]
@@ -162,7 +160,7 @@ pub(super) struct NodeWrapperAttrs<'a> {
     pub(super) data_id: &'a str,
     pub(super) classes: NodeWrapperClasses<'a>,
     pub(super) wrapped_in_a: bool,
-    pub(super) href: Option<&'a SerializedMermaidNavigationHref>,
+    pub(super) href: Option<&'a ResolvedMermaidNavigationHref<'a>>,
     pub(super) target: Option<&'a str>,
     pub(super) x: f64,
     pub(super) y: f64,
@@ -194,7 +192,7 @@ pub(super) fn open_node_wrapper(out: &mut impl crate::svg::SvgOutput, attrs: Nod
     if wrapped_in_a {
         if let Some(href) = href {
             out.push_str(r#"<a xlink:href=""#);
-            out.push_str(href.as_serialized_str());
+            out.push_str(href.serialize_for_svg().as_serialized_str());
             out.push('"');
             if let Some(target) = target {
                 out.push_str(r#" target=""#);
@@ -426,7 +424,7 @@ pub(super) fn timed_node_label_html<T>(
 pub(in crate::svg) struct ResolvedNodeRenderInfo<'a> {
     pub(super) class_attr_base: &'static str,
     pub(super) wrapped_in_a: bool,
-    pub(super) href: Option<SerializedMermaidNavigationHref>,
+    pub(super) href: Option<ResolvedMermaidNavigationHref<'a>>,
     pub(super) target: Option<&'a str>,
     pub(in crate::svg) label_text: &'a str,
     pub(in crate::svg) label_text_is_node_id: bool,
@@ -501,26 +499,13 @@ pub(in crate::svg) fn resolve_node_render_info<'a>(
 
         let class_attr_base = crate::style::node::node_wrapper_class_base(shape);
 
-        let link = node.link.as_deref().filter(|u| !u.is_empty());
-        let link_present = link.is_some();
-        // Mermaid stores the original click link in the model, but the final SVG sanitizer removes
-        // unsafe or unknown schemes from the emitted anchor while keeping the `<a>` wrapper.
-        let security_level_loose = ctx.security_level_loose;
-        let href = link.and_then(|url| {
-            prepare_mermaid_navigation_href(
-                url,
-                MermaidNavigationSecurity::from_security_level_loose(security_level_loose),
-            )
-        });
+        let navigation =
+            crate::svg::navigation::resolve_node_navigation(node, ctx.security_level_loose);
         // Mermaid wraps nodes in `<a>` only when a link is present. Callback-based
         // interactions (`click A someFn`) still mark the node as clickable, but do not
         // emit an anchor element in the SVG.
-        let wrapped_in_a = link_present;
-        let target = security_level_loose
-            .then_some(node.link_target.as_deref())
-            .flatten()
-            .map(str::trim)
-            .filter(|target| !target.is_empty());
+        let wrapped_in_a = navigation.is_some();
+        let (href, target) = navigation.map_or((None, None), |link| (link.href, link.target));
 
         let (label_text, label_text_is_node_id) =
             if let Some(v) = ctx.model.node_label_for_render(node) {

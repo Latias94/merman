@@ -123,10 +123,11 @@ impl<'a> PreparedNodes<'a> {
         font: SceneTextStyle<'a>,
         shadows: HardShadows<'_>,
         element_count: &mut usize,
+        has_interaction: bool,
     ) -> Result<()> {
         let meter = ctx.work_meter;
         meter.checkpoint(OperationPhase::Emit)?;
-        let (shape, shape_name, label) = admit_node(ctx, id)?;
+        let (shape, shape_name, label) = admit_node(ctx, id, has_interaction)?;
         let geometry = *self
             .by_id
             .get(id)
@@ -350,6 +351,7 @@ impl<'a> PreparedNodes<'a> {
                         dy: font.size,
                         anchor: SceneTextAnchor::Middle,
                         baseline: SceneTextBaseline::Alphabetic,
+                        reserved_bounds: Some(super::scene_box(bounds.rect() + origin)),
                         style: SceneTextStyle {
                             fill: text_fill,
                             ..font
@@ -404,6 +406,7 @@ impl<'a> PreparedNodes<'a> {
                             dy: 0.0,
                             anchor: SceneTextAnchor::Start,
                             baseline: SceneTextBaseline::Alphabetic,
+                            reserved_bounds: Some(super::scene_box(bounds.rect() + origin)),
                             style: SceneTextStyle {
                                 families: &[SceneFontFamily::Generic(GenericFontFamily::Monospace)],
                                 size: CONSOLE_FONT_SIZE,
@@ -580,6 +583,7 @@ impl<'a> PreparedNodes<'a> {
 fn admit_node<'a>(
     ctx: &FlowchartRenderCtx<'a>,
     id: &str,
+    has_interaction: bool,
 ) -> Result<(FlowchartShape, &'a str, &'a str)> {
     let meter = ctx.work_meter;
     let rejected = || unsupported(meter, "flowchart-node-shape-style-or-interaction");
@@ -598,8 +602,7 @@ fn admit_node<'a>(
         } else {
             let node = *ctx.nodes_by_id.get(id).ok_or_else(rejected)?;
             if node.is_subgraph_anchor()
-                || node.link.is_some()
-                || node.link_target.is_some()
+                || !has_interaction && (node.link.is_some() || node.link_target.is_some())
                 || node.have_callback
                 || node.icon.is_some()
                 || node.img.is_some()
@@ -617,7 +620,11 @@ fn admit_node<'a>(
     let shape = FlowchartShape::resolve(shape_name)
         .filter(|&shape| coverage(shape) == ShapeCoverage::CompactDrawable)
         .ok_or_else(rejected)?;
-    if !classes.is_empty() || kind.is_some_and(|kind| kind != "text") {
+    if classes
+        .iter()
+        .any(|class| !has_interaction || class != "clickable")
+        || kind.is_some_and(|kind| kind != "text")
+    {
         return Err(rejected());
     }
     for style in styles {

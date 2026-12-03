@@ -37,11 +37,17 @@ pub(in crate::svg::parity) fn flowchart_edge_geometry(
         feature = "layout-shoal"
     )
 ))]
-pub(in crate::svg::parity) fn render_native_compact_flowchart_artifact(
+pub(in crate::svg::parity) fn with_native_compact_flowchart_scene<T>(
     artifact: &crate::family::FlowchartFamilyArtifact<FlowchartLayout>,
     metadata: &merman_model::presentation::PresentationMetadata,
     execution: &SvgExecution<'_>,
-) -> Result<String> {
+    include_interactions: bool,
+    visit: impl FnOnce(
+        &merman_render_core::paint_scene::PaintScene<'_>,
+        merman_render_core::paint_scene::SceneEdgeLayers<'_>,
+        SvgId<'_>,
+    ) -> Result<T>,
+) -> Result<T> {
     let request = flowchart_request(artifact, metadata)?;
     let debug = execution.debug;
     let standard_debug = debug.include_edges
@@ -53,7 +59,14 @@ pub(in crate::svg::parity) fn render_native_compact_flowchart_artifact(
         && debug.flowchart_edge_trace.is_none();
     let services = svg_services(execution);
     let trusted_theme_css = execution.family.session().allows_trusted_theme_css();
-    svg::render_native_compact(request, &services, standard_debug, trusted_theme_css)
+    svg::with_native_compact_scene(
+        request,
+        &services,
+        standard_debug,
+        trusted_theme_css,
+        include_interactions,
+        visit,
+    )
 }
 
 #[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
