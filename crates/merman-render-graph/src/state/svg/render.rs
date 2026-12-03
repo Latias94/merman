@@ -143,12 +143,20 @@ impl FlatElkBounds {
     }
 }
 
-fn include_elk_fragment(bounds: &mut Option<FlatElkBounds>, out: &impl SvgOutput, start: usize) {
-    if let Some(geometry) = bounds
-        && geometry.include_fragment(&out.as_str()[start..]).is_none()
-    {
-        *bounds = None;
+fn include_elk_fragment(
+    bounds: &mut Option<FlatElkBounds>,
+    out: &impl SvgOutput,
+    start: usize,
+    viewport: &mut StateViewport<'_>,
+) -> Result<()> {
+    if let Some(geometry) = bounds {
+        let fragment = &out.as_str()[start..];
+        viewport.charge_classic_fragment_scan(fragment.len())?;
+        if geometry.include_fragment(fragment).is_none() {
+            *bounds = None;
+        }
     }
+    Ok(())
 }
 
 #[cfg(feature = "layout-shoal")]
@@ -929,7 +937,7 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
     let classic_bounds = if viewport.is_painted() {
         None
     } else if let Some(bounds) = elk_bounds {
-        viewport.classic_geometry_bounds("")?;
+        viewport.finish_incremental_classic_bounds()?;
         bounds.finish()
     } else {
         let _g_scan = timing.section(&mut viewbox_svg_scan);
@@ -1305,7 +1313,7 @@ fn open_state_root<'bucket, 'model>(
             render_state_note_cluster(out, ctx, cluster_id, (origin_x, origin_y), viewport)?;
         }
     }
-    include_elk_fragment(elk_bounds, out, cluster_start);
+    include_elk_fragment(elk_bounds, out, cluster_start, viewport)?;
     out.push_str("</g>");
     drop(_g_clusters);
 
@@ -1340,7 +1348,7 @@ fn open_state_root<'bucket, 'model>(
                 ordinal,
             )?;
             ctx.work_meter.checkpoint(OperationPhase::Emit)?;
-            include_elk_fragment(elk_bounds, out, edge_start);
+            include_elk_fragment(elk_bounds, out, edge_start, viewport)?;
         }
         out.push_str("</g>");
         drop(_g_edge_paths);
@@ -1364,7 +1372,7 @@ fn open_state_root<'bucket, 'model>(
                 let label_start = out.len();
                 render_state_edge_label(out, ctx, edge, origin_x, origin_y, viewport)?;
                 out.checkpoint()?;
-                include_elk_fragment(elk_bounds, out, label_start);
+                include_elk_fragment(elk_bounds, out, label_start, viewport)?;
             }
         }
         out.push_str("</g>");
@@ -1381,7 +1389,7 @@ fn open_state_root<'bucket, 'model>(
             let node_start = out.len();
             render_state_node_svg(out, ctx, id, origin_x, origin_y, timing, details, viewport)?;
             out.checkpoint()?;
-            include_elk_fragment(elk_bounds, out, node_start);
+            include_elk_fragment(elk_bounds, out, node_start, viewport)?;
         }
         if let Some(s) = leaf_start {
             details.leaf_nodes += s.elapsed();

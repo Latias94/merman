@@ -187,7 +187,56 @@ const MAX_SHARED_FONT_CACHE_BYTES: usize = 96 * 1024 * 1024;
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct FontFileStamp {
     len: u64,
-    modified: Option<SystemTime>,
+    modified: SystemTime,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+    #[cfg(windows)]
+    created: Option<SystemTime>,
+    #[cfg(windows)]
+    file_attributes: u32,
+}
+
+#[cfg(all(feature = "system-fonts", not(target_arch = "wasm32")))]
+impl FontFileStamp {
+    fn from_path(path: &Path) -> Option<Self> {
+        let metadata = std::fs::metadata(path).ok()?;
+        let modified = metadata.modified().ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            Some(Self {
+                len: metadata.len(),
+                modified,
+                dev: metadata.dev(),
+                ino: metadata.ino(),
+                ctime: metadata.ctime(),
+                ctime_nsec: metadata.ctime_nsec(),
+            })
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt as _;
+            Some(Self {
+                len: metadata.len(),
+                modified,
+                created: metadata.created().ok(),
+                file_attributes: metadata.file_attributes(),
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            Some(Self {
+                len: metadata.len(),
+                modified,
+            })
+        }
+    }
 }
 
 #[cfg(all(feature = "system-fonts", not(target_arch = "wasm32")))]
@@ -246,27 +295,27 @@ impl SharedFontFileCache {
     }
 }
 
-/// Loads an immutable font file into a bounded, metadata-verified process cache so repeated
+/// Loads a font file into a bounded, metadata-verified process cache so repeated
 /// SVG/PDF/raster exports share one backing allocation without copying or re-reading the file.
 #[cfg(all(feature = "system-fonts", not(target_arch = "wasm32")))]
 pub fn load_shared_font_file(path: &Path) -> Option<Arc<dyn AsRef<[u8]> + Sync + Send>> {
     static CACHE: OnceLock<Mutex<SharedFontFileCache>> = OnceLock::new();
-    let metadata = std::fs::metadata(path).ok()?;
-    let stamp = FontFileStamp {
-        len: metadata.len(),
-        modified: metadata.modified().ok(),
-    };
+    let before_stamp = FontFileStamp::from_path(path);
     let cache = CACHE.get_or_init(|| Mutex::new(SharedFontFileCache::default()));
-    if let Ok(mut guard) = cache.lock() {
-        if let Some(bytes) = guard.get(path, stamp) {
-            return Some(bytes as Arc<dyn AsRef<[u8]> + Sync + Send>);
+    if let Some(stamp) = before_stamp {
+        if let Ok(mut guard) = cache.lock() {
+            if let Some(bytes) = guard.get(path, stamp) {
+                return Some(bytes as Arc<dyn AsRef<[u8]> + Sync + Send>);
+            }
         }
     }
     // Never hold the cache lock across filesystem I/O.
     let bytes = Arc::new(std::fs::read(path).ok()?);
-    if bytes.len() as u64 == stamp.len {
-        if let Ok(mut guard) = cache.lock() {
-            guard.insert(path.to_path_buf(), stamp, Arc::clone(&bytes));
+    if let Some(stamp) = before_stamp {
+        if bytes.len() as u64 == stamp.len && FontFileStamp::from_path(path) == Some(stamp) {
+            if let Ok(mut guard) = cache.lock() {
+                guard.insert(path.to_path_buf(), stamp, Arc::clone(&bytes));
+            }
         }
     }
     Some(bytes as Arc<dyn AsRef<[u8]> + Sync + Send>)

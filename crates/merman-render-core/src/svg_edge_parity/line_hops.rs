@@ -878,7 +878,7 @@ fn rewrite_edge_path(
     }
 
     let rounded = edge.curve == Some("rounded");
-    let mut path = String::with_capacity(segments.len() * 24 + jumps.len() * 48);
+    let mut path = String::with_capacity(segments.len() * 24);
     path.push('M');
     write_point(&mut path, points[0].x, points[0].y);
 

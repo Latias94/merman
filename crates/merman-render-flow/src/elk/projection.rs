@@ -30,10 +30,24 @@ pub fn project_layout(
     settings: FlowchartLayoutSettings,
     graph: &elk::Graph,
     layout: elk::LayoutResult,
-    work_control: Option<&mut OperationLayoutWorkControl>,
+    mut work_control: Option<&mut OperationLayoutWorkControl>,
 ) -> Result<FlowchartElkProjection> {
+    let source_index_work = checked_adapter_add(
+        &work_control,
+        checked_adapter_add(&work_control, graph.nodes.len(), graph.edges.len())?,
+        model.nodes.len(),
+    )?;
+    charge_adapter_work(&mut work_control, source_index_work)?;
     let occurrences: Vec<_> = model.projected_edges().collect();
-    project_layout_with_occurrences(model, settings, graph, &occurrences, layout, work_control)
+    project_layout_inner(
+        model,
+        settings,
+        graph,
+        &occurrences,
+        layout,
+        work_control,
+        false,
+    )
 }
 
 pub(super) fn project_layout_with_occurrences(
@@ -42,7 +56,27 @@ pub(super) fn project_layout_with_occurrences(
     graph: &elk::Graph,
     projected_edges: &[(FlowchartEdgeKey, ProjectedFlowchartEdge<'_>)],
     layout: elk::LayoutResult,
+    work_control: Option<&mut OperationLayoutWorkControl>,
+) -> Result<FlowchartElkProjection> {
+    project_layout_inner(
+        model,
+        settings,
+        graph,
+        projected_edges,
+        layout,
+        work_control,
+        true,
+    )
+}
+
+fn project_layout_inner(
+    model: FlowchartRenderModelRef<'_>,
+    settings: FlowchartLayoutSettings,
+    graph: &elk::Graph,
+    projected_edges: &[(FlowchartEdgeKey, ProjectedFlowchartEdge<'_>)],
+    layout: elk::LayoutResult,
     mut work_control: Option<&mut OperationLayoutWorkControl>,
+    charge_source_index: bool,
 ) -> Result<FlowchartElkProjection> {
     let FlowchartLayoutSettings {
         cluster_padding,
@@ -51,12 +85,14 @@ pub(super) fn project_layout_with_occurrences(
         ..
     } = settings;
 
-    let source_index_work = checked_adapter_add(
-        &work_control,
-        checked_adapter_add(&work_control, graph.nodes.len(), graph.edges.len())?,
-        model.nodes.len(),
-    )?;
-    charge_adapter_work(&mut work_control, source_index_work)?;
+    if charge_source_index {
+        let source_index_work = checked_adapter_add(
+            &work_control,
+            checked_adapter_add(&work_control, graph.nodes.len(), graph.edges.len())?,
+            model.nodes.len(),
+        )?;
+        charge_adapter_work(&mut work_control, source_index_work)?;
+    }
     let source_node_by_id: HashMap<&str, &elk::Node> = graph
         .nodes
         .iter()

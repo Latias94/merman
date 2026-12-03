@@ -859,8 +859,9 @@ fn layout_flowchart_with_model(
         work_control.checked_add(empty_subgraph_ids.len(), collapsed_leaf_count)?,
     )?;
     work_control.charge_adapter(leaf_label_capacity)?;
-    let mut leaf_slots: HashMap<_, _> = work_control.try_hash_map(leaf_label_capacity)?;
-    let mut leaf_metrics = work_control.try_vec_with_capacity(leaf_label_capacity)?;
+    let mut leaf_slots: HashMap<_, _> =
+        work_control.try_hash_map_for("dagre", leaf_label_capacity)?;
+    let mut leaf_metrics = work_control.try_vec_with_capacity_for("dagre", leaf_label_capacity)?;
     let mut record_leaf = |id, dimensions, label| {
         leaf_slots.insert(id, leaf_metrics.len());
         leaf_metrics.push((dimensions, label));

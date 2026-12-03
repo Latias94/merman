@@ -6,7 +6,9 @@ use crate::graph::{AxisRoutes, RouteTopology};
 use merman_render_core::{
     graph_layout::contour,
     route_paint,
-    route_paint::{RouteCommand, RouteCommandError, RoutePaintMode, RoutePaintWork},
+    route_paint::{
+        RouteCommand, RouteCommandError, RoutePaintError, RoutePaintMode, RoutePaintWork,
+    },
     route_types::{Endpoint, RoutePoint, Side},
     theme_svg::edge_label_background::backplate_footprint,
 };
@@ -622,9 +624,10 @@ fn append_command(
         fn write_str(&mut self, value: &str) -> fmt::Result {
             if self.out.capacity() - self.out.len() < value.len()
                 && let Err(error) = self.paint.charge(value.len().div_ceil(32)).and_then(|()| {
-                    self.out
-                        .try_reserve(value.len())
-                        .map_err(|_| Error::LayoutAllocationFailed { backend: "shoal" })
+                    self.out.try_reserve(value.len()).map_err(|_| {
+                        self.paint
+                            .map_error(RoutePaintError::ShaftAllocationFailed, None)
+                    })
                 })
             {
                 self.error = Some(error);

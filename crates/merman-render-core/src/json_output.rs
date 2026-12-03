@@ -81,6 +81,9 @@ impl Write for LayoutJsonBuffer<'_> {
         if self.terminal.is_some() {
             return Err(io::Error::other("JSON output terminated"));
         }
+        if self.meter.control().is_cancelled() {
+            self.preflight(0)?;
+        }
         for chunk in bytes.chunks(1024) {
             if self.exact_checkpoints
                 || chunk.len() > self.checked_through.saturating_sub(self.bytes.len())
@@ -139,6 +142,26 @@ mod tests {
             meter.control().cancel();
             assert!(out.write_all(&[0; 101]).is_err());
             Ok(())
+        });
+        assert!(matches!(result, Err(crate::Error::Cancelled(_))));
+        assert!(committed.is_empty());
+    }
+
+    #[test]
+    fn cancellation_within_byte_window_precedes_later_serialization_error() {
+        let meter = OperationWorkMeter::new(
+            RenderResourcePolicy::interactive()
+                .with_limit(ResourceLimitId::MaxLayoutJsonBytes, 65_536)
+                .unwrap(),
+        );
+        let mut committed = Vec::new();
+        let result = write_bounded_layout_json(&mut committed, &meter, |out| {
+            out.write_all(b"{\"a\":1").unwrap();
+            meter.control().cancel();
+            assert!(out.write_all(b",\"b\":2}").is_err());
+            Err(crate::Error::InvalidModel {
+                message: "serializer error after cancellation".to_owned(),
+            })
         });
         assert!(matches!(result, Err(crate::Error::Cancelled(_))));
         assert!(committed.is_empty());

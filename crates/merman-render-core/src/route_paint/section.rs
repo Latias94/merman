@@ -249,6 +249,7 @@ impl QueryRegions {
     fn include_following(
         &mut self,
         sections: FollowingSections<'_>,
+        guard: EdgeClearance<'_>,
         work: RoutePaintWork<'_>,
     ) -> Result<(), RoutePaintError> {
         let last = sections.points.len() - 1;
@@ -279,7 +280,12 @@ impl QueryRegions {
             if !bounds.is_finite() {
                 break;
             }
-            self.include(bounds);
+            let pad = guard.cubic_hull_padding(bounds);
+            let padded = bounds.inflate(pad, pad);
+            if !padded.is_finite() {
+                break;
+            }
+            self.include(padded);
             begin = finish;
         }
         Ok(())
@@ -551,7 +557,7 @@ impl<E> SectionPainter<'_, '_, '_, E> {
                     .all(|&bounds| batch.regions.covers(bounds))
             {
                 if let Some(following) = following.take() {
-                    regions.include_following(following, self.budget.work)?;
+                    regions.include_following(following, guard, self.budget.work)?;
                 }
                 guard.collect_candidates_multi(regions.as_slice(), &mut batch.obstacles)?;
                 batch.regions = regions;
@@ -803,11 +809,22 @@ impl<E> SectionPainter<'_, '_, '_, E> {
             } else {
                 guard.blocks_cubic(full)?
             } {
+            let shrink_bounds = clearance::control_bounds(svg_cubic(full))
+                .union_pt(svg_point(self.pen.at))
+                .union_pt(svg_point(target));
+            let mut shrink_owned = Vec::new();
+            let shrink_obstacles: &[Rect] =
+                if self.pen.at == position(start) && batch.regions.covers(shrink_bounds) {
+                    &batch.obstacles
+                } else {
+                    guard.collect_candidates_multi(&[shrink_bounds], &mut shrink_owned)?;
+                    &shrink_owned
+                };
             let Some(scale) = shrink_smoothing_scale(|scale| {
                 if scale == 0.0 {
-                    guard.blocks_line(self.pen.at, target)
+                    guard.candidates_block_line(shrink_obstacles, self.pen.at, target)
                 } else {
-                    guard.blocks_cubic(curve(scale))
+                    guard.candidates_block_cubic(shrink_obstacles, curve(scale))
                 }
             })?
             else {

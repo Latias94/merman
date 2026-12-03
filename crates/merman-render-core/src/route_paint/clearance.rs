@@ -561,7 +561,7 @@ impl<'a> EdgeClearance<'a> {
         }
     }
 
-    fn cubic_hull_padding(self, bounds: Rect) -> f64 {
+    pub(super) fn cubic_hull_padding(self, bounds: Rect) -> f64 {
         let magnitude = bounds
             .x0
             .abs()

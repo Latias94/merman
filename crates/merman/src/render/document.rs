@@ -855,8 +855,23 @@ where
     T: Send,
     F: FnOnce(OperationControl) -> Result<T, RenderError> + Send,
 {
-    merman_export::run_on_export_stack(control, move |control| Ok(job(control.clone())))
+    match merman_export::run_on_export_stack_result(control, move |control| job(control.clone()))
         .map_err(map_export_error)?
+    {
+        Ok(value) => Ok(value),
+        Err(error)
+            if matches!(
+                error,
+                RenderError::ResourceLimitExceeded(_) | RenderError::Cancelled(_)
+            ) =>
+        {
+            Err(error)
+        }
+        Err(error) => {
+            crate::operation_runner::checkpoint(control, merman_model::OperationPhase::Export)?;
+            Err(error)
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

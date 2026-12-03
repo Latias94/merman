@@ -1625,55 +1625,87 @@ impl<'a> IndexedStyleSheet<'a> {
         let univ_slice = (!self.universal.is_empty()).then_some(self.universal.as_slice());
 
         // Fast path: zero allocation when only a single bucket contributes candidates.
+        // Deduplicate repeated class tokens before looking up buckets so a long repeated
+        // `class="a a a ..."` attribute cannot amplify candidate memory.
+        fn push_bucket<'b>(
+            slice: &'b [usize],
+            single_bucket: &mut Option<&'b [usize]>,
+            candidates: &mut Vec<usize>,
+            spilled: &mut bool,
+        ) {
+            if slice.is_empty() {
+                return;
+            }
+            if !*spilled {
+                if let Some(first) = *single_bucket {
+                    candidates.reserve(first.len() + slice.len());
+                    candidates.extend_from_slice(first);
+                    candidates.extend_from_slice(slice);
+                    *single_bucket = None;
+                    *spilled = true;
+                } else {
+                    *single_bucket = Some(slice);
+                }
+            } else {
+                candidates.extend_from_slice(slice);
+            }
+        }
+
         let mut single_bucket: Option<&[usize]> = None;
-        let mut bucket_count = 0usize;
+        let mut candidates: Vec<usize> = Vec::new();
+        let mut spilled = false;
+
         for slice in [univ_slice, tag_slice, id_slice].into_iter().flatten() {
-            single_bucket = Some(slice);
-            bucket_count += 1;
+            push_bucket(slice, &mut single_bucket, &mut candidates, &mut spilled);
         }
         if let Some(classes) = class_attr {
+            let mut inline_seen = [""; 8];
+            let mut inline_len = 0usize;
+            let mut overflow_seen: Option<std::collections::HashSet<&str>> = None;
             for cls in classes.split_ascii_whitespace() {
-                if let Some(bucket) = self.by_class.get(cls) {
-                    single_bucket = Some(bucket.as_slice());
-                    bucket_count += 1;
+                let is_new = if let Some(seen) = overflow_seen.as_mut() {
+                    seen.insert(cls)
+                } else if inline_seen[..inline_len].contains(&cls) {
+                    false
+                } else if inline_len < inline_seen.len() {
+                    inline_seen[inline_len] = cls;
+                    inline_len += 1;
+                    true
+                } else {
+                    let mut seen: std::collections::HashSet<&str> =
+                        inline_seen.into_iter().collect();
+                    let inserted = seen.insert(cls);
+                    overflow_seen = Some(seen);
+                    inserted
+                };
+                if is_new {
+                    if let Some(bucket) = self.by_class.get(cls) {
+                        push_bucket(
+                            bucket.as_slice(),
+                            &mut single_bucket,
+                            &mut candidates,
+                            &mut spilled,
+                        );
+                    }
                 }
             }
         }
 
-        if bucket_count == 0 {
+        if !spilled {
+            let Some(indices) = single_bucket else {
+                return;
+            };
+            let element = XmlNode(xml_node);
+            for &idx in indices {
+                let rule = &self.rules[idx];
+                if rule.selector.matches(&element) {
+                    apply(rule);
+                }
+            }
             return;
         }
 
         let element = XmlNode(xml_node);
-        if bucket_count == 1 {
-            if let Some(indices) = single_bucket {
-                for &idx in indices {
-                    let rule = &self.rules[idx];
-                    if rule.selector.matches(&element) {
-                        apply(rule);
-                    }
-                }
-            }
-            return;
-        }
-
-        let mut candidates = Vec::new();
-        if let Some(slice) = univ_slice {
-            candidates.extend_from_slice(slice);
-        }
-        if let Some(slice) = tag_slice {
-            candidates.extend_from_slice(slice);
-        }
-        if let Some(slice) = id_slice {
-            candidates.extend_from_slice(slice);
-        }
-        if let Some(classes) = class_attr {
-            for cls in classes.split_ascii_whitespace() {
-                if let Some(bucket) = self.by_class.get(cls) {
-                    candidates.extend_from_slice(bucket);
-                }
-            }
-        }
         candidates.sort_unstable();
         candidates.dedup();
         for idx in candidates {
@@ -1694,10 +1726,14 @@ fn is_plain_css_ident_continue(b: u8) -> bool {
 }
 
 /// Conservatively extracts one mandatory `#id`, `.class`, or `tag` constraint from the
-/// rightmost compound selector. Any selector with escapes or non-plain syntax falls back to
-/// `Universal` so no matching rule can ever be skipped.
+/// rightmost compound selector. Any selector with escapes, non-ASCII characters, or non-plain
+/// syntax falls back to `Universal` so no matching rule can ever be skipped.
 fn extract_rightmost_selector_key<'a>(selector: &'a str) -> RightmostSelectorKey<'a> {
-    if selector.is_empty() || selector.contains('\\') || selector.contains(',') {
+    if selector.is_empty()
+        || !selector.is_ascii()
+        || selector.contains('\\')
+        || selector.contains(',')
+    {
         return RightmostSelectorKey::Universal;
     }
     let bytes = selector.as_bytes();
@@ -2225,5 +2261,48 @@ mod css_index_tests {
             extract_rightmost_selector_key(".escaped\\:cls"),
             RightmostSelectorKey::Universal
         );
+        assert_eq!(
+            extract_rightmost_selector_key(".foo中文"),
+            RightmostSelectorKey::Universal
+        );
+        assert_eq!(
+            extract_rightmost_selector_key("#id_日本"),
+            RightmostSelectorKey::Universal
+        );
+    }
+
+    #[test]
+    fn stylesheet_index_handles_unicode_selectors_and_repeated_classes() {
+        let css = r#"
+            .foo中文 { fill: #123456; }
+            #id_日本 { stroke: #654321; }
+            .dup { opacity: 0.5; }
+        "#;
+        let svg = r#"
+            <svg xmlns="http://www.w3.org/2000/svg">
+                <rect id="id_日本" class="foo中文 dup dup dup dup dup dup" width="10" height="10"/>
+            </svg>
+        "#;
+        let doc = roxmltree::Document::parse(svg).unwrap();
+        let style_texts = [css.to_string()];
+        let sheet = resolve_css(&style_texts, None);
+        let rect = doc
+            .descendants()
+            .find(|n| n.is_element() && n.tag_name().name() == "rect")
+            .unwrap();
+
+        let mut linear_ptrs = Vec::new();
+        let element = XmlNode(rect);
+        for rule in &sheet.rules {
+            if rule.selector.matches(&element) {
+                linear_ptrs.push(rule as *const simplecss::Rule<'_>);
+            }
+        }
+        let mut indexed_ptrs = Vec::new();
+        sheet.for_each_matching_rule(rect, |rule| {
+            indexed_ptrs.push(rule as *const simplecss::Rule<'_>);
+        });
+        assert_eq!(indexed_ptrs.len(), 3);
+        assert_eq!(indexed_ptrs, linear_ptrs);
     }
 }

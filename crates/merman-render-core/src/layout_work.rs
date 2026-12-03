@@ -395,25 +395,29 @@ impl OperationLayoutWorkControl {
             .map(Error::from)
     }
 
-    fn allocation_limit_error(&self) -> Error {
+    fn allocation_limit_error(&self, backend: &'static str) -> Error {
         self.take_rejection()
-            .unwrap_or(Error::LayoutAllocationFailed {
-                backend: if cfg!(feature = "layout-shoal") {
-                    "shoal"
-                } else {
-                    "layout"
-                },
-            })
+            .unwrap_or(Error::LayoutAllocationFailed { backend })
     }
 
     /// Reserves storage for already admitted adapter rows and preserves cancellation precedence.
     #[doc(hidden)]
     pub fn try_vec_with_capacity<T>(&self, len: usize) -> Result<Vec<T>> {
+        self.try_vec_with_capacity_for("shoal", len)
+    }
+
+    /// Reserves storage for an explicit layout backend without coupling error labels to features.
+    #[doc(hidden)]
+    pub fn try_vec_with_capacity_for<T>(
+        &self,
+        backend: &'static str,
+        len: usize,
+    ) -> Result<Vec<T>> {
         self.checkpoint()?;
         let mut values = Vec::new();
         values
             .try_reserve_exact(len)
-            .map_err(|_| self.allocation_limit_error())?;
+            .map_err(|_| self.allocation_limit_error(backend))?;
         Ok(values)
     }
 
@@ -424,7 +428,7 @@ impl OperationLayoutWorkControl {
             self.checkpoint()?;
             values
                 .try_reserve(additional)
-                .map_err(|_| self.allocation_limit_error())?;
+                .map_err(|_| self.allocation_limit_error("shoal"))?;
         }
         Ok(())
     }
@@ -443,7 +447,7 @@ impl OperationLayoutWorkControl {
         self.checkpoint()?;
         let mut copy = String::new();
         copy.try_reserve_exact(text.len())
-            .map_err(|_| self.allocation_limit_error())?;
+            .map_err(|_| self.allocation_limit_error("shoal"))?;
         copy.push_str(text);
         Ok(copy)
     }
@@ -463,10 +467,24 @@ impl OperationLayoutWorkControl {
         K: Eq + std::hash::Hash,
         S: std::hash::BuildHasher + Default,
     {
+        self.try_hash_map_for("shoal", len)
+    }
+
+    /// Reserves a table for an explicit layout backend without coupling error labels to features.
+    #[doc(hidden)]
+    pub fn try_hash_map_for<K, V, S>(
+        &self,
+        backend: &'static str,
+        len: usize,
+    ) -> Result<std::collections::HashMap<K, V, S>>
+    where
+        K: Eq + std::hash::Hash,
+        S: std::hash::BuildHasher + Default,
+    {
         self.checkpoint()?;
         let mut map = std::collections::HashMap::with_hasher(S::default());
         map.try_reserve(len)
-            .map_err(|_| self.allocation_limit_error())?;
+            .map_err(|_| self.allocation_limit_error(backend))?;
         Ok(map)
     }
 
@@ -480,7 +498,7 @@ impl OperationLayoutWorkControl {
         self.checkpoint()?;
         let mut set = std::collections::HashSet::with_hasher(S::default());
         set.try_reserve(len)
-            .map_err(|_| self.allocation_limit_error())?;
+            .map_err(|_| self.allocation_limit_error("shoal"))?;
         Ok(set)
     }
 

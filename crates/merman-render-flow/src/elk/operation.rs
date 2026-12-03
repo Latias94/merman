@@ -91,7 +91,7 @@ pub fn layout(
             Some(work_control),
         )?;
         let render_model = FlowchartRenderModelRef::new(model, render_label_sources);
-        let mut occurrences = work_control.try_vec_with_capacity(graph.edges.len())?;
+        let mut occurrences = work_control.try_vec_with_capacity_for("elk", graph.edges.len())?;
         occurrences.extend(render_model.projected_edges());
         let orientation = prepare_provider_graph(
             render_model,

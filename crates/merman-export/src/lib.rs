@@ -157,7 +157,7 @@ use operation::export_checkpoint;
 pub use operation::{
     ExportError, ExportResourceLimitCause, ExportResourceLimitDetails,
     MAX_ENCODED_OUTPUT_BYTES_RESOURCE_LIMIT_ID, RECURSIVE_SVG_BACKEND_STACK_BYTES, Result,
-    mark_current_thread_has_large_export_stack, run_on_export_stack,
+    mark_current_thread_has_large_export_stack, run_on_export_stack, run_on_export_stack_result,
 };
 #[cfg(all(feature = "native-fonts", feature = "outlined-svg"))]
 pub use outlined_svg::prepare_outlined_svg_with_font_loader_controlled;
