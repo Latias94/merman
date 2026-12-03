@@ -12,6 +12,7 @@ use merman_render_core::{Bounds, LayoutNode};
 
 pub(super) struct ClassInterfaceRenderContext<'a> {
     pub diagram_id: SvgDiagramId<'a>,
+    pub dom_id: &'a str,
     pub measurer: &'a dyn TextMeasurer,
     pub text_style: &'a TextStyle,
     pub use_html_labels: bool,
@@ -88,7 +89,7 @@ pub(super) fn render_class_interface_node<O: SvgOutput>(
     let _ = write!(
         out,
         r#"-{}" data-look="{}" transform="translate({}, {})"><rect class="basic label-container" style="{}" x="{}" y="{}" width="{}" height="{}"/><g class="label" style="" transform="translate({}, {})"><rect/>"#,
-        escape_attr_display(&iface.id),
+        escape_attr_display(ctx.dom_id),
         escape_attr_display(ctx.look),
         fmt(position.node_tx),
         fmt(position.node_ty),

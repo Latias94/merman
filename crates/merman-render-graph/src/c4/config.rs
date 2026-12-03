@@ -311,9 +311,14 @@ impl C4LayoutSettings {
 
     #[cfg(feature = "layout-shoal")]
     #[doc(hidden)]
+    pub fn viewport_x_outset(&self, canvas_padding: f64) -> f64 {
+        self.diagram_margin_x + self.look.hand_drawn_outset() + canvas_padding
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    #[doc(hidden)]
     pub fn ink_width_for_viewport(&self, width: f64, canvas_padding: f64) -> f64 {
-        (width - 2.0 * (self.diagram_margin_x + self.look.hand_drawn_outset() + canvas_padding))
-            .max(1.0)
+        (width - 2.0 * self.viewport_x_outset(canvas_padding)).max(1.0)
     }
 }
 

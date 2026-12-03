@@ -2,7 +2,7 @@
 
 use super::super::route_scene::{consume_budget as admit, point, visit_edge_labels};
 use super::super::{Component, Drawing, Expanded};
-use super::{LEAD, advance};
+use super::{LEAD, advance, runway_roundoff};
 use crate::geom::Bounds;
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{Axis, EdgeGeometry, EdgeSpec, Graph, MarkerMetrics, Options, RoutePoint, Side};
@@ -200,7 +200,7 @@ pub(in crate::flat) fn compact_ranks(
             node,
             (incoming, outgoing),
             earliest,
-            options.spacing.edge,
+            options,
         );
     }
     Ok(())
@@ -228,7 +228,7 @@ fn slide(
     node: usize,
     (incoming, outgoing): (usize, Option<usize>),
     earliest: f64,
-    clearance: f64,
+    options: &Options,
 ) {
     let rect = drawing.nodes[node];
     let (id, approach) = &drawing.edges[incoming];
@@ -241,7 +241,11 @@ fn slide(
     let up = spec.end_marker.length.max(LEAD);
     // Both opposed markers must fit on the shortened incoming shaft. The outgoing shaft only
     // grows, and its extension lies inside the swept node box along its original port normal.
-    let Ok(runway) = advance(parent.y, spec.start_marker.length.max(LEAD) + up) else {
+    let mut required = spec.start_marker.length.max(LEAD) + up;
+    if options.spacing.rank == 0.0 {
+        required += runway_roundoff(parent.y, parent.y + required);
+    }
+    let Ok(runway) = advance(parent.y, required) else {
         return;
     };
     let mut footprint = node_bounds.union(Bounds::terminal(contact, Side::Top, spec.end_marker));
@@ -260,7 +264,14 @@ fn slide(
     if !footprint.finite() {
         return;
     }
-    let Some(floor) = scene.floor(drawing, node, incoming, outgoing, footprint, clearance) else {
+    let Some(floor) = scene.floor(
+        drawing,
+        node,
+        incoming,
+        outgoing,
+        footprint,
+        options.spacing.edge,
+    ) else {
         return;
     };
     let y = earliest.max(runway).max((floor + up).next_up());

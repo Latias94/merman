@@ -73,6 +73,10 @@ fn capabilities_json_exposes_the_flat_artifact_runtime_catalog() {
 
     let capabilities = &payload["capabilities"];
     let capability_ids = capabilities["capability_ids"].as_array().unwrap();
+    assert_eq!(
+        capability_ids.iter().any(|id| id == "layout-shoal"),
+        cfg!(feature = "layout-shoal")
+    );
     for omitted in ["ascii", "jpeg", "math", "pdf", "png"] {
         assert!(
             !capability_ids.iter().any(|id| id == omitted),
@@ -954,6 +958,38 @@ fn render_svg_json_returns_the_shared_success_envelope() {
         payload["metadata"]["theme_outcome"]["mode"],
         "mermaid_parity"
     );
+    assert!(payload["metadata"].get("layout_adaptation").is_none());
+    assert!(payload["metadata"].get("shoal_layout_frame").is_none());
+}
+
+#[cfg(all(feature = "layout-shoal", feature = "diagram-flowchart"))]
+#[test]
+fn render_svg_json_returns_shoal_fit_width_and_preview_metadata() {
+    let payload: Value = serde_json::from_slice(&render_svg_json(
+        b"---\nconfig:\n  layout: shoal\n---\nflowchart LR\nA[Start] -->|review| B{Check} --> C[Done]",
+        br#"{
+            "theme": {
+                "document": {"schema_version":2,"extends":"studio","form":{"edge_style":"sketch"}},
+                "appearance": "dark"
+            },
+            "layout": {"adaptation":"fit-width","container_width":480,"capture_shoal_frame":true}
+        }"#,
+    ))
+    .unwrap();
+    assert_success_envelope(&payload, RENDER_OPERATION);
+    let svg = payload["data"]["svg"].as_str().unwrap();
+    assert!(svg.starts_with("<svg ") && svg.contains("viewBox="));
+    assert!(!svg.contains("<foreignObject") && !svg.contains("NaN") && !svg.contains("Infinity"));
+    let metadata = &payload["metadata"];
+    assert_eq!(metadata["theme_outcome"]["mode"], "merman_native");
+    assert_eq!(metadata["theme_outcome"]["appearance"], "dark");
+    let adaptation = &metadata["layout_adaptation"];
+    assert_eq!(adaptation["mode"], "fit-width");
+    assert_eq!(adaptation["requested_width"], 480.0);
+    let width = adaptation["actual_width"].as_f64().unwrap();
+    assert!(width.is_finite() && width > 0.0);
+    assert_eq!(adaptation["overflowed"], width > 480.0);
+    assert_eq!(metadata["shoal_layout_frame"]["family"], "flowchart");
 }
 
 #[cfg(all(feature = "svg", feature = "diagram-flowchart"))]

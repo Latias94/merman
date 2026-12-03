@@ -56,23 +56,19 @@ fn svg_word_rendered_text(word: &SvgWord, word_index: usize) -> String {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn svg_line_computed_length_px(
-    line: &[SvgWord],
-    measurer: &dyn merman_render_core::text::TextMeasurer,
-    style: &merman_render_core::text::TextStyle,
-) -> f64 {
-    if style.font_size == 0.0 {
-        return 0.0;
+fn svg_row_runs(line: &[SvgWord]) -> Vec<(SvgWordType, String)> {
+    let mut runs: Vec<(SvgWordType, String)> = Vec::new();
+    for (word_index, word) in line.iter().enumerate() {
+        if let Some((word_type, text)) = runs.last_mut()
+            && *word_type == word.word_type
+        {
+            text.push(' ');
+            text.push_str(&word.content);
+        } else {
+            runs.push((word.word_type, svg_word_rendered_text(word, word_index)));
+        }
     }
-    line.iter()
-        .enumerate()
-        .map(|(index, word)| {
-            let text = svg_word_rendered_text(word, index);
-            let word_style = svg_word_style(style, word.word_type);
-            measurer.measure_svg_text_computed_length_px(&text, &word_style)
-        })
-        .sum()
+    runs
 }
 
 pub fn svg_service_title_bounds(
@@ -88,18 +84,7 @@ pub fn svg_service_title_bounds(
         if !svg_lines_have_visible_text(std::slice::from_ref(line), style.font_size) {
             continue;
         }
-        let mut runs: Vec<(SvgWordType, String)> = Vec::new();
-        for (word_index, word) in line.iter().enumerate() {
-            if let Some((word_type, text)) = runs.last_mut()
-                && *word_type == word.word_type
-            {
-                text.push(' ');
-                text.push_str(&word.content);
-            } else {
-                runs.push((word.word_type, svg_word_rendered_text(word, word_index)));
-            }
-        }
-
+        let runs = svg_row_runs(line);
         let mixed_faces = runs.len() > 1;
         let mut advance = 0.0;
         let mut row_bounds = None;
@@ -205,29 +190,38 @@ pub fn architecture_svg_text_terminal_bounds_with_rows(
             max_y: anchor_y,
         };
     }
-    let mut width = 0.0_f64;
-    for line in lines {
-        let row = svg_line_formatted_bbox_width_px(line, measurer, style);
-        row_width(row);
-        width = width.max(row);
+    let mut bounds = None;
+    for (index, line) in lines.iter().enumerate() {
+        let width = svg_line_formatted_bbox_width_px(line, measurer, style);
+        row_width(width);
+        if !svg_lines_have_visible_text(std::slice::from_ref(line), style.font_size) {
+            continue;
+        }
+        let baseline = anchor_y + index as f64 * style.font_size * 1.1;
+        for (word_type, text) in svg_row_runs(line) {
+            let run_style = svg_word_style(style, word_type);
+            let top =
+                baseline + measurer.measure_svg_create_text_bbox_y_offset_px(&text, &run_style);
+            let height = measurer
+                .measure_svg_tspan_text_bbox_height_px(&text, &run_style)
+                .max(0.0);
+            extend_bounds(
+                &mut bounds,
+                Bounds {
+                    min_x: anchor_x,
+                    min_y: top,
+                    max_x: anchor_x + width,
+                    max_y: top + height,
+                },
+            );
+        }
     }
-
-    let first_line = lines
-        .first()
-        .map(|line| svg_line_plain_text(line))
-        .unwrap_or_default();
-    let first_line_height = measurer
-        .measure_svg_tspan_text_bbox_height_px(&first_line, style)
-        .max(0.0);
-    let extra_lines = lines.len().max(1).saturating_sub(1) as f64;
-    let height = first_line_height + style.font_size * extra_lines * 1.1;
-    let y_offset = measurer.measure_svg_create_text_bbox_y_offset_px(&first_line, style);
-    Bounds {
+    bounds.unwrap_or(Bounds {
         min_x: anchor_x,
-        min_y: anchor_y + y_offset,
-        max_x: anchor_x + width,
-        max_y: anchor_y + y_offset + height,
-    }
+        min_y: anchor_y,
+        max_x: anchor_x,
+        max_y: anchor_y,
+    })
 }
 
 #[cfg(any(test, feature = "layout-shoal"))]
@@ -258,6 +252,7 @@ pub(super) fn wrap_svg_words_to_lines_controlled(
     })
 }
 
+/// Wraps Mermaid SVG Markdown words while charging source scans and complete width probes.
 pub fn wrap_svg_words_to_lines_with_charge<E, Charge: FnMut(usize) -> Result<(), E>>(
     text: &str,
     max_width_px: f64,

@@ -185,9 +185,9 @@ fn full_anchor_weight_requires_unchanged_size_and_known_incident_signature() {
 fn projection_respects_boundary_pins_group_proxies_and_protected_forks() {
     let mut case = Case::new(6, &[&[0], &[1, 2, 3, 4], &[5]], &[&[0, 2], &[2, 5]]);
     case.g.kind[0] = Kind::StartPort;
-    case.c.nodes[0].boundary = Some(BoundaryRank::Start);
-    case.c.nodes[3].pin = 1;
-    case.c.nodes[4].group_proxy = true;
+    case.c.nodes[0].solver.boundary = Some(BoundaryRank::Start);
+    case.c.nodes[3].solver.pin = 1;
+    case.c.nodes[4].solver.group_proxy = true;
     for ((node, &rank), wanted) in case
         .c
         .nodes
@@ -574,14 +574,14 @@ fn labels_share_a_legal_chain_column_and_rigid_blocks_respect_snap_limits() {
 fn label_alignment_charges_and_can_interrupt_a_long_bare_chain() {
     #[derive(Default)]
     struct Meter {
-        attempted: usize,
+        attempted: u64,
     }
     impl WorkControl for Meter {
         fn check(&mut self) -> Result<(), WorkError> {
             Ok(())
         }
 
-        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, units: u64) -> Result<(), WorkError> {
             self.attempted += units;
             Err(WorkError::Interrupted)
         }
@@ -603,14 +603,14 @@ fn label_alignment_charges_and_can_interrupt_a_long_bare_chain() {
     let mut work = Work::new(&mut control);
     align_labels(&mut geom, &mut work).unwrap();
     work.finish().unwrap();
-    assert!(work.completed() >= chain.len() - 2);
+    assert!(work.completed() >= chain.len() as u64 - 2);
 
     let mut meter = Meter::default();
     assert_eq!(
         align_labels(&mut geom, &mut Work::new(&mut meter)),
         Err(WorkError::Interrupted.into())
     );
-    assert!((1..chain.len() - 2).contains(&meter.attempted));
+    assert!((1..chain.len() as u64 - 2).contains(&meter.attempted));
 }
 
 #[test]
@@ -620,8 +620,8 @@ fn equal_tier_proxies_snap_flush_across_labels_without_moving_held_ports() {
         &[&[0, 2], &[4, 5, 6], &[3, 1]],
         &[&[0, 4, 1], &[0, 5, 1], &[0, 6, 1]],
     );
-    case.c.nodes[0].group_proxy = true;
-    case.c.nodes[1].group_proxy = true;
+    case.c.nodes[0].solver.group_proxy = true;
+    case.c.nodes[1].solver.group_proxy = true;
     case.g.width[..2].fill(160.);
     case.g.width[4..].fill(18.);
     case.g.kind[4..].fill(Kind::Label);
@@ -952,7 +952,7 @@ fn late_cancellation_does_not_publish_coordinates_offsets_or_waypoint_flags() {
                 Ok(())
             }
         }
-        fn charge(&mut self, _: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, _: u64) -> Result<(), WorkError> {
             Ok(())
         }
     }
@@ -1237,18 +1237,18 @@ fn declined_mental_map_trial_preserves_shared_port_runs_for_straighten() {
     use crate::{OrderHint, Point, PositionHint};
 
     struct OptionalCap {
-        budget: usize,
-        used: usize,
+        budget: u64,
+        used: u64,
         declined: bool,
     }
     impl WorkControl for OptionalCap {
         fn check(&mut self) -> Result<(), WorkError> {
             Ok(())
         }
-        fn charge(&mut self, _: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, _: u64) -> Result<(), WorkError> {
             Ok(())
         }
-        fn try_charge_optional(&mut self, units: usize, _: usize) -> Result<bool, WorkError> {
+        fn try_charge_optional(&mut self, units: u64, _: u64) -> Result<bool, WorkError> {
             if self.used + units > self.budget {
                 self.declined = true;
                 return Ok(false);
@@ -1301,7 +1301,7 @@ fn declined_mental_map_trial_preserves_shared_port_runs_for_straighten() {
     // every partial budget so `port_runs` inside the trial aborts partway through.
     let mut probe_case = make_case(true);
     let mut probe_ctrl = OptionalCap {
-        budget: usize::MAX,
+        budget: u64::MAX,
         used: 0,
         declined: false,
     };

@@ -1,11 +1,11 @@
 //! Fixed and active walls in the placed Block diagram.
 
 use super::{
-    BlockDiagramLayout, BlockDiagramRenderModel, EdgePlacement, Endpoint, LayoutLabel,
-    ObstacleOwner, OperationLayoutWorkControl, Rect, Result, RoutePoint, Side, SolvedRequest,
-    Terminal, TerminalContact, block_label_is_effectively_empty, decode_block_label_html, fallback,
-    intersects, is_composite, knot_point, label_box, loops, rect_bounds,
-    resolve_block_node_sources,
+    BlockDiagramLayout, BlockDiagramRenderModel, BlockTypographyThemePlan, EdgePlacement, Endpoint,
+    LayoutLabel, ObstacleOwner, OperationLayoutWorkControl, Rect, Result, RoutePoint, Side,
+    SolvedRequest, Terminal, TerminalContact, block_label_is_effectively_empty,
+    decode_block_label_html, fallback, intersects, is_composite, knot_point, label_box, loops,
+    rect_bounds,
 };
 #[cfg(test)]
 use merman_layout_shoal::Rect as Obstacle;
@@ -77,6 +77,13 @@ pub(super) struct WallSearch<'a> {
 }
 
 impl<'a> WallSearch<'a> {
+    pub(super) fn walls(self) -> impl Iterator<Item = Wall> + 'a {
+        self.walls
+            .iter()
+            .copied()
+            .chain(self.exterior.into_iter().flatten())
+    }
+
     pub(super) fn scan(walls: &'a [Wall]) -> Self {
         Self {
             walls,
@@ -156,32 +163,31 @@ pub(super) fn fixed_walls(
     model: &BlockDiagramRenderModel,
     layout: &BlockDiagramLayout,
     bounds: &[Rect],
-    padding: f64,
+    typography: &BlockTypographyThemePlan,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Option<Vec<Wall>>> {
-    work.charge_adapter(model.blocks_flat.len())?;
-    let sources = resolve_block_node_sources(model);
     let mut walls = work.try_vec_with_capacity(work.checked_mul(layout.nodes.len(), 2)?)?;
-    for (index, (node, shape)) in layout
+    for (index, ((node, shape), &record)) in layout
         .nodes
         .iter()
         .zip(&layout.shape_geometries)
+        .zip(&layout.node_records)
         .enumerate()
     {
         work.charge_adapter(1)?;
         let body = u32::try_from(index).map_err(|_| work.record_arithmetic_overflow())?;
+        let source = &model.blocks_flat[record];
         if !is_composite(shape) {
             walls.push(Wall {
                 rect: bounds[index],
                 owner: ObstacleOwner::Node(body),
             });
         }
-        if let Some(source) = sources.get(node.id.as_str())
-            && !block_label_is_effectively_empty(&decode_block_label_html(source.label))
-            && let Some(width) = node.label_width.filter(|&w| w > 0.0)
+        if let Some(width) = node.label_width.filter(|&w| w > 0.0)
             && let Some(height) = node.label_height.filter(|&h| h > 0.0)
+            && !block_label_is_effectively_empty(&decode_block_label_html(&source.label))
         {
-            let offset = shape.label_offset(source.block_type, height, Some(padding));
+            let offset = shape.label_offset(&source.block_type, height, Some(typography.padding()));
             walls.push(Wall {
                 rect: Rect::from_center_size(
                     (node.x + offset.x, node.y + offset.y),

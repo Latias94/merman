@@ -58,9 +58,9 @@ impl UsecaseSketch<'_> {
             let mut outset = 1.0;
             visit_parsed_style_declarations(style, |declaration| {
                 if declaration.property() == "stroke-width"
-                    && let Some(width) = declaration.svg_number_or_px()
+                    && let Some(width) = declaration.analysis().absolute_length_or_number_px()
                 {
-                    outset = width.max(0.0) / 2.0;
+                    outset = width / 2.0;
                 }
             });
             let bounds = Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y)

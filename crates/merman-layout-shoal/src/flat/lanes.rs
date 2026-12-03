@@ -168,7 +168,7 @@ impl OrderInput {
         input.nodes.extend(
             c.nodes
                 .iter()
-                .map(|node| (node.seq, node.effective_cross_key(), node.pin)),
+                .map(|node| (node.seq, node.effective_cross_key(), node.solver.pin)),
         );
         // Expansion inserts vertices in index order in each rank, including empty ranks.
         input.ranks.extend_from_slice(&g.rank);
@@ -367,7 +367,7 @@ impl RetainedOrder {
             work.charge_sort(row.len())?;
             row.sort_unstable_by_key(|&vertex| {
                 let v = vertex as usize;
-                let pin = c.nodes.get(v).map_or(0, |node| node.pin);
+                let pin = c.nodes.get(v).map_or(0, |node| node.solver.pin);
                 (owners[v], pin, positions[v])
             });
         }
@@ -554,7 +554,7 @@ fn assemble_deferred(
     work: &mut Work<'_>,
 ) -> LayoutResult<LayoutOutput> {
     transform_drawing(&mut drawing, graph.direction, Point::default());
-    let include_markers = matches!(options.width_policy, WidthPolicy::FitWidth { .. });
+    let include_markers = matches!(options.width_policy, WidthPolicy::FitWidth(_));
     let mut box_ = Bounds {
         x: [f64::INFINITY, f64::NEG_INFINITY],
         y: [f64::INFINITY, f64::NEG_INFINITY],
@@ -705,16 +705,18 @@ fn assemble_deferred(
         }
     }
     Ok(LayoutOutput {
-        nodes,
-        node_ranks,
-        groups: Vec::new(),
-        edges: routes,
-        truncated_routes: Vec::new(),
-        border_stitches: Vec::new(),
-        direction: graph.direction,
-        bounds: Size {
-            width: bounds.width,
-            height: bounds.height,
+        geometry: crate::LayoutGeometry {
+            nodes,
+            node_ranks,
+            groups: Vec::new(),
+            edges: routes,
+            truncated_routes: Vec::new(),
+            border_stitches: Vec::new(),
+            direction: graph.direction,
+            bounds: Size {
+                width: bounds.width,
+                height: bounds.height,
+            },
         },
         stats,
     })
@@ -764,8 +766,11 @@ pub(crate) fn run<T>(
         };
         return Ok((
             LayoutOutput {
-                bounds,
-                direction: graph.direction,
+                geometry: crate::LayoutGeometry {
+                    bounds,
+                    direction: graph.direction,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
             placement.shells,
@@ -933,10 +938,12 @@ pub(crate) fn run<T>(
     bus::bundle(&mut drawing, &c, graph, options, Some(items), work)?;
     let stats = LayoutStats {
         components: 1,
-        scc_cyclic_count: cyclic_sccs,
-        reversed_edges: total_reversed_edges,
-        dummy_nodes: g.rank.len() - c.nodes.len(),
-        direct_fallback_edges: g.direct.iter().filter(|&&direct| direct).count(),
+        scc_cyclic_count: crate::work::count_u32(cyclic_sccs)?,
+        reversed_edges: crate::work::count_u32(total_reversed_edges)?,
+        dummy_nodes: crate::work::count_u32(g.rank.len() - c.nodes.len())?,
+        direct_fallback_edges: crate::work::count_u32(
+            g.direct.iter().filter(|&&direct| direct).count(),
+        )?,
         topological_crossings,
         ..Default::default()
     };

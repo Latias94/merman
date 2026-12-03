@@ -1,10 +1,8 @@
-mod bridge;
 #[cfg(test)]
 mod native_tests;
 mod regions;
 
 use super::config::{StateConfigView, state_node_is_effective_group};
-use super::layout::{note_group_owner_id, state_hidden_prefixes, validate_state_parent_cycles};
 use super::measure::{
     edge_label_metrics, state_fork_join_painted_dimensions, state_node_dimensions,
     title_label_metrics,
@@ -19,6 +17,7 @@ use crate::graph_layout::ir::{
     Axis, Direction, Endpoint, MeasuredEdge, MeasuredGraph, MeasuredGroup, MeasuredNode, Rect,
     RoutePoint, Side, Size, SolvedGraph, TitlePosition, direction_from_rank,
 };
+use crate::graph_layout::placement::layered;
 use crate::graph_layout::shoal_bridge::GroupDirectionHint;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{
@@ -30,8 +29,9 @@ use kurbo::Insets;
 use merman_layout_shoal::PackingPolicy;
 use merman_model::families::state::StateDiagramRenderEdge;
 use merman_model::presentation::PresentationConfig;
+use merman_render_core::graph_layout::ResolvedMetric;
 use merman_render_core::graph_layout::shoal::GroupPackingHint;
-use merman_render_graph::state::{STATE_VIEWPORT_PADDING, note_group_container};
+use merman_render_graph::state::STATE_VIEWPORT_PADDING;
 use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 
@@ -40,12 +40,12 @@ const NATIVE_COMPOSITE_PADDING: f64 = 16.0;
 struct StateGroup<'a> {
     node: &'a StateNode,
     title: String,
-    padding: f64,
     requested_direction: Option<Direction>,
 }
 
 struct MeasuredState<'a> {
     graph: MeasuredGraph,
+    spacing: [ResolvedMetric; 2],
     leaves: Vec<(u32, &'a StateNode)>,
     groups: Vec<StateGroup<'a>>,
     edges: Vec<&'a StateDiagramRenderEdge>,
@@ -65,26 +65,46 @@ pub(super) fn layout_state_diagram_shoal(
     execution: &LayoutExecution<'_>,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<(StateDiagramLayout, CanonicalRoutes)> {
-    validate_state_parent_cycles(model)?;
     let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
-    let canvas_padding = execution
-        .family
-        .session()
-        .native_theme()
-        .map_or(0.0, |theme| theme.resolved().canvas().padding_px);
     let mut input = measure(
         model,
         effective_config,
         style_plan,
         label_sidecar,
         execution.text_measurer(),
-        fit_width,
+        (
+            fit_width,
+            execution
+                .native_family_theme()
+                .map_or(1.0, |theme| theme.form.density.scales().1),
+        ),
         work,
     )?;
-    let (mut solved, placement) = bridge::solve(
-        &input,
-        execution,
-        STATE_VIEWPORT_PADDING + canvas_padding,
+    let mut node_outsets = Vec::new();
+    if fit_width {
+        node_outsets = work.try_vec_with_capacity(input.leaves.len())?;
+        for &(_, node) in &input.leaves {
+            work.charge_adapter(node.id.len())?;
+            node_outsets.push([style_plan.node_stroke_outset(node); 2]);
+        }
+    }
+    let (mut solved, placement) = layered::solve(
+        &input.graph,
+        input.leaves.iter().map(|(_, node)| node.id.as_str()),
+        input.groups.iter().map(|group| group.node.id.as_str()),
+        Some(execution),
+        layered::Constraints {
+            split_incoming_ports: &input.terminal_nodes,
+            flow_relative_nodes: &input.flow_relative_nodes,
+            width_turn_groups: &input.width_turn_groups,
+            fixed_group_padding: &input.fixed_group_padding,
+            group_packing: &input.group_packing,
+            resolved_spacing: Some(input.spacing),
+            allow_turn: true,
+            viewport_x_outset: STATE_VIEWPORT_PADDING + execution.canvas_padding(),
+            fit_width_node_outsets: &node_outsets,
+            ..Default::default()
+        },
         work,
     )?;
     work.charge_adapter(input.flow_relative_nodes.len())?;
@@ -121,13 +141,24 @@ fn measure<'a>(
     style_plan: &StateStylePlan,
     sidecar: Option<&StateLabelSidecarBuilder>,
     measurer: &dyn TextMeasurer,
-    fit_width: bool,
+    (fit_width, density): (bool, f64),
     work: &mut OperationLayoutWorkControl,
 ) -> Result<MeasuredState<'a>> {
-    let hidden = state_hidden_prefixes(model);
+    let containment = style_plan
+        .containment()
+        .expect("State containment is prepared");
+    let hidden = containment.hidden();
     let compatibility = style_plan.compatibility();
     let native = compatibility.native_edge_style().is_some();
-    let settings = StateConfigView::new(config).layout_settings(&model.direction, compatibility);
+    let config_view = StateConfigView::new(config);
+    let settings = config_view.layout_settings(&model.direction, compatibility);
+    let defaults = merman_layout_shoal::Spacing::default();
+    let spacing = config_view.shoal_spacing(
+        config,
+        [defaults.node, defaults.rank],
+        density,
+        !native && !fit_width,
+    );
     let composite_padding = if config.explicit_config_owns_path("state.padding") {
         settings.state_padding
     } else {
@@ -136,28 +167,25 @@ fn measure<'a>(
     let mut graph = MeasuredGraph {
         direction: settings.direction,
         routing: theme_routing_style(compatibility.native_edge_style()),
-        node_spacing: settings.node_spacing,
-        rank_spacing: settings.rank_spacing,
-        component_spacing: settings.node_spacing.max(settings.rank_spacing),
+        node_spacing: spacing[0].value,
+        rank_spacing: spacing[1].value,
+        component_spacing: spacing[0].value.max(spacing[1].value),
         inherit_crossed_group_direction: false,
         nodes: Vec::new(),
         groups: Vec::new(),
         edges: Vec::new(),
     };
-    let aliases = note_group_aliases(model);
-    let canonical = |id: &'a str| aliases.get(id).copied().unwrap_or(id);
     let index = |index: usize, work: &OperationLayoutWorkControl| {
         u32::try_from(index).map_err(|_| Error::from(work.record_arithmetic_overflow()))
     };
     let mut endpoints: FxHashMap<_, _> = work.try_hash_map(model.nodes.len())?;
+    let mut slots = work.try_filled(model.nodes.len(), None)?;
     let mut leaves = Vec::new();
     let mut groups = Vec::new();
     let mut fixed_group_padding = Vec::new();
     for (sequence, node) in model.nodes.iter().enumerate() {
-        if sequence.is_multiple_of(128) {
-            work.charge_adapter(0)?;
-        }
-        if hidden.is_hidden(&node.id) || canonical(&node.id) != node.id {
+        work.charge_adapter(1)?;
+        if hidden.is_hidden(&node.id) || containment.canonical_slot(sequence) != sequence {
             continue;
         }
         let seq = index(sequence, work)?;
@@ -206,6 +234,7 @@ fn measure<'a>(
                 Some(Size { width, height })
             };
             let top = title_size.map_or(padding, |title| title.height + 2.0 * padding.max(1.0));
+            work.try_reserve_vec(&mut graph.groups, 1)?;
             graph.groups.push(MeasuredGroup {
                 seq,
                 parent: None,
@@ -222,60 +251,65 @@ fn measure<'a>(
                 title: title_size,
                 title_position: TitlePosition::TopCenter,
             });
+            work.try_reserve_vec(&mut groups, 1)?;
             groups.push(StateGroup {
                 node,
                 title,
-                padding,
                 requested_direction: None,
             });
             endpoint
         } else {
             let endpoint = Endpoint::Node(index(leaves.len(), work)?);
+            work.try_reserve_vec(&mut leaves, 1)?;
             leaves.push((seq, node));
             endpoint
         };
-        if endpoints.insert(node.id.as_str(), endpoint).is_some() {
-            return Err(Error::InvalidModel {
-                message: format!("duplicate State node {}", node.id),
-            });
+        slots[sequence] = Some(endpoint);
+        endpoints.insert(node.id.as_str(), endpoint);
+    }
+    for (slot, node) in model.nodes.iter().enumerate() {
+        work.charge_adapter(1)?;
+        let canonical = containment.canonical_slot(slot);
+        if slot != canonical
+            && let Some(endpoint) = slots[canonical]
+        {
+            endpoints.insert(node.id.as_str(), endpoint);
         }
     }
 
-    let parent = |node: &'a StateNode, id: Option<&'a str>| -> Result<Option<u32>> {
-        let Some(id) = id.filter(|id| !hidden.is_hidden(id)) else {
-            return Ok(None);
-        };
-        match endpoints.get(canonical(id)) {
-            Some(&Endpoint::Group(group)) => Ok(Some(group)),
-            _ => Err(Error::InvalidModel {
-                message: format!("State parent `{id}` for `{}` is not a group", node.id),
-            }),
-        }
+    let group_slot = |slot: usize| match slots[slot] {
+        Some(Endpoint::Group(group)) => Some(group),
+        _ => None,
     };
-    let mut note_groups = FxHashMap::default();
-    for (group_index, group) in groups.iter().enumerate() {
-        work.charge_adapter(0)?;
-        let node = group.node;
-        if node.shape == "noteGroup"
-            && let Some(owner) = note_group_owner_id(&node.id)
-            && let Some(endpoint) = endpoints.get(owner)
+    let parent = |slot| containment.parent_slot(slot).and_then(group_slot);
+    let owned_wrapper = |slot| containment.owner_wrapper_slot(slot).and_then(group_slot);
+    let mut wrappers = work.try_filled(groups.len(), false)?;
+    for (slot, endpoint) in slots.iter().enumerate() {
+        work.charge_adapter(1)?;
+        if endpoint.is_some()
+            && let Some(wrapper) = owned_wrapper(slot)
         {
-            let owner = match *endpoint {
-                Endpoint::Node(leaf) => leaves[leaf as usize].1,
-                Endpoint::Group(group) => groups[group as usize].node,
-            };
-            let measured = &mut graph.groups[group_index];
-            let container = note_group_container(node, owner, |id| aliases.contains_key(id));
-            measured.parent = parent(node, container)?;
-            work.charge_adapter(1)?;
-            note_groups.insert(owner.id.as_str(), index(group_index, work)?);
-        } else {
-            graph.groups[group_index].parent = parent(node, node.parent_id.as_deref())?;
+            wrappers[wrapper as usize] = true;
         }
+    }
+    for group in &mut graph.groups {
+        work.charge_adapter(1)?;
+        group.parent = parent(group.seq as usize);
     }
     let group_packing =
         configure_concurrent_regions(&groups, &mut graph.groups, native && !fit_width, work)?;
-    let group_directions = effective_group_directions(&graph, work)?;
+    let group_directions = effective_group_directions(
+        &graph,
+        |group| {
+            let measured = &graph.groups[group];
+            if let Some(wrapper) = owned_wrapper(measured.seq as usize) {
+                graph.groups[wrapper as usize].parent
+            } else {
+                measured.parent
+            }
+        },
+        work,
+    )?;
     for ((group, measured), &direction) in groups
         .iter_mut()
         .zip(&mut graph.groups)
@@ -283,33 +317,31 @@ fn measure<'a>(
     {
         work.charge_adapter(0)?;
         group.requested_direction = measured.direction;
-        if let Some(&wrapper) = note_groups.get(group.node.id.as_str()) {
+        if owned_wrapper(measured.seq as usize).is_some() {
             // Keep the owner's interior direction when the note group becomes its parent.
             measured.direction = direction;
-            measured.parent = Some(wrapper);
         }
     }
     let width_turn_candidates =
         fit_width && matches!(graph.direction, Direction::Left | Direction::Right);
     let mut width_turn_groups = Vec::new();
-    if width_turn_candidates {
-        work.charge_adapter(note_groups.len())?;
-        width_turn_groups
-            .try_reserve_exact(note_groups.len())
-            .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
-    }
-    for &wrapper in note_groups.values() {
-        work.charge_adapter(0)?;
+    for (wrapper, _) in wrappers
+        .into_iter()
+        .enumerate()
+        .filter(|&(_, wrapped)| wrapped)
+    {
+        work.charge_adapter(1)?;
         if width_turn_candidates {
             // The annotation stays beside its owner. Bars inside the wrapper turn with the flow.
+            work.try_reserve_vec(&mut width_turn_groups, 1)?;
             width_turn_groups.push(GroupDirectionHint {
-                ordinal: wrapper,
+                ordinal: index(wrapper, work)?,
                 width_turn_direction: Direction::Right,
                 flow_relative_children_follow_parent: true,
             });
         }
         // State encodes `left of` as note -> owner and `right of` as owner -> note.
-        let wrapper = &mut graph.groups[wrapper as usize];
+        let wrapper = &mut graph.groups[wrapper];
         let outer = wrapper.parent.map_or(graph.direction, |parent| {
             group_directions[parent as usize].unwrap_or(graph.direction)
         });
@@ -321,9 +353,9 @@ fn measure<'a>(
             },
         );
     }
-    let endpoint = |id, edge_id| {
+    let endpoint = |id: &str, edge_id: &str| {
         endpoints
-            .get(canonical(id))
+            .get(id)
             .copied()
             .ok_or_else(|| Error::InvalidModel {
                 message: format!("missing State endpoint `{id}` for edge `{edge_id}`"),
@@ -346,6 +378,7 @@ fn measure<'a>(
         Vec::new()
     };
     let mut edges = work.try_vec_with_capacity(model.edges.len())?;
+    graph.edges = work.try_vec_with_capacity(model.edges.len())?;
     for edge in &model.edges {
         work.charge_adapter(0)?;
         if hidden.is_hidden(&edge.id)
@@ -408,21 +441,19 @@ fn measure<'a>(
         Direction::Down | Direction::Up => (Side::Top, Side::Left),
         Direction::Right | Direction::Left => (Side::Left, Side::Top),
     };
+    graph.nodes = work.try_vec_with_capacity(leaves.len())?;
     for (slot, &(seq, node)) in leaves.iter().enumerate() {
         work.charge_adapter(0)?;
-        let semantic_parent = parent(node, node.parent_id.as_deref())?;
-        let parent = note_groups
-            .get(node.id.as_str())
-            .copied()
-            .or(semantic_parent);
+        let parent = parent(seq as usize);
         let (width, height) = if is_concurrency_bar(node) {
-            let semantic_parent = semantic_parent.and_then(|group| {
-                if groups[group as usize].node.shape == "noteGroup" {
-                    graph.groups[group as usize].parent
-                } else {
-                    Some(group)
+            let mut semantic_parent = parent;
+            while let Some(group) = semantic_parent {
+                work.charge_adapter(1)?;
+                if groups[group as usize].node.shape != "noteGroup" {
+                    break;
                 }
-            });
+                semantic_parent = graph.groups[group as usize].parent;
+            }
             let direction = semantic_parent.map_or(graph.direction, |group| {
                 group_directions[group as usize].unwrap_or(graph.direction)
             });
@@ -473,6 +504,7 @@ fn measure<'a>(
     work.charge_adapter(0)?;
     Ok(MeasuredState {
         graph,
+        spacing,
         leaves,
         groups,
         edges,
@@ -528,11 +560,12 @@ fn configure_concurrent_regions(
 
 fn effective_group_directions(
     graph: &MeasuredGraph,
+    parent: impl Fn(usize) -> Option<u32>,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Vec<Option<Direction>>> {
     let mut directions = work.try_vec_with_capacity(graph.groups.len())?;
     directions.extend(graph.groups.iter().map(|group| group.direction));
-    let mut ancestors = Vec::new();
+    let mut ancestors = work.try_vec_with_capacity(graph.groups.len())?;
     for start in 0..graph.groups.len() {
         work.charge_adapter(0)?;
         let mut next = Some(start);
@@ -548,32 +581,15 @@ fn effective_group_directions(
                     message: "State note-group aliases form a parent cycle".into(),
                 });
             }
-            if ancestors.len().is_multiple_of(128) {
-                work.charge_adapter(0)?;
-            }
+            work.charge_adapter(1)?;
             ancestors.push(group);
-            next = graph.groups[group].parent.map(|parent| parent as usize);
+            next = parent(group).map(|parent| parent as usize);
         };
         for group in ancestors.drain(..) {
             directions[group] = Some(direction);
         }
     }
     Ok(directions)
-}
-
-fn note_group_aliases(model: &StateDiagramModel) -> FxHashMap<&str, &str> {
-    let declared_groups = || {
-        model.nodes.iter().filter_map(|node| {
-            let id = node.id.as_str();
-            (node.shape == "noteGroup")
-                .then(|| note_group_owner_id(id).map(|owner| (owner, id)))
-                .flatten()
-        })
-    };
-    let last_by_owner: FxHashMap<_, _> = declared_groups().collect();
-    declared_groups()
-        .map(|(owner, id)| (id, last_by_owner[owner]))
-        .collect()
 }
 
 fn port_profile(node: &StateNode, size: Size, style_plan: &StateStylePlan) -> ShapePortProfile {
@@ -690,7 +706,7 @@ fn project(
                 .map(direction_name)
                 .map(str::to_owned),
             effective_dir: direction_name(placed.direction).to_owned(),
-            padding: group.padding,
+            padding: placed.padding.x0,
         });
         nodes.push(node);
     }

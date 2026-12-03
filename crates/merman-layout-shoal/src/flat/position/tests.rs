@@ -331,6 +331,7 @@ fn a_parallel_fixed_port_bundle_uses_its_weighted_offset_in_every_sweep() {
                 lanes: None,
             };
             let mut blocks = Blocks::default();
+            blocks.prepare(g.rank.len(), &mut work).unwrap();
             sweep
                 .align(&g.layers, top_down, right, &mut blocks, &mut work)
                 .unwrap();
@@ -396,12 +397,12 @@ fn four_passes_align_ports_not_centers_in_real_expanded_chains() {
 
 #[test]
 fn interruption_before_balance_is_published_preserves_both_offset_arrays() {
-    struct Budget(usize);
+    struct Budget(u64);
     impl WorkControl for Budget {
         fn check(&mut self) -> Result<(), WorkError> {
             Ok(())
         }
-        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, units: u64) -> Result<(), WorkError> {
             self.0 = self.0.checked_sub(units).ok_or(WorkError::Interrupted)?;
             Ok(())
         }
@@ -426,9 +427,9 @@ fn interruption_before_balance_is_published_preserves_both_offset_arrays() {
             &mut Work::new(budget),
         )
     };
-    let mut unlimited = Budget(usize::MAX);
+    let mut unlimited = Budget(u64::MAX);
     let expected = solve(&mut g, &mut unlimited).unwrap();
-    let cost = usize::MAX - unlimited.0;
+    let cost = u64::MAX - unlimited.0;
     g.source_offset.fill(777.0);
     g.target_offset.fill(-777.0);
     assert_eq!(

@@ -1,5 +1,5 @@
 use crate::Result;
-use crate::class::{ClassDiagramModel, ClassRenderConfig, INTERFACE_TEXT_LAYOUT, normalize_dir};
+use crate::class::{ClassDiagramModel, ClassRenderConfig, INTERFACE_TEXT_LAYOUT};
 use crate::graph_layout::canonical::theme_routing_style;
 use crate::graph_layout::contour::{ShapePortProfile, shoal_contour};
 use crate::graph_layout::ir::{
@@ -25,7 +25,6 @@ use std::borrow::Cow;
 /// Class identities and paint profiles parallel the dense arrays in the measured IR.
 pub(in crate::class) struct ShoalMeasurement<'a> {
     pub(in crate::class) graph: MeasuredGraph,
-    pub(in crate::class) direction_name: String,
     pub(in crate::class) node_ids: Vec<&'a str>,
     pub(in crate::class) group_ids: Vec<&'a str>,
     pub(in crate::class) edge_ids: Vec<Cow<'a, str>>,
@@ -101,7 +100,6 @@ pub(in crate::class) fn measure_for_shoal<'a>(
     work: &mut OperationLayoutWorkControl,
 ) -> Result<(ShoalMeasurement<'a>, MeasuredLabels)> {
     let direction = direction_from_rank(&model.model().direction);
-    let direction_name = normalize_dir(&model.model().direction);
     let settings = render.layout_settings();
     let mut target = ShoalInput {
         graph: MeasuredGraph {
@@ -164,7 +162,6 @@ pub(in crate::class) fn measure_for_shoal<'a>(
     Ok((
         ShoalMeasurement {
             graph,
-            direction_name,
             node_ids,
             group_ids,
             edge_ids: edges.into_iter().map(|(_, _, id)| id).collect(),

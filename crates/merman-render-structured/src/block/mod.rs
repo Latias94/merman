@@ -1,11 +1,10 @@
-use merman_model::families::block::BlockEdge;
+use merman_model::families::block::{BlockDiagramRenderModel, BlockEdge};
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::resources::{OperationWorkMeter, PreparedTextRetainedReservation};
 use merman_render_core::text::{TextMeasurer, TextStyle, WrapMode};
 use merman_render_core::{Bounds, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint};
 use merman_render_core::{Error, Result};
 use merman_theme_contract::v2::{Color, FamilyTheme};
-use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 mod config;
@@ -30,12 +29,14 @@ pub use edge_geometry::{
     block_render_marked_edge_points_for_shapes,
 };
 #[cfg(feature = "layout-shoal")]
-pub use elastic::{BlockLoopFootprint, BlockLoopPorts};
+pub use elastic::{BlockLoopFootprint, BlockLoopPorts, block_frame_inset};
 pub use native_theme::BlockNativeStyle;
 pub use node_binding::BlockNodeBindings;
 
 pub(crate) use config::BlockShapeSettings;
 pub use model::BlockDiagramLayout;
+#[doc(hidden)]
+pub use model::resolve_block_root;
 pub use source::{BlockNodeSource, resolve_block_node_sources};
 #[doc(hidden)]
 pub use svg::render_block_diagram_svg_model_with_route_paint;
@@ -52,6 +53,34 @@ pub use geometry::{
 };
 
 pub(crate) type BlockNode = merman_model::families::block::BlockNode;
+
+fn allocation_failed<E>(_: E) -> Error {
+    Error::LayoutAllocationFailed { backend: "block" }
+}
+
+fn try_vec<T>(capacity: usize) -> Result<Vec<T>> {
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(capacity)
+        .map_err(allocation_failed)?;
+    Ok(values)
+}
+
+#[cfg(feature = "layout-shoal")]
+fn try_push<T>(values: &mut Vec<T>, value: T) -> Result<()> {
+    values.try_reserve(1).map_err(allocation_failed)?;
+    values.push(value);
+    Ok(())
+}
+
+fn try_string(text: &str) -> Result<String> {
+    let mut value = String::new();
+    value
+        .try_reserve_exact(text.len())
+        .map_err(allocation_failed)?;
+    value.push_str(text);
+    Ok(value)
+}
 
 // Mermaid createFormattedText pads the SVG edge label's background on all four sides.
 pub(crate) const SVG_EDGE_LABEL_BACKGROUND_PADDING: f64 = 2.0;
@@ -92,14 +121,15 @@ struct SizedBlock {
     height: f64,
     label_width: f64,
     label_height: f64,
+    stroke_outset: f64,
     x: f64,
     y: f64,
 }
 
 impl SizedBlock {
-    fn layout_node(&self) -> LayoutNode {
-        LayoutNode {
-            id: self.id.clone(),
+    fn layout_node(&self) -> Result<LayoutNode> {
+        Ok(LayoutNode {
+            id: try_string(&self.id)?,
             x: self.x,
             y: self.y,
             width: self.width,
@@ -107,7 +137,7 @@ impl SizedBlock {
             is_cluster: false,
             label_width: Some(self.label_width.max(0.0)),
             label_height: Some(self.label_height.max(0.0)),
-        }
+        })
     }
 }
 
@@ -124,8 +154,10 @@ pub fn decode_block_label_html(raw: &str) -> String {
 /// Operation-owned HTML terminals shared by Block measurement and SVG emission.
 #[derive(Debug, Default)]
 pub struct BlockPreparedLabels {
-    nodes: HashMap<String, BlockPreparedLabel>,
+    nodes: Vec<BlockPreparedLabel>,
     edges: Vec<BlockPreparedLabel>,
+    signature: Option<u64>,
+    html_labels: bool,
 }
 
 #[derive(Debug)]
@@ -155,8 +187,7 @@ struct BlockPreparedHtmlLabel {
 
 impl BlockPreparedLabels {
     fn prepare(
-        model: &merman_model::families::block::BlockDiagramRenderModel,
-        sources: &HashMap<&str, source::BlockNodeSource<'_>>,
+        model: &BlockDiagramRenderModel,
         html_labels: bool,
         text_style: &TextStyle,
         config: &PresentationConfig,
@@ -171,35 +202,31 @@ impl BlockPreparedLabels {
             config.set_value("securityLevel", serde_json::Value::String("strict".into()));
             std::borrow::Cow::Owned(config)
         };
-        let mut prepared = Self::default();
+        work_meter.charge(model.blocks_flat.len().saturating_add(model.edges.len()))?;
+        let mut prepared = Self {
+            nodes: try_vec(model.blocks_flat.len())?,
+            edges: try_vec(model.edges.len())?,
+            html_labels,
+            signature: None,
+        };
         for node in &model.blocks_flat {
-            work_meter.checkpoint(merman_model::OperationPhase::Layout)?;
-            if prepared.nodes.contains_key(&node.id) {
-                continue;
-            }
-            // Detached database objects are sized with flat records but never painted.
-            // Their own label must not override an attached object's source paint.
-            let text = sources
-                .get(node.id.as_str())
-                .map_or(node.label.as_str(), |source| source.label);
+            work_meter.charge(1 + node.label.len().div_ceil(32))?;
             let html = html_labels
-                .then(|| BlockPreparedHtmlLabel::prepare(text, node.id.len(), &config, work_meter))
+                .then(|| BlockPreparedHtmlLabel::prepare(&node.label, 0, &config, work_meter))
                 .transpose()?;
-            let source = sources.get(node.id.as_str());
             let typography = typography::BlockLabelTypography::resolve(
-                source.map_or(node.styles.as_slice(), |source| source.styles),
-                Some(source.map_or(node.classes.as_slice(), |source| source.classes)),
+                &node.styles,
+                Some(&node.classes),
                 &model.class_defs,
                 text_style,
                 html.as_ref().map(|html| html.xhtml.as_str()),
-                node.id.len(),
+                0,
                 work_meter,
             )?;
-            prepared
-                .nodes
-                .insert(node.id.clone(), BlockPreparedLabel { html, typography });
+            prepared.nodes.push(BlockPreparedLabel { html, typography });
         }
         for edge in &model.edges {
+            work_meter.charge(1 + edge.label.len().div_ceil(32))?;
             let label = if html_labels {
                 Some(BlockPreparedHtmlLabel::prepare(
                     &edge.label,
@@ -227,12 +254,34 @@ impl BlockPreparedLabels {
         Ok(prepared)
     }
 
-    pub(crate) fn node_label(&self, node_id: &str) -> &BlockPreparedLabel {
-        self.nodes.get(node_id).expect("prepared Block node label")
+    pub(crate) fn node_label(&self, record: usize) -> &BlockPreparedLabel {
+        &self.nodes[record]
     }
 
     pub(crate) fn edge_label(&self, edge_index: usize) -> &BlockPreparedLabel {
         &self.edges[edge_index]
+    }
+
+    pub(crate) fn validate(
+        &self,
+        model: &BlockDiagramRenderModel,
+        layout: &BlockDiagramLayout,
+        html_labels: bool,
+        work: &OperationWorkMeter,
+    ) -> Result<()> {
+        use merman_model::OperationPhase::Emit;
+
+        if self.html_labels != html_labels
+            || self.nodes.len() != model.blocks_flat.len()
+            || self.edges.len() != model.edges.len()
+            || self.signature.is_none()
+            || self.signature != Some(model::preparation_signature(model, layout, work, Emit)?)
+        {
+            return Err(Error::InvalidModel {
+                message: "prepared Block labels do not correspond to this model and layout".into(),
+            });
+        }
+        Ok(())
     }
 }
 
@@ -783,7 +832,7 @@ fn to_sized_block_shallow(
     measurer: &dyn TextMeasurer,
     prepared_label: &BlockPreparedLabel,
     html_labels: bool,
-) -> SizedBlock {
+) -> Result<SizedBlock> {
     let columns = node.columns.unwrap_or(-1.0);
     let width_in_columns = node.width_in_columns.unwrap_or(1.0);
 
@@ -820,19 +869,22 @@ fn to_sized_block_shallow(
         height = computed_height;
     }
 
-    SizedBlock {
-        id: node.id.clone(),
-        block_type: node.block_type.clone(),
-        children: node.children.clone(),
+    let mut children = try_vec(node.children.len())?;
+    children.extend_from_slice(&node.children);
+    Ok(SizedBlock {
+        id: try_string(&node.id)?,
+        block_type: try_string(&node.block_type)?,
+        children,
         columns,
         width_in_columns,
         width,
         height,
         label_width,
         label_height,
+        stroke_outset: 0.0,
         x: 0.0,
         y: 0.0,
-    }
+    })
 }
 
 fn get_max_child_size(block: &SizedBlock, records: &[SizedBlock]) -> (f64, f64) {
@@ -963,8 +1015,9 @@ fn reconcile_block_with_parent_size(index: usize, records: &mut [SizedBlock], pa
     block.y = 0.0;
 }
 
-fn set_block_sizes(root: usize, records: &mut [SizedBlock], padding: f64) {
-    let mut stack = vec![(root, false)];
+fn set_block_sizes(root: usize, records: &mut [SizedBlock], padding: f64) -> Result<()> {
+    let mut stack = try_vec(records.len())?;
+    stack.push((root, false));
     while let Some((index, complete)) = stack.pop() {
         if complete {
             set_block_sizes_shallow(index, records, padding);
@@ -979,16 +1032,24 @@ fn set_block_sizes(root: usize, records: &mut [SizedBlock], padding: f64) {
             );
         }
     }
-    let mut stack = records[root]
-        .children
-        .iter()
-        .rev()
-        .copied()
-        .collect::<Vec<_>>();
-    while let Some(index) = stack.pop() {
+    stack.extend(
+        records[root]
+            .children
+            .iter()
+            .rev()
+            .map(|&index| (index, false)),
+    );
+    while let Some((index, _)) = stack.pop() {
         reconcile_block_with_parent_size(index, records, padding);
-        stack.extend(records[index].children.iter().rev().copied());
+        stack.extend(
+            records[index]
+                .children
+                .iter()
+                .rev()
+                .map(|&child| (child, false)),
+        );
     }
+    Ok(())
 }
 
 fn invalid_block_columns_error() -> Error {
@@ -1003,9 +1064,11 @@ fn validate_block_columns<const ELASTIC: bool>(
     records: &[BlockNode],
     work_meter: &OperationWorkMeter,
 ) -> Result<()> {
-    let mut stack = vec![(root, false)];
-    let mut active = vec![false; records.len()];
-    let mut seen = vec![false; records.len()];
+    work_meter.charge(records.len())?;
+    let mut stack = try_vec(records.len())?;
+    stack.push((root, false));
+    let mut state = try_vec(records.len())?;
+    state.resize(records.len(), 0u8);
     while let Some((index, complete)) = stack.pop() {
         work_meter.charge(1)?;
         let Some(block) = records.get(index) else {
@@ -1014,15 +1077,15 @@ fn validate_block_columns<const ELASTIC: bool>(
             });
         };
         if complete {
-            active[index] = false;
+            state[index] = 2;
             continue;
         }
-        if active[index] {
+        if state[index] == 1 {
             return Err(Error::InvalidModel {
                 message: "cyclic Block child indices".to_string(),
             });
         }
-        if std::mem::replace(&mut seen[index], true) {
+        if state[index] == 2 {
             return Err(Error::InvalidModel {
                 message: format!("repeated Block child index {index}"),
             });
@@ -1052,7 +1115,10 @@ fn validate_block_columns<const ELASTIC: bool>(
                 });
             }
         }
-        active[index] = true;
+        state[index] = 1;
+        stack
+            .try_reserve(block.children.len().saturating_add(1))
+            .map_err(allocation_failed)?;
         stack.push((index, true));
         stack.extend(block.children.iter().rev().map(|&child| (child, false)));
     }
@@ -1089,36 +1155,36 @@ fn filled_columns(span: f64, columns: f64, position: f64) -> f64 {
 }
 
 fn layout_blocks(root: usize, records: &mut [SizedBlock], padding: f64) -> Result<()> {
-    let mut stack = vec![root];
+    let mut stack = try_vec(records.len())?;
+    stack.push(root);
     while let Some(index) = stack.pop() {
         let block = &records[index];
         if block.children.is_empty() {
             continue;
         }
-        let children = block.children.clone();
         let columns = block.columns;
         let parent_x = block.x;
         let parent_y = block.y;
         let parent_width = block.width;
         let parent_height = block.height;
-        // Positions are validated non-negative Numbers. Their non-negative row bit patterns
-        // retain numeric sort order without narrowing rows to a machine integer.
-        let mut row_heights = BTreeMap::<u64, f64>::new();
+        let mut rows: Vec<(f64, f64, f64)> = try_vec(block.children.len())?;
         let mut height_column_pos = 0.0;
-        for &index in &children {
+        for &index in &block.children {
             let child = &records[index];
             let (_, row) = calculate_block_position(columns, height_column_pos)?;
-            row_heights
-                .entry(row.to_bits())
-                .and_modify(|height| *height = height.max(child.height))
-                .or_insert(child.height);
+            if let Some((previous, height, _)) = rows.last_mut()
+                && *previous == row
+            {
+                *height = height.max(child.height);
+            } else {
+                rows.push((row, child.height, 0.0));
+            }
             height_column_pos += filled_columns(child.width_in_columns, columns, height_column_pos);
         }
-        let mut row_offsets = BTreeMap::<u64, f64>::new();
         let mut offset = 0.0;
-        for (&row, &height) in &row_heights {
-            row_offsets.insert(row, offset);
-            offset += height + padding;
+        for (_, height, row_offset) in &mut rows {
+            *row_offset = offset;
+            offset += *height + padding;
         }
         let mut column_pos = 0.0;
         let row_start = if parent_x != 0.0 {
@@ -1127,47 +1193,31 @@ fn layout_blocks(root: usize, records: &mut [SizedBlock], padding: f64) -> Resul
             -padding
         };
         let mut starting_pos_x = row_start;
-        let mut row_pos = 0.0;
-        for &index in &children {
-            let child = &mut records[index];
+        let mut row_index = 0;
+        for child_index in 0..records[index].children.len() {
+            let child = records[index].children[child_index];
+            let child = &mut records[child];
             let (_, py) = calculate_block_position(columns, column_pos)?;
-            if py != row_pos {
-                row_pos = py;
+            if py != rows[row_index].0 {
+                row_index += 1;
                 starting_pos_x = row_start;
             }
             let half_width = child.width / 2.0;
             child.x = starting_pos_x + padding + half_width;
             starting_pos_x = child.x + half_width;
-            let row_offset = row_offsets.get(&py.to_bits()).copied().unwrap_or_default();
-            let row_height = row_heights
-                .get(&py.to_bits())
-                .copied()
-                .unwrap_or(child.height);
+            let (_, row_height, row_offset) = rows[row_index];
             child.y = parent_y - parent_height / 2.0 + row_offset + row_height / 2.0 + padding;
             column_pos += filled_columns(child.width_in_columns, columns, column_pos);
         }
-        stack.extend(children.into_iter().rev());
+        stack.extend(records[index].children.iter().rev().copied());
     }
     Ok(())
 }
 
-fn find_bounds(root: usize, records: &[SizedBlock], bounds: &mut Bounds) {
-    let mut stack = vec![root];
-    while let Some(index) = stack.pop() {
-        let block = &records[index];
-        if block.id != "root" {
-            bounds.min_x = bounds.min_x.min(block.x - block.width / 2.0);
-            bounds.min_y = bounds.min_y.min(block.y - block.height / 2.0);
-            bounds.max_x = bounds.max_x.max(block.x + block.width / 2.0);
-            bounds.max_y = bounds.max_y.max(block.y + block.height / 2.0);
-        }
-        stack.extend(block.children.iter().rev().copied());
-    }
-}
-
-fn visible_block_indices(root: usize, records: &[SizedBlock]) -> Vec<usize> {
-    let mut visible = Vec::new();
-    let mut stack = vec![root];
+fn visible_block_indices(root: usize, records: &[SizedBlock]) -> Result<Vec<usize>> {
+    let mut visible = try_vec(records.len())?;
+    let mut stack = try_vec(records.len())?;
+    stack.push(root);
     while let Some(index) = stack.pop() {
         let block = &records[index];
         if block.id != "root" && block.block_type != "space" {
@@ -1175,7 +1225,7 @@ fn visible_block_indices(root: usize, records: &[SizedBlock]) -> Vec<usize> {
         }
         stack.extend(block.children.iter().rev().copied());
     }
-    visible
+    Ok(visible)
 }
 
 /// Resolves the Block presentation and computes the grid and retained label terminals.
@@ -1232,6 +1282,11 @@ fn prepare_block_layout_with_spacing<const ELASTIC: bool>(
     BlockPreparedLabels,
     BlockTypographyThemePlan,
 )> {
+    work_meter.charge(model.blocks_flat.len())?;
+    let root = resolve_block_root(model).ok_or_else(|| Error::InvalidModel {
+        message: "missing block root composite".into(),
+    })?;
+    validate_block_columns::<ELASTIC>(root, &model.blocks_flat, work_meter)?;
     let mut typography_theme = match native {
         Some((theme, background)) => {
             BlockTypographyThemePlan::resolve_native(theme, background, config)
@@ -1241,8 +1296,9 @@ fn prepare_block_layout_with_spacing<const ELASTIC: bool>(
     if ELASTIC {
         typography_theme.padding = typography_theme.padding.max(0.0);
     }
-    typography_theme.prepare_class_definitions(&model.class_defs);
+    typography_theme.prepare_class_definitions(&model.class_defs, work_meter)?;
     let (layout, prepared_labels) = layout_block_diagram_typed_with_text_style::<ELASTIC>(
+        root,
         model,
         &typography_theme,
         measurer,
@@ -1254,6 +1310,7 @@ fn prepare_block_layout_with_spacing<const ELASTIC: bool>(
 }
 
 fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
+    root: usize,
     model: &merman_model::families::block::BlockDiagramRenderModel,
     typography: &BlockTypographyThemePlan,
     measurer: &dyn TextMeasurer,
@@ -1264,68 +1321,61 @@ fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
     let padding = typography.padding();
     let shape_settings = BlockShapeSettings::resolve(effective_config, typography.native());
     let html_labels = typography.css_binding().html_labels;
-    let root = model
-        .blocks_flat
-        .iter()
-        .position(|b| b.id == "root" && b.block_type == "composite")
-        .ok_or_else(|| Error::InvalidModel {
-            message: "missing block root composite".to_string(),
-        })?;
-
-    validate_block_columns::<ELASTIC>(root, &model.blocks_flat, work_meter)?;
-
-    let shape_sources = resolve_block_node_sources(model);
-    let prepared_labels = BlockPreparedLabels::prepare(
+    let mut prepared_labels = BlockPreparedLabels::prepare(
         model,
-        &shape_sources,
         html_labels,
         typography.text_style(),
         effective_config,
         work_meter,
     )?;
 
-    let mut records = model
-        .blocks_flat
-        .iter()
-        .map(|block| {
-            to_sized_block_shallow(
-                block,
-                padding,
-                shape_settings,
-                measurer,
-                prepared_labels.node_label(&block.id),
-                html_labels,
-            )
-        })
-        .collect::<Vec<_>>();
+    work_meter.charge(model.blocks_flat.len())?;
+    let mut records = try_vec(model.blocks_flat.len())?;
+    for (index, block) in model.blocks_flat.iter().enumerate() {
+        work_meter.charge(
+            block
+                .children
+                .len()
+                .saturating_add(block.styles.len())
+                .saturating_add(block.classes.len()),
+        )?;
+        let mut record = to_sized_block_shallow(
+            block,
+            padding,
+            shape_settings,
+            measurer,
+            prepared_labels.node_label(index),
+            html_labels,
+        )?;
+        if block.block_type != "composite" {
+            record.stroke_outset = typography
+                .authored_node_stroke_width(block)
+                .unwrap_or_default()
+                / 2.0;
+        }
+        records.push(record);
+    }
     if !ELASTIC {
-        set_block_sizes(root, &mut records, padding);
+        set_block_sizes(root, &mut records, padding)?;
         layout_blocks(root, &mut records, padding)?;
     }
 
-    let resolve_geometry = |node: &LayoutNode, span: Option<f64>| {
-        let source = shape_sources
-            .get(node.id.as_str())
-            .ok_or_else(|| Error::InvalidModel {
-                message: format!("missing Block shape source for node `{}`", node.id),
-            })?;
+    let resolve_geometry = |index: usize, node: &LayoutNode, span: Option<f64>| {
+        let source = &model.blocks_flat[index];
         BlockShapeGeometry::from_layout_node(
             node,
-            source.block_type,
-            source.directions,
+            &source.block_type,
+            &source.directions,
             padding,
-            span.unwrap_or(source.width_in_columns),
+            span.unwrap_or_else(|| source.width_in_columns.unwrap_or(1.0)),
             shape_settings,
         )
         .ok_or_else(|| Error::InvalidModel {
             message: format!("missing Block geometry for visible node `{}`", node.id),
         })
     };
-    let visible_indices = visible_block_indices(root, &records);
-    let visible_by_id: HashMap<&str, usize> = visible_indices
-        .iter()
-        .map(|&index| (model.blocks_flat[index].id.as_str(), index))
-        .collect();
+    let visible_indices = visible_block_indices(root, &records)?;
+    let visible_by_id = resolve_block_node_sources(model, &visible_indices, work_meter)?;
     let background_padding = if html_labels {
         0.0
     } else {
@@ -1354,42 +1404,42 @@ fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
             caption,
         })
     };
+    work_meter.charge(model.edges.len())?;
+    let mut measured_edges = try_vec(model.edges.len())?;
+    measured_edges.extend(model.edges.iter().enumerate().filter_map(measure_edge));
     #[cfg(feature = "layout-shoal")]
-    let measured_edges = if ELASTIC {
-        let mut measured = Vec::new();
-        for edge in model.edges.iter().enumerate() {
-            work_meter.charge(1)?;
-            measured.extend(measure_edge(edge));
-        }
+    let circle_diameters = if ELASTIC {
         elastic::place(
             root,
             &mut records,
             &model.edges,
-            &measured,
+            &measured_edges,
             elastic::Spacing::new(
                 padding,
                 edge_spacing,
                 shape_settings.native_radii,
                 typography,
             ),
-            |block| resolve_geometry(&block.layout_node(), Some(block.width_in_columns)),
+            |index, block| {
+                resolve_geometry(index, &block.layout_node()?, Some(block.width_in_columns))
+            },
             work_meter,
-        )?;
-        Some(measured)
+        )?
     } else {
-        None
+        Vec::new()
     };
-    let nodes: Vec<_> = visible_indices
-        .iter()
-        .map(|&index| records[index].layout_node())
-        .collect();
-    let shape_geometries = nodes
-        .iter()
-        .zip(visible_indices)
-        .map(|(node, index)| {
-            resolve_geometry(node, ELASTIC.then_some(records[index].width_in_columns))
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let mut nodes = try_vec(visible_indices.len())?;
+    let mut shape_geometries = try_vec(visible_indices.len())?;
+    for &index in &visible_indices {
+        let block = &records[index];
+        let node = block.layout_node()?;
+        let geometry = resolve_geometry(index, &node, ELASTIC.then_some(block.width_in_columns))?;
+        #[cfg(feature = "layout-shoal")]
+        let geometry = geometry
+            .with_minimum_circle_diameter(circle_diameters.get(index).copied().unwrap_or_default());
+        nodes.push(node);
+        shape_geometries.push(geometry);
+    }
 
     let mut bounds = Bounds {
         min_x: 0.0,
@@ -1397,7 +1447,18 @@ fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
         max_x: 0.0,
         max_y: 0.0,
     };
-    find_bounds(root, &records, &mut bounds);
+    let mut stack = try_vec(records.len())?;
+    stack.push(root);
+    while let Some(index) = stack.pop() {
+        let block = &records[index];
+        if index != root && block.id != "root" {
+            bounds.min_x = bounds.min_x.min(block.x - block.width / 2.0);
+            bounds.min_y = bounds.min_y.min(block.y - block.height / 2.0);
+            bounds.max_x = bounds.max_x.max(block.x + block.width / 2.0);
+            bounds.max_y = bounds.max_y.max(block.y + block.height / 2.0);
+        }
+        stack.extend(block.children.iter().rev().copied());
+    }
     let bounds = if nodes.is_empty() { None } else { Some(bounds) };
 
     let layout_edge = |edge: MeasuredBlockEdge| {
@@ -1420,49 +1481,47 @@ fn layout_block_diagram_typed_with_text_style<const ELASTIC: bool>(
             height,
         });
 
-        LayoutEdge {
-            id: e.id.clone(),
-            from: e.start.clone(),
-            to: e.end.clone(),
+        let mut points = try_vec(3)?;
+        points.extend([start, mid, end]);
+        Ok::<_, Error>(LayoutEdge {
+            id: try_string(&e.id)?,
+            from: try_string(&e.start)?,
+            to: try_string(&e.end)?,
             from_cluster: None,
             to_cluster: None,
-            points: vec![start, mid, end],
+            points,
             label,
             start_label_left: None,
             start_label_right: None,
             end_label_left: None,
             end_label_right: None,
-            start_marker: e.arrow_type_start.clone(),
-            end_marker: e.arrow_type_end.clone(),
+            start_marker: e.arrow_type_start.as_deref().map(try_string).transpose()?,
+            end_marker: e.arrow_type_end.as_deref().map(try_string).transpose()?,
             stroke_dasharray: None,
-        }
+        })
     };
-    let legacy_edges = || {
-        model
-            .edges
-            .iter()
-            .enumerate()
-            .filter_map(measure_edge)
-            .map(layout_edge)
-            .collect()
+    let mut edge_occurrences = try_vec(measured_edges.len())?;
+    let mut edges = try_vec(measured_edges.len())?;
+    for measured in measured_edges {
+        edge_occurrences.push(measured.occurrence);
+        edges.push(layout_edge(measured)?);
+    }
+    let layout = BlockDiagramLayout {
+        nodes,
+        edges,
+        node_records: visible_indices,
+        edge_occurrences,
+        shape_geometries,
+        bounds,
     };
-    #[cfg(feature = "layout-shoal")]
-    let edges = measured_edges.map_or_else(legacy_edges, |measured| {
-        measured.into_iter().map(layout_edge).collect()
-    });
-    #[cfg(not(feature = "layout-shoal"))]
-    let edges = legacy_edges();
-
+    prepared_labels.signature = Some(model::preparation_signature(
+        model,
+        &layout,
+        work_meter,
+        merman_model::OperationPhase::Layout,
+    )?);
     work_meter.checkpoint(merman_model::OperationPhase::Layout)?;
-    Ok((
-        BlockDiagramLayout {
-            nodes,
-            edges,
-            shape_geometries,
-            bounds,
-        },
-        prepared_labels,
-    ))
+    Ok((layout, prepared_labels))
 }
 
 #[cfg(test)]
@@ -1505,6 +1564,7 @@ mod tests {
             height,
             label_width: 0.0,
             label_height: 0.0,
+            stroke_outset: 0.0,
             x: 0.0,
             y: 0.0,
         }
@@ -1534,7 +1594,7 @@ mod tests {
         records[0].columns = 3.0;
         records[0].children = vec![1, 2];
         records[2].children = (3..10).collect();
-        super::set_block_sizes(0, &mut records, 8.0);
+        super::set_block_sizes(0, &mut records, 8.0).unwrap();
         assert_eq!(records[2].height, 48.0);
         assert!(
             records[2]
@@ -1639,18 +1699,22 @@ mod tests {
         ));
         let prepared = super::BlockPreparedLabels::prepare(
             model,
-            &super::resolve_block_node_sources(model),
             true,
             &default_style(16.0),
             &parsed.metadata().effective_config,
             &meter,
         )
         .expect("prepare node and edge HTML");
+        let node = model
+            .blocks_flat
+            .iter()
+            .position(|node| node.id == "A")
+            .unwrap();
         assert_eq!(
-            prepared.node_label("A").xhtml(),
+            prepared.node_label(node).xhtml(),
             prepared.edge_label(0).xhtml()
         );
-        assert!(prepared.node_label("A").xhtml().unwrap().contains("Alpha"));
+        assert!(prepared.node_label(node).xhtml().unwrap().contains("Alpha"));
         assert!(meter.prepared_text_retained_bytes() > 0);
         drop(prepared);
         assert_eq!(meter.prepared_text_retained_bytes(), 0);
@@ -1780,7 +1844,7 @@ mod tests {
         records[1].width_in_columns = large;
         records[2].width_in_columns = large;
         assert_eq!(super::block_grid_size(&records[0], &records), (2.0, large));
-        super::set_block_sizes(0, &mut records, 8.0);
+        super::set_block_sizes(0, &mut records, 8.0).unwrap();
         super::layout_blocks(0, &mut records, 8.0).unwrap();
         assert!(records.iter().all(|block| {
             [block.width, block.height, block.x, block.y]
@@ -1803,7 +1867,7 @@ mod tests {
             ];
             records[0].children = vec![1];
             records[1].width_in_columns = span;
-            super::set_block_sizes(0, &mut records, 8.0);
+            super::set_block_sizes(0, &mut records, 8.0).unwrap();
             assert_eq!(records[0].width, expected_width);
             assert_eq!(records[0].height, expected_height);
             super::layout_blocks(0, &mut records, 8.0).expect("the first position is finite");

@@ -10,10 +10,6 @@ use merman_model::presentation::PresentationConfig;
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::layout_backend::GraphLayoutBackend;
 use merman_render_graph::state;
-#[cfg(feature = "layout-shoal")]
-pub(super) use merman_render_graph::state::{
-    note_group_owner_id, state_hidden_prefixes, validate_state_parent_cycles,
-};
 
 type PreparedState = (
     StateDiagramLayout,

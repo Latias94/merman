@@ -1,3 +1,5 @@
+#[cfg(feature = "layout-shoal")]
+use super::bounds::include_xywh;
 use super::context::{ClassEmitCheckpoint, ClassRenderDetails};
 use super::groups::{
     ClassSplitEdgeGroupsRenderContext, ClassSplitEdgeGroupsRenderState,
@@ -50,6 +52,7 @@ pub(super) struct ClassNodesRenderState<'a, O: SvgOutput> {
 pub(super) struct ClassNodesRenderContext<'a> {
     pub(super) layout: &'a ClassDiagramLayout,
     pub(super) namespace_ids: &'a HashMap<&'a str, String>,
+    pub(super) element_ids: &'a HashMap<&'a str, String>,
     pub(super) prepared_labels: &'a crate::class::ClassPreparedLabels,
     pub(super) prepared_svg_titles: &'a FxHashMap<String, crate::class::ClassPreparedSvgTitle>,
     pub(super) class_nodes_by_id: &'a FxHashMap<&'a str, ClassSvgNode<'a>>,
@@ -69,12 +72,18 @@ pub(super) struct ClassNodesRenderContext<'a> {
     pub(super) content_tx: f64,
     pub(super) content_ty: f64,
     pub(super) uses_canonical_routes: bool,
+    #[cfg(feature = "layout-shoal")]
+    pub(super) fit_width: bool,
     pub(super) rough_backing: bool,
     pub(super) timing: RenderTiming,
     pub(super) emit: ClassEmitCheckpoint<'a>,
 }
 
 impl<'a> ClassNodesRenderContext<'a> {
+    fn element_dom_id<'id>(&'id self, suffix: &'id str) -> &'id str {
+        self.element_ids.get(suffix).map_or(suffix, String::as_str)
+    }
+
     fn relation_ink(&self) -> Result<Option<ClassRelationInk<'a>>> {
         if self.layout.clusters.is_empty()
             || !(self.uses_canonical_routes || self.settings.native_style.is_some())
@@ -354,13 +363,13 @@ pub(super) fn render_class_flat_adapter_dom<O: SvgOutput>(
 
     // Mermaid 12 paints clusters before paths so namespace fills cannot cover relations.
     let mut relation_ink = ctx.relation_ink()?;
-    let clusters = &ctx.layout.clusters;
-    let paint_clusters = (0..clusters.len()).map(|index| {
+    #[cfg_attr(not(feature = "layout-layered"), allow(clippy::unused_enumerate_index))]
+    let paint_clusters = root.cluster_ids.iter().enumerate().map(|(_index, id)| {
         #[cfg(feature = "layout-layered")]
-        let index = edge_ctx
-            .layered
-            .map_or(index, |layered| layered.cluster_order[index]);
-        &clusters[index]
+        if let Some(layered) = edge_ctx.layered {
+            return &ctx.layout.clusters[layered.cluster_order[_index]];
+        }
+        clusters_by_id[id.as_str()]
     });
     detail.clusters += render_class_namespace_cluster_group(
         out,
@@ -385,7 +394,7 @@ pub(super) fn render_class_flat_adapter_dom<O: SvgOutput>(
         relation_ink.as_mut(),
     )?;
 
-    let edge_label_centers = render_class_split_edge_paths(
+    let path_emission = render_class_split_edge_paths(
         out,
         content_bounds,
         detail,
@@ -401,7 +410,7 @@ pub(super) fn render_class_flat_adapter_dom<O: SvgOutput>(
         edge_ctx,
         0.0,
         0.0,
-        &edge_label_centers,
+        &path_emission,
     )?;
 
     out.push_str(r#"<g class="nodes">"#);
@@ -434,6 +443,7 @@ pub(super) fn render_class_flat_adapter_dom<O: SvgOutput>(
             content_bounds,
             &ctx.layout.nodes,
             &super::groups::local_edge_context(edge_ctx, 0.0, 0.0),
+            path_emission.grid_occupied_ids,
         )?;
     }
     out.push_str("</g>");
@@ -735,6 +745,22 @@ fn render_class_node_id<O: SvgOutput>(
         node_bounds_ty,
     };
 
+    #[cfg(feature = "layout-shoal")]
+    if ctx.fit_width {
+        let default_width = settings
+            .native_style
+            .as_ref()
+            .map_or(1.3, |style| style.width.parse().unwrap_or(1.3));
+        let outset = ctx.node_visual_plan.node_stroke_outset(id, default_width);
+        include_xywh(
+            content_bounds,
+            node_bounds_tx - n.width / 2.0 - outset,
+            node_bounds_ty - n.height / 2.0 - outset,
+            n.width + 2.0 * outset,
+            n.height + 2.0 * outset,
+        );
+    }
+
     if let Some(note) = ctx.note_by_id.get(n.id.as_str()).copied() {
         let use_html_labels = settings.diagram_use_html_labels
             || merman_render_core::math::contains_delimited_math(&note.text);
@@ -748,6 +774,7 @@ fn render_class_node_id<O: SvgOutput>(
             position,
             &ClassNoteRenderContext {
                 diagram_id: ctx.diagram_id,
+                dom_id: ctx.element_dom_id(note.id),
                 measurer: ctx.measurer,
                 text_style: settings.text_style(),
                 line_height: settings.line_height,
@@ -791,6 +818,7 @@ fn render_class_node_id<O: SvgOutput>(
             position,
             &ClassInterfaceRenderContext {
                 diagram_id: ctx.diagram_id,
+                dom_id: ctx.element_dom_id(iface.id),
                 measurer: ctx.measurer,
                 text_style: settings.text_style(),
                 use_html_labels: settings.diagram_use_html_labels || prepared_math.is_some(),
@@ -872,6 +900,7 @@ fn render_class_node_id<O: SvgOutput>(
         position,
         &ClassNodeShellContext {
             diagram_id: ctx.diagram_id,
+            dom_id: ctx.element_dom_id(node.dom_id),
             emit: ctx.emit,
             look: settings.look.as_str(),
             security_level_loose: settings.security_level_loose,

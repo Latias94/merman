@@ -12,7 +12,7 @@ use crate::model::{
 };
 use crate::{LayoutAdaptation, LayoutExecution, Result};
 use merman_model::presentation::PresentationConfig;
-use merman_render_graph::class::ClassNamespaceLayoutIds;
+use merman_render_graph::class::{ClassNamespaceLayoutIds, ClassNodeVisualPlan};
 use merman_theme_contract::v2::EdgeStyle;
 
 mod ports;
@@ -23,6 +23,7 @@ pub(crate) fn layout(
     config: &PresentationConfig,
     execution: &LayoutExecution<'_>,
     render: &ClassRenderConfig,
+    visual: &ClassNodeVisualPlan,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<(ClassDiagramLayout, ClassPreparedLabels, CanonicalRoutes)> {
     let settings = render.layout_settings();
@@ -38,83 +39,113 @@ pub(crate) fn layout(
         theme.map(|theme| theme.form.edge_style),
         work,
     )?;
+    let rough = crate::config::config_diagram_look(config).is_hand_drawn()
+        || theme.is_some_and(|theme| theme.form.edge_style == EdgeStyle::Sketch);
+    let shaft_outset = render.relation_stroke_width() / 2.0 + if rough { 0.75 } else { 0.0 };
+    work.charge_adapter(measured.graph.edges.len())?;
+    let edge_shaft_widths = work.try_filled(measured.graph.edges.len(), 2.0 * shaft_outset)?;
+    let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
+    let mut node_outsets = Vec::new();
+    if fit_width {
+        node_outsets = work.try_vec_with_capacity(measured.node_ids.len())?;
+        let default_width = theme.map_or(1.3, |theme| theme.form.stroke_width);
+        for &id in &measured.node_ids {
+            work.charge_adapter(id.len())?;
+            node_outsets.push([visual.node_stroke_outset(id, default_width); 2]);
+        }
+    }
+    let viewport_x_outset = render.viewport_padding() + execution.canvas_padding();
     let solve = |measured: &ShoalMeasurement<'_>,
                  edge_ports: &[ports::PortHints],
                  locked_direction: Option<Direction>,
+                 scratch: &mut merman_layout_shoal::LayoutScratch,
                  work: &mut OperationLayoutWorkControl| {
-        placement::solve(
+        placement::solve_with_scratch(
             &measured.graph,
             measured.node_ids.iter().copied(),
             measured.group_ids.iter().copied(),
             Some(execution),
             placement::Constraints {
                 edge_ports,
+                edge_shaft_widths: &edge_shaft_widths,
                 adaptive_centered_titles: true,
+                allow_turn: true,
+                viewport_x_outset,
+                fit_width_node_outsets: &node_outsets,
                 locked_direction,
                 ..Default::default()
             },
+            scratch,
             work,
         )
     };
-    let rough = crate::config::config_diagram_look(config).is_hand_drawn()
-        || theme.is_some_and(|theme| theme.form.edge_style == EdgeStyle::Sketch);
-    let shaft_outset = theme.map_or(0.5, |theme| theme.form.connector_width / 2.0)
-        + if rough { 0.75 } else { 0.0 };
     let presized = ports::reserve_dense_terminal_faces(&mut measured, shaft_outset, work)?;
     let has_presized_faces = !presized.is_empty();
-    let mut refine_ports = true;
-    let (mut solved, mut placement) = match solve(&measured, &[], None, work) {
-        Err(crate::Error::InvalidModel { .. }) if has_presized_faces => {
-            // Presizing may close a compound corridor. Use the second solve for the
-            // original geometry and seat its labels without another port trial.
-            presized.restore(&mut measured, work)?;
-            refine_ports = false;
-            solve(&measured, &[], None, work)?
-        }
-        result => result?,
-    };
-    let mut seated = false;
-    if refine_ports {
-        let mut edge_ports =
-            ports::parallel_ports(&measured.graph, &measured.profiles, &solved, work)?;
-        let seats = if has_presized_faces && edge_ports.is_empty() {
-            Some(terminals::seat(
-                &measured.graph,
-                &mut solved,
-                shaft_outset,
-                true,
-                work,
-            )?)
-        } else {
-            None
-        };
-        seated = seats.is_some();
-        let mut resized = ports::ResizedFaces::default();
-        ports::reserve_terminal_faces(
-            &mut measured,
-            &solved,
-            shaft_outset,
-            seats.as_deref(),
-            &mut edge_ports,
-            &mut resized,
-            work,
-        )?;
-        if !edge_ports.is_empty() {
-            let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
-            let locked = fit_width.then_some(solved.direction);
-            match solve(&measured, &edge_ports, locked, work) {
-                Ok(result) => {
-                    (solved, placement) = result;
-                    seated = false;
+    let ((mut solved, seated), placement) = placement::with_scratch(
+        Some(execution),
+        measured.graph.groups.len(),
+        placement::ScratchMode::Refine,
+        |scratch| {
+            let mut refine_ports = true;
+            let (mut solved, mut placement) = match solve(&measured, &[], None, scratch, work) {
+                Err(crate::Error::InvalidModel { .. }) if has_presized_faces => {
+                    // Presizing may close a compound corridor. Use the second solve for the
+                    // original geometry and seat its labels without another port trial.
+                    presized.restore(&mut measured, work)?;
+                    refine_ports = false;
+                    solve(&measured, &[], None, scratch, work)?
                 }
-                Err(crate::Error::InvalidModel { .. }) => {
-                    // The accepted route still uses the measurements from the first solve.
-                    resized.restore(&mut measured, work)?;
+                result => result?,
+            };
+            let mut seated = false;
+            if refine_ports {
+                let mut edge_ports = ports::parallel_ports(
+                    &measured.graph,
+                    &measured.profiles,
+                    &solved,
+                    shaft_outset,
+                    work,
+                )?;
+                let seats = if has_presized_faces && edge_ports.is_empty() {
+                    Some(terminals::seat(
+                        &measured.graph,
+                        &mut solved,
+                        shaft_outset,
+                        true,
+                        work,
+                    )?)
+                } else {
+                    None
+                };
+                seated = seats.is_some();
+                let mut resized = ports::ResizedFaces::default();
+                ports::reserve_terminal_faces(
+                    &mut measured,
+                    &solved,
+                    shaft_outset,
+                    seats.as_deref(),
+                    &mut edge_ports,
+                    &mut resized,
+                    work,
+                )?;
+                if !edge_ports.is_empty() {
+                    let locked = fit_width.then_some(solved.direction);
+                    match solve(&measured, &edge_ports, locked, scratch, work) {
+                        Ok(result) => {
+                            (solved, placement) = result;
+                            seated = false;
+                        }
+                        Err(crate::Error::InvalidModel { .. }) => {
+                            // The accepted route still uses the measurements from the first solve.
+                            resized.restore(&mut measured, work)?;
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
-                Err(error) => return Err(error),
             }
-        }
-    }
+            Ok(((solved, seated), placement))
+        },
+    )?;
     if !seated {
         terminals::seat(&measured.graph, &mut solved, shaft_outset, false, work)?;
     }
@@ -169,7 +200,13 @@ pub(crate) fn layout(
             title_margin_top: title_label.y - title_label.height / 2.0 - group.rect.y,
             title_margin_bottom: settings.title_margin_bottom,
             title_label,
-            effective_dir: measured.direction_name.clone(),
+            effective_dir: match group.direction {
+                Direction::Down => "TB",
+                Direction::Up => "BT",
+                Direction::Right => "LR",
+                Direction::Left => "RL",
+            }
+            .into(),
             requested_dir: None,
             padding: settings.namespace_padding,
         });
@@ -213,12 +250,17 @@ pub(crate) fn layout(
             .map(|node| ClassRenderItem::Node(node.id.clone())),
     );
     let mut roots = work.try_vec_with_capacity(1)?;
-    roots.push(ClassRenderRoot {
+    let mut root = ClassRenderRoot {
         namespace_id: None,
         cluster_ids,
         edge_ids,
         items,
-    });
+    };
+    root.order_namespace_backgrounds(
+        |index| graph.groups[index].parent.map(|parent| parent as usize),
+        Some(work),
+    )?;
+    roots.push(root);
     let render_tree = ClassRenderTree {
         roots,
         top: ClassRenderRootId(0),
@@ -257,6 +299,40 @@ mod tests {
             .unwrap()
             .unwrap()
             .into_presentation()
+    }
+
+    #[test]
+    fn class_shoal_turns_a_wide_lr_chain_below_the_fit_width_breakpoint() {
+        let parsed = parse(
+            "---\nconfig: {layout: shoal, look: classic}\n---\nclassDiagram\n  direction LR\n  \
+             OrderService --> PaymentGateway\n  PaymentGateway --> InventoryService\n  \
+             InventoryService --> NotificationClient\n  NotificationClient --> AccountingLedger",
+        );
+        let layout = |width| {
+            let options = LayoutOptions::headless_svg_defaults()
+                .with_adaptation(LayoutAdaptation::FitWidth)
+                .with_container_size(width, 600.0);
+            let session = RenderEnvironment::deterministic().begin_session().unwrap();
+            let prepared = crate::family::prepare(&parsed, &options, session).unwrap();
+            let geometry = prepared.layout_geometry_json().unwrap();
+            let nodes = geometry["layout"]["ClassDiagramV2"]["nodes"]
+                .as_array()
+                .unwrap();
+            let center = |id| {
+                let node = nodes.iter().find(|node| node["id"] == id).unwrap();
+                (node["x"].as_f64().unwrap(), node["y"].as_f64().unwrap())
+            };
+            (
+                center("OrderService"),
+                center("AccountingLedger"),
+                prepared.layout_adaptation().unwrap(),
+            )
+        };
+        let ((x1, y1), (x2, y2), _) = layout(900.0);
+        assert!(x2 - x1 > (y2 - y1).abs());
+        let ((x1, y1), (x2, y2), observation) = layout(320.0);
+        assert!(y2 - y1 > (x2 - x1).abs());
+        assert!(!observation.overflowed(), "{observation:?}");
     }
 
     #[test]

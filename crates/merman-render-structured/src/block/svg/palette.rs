@@ -14,9 +14,15 @@ pub(super) fn write_palette_css(
         options.checkpoint_emit()?;
         let _ = write!(
             out,
-            r#"#{id} [data-look="{look}"][data-color-id="color-{index}"].node rect.composite{{stroke:{};"#,
-            border
+            r#"#{id} [data-look="{look}"][data-color-id="color-{index}"].node rect.composite"#,
         );
+        if options.shoal && binding.is_hand_drawn() {
+            let _ = write!(
+                out,
+                r#",#{id} [data-look="{look}"][data-color-id="color-{index}"].node path.composite"#,
+            );
+        }
+        let _ = write!(out, "{{stroke:{border};");
         if let Some(background) = background {
             let _ = write!(out, "fill:{background};");
         }

@@ -1,6 +1,7 @@
 //! Solve each container in its own drawing coordinates and join its routes at shared border ports.
 
 mod assemble;
+mod clearance;
 mod crossings;
 mod hierarchy;
 mod lanes;
@@ -31,7 +32,7 @@ pub(super) const GROUP_PORT_OUTSIDE_FACE: LayoutError =
 pub(super) struct LeafOrders {
     pub(super) slots: Vec<Option<LevelOrder>>,
     pub(super) flat: Vec<Option<FlatOrder>>,
-    pub(super) shared_work: usize,
+    pub(super) shared_work: u64,
 }
 
 impl LeafOrders {
@@ -177,6 +178,7 @@ impl Frames {
                 && let Some(packing) = ctx.graph.groups.get(id).and_then(|group| group.packing)
             {
                 options.packing = packing;
+                options.packing_override = None;
             }
             options.caps.max_dummies = remaining;
             options.inline_labels = false;
@@ -208,7 +210,7 @@ impl Frames {
             let frame = memo.arena.get(frame);
             editor_choice |= frame.editor_choice;
             remaining = remaining
-                .checked_sub(frame.stats.dummy_nodes)
+                .checked_sub(frame.stats.dummy_nodes as usize)
                 .ok_or(WorkError::ArithmeticOverflow)?;
         }
         if !changed {
@@ -482,9 +484,9 @@ fn forward_hints(
             if member.incoming != first.incoming
                 || member.targets.is_some() != first.targets.is_some()
                 || spec.effective_cross_key().is_some()
-                || spec.boundary.is_some()
-                || spec.pin != 0
-                || spec.group_proxy
+                || spec.solver.boundary.is_some()
+                || spec.solver.pin != 0
+                || spec.solver.group_proxy
             {
                 return Ok(None);
             }
@@ -639,7 +641,10 @@ fn compute_flat_order(
         let mut node = NodeSpec {
             parent: None,
             order_hint: orig.order_hint_in(graph.direction),
-            cross_only_order_hint: true,
+            solver: crate::SolverNodeMeta {
+                cross_only_order_hint: true,
+                ..orig.solver
+            },
             position_hint: None,
             ..orig
         };
@@ -879,7 +884,7 @@ fn port_turn_hints(
                 };
                 let (s_idx, stitch) = (by_border[pos], stitches[by_border[pos]]);
                 let pts = &output.edges[rec.edge].points;
-                let Some(&sp) = pts.get(stitch.point) else {
+                let Some(&sp) = pts.get(stitch.point as usize) else {
                     return Err(LayoutError::Precision("missing compound port seam"));
                 };
                 let cross_of = |p: crate::RoutePoint| {
@@ -900,7 +905,7 @@ fn port_turn_hints(
                         .checked_add_signed(step)
                         .and_then(|i| stitches.get(i))
                         .filter(|p| p.edge == stitch.edge)
-                        .map_or(term, |p| p.point);
+                        .map_or(term, |p| p.point as usize);
                     cross_of(pts[peer])
                 } else {
                     let step = if rec.outgoing { 1_isize } else { -1_isize };
@@ -1104,7 +1109,7 @@ impl InitialOrder {
 pub(super) struct WidthProof {
     pub(super) bound: f64,
     order: InitialOrder,
-    solve_work: usize,
+    solve_work: u64,
 }
 
 impl WidthProof {
@@ -1132,7 +1137,7 @@ pub(super) struct Prepared {
     state: PreparedState,
     frames: Frames,
     order: InitialOrder,
-    solve_work: usize,
+    solve_work: u64,
 }
 
 /// Sound minimum extra horizontal width contributed by root return edges that strictly span
@@ -1373,7 +1378,7 @@ impl Prepared {
         topology: &Topology,
         expanded: &mut Expanded,
         mut order: InitialOrder,
-        (prior_work, include_shared): (usize, bool),
+        (prior_work, include_shared): (u64, bool),
         work: &mut Work<'_>,
     ) -> LayoutResult<Self> {
         let started = work.completed();
@@ -1386,8 +1391,8 @@ impl Prepared {
         } else {
             &proxy
         };
-        let scoring = (options.routing == RoutingStyle::Orthogonal && options.global_orthogonal)
-            .then_some((u64::MAX, f64::INFINITY));
+        let scoring =
+            (options.routing == RoutingStyle::Orthogonal).then_some((u64::MAX, f64::INFINITY));
         let state = match frames.draw(first, expanded, scoring, work) {
             Err(LayoutError::Unroutable(_)) if order.independent_first => {
                 order.independent_first = false;
@@ -1399,9 +1404,9 @@ impl Prepared {
         }
         .expect("initial solve creates its root frame");
         work.finish()?;
-        let mut solve_work = prior_work + work.completed() - started;
+        let mut solve_work = prior_work.saturating_add(work.completed() - started);
         if include_shared {
-            solve_work += topology.leaf_orders.borrow().shared_work;
+            solve_work = solve_work.saturating_add(topology.leaf_orders.borrow().shared_work);
         }
         Ok(Self {
             state,
@@ -1485,7 +1490,7 @@ impl Prepared {
     ) -> LayoutResult<Solved> {
         let width_limit = match options.width_policy {
             WidthPolicy::Natural => f64::INFINITY,
-            WidthPolicy::FitWidth { max_width, .. } => max_width,
+            WidthPolicy::FitWidth(crate::FitWidthOptions { max_width, .. }) => max_width,
         };
         let Self {
             state,
@@ -1636,6 +1641,14 @@ impl Prepared {
                 Err(error) => return Err(error),
             }
         }
+        // Only the selected drawing needs the cross-level and settled lane proofs.
+        clearance::certify_assembled(
+            graph,
+            &mut drawing.output,
+            options,
+            topology.hierarchy.lanes.as_ref(),
+            work,
+        )?;
         work.editor_choice |= drawing.editor_choice;
         Ok(Solved {
             output: drawing.output,

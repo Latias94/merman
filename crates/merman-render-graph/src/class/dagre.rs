@@ -63,7 +63,7 @@ pub fn layout(
     let title_margin_bottom = settings.title_margin_bottom;
     let mut terminal_metrics = Vec::new();
     let projected = project_layout_graph(graph, &mut terminal_metrics, work_control)?;
-    let mut prepared = prepare_graph(Box::new(projected))?;
+    let mut prepared = prepare_graph(Box::new(projected), work_control)?;
     let mut render_roots = Vec::new();
     let (mut fragments, _) = layout_prepared(
         &mut prepared,
@@ -566,7 +566,10 @@ fn class_nodes_in_hierarchy_order(graph: &ClassLayoutGraph) -> Vec<&str> {
     ordered
 }
 
-fn prepare_graph(graph: Box<ClassLayoutGraph>) -> Result<PreparedGraphArena> {
+fn prepare_graph(
+    graph: Box<ClassLayoutGraph>,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<PreparedGraphArena> {
     // Mermaid's default Class renderer uses the shared Dagre rendering-util path. Its
     // graphlib pre-pass extracts clusters *without* external connections into their own subgraphs,
     // toggles their rankdir (TB <-> LR), and renders them recursively to obtain concrete cluster
@@ -597,20 +600,34 @@ fn prepare_graph(graph: Box<ClassLayoutGraph>) -> Result<PreparedGraphArena> {
     fn frame_for(
         graph: Box<ClassLayoutGraph>,
         injected_cluster_root_id: Option<String>,
-    ) -> PrepareFrame {
-        let candidates = class_cluster_candidates(&graph);
-        PrepareFrame {
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<PrepareFrame> {
+        work.charge_adapter(graph.node_count())?;
+        let candidates = if graph
+            .nodes()
+            .any(|id| graph.children_iter(id).next().is_some())
+        {
+            let levels = graph.node_count().max(1).ilog2() as usize + 1;
+            work.charge_adapter(work.checked_mul(
+                work.checked_add(graph.node_count(), graph.edge_count())?,
+                levels,
+            )?)?;
+            class_cluster_candidates(&graph)
+        } else {
+            Vec::new()
+        };
+        Ok(PrepareFrame {
             graph,
             candidates,
             next_candidate: 0,
             extracted: BTreeMap::new(),
             injected_cluster_root_id,
             pending: None,
-        }
+        })
     }
 
     let mut graphs: Vec<PreparedGraph> = Vec::new();
-    let mut stack = vec![frame_for(graph, None)];
+    let mut stack = vec![frame_for(graph, None, work)?];
     let mut completed_child = None;
     loop {
         if let Some(child_id) = completed_child.take() {
@@ -645,15 +662,17 @@ fn prepare_graph(graph: Box<ClassLayoutGraph>) -> Result<PreparedGraphArena> {
         };
         let mut child_frame = None;
         while let Some(cluster_id) = frame.candidates.get(frame.next_candidate).cloned() {
+            work.charge_adapter(1)?;
             frame.next_candidate += 1;
-            if frame.graph.children(&cluster_id).is_empty() {
+            if frame.graph.child_count(&cluster_id) == 0 {
                 continue;
             }
 
             let parent_dir = frame.graph.graph().rankdir;
             let nodesep = frame.graph.graph().nodesep;
             let ranksep = frame.graph.graph().ranksep;
-            let (mut subgraph, moved_ids) = extract_cluster_graph(&cluster_id, &mut frame.graph)?;
+            let (mut subgraph, moved_ids) =
+                extract_cluster_graph(&cluster_id, &mut frame.graph, work)?;
             let child_label = subgraph.graph_mut();
             child_label.rankdir = if parent_dir == RankDir::TB {
                 RankDir::LR
@@ -668,7 +687,7 @@ fn prepare_graph(graph: Box<ClassLayoutGraph>) -> Result<PreparedGraphArena> {
                 id: cluster_id.clone(),
                 moved_ids,
             });
-            child_frame = Some(frame_for(subgraph, Some(cluster_id)));
+            child_frame = Some(frame_for(subgraph, Some(cluster_id), work)?);
             break;
         }
 
@@ -691,8 +710,9 @@ fn prepare_graph(graph: Box<ClassLayoutGraph>) -> Result<PreparedGraphArena> {
 fn extract_cluster_graph(
     cluster_id: &str,
     graph: &mut ClassLayoutGraph,
+    work: &mut OperationLayoutWorkControl,
 ) -> Result<ExtractedClusterGraph> {
-    if graph.children(cluster_id).is_empty() {
+    if graph.child_count(cluster_id) == 0 {
         return Err(Error::InvalidModel {
             message: format!("cluster has no children: {cluster_id}"),
         });
@@ -700,6 +720,13 @@ fn extract_cluster_graph(
 
     let mut descendants: Vec<String> = Vec::new();
     extract_cluster_copy_order(graph, cluster_id, cluster_id, &mut descendants);
+
+    let edge_slots = graph.edge_slot_count();
+    let batch_removal_work = work.checked_add(
+        work.checked_add(descendants.len(), graph.node_slot_count())?,
+        edge_slots,
+    )?;
+    work.charge_adapter(work.checked_add(edge_slots, batch_removal_work)?)?;
 
     let moved_set: HashSet<String> = descendants.iter().cloned().collect();
 
@@ -719,14 +746,16 @@ fn extract_cluster_graph(
         sub.set_node(id.clone(), label);
     }
 
-    for key in graph.edge_keys() {
-        if moved_set.contains(&key.v)
-            && moved_set.contains(&key.w)
-            && let Some(label) = graph.edge_by_key(&key).cloned()
-        {
-            sub.set_edge_named(key.v.clone(), key.w.clone(), key.name.clone(), Some(label));
+    graph.for_each_edge(|key, label| {
+        if moved_set.contains(&key.v) && moved_set.contains(&key.w) {
+            sub.set_edge_named(
+                key.v.as_str(),
+                key.w.as_str(),
+                key.name.as_deref(),
+                Some(label.clone()),
+            );
         }
-    }
+    });
 
     for id in &descendants {
         let Some(parent) = graph.parent(id) else {
@@ -737,9 +766,7 @@ fn extract_cluster_graph(
         }
     }
 
-    for id in &descendants {
-        let _ = graph.remove_node(id);
-    }
+    graph.remove_nodes(descendants.iter().map(String::as_str));
 
     Ok((sub, moved_set))
 }

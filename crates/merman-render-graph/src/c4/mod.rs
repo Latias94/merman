@@ -16,11 +16,13 @@ use std::borrow::Cow;
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
+mod boundary_tree;
 mod config;
 mod geometry;
 mod native_theme;
 mod theme;
 
+pub use boundary_tree::C4BoundaryTree;
 use config::{C4_DEFAULT_FONT_FAMILY, C4_ELEMENT_TYPES};
 pub use config::{C4ConfigView, C4LayoutSettings, C4Look};
 pub use geometry::{

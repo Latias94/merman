@@ -4,9 +4,10 @@ use merman_model::families::state::{
     StateDiagramRenderEdge, StateDiagramRenderModel, StateDiagramRenderNode, StateRecord,
 };
 use merman_model::presentation::PresentationConfig;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
+use merman_render_core::Result;
 use merman_render_core::layout_backend::GraphLayoutBackend;
 use merman_render_core::mermaid_style::{
     CssFontSizeContext, ParsedStyleDeclaration, is_label_style_key, is_safe_css_font_family_value,
@@ -17,7 +18,10 @@ use merman_render_core::resources::{OperationWorkError, OperationWorkMeter};
 use merman_render_core::text::{FontStyle, TextMeasurer, TextMetrics, TextStyle, WrapMode};
 use merman_theme_contract::v2::{Color, FamilyTheme};
 
-use super::{StateCompatibilityPlan, StateNodeKind};
+use super::{
+    StateCompatibilityPlan, StateContainment, StateNodeKind,
+    containment::{allocation_failed, buffer},
+};
 
 /// One source-resolved font decision shared by State measurement and SVG emission.
 #[derive(Debug, Clone)]
@@ -313,7 +317,7 @@ impl StateSvgPrefixTrie {
         &mut self,
         prefix: &str,
         meter: &OperationWorkMeter,
-    ) -> Result<(), OperationWorkError> {
+    ) -> std::result::Result<(), OperationWorkError> {
         meter.charge_emit_work(prefix.len())?;
         let mut node = 0;
         for (index, &byte) in prefix.as_bytes().iter().enumerate() {
@@ -369,9 +373,10 @@ pub struct StateStylePlan {
     title_text_style: TextStyle,
     title_style_attr: String,
     classes: Arc<IndexMap<String, StateClassStylePlan>>,
-    nodes: Arc<BTreeMap<String, StateNodeStylePlan>>,
+    nodes: Arc<HashMap<String, Arc<StateNodeStylePlan>>>,
+    containment: Option<Arc<StateContainment>>,
     uses_dagre: bool,
-    svg_visibility: OnceLock<Result<StateSvgVisibility, OperationWorkError>>,
+    svg_visibility: OnceLock<std::result::Result<StateSvgVisibility, OperationWorkError>>,
 }
 
 impl StateStylePlan {
@@ -390,7 +395,10 @@ impl StateStylePlan {
                 GraphLayoutBackend::Native
             },
             None,
+            None,
+            None,
         )
+        .expect("allocate State styles")
     }
 
     pub fn resolve(
@@ -410,7 +418,9 @@ impl StateStylePlan {
             },
             native,
             background,
+            None,
         )
+        .expect("allocate State styles")
     }
 
     pub(super) fn resolve_for_layout(
@@ -419,7 +429,8 @@ impl StateStylePlan {
         backend: GraphLayoutBackend,
         native: Option<&FamilyTheme>,
         background: Option<Color>,
-    ) -> Self {
+        work: Option<&OperationWorkMeter>,
+    ) -> Result<Self> {
         let compatibility = match native {
             Some(native) => StateCompatibilityPlan::from_native(native, config, background),
             None => StateCompatibilityPlan::from_config(config),
@@ -439,11 +450,22 @@ impl StateStylePlan {
                     .unwrap_or(merman_theme_contract::v2::Color::TRANSPARENT)
             })
         };
-        Self {
+        let containment = work
+            .map(|meter| {
+                StateContainment::build(
+                    model,
+                    backend == GraphLayoutBackend::Shoal,
+                    meter,
+                    OperationPhase::Layout,
+                )
+                .map(Arc::new)
+            })
+            .transpose()?;
+        Ok(Self {
             #[cfg(feature = "layout-shoal")]
             transition_canvas,
-            ..Self::prepare(model, compatibility, backend, native)
-        }
+            ..Self::prepare(model, compatibility, backend, native, containment, work)?
+        })
     }
 
     fn prepare(
@@ -451,7 +473,15 @@ impl StateStylePlan {
         compatibility: StateCompatibilityPlan,
         backend: GraphLayoutBackend,
         native: Option<&FamilyTheme>,
-    ) -> Self {
+        containment: Option<Arc<StateContainment>>,
+        work: Option<&OperationWorkMeter>,
+    ) -> Result<Self> {
+        let charge = |units| {
+            if let Some(work) = work {
+                work.charge(units)?;
+            }
+            Ok(())
+        };
         let base = TextStyle {
             font_family: Some(compatibility.font_family_css.clone()),
             font_size: merman_render_core::number_format::canonicalize_number(
@@ -483,37 +513,116 @@ impl StateStylePlan {
                 theme.roles.text_title
             )
         });
-        let parse_declarations = |raw: &[String]| {
-            raw.iter()
-                .filter_map(|css| parse_style_declaration(css))
-                .map(|declaration| StateCssDeclaration::from_source(&declaration))
-                .collect()
-        };
-        let classes = model
-            .style_classes
-            .iter()
-            .map(|(key, class)| {
-                (
-                    key.clone(),
-                    StateClassStylePlan {
-                        id: class.id.clone(),
-                        styles: parse_declarations(&class.styles),
-                        text_styles: parse_declarations(&class.text_styles),
-                    },
-                )
-            })
-            .collect();
-        let nodes = model
-            .nodes
-            .iter()
-            .enumerate()
-            .map(|(ordinal, node)| {
-                let plan =
-                    prepare_node(node, model, &base, &compatibility, native, backend, ordinal);
-                (node.id.clone(), plan)
-            })
-            .collect();
-        Self {
+        fn parse_declarations<'a>(
+            raw: &'a [String],
+            charge: impl Fn(usize) -> Result<()>,
+        ) -> Result<(Vec<ParsedStyleDeclaration<'a>>, Vec<StateCssDeclaration>)> {
+            charge(raw.len())?;
+            let mut parsed = buffer(raw.len())?;
+            let mut emitted = buffer(raw.len())?;
+            for css in raw {
+                charge(css.len().max(1))?;
+                if let Some(declaration) = parse_style_declaration(css) {
+                    emitted.push(StateCssDeclaration::from_source(&declaration));
+                    parsed.push(declaration);
+                }
+            }
+            Ok((parsed, emitted))
+        }
+        let mut classes = IndexMap::new();
+        classes
+            .try_reserve(model.style_classes.len())
+            .map_err(|_| allocation_failed())?;
+        let mut parsed = buffer(model.style_classes.len())?;
+        for (key, class) in &model.style_classes {
+            charge(key.len().max(1))?;
+            charge(class.id.len())?;
+            let (parsed_styles, styles) = parse_declarations(&class.styles, charge)?;
+            let (parsed_text, text_styles) = parse_declarations(&class.text_styles, charge)?;
+            parsed.push(ParsedStateClass {
+                styles: parsed_styles,
+                text_styles: parsed_text,
+            });
+            classes.insert(
+                key.clone(),
+                StateClassStylePlan {
+                    id: class.id.clone(),
+                    styles,
+                    text_styles,
+                },
+            );
+        }
+        let structural = model.style_classes.get_index_of("node");
+        let ordinal_palette = native.is_some_and(|theme| theme.node_ordinal_palette);
+        let mut matched = Vec::new();
+        let mut plain_rect: Option<Arc<StateNodeStylePlan>> = None;
+        let mut nodes = HashMap::new();
+        nodes
+            .try_reserve(model.nodes.len())
+            .map_err(|_| allocation_failed())?;
+        for (ordinal, node) in model.nodes.iter().enumerate() {
+            charge(node.id.len().max(1))?;
+            charge(node.css_classes.len())?;
+            matched.clear();
+            let rect = node.shape == "rect" && !super::state_node_is_effective_group(node);
+            let structural = structural.filter(|_| rect);
+            let mut already_structural = false;
+            for id in node.css_classes.split_whitespace() {
+                if let Some(index) = model.style_classes.get_index_of(id) {
+                    matched.try_reserve(1).map_err(|_| allocation_failed())?;
+                    let is_structural = Some(index) == structural;
+                    already_structural |= is_structural;
+                    matched.push((index, is_structural));
+                }
+            }
+            if let Some(index) = structural {
+                if !already_structural {
+                    matched.try_reserve(1).map_err(|_| allocation_failed())?;
+                    matched.push((index, true));
+                }
+                if matched.len() > 1 {
+                    let sort_work = matched
+                        .len()
+                        .checked_mul(4 * (matched.len().ilog2() as usize + 1))
+                        .ok_or_else(|| {
+                            work.map_or_else(allocation_failed, |meter| {
+                                meter.arithmetic_overflow().into()
+                            })
+                        })?;
+                    charge(sort_work)?;
+                    matched.sort_unstable_by_key(|(index, _)| *index);
+                }
+            }
+            let cacheable = !ordinal_palette
+                && rect
+                && StateNodeKind::from_node(node) == StateNodeKind::Ordinary
+                && matched.iter().all(|(_, structural)| *structural)
+                && matched.len() <= 1
+                && node.css_styles.is_empty()
+                && node.label_style.is_empty();
+            let plan = if let (true, Some(plan)) = (cacheable, &plain_rect) {
+                Arc::clone(plan)
+            } else {
+                let plan = Arc::new(prepare_node(
+                    node,
+                    matched
+                        .iter()
+                        .map(|&(index, structural)| (structural, &parsed[index])),
+                    &base,
+                    &compatibility,
+                    native,
+                    backend,
+                    ordinal,
+                    charge,
+                )?);
+                if cacheable {
+                    plain_rect = Some(Arc::clone(&plan));
+                }
+                plan
+            };
+            nodes.insert(node.id.clone(), plan);
+        }
+        Ok(Self {
             compatibility,
             #[cfg(feature = "layout-shoal")]
             transition_canvas: None,
@@ -522,9 +631,10 @@ impl StateStylePlan {
             title_style_attr,
             classes: Arc::new(classes),
             nodes: Arc::new(nodes),
+            containment,
             uses_dagre: backend == GraphLayoutBackend::Dagre,
             svg_visibility: OnceLock::new(),
-        }
+        })
     }
 
     pub const fn compatibility(&self) -> &StateCompatibilityPlan {
@@ -555,7 +665,28 @@ impl StateStylePlan {
         self.classes.values()
     }
     pub fn node(&self, id: &str) -> Option<&StateNodeStylePlan> {
-        self.nodes.get(id)
+        self.nodes.get(id).map(Arc::as_ref)
+    }
+
+    #[doc(hidden)]
+    #[cfg(feature = "layout-shoal")]
+    pub fn node_stroke_outset(&self, node: &StateDiagramRenderNode) -> f64 {
+        let compatibility = self.compatibility();
+        let width = self
+            .node(&node.id)
+            .and_then(StateNodeStylePlan::stroke_width_override)
+            .unwrap_or_else(|| {
+                compatibility
+                    .node_shape_surface(node, StateNodeKind::from_node(node))
+                    .map_or(0.0, |surface| {
+                        compatibility.terminal_stroke_width_value(surface)
+                    })
+            });
+        width / 2.0
+    }
+    #[doc(hidden)]
+    pub fn containment(&self) -> Option<&StateContainment> {
+        self.containment.as_deref()
     }
     pub(super) fn for_svg(&self) -> Self {
         Self {
@@ -567,6 +698,7 @@ impl StateStylePlan {
             title_style_attr: self.title_style_attr.clone(),
             classes: Arc::clone(&self.classes),
             nodes: Arc::clone(&self.nodes),
+            containment: self.containment.clone(),
             uses_dagre: self.uses_dagre,
             svg_visibility: OnceLock::new(),
         }
@@ -577,12 +709,17 @@ impl StateStylePlan {
         states: &HashMap<String, StateRecord>,
         edges: &[StateDiagramRenderEdge],
         meter: &OperationWorkMeter,
-    ) -> Result<&StateSvgVisibility, OperationWorkError> {
+    ) -> std::result::Result<&StateSvgVisibility, OperationWorkError> {
         self.svg_visibility
             .get_or_init(|| build_svg_visibility(states, edges, self.uses_dagre, meter))
             .as_ref()
             .map_err(Clone::clone)
     }
+}
+
+struct ParsedStateClass<'a> {
+    styles: Vec<ParsedStyleDeclaration<'a>>,
+    text_styles: Vec<ParsedStyleDeclaration<'a>>,
 }
 
 fn source_compositing_property(property: &str) -> &str {
@@ -595,15 +732,17 @@ fn source_compositing_property(property: &str) -> &str {
     }
 }
 
-fn prepare_node(
+#[allow(clippy::too_many_arguments)]
+fn prepare_node<'a, 'model: 'a>(
     node: &StateDiagramRenderNode,
-    model: &StateDiagramRenderModel,
+    classes: impl Iterator<Item = (bool, &'a ParsedStateClass<'model>)>,
     base: &TextStyle,
     compatibility: &StateCompatibilityPlan,
     native: Option<&FamilyTheme>,
     backend: GraphLayoutBackend,
     ordinal: usize,
-) -> StateNodeStylePlan {
+    charge: impl Fn(usize) -> Result<()>,
+) -> Result<StateNodeStylePlan> {
     let kind = StateNodeKind::from_node(node);
     let surface = compatibility.node_shape_surface(node, kind);
     let composite = kind == StateNodeKind::Composite;
@@ -626,26 +765,7 @@ fn prepare_node(
     let mut radius_override = None;
     let mut padding_override = None;
 
-    let structural_node = (node.shape == "rect"
-        && !super::config::state_node_is_effective_group(node))
-    .then(|| model.style_classes.get_full("node"))
-    .flatten();
-    let mut classes = node
-        .css_classes
-        .split_whitespace()
-        .filter_map(|id| {
-            let (index, _, class) = model.style_classes.get_full(id)?;
-            Some((index, id == "node" && structural_node.is_some(), class))
-        })
-        .collect::<Vec<_>>();
-    if let Some((index, _, class)) = structural_node {
-        if !classes.iter().any(|(_, structural, _)| *structural) {
-            classes.push((index, true, class));
-        }
-        classes.sort_by_key(|(index, _, _)| *index);
-    }
-
-    let mut apply = |declaration: ParsedStyleDeclaration<'_>, origin: SourceStyle| {
+    let mut apply = |declaration: &ParsedStyleDeclaration<'_>, origin: SourceStyle| {
         let property = declaration.property();
         if composite
             && !matches!(
@@ -663,10 +783,10 @@ fn prepare_node(
                     SourceStyle::AssignedClass | SourceStyle::AssignedText
                 )
             {
-                apply_source_text_property(&declaration, base, group, false);
+                apply_source_text_property(declaration, base, group, false);
             }
             if apply_source_text_property(
-                &declaration,
+                declaration,
                 base,
                 &mut typography,
                 origin == SourceStyle::StructuralText,
@@ -676,7 +796,7 @@ fn prepare_node(
                 }
                 label.insert(
                     property.to_owned(),
-                    EmittedDeclaration::from_source(&declaration),
+                    EmittedDeclaration::from_source(declaration),
                 );
             }
         } else if origin.can_style_shape(property, compatibility)
@@ -690,7 +810,7 @@ fn prepare_node(
             source_stroke |= property == "stroke";
             if (classic_body && source_compositing_property(property) == "filter")
                 || apply_source_shape_property(
-                    &declaration,
+                    declaration,
                     &mut fill_override,
                     &mut stroke_override,
                     &mut stroke_width_override,
@@ -700,17 +820,14 @@ fn prepare_node(
             {
                 shape.insert(
                     source_compositing_property(property).to_owned(),
-                    EmittedDeclaration::from_source(&declaration),
+                    EmittedDeclaration::from_source(declaration),
                 );
             }
         }
     };
-    for (_, structural, class) in classes {
-        for declaration in class
-            .styles
-            .iter()
-            .filter_map(|css| parse_style_declaration(css))
-        {
+    for (structural, class) in classes {
+        for declaration in &class.styles {
+            charge(declaration.source_value().len().max(1))?;
             apply(
                 declaration,
                 if structural {
@@ -720,11 +837,8 @@ fn prepare_node(
                 },
             );
         }
-        for declaration in class
-            .text_styles
-            .iter()
-            .filter_map(|css| parse_style_declaration(css))
-        {
+        for declaration in &class.text_styles {
+            charge(declaration.source_value().len().max(1))?;
             apply(
                 declaration,
                 if structural {
@@ -741,8 +855,9 @@ fn prepare_node(
         .map(String::as_str)
         .chain(std::iter::once(node.label_style.as_str()))
     {
+        charge(style.len())?;
         visit_parsed_style_declarations(style, |declaration| {
-            apply(declaration, SourceStyle::Inline);
+            apply(&declaration, SourceStyle::Inline);
         });
     }
     if kind == StateNodeKind::Ordinary
@@ -786,7 +901,7 @@ fn prepare_node(
         // The group owns opacity for both rough paths in HTML mode.
         shape.shift_remove("opacity");
     }
-    StateNodeStylePlan {
+    Ok(StateNodeStylePlan {
         shape_style_attr,
         fill_path_style_attr: compact_split_fill_path_style_attr(&shape),
         stroke_path_style_attr: compact_split_stroke_path_style_attr(&shape),
@@ -805,7 +920,7 @@ fn prepare_node(
         padding_override,
         cluster_label_typography: group_typography,
         label_typography: typography,
-    }
+    })
 }
 
 fn node_fill_opacity(declarations: &IndexMap<String, EmittedDeclaration>) -> Option<f64> {
@@ -865,7 +980,7 @@ fn build_svg_visibility(
     edges: &[StateDiagramRenderEdge],
     uses_dagre: bool,
     meter: &OperationWorkMeter,
-) -> Result<StateSvgVisibility, OperationWorkError> {
+) -> std::result::Result<StateSvgVisibility, OperationWorkError> {
     meter.charge_emit_work(states.len())?;
     let mut hidden_prefixes = StateSvgPrefixTrie::default();
     for (id, state) in states {
@@ -1205,6 +1320,39 @@ mod tests {
         node.css_compiled_styles.clear();
         node.css_styles.clear();
         node
+    }
+
+    #[test]
+    fn plain_rect_style_cache_never_shares_with_a_typed_group() {
+        let mut group = semantic_node("Group", "rect");
+        group.node_type = Some("group".to_owned());
+        let ordinary = semantic_node("Ordinary", "rect");
+        let other = semantic_node("Other", "rect");
+        for nodes in [
+            vec![group.clone(), ordinary.clone(), other.clone()],
+            vec![ordinary.clone(), group, other],
+        ] {
+            let mut model = StateDiagramRenderModel {
+                nodes,
+                ..Default::default()
+            };
+            model.style_classes.insert(
+                "node".to_owned(),
+                StateStyleClass {
+                    id: "node".to_owned(),
+                    styles: vec!["stroke-width:4px".to_owned()],
+                    text_styles: Vec::new(),
+                },
+            );
+            let plan = StateStylePlan::resolve_classic(&model, &json!({"look": "classic"}), true);
+            let ordinary = plan.node("Ordinary").unwrap();
+            let other = plan.node("Other").unwrap();
+            let group = plan.node("Group").unwrap();
+            assert_eq!(ordinary.stroke_width_override(), Some(4.0));
+            assert_eq!(group.stroke_width_override(), None);
+            assert!(std::ptr::eq(ordinary, other));
+            assert!(!std::ptr::eq(ordinary, group));
+        }
     }
 
     #[test]

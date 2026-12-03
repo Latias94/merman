@@ -1,6 +1,8 @@
 use crate::environment::RenderSession;
 use crate::layout_backend::{self, GraphLayoutBackend};
-use crate::{Error, LayoutAdaptation, LayoutOptions, RenderCapability, Result};
+use crate::{
+    Error, LayoutAdaptation, LayoutOptions, RenderCapability, RenderCapabilityPolicy, Result,
+};
 use merman_model::OperationPhase;
 #[cfg(any(
     feature = "diagram-flowchart",
@@ -368,17 +370,28 @@ pub fn has_edge_geometry(parsed: &PresentationDiagram) -> Result<bool> {
     ))
 }
 
-/// Checks explicit placement on an edge-geometry operation that has no routes to prepare.
+/// Checks explicit placement and Shoal capability on an edge-geometry operation without routes.
 #[doc(hidden)]
 pub fn validate_layout_options(
     parsed: &PresentationDiagram,
     options: &LayoutOptions,
+    policy: RenderCapabilityPolicy,
 ) -> Result<()> {
+    let meta = parsed.metadata();
+    if options.adaptation == LayoutAdaptation::None
+        && meta.effective_config.get_str("layout") != Some("shoal")
+    {
+        return Ok(());
+    }
+    let family = validate_paired_render_model(parsed)?;
+    let backend = layout_backend::resolve(family, &meta.diagram_type, &meta.effective_config)?;
     if options.adaptation != LayoutAdaptation::None {
-        let meta = parsed.metadata();
-        let family = validate_paired_render_model(parsed)?;
-        let backend = layout_backend::resolve(family, &meta.diagram_type, &meta.effective_config)?;
         resolve_layout_adaptation(&meta.diagram_type, options, family, backend)?;
+    }
+    if backend == GraphLayoutBackend::Shoal
+        && !(crate::layout_shoal_available() && policy.allows(RenderCapability::LayoutShoal))
+    {
+        return Err(backend.unavailable_for(&meta.diagram_type));
     }
     Ok(())
 }

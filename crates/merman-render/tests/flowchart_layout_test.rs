@@ -1,3 +1,5 @@
+#![cfg(feature = "diagram-flowchart")]
+
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_model::families::flowchart::FlowchartModel;
 use merman_model::presentation::{PresentationDiagram, RenderSemanticModel};

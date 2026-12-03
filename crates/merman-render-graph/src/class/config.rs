@@ -227,6 +227,8 @@ pub struct ClassRenderConfig {
     pub(crate) native_style: Option<super::ClassNativeStyle>,
     /// Shoal and Theme v2 share native source styling and terminal math behavior.
     pub(super) uses_native_rendering: bool,
+    #[cfg(feature = "layout-shoal")]
+    pub(super) relation_stroke_width: f64,
     pub(crate) diagram_use_html_labels: bool,
     pub(crate) edge_use_html_labels: bool,
     pub(crate) label_ink: String,
@@ -257,6 +259,8 @@ impl ClassRenderConfig {
             layout,
             native_style: None,
             uses_native_rendering: false,
+            #[cfg(feature = "layout-shoal")]
+            relation_stroke_width: 1.0,
             diagram_use_html_labels,
             edge_use_html_labels,
             label_ink: typography.css_binding().class_text.clone(),
@@ -316,6 +320,18 @@ impl ClassRenderConfig {
     #[cfg(feature = "layout-shoal")]
     pub fn uses_neo_look(&self) -> bool {
         self.look == "neo"
+    }
+
+    #[doc(hidden)]
+    #[cfg(feature = "layout-shoal")]
+    pub fn relation_stroke_width(&self) -> f64 {
+        self.relation_stroke_width
+    }
+
+    #[doc(hidden)]
+    #[cfg(feature = "layout-shoal")]
+    pub const fn viewport_padding(&self) -> f64 {
+        self.viewport_padding
     }
 
     pub const fn layout_settings(&self) -> &ClassLayoutSettings {

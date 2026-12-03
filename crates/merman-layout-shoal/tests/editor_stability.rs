@@ -194,13 +194,13 @@ fn with_previous_positions(
 }
 
 struct Meter {
-    limit: usize,
-    used: usize,
+    limit: u64,
+    used: u64,
     comparisons: usize,
 }
 
 impl Meter {
-    fn new(limit: usize) -> Self {
+    fn new(limit: u64) -> Self {
         Self {
             limit,
             used: 0,
@@ -214,7 +214,7 @@ impl WorkControl for Meter {
         Ok(())
     }
 
-    fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+    fn charge(&mut self, units: u64) -> Result<(), WorkError> {
         let next = self
             .used
             .checked_add(units)
@@ -226,7 +226,7 @@ impl WorkControl for Meter {
         Ok(())
     }
 
-    fn try_charge_optional(&mut self, units: usize, headroom: usize) -> Result<bool, WorkError> {
+    fn try_charge_optional(&mut self, units: u64, headroom: u64) -> Result<bool, WorkError> {
         self.comparisons += usize::from(units == 0);
         if units.saturating_add(headroom) > self.limit - self.used {
             return Ok(false);
@@ -409,7 +409,7 @@ fn previous_frames_only_switch_to_a_reference_that_improves_crossing_quality() {
         let stateless = layout(&graph, &options).unwrap();
         let graph = with_previous_hints(&graph, &previous);
         let mut scratch = LayoutScratch::default();
-        let mut full = Meter::new(usize::MAX);
+        let mut full = Meter::new(u64::MAX);
         let hinted = layout_with_control(&graph, &options, &mut scratch, &mut full).unwrap();
         if case.tradeoff {
             assert!(hinted.stats.topological_crossings < stateless.stats.topological_crossings);
@@ -425,7 +425,7 @@ fn previous_frames_only_switch_to_a_reference_that_improves_crossing_quality() {
             );
         }
 
-        let mut primary = Meter::new(usize::MAX);
+        let mut primary = Meter::new(u64::MAX);
         let first = layout_with_control(
             &graph,
             &options,
@@ -451,18 +451,14 @@ fn check_fit_width_replays_only_the_selected_trial(
     scratch: &mut LayoutScratch,
 ) {
     let max_width = 20.0;
-    options.width_policy = WidthPolicy::FitWidth {
-        max_width,
-        allow_turn: false,
-        turn_breakpoint: 640.0,
-        fold_wide_ranks: false,
-    };
-    let mut primary = Meter::new(usize::MAX);
+    options.width_policy =
+        WidthPolicy::FitWidth(merman_layout_shoal::FitWidthOptions::new(max_width));
+    let mut primary = Meter::new(u64::MAX);
     let first =
         layout_with_control(graph, &options, scratch, &mut PrimaryOnly(&mut primary)).unwrap();
     assert!(first.bounds.width > max_width);
 
-    let mut full = Meter::new(usize::MAX);
+    let mut full = Meter::new(u64::MAX);
     let compared = layout_with_control(graph, &options, scratch, &mut full).unwrap();
     assert!(full.comparisons > 0);
     assert!(compared.bounds.width <= first.bounds.width);
@@ -471,7 +467,7 @@ fn check_fit_width_replays_only_the_selected_trial(
     for node in &mut reference.nodes {
         node.order_hint = None;
     }
-    let mut stateless = Meter::new(usize::MAX);
+    let mut stateless = Meter::new(u64::MAX);
     layout_with_control(&reference, &options, scratch, &mut stateless).unwrap();
     let compared_work = full.used - primary.used;
     assert!(compared_work > 0 && compared_work < stateless.used);
@@ -484,11 +480,11 @@ impl WorkControl for PrimaryOnly<'_> {
         self.0.check()
     }
 
-    fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+    fn charge(&mut self, units: u64) -> Result<(), WorkError> {
         self.0.charge(units)
     }
 
-    fn try_charge_optional(&mut self, _: usize, _: usize) -> Result<bool, WorkError> {
+    fn try_charge_optional(&mut self, _: u64, _: u64) -> Result<bool, WorkError> {
         Ok(false)
     }
 }
@@ -509,14 +505,14 @@ fn unchanged_hints_skip_a_second_solve_for_an_unavoidable_crossing() {
         let mut options = Options::default();
         options.capture_node_ranks = true;
         let previous = layout(&graph, &options).unwrap();
-        assert_eq!(previous.stats.scc_cyclic_count, usize::from(cyclic));
+        assert_eq!(previous.stats.scc_cyclic_count, u32::from(cyclic));
         assert!(previous.stats.topological_crossings > 0);
 
         let mut graph = with_previous_hints(&graph, &previous);
         for node in &mut graph.nodes {
             node.order_hint.as_mut().unwrap().rank = 0;
         }
-        let mut meter = Meter::new(usize::MAX);
+        let mut meter = Meter::new(u64::MAX);
         let output =
             layout_with_control(&graph, &options, &mut LayoutScratch::default(), &mut meter)
                 .unwrap();
@@ -541,7 +537,7 @@ fn relabelled_graph() -> (Graph, Graph, Options) {
 fn a_projection_can_be_declined_before_or_during_optional_work() {
     #[derive(Default)]
     struct ProjectionBudget {
-        mandatory: usize,
+        mandatory: u64,
         trials: usize,
         charges: usize,
         decline_at: Option<usize>,
@@ -552,16 +548,12 @@ fn a_projection_can_be_declined_before_or_during_optional_work() {
             Ok(())
         }
 
-        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, units: u64) -> Result<(), WorkError> {
             self.mandatory += units;
             Ok(())
         }
 
-        fn try_charge_optional(
-            &mut self,
-            units: usize,
-            _headroom: usize,
-        ) -> Result<bool, WorkError> {
+        fn try_charge_optional(&mut self, units: u64, _headroom: u64) -> Result<bool, WorkError> {
             if units == 0 {
                 self.trials += 1;
                 // Allow only the coordinate projection, leaving the graph-wide comparison out.
@@ -574,7 +566,7 @@ fn a_projection_can_be_declined_before_or_during_optional_work() {
 
     let (ordered, positioned, options) = relabelled_graph();
     let mut scratch = LayoutScratch::default();
-    let mut required = Meter::new(usize::MAX);
+    let mut required = Meter::new(u64::MAX);
     let baseline = layout_with_control(
         &ordered,
         &options,
@@ -617,26 +609,24 @@ fn a_projection_can_be_declined_before_or_during_optional_work() {
 }
 
 #[test]
-fn absent_stale_and_invalid_position_frames_use_the_order_only_geometry_and_work() {
+fn absent_and_stale_position_frames_use_the_order_only_geometry_and_work() {
     let (_, positioned, options) = relabelled_graph();
     let mut scratch = LayoutScratch::default();
     for invalidate in [
         |node: &mut NodeSpec| node.order_hint_direction = None,
         |node: &mut NodeSpec| node.order_hint_direction = Some(Direction::Right),
         |node: &mut NodeSpec| node.order_hint.as_mut().unwrap().rank += 1000,
-        |node: &mut NodeSpec| node.position_hint.as_mut().unwrap().center.x = f64::NAN,
-        |node: &mut NodeSpec| node.position_hint.as_mut().unwrap().size.height = -1.,
     ] {
         let mut graph = positioned.clone();
         for node in &mut graph.nodes {
             invalidate(node);
         }
-        let mut hinted = Meter::new(usize::MAX);
+        let mut hinted = Meter::new(u64::MAX);
         let output = layout_with_control(&graph, &options, &mut scratch, &mut hinted).unwrap();
         for node in &mut graph.nodes {
             node.position_hint = None;
         }
-        let mut cleared = Meter::new(usize::MAX);
+        let mut cleared = Meter::new(u64::MAX);
         let baseline = layout_with_control(&graph, &options, &mut scratch, &mut cleared).unwrap();
         assert_eq!(output, baseline);
         assert_eq!(hinted.used, cleared.used);
@@ -904,11 +894,8 @@ fn editor_corpus_preserves_sibling_order_and_positions_at_equal_crossings() {
 
 #[test]
 fn order_hint_rank_guides_small_and_large_sccs_and_zero_slack_nodes() {
-    use merman_layout_shoal::CyclePolicy;
-
     let mut options = Options::default();
     options.capture_node_ranks = true;
-    options.cycle_policy = CyclePolicy::HybridAdaptive;
 
     // (a) Small SCC (<= 24 nodes): OrderHint.rank selects the matching cycle root without
     //     increasing reversed edges.

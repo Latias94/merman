@@ -2,7 +2,7 @@
 // Source: capabilities/feature-surface-v1.json. Do not edit directly.
 
 pub const CAPABILITY_DESCRIPTOR_SCHEMA_VERSION: u32 = 1;
-pub const CAPABILITY_DESCRIPTOR_DIGEST: &str = "sha256:808050bfa6b3937d953f0159244e743b96a7f27a222d520ed095beccaf86da30";
+pub const CAPABILITY_DESCRIPTOR_DIGEST: &str = "sha256:f7034da68430e811d341a5548728977c037b017b923689b92fbaed070387097a";
 
 pub const TARGET_IDS: &[&str] = &[
     "native",
@@ -751,7 +751,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
         id: "layout-shoal",
         kind: "engine",
         description: "Select the experimental Shoal layout for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid.",
-        targets: &[TargetKey::Native, TargetKey::Web, ],
+        targets: &[TargetKey::Native, TargetKey::Typst, TargetKey::Web, ],
         implications: &[CapabilityKey::Svg, ],
     },
     CapabilityDescriptor {

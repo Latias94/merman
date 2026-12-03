@@ -102,14 +102,14 @@ fn crossings_count_edge_pairs_and_overlaps_count_every_coincident_leg_pair() {
 }
 
 #[derive(Default)]
-struct Meter(usize);
+struct Meter(u64);
 
 impl WorkControl for Meter {
     fn check(&mut self) -> Result<(), WorkError> {
         Ok(())
     }
 
-    fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+    fn charge(&mut self, units: u64) -> Result<(), WorkError> {
         self.0 += units;
         Ok(())
     }
@@ -119,14 +119,17 @@ impl WorkControl for Meter {
 fn disjoint_routes_charge_for_projection_and_edge_bounds() {
     for (edge_count, legs) in [(32, 8), (MAX_ROUTES, 32)] {
         let drawing = LayoutOutput {
-            edges: (0..edge_count)
-                .map(|i| {
-                    let points: Vec<_> = (0..=legs)
-                        .map(|p| ((i * 100 + p / 2) as f64, p.div_ceil(2) as f64))
-                        .collect();
-                    edge(&points, (Side::Bottom, Side::Top))
-                })
-                .collect(),
+            geometry: crate::LayoutGeometry {
+                edges: (0..edge_count)
+                    .map(|i| {
+                        let points: Vec<_> = (0..=legs)
+                            .map(|p| ((i * 100 + p / 2) as f64, p.div_ceil(2) as f64))
+                            .collect();
+                        edge(&points, (Side::Bottom, Side::Top))
+                    })
+                    .collect(),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let mut meter = Meter::default();
@@ -149,11 +152,11 @@ fn disjoint_routes_charge_for_projection_and_edge_bounds() {
             work.finish().unwrap();
         }
         let query_units = meter.0 - build_units;
-        assert!(build_units >= edge_count * legs, "{build_units}");
-        assert!(query_units >= edge_count, "{query_units}");
+        assert!(build_units >= (edge_count * legs) as u64, "{build_units}");
+        assert!(query_units >= edge_count as u64, "{query_units}");
         // BVH-indexed quality queries stay O(E log E) across all edges rather than O(E^2).
         assert!(
-            query_units <= edge_count * 32,
+            query_units <= edge_count as u64 * 32,
             "query_units={query_units} for edge_count={edge_count}"
         );
     }
@@ -238,7 +241,8 @@ fn dense_leg_comparisons_poll_cancellation() {
             }
         }
 
-        fn charge(&mut self, _units: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, _units: u64) -> Result<(), WorkError> {
+            self.check()?;
             self.0 = true;
             Ok(())
         }
@@ -265,20 +269,23 @@ fn parallel_legs_separate_in_approach_order_without_moving_their_contacts() {
         ..Graph::default()
     };
     let drawing = LayoutOutput {
-        bounds: Size {
-            width: 100.0,
-            height: 100.0,
+        geometry: crate::LayoutGeometry {
+            bounds: Size {
+                width: 100.0,
+                height: 100.0,
+            },
+            edges: vec![
+                edge(
+                    &[(30., 20.), (30., 50.), (70., 50.), (70., 20.)],
+                    (Side::Bottom, Side::Bottom),
+                ),
+                edge(
+                    &[(20., 80.), (20., 50.), (80., 50.), (80., 80.)],
+                    (Side::Top, Side::Top),
+                ),
+            ],
+            ..Default::default()
         },
-        edges: vec![
-            edge(
-                &[(30., 20.), (30., 50.), (70., 50.), (70., 20.)],
-                (Side::Bottom, Side::Bottom),
-            ),
-            edge(
-                &[(20., 80.), (20., 50.), (80., 50.), (80., 80.)],
-                (Side::Top, Side::Top),
-            ),
-        ],
         ..Default::default()
     };
     let mut control = NoopWorkControl;
@@ -301,7 +308,7 @@ fn parallel_legs_separate_in_approach_order_without_moving_their_contacts() {
     };
     assert_eq!([a[1].y, b[1].y], [48.0, 52.0]);
     assert_eq!(route_intersections(a, b, &mut work).unwrap(), (0, 0));
-    for (points, original) in [a, b].into_iter().zip(drawing.edges) {
+    for (points, original) in [a, b].into_iter().zip(drawing.geometry.edges) {
         assert_eq!(points.first(), original.points.first());
         assert_eq!(points.last(), original.points.last());
         assert!((points[0].y - points[1].y).abs() >= 10.0);
@@ -339,8 +346,11 @@ fn route_rewrite_respects_measured_runways_and_ink_bounds() {
         ..Graph::default()
     };
     let drawing = LayoutOutput {
-        edges: vec![geom],
-        ..LayoutOutput::default()
+        geometry: crate::LayoutGeometry {
+            edges: vec![geom],
+            ..Default::default()
+        },
+        ..Default::default()
     };
     let walls = obstacles(&graph, &drawing, &mut work).unwrap();
     assert_eq!(
@@ -370,21 +380,24 @@ fn channel_shift_keeps_measured_terminal_runways() {
         ..Graph::default()
     };
     let drawing = LayoutOutput {
-        bounds: Size {
-            width: 100.,
-            height: 100.,
+        geometry: crate::LayoutGeometry {
+            bounds: Size {
+                width: 100.,
+                height: 100.,
+            },
+            edges: vec![
+                edge(
+                    &[(30., 20.), (30., 50.), (70., 50.), (70., 20.)],
+                    (Side::Bottom, Side::Bottom),
+                ),
+                edge(
+                    &[(20., 80.), (20., 50.), (80., 50.), (80., 80.)],
+                    (Side::Top, Side::Top),
+                ),
+            ],
+            ..Default::default()
         },
-        edges: vec![
-            edge(
-                &[(30., 20.), (30., 50.), (70., 50.), (70., 20.)],
-                (Side::Bottom, Side::Bottom),
-            ),
-            edge(
-                &[(20., 80.), (20., 50.), (80., 50.), (80., 80.)],
-                (Side::Top, Side::Top),
-            ),
-        ],
-        ..LayoutOutput::default()
+        ..Default::default()
     };
     let mut control = NoopWorkControl;
     let mut work = Work::new(&mut control);
@@ -416,20 +429,23 @@ fn channel_shift_rejects_a_new_crossing_outside_the_old_route_bounds() {
         ..Graph::default()
     };
     let mut drawing = LayoutOutput {
-        bounds: Size {
-            width: 100.,
-            height: 100.,
+        geometry: crate::LayoutGeometry {
+            bounds: Size {
+                width: 100.,
+                height: 100.,
+            },
+            edges: vec![
+                edge(
+                    &[(30., 20.), (30., 50.), (70., 50.), (70., 20.)],
+                    (Side::Bottom, Side::Bottom),
+                ),
+                edge(
+                    &[(20., 20.), (20., 50.), (80., 50.), (80., 20.)],
+                    (Side::Bottom, Side::Bottom),
+                ),
+            ],
+            ..Default::default()
         },
-        edges: vec![
-            edge(
-                &[(30., 20.), (30., 50.), (70., 50.), (70., 20.)],
-                (Side::Bottom, Side::Bottom),
-            ),
-            edge(
-                &[(20., 20.), (20., 50.), (80., 50.), (80., 20.)],
-                (Side::Bottom, Side::Bottom),
-            ),
-        ],
         ..Default::default()
     };
     let mut control = NoopWorkControl;
@@ -509,7 +525,6 @@ fn a_clearer_route_keeps_the_box_faces_and_rejects_an_obstacle_through_its_short
         (50., 80.),
     ];
     let mut options = Options {
-        global_orthogonal: true,
         routing: RoutingStyle::Orthogonal,
         ..Default::default()
     };
@@ -519,16 +534,19 @@ fn a_clearer_route_keeps_the_box_faces_and_rejects_an_obstacle_through_its_short
     work.charge(10_000).unwrap();
     for blocked in [false, true] {
         let drawing = LayoutOutput {
-            nodes: nodes[..2 + usize::from(blocked)].to_vec(),
-            bounds: Size {
-                width: 100.,
-                height: 100.,
+            geometry: crate::LayoutGeometry {
+                nodes: nodes[..2 + usize::from(blocked)].to_vec(),
+                bounds: Size {
+                    width: 100.,
+                    height: 100.,
+                },
+                edges: vec![edge(&points, (Side::Bottom, Side::Top))],
+                ..Default::default()
             },
-            edges: vec![edge(&points, (Side::Bottom, Side::Top))],
             ..Default::default()
         };
         let mut solved = Solved::flat(drawing);
-        refine(&graph, &mut solved, &options, &mut work).unwrap();
+        refine(&graph, &mut solved, &options, &mut work, None).unwrap();
         let points = &solved.output.edges[0].points;
         assert_eq!(point(points[0]), Point { x: 50., y: 20. });
         assert_eq!(point(*points.last().unwrap()), Point { x: 50., y: 80. });
@@ -557,50 +575,53 @@ fn compound_refinement_compares_with_the_current_route_crossings() {
     crossing.shared_bus = true;
     let mut solved = Solved {
         output: LayoutOutput {
-            nodes: [(40., 0.), (40., 80.), (0., 49.), (90., 49.)]
-                .map(|(x, y)| Rect {
-                    x,
-                    y,
-                    width: 10.,
-                    height: 20.,
-                })
-                .to_vec(),
-            groups: vec![crate::GroupGeometry {
-                rect: Rect {
-                    x: 96.,
-                    y: 0.,
-                    width: 4.,
-                    height: 4.,
+            geometry: crate::LayoutGeometry {
+                nodes: [(40., 0.), (40., 80.), (0., 49.), (90., 49.)]
+                    .map(|(x, y)| Rect {
+                        x,
+                        y,
+                        width: 10.,
+                        height: 20.,
+                    })
+                    .to_vec(),
+                groups: vec![crate::GroupGeometry {
+                    effective_padding: Default::default(),
+                    rect: Rect {
+                        x: 96.,
+                        y: 0.,
+                        width: 4.,
+                        height: 4.,
+                    },
+                    title_center: None,
+                    title_struck: false,
+                    parent: None,
+                    effective_direction: Direction::Down,
+                }],
+                bounds: Size {
+                    width: 100.,
+                    height: 100.,
                 },
-                title_center: None,
-                title_struck: false,
-                parent: None,
-                effective_direction: Direction::Down,
-            }],
-            bounds: Size {
-                width: 100.,
-                height: 100.,
+                edges: vec![
+                    edge(
+                        &[
+                            (45., 20.),
+                            (45., 34.),
+                            (25., 34.),
+                            (25., 67.),
+                            (45., 67.),
+                            (45., 80.),
+                        ],
+                        (Side::Bottom, Side::Top),
+                    ),
+                    crossing,
+                ],
+                ..Default::default()
             },
-            edges: vec![
-                edge(
-                    &[
-                        (45., 20.),
-                        (45., 34.),
-                        (25., 34.),
-                        (25., 67.),
-                        (45., 67.),
-                        (45., 80.),
-                    ],
-                    (Side::Bottom, Side::Top),
-                ),
-                crossing,
-            ],
             ..Default::default()
         },
         exact_crossings: false,
     };
     let mut options = Options {
-        global_orthogonal: true,
         routing: RoutingStyle::Orthogonal,
         ..Default::default()
     };
@@ -608,23 +629,23 @@ fn compound_refinement_compares_with_the_current_route_crossings() {
     let mut control = NoopWorkControl;
     let mut work = Work::new(&mut control);
     work.charge(10_000).unwrap();
-    refine(&graph, &mut solved, &options, &mut work).unwrap();
+    refine(&graph, &mut solved, &options, &mut work, None).unwrap();
     assert_eq!(solved.output.stats.routed_crossings, 1);
     assert!(solved.output.edges[0].points.iter().all(|p| p.x == 45.));
 }
 
 #[test]
 fn optional_work_rejection_keeps_the_complete_layered_drawing() {
-    struct RequiredOnly(usize);
+    struct RequiredOnly(u64);
     impl WorkControl for RequiredOnly {
         fn check(&mut self) -> Result<(), WorkError> {
             Ok(())
         }
-        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, units: u64) -> Result<(), WorkError> {
             self.0 += units;
             Ok(())
         }
-        fn try_charge_optional(&mut self, _: usize, _: usize) -> Result<bool, WorkError> {
+        fn try_charge_optional(&mut self, _: u64, _: u64) -> Result<bool, WorkError> {
             Ok(false)
         }
     }
@@ -654,7 +675,7 @@ fn optional_work_rejection_keeps_the_complete_layered_drawing() {
             layout_with_control(&graph, options, &mut Default::default(), &mut control).unwrap();
         (drawing, control.0)
     };
-    let baseline = solve(&options);
-    options.global_orthogonal = true;
-    assert_eq!(solve(&options), baseline);
+    let refined = options;
+    options.caps.max_ortho_grid_nodes = 0;
+    assert_eq!(solve(&refined), solve(&options));
 }

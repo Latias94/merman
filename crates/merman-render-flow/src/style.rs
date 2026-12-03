@@ -16,6 +16,67 @@ use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::borrow::Cow;
 use std::hash::Hash;
 
+pub(crate) fn bind_swimlane_edge_path_sources(
+    styles: &FlowchartEdgeStylePlan,
+    key: crate::projection::FlowchartEdgeKey,
+    compatibility: &crate::theme::FlowchartCompatibilityBinding,
+    work: &merman_render_core::resources::OperationWorkMeter,
+) -> merman_render_core::Result<()> {
+    if !compatibility.html_labels && compatibility.look.is_hand_drawn() {
+        return Ok(());
+    }
+    styles.bind_path_sources_for(key, compatibility.html_labels, true, false, work)
+}
+
+#[cfg(feature = "layout-shoal")]
+#[doc(hidden)]
+pub struct FlowchartFitWidthNodeStrokes<'a> {
+    definitions: &'a IndexMap<String, Vec<String>>,
+    assigned: compiled::FlowchartNodeClassStyles<'a>,
+    structural: node::stroke::NodeStrokeClassStyles<'a>,
+    compatibility: &'a crate::theme::FlowchartCompatibilityBinding,
+}
+
+#[cfg(feature = "layout-shoal")]
+impl<'a> FlowchartFitWidthNodeStrokes<'a> {
+    pub fn new(
+        definitions: &'a IndexMap<String, Vec<String>>,
+        compatibility: &'a crate::theme::FlowchartCompatibilityBinding,
+    ) -> Self {
+        Self {
+            definitions,
+            assigned: compiled::FlowchartNodeClassStyles::new(definitions),
+            structural: node::stroke::NodeStrokeClassStyles::new(definitions),
+            compatibility,
+        }
+    }
+
+    pub fn authored_pen(
+        &mut self,
+        node: &merman_model::families::flowchart::FlowNode,
+        shape: crate::shapes::FlowchartShape,
+        mut charge: impl FnMut(usize) -> merman_render_core::Result<()>,
+    ) -> merman_render_core::Result<Option<kurbo::Stroke>> {
+        if self.definitions.is_empty() && node.styles.is_empty() {
+            return Ok(None);
+        }
+        let include_default = node.layout_shape.as_deref() != Some("collapsedGroup");
+        let classes = flowchart_effective_node_class_names(self.definitions, &node.classes)
+            .filter(|class| include_default || *class != "default");
+        let assigned = classes
+            .filter_map(|class| self.definitions.get(class))
+            .flatten();
+        for style in assigned.chain(&node.styles) {
+            charge(style.len().div_ceil(16).max(1))?;
+        }
+        let local = self
+            .assigned
+            .compile(&node.classes, &node.styles, include_default);
+        self.structural
+            .shoal_pen(node, shape, &local, self.compatibility, charge)
+    }
+}
+
 pub(crate) fn first_label_rect_style<'a>(
     defaults: &'a [String],
     edge: &'a [String],
@@ -1242,24 +1303,29 @@ impl HtmlSpanBoxPatch<f64> {
     }
 }
 
-fn flowchart_html_span_box_style(
-    class_defs: &IndexMap<String, Vec<String>>,
-    classes: &[String],
-    font_size: f64,
-) -> HtmlSpanBoxStyle {
-    let mut style = HtmlSpanBoxStyle::new(font_size);
-
+fn flowchart_html_span_box_matches<'defs, 'class>(
+    class_defs: &'defs IndexMap<String, Vec<String>>,
+    classes: impl IntoIterator<Item = &'class str>,
+) -> Vec<(usize, &'defs [String])> {
     // `createCssStyles()` emits one selector per class definition in definition order. All
     // selectors have equal specificity, so stylesheet order, rather than the order in a node's
     // `class` attribute, owns the cascade for the generated `<span>`.
     let mut matching = IMPLICIT_NODE_CLASSES
         .into_iter()
-        .chain(classes.iter().map(String::as_str))
+        .chain(classes)
         .filter_map(|class| class_defs.get_full(class))
-        .map(|(index, _, declarations)| (index, declarations))
+        .map(|(index, _, declarations)| (index, declarations.as_slice()))
         .collect::<Vec<_>>();
     matching.sort_unstable_by_key(|(index, _)| *index);
     matching.dedup_by_key(|(index, _)| *index);
+    matching
+}
+
+fn flowchart_html_span_box_style(
+    matching: Vec<(usize, &[String])>,
+    font_size: f64,
+) -> HtmlSpanBoxStyle {
+    let mut style = HtmlSpanBoxStyle::new(font_size);
     for (_, declarations) in matching {
         for declaration in declarations {
             for declaration in flowchart_split_mermaid_style_decls(declaration) {
@@ -1289,8 +1355,53 @@ pub fn flowchart_apply_html_node_class_box_metrics(
     if raw_label.is_empty() || class_defs.is_empty() {
         return;
     }
+    let matching = flowchart_html_span_box_matches(class_defs, classes.iter().map(String::as_str));
+    let box_style = flowchart_html_span_box_style(matching, text_style.font_size);
+    apply_html_span_box_metrics(metrics, raw_label, label_type, box_style);
+}
 
-    let box_style = flowchart_html_span_box_style(class_defs, classes, text_style.font_size);
+#[cfg(all(
+    feature = "layout-swimlane",
+    any(feature = "diagram-flowchart", feature = "diagram-swimlane")
+))]
+pub(crate) fn flowchart_apply_swimlane_html_node_class_box_metrics(
+    metrics: &mut TextMetrics,
+    (raw_label, label_type): (&str, &str),
+    text_style: &TextStyle,
+    class_defs: &IndexMap<String, Vec<String>>,
+    classes: &[String],
+    dom: crate::class_style::FlowchartLabelDom<'_>,
+    work: &merman_render_core::resources::OperationWorkMeter,
+) -> merman_render_core::Result<()> {
+    if raw_label.is_empty() || class_defs.is_empty() {
+        return Ok(());
+    }
+    work.charge(raw_label.len())?;
+    let shells = dom.classes();
+    work.charge(shells.len().saturating_add(classes.len()))?;
+    let matching = flowchart_html_span_box_matches(
+        class_defs,
+        shells
+            .into_iter()
+            .filter_map(|(class, depth)| (depth < 2).then_some(class))
+            .chain(classes.iter().map(String::as_str)),
+    );
+    for (_, declarations) in &matching {
+        for declaration in *declarations {
+            work.charge(declaration.len())?;
+        }
+    }
+    let box_style = flowchart_html_span_box_style(matching, text_style.font_size);
+    apply_html_span_box_metrics(metrics, raw_label, label_type, box_style);
+    Ok(())
+}
+
+fn apply_html_span_box_metrics(
+    metrics: &mut TextMetrics,
+    raw_label: &str,
+    label_type: &str,
+    box_style: HtmlSpanBoxStyle,
+) {
     apply_html_box_metrics(
         metrics,
         box_style,
@@ -1321,7 +1432,6 @@ fn apply_html_box_metrics(
             false
         }
     }
-
     let border = box_style.visible_border_width();
     let horizontal =
         box_style.margin.horizontal() + box_style.padding.horizontal() + border.horizontal();
@@ -1525,7 +1635,9 @@ mod tests {
         .map(|(name, declaration)| (name.to_owned(), vec![declaration.to_owned()]))
         .collect();
         let classes = ["second", "third", "third", "unknown"].map(str::to_owned);
-        let style = flowchart_html_span_box_style(&class_defs, &classes, 10.0);
+        let matching =
+            flowchart_html_span_box_matches(&class_defs, classes.iter().map(String::as_str));
+        let style = flowchart_html_span_box_style(matching, 10.0);
 
         assert_eq!(style.padding.left, 10.0);
         assert_eq!(style.padding.right, 2.0);

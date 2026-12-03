@@ -89,8 +89,20 @@ pub(in crate::compound) fn spread(
     pitch: f64,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
+    spread_with_minimum(slots, (low, high), pitch, 0.0, work)?;
+    Ok(())
+}
+
+pub(in crate::compound) fn spread_with_minimum(
+    slots: &mut [Slot],
+    (low, high): (f64, f64),
+    pitch: f64,
+    minimum: f64,
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
+    work.visit(slots.len())?;
     if slots.iter().all(|s| s.fixed) {
-        return Ok(());
+        return Ok(true);
     }
     work.charge(slots.len())?;
     let mut order = reserved(slots.len())?;
@@ -114,7 +126,7 @@ pub(in crate::compound) fn spread(
         pitch
     };
     let cons = pref.min(span / (fixed.len() as f64 * 2.0 + order.len() as f64 + 1.0));
-    for pitch in [pref, cons, 0.0] {
+    for pitch in [pref.max(minimum), cons.max(minimum), minimum] {
         let mut upper = high;
         for b in ceiling.iter_mut().rev() {
             work.visit(1)?;
@@ -129,6 +141,7 @@ pub(in crate::compound) fn spread(
             let want = slots[order[start]].at;
             let mut stop = start + 1;
             while stop < order.len() && slots[order[stop]].at == want {
+                work.visit(1)?;
                 stop += 1;
             }
             let mid = (stop - start - 1) as f64 / 2.0;
@@ -142,9 +155,22 @@ pub(in crate::compound) fn spread(
             }
             start = stop;
         }
-        break;
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
+}
+
+fn record_width([widest, next]: &mut [f64; 2], width: f64) {
+    *next = next.max(width.min(*widest));
+    *widest = widest.max(width);
+}
+
+fn border_pitch([first, second]: [f64; 2], minimum: f64) -> f64 {
+    if first > 0.0 || second > 0.0 {
+        minimum.max(first * 0.5 + second * 0.5 + crate::PORT_INK_GAP)
+    } else {
+        minimum
+    }
 }
 
 pub(in crate::compound) fn closest_clear_port(
@@ -529,10 +555,13 @@ impl Fit {
         let title_margin = TITLE_CLEAR.max(protected_title_margin);
         let has_title = title.width > 0.0 && title.height > 0.0;
         let mut title_clear = title_margin;
-        let fit_width = matches!(options.width_policy, WidthPolicy::FitWidth { .. });
+        let fit_width = matches!(options.width_policy, WidthPolicy::FitWidth(_));
         let (mut marker_insets, mut fixed_offsets, mut fixed_reach) =
             ([0.0_f64; 4], [0.0_f64; 4], [0.0_f64; 4]);
-        let mut port_pitches = [sp.min_port_pitch; 4];
+        let mut port_widths = [[0.0_f64; 2]; 4];
+        let mut movable_half_ink = [0.0_f64; 4];
+        let mut movable = [0usize; 4];
+        let mut fixed_range = [[f64::INFINITY, f64::NEG_INFINITY]; 4];
         for wire in wires {
             work.visit(1)?;
             let Some((end, _, side)) = wire.border() else {
@@ -553,7 +582,14 @@ impl Fit {
             let widths = wire.spec.port_widths();
             let runways = wire.spec.marker_runways();
             let leads = [0, 1].map(|end| runways[end].max(markers[end].length + sp.edge));
-            port_pitches[idx] = port_pitches[idx].max(widths[end]);
+            record_width(&mut port_widths[idx], widths[end]);
+            if let PortSideHint::FixedOffset { offset, .. } = hint {
+                fixed_range[idx][0] = fixed_range[idx][0].min(offset);
+                fixed_range[idx][1] = fixed_range[idx][1].max(offset);
+            } else {
+                movable[idx] += 1;
+                movable_half_ink[idx] = movable_half_ink[idx].max(widths[end] * 0.5);
+            }
             if fit_width {
                 let offset = match hint {
                     PortSideHint::FixedOffset { offset, .. } => {
@@ -690,7 +726,8 @@ impl Fit {
             if movable_at_title == 0 {
                 return padded;
             }
-            let lane = |n: usize| title_clear + in_pad + (n - 1) as f64 * sp.min_port_pitch;
+            let pitch = border_pitch(port_widths[t_side], sp.min_port_pitch);
+            let lane = |n: usize| title_clear + in_pad + (n - 1) as f64 * pitch;
             let with_ports = match group.title_position {
                 TitlePosition::TopLeft | TitlePosition::BottomLeft => {
                     left + title.width + lane(movable_at_title)
@@ -702,24 +739,56 @@ impl Fit {
             };
             padded.max(with_ports)
         };
+        for side in SIDES {
+            let i = side as usize;
+            if counts[i] > 1 {
+                marker_insets[i] = marker_insets[i].max(movable_half_ink[i]);
+            }
+        }
         let port_span = |s: Side, in_pad: f64| match counts[s as usize] {
             0 => 0.0,
-            n => 2.0 * in_pad + (n - 1) as f64 * port_pitches[s as usize],
+            n => {
+                2.0 * in_pad
+                    + (n - 1) as f64 * border_pitch(port_widths[s as usize], sp.min_port_pitch)
+            }
         };
         let corner = sp.corner_clearance;
+        let multi_inset = |s: Side| {
+            if counts[s as usize] > 1 {
+                corner.max(marker_insets[s as usize])
+            } else {
+                corner
+            }
+        };
+        let pinned_span = |side: Side, span: f64| {
+            let i = side as usize;
+            let [lo, hi] = fixed_range[i];
+            if movable[i] == 0
+                || port_widths[i][0] == 0.0
+                || lo < -span * 0.5
+                || hi > span * 0.5
+                || lo > hi
+            {
+                return span;
+            }
+            // If the authored ports occupy the middle, reserve a run of seats on
+            // the roomier side. Moving the frame cannot separate two authored pins.
+            let pitch = border_pitch(port_widths[i], sp.min_port_pitch);
+            span.max(2.0 * (hi.min(-lo) + movable[i] as f64 * pitch + multi_inset(side)))
+        };
         let mut size = Size {
             width: finite(
                 needed_w
                     .max(group.min_size.width)
                     .max(title_width(corner))
-                    .max(port_span(Side::Top, corner))
-                    .max(port_span(Side::Bottom, corner)),
+                    .max(port_span(Side::Top, multi_inset(Side::Top)))
+                    .max(port_span(Side::Bottom, multi_inset(Side::Bottom))),
             )?,
             height: finite(
                 needed_h
                     .max(group.min_size.height)
-                    .max(port_span(Side::Left, corner))
-                    .max(port_span(Side::Right, corner)),
+                    .max(port_span(Side::Left, multi_inset(Side::Left)))
+                    .max(port_span(Side::Right, multi_inset(Side::Right))),
             )?,
         };
         if fit_width && (marker_insets != [0.0; 4] || fixed_reach != [0.0; 4]) {
@@ -740,6 +809,12 @@ impl Fit {
                     .max(title_width(corner.max(marker_insets[t_side]))),
             )?;
             size.height = finite(size.height.max(m_span(Side::Left)).max(m_span(Side::Right)))?;
+        }
+        for side in [Side::Top, Side::Bottom] {
+            size.width = finite(pinned_span(side, size.width))?;
+        }
+        for side in [Side::Left, Side::Right] {
+            size.height = finite(pinned_span(side, size.height))?;
         }
         let mut offset = Point {
             x: finite(room(Side::Left) + (size.width - needed_w) / 2.0)?,
@@ -1009,7 +1084,7 @@ pub(super) fn border(
     work.charge(count)?;
     let mut result = filled(count, Point::default())?;
     let mut faces: Faces = Default::default();
-    let mut pitches = [options.spacing.min_port_pitch; 4];
+    let mut widths = [[0.0_f64; 2]; 4];
     for wire in wires {
         work.visit(1)?;
         let Some((end, slot, side)) = wire.border() else {
@@ -1018,7 +1093,7 @@ pub(super) fn border(
         let End::Border { flat, hint, .. } = wire.ends[end] else {
             unreachable!()
         };
-        pitches[side as usize] = pitches[side as usize].max(wire.spec.port_widths()[end]);
+        record_width(&mut widths[side as usize], wire.spec.port_widths()[end]);
         let (at, fixed) = if let PortSideHint::FixedOffset { offset, .. } = hint {
             let half = across(side, fit.size) / 2.0;
             if offset.abs() > half {
@@ -1047,12 +1122,13 @@ pub(super) fn border(
         height: fit.size.height,
         ..Rect::default()
     };
-    for ((slots, side), pitch) in faces.iter_mut().zip(SIDES).zip(pitches) {
+    for ((slots, side), width) in faces.iter_mut().zip(SIDES).zip(widths) {
         if slots.is_empty() {
             continue;
         }
         let inset = fit.border_inset(side, options.spacing.corner_clearance);
         let (lo, hi) = (inset, across(side, fit.size) - inset);
+        let pitch = border_pitch(width, options.spacing.min_port_pitch);
         work.charge(slots.len())?;
         let mut order = reserved(slots.len())?;
         order.extend(0..slots.len());
@@ -1065,7 +1141,12 @@ pub(super) fn border(
                 (a.fixed && b.fixed) || b.at - a.at >= pitch
             });
         if !valid {
-            spread(slots, lo, hi, pitch, work)?;
+            let minimum = if width[0] > 0.0 { pitch } else { 0.0 };
+            if !spread_with_minimum(slots, (lo, hi), pitch, minimum, work)? {
+                return Err(LayoutError::Unroutable(
+                    "group face has no separated marker ports",
+                ));
+            }
         }
         for s in slots {
             result[s.wire] = face(rect, side, s.at);
@@ -1089,8 +1170,7 @@ pub(super) fn beside_title(
     let side = title_side(position);
     let (mut slots, mut fixed, mut obstructed) = (Vec::new(), Vec::new(), false);
     let margin = fit.title_margin();
-    let (mut clearance, mut max_marker, mut pitch) =
-        (margin, 0.0_f64, options.spacing.min_port_pitch);
+    let (mut clearance, mut max_marker, mut widths) = (margin, 0.0_f64, [0.0_f64; 2]);
     for w in wires {
         work.visit(1)?;
         let Some((end, slot, ps)) = w.border() else {
@@ -1104,7 +1184,7 @@ pub(super) fn beside_title(
         };
         let pinned = matches!(hint, PortSideHint::FixedOffset { .. });
         let at = ports[slot].x;
-        pitch = pitch.max(w.spec.port_widths()[end]);
+        record_width(&mut widths, w.spec.port_widths()[end]);
         if !pinned {
             let half = w.title_clearance(end, margin);
             clearance = clearance.max(half);
@@ -1124,6 +1204,7 @@ pub(super) fn beside_title(
     if !obstructed {
         return Ok(TitleYield::Clear);
     }
+    let pitch = border_pitch(widths, options.spacing.min_port_pitch);
     let width = fit.size.width;
     let inset = fit.border_inset(side, options.spacing.corner_clearance);
     let left = (title.x - clearance).min(width - inset);
@@ -1201,7 +1282,12 @@ pub(super) fn beside_title(
                 .copied()
                 .filter(|s| lo - pitch < s.at && s.at < hi + pitch),
         );
-        spread(&mut batch, lo, hi, pitch, work)?;
+        let minimum = if widths[0] > 0.0 { pitch } else { 0.0 };
+        if !spread_with_minimum(&mut batch, (lo, hi), pitch, minimum, work)? {
+            return Err(LayoutError::Unroutable(
+                "group title leaves no separated marker ports",
+            ));
+        }
         for s in &batch[..movable.len()] {
             ports[s.wire].x = s.at;
         }
@@ -1222,7 +1308,7 @@ pub(super) fn solve_shell(
 ) -> LayoutResult<(Fit, Vec<Point>, Option<Rect>)> {
     let width_cap = match options.width_policy {
         WidthPolicy::Natural => f64::INFINITY,
-        WidthPolicy::FitWidth { max_width, .. } => max_width,
+        WidthPolicy::FitWidth(crate::FitWidthOptions { max_width, .. }) => max_width,
     };
     let place = |fit: &Fit, g: Option<&GroupSpec>, work: &mut Work<'_>| {
         let mut ports = border(wires, nodes, fit, port_count, options, work)?;
@@ -1381,13 +1467,13 @@ mod tests {
 
     #[test]
     fn compound_custom_faces_charge_every_item_before_allocating_the_slots() {
-        struct AdmitOne(Vec<usize>);
+        struct AdmitOne(Vec<u64>);
         impl WorkControl for AdmitOne {
             fn check(&mut self) -> Result<(), WorkError> {
                 Ok(())
             }
 
-            fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+            fn charge(&mut self, units: u64) -> Result<(), WorkError> {
                 self.0.push(units);
                 if self.0.len() == 1 {
                     Ok(())
@@ -1424,7 +1510,7 @@ mod tests {
             &mut Work::new(&mut meter),
         );
         assert_eq!(result, Err(WorkError::Interrupted.into()));
-        assert_eq!(meter.0, [1, rects.len()]);
+        assert_eq!(meter.0, [1, rects.len() as u64]);
         assert!(wires[0].contacts.iter().all(Option::is_none));
     }
 
@@ -1475,7 +1561,7 @@ mod tests {
         };
         assert_eq!(
             fit_work(&members) - fit_work(&members[..1]),
-            members.len() - 1
+            members.len() as u64 - 1
         );
     }
 }

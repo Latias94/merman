@@ -567,6 +567,17 @@ struct Blocks {
     offsets: Vec<(f64, f32)>,
 }
 
+impl Blocks {
+    fn prepare(&mut self, n: usize, work: &mut Work<'_>) -> LayoutResult<()> {
+        work.charge(n.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?)?;
+        clear_reserve(&mut self.root, n)?;
+        self.root.resize(n, 0);
+        clear_reserve(&mut self.shift, n)?;
+        self.shift.resize(n, 0.0);
+        Ok(())
+    }
+}
+
 impl Sweep<'_> {
     fn offset(
         &self,
@@ -641,17 +652,14 @@ impl Sweep<'_> {
         }: &mut Blocks,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
-        let n = self.pos.len();
-        work.charge(n.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?)?;
-        clear_reserve(root, n)?;
-        root.extend(0..n as u32);
-        clear_reserve(shift, n)?;
-        shift.resize(n, 0.0);
+        // Every vertex occurs once in the layers, and any selected peer is in a
+        // layer already visited by this sweep. Assign the block and shift together
+        // while visiting each vertex, reusing the storage from the previous sweep.
         for i in 0..layers.len() {
             let row = &layers[if top_down { i } else { layers.len() - 1 - i }];
             let mut previous = None;
             let mut previous_vertex = None;
-            for j in 0..row.len() {
+            'vertex: for j in 0..row.len() {
                 work.visit(1)?;
                 let v = row[if right { row.len() - 1 - j } else { j }];
                 if let Some(previous_vertex) = previous_vertex
@@ -661,27 +669,30 @@ impl Sweep<'_> {
                 }
                 previous_vertex = Some(v);
                 let list = self.lists.at(v);
-                if list.is_empty() {
-                    continue;
-                }
-                let (lo, hi) = ((list.len() - 1) / 2, list.len() / 2);
-                let medians = if right { [hi, lo] } else { [lo, hi] };
-                for &median in &medians[..1 + usize::from(lo != hi)] {
-                    let e = list[median] as usize;
-                    let other = self.peer[e] as usize;
-                    let place = self.pos[other];
-                    if self.blocked[e]
-                        || previous
-                            .is_some_and(|prev| if right { place >= prev } else { place <= prev })
-                    {
-                        continue;
+                let slot = v as usize;
+                if !list.is_empty() {
+                    let (lo, hi) = ((list.len() - 1) / 2, list.len() / 2);
+                    let medians = if right { [hi, lo] } else { [lo, hi] };
+                    for &median in &medians[..1 + usize::from(lo != hi)] {
+                        let e = list[median] as usize;
+                        let other = self.peer[e] as usize;
+                        let place = self.pos[other];
+                        if self.blocked[e]
+                            || previous.is_some_and(|prev| {
+                                if right { place >= prev } else { place <= prev }
+                            })
+                        {
+                            continue;
+                        }
+                        root[slot] = root[other];
+                        shift[slot] =
+                            finite(shift[other] + self.offset(list, median, offsets, work)?)?;
+                        previous = Some(place);
+                        continue 'vertex;
                     }
-                    let v = v as usize;
-                    root[v] = root[other];
-                    shift[v] = finite(shift[other] + self.offset(list, median, offsets, work)?)?;
-                    previous = Some(place);
-                    break;
                 }
+                root[slot] = v;
+                shift[slot] = 0.0;
             }
         }
         Ok(())
@@ -698,10 +709,15 @@ struct Constraint {
 #[derive(Debug, Default)]
 struct Compaction {
     edges: Vec<Constraint>,
-    degree: Vec<u32>,
-    outgoing: Vec<u32>,
+    vertices: Vec<CompactVertex>,
     topo: Vec<u32>,
-    xs: Vec<f64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CompactVertex {
+    x: f64,
+    degree: u32,
+    outgoing: u32,
 }
 
 fn compact_into(
@@ -711,22 +727,25 @@ fn compact_into(
     (right, lanes): (bool, Option<&[usize]>),
     Compaction {
         edges,
-        degree,
-        outgoing,
+        vertices,
         topo,
-        xs,
     }: &mut Compaction,
-    result: &mut Vec<f64>,
+    mut emit: impl FnMut(usize, f64) -> LayoutResult<()>,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
     const NO_EDGE: u32 = u32::MAX;
     let n = g.rank.len();
-    work.charge(n.checked_mul(3).ok_or(WorkError::ArithmeticOverflow)?)?;
+    work.charge(n)?;
     clear_reserve(edges, n)?;
-    clear_reserve(degree, n)?;
-    degree.resize(n, 0);
-    clear_reserve(outgoing, n)?;
-    outgoing.resize(n, NO_EDGE);
+    clear_reserve(vertices, n)?;
+    vertices.resize(
+        n,
+        CompactVertex {
+            x: f64::NEG_INFINITY,
+            degree: 0,
+            outgoing: NO_EDGE,
+        },
+    );
     let sign = if right { -1.0 } else { 1.0 };
     // Prepending in reverse maintains rank order in each adjacency list and avoids
     // rebuilding an offset table over the same constraints after emitting them.
@@ -741,22 +760,20 @@ fn compact_into(
             let gap = finite(ext[l].1 + ext[r].0 + sign * (blocks.shift[a] - blocks.shift[b]))?;
             let from = blocks.root[a] as usize;
             let to = blocks.root[b];
-            let next = std::mem::replace(&mut outgoing[from], edges.len() as u32);
+            let next = std::mem::replace(&mut vertices[from].outgoing, edges.len() as u32);
             edges.push(Constraint { to, next, gap });
-            degree[to as usize] += 1;
+            vertices[to as usize].degree += 1;
         }
     }
     clear_reserve(topo, n)?;
-    clear_reserve(xs, n)?;
-    xs.resize(n, f64::NEG_INFINITY);
     let mut roots = 0;
     for (i, &root) in blocks.root.iter().enumerate() {
         work.visit(1)?;
         if root == i as u32 {
             roots += 1;
-            if degree[i] == 0 {
+            if vertices[i].degree == 0 {
                 topo.push(root);
-                xs[i] = 0.0;
+                vertices[i].x = 0.0;
             }
         }
     }
@@ -764,14 +781,14 @@ fn compact_into(
     while next < topo.len() {
         let v = topo[next] as usize;
         work.visit(1)?;
-        let mut edge = outgoing[v];
+        let mut edge = vertices[v].outgoing;
         while edge != NO_EDGE {
             work.visit(1)?;
             let constraint = edges[edge as usize];
             let w = constraint.to as usize;
-            xs[w] = xs[w].max(finite(xs[v] + constraint.gap)?);
-            degree[w] -= 1;
-            if degree[w] == 0 {
+            vertices[w].x = vertices[w].x.max(finite(vertices[v].x + constraint.gap)?);
+            vertices[w].degree -= 1;
+            if vertices[w].degree == 0 {
                 topo.push(constraint.to);
             }
             edge = constraint.next;
@@ -787,21 +804,23 @@ fn compact_into(
         work.visit(1)?;
         let v = v as usize;
         let mut limit = f64::INFINITY;
-        let mut edge = outgoing[v];
+        let mut edge = vertices[v].outgoing;
         while edge != NO_EDGE {
             work.visit(1)?;
             let constraint = edges[edge as usize];
-            limit = limit.min(finite(xs[constraint.to as usize] - constraint.gap)?);
+            limit = limit.min(finite(vertices[constraint.to as usize].x - constraint.gap)?);
             edge = constraint.next;
         }
         if limit.is_finite() {
-            xs[v] = xs[v].max(limit);
+            vertices[v].x = vertices[v].x.max(limit);
         }
     }
-    clear_reserve(result, n)?;
     for (v, &root) in blocks.root.iter().enumerate() {
         work.visit(1)?;
-        result.push(finite(sign * xs[root as usize] + blocks.shift[v])?);
+        emit(
+            v,
+            finite(sign * vertices[root as usize].x + blocks.shift[v])?,
+        )?;
     }
     Ok(())
 }
@@ -814,14 +833,17 @@ fn compact(
     right: bool,
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<f64>> {
-    let mut result = Vec::new();
+    let mut result = crate::work::reserved(g.rank.len())?;
     compact_into(
         g,
         ext,
         blocks,
         (right, None),
         &mut Compaction::default(),
-        &mut result,
+        |_, x| {
+            result.push(x);
+            Ok(())
+        },
         work,
     )?;
     Ok(result)
@@ -845,6 +867,11 @@ pub(super) struct PositionScratch {
     compaction: Compaction,
     alternatives: [Vec<f64>; 3],
     lane_extents: Vec<[(f64, f64); 4]>,
+}
+
+crate::scratch::retention_weights! {
+    Constraint => 16,
+    CompactVertex => 16,
 }
 
 impl PositionScratch {
@@ -884,10 +911,8 @@ impl PositionScratch {
             + capacity_bytes(&self.blocks.shift)
             + capacity_bytes(&self.blocks.offsets)
             + capacity_bytes(&self.compaction.edges)
-            + capacity_bytes(&self.compaction.degree)
-            + capacity_bytes(&self.compaction.outgoing)
+            + capacity_bytes(&self.compaction.vertices)
             + capacity_bytes(&self.compaction.topo)
-            + capacity_bytes(&self.compaction.xs)
             + self.alternatives.iter().map(capacity_bytes).sum::<usize>()
             + capacity_bytes(&self.lane_extents)
     }
@@ -1002,6 +1027,7 @@ fn assign_with_scratch(
     } else {
         &mut global
     };
+    blocks.prepare(n, work)?;
     for (k, layout) in layouts.iter_mut().enumerate() {
         let top_down = k < 2;
         let right = k % 2 != 0;
@@ -1032,9 +1058,8 @@ fn assign_with_scratch(
             lanes,
         };
         sweep.align(&g.layers, top_down, right, blocks, work)?;
-        compact_into(g, ext, blocks, (right, lanes), compaction, layout, work)?;
-        for (v, &x) in layout.iter().enumerate() {
-            work.visit(1)?;
+        clear_reserve(layout, n)?;
+        let emit = |v, x| {
             let half = g.width[v] * 0.5;
             let (left, right) = if g.kind[v] == Kind::Node {
                 (c.margin_left[v], c.margin_right[v])
@@ -1044,7 +1069,10 @@ fn assign_with_scratch(
             let (lo, hi) = &mut bounds[lanes.map_or(0, |owners| owners[v])][k];
             *lo = lo.min(finite(x - (half + left))?);
             *hi = hi.max(finite(x + (half + right))?);
-        }
+            layout.push(x);
+            Ok(())
+        };
+        compact_into(g, ext, blocks, (right, lanes), compaction, emit, work)?;
     }
     for bounds in bounds.iter_mut() {
         work.visit(1)?;

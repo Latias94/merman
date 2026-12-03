@@ -133,10 +133,11 @@ fn prepare_flowchart_artifact<'parsed, L>(
 fn prepare_projected_flowchart<'parsed>(
     model: std::borrow::Cow<'parsed, diagrams::flowchart::FlowchartModel>,
     render_context: std::borrow::Cow<'parsed, diagrams::flowchart::FlowchartRenderContext>,
-    config: &merman_model::presentation::PresentationConfig,
+    metadata: &PresentationMetadata,
     execution: &LayoutExecution<'_>,
     preparation: FamilyPreparation,
 ) -> Result<Box<FlowchartFamilyArtifact<'parsed, crate::model::FlowchartLayout>>> {
+    let config = &metadata.effective_config;
     let mut artifact = prepare_flowchart_artifact(
         model,
         render_context,
@@ -146,6 +147,22 @@ fn prepare_projected_flowchart<'parsed>(
         preparation,
         crate::model::FlowchartLayout::node_layout_view,
         |inputs, _dagre_fallback| {
+            #[cfg(feature = "layout-shoal")]
+            if execution.layout_backend() == GraphLayoutBackend::Shoal {
+                return crate::flowchart::shoal::layout_with_title(
+                    inputs.model,
+                    inputs.render_context,
+                    inputs.class_defs,
+                    config,
+                    execution,
+                    inputs.labels,
+                    inputs.edge_style_plan,
+                    inputs.theme,
+                    metadata.title.as_deref(),
+                    preparation != FamilyPreparation::Layout,
+                )
+                .map_err(FlowchartLayoutFailure::Render);
+            }
             #[cfg(all(feature = "layout-layered", feature = "layout-dagre"))]
             if _dagre_fallback {
                 let mut layout = crate::flowchart::dagre::layout(
@@ -417,7 +434,7 @@ fn prepare_flowchart_family<'parsed>(
         prepare_projected_flowchart(
             std::borrow::Cow::Borrowed(model),
             render_context,
-            &meta.effective_config,
+            meta,
             execution,
             preparation,
         )
@@ -453,7 +470,7 @@ fn prepare_flowchart_family<'parsed>(
                         inputs.labels,
                         inputs.edge_style_plan,
                         #[cfg(feature = "layout-shoal")]
-                        inputs.theme,
+                        (inputs.theme, meta.title.as_deref()),
                     )
                     .map_err(FlowchartLayoutFailure::Render)
                 },
@@ -1210,11 +1227,10 @@ pub(super) fn prepare_non_class_render<'parsed>(
                 execution.layout_backend(),
                 execution.work_meter_ref().control(),
             )?;
-            let config = &projected_metadata.effective_config;
             let flow = prepare_projected_flowchart(
                 std::borrow::Cow::Owned(flowchart),
                 std::borrow::Cow::Owned(render_context),
-                config,
+                &projected_metadata,
                 &execution,
                 preparation,
             )?;

@@ -38,8 +38,8 @@ pub(super) fn items(wire: &Wire, graph: &Graph) -> Option<[usize; 2]> {
         return None;
     };
     (a != b
-        && !graph.nodes[a].group_proxy
-        && !graph.nodes[b].group_proxy
+        && !graph.nodes[a].solver.group_proxy
+        && !graph.nodes[b].solver.group_proxy
         && wire.spec.start_label.is_none()
         && wire.spec.end_label.is_none())
     .then_some([a, b])
@@ -130,27 +130,46 @@ pub(super) fn clears_closed_lanes(
     foreign: ForeignLanes<'_>,
     shells: &[(Rect, Option<Point>)],
     half_stroke: f64,
+    markers: [Option<crate::geom::Bounds>; 2],
     work: &mut Work<'_>,
 ) -> LayoutResult<bool> {
     let (Some(first), Some(last)) = (foreign.iter().next(), foreign.iter().next_back()) else {
         return Ok(true);
     };
     let bank = Bounds::of(shells[first].0).union(Bounds::of(shells[last].0));
+    let clears = |ink: Bounds, marker: bool, work: &mut Work<'_>| -> LayoutResult<bool> {
+        work.visit(1)?;
+        let overlaps = |wall| {
+            if marker {
+                ink.overlaps(wall)
+            } else {
+                ink.overlaps_strictly(wall)
+            }
+        };
+        if overlaps(bank) {
+            for lane in foreign.iter() {
+                work.visit(1)?;
+                let bounds = Bounds::of(shells[lane].0);
+                if bounds.has_area() && overlaps(bounds) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    };
+    for ink in markers.into_iter().flatten() {
+        if !clears(ink, true, work)? {
+            return Ok(false);
+        }
+    }
     let mut points = points.into_iter();
     let Some(mut from) = points.next() else {
         return Ok(true);
     };
     for to in points {
-        work.visit(1)?;
         let ink = inflate(Bounds::between(from, to), half_stroke);
-        if ink.overlaps_strictly(bank) {
-            for lane in foreign.iter() {
-                work.visit(1)?;
-                let bounds = Bounds::of(shells[lane].0);
-                if bounds.has_area() && ink.overlaps_strictly(bounds) {
-                    return Ok(false);
-                }
-            }
+        if !clears(ink, false, work)? {
+            return Ok(false);
         }
         from = to;
     }

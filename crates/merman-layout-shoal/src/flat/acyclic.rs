@@ -778,7 +778,7 @@ fn append_anchored_order(
     for (v, &slot) in vertices.iter().enumerate() {
         positions[slot] = v;
         let node = &scc.nodes[members[slot] as usize];
-        if non_proxy_root.is_none() && !node.group_proxy {
+        if non_proxy_root.is_none() && !node.solver.group_proxy {
             non_proxy_root = Some(v);
         }
         if let Some(rank) = node.order_rank() {
@@ -805,7 +805,7 @@ fn append_anchored_order(
     // When a cluster proxy inherits an earlier child `seq` than an external root leaf node
     // (e.g. a top-level connector entering a compound cycle), let the earliest non-proxy
     // member compete under the same reversal/weight/declaration score.
-    let leaf_root = if scc.nodes[members[vertices[0]] as usize].group_proxy {
+    let leaf_root = if scc.nodes[members[vertices[0]] as usize].solver.group_proxy {
         non_proxy_root.unwrap_or(0)
     } else {
         0
@@ -1144,18 +1144,18 @@ mod tests {
     }
 
     fn with_budget<T>(
-        budget: usize,
+        budget: u64,
         run: impl FnOnce(&mut Work<'_>) -> LayoutResult<T>,
-    ) -> LayoutResult<(T, usize)> {
+    ) -> LayoutResult<(T, u64)> {
         struct Meter {
-            used: usize,
-            budget: usize,
+            used: u64,
+            budget: u64,
         }
         impl WorkControl for Meter {
             fn check(&mut self) -> Result<(), WorkError> {
                 Ok(())
             }
-            fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+            fn charge(&mut self, units: u64) -> Result<(), WorkError> {
                 let next = self
                     .used
                     .checked_add(units)
@@ -1500,13 +1500,13 @@ mod tests {
             removed: false,
         });
         let members = [7, 6, 5, 4, 3, 2, 1, 0];
-        let (mut buckets, _) = with_budget(2 * members.len().pow(2), |work| {
+        let (mut buckets, _) = with_budget(2 * (members.len() as u64).pow(2), |work| {
             Buckets::from_members(&nodes, &members, &degrees, work)
         })
         .unwrap();
         for _ in 0..64 {
             for (vertex, incoming) in [(1, false), (0, true), (2, true)] {
-                let (_, used) = with_budget(3 * members.len(), |work| {
+                let (_, used) = with_budget(3 * members.len() as u64, |work| {
                     buckets.decrement(vertex, incoming, &mut degrees, work)
                 })
                 .unwrap();
@@ -1515,7 +1515,7 @@ mod tests {
         }
         assert_eq!(buckets.branches.len(), members.len() - 1);
         for expected in [5, 4, 3, 7, 1, 2, 0, 6] {
-            let ((next, _), _) = with_budget(members.len(), |work| {
+            let ((next, _), _) = with_budget(members.len() as u64, |work| {
                 buckets.take(Priority::MIN, false, work)
             })
             .unwrap();
@@ -1584,14 +1584,16 @@ mod tests {
             add(base, Degrees { outgoing, ..sink });
         }
         let members: Vec<_> = (0..nodes.len() as u32).rev().collect();
-        let (mut buckets, _) = with_budget(2 * WALK_LIMIT * members.len(), |work| {
+        let (mut buckets, _) = with_budget(2 * WALK_LIMIT as u64 * members.len() as u64, |work| {
             Buckets::from_members(&nodes, &members, &degrees, work)
         })
         .unwrap();
-        let ((minimum, _), used) =
-            with_budget(WALK_LIMIT, |work| buckets.take(Priority::MIN, false, work)).unwrap();
+        let ((minimum, _), used) = with_budget(WALK_LIMIT as u64, |work| {
+            buckets.take(Priority::MIN, false, work)
+        })
+        .unwrap();
         assert_eq!(minimum, 0);
-        assert_eq!(used, 33 + 33 + 32 + ID_BITS + 1);
+        assert_eq!(used, 33 + 33 + 32 + ID_BITS as u64 + 1);
     }
 
     #[test]
@@ -1613,7 +1615,7 @@ mod tests {
                 ("star", star, 1),
             ] {
                 let edges = links(&pairs);
-                let budget = 64 * (nodes.len() + edges.len());
+                let budget = 64 * (nodes.len() + edges.len()) as u64;
                 let (result, used) = with_budget(budget, |work| {
                     orient(&nodes, &edges, CyclePolicy::SccGreedyFas, work)
                 })
@@ -1719,7 +1721,7 @@ mod tests {
         );
         for _ in 0..2 {
             let measured = |policy| {
-                with_budget(usize::MAX, |work| orient(&nodes, &links, policy, work)).unwrap()
+                with_budget(u64::MAX, |work| orient(&nodes, &links, policy, work)).unwrap()
             };
             let (hybrid, hybrid_work) = measured(CyclePolicy::HybridAdaptive);
             let (greedy, greedy_work) = measured(CyclePolicy::SccGreedyFas);
@@ -1747,7 +1749,7 @@ mod tests {
         let links = links(&[(0, 1), (1, 2), (2, 0), (0, 3), (3, 1), (4, 1)]);
         for policy in POLICIES {
             let solve = |limit| with_budget(limit, |work| orient(&nodes, &links, policy, work));
-            let (reference, total) = solve(usize::MAX).unwrap();
+            let (reference, total) = solve(u64::MAX).unwrap();
             for limit in [0, total / 2, total - 1] {
                 assert!(matches!(
                     solve(limit),

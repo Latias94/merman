@@ -18,6 +18,10 @@ use std::collections::HashMap;
 
 #[cfg(test)]
 mod tests;
+mod title_footprints;
+
+type ErDagreGraph = Graph<NodeLabel, EdgeLabel, GraphLabel>;
+const GROUP_TITLE_INSET: f64 = 8.0;
 
 /// Solved Dagre geometry with distinct layout and SVG edge projections.
 #[derive(Debug)]
@@ -118,20 +122,42 @@ pub fn layout(
         .collect();
     let mut subgraph_title_metrics: HashMap<String, (f64, f64)> = HashMap::new();
 
-    // Precompute acyclic parent links in Mermaid 12.4.1 `ErDB.getData()` reverse subgraph order
-    // so groups whose only members were dropped as cycles still receive non-empty dimensions.
-    let mut parent_forest = merman_model::ContainmentForest::new();
-    let mut accepted_memberships: Vec<(&str, &str)> = Vec::new();
-    for subgraph in model.subgraphs.iter().rev() {
+    let resolve_member = |member: &str| {
+        subgraphs_by_id
+            .get(member)
+            .map(|subgraph| subgraph.id.as_str())
+            .or_else(|| entity_id_by_name.get(member).copied())
+    };
+    let mut first_claims = HashMap::new();
+    first_claims
+        .try_reserve(
+            membership_count
+                .min(work_control.checked_add(model.entities.len(), model.subgraphs.len())?),
+        )
+        .map_err(|_| Error::LayoutAllocationFailed { backend: "er" })?;
+    for (parent_index, subgraph) in model.subgraphs.iter().enumerate() {
         work_control.charge_adapter(1)?;
         for member in &subgraph.nodes {
-            let child_id = if subgraphs_by_id.contains_key(member.as_str()) {
-                member.as_str()
-            } else if let Some(entity_id) = entity_id_by_name.get(member.as_str()) {
-                *entity_id
-            } else {
+            work_control.charge_adapter(1)?;
+            if let Some(child_id) = resolve_member(member) {
+                first_claims.entry(child_id).or_insert(parent_index);
+            }
+        }
+    }
+
+    // Apply only the first owner's claims in Mermaid's reverse subgraph order for cycle breaking.
+    let mut parent_forest = merman_model::ContainmentForest::new();
+    let mut accepted_memberships: Vec<(&str, &str)> = Vec::new();
+    for (parent_index, subgraph) in model.subgraphs.iter().enumerate().rev() {
+        work_control.charge_adapter(1)?;
+        for member in &subgraph.nodes {
+            work_control.charge_adapter(1)?;
+            let Some(child_id) = resolve_member(member) else {
                 continue;
             };
+            if first_claims.get(child_id) != Some(&parent_index) {
+                continue;
+            }
             if parent_forest.try_set_parent(child_id, subgraph.id.as_str(), || {
                 work_control.charge_adapter(1)
             })? {
@@ -143,15 +169,21 @@ pub fn layout(
     // Insert groups in reverse declaration order, matching Mermaid's `getData()` projection and
     // keeping nested group order deterministic for Dagre's compound ranking.
     for subgraph in model.subgraphs.iter().rev() {
+        let style = prepared_labels.subgraph_title_style(
+            &subgraph.id,
+            &label_style,
+            relationship_html_labels,
+        );
         let metrics =
-            er_subgraph_title_metrics(subgraph, measurer, &label_style, relationship_html_labels);
+            er_subgraph_title_metrics(subgraph, measurer, style, relationship_html_labels);
+        work_control.charge_adapter(0)?;
         let has_children = parent_forest.has_children(subgraph.id.as_str());
         let node_label = if has_children {
             NodeLabel::default()
         } else {
             NodeLabel {
-                width: (metrics.width + 16.0).max(16.0),
-                height: (metrics.height + 16.0).max(16.0),
+                width: metrics.width.max(0.0) + 2.0 * GROUP_TITLE_INSET,
+                height: metrics.height.max(0.0) + 2.0 * GROUP_TITLE_INSET,
                 ..Default::default()
             }
         };
@@ -193,8 +225,8 @@ pub fn layout(
         );
     }
 
-    // Retain the last acyclic membership assignment in Mermaid 12.4.1 `ErDB.getData()` reverse
-    // subgraph order. Graphlib's checked batch requires each child once.
+    // Preserve the owner's last occurrence order within each group. Graphlib's checked batch
+    // requires each child once.
     let mut parent_assignments = Vec::new();
     let mut last_parent_assignment = HashMap::new();
     for (child_id, parent_id) in accepted_memberships {
@@ -361,14 +393,11 @@ pub fn layout(
         return Err(Error::InvalidModel { message });
     }
 
-    let solved = {
-        #[cfg(feature = "benchmark-stages")]
-        let _stage = merman_model::benchmark_stages::enter(
-            merman_model::benchmark_stages::Stage::LayoutSolve,
-        );
-        dugong::layout_controlled(&mut g, work_control)
-    };
-    solved.map_err(|error| work_control.map_dugong_error(error))?;
+    let title_footprints = title_footprints::TitleFootprints::solve(
+        &mut g,
+        relationship_html_labels.then_some(&subgraph_title_metrics),
+        work_control,
+    )?;
 
     let mut nodes: Vec<LayoutNode> = Vec::new();
     let mut clusters = Vec::new();
@@ -387,12 +416,11 @@ pub fn layout(
                 .get(&id)
                 .copied()
                 .unwrap_or((0.0, 0.0));
-            // Mermaid's ER group renderer keeps an 8px title inset and widens empty groups to
-            // contain their title. Compound Dagre groups already include their children; only
-            // the title-driven minimum is added here.
-            width = width.max(title_width + 16.0);
-            height = height.max(title_height + 16.0);
-            let padding = 8.0;
+            if !relationship_html_labels {
+                width = width.max(title_width + 2.0 * GROUP_TITLE_INSET);
+                height = height.max(title_height + 2.0 * GROUP_TITLE_INSET);
+            }
+            let padding = GROUP_TITLE_INSET;
             let title_label = LayoutLabel {
                 x,
                 y: y - height / 2.0 + padding + title_height / 2.0,
@@ -488,6 +516,7 @@ pub fn layout(
             (None, None, None)
         };
 
+        title_footprints.reclip_terminals(&g, &key.v, &key.w, &mut points);
         if !is_er_self_loop_dummy_node_id(&key.v)
             && !is_er_self_loop_dummy_node_id(&key.w)
             && let (Some(from_rect), Some(to_rect)) =

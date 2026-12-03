@@ -3,6 +3,7 @@ use merman_render_core::text::TextStyle;
 mod css_binding;
 #[cfg(feature = "layout-cytoscape")]
 mod fcose;
+mod group_frames;
 pub mod labels;
 pub mod metrics;
 mod native_theme;

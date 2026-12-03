@@ -1,8 +1,67 @@
 //! Metered physical and effective group ancestry for Flow SVG planning.
 
 use merman_model::{OperationPhase, families::flowchart::FlowchartModel};
-use merman_render_core::{Error, LayoutCluster, Result, resources::OperationWorkMeter};
+use merman_render_core::{Error, LayoutCluster, LayoutNode, Result, resources::OperationWorkMeter};
 use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::projection::FlowchartRenderModelRef;
+
+pub(crate) mod swimlane;
+
+type SolvedParents<'a> = Option<&'a [Option<u32>]>;
+
+pub(crate) fn flowchart_physical_parents<'a>(
+    model: FlowchartRenderModelRef<'a>,
+    (nodes, groups): (&'a [LayoutNode], &'a [LayoutCluster]),
+    (node_parents, group_parents): (SolvedParents<'_>, SolvedParents<'_>),
+    groups_with_children: &mut FxHashSet<&'a str>,
+    work: &OperationWorkMeter,
+    phase: OperationPhase,
+) -> Result<FxHashMap<&'a str, &'a str>> {
+    let Some(node_parents) = node_parents else {
+        let mut parents = model.visible_memberships().collect();
+        apply_solved_group_parents(groups, group_parents, &mut parents, groups_with_children);
+        return Ok(parents);
+    };
+    let group_parents = group_parents.unwrap_or_default();
+    if node_parents.len() != nodes.len() || group_parents.len() != groups.len() {
+        return Err(Error::InvalidModel {
+            message: "Shoal Flowchart parent tables do not match the layout inventory".into(),
+        });
+    }
+    let allocation_error = |_| Error::LayoutAllocationFailed {
+        backend: "flowchart hierarchy",
+    };
+    let entries = nodes
+        .iter()
+        .map(|node| node.id.as_str())
+        .zip(node_parents)
+        .chain(
+            groups
+                .iter()
+                .map(|group| group.id.as_str())
+                .zip(group_parents),
+        );
+    let mut parents = FxHashMap::default();
+    work.charge_work(groups.len(), phase)?;
+    groups_with_children
+        .try_reserve(groups.len())
+        .map_err(allocation_error)?;
+    groups_with_children.extend(groups.iter().map(|group| group.id.as_str()));
+    for (id, &parent) in entries {
+        work.charge_work(1, phase)?;
+        if let Some(index) = parent {
+            let group = groups
+                .get(index as usize)
+                .ok_or_else(|| Error::InvalidModel {
+                    message: format!("Shoal Flowchart parent of `{id}` is not a layout group"),
+                })?;
+            parents.try_reserve(1).map_err(allocation_error)?;
+            parents.insert(id, group.id.as_str());
+        }
+    }
+    Ok(parents)
+}
 
 pub fn apply_solved_group_parents<'a>(
     clusters_in_layout_order: &'a [LayoutCluster],

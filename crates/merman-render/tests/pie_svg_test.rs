@@ -1,3 +1,5 @@
+#![cfg(feature = "diagram-pie")]
+
 mod common;
 #[path = "pie_svg_test/native.rs"]
 mod native;

@@ -1110,6 +1110,269 @@ architecture-beta
 }
 
 #[test]
+fn architecture_fcose_self_loops_keep_every_segment_outside_the_service() {
+    for (edges, source_side, target_side) in [
+        ("a:T --> T:a", 'T', 'T'),
+        ("a:T --> R:a", 'T', 'R'),
+        ("a:L --> R:a", 'L', 'R'),
+    ] {
+        let svg = render_architecture_text_with_options(
+            &format!("architecture-beta\nservice a(server)\n{edges}\n"),
+            &SvgRenderOptions {
+                diagram_id: Some("fcose-loop".into()),
+                ..Default::default()
+            },
+        );
+        let (left, top) = service_translate(&svg, "fcose-loop-service-a");
+        let (right, bottom) = (left + 80.0, top + 80.0);
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let path = doc
+            .descendants()
+            .find(|node| node.attribute("id") == Some("fcose-loop-L_a_a_0"))
+            .unwrap();
+        let points: Vec<_> = svgtypes::PathParser::from(path.attribute("d").unwrap())
+            .map(|segment| match segment.unwrap() {
+                svgtypes::PathSegment::MoveTo { x, y, .. }
+                | svgtypes::PathSegment::LineTo { x, y, .. } => (x, y),
+                other => panic!("unexpected self-loop path segment: {other:?}"),
+            })
+            .collect();
+        let on_side = |(x, y), side| match side {
+            'T' => y == top && (left..right).contains(&x),
+            'L' => x == left && (top..bottom).contains(&y),
+            'R' => x == right && (top..bottom).contains(&y),
+            _ => unreachable!(),
+        };
+        assert!(on_side(points[0], source_side), "{edges}: {points:?}");
+        assert!(
+            on_side(*points.last().unwrap(), target_side),
+            "{edges}: {points:?}"
+        );
+        assert_ne!(points.first(), points.last(), "{edges}: {points:?}");
+        let view_box: svgtypes::ViewBox = doc
+            .root_element()
+            .attribute("viewBox")
+            .unwrap()
+            .parse()
+            .unwrap();
+        for &(x, y) in &points {
+            assert!((view_box.x..=view_box.x + view_box.w).contains(&x));
+            assert!((view_box.y..=view_box.y + view_box.h).contains(&y));
+        }
+        for segment in points.windows(2) {
+            let [(ax, ay), (bx, by)] = [segment[0], segment[1]];
+            assert!((ax == bx) ^ (ay == by), "{edges}: {segment:?}");
+            assert!(
+                ax.max(bx) <= left
+                    || ax.min(bx) >= right
+                    || ay.max(by) <= top
+                    || ay.min(by) >= bottom,
+                "{edges}: {segment:?} enters the icon"
+            );
+        }
+    }
+}
+
+#[test]
+fn architecture_fcose_junction_self_loop_uses_the_same_center_as_other_edges() {
+    let svg = render_architecture_text_with_options(
+        "architecture-beta\nservice a(server)\njunction j\na:R --> L:j\nj:T --> R:j\n",
+        &SvgRenderOptions {
+            diagram_id: Some("junction-loop".into()),
+            ..Default::default()
+        },
+    );
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let edge_points = |id| {
+        let path = document
+            .descendants()
+            .find(|node| node.attribute("id") == Some(id))
+            .unwrap();
+        svgtypes::PathParser::from(path.attribute("d").unwrap())
+            .map(|segment| match segment.unwrap() {
+                svgtypes::PathSegment::MoveTo { x, y, .. }
+                | svgtypes::PathSegment::LineTo { x, y, .. } => (x, y),
+                other => panic!("unexpected path segment: {other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    let incoming = edge_points("junction-loop-L_a_j_0");
+    let loop_points = edge_points("junction-loop-L_j_j_0");
+    assert_eq!(loop_points.first(), incoming.last());
+    assert_eq!(loop_points.last(), incoming.last());
+    assert!(loop_points[1].1 < loop_points[0].1);
+    assert!(loop_points[loop_points.len() - 2].0 > loop_points[0].0);
+}
+
+#[test]
+fn architecture_fcose_parallel_self_loops_use_distinct_tracks_and_caption_anchors() {
+    let svg = render_architecture_text_with_options(
+        "architecture-beta\nservice a(server)\na:T -[once]-> T:a\na:T -[again]-> T:a\n",
+        &SvgRenderOptions {
+            diagram_id: Some("parallel-loop".into()),
+            ..Default::default()
+        },
+    );
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let [(first_path, first_label), (second_path, second_label)] =
+        ["parallel-loop-L_a_a_0", "parallel-loop-L_a_a_1"].map(|id| {
+            let path = document
+                .descendants()
+                .find(|node| node.attribute("id") == Some(id))
+                .unwrap();
+            let label: svgtypes::Transform = path
+                .parent()
+                .unwrap()
+                .children()
+                .find(|node| node.attribute("text-anchor") == Some("middle"))
+                .unwrap()
+                .attribute("transform")
+                .unwrap()
+                .parse()
+                .unwrap();
+            (path.attribute("d").unwrap(), label)
+        });
+    assert_ne!(first_path, second_path);
+    assert!(first_label.f - second_label.f >= 16.0);
+}
+
+#[test]
+fn architecture_fcose_empty_sibling_groups_have_independent_minimum_frames() {
+    for tail in ["", "service live(server) in outer\n"] {
+        let svg = render_architecture_text_with_options(
+            &format!(
+                "%%{{init: {{\"architecture\": {{\"numIter\": 1, \"padding\": 0}}}}}}%%\n\
+                 architecture-beta\n\
+                 group alpha\n\
+                 group beta\n\
+                 group outer\n\
+                 group inner1 in outer\n\
+                 group inner2 in outer\n{tail}"
+            ),
+            &SvgRenderOptions {
+                diagram_id: Some("fcose-empty".into()),
+                ..Default::default()
+            },
+        );
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let view_box: svgtypes::ViewBox = doc
+            .root_element()
+            .attribute("viewBox")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let bounds = |id| {
+            let (x, y, width, height) = group_rect(&svg, &format!("fcose-empty-group-{id}"));
+            assert!(width >= 80.0 && height >= 80.0);
+            assert!(view_box.x <= x && view_box.y <= y);
+            assert!(x + width <= view_box.x + view_box.w && y + height <= view_box.y + view_box.h);
+            (x, y, x + width, y + height)
+        };
+        let separate = |first: (f64, f64, f64, f64), second: (f64, f64, f64, f64)| {
+            first.2 < second.0 || second.2 < first.0 || first.3 < second.1 || second.3 < first.1
+        };
+        let (alpha, beta, outer) = (bounds("alpha"), bounds("beta"), bounds("outer"));
+        assert!(separate(alpha, beta), "alpha={alpha:?}, beta={beta:?}");
+        assert!(
+            separate(alpha, outer) && separate(beta, outer),
+            "alpha={alpha:?}, beta={beta:?}, outer={outer:?}"
+        );
+        let (inner1, inner2) = (bounds("inner1"), bounds("inner2"));
+        assert!(
+            separate(inner1, inner2),
+            "inner1={inner1:?}, inner2={inner2:?}"
+        );
+        for (left, top, right, bottom) in [inner1, inner2] {
+            assert!(outer.0 <= left && outer.1 <= top && right <= outer.2 && bottom <= outer.3);
+        }
+    }
+}
+
+#[test]
+fn architecture_native_fcose_empty_group_keeps_clear_of_root_service() {
+    let source = "---\nconfig:\n  layout: cose-bilkent\n  architecture: {padding: 0}\n---\n\
+                  architecture-beta\ngroup empty\nservice live(server)\n";
+    let (parsed, options, _) = prepare_architecture_text_with_engine(&MermaidEngine::new(), source);
+    let theme = ThemeCompiler::new()
+        .compile_preset(merman_render::theme::BuiltinPreset::Studio, None)
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let rendered = family::prepare(&parsed, &options, session)
+        .unwrap()
+        .render_svg(
+            &SvgRenderOptions {
+                diagram_id: Some("root-service".into()),
+                ..Default::default()
+            },
+            &Default::default(),
+        )
+        .unwrap();
+    let svg = rendered.svg();
+    let (x, y, width, height) = group_rect(svg, "root-service-group-empty");
+    let (left, top) = service_translate(svg, "root-service-service-live");
+    let group = kurbo::Rect::from_origin_size((x, y), (width, height));
+    let service = kurbo::Rect::from_origin_size((left, top), (80.0, 80.0));
+    assert!(
+        group.intersect(service).is_zero_area(),
+        "{group:?} overlaps {service:?}"
+    );
+}
+
+#[test]
+fn architecture_edge_ids_count_occurrences_per_ordered_pair() {
+    let svg = render_architecture_text_with_options(
+        "architecture-beta\nservice a(server)\nservice b(server)\n\
+         a:R --> L:b\nb:L --> R:a\na:R --> L:b\n",
+        &SvgRenderOptions {
+            diagram_id: Some("edge-occurrences".into()),
+            ..Default::default()
+        },
+    );
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let ids: Vec<_> = document
+        .descendants()
+        .filter(|node| node.has_tag_name("path") && node.attribute("class") == Some("edge"))
+        .map(|node| node.attribute("id").unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "edge-occurrences-L_a_b_0",
+            "edge-occurrences-L_b_a_0",
+            "edge-occurrences-L_a_b_1"
+        ]
+    );
+}
+
+#[test]
+fn architecture_edge_ids_count_occurrences_across_ambiguous_serialized_pairs() {
+    let svg = render_architecture_text_with_options(
+        "architecture-beta\nservice a_b(server)\nservice c(server)\nservice a(server)\n\
+         service b_c(server)\na_b:R --> L:c\na:R --> L:b_c\na_b:R --> L:c\n",
+        &SvgRenderOptions {
+            diagram_id: Some("architecture".into()),
+            ..Default::default()
+        },
+    );
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let ids: Vec<_> = document
+        .descendants()
+        .filter(|node| node.has_tag_name("path") && node.attribute("class") == Some("edge"))
+        .map(|node| node.attribute("id").unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "architecture-L_a_b_c_0",
+            "architecture-L_a_b_c_1",
+            "architecture-L_a_b_c_2"
+        ]
+    );
+}
+
+#[test]
 fn architecture_diagonal_arrows_follow_the_actual_edge_segment() {
     let svg = render_architecture_fixture(
         "stress_architecture_batch5_services_outside_groups_crosslinks_078.mmd",

@@ -105,14 +105,9 @@ impl<'a> ErLayeredLabels<'a> {
         work: &Arc<OperationWorkMeter>,
     ) -> Result<Self> {
         let mut group_slots = table(model.subgraphs.len(), work)?;
-        let mut titles = buffer(model.subgraphs.len(), work)?;
         for (index, group) in model.subgraphs.iter().rev().enumerate() {
             work.charge(group.id.len().max(1))?;
             group_slots.insert(group.id.as_str(), slot(index, work)?);
-            work.charge(group.title.len().max(1))?;
-            let title = labels::er_layered_title_size(group, config, measurer, settings);
-            work.checkpoint(OperationPhase::Layout)?;
-            titles.push(title);
         }
         let mut leaves = buffer(model.entities.len(), work)?;
         for (name, entity) in &model.entities {
@@ -121,7 +116,16 @@ impl<'a> ErLayeredLabels<'a> {
                 leaves.push((name.as_str(), entity));
             }
         }
-        let labels = ErPreparedLabels::prepare_for_layered(
+        let labels =
+            ErPreparedLabels::prepare_subgraph_styles(model, (settings, css_cascade), work)?;
+        let mut titles = buffer(model.subgraphs.len(), work)?;
+        for group in model.subgraphs.iter().rev() {
+            work.charge(group.title.len().max(1))?;
+            let title = labels::er_layered_title_size(group, config, measurer, settings, &labels);
+            work.checkpoint(OperationPhase::Layout)?;
+            titles.push(title);
+        }
+        let labels = labels.prepare_layered_content(
             model,
             config,
             measurer,

@@ -1,7 +1,17 @@
+use crate::resources::{RenderResourcePolicy, RenderResourceProfile, ResourceLimitId};
 use merman_layout_shoal::LayoutScratch;
 use std::sync::Mutex;
 
 const MAX_IDLE_ROW_BYTES: usize = 64 * 1024;
+
+pub(super) fn allows_retention(policy: RenderResourcePolicy) -> bool {
+    let limit = ResourceLimitId::MaxLayoutWorkUnits;
+    policy.profile() != RenderResourceProfile::Constrained
+        && !policy
+            .value(limit)
+            .zip(RenderResourcePolicy::constrained().value(limit))
+            .is_some_and(|(units, cap)| units <= cap)
+}
 
 /// One idle workspace for independent Shoal layered solves.
 #[derive(Default)]
@@ -91,6 +101,30 @@ mod tests {
     }
 
     #[test]
+    fn session_bypasses_the_pool_under_constrained_work_policies() {
+        use crate::environment::RenderEnvironment;
+
+        let limit = ResourceLimitId::MaxLayoutWorkUnits;
+        let constrained = RenderResourcePolicy::constrained();
+        let cap = constrained.value(limit).unwrap();
+        let interactive = RenderResourcePolicy::interactive();
+        let environment = RenderEnvironment::deterministic().with_shoal_scratch_reuse();
+        for (policy, retained) in [
+            (constrained.with_limit(limit, cap + 1).unwrap(), false),
+            (interactive.with_limit(limit, cap).unwrap(), false),
+            (interactive.with_limit(limit, cap + 1).unwrap(), true),
+        ] {
+            let session = environment
+                .clone()
+                .with_resource_policy(policy)
+                .begin_session()
+                .unwrap();
+            assert_eq!(session.allows_shoal_scratch_retention(), retained);
+            assert_eq!(session.shoal_scratch().is_some(), retained);
+        }
+    }
+
+    #[test]
     fn independent_solves_can_overlap_and_cancelled_storage_is_dropped() {
         let graph = |fan| {
             let mut graph = Graph::default();
@@ -157,7 +191,8 @@ mod tests {
                 Ok(())
             }
 
-            fn charge(&mut self, _units: usize) -> Result<(), WorkError> {
+            fn charge(&mut self, _units: u64) -> Result<(), WorkError> {
+                self.check()?;
                 self.0 -= 1;
                 Ok(())
             }

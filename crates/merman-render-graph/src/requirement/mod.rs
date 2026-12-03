@@ -1101,6 +1101,11 @@ fn card_text_width(card_width: f64, font_size: f64) -> i64 {
 }
 
 impl MeasuredRequirementNode {
+    #[cfg(feature = "layout-shoal")]
+    pub fn source_ordinal(&self) -> usize {
+        self.source_ordinal
+    }
+
     /// Reflows rows whose measured text exceeds the narrower Shoal card allocation.
     #[cfg(feature = "layout-shoal")]
     pub fn fit_shoal_width(

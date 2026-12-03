@@ -23,18 +23,18 @@ pub mod geom;
 pub mod grid;
 mod model;
 mod options;
-mod ortho;
+pub mod ortho;
 mod orthogonal;
 mod scratch;
+#[cfg(test)]
+mod tests;
 mod validate;
 mod work;
 
 pub use model::*;
-pub use options::*;
-pub use ortho::{
-    OrthogonalSpan, route_fixed_spans, route_grid_spans_with_blockers,
-    route_grid_spans_with_soft_clearance, route_orthogonal_spans, route_separated_spans,
-    route_separated_spans_with_blockers,
+pub(crate) use options::{ComponentPacking, CyclePolicy, RankPolicy};
+pub use options::{
+    FitWidthOptions, GroupPolicy, Options, PackingPolicy, RoutingStyle, Spacing, WidthPolicy,
 };
 pub use scratch::LayoutScratch;
 pub use work::{LayoutError, NoopWorkControl, WorkControl, WorkError};
@@ -50,7 +50,7 @@ pub fn turn_graph_to_direction(
     graph: &mut Graph,
     options: &mut Options,
     target: Direction,
-    work: &mut dyn WorkControl,
+    work: &mut impl WorkControl,
 ) -> Result<(), LayoutError> {
     let mut work = work::Work::new(work);
     let (turned_graph, turned_options) = adaptive::stage_turn(graph, *options, target, &mut work)?;
@@ -97,12 +97,6 @@ pub fn layout_geometry_with_control(
 enum LayoutDetail {
     Full,
     Geometry,
-}
-
-impl LayoutDetail {
-    fn flat(self, _options: &Options) -> Self {
-        self
-    }
 }
 
 struct Solved {
@@ -168,92 +162,54 @@ fn layout_impl(
     let mut frame = scratch.frame();
     let mut work = work::Work::new(control);
     work.charge(1)?;
-    let reuse_components = options.reuse_unchanged_components
+    validate::graph(graph, &mut work)?;
+    let mut keep_components = options.reuse_unchanged_components
+        && options.capture_node_ranks
         && options.width_policy == WidthPolicy::Natural
-        && graph.groups.is_empty();
-    if reuse_components {
+        && graph.groups.is_empty()
+        && graph.lane_order.is_empty();
+    if keep_components {
         frame.begin_components();
     }
-    let mut keep_components = reuse_components && options.capture_node_ranks;
-    let (mut solved, width_trial) = match options.width_policy {
+    let (mut solved, width_trial, effective_graph) = match options.width_policy {
         WidthPolicy::Natural => (
             solve(graph, options, frame.expanded, detail, &mut work)?,
             None,
+            std::borrow::Cow::Borrowed(graph),
         ),
-        WidthPolicy::FitWidth { .. } => {
-            let (drawing, trial) = adaptive::run(graph, options, frame.expanded, &mut work)?;
-            (drawing, Some(trial))
+        WidthPolicy::FitWidth(_) => {
+            let (drawing, trial, measured) =
+                adaptive::run(graph, options, frame.expanded, &mut work)?;
+            (drawing, Some(trial), measured)
         }
     };
+    let effective_options = width_trial.as_ref().map_or(options, |trial| &trial.options);
     if work.editor_choice && (!solved.exact_crossings || solved.has_crossings()) {
-        if reuse_components {
+        if keep_components {
             frame.pause_components();
         }
-        let comparison = work.compare(|work| {
-            solved.measure_crossings(graph, options.routing, work)?;
-            if !solved.has_crossings() {
-                return Ok(None);
-            }
-            let mut reference = adaptive::copy_graph(graph, work)?;
-            for node in &mut reference.nodes {
-                work.visit(1)?;
-                node.order_hint = None;
-                node.position_hint = None;
-                node.current_incident_signature = None;
-            }
-            let mut drawing = match width_trial {
-                Some(trial) => trial.replay(&mut reference, frame.expanded, work),
-                None => solve(
-                    &reference,
-                    options,
-                    frame.expanded,
-                    LayoutDetail::Geometry,
-                    work,
-                )
-                .map(Some),
-            }?;
-            if let Some(drawing) = &mut drawing {
-                drawing.measure_crossings_up_to(
-                    &reference,
-                    options.routing,
-                    solved.output.stats.routed_crossings.saturating_add(1),
-                    work,
-                )?;
-            }
-            Ok(drawing)
-        });
-        match comparison {
-            Ok(Some(Some(reference)))
-                if improves_crossings(&reference.output.stats, &solved.output.stats) =>
-            {
-                let fits = match options.width_policy {
-                    WidthPolicy::Natural => true,
-                    WidthPolicy::FitWidth { max_width, .. } => {
-                        adaptive::painted_width(graph, &reference.output, &mut work)?
-                            <= max_width.max(adaptive::painted_width(
-                                graph,
-                                &solved.output,
-                                &mut work,
-                            )?)
-                    }
-                };
-                if fits {
-                    keep_components = false;
-                    solved = reference;
-                }
-            }
-            Ok(_) | Err(LayoutError::Unroutable(_)) => {}
-            Err(error) => return Err(error),
+        if let Some(reference) = adaptive::editor_reference(
+            &effective_graph,
+            effective_options,
+            width_trial,
+            &mut solved,
+            frame.expanded,
+            &mut work,
+        )? {
+            keep_components = false;
+            solved = reference;
         }
     }
-    if let Some(trial) = width_trial.filter(|_| !graph.lane_order.is_empty()) {
-        trial.refine_lanes(graph, &mut solved, &mut work)?;
-    } else {
-        orthogonal::refine(graph, &mut solved, options, &mut work)?;
-    }
+    orthogonal::refine(
+        &effective_graph,
+        &mut solved,
+        effective_options,
+        &mut work,
+        keep_components.then_some(&mut frame.expanded.component_cache),
+    )?;
     if detail == LayoutDetail::Full {
         // Reporting a statistic must not change which optional geometry trials are admitted.
-        solved.measure_crossings(graph, options.routing, &mut work)?;
+        solved.measure_crossings(&effective_graph, effective_options.routing, &mut work)?;
     }
     work.finish()?;
     if keep_components {
@@ -276,9 +232,8 @@ fn solve(
     work: &mut work::Work<'_>,
 ) -> Result<Solved, LayoutError> {
     if graph.groups.is_empty() && graph.lane_order.is_empty() {
-        let flat_detail = detail.flat(options);
-        flat::run_with_detail(graph, options, expanded, flat_detail, work)
-            .map(|output| Solved::flat_with_crossings(output, flat_detail == LayoutDetail::Full))
+        flat::run_with_detail(graph, options, expanded, detail, work)
+            .map(|output| Solved::flat_with_crossings(output, detail == LayoutDetail::Full))
     } else {
         compound::run(graph, options, expanded, work)
     }

@@ -9,6 +9,21 @@ use merman_model::{OperationControl, OperationControlResult};
 use merman_render_core::config::json_value_is_truthy;
 use serde_json::{Value, json};
 
+pub(super) fn agentflow_spacing_source<'a>(
+    root: &'a Value,
+    key: &str,
+) -> Option<(bool, &'a Value)> {
+    root.get(key)
+        .filter(|value| json_value_is_truthy(value))
+        .map(|value| (true, value))
+        .or_else(|| {
+            root.get("agentflow")?
+                .get(key)
+                .filter(|value| json_value_is_truthy(value))
+                .map(|value| (false, value))
+        })
+}
+
 pub fn project_agentflow_flowchart_config(
     config: &PresentationConfig,
     uses_family_spacing: bool,
@@ -36,16 +51,9 @@ pub fn project_agentflow_flowchart_config(
     // Our shared adapter reads Flowchart settings, so keep its default spacing for ELK.
     for key in ["nodeSpacing", "rankSpacing"] {
         let value = uses_family_spacing
-            .then(|| {
-                root.get(key)
-                    .filter(|value| json_value_is_truthy(value))
-                    .or_else(|| {
-                        agentflow
-                            .get(key)
-                            .filter(|value| json_value_is_truthy(value))
-                    })
-            })
-            .flatten();
+            .then(|| agentflow_spacing_source(root, key))
+            .flatten()
+            .map(|(_, value)| value);
         projected.set_value(
             &format!("flowchart.{key}"),
             value

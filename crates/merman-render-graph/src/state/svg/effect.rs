@@ -3,25 +3,21 @@ use super::*;
 pub(super) fn render_state_node_shadows(
     out: &mut impl SvgOutput,
     ctx: &StateRenderCtx<'_>,
-    root: Option<&str>,
+    leaves: &[(usize, &str)],
     origin: (f64, f64),
     viewport: &mut StateViewport<'_>,
 ) -> Result<()> {
     if let Some(elevation) = ctx.native_elevation {
         use kurbo::{Rect, RoundedRect, Shape};
 
-        for (index, &id) in ctx.node_order.iter().enumerate() {
+        for &(index, id) in leaves {
             ctx.work_meter.charge_emit_work(1)?;
             let (Some(node), Some(layout)) =
                 (ctx.nodes_by_id.get(id), ctx.layout_nodes_by_id.get(id))
             else {
                 continue;
             };
-            if layout.is_cluster
-                || !matches!(node.shape.as_str(), "rect" | "rectWithTitle")
-                || state_is_hidden(ctx, id)
-                || state_leaf_context(ctx, id) != root
-            {
+            if !matches!(node.shape.as_str(), "rect" | "rectWithTitle") {
                 continue;
             }
             let bounds = Rect::from_center_size((0.0, 0.0), (layout.width, layout.height));

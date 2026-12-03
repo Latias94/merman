@@ -2,7 +2,7 @@
 
 use super::{
     ErConfigView, ErEntityMeasurementSettings, ErEntitySourceStyle, ErLayoutSettings,
-    source_style::compile_er_entity_source_style_with_cascade,
+    source_style::{compile_er_entity_source_style_with_cascade, prepare_er_subgraph_source_style},
 };
 use crate::label_rect::LabelRect;
 use merman_model::MermaidConfig;
@@ -22,6 +22,7 @@ use merman_render_core::{
     },
     xml::escape_xml,
 };
+use rustc_hash::FxHashMap;
 #[cfg(test)]
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -707,11 +708,18 @@ impl ErPreparedRelationshipLabel {
 #[derive(Debug, Default)]
 pub struct ErPreparedLabels {
     entity_measures: BTreeMap<String, ErEntityMeasure>,
-    pub(super) source_css_cascade: bool,
+    subgraph_styles: FxHashMap<String, ErPreparedSubgraphStyle>,
     relationship_labels: Vec<ErPreparedRelationshipLabel>,
     // The theme plan prepares cluster labels after layout and uses this same retained ledger.
     pub(super) retained_work_meter: Option<Arc<OperationWorkMeter>>,
     _retained: Option<PreparedTextRetainedReservation>,
+}
+
+#[derive(Debug)]
+struct ErPreparedSubgraphStyle {
+    source: ErEntitySourceStyle,
+    html_title: Option<TextStyle>,
+    _retained: PreparedTextRetainedReservation,
 }
 
 impl ErPreparedLabels {
@@ -797,7 +805,8 @@ impl ErPreparedLabels {
     }
 
     #[cfg(feature = "layout-layered")]
-    pub(super) fn prepare_for_layered<'a>(
+    pub(super) fn prepare_layered_content<'a>(
+        mut self,
         model: &merman_model::families::er::ErDiagramModel,
         config: &(impl ConfigLookup + ?Sized),
         measurer: &dyn TextMeasurer,
@@ -805,15 +814,16 @@ impl ErPreparedLabels {
         entities: impl Iterator<Item = &'a ErEntity>,
         work_meter: &Arc<OperationWorkMeter>,
     ) -> Result<Self> {
-        Self::prepare_with_provider(
+        self.prepare_entities(model, entities, measurer, settings, work_meter)?;
+        self.prepare_relationships(
             model,
-            entities,
             measurer,
-            settings,
+            settings.0,
             config_bool(config, &["markdownAutoWrap"]).unwrap_or(true),
             None,
             work_meter,
-        )
+        )?;
+        Ok(self)
     }
 
     #[cfg(test)]
@@ -843,17 +853,96 @@ impl ErPreparedLabels {
         label_rect: Option<ErLabelRectPreparation<'_>>,
         work_meter: &Arc<OperationWorkMeter>,
     ) -> Result<Self> {
+        let mut prepared = Self::prepare_subgraph_styles(model, settings, work_meter)?;
+        prepared.prepare_entities(model, entities, measurer, settings, work_meter)?;
+        prepared.prepare_relationships(
+            model,
+            measurer,
+            settings.0,
+            markdown_auto_wrap,
+            label_rect,
+            work_meter,
+        )?;
+        Ok(prepared)
+    }
+
+    pub(super) fn prepare_subgraph_styles(
+        model: &merman_model::families::er::ErDiagramModel,
+        settings: (&ErLayoutSettings, bool),
+        work_meter: &Arc<OperationWorkMeter>,
+    ) -> Result<Self> {
         let (settings, source_css_cascade) = settings;
-        let owner_bytes = (std::mem::size_of::<Self>() + 2 * std::mem::size_of::<usize>())
+        let base_bytes = (std::mem::size_of::<Self>() + 2 * std::mem::size_of::<usize>())
             .saturating_add(
                 model
                     .relationships
                     .len()
                     .saturating_mul(std::mem::size_of::<ErPreparedRelationshipLabel>()),
             );
-        work_meter.preflight_prepared_text_retained_bytes(owner_bytes)?;
+        let group_entry_bytes = std::mem::size_of::<(String, ErPreparedSubgraphStyle)>() + 1;
+        work_meter.preflight_prepared_text_retained_bytes(
+            base_bytes.saturating_add(model.subgraphs.len().saturating_mul(group_entry_bytes)),
+        )?;
+        let mut subgraph_styles = FxHashMap::default();
+        subgraph_styles
+            .try_reserve(model.subgraphs.len())
+            .map_err(|_| Error::LayoutAllocationFailed { backend: "er" })?;
+        let owner_bytes =
+            base_bytes.saturating_add(subgraph_styles.capacity().saturating_mul(group_entry_bytes));
         let retained = work_meter.reserve_prepared_text_retained_bytes(owner_bytes)?;
-        let mut entity_measures = BTreeMap::new();
+        for subgraph in &model.subgraphs {
+            work_meter.charge(subgraph.id.len().max(1))?;
+            if subgraph_styles.contains_key(&subgraph.id) {
+                continue;
+            }
+            let source = prepare_er_subgraph_source_style(
+                subgraph,
+                &model.classes,
+                work_meter,
+                source_css_cascade,
+            )?;
+            let html_title = source
+                .has_source_typography()
+                .then(|| source.text_style(&settings.label_style, HTML_DOCUMENT_ROOT_FONT_SIZE_PX));
+            let style_bytes = html_title.as_ref().map_or(0, |style| {
+                [&style.font_family, &style.font_style, &style.font_weight]
+                    .into_iter()
+                    .flatten()
+                    .fold(0usize, |bytes, text| bytes.saturating_add(text.capacity()))
+            });
+            let retained = work_meter.reserve_prepared_text_retained_bytes(
+                subgraph
+                    .id
+                    .len()
+                    .saturating_add(source.retained_declaration_bytes())
+                    .saturating_add(style_bytes),
+            )?;
+            subgraph_styles.insert(
+                subgraph.id.clone(),
+                ErPreparedSubgraphStyle {
+                    source,
+                    html_title,
+                    _retained: retained,
+                },
+            );
+        }
+        Ok(Self {
+            subgraph_styles,
+            retained_work_meter: Some(Arc::clone(work_meter)),
+            _retained: Some(retained),
+            ..Self::default()
+        })
+    }
+
+    fn prepare_entities<'a>(
+        &mut self,
+        model: &merman_model::families::er::ErDiagramModel,
+        entities: impl Iterator<Item = &'a ErEntity>,
+        measurer: &dyn TextMeasurer,
+        settings: (&ErLayoutSettings, bool),
+        work_meter: &Arc<OperationWorkMeter>,
+    ) -> Result<()> {
+        let (settings, source_css_cascade) = settings;
         for entity in entities {
             work_meter.checkpoint(merman_model::OperationPhase::Layout)?;
             work_meter
@@ -888,9 +977,23 @@ impl ErPreparedLabels {
             )?;
             let bytes = measure.retained_bytes().saturating_add(entity.id.len());
             measure._retained = Some(work_meter.reserve_prepared_text_retained_bytes(bytes)?);
-            entity_measures.insert(entity.id.clone(), measure);
+            self.entity_measures.insert(entity.id.clone(), measure);
         }
-        let mut relationship_labels = Vec::with_capacity(model.relationships.len());
+        Ok(())
+    }
+
+    fn prepare_relationships(
+        &mut self,
+        model: &merman_model::families::er::ErDiagramModel,
+        measurer: &dyn TextMeasurer,
+        settings: &ErLayoutSettings,
+        markdown_auto_wrap: bool,
+        label_rect: Option<ErLabelRectPreparation<'_>>,
+        work_meter: &Arc<OperationWorkMeter>,
+    ) -> Result<()> {
+        self.relationship_labels
+            .try_reserve_exact(model.relationships.len())
+            .map_err(|_| Error::LayoutAllocationFailed { backend: "er" })?;
         for relationship in &model.relationships {
             work_meter.checkpoint(merman_model::OperationPhase::Layout)?;
             let mut label = if let Some(preparation) = label_rect {
@@ -916,15 +1019,9 @@ impl ErPreparedLabels {
             work_meter.checkpoint(merman_model::OperationPhase::Layout)?;
             let bytes = label.retained_buffer_bytes();
             label._retained = Some(work_meter.reserve_prepared_text_retained_bytes(bytes)?);
-            relationship_labels.push(label);
+            self.relationship_labels.push(label);
         }
-        Ok(Self {
-            entity_measures,
-            source_css_cascade,
-            relationship_labels,
-            retained_work_meter: Some(Arc::clone(work_meter)),
-            _retained: Some(retained),
-        })
+        Ok(())
     }
 
     pub fn entity(&self, entity_id: &str) -> Option<&ErEntityMeasure> {
@@ -933,6 +1030,26 @@ impl ErPreparedLabels {
 
     pub fn relationship(&self, index: usize) -> Option<&ErPreparedRelationshipLabel> {
         self.relationship_labels.get(index)
+    }
+
+    pub(super) fn subgraph_source_style(&self, id: &str) -> Option<&ErEntitySourceStyle> {
+        self.subgraph_styles.get(id).map(|style| &style.source)
+    }
+
+    pub(super) fn html_subgraph_title_style(&self, id: &str) -> Option<&TextStyle> {
+        self.subgraph_styles.get(id)?.html_title.as_ref()
+    }
+
+    pub fn subgraph_title_style<'a>(
+        &'a self,
+        id: &str,
+        inherited: &'a TextStyle,
+        html_labels: bool,
+    ) -> &'a TextStyle {
+        html_labels
+            .then(|| self.html_subgraph_title_style(id))
+            .flatten()
+            .unwrap_or(inherited)
     }
 }
 
@@ -1042,6 +1159,7 @@ pub(super) fn er_layered_title_size(
     config: &(impl ConfigLookup + ?Sized),
     measurer: &dyn TextMeasurer,
     settings: &ErLayoutSettings,
+    prepared_labels: &ErPreparedLabels,
 ) -> merman_render_core::graph_layout::Size {
     use merman_render_core::graph_layout::Size;
 
@@ -1050,7 +1168,12 @@ pub(super) fn er_layered_title_size(
     }
     // labelHelper measures with the root HTML mode. The cluster painter uses the effective mode.
     let view = ErConfigView::new(config);
-    let html = view.relationship_html_labels(true);
+    let styled_title = settings
+        .relationship_html_labels
+        .then(|| prepared_labels.html_subgraph_title_style(&group.id))
+        .flatten();
+    let html = styled_title.is_some() || view.relationship_html_labels(true);
+    let style = styled_title.unwrap_or(&settings.label_style);
     let metrics = if group.label_type == "markdown" {
         let width = Some(view.swimlane_relationship_wrapping_width());
         if html {
@@ -1059,7 +1182,7 @@ pub(super) fn er_layered_title_size(
             text::measure_xhtml_label_fragment_with_terminal_fonts(
                 measurer,
                 &fragment,
-                &settings.label_style,
+                style,
                 width,
                 HTML_DOCUMENT_ROOT_FONT_SIZE_PX,
             )
@@ -1067,13 +1190,13 @@ pub(super) fn er_layered_title_size(
             text::measure_markdown_with_inline_styles(
                 measurer,
                 &group.title,
-                &settings.label_style,
+                style,
                 width,
                 WrapMode::SvgLike,
             )
         }
     } else {
-        er_subgraph_title_metrics(group, measurer, &settings.label_style, html)
+        er_subgraph_title_metrics(group, measurer, style, html)
     };
     Size {
         width: super::layered::positive(metrics.width),
@@ -1122,6 +1245,16 @@ pub struct ErEntityMeasure {
 }
 
 impl ErEntityMeasure {
+    #[doc(hidden)]
+    #[cfg(feature = "layout-shoal")]
+    pub fn stroke_width(&self, default_width: f64) -> f64 {
+        self.source_style
+            .rect_value("stroke-width")
+            .and_then(merman_render_core::mermaid_style::parse_css_absolute_length_px)
+            .filter(|width| width.is_finite() && *width >= 0.0)
+            .unwrap_or(default_width)
+    }
+
     fn retained_bytes(&self) -> usize {
         let mut bytes = std::mem::size_of::<Self>()
             .saturating_add(self.label.retained_buffer_bytes())

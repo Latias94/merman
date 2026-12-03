@@ -221,6 +221,14 @@ pub(super) fn bind_marker_path_sources_for(
     hierarchy: &FlowchartHierarchyPlan<'_>,
     key: FlowchartEdgeKey,
 ) -> Result<()> {
+    if ctx.swimlane_direction.is_some() && ctx.layout.route_contract.is_canonical_axis() {
+        return crate::style::bind_swimlane_edge_path_sources(
+            ctx.edge_style_plan,
+            key,
+            ctx.compatibility,
+            ctx.work_meter,
+        );
+    }
     ctx.edge_style_plan.bind_path_sources_for(
         key,
         ctx.compatibility.html_labels,

@@ -97,8 +97,9 @@ fn graph_matches_usecase_db_order_and_layered_spacing_rules() {
     let work = meter();
     let css = resolve_css(&config, None, None);
     let mut control = OperationLayoutWorkControl::new(Arc::clone(&work));
+    let indices = measure::ModelIndices::new(&model, &mut control).unwrap();
     let (nodes, edges) = measure::measure_layered(
-        &model,
+        &indices,
         &config,
         &css,
         &DeterministicTextMeasurer::default(),

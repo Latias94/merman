@@ -5,7 +5,9 @@ use super::{
     geometry::C4TextRenderPlan, measure_c4_unified_text_with_work, prepare_c4_legacy_text,
 };
 use super::{
-    C4BoundaryLayout, C4DiagramLayout, C4ImageLayout, C4RelLayout, C4ShapeLayout, C4TextBlockLayout,
+    C4BoundaryLayout, C4DiagramLayout, C4ImageLayout, C4RelLayout, C4ShapeLayout,
+    C4TextBlockLayout,
+    boundary_tree::{allocation_error, try_vec_with_capacity},
 };
 use euclid::{
     default::{Point2D, Size2D},
@@ -13,7 +15,7 @@ use euclid::{
 };
 use merman_model::{
     OperationPhase,
-    families::c4::{C4Boundary, C4DiagramModel, C4Relation, C4Shape},
+    families::c4::{C4Boundary, C4Relation, C4Shape},
 };
 use merman_render_core::resources::OperationWorkMeter;
 use merman_render_core::text::TextMeasurer;
@@ -143,15 +145,44 @@ struct C4LayoutContext<'a> {
     measure: C4Measurement<'a>,
     c4_shape_in_row: f64,
     c4_boundary_in_row: f64,
-    boundary_children: &'a HashMap<&'a str, Vec<usize>>,
-    shape_children: &'a HashMap<&'a str, Vec<usize>>,
+    tree: &'a super::C4BoundaryTree,
 }
 
 struct C4LayoutState {
-    boundaries: HashMap<String, C4BoundaryLayout>,
-    shapes: HashMap<String, C4ShapeLayout>,
+    boundaries: Vec<Option<C4BoundaryLayout>>,
+    shapes: Vec<Option<C4ShapeLayout>>,
     global_max_x: f64,
     global_max_y: f64,
+}
+
+impl C4LayoutState {
+    fn new(boundary_count: usize, shape_count: usize, conf: &C4Conf) -> Result<Self> {
+        let mut boundaries = try_vec_with_capacity(boundary_count)?;
+        boundaries.resize_with(boundary_count, || None);
+        let mut shapes = try_vec_with_capacity(shape_count)?;
+        shapes.resize_with(shape_count, || None);
+        Ok(Self {
+            boundaries,
+            shapes,
+            global_max_x: conf.diagram_margin_x,
+            global_max_y: conf.diagram_margin_y,
+        })
+    }
+}
+
+fn placed_records<T>(
+    slots: Vec<Option<T>>,
+    kind: &str,
+    work: &OperationWorkMeter,
+) -> Result<Vec<T>> {
+    let mut records = try_vec_with_capacity(slots.len())?;
+    for slot in slots {
+        work.checkpoint(OperationPhase::Layout)?;
+        records.push(slot.ok_or_else(|| Error::InvalidModel {
+            message: format!("c4: missing {kind} layout"),
+        })?);
+    }
+    Ok(records)
 }
 
 fn has_sprite(v: &Option<Value>) -> bool {
@@ -747,8 +778,7 @@ fn layout_c4_shape_array(
             text_bytes
                 .saturating_add(source.alias.len())
                 .saturating_add(source.parent_boundary.len())
-                .saturating_add(c4_node_shape_input_bytes(source))
-                .saturating_add(1),
+                .saturating_add(c4_node_shape_input_bytes(source)),
         )?;
         let mut shape = measure_c4_shape_precharged(source, &ctx.measure)?;
         let mut rect = Rect {
@@ -759,7 +789,7 @@ fn layout_c4_shape_array(
         current_bounds.insert_rect(&mut rect, ctx.c4_shape_in_row, ctx.measure.conf);
         shape.x = rect.origin.x;
         shape.y = rect.origin.y;
-        state.shapes.insert(shape.alias.clone(), shape);
+        state.shapes[idx] = Some(shape);
     }
 
     current_bounds.bump_last_margin(ctx.measure.conf.c4_shape_margin);
@@ -771,7 +801,7 @@ struct C4BoundaryFrame<'a> {
     next_index: usize,
     parent_bounds: BoundsState,
     current_bounds: BoundsState,
-    pending: Option<C4BoundaryLayout>,
+    pending: Option<(usize, C4BoundaryLayout)>,
 }
 
 impl<'a> C4BoundaryFrame<'a> {
@@ -884,7 +914,7 @@ pub fn prepare_c4_boundary_layout(
 fn finish_c4_boundary_layout(
     parent_bounds: &mut BoundsState,
     current_bounds: &BoundsState,
-    mut pending: C4BoundaryLayout,
+    (index, mut pending): (usize, C4BoundaryLayout),
     ctx: &C4LayoutContext<'_>,
     state: &mut C4LayoutState,
 ) {
@@ -897,7 +927,7 @@ fn finish_c4_boundary_layout(
     pending.y = starty;
     pending.width = stopx - startx;
     pending.height = stopy - starty;
-    state.boundaries.insert(pending.alias.clone(), pending);
+    state.boundaries[index] = Some(pending);
 
     let stopx_with_margin = stopx + ctx.measure.conf.c4_shape_margin;
     let stopy_with_margin = stopy + ctx.measure.conf.c4_shape_margin;
@@ -931,14 +961,12 @@ fn layout_inside_boundary(
     state: &mut C4LayoutState,
 ) -> Result<()> {
     let work = ctx.measure.work;
-    work.preflight(ctx.model.boundaries.len())?;
-    let mut on_stack = vec![false; ctx.model.boundaries.len()];
-    let mut reached = vec![false; ctx.model.boundaries.len()];
-    let mut stack = vec![C4BoundaryFrame::new(
+    let mut stack = try_vec_with_capacity(1)?;
+    stack.push(C4BoundaryFrame::new(
         boundary_indices,
         parent_bounds.clone(),
         ctx,
-    )];
+    ));
 
     while let Some(frame) = stack.last_mut() {
         work.charge(1)?;
@@ -947,17 +975,6 @@ fn layout_inside_boundary(
         frame.next_index += 1;
 
         let boundary = &ctx.model.boundaries[idx];
-        if boundary.alias == boundary.parent_boundary {
-            return Err(Error::InvalidModel {
-                message: format!("c4: self-parenting boundary {:?}", boundary.alias),
-            });
-        }
-        if std::mem::replace(&mut on_stack[idx], true) {
-            return Err(Error::InvalidModel {
-                message: format!("c4: cyclic boundary {:?}", boundary.alias),
-            });
-        }
-        reached[idx] = true;
         let width_limit = frame.current_bounds.data.width_limit;
         let (pending, y) = prepare_c4_boundary_layout(boundary, width_limit, &ctx.measure)?;
 
@@ -992,18 +1009,17 @@ fn layout_inside_boundary(
             frame.current_bounds.set_data(x, x, y0, y0);
         }
 
-        if let Some(shape_indices) = ctx.shape_children.get(boundary.alias.as_str())
-            && !shape_indices.is_empty()
-        {
+        let shape_indices = &ctx.tree.shapes[idx];
+        if !shape_indices.is_empty() {
             layout_c4_shape_array(&mut frame.current_bounds, shape_indices, ctx, state)?;
         }
 
-        if let Some(next_boundaries) = ctx.boundary_children.get(boundary.alias.as_str())
-            && !next_boundaries.is_empty()
-        {
+        let next_boundaries = &ctx.tree.boundaries[idx];
+        if !next_boundaries.is_empty() {
             work.charge(1)?;
-            frame.pending = Some(pending);
+            frame.pending = Some((idx, pending));
             let child_parent_bounds = frame.current_bounds.clone();
+            stack.try_reserve(1).map_err(allocation_error)?;
             stack.push(C4BoundaryFrame::new(
                 next_boundaries,
                 child_parent_bounds,
@@ -1015,11 +1031,10 @@ fn layout_inside_boundary(
         finish_c4_boundary_layout(
             &mut frame.parent_bounds,
             &frame.current_bounds,
-            pending,
+            (idx, pending),
             ctx,
             state,
         );
-        on_stack[idx] = false;
 
         while stack
             .last()
@@ -1042,16 +1057,9 @@ fn layout_inside_boundary(
                 ctx,
                 state,
             );
-            on_stack[parent.boundary_indices[parent.next_index - 1]] = false;
         }
     }
 
-    if reached.contains(&false) {
-        return Err(Error::InvalidModel {
-            message: "c4: found an orphaned or cyclic boundary while laying out the diagram"
-                .to_string(),
-        });
-    }
     Ok(())
 }
 
@@ -1124,185 +1132,33 @@ pub fn measure_c4_relation(
     })
 }
 
-fn c4_text_clone_bytes<'a>(
-    blocks: impl IntoIterator<Item = Option<&'a C4TextBlockLayout>>,
-    work: &OperationWorkMeter,
-) -> Result<usize> {
-    let mut bytes = 0usize;
-    for block in blocks.into_iter().flatten() {
-        bytes = bytes.saturating_add(block.text.len());
-        if let Some(C4TextRenderPlan::Unified(plan)) = &block.render_plan {
-            bytes = bytes.saturating_add(std::mem::size_of_val(plan.rows.as_slice()));
-            for row in &plan.rows {
-                work.checkpoint(OperationPhase::Layout)?;
-                bytes = bytes.saturating_add(std::mem::size_of_val(row.words.as_slice()));
-                for word in &row.words {
-                    work.checkpoint(OperationPhase::Layout)?;
-                    bytes = bytes.saturating_add(word.len());
-                }
-            }
-        } else {
-            bytes = bytes.saturating_add(std::mem::size_of_val(block.boundary_row_widths()));
-        }
-    }
-    Ok(bytes)
-}
-
-fn collect_c4_layout_occurrences<'a, Layout: Clone>(
-    aliases: impl ExactSizeIterator<Item = &'a str> + Clone,
-    mut layouts: HashMap<String, Layout>,
-    kind: &str,
-    clone_payload_bytes: impl Fn(&Layout) -> Result<usize>,
-    duplicate_bytes: &mut usize,
-    work: &OperationWorkMeter,
-) -> Result<Vec<Layout>> {
-    let total = aliases.len();
-    let mut remaining = HashMap::new();
-    if total != layouts.len() {
-        for alias in aliases.clone() {
-            work.charge(alias.len().saturating_add(1))?;
-            remaining.entry(alias).or_insert((0usize, None)).0 += 1;
-        }
-        let slot_bytes = (total - remaining.len())
-            .checked_mul(std::mem::size_of::<Layout>())
-            .ok_or_else(|| Error::InvalidModel {
-                message: format!("c4: duplicate {kind} output capacity overflow"),
-            })?;
-        work.charge(slot_bytes)?;
-    }
-    work.checkpoint(OperationPhase::Layout)?;
-    let mut output = Vec::new();
-    output
-        .try_reserve_exact(total)
-        .map_err(|_| Error::InvalidModel {
-            message: format!("c4: cannot allocate {kind} output"),
-        })?;
-    for alias in aliases {
-        work.checkpoint(OperationPhase::Layout)?;
-        let missing = || Error::InvalidModel {
-            message: format!("c4: missing {kind} layout for {alias}"),
-        };
-        let Some((count, payload_bytes)) = remaining.get_mut(alias).filter(|entry| entry.0 > 1)
-        else {
-            output.push(layouts.remove(alias).ok_or_else(missing)?);
-            continue;
-        };
-
-        *count -= 1;
-        let layout = layouts.get(alias).ok_or_else(missing)?;
-        let bytes = match *payload_bytes {
-            Some(bytes) => bytes,
-            None => *payload_bytes.insert(clone_payload_bytes(layout)?),
-        };
-        let retained = duplicate_bytes.saturating_add(bytes);
-        work.preflight_prepared_text_retained_bytes(retained)?;
-        work.charge(bytes)?;
-        output.push(layout.clone());
-        *duplicate_bytes = retained;
-    }
-    Ok(output)
-}
-
-fn c4_endpoint_rects<'a>(
-    model: &'a C4DiagramModel,
-    state: &C4LayoutState,
-    work: &OperationWorkMeter,
-) -> Result<HashMap<&'a str, (Rect, Option<C4NodeShape>)>> {
-    let mut endpoints = HashMap::new();
-    for shape in &model.shapes {
-        work.charge(
-            shape
-                .alias
-                .len()
-                .saturating_add(c4_node_shape_input_bytes(shape))
-                .saturating_add(1),
-        )?;
-        let Some(layout) = state.shapes.get(&shape.alias) else {
-            continue;
-        };
-        endpoints.insert(
-            shape.alias.as_str(),
-            (
-                Rect {
-                    origin: point2(layout.x, layout.y),
-                    size: Size2D::new(layout.width, layout.height),
-                    margin: layout.margin,
-                },
-                Some(c4_node_shape(shape)),
-            ),
-        );
-    }
-
-    // Mermaid's getC4Shape resolves a shape first, then falls back to a boundary.
-    for boundary in &model.boundaries {
-        work.charge(boundary.alias.len().saturating_add(1))?;
-        let Some(layout) = state.boundaries.get(&boundary.alias) else {
-            continue;
-        };
-        endpoints.entry(boundary.alias.as_str()).or_insert_with(|| {
-            (
-                Rect {
-                    origin: point2(layout.x, layout.y),
-                    size: Size2D::new(layout.width, layout.height),
-                    margin: 0.0,
-                },
-                None,
-            )
-        });
-    }
-    Ok(endpoints)
-}
-
 /// Lays out a typed C4 render model without a compatibility-JSON round trip.
 pub(super) fn layout_c4_diagram_typed(
-    model: &C4DiagramModel,
-    effective_config: &merman_model::presentation::PresentationConfig,
+    preparation: &super::C4Preparation<'_>,
     typography: &super::C4TypographyThemePlan,
-    measurer: &dyn TextMeasurer,
-    container: Size2D<f64>,
-    screen_available_width: Option<f64>,
-    work: &OperationWorkMeter,
+    tree: &super::C4BoundaryTree,
 ) -> Result<C4DiagramLayout> {
+    let &super::C4Preparation {
+        model,
+        config,
+        measurer,
+        container,
+        screen_available_width,
+        work_meter: work,
+        ..
+    } = preparation;
     work.checkpoint(OperationPhase::Layout)?;
-    let c4_cfg = C4ConfigView::new(effective_config.as_value());
+    let c4_cfg = C4ConfigView::new(config.as_value());
     let mut conf = c4_cfg.layout_settings();
     if let Some(native) = typography.native_style() {
-        conf.apply_density(native.density, Some(effective_config));
+        conf.apply_density(native.density, Some(config));
     }
 
     let c4_shape_in_row = model.layout.c4_shape_in_row.max(1.0);
     let c4_boundary_in_row = model.layout.c4_boundary_in_row.max(1.0);
 
     work.preflight(model.boundaries.len().saturating_add(model.shapes.len()))?;
-    let mut boundary_children: HashMap<&str, Vec<usize>> = HashMap::new();
-    let root_boundaries = if matches!(model.boundaries.as_slice(), [root] if root.parent_boundary.is_empty())
-    {
-        &[0][..]
-    } else {
-        for (index, boundary) in model.boundaries.iter().enumerate() {
-            work.charge(boundary.parent_boundary.len().saturating_add(1))?;
-            boundary_children
-                .entry(boundary.parent_boundary.as_str())
-                .or_default()
-                .push(index);
-        }
-        boundary_children.get("").map_or(&[][..], Vec::as_slice)
-    };
-    let mut shape_children: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (i, s) in model.shapes.iter().enumerate() {
-        work.charge(s.parent_boundary.len().saturating_add(1))?;
-        shape_children
-            .entry(s.parent_boundary.as_str())
-            .or_default()
-            .push(i);
-    }
-
-    let mut state = C4LayoutState {
-        boundaries: HashMap::new(),
-        shapes: HashMap::new(),
-        global_max_x: conf.diagram_margin_x,
-        global_max_y: conf.diagram_margin_y,
-    };
+    let mut state = C4LayoutState::new(model.boundaries.len(), model.shapes.len(), &conf)?;
 
     let mut screen_bounds = BoundsState::default();
     screen_bounds.set_data(
@@ -1312,12 +1168,6 @@ pub(super) fn layout_c4_diagram_typed(
         conf.diagram_margin_y,
     );
     screen_bounds.data.width_limit = screen_available_width.unwrap_or(container.width);
-
-    if root_boundaries.is_empty() {
-        return Err(Error::InvalidModel {
-            message: "c4: expected at least the implicit global boundary".to_string(),
-        });
-    }
 
     let ctx = C4LayoutContext {
         model,
@@ -1329,11 +1179,10 @@ pub(super) fn layout_c4_diagram_typed(
         },
         c4_shape_in_row,
         c4_boundary_in_row,
-        boundary_children: &boundary_children,
-        shape_children: &shape_children,
+        tree,
     };
 
-    layout_inside_boundary(&mut screen_bounds, root_boundaries, &ctx, &mut state)?;
+    layout_inside_boundary(&mut screen_bounds, &[tree.root()], &ctx, &mut state)?;
 
     screen_bounds.data.stopx = Some(state.global_max_x);
     screen_bounds.data.stopy = Some(state.global_max_y);
@@ -1353,14 +1202,81 @@ pub(super) fn layout_c4_diagram_typed(
         max_y: box_stopy,
     });
 
-    let endpoint_rects = if model.rels.is_empty() {
-        HashMap::new()
-    } else {
-        c4_endpoint_rects(model, &state, work)?
-    };
+    let boundaries = placed_records(state.boundaries, "boundary", work)?;
+    let shapes = placed_records(state.shapes, "shape", work)?;
+    let rels_out = layout_c4_relations(&ctx, &shapes, &boundaries)?;
 
-    let mut rels_out: Vec<C4RelLayout> = Vec::new();
+    Ok(C4DiagramLayout {
+        bounds,
+        width,
+        height,
+        container_width: container.width,
+        container_height: container.height,
+        screen_available_width,
+        c4_type: model.c4_type.clone(),
+        title: model.title.clone(),
+        use_max_width: conf.use_max_width,
+        boundaries,
+        shapes,
+        rels: rels_out,
+    })
+}
+
+fn layout_c4_relations(
+    ctx: &C4LayoutContext<'_>,
+    shapes: &[C4ShapeLayout],
+    boundaries: &[C4BoundaryLayout],
+) -> Result<Vec<C4RelLayout>> {
+    let model = ctx.model;
+    if model.rels.is_empty() {
+        return Ok(Vec::new());
+    }
+    let work = ctx.measure.work;
+    let mut endpoint_rects: HashMap<&str, (Rect, Option<C4NodeShape>)> = HashMap::new();
+    endpoint_rects
+        .try_reserve(shapes.len().saturating_add(boundaries.len()))
+        .map_err(allocation_error)?;
+    for (shape, placed) in model.shapes.iter().zip(shapes) {
+        work.charge(
+            shape
+                .alias
+                .len()
+                .saturating_add(c4_node_shape_input_bytes(shape)),
+        )?;
+        endpoint_rects
+            .entry(shape.alias.as_str())
+            .or_insert_with(|| {
+                (
+                    Rect {
+                        origin: point2(placed.x, placed.y),
+                        size: Size2D::new(placed.width, placed.height),
+                        margin: placed.margin,
+                    },
+                    Some(c4_node_shape(shape)),
+                )
+            });
+    }
+
+    // Mermaid's getC4Shape resolves a shape first, then falls back to a boundary.
+    for layout in boundaries {
+        work.charge(layout.alias.len())?;
+        endpoint_rects
+            .entry(layout.alias.as_str())
+            .or_insert_with(|| {
+                (
+                    Rect {
+                        origin: point2(layout.x, layout.y),
+                        size: Size2D::new(layout.width, layout.height),
+                        margin: 0.0,
+                    },
+                    None,
+                )
+            });
+    }
+
+    let mut rels_out = try_vec_with_capacity(model.rels.len())?;
     for (i, rel) in model.rels.iter().enumerate() {
+        work.charge(rel.from_alias.len().saturating_add(rel.to_alias.len()))?;
         let mut measured = measure_c4_relation(rel, i, &model.c4_type, &ctx.measure, false)?;
         let (from, from_shape) =
             endpoint_rects
@@ -1403,73 +1319,12 @@ pub(super) fn layout_c4_diagram_typed(
         rels_out.push(measured);
     }
 
-    let mut duplicate_bytes = 0;
-    let boundaries_out = collect_c4_layout_occurrences(
-        model
-            .boundaries
-            .iter()
-            .map(|boundary| boundary.alias.as_str()),
-        state.boundaries,
-        "boundary",
-        |layout| {
-            let text = c4_text_clone_bytes(
-                [
-                    Some(&layout.label),
-                    layout.ty.as_ref(),
-                    layout.descr.as_ref(),
-                ],
-                work,
-            )?;
-            Ok(text
-                .saturating_add(layout.alias.len())
-                .saturating_add(layout.parent_boundary.len()))
-        },
-        &mut duplicate_bytes,
-        work,
-    )?;
-    let shapes_out = collect_c4_layout_occurrences(
-        model.shapes.iter().map(|shape| shape.alias.as_str()),
-        state.shapes,
-        "shape",
-        |layout| {
-            let text = c4_text_clone_bytes(
-                [
-                    Some(&layout.label),
-                    Some(&layout.type_block),
-                    layout.ty.as_ref(),
-                    layout.techn.as_ref(),
-                    layout.descr.as_ref(),
-                ],
-                work,
-            )?;
-            Ok(text
-                .saturating_add(layout.alias.len())
-                .saturating_add(layout.parent_boundary.len())
-                .saturating_add(layout.type_c4_shape.len()))
-        },
-        &mut duplicate_bytes,
-        work,
-    )?;
-
-    Ok(C4DiagramLayout {
-        bounds,
-        width,
-        height,
-        container_width: container.width,
-        container_height: container.height,
-        screen_available_width,
-        c4_type: model.c4_type.clone(),
-        title: model.title.clone(),
-        use_max_width: conf.use_max_width,
-        boundaries: boundaries_out,
-        shapes: shapes_out,
-        rels: rels_out,
-    })
+    Ok(rels_out)
 }
 
 #[cfg(test)]
 mod tests {
-    use merman_model::OperationControl;
+    use merman_model::{OperationControl, families::c4::C4DiagramModel};
     use merman_render_core::{
         resources::{RenderResourcePolicy, ResourceLimitId},
         text::DeterministicTextMeasurer,
@@ -1477,7 +1332,19 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::c4::{C4TypographyThemePlan, test_config};
+    use crate::c4::{C4BoundaryTree, C4Preparation, C4TypographyThemePlan, test_config};
+
+    #[test]
+    fn c4_grid_record_tables_report_capacity_overflow() {
+        let config = json!({});
+        let conf = C4ConfigView::new(&config).layout_settings();
+        for (boundaries, shapes) in [(usize::MAX, 0), (0, usize::MAX)] {
+            assert!(matches!(
+                C4LayoutState::new(boundaries, shapes, &conf),
+                Err(Error::LayoutAllocationFailed { backend: "c4" })
+            ));
+        }
+    }
 
     fn layout_test_boundaries(
         boundaries: Vec<C4Boundary>,
@@ -1494,16 +1361,29 @@ mod tests {
         model: &C4DiagramModel,
         work: &OperationWorkMeter,
     ) -> Result<C4DiagramLayout> {
+        let tree = C4BoundaryTree::new(model, work)?;
+        layout_test_tree(model, &tree, work)
+    }
+
+    fn layout_test_tree(
+        model: &C4DiagramModel,
+        tree: &C4BoundaryTree,
+        work: &OperationWorkMeter,
+    ) -> Result<C4DiagramLayout> {
         let config = test_config(json!({"layout": "dagre"}));
         let typography = C4TypographyThemePlan::resolve(None, &config, model);
         layout_c4_diagram_typed(
-            model,
-            &config,
+            &C4Preparation {
+                model,
+                config: &config,
+                native_theme: None,
+                measurer: &DeterministicTextMeasurer::default(),
+                container: Size2D::new(640.0, 480.0),
+                screen_available_width: None,
+                work_meter: work,
+            },
             &typography,
-            &DeterministicTextMeasurer::default(),
-            Size2D::new(640.0, 480.0),
-            None,
-            work,
+            tree,
         )
     }
 
@@ -1526,7 +1406,7 @@ mod tests {
     }
 
     #[test]
-    fn c4_grid_rejects_mutual_cycles_and_nested_alias_collisions() {
+    fn c4_grid_rejects_alias_and_record_parent_cycles() {
         for (boundaries, reason) in [
             (
                 vec![
@@ -1534,16 +1414,19 @@ mod tests {
                     boundary("a", "b"),
                     boundary("b", "a"),
                 ],
-                "orphaned or cyclic",
+                "cycle in boundary parents",
             ),
             (
                 vec![
                     boundary("global", ""),
-                    boundary("a", "global"),
-                    boundary("b", "a"),
-                    boundary("a", "b"),
+                    boundary("a", "\u{0}2"),
+                    boundary("a", "\u{0}1"),
                 ],
-                "cyclic boundary",
+                "cycle in boundary parents",
+            ),
+            (
+                vec![boundary("global", ""), boundary("a", "\u{0}1")],
+                "self-parenting",
             ),
         ] {
             let work = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
@@ -1553,7 +1436,7 @@ mod tests {
     }
 
     #[test]
-    fn c4_grid_revisits_a_shared_leaf_after_leaving_its_first_parent() {
+    fn c4_grid_duplicate_parents_keep_their_own_children() {
         let policy = RenderResourcePolicy::unbounded_for_trusted_input();
         let work = OperationWorkMeter::new(policy);
         let mut model: C4DiagramModel = serde_json::from_value(json!({
@@ -1562,37 +1445,36 @@ mod tests {
                 {"alias": "global"},
                 {"alias": "region", "parentBoundary": "global"},
                 {"alias": "region", "parentBoundary": "global"},
-                {"alias": "leaf", "parentBoundary": "region"}
+                {"alias": "leaf", "parentBoundary": "region"},
+                {"alias": "leaf", "parentBoundary": "\u{0}2"}
             ],
-            "shapes": [{"alias": "card", "parentBoundary": "leaf", "typeC4Shape": "system"}]
+            "shapes": [
+                {"alias": "card", "parentBoundary": "leaf", "typeC4Shape": "system"},
+                {"alias": "card", "parentBoundary": "\u{0}4", "typeC4Shape": "system"}
+            ]
         }))
         .unwrap();
-        let diamond = layout_test_model(&model, &work).unwrap();
+        let duplicates = layout_test_model(&model, &work).unwrap();
 
-        model.boundaries[1].alias = "first_region".into();
-        model
-            .boundaries
-            .push(boundary("first_leaf", "first_region"));
-        let mut first_card = model.shapes[0].clone();
-        first_card.alias = "first_card".into();
-        first_card.parent_boundary = "first_leaf".into();
-        model.shapes.push(first_card);
-        let expanded = layout_test_model(&model, &work).unwrap();
+        model.boundaries[2].alias = "second_region".into();
+        model.boundaries[4].alias = "second_leaf".into();
+        model.shapes[1].alias = "second_card".into();
+        let distinct = layout_test_model(&model, &work).unwrap();
 
-        assert!(
-            expanded.shapes[0].y > expanded.shapes[1].y
-                || expanded.shapes[0].x > expanded.shapes[1].x
-        );
-        assert_eq!(diamond.shapes[0].x, expanded.shapes[0].x);
-        assert_eq!(diamond.shapes[0].y, expanded.shapes[0].y);
-        assert_eq!(diamond.boundaries[3].x, expanded.boundaries[3].x);
-        assert_eq!(diamond.boundaries[3].y, expanded.boundaries[3].y);
+        let xy = |shape: &C4ShapeLayout| (shape.x, shape.y);
+        assert_ne!(xy(&duplicates.shapes[0]), xy(&duplicates.shapes[1]));
+        for (duplicate, distinct) in duplicates.shapes.iter().zip(&distinct.shapes) {
+            assert_eq!(xy(duplicate), xy(distinct));
+        }
+        for (duplicate, distinct) in duplicates.boundaries.iter().zip(&distinct.boundaries) {
+            assert_eq!((duplicate.x, duplicate.y), (distinct.x, distinct.y));
+        }
     }
 
     #[test]
-    fn c4_grid_charges_large_shape_identifiers_at_each_visit() {
+    fn c4_grid_charges_large_shape_identifiers_once_per_record() {
         let alias = "a".repeat(10_000);
-        let model = serde_json::from_value(json!({
+        let mut model: C4DiagramModel = serde_json::from_value(json!({
             "c4Type": "C4Context",
             "boundaries": [
                 {"alias": "global"},
@@ -1603,11 +1485,18 @@ mod tests {
         }))
         .unwrap();
         let limit = alias.len() + 1_000;
-        let work = OperationWorkMeter::new(
-            RenderResourcePolicy::unbounded_for_trusted_input()
-                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, limit)
-                .unwrap(),
-        );
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, limit)
+            .unwrap();
+        let work = OperationWorkMeter::new(policy);
+        let layout = layout_test_model(&model, &work).unwrap();
+        assert_eq!(layout.shapes.len(), 1);
+        assert!((alias.len()..limit).contains(&work.used()));
+
+        let mut second = model.shapes[0].clone();
+        second.parent_boundary = "\u{0}2".into();
+        model.shapes.push(second);
+        let work = OperationWorkMeter::new(policy);
         let error = layout_test_model(&model, &work).unwrap_err();
         assert!(matches!(error, Error::ResourceLimitExceeded(error)
             if error.limit == "max_layout_work_units" && error.actual >= 2 * alias.len()));
@@ -1640,20 +1529,22 @@ mod tests {
             assert_eq!(laid_out.height, 68.0 * (depth - index - 1) as f64);
         }
 
-        let index_work = boundaries
-            .iter()
-            .map(|boundary| boundary.parent_boundary.len() + 1)
-            .sum::<usize>();
+        let model = C4DiagramModel {
+            boundaries,
+            ..serde_json::from_value(json!({"c4Type": "C4Context"})).unwrap()
+        };
         let control = OperationControl::new();
-        control.cancel_after_checkpoints(depth + 100);
-        let work = OperationWorkMeter::new_with_control(policy, control);
-        let error = layout_test_boundaries(boundaries, &work).unwrap_err();
+        let work = OperationWorkMeter::new_with_control(policy, control.clone());
+        let tree = C4BoundaryTree::new(&model, &work).unwrap();
+        let index_work = work.used();
+        control.cancel_after_checkpoints(100);
+        let error = layout_test_tree(&model, &tree, &work).unwrap_err();
         assert!(matches!(error, Error::Cancelled(error) if error.phase == OperationPhase::Layout));
         assert!((index_work + 1..index_work + depth).contains(&work.used()));
     }
 
     #[test]
-    fn c4_grid_duplicate_layouts_keep_order_and_budget_the_combined_payload() {
+    fn c4_grid_duplicate_layouts_keep_order_without_copying_other_records() {
         let description = "WWWWWWWW ".repeat(64);
         let model = serde_json::from_value(json!({
             "c4Type": "C4Context",
@@ -1670,7 +1561,14 @@ mod tests {
             ],
         })).unwrap();
         let policy = RenderResourcePolicy::unbounded_for_trusted_input();
-        let work = OperationWorkMeter::new(policy);
+        let work = OperationWorkMeter::new(
+            policy
+                .with_limit(
+                    ResourceLimitId::MaxPreparedTextRetainedBytes,
+                    description.len(),
+                )
+                .unwrap(),
+        );
         let layout = layout_test_model(&model, &work).unwrap();
         assert_eq!(
             layout
@@ -1688,102 +1586,28 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["card", "unique", "card"]
         );
-        for index in [1, 3] {
-            assert_eq!(
-                layout.boundaries[index].descr.as_ref().unwrap().text,
-                description
-            );
-        }
-        for index in [0, 2] {
-            let block = layout.shapes[index].descr.as_ref().unwrap();
-            assert_eq!(block.text, description);
-            assert!(
-                matches!(&block.render_plan, Some(C4TextRenderPlan::Unified(plan)) if plan.rows.len() > 1)
-            );
-        }
-
-        let boundary_copy_bytes = description.len() + "region".len() + "global".len();
-        let limited = OperationWorkMeter::new(
-            policy
-                .with_limit(
-                    ResourceLimitId::MaxPreparedTextRetainedBytes,
-                    boundary_copy_bytes,
-                )
-                .unwrap(),
-        );
-        let error = layout_test_model(&model, &limited).unwrap_err();
-        assert!(matches!(error, Error::ResourceLimitExceeded(error)
-            if error.limit == "max_prepared_text_retained_bytes"
-                && error.actual > boundary_copy_bytes + description.len()));
+        assert!(layout.boundaries[1].descr.is_none());
+        assert!(layout.shapes[0].descr.is_none());
         assert_eq!(
-            work.used() - limited.used(),
-            "cardglobalsystem".len()
-                + c4_text_clone_bytes(
-                    [
-                        Some(&layout.shapes[0].label),
-                        Some(&layout.shapes[0].type_block),
-                        layout.shapes[0].descr.as_ref(),
-                    ],
-                    &work
-                )
-                .unwrap(),
+            layout.boundaries[3].descr.as_ref().unwrap().text,
+            description
+        );
+        let block = layout.shapes[2].descr.as_ref().unwrap();
+        assert_eq!(block.text, description);
+        assert!(
+            matches!(&block.render_plan, Some(C4TextRenderPlan::Unified(plan)) if plan.rows.len() > 1)
         );
     }
 
     #[test]
-    fn c4_output_moves_the_final_occurrence_and_charges_only_admitted_copies() {
-        let policy = RenderResourcePolicy::unbounded_for_trusted_input();
-        let payload = "payload".repeat(128);
-        let original_ptr = payload.as_ptr();
-        let bytes = payload.len();
-        let aliases = ["duplicate", "unique", "duplicate"];
-        let index_cost = aliases.iter().map(|alias| alias.len() + 1).sum::<usize>();
-        let slot_cost = std::mem::size_of::<String>();
-        let copy_cost = index_cost + slot_cost + bytes;
-        let work = OperationWorkMeter::new(
-            policy
-                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, copy_cost)
-                .unwrap(),
-        );
-        let output = collect_c4_layout_occurrences(
-            aliases.into_iter(),
-            HashMap::from([
-                ("duplicate".to_owned(), payload),
-                ("unique".to_owned(), "unique".to_owned()),
-            ]),
-            "test",
-            |text| Ok(text.len()),
-            &mut 0,
-            &work,
-        )
-        .unwrap();
-        assert_eq!(work.used(), copy_cost);
-        assert_eq!(&output[1], "unique");
-        assert_eq!(output[0], output[2]);
-        assert_ne!(output[0].as_ptr(), original_ptr);
-        assert_eq!(output[2].as_ptr(), original_ptr);
-
-        let aliases = ["duplicate", "duplicate"];
-        let index_cost = aliases.iter().map(|alias| alias.len() + 1).sum::<usize>();
-        let work = OperationWorkMeter::new(
-            policy
-                .with_limit(
-                    ResourceLimitId::MaxLayoutWorkUnits,
-                    index_cost + slot_cost - 1,
-                )
-                .unwrap(),
-        );
-        let error = collect_c4_layout_occurrences(
-            aliases.into_iter(),
-            HashMap::from([("duplicate".to_owned(), output.into_iter().last().unwrap())]),
-            "test",
-            |_| panic!("slot budget must be checked before preparing the first copy"),
-            &mut 0,
-            &work,
-        )
-        .unwrap_err();
-        assert!(matches!(error, Error::ResourceLimitExceeded(error)
-            if error.limit == "max_layout_work_units" && error.actual == index_cost + slot_cost));
-        assert_eq!(work.used(), index_cost);
+    fn c4_output_moves_text_allocations_in_record_order() {
+        let slots = ["first payload", "second payload"].map(|value| Some(value.to_owned()));
+        let pointers = slots.each_ref().map(|slot| slot.as_ref().unwrap().as_ptr());
+        let work = OperationWorkMeter::new(RenderResourcePolicy::constrained());
+        let output = placed_records(Vec::from(slots), "test", &work).unwrap();
+        assert_eq!(output, ["first payload", "second payload"]);
+        for (record, pointer) in output.iter().zip(pointers) {
+            assert_eq!(record.as_ptr(), pointer);
+        }
     }
 }

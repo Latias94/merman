@@ -53,7 +53,6 @@ pub struct SvgOutput {
 #[derive(Debug, PartialEq)]
 pub struct RenderedDocument {
     layout_adaptation: Option<merman_render::LayoutAdaptationObservation>,
-    #[cfg(all(feature = "outlined-svg", feature = "layout-shoal"))]
     shoal_layout_frame: Option<Arc<merman_render::ShoalLayoutFrame>>,
     svg: merman_render::svg::ResvgCompatibleSvg,
     #[cfg(any(
@@ -253,6 +252,11 @@ impl RenderedDocument {
         self.layout_adaptation
     }
 
+    /// Borrows the placement hints requested for the next Shoal preview of this diagram.
+    pub fn shoal_layout_frame(&self) -> Option<&merman_render::ShoalLayoutFrame> {
+        self.shoal_layout_frame.as_deref()
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         completion: merman_render::family::FamilyRenderCompletion<
@@ -282,6 +286,7 @@ impl RenderedDocument {
         selected_native_fonts: Option<merman_export::NativeFontContext>,
     ) -> Self {
         let layout_adaptation = completion.layout_adaptation();
+        let shoal_layout_frame = completion.shoal_layout_frame();
         let (svg, family) = completion.into_output_and_report();
         let evidence = RenderEvidence::from_family(family, required_capabilities);
         #[cfg(feature = "native-fonts")]
@@ -291,8 +296,7 @@ impl RenderedDocument {
         let portability = document_portability_report(&svg, &evidence);
         Self {
             layout_adaptation,
-            #[cfg(all(feature = "outlined-svg", feature = "layout-shoal"))]
-            shoal_layout_frame: None,
+            shoal_layout_frame,
             svg,
             #[cfg(any(
                 feature = "png",
@@ -529,20 +533,6 @@ impl RenderedDocument {
         control: OperationControl,
     ) -> Result<OutlinedSvgOutput, RenderError> {
         self.prepare_outlined_svg_export(options, control)?.encode()
-    }
-
-    #[cfg(all(feature = "outlined-svg", feature = "layout-shoal"))]
-    pub fn shoal_layout_frame(&self) -> Option<&merman_render::ShoalLayoutFrame> {
-        self.shoal_layout_frame.as_deref()
-    }
-
-    #[cfg(all(feature = "outlined-svg", feature = "layout-shoal"))]
-    pub(super) fn with_shoal_layout_frame(
-        mut self,
-        frame: Option<Arc<merman_render::ShoalLayoutFrame>>,
-    ) -> Self {
-        self.shoal_layout_frame = frame;
-        self
     }
 
     #[cfg(all(

@@ -130,7 +130,9 @@ impl FlowchartEdgeTerminal<'_> {
             geometry.data_points,
             #[cfg(feature = "layout-layered")]
             axes,
-        );
+            out.len(),
+            ctx.work_meter,
+        )?;
         let rough_d = if after_paint_d.is_none() {
             geometry.emitted_d_for_label
         } else {

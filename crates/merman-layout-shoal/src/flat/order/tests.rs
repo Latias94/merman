@@ -589,7 +589,7 @@ fn internal_hints_keep_the_legacy_dfs_and_complete_rank_ordering() {
     let mut control = NoopWorkControl;
     let mut work = Work::new(&mut control);
     let ports = ports(&g, &mut work);
-    nodes[2].internal_cross_key = Some(-9.);
+    nodes[2].solver.internal_cross_key = Some(-9.);
     let (order, preference, has_editor_hint) =
         initial_order(&g, &nodes, &ports, &mut work).unwrap();
     assert!(!has_editor_hint);
@@ -605,7 +605,7 @@ fn internal_hints_keep_the_legacy_dfs_and_complete_rank_ordering() {
         .unwrap(),
         1
     );
-    nodes[3].internal_cross_key = Some(-1.);
+    nodes[3].solver.internal_cross_key = Some(-1.);
     let (order, preference, has_editor_hint) =
         initial_order(&g, &nodes, &ports, &mut work).unwrap();
     assert!(!has_editor_hint);
@@ -650,15 +650,15 @@ fn editor_tie_preserves_boundary_proxy_and_pin_slots() {
     g.kind = vec![Kind::Node; g.rank.len()];
     g.kind[0] = Kind::StartPort;
     g.kind[7] = Kind::Dummy;
-    nodes[0].boundary = Some(BoundaryRank::Start);
+    nodes[0].solver.boundary = Some(BoundaryRank::Start);
     nodes[0].order_hint = Some(OrderHint {
         rank: 0,
         cross_key: -5.,
     });
-    nodes[4].group_proxy = true;
-    nodes[4].internal_cross_key = Some(4.);
-    nodes[1].pin = -1;
-    nodes[2].pin = -1;
+    nodes[4].solver.group_proxy = true;
+    nodes[4].solver.internal_cross_key = Some(4.);
+    nodes[1].solver.pin = -1;
+    nodes[2].solver.pin = -1;
     let mut c = Component {
         boundaries: true,
         pinned: true,
@@ -725,7 +725,7 @@ fn mirror_recounts_fixed_ports_and_breaks_equal_crossings_by_declaration_inversi
 }
 
 struct Meter {
-    remaining: usize,
+    remaining: u64,
     checks: usize,
     cancel_at: usize,
 }
@@ -740,7 +740,7 @@ impl WorkControl for Meter {
         }
     }
 
-    fn charge(&mut self, n: usize) -> Result<(), WorkError> {
+    fn charge(&mut self, n: u64) -> Result<(), WorkError> {
         self.remaining = self
             .remaining
             .checked_sub(n)
@@ -757,14 +757,14 @@ fn unchanged_sweeps_age_the_trial_without_recounting_fixed_port_crossings() {
         options.caps.max_sweeps = max_sweeps;
         options.caps.max_transpose_nodes = 0;
         let mut meter = Meter {
-            remaining: usize::MAX,
+            remaining: u64::MAX,
             checks: 0,
             cancel_at: 0,
         };
         let count = reduce(&mut g, &nodes, &options, &mut Work::new(&mut meter)).unwrap();
         assert_eq!(count, 1);
         assert_eq!(g.layers, [vec![0], vec![1]]);
-        usize::MAX - meter.remaining
+        u64::MAX - meter.remaining
     };
     // Each of the four stale rounds visits a singleton rank and leaves its score intact.
     assert_eq!(run(12) - run(0), 4);
@@ -784,13 +784,13 @@ fn budget_and_mid_search_cancellation_leave_the_input_reusable() {
     g.layers[1].reverse();
     let original = g.layers.clone();
     let mut meter = Meter {
-        remaining: usize::MAX,
+        remaining: u64::MAX,
         checks: 0,
         cancel_at: 0,
     };
     let options = Options::default();
     let count = reduce(&mut g, &nodes, &options, &mut Work::new(&mut meter)).unwrap();
-    let used = usize::MAX - meter.remaining;
+    let used = u64::MAX - meter.remaining;
     let result = g.layers.clone();
     assert_ne!(original, result);
     // Reused Fenwick storage may batch visits without a separate allocation checkpoint.

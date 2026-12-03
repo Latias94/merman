@@ -35,7 +35,7 @@ pub enum OperationWorkError {
 pub struct OperationWorkMeter {
     policy: RenderResourcePolicy,
     control: OperationControl,
-    used: std::sync::atomic::AtomicUsize,
+    used: std::sync::atomic::AtomicU64,
     projected_svg_bytes: std::sync::atomic::AtomicUsize,
     prepared_text_retained_bytes: std::sync::atomic::AtomicUsize,
     prepared_text_retained_bytes_peak: std::sync::atomic::AtomicUsize,
@@ -141,7 +141,7 @@ impl OperationWorkMeter {
         Self {
             policy,
             control,
-            used: std::sync::atomic::AtomicUsize::new(0),
+            used: std::sync::atomic::AtomicU64::new(0),
             projected_svg_bytes: std::sync::atomic::AtomicUsize::new(0),
             prepared_text_retained_bytes: std::sync::atomic::AtomicUsize::new(0),
             prepared_text_retained_bytes_peak: std::sync::atomic::AtomicUsize::new(0),
@@ -178,19 +178,8 @@ impl OperationWorkMeter {
         if additional == 0 {
             return Ok(());
         }
-        let used = self.used.load(std::sync::atomic::Ordering::Relaxed);
-        let Some(next) = used.checked_add(additional) else {
-            return Err(self.terminate_resource_error(
-                self.layout_work_overflow_details(),
-                phase,
-                used,
-                additional,
-            ));
-        };
-        match self.policy.check_layout_work_units(next) {
-            Ok(()) => Ok(()),
-            Err(error) => Err(self.terminate_resource_error(error, phase, used, additional)),
-        }
+        self.check_work_ceiling(self.used_work_units(), saturating_u64(additional), phase)
+            .map(|_| ())
     }
 
     /// Charges work atomically. A rejected charge leaves the cumulative usage unchanged.
@@ -213,58 +202,55 @@ impl OperationWorkMeter {
         additional: usize,
         phase: OperationPhase,
     ) -> Result<(), OperationWorkError> {
+        self.charge_work_units(saturating_u64(additional), phase)
+    }
+
+    pub(crate) fn charge_work_units(
+        &self,
+        additional: u64,
+        phase: OperationPhase,
+    ) -> Result<(), OperationWorkError> {
         self.charge_work_inner(additional, phase, None).map(|_| ())
     }
 
     #[cfg(feature = "layout-shoal")]
     pub fn try_charge_optional_layout_work(
         &self,
-        additional: usize,
-        headroom: usize,
+        additional: u64,
+        headroom: u64,
     ) -> Result<bool, OperationWorkError> {
         self.charge_work_inner(additional, OperationPhase::Layout, Some(headroom))
     }
 
     fn charge_work_inner(
         &self,
-        additional: usize,
+        additional: u64,
         phase: OperationPhase,
-        headroom: Option<usize>,
+        headroom: Option<u64>,
     ) -> Result<bool, OperationWorkError> {
         self.resource_checkpoint(phase)?;
         if additional == 0 && headroom.is_none() {
             return Ok(true);
         }
-        let mut used = self.used.load(std::sync::atomic::Ordering::Relaxed);
+        let mut used = self.used_work_units();
         loop {
-            let Some(next) = used.checked_add(additional) else {
-                if headroom.is_some() {
+            let next = if let Some(headroom) = headroom {
+                let Some(next) = used.checked_add(additional) else {
                     return Ok(false);
-                }
-                return Err(self.terminate_resource_error(
-                    self.layout_work_overflow_details(),
-                    phase,
-                    used,
-                    additional,
-                ));
-            };
-            if let Some(headroom) = headroom {
-                let maximum = self
-                    .policy
-                    .value(ResourceLimitId::MaxLayoutWorkUnits)
-                    .unwrap_or(usize::MAX);
+                };
                 if next
                     .checked_add(headroom)
-                    .is_none_or(|projected| projected > maximum)
+                    .is_none_or(|projected| projected > self.work_ceiling().unwrap_or(u64::MAX))
                 {
                     return Ok(false);
                 }
                 if additional == 0 {
                     return Ok(true);
                 }
-            } else if let Err(error) = self.policy.check_layout_work_units(next) {
-                return Err(self.terminate_resource_error(error, phase, used, additional));
-            }
+                next
+            } else {
+                self.check_work_ceiling(used, additional, phase)?
+            };
             match self.used.compare_exchange_weak(
                 used,
                 next,
@@ -280,12 +266,50 @@ impl OperationWorkMeter {
         }
     }
 
-    fn layout_work_overflow_details(&self) -> ResourceLimitExceeded {
-        accumulation_overflow(
-            self.policy,
-            ResourceLimitPhase::LayoutModel,
-            RenderResourceLimitId::MaxLayoutWorkUnits,
-        )
+    fn work_ceiling(&self) -> Option<u64> {
+        self.policy
+            .value(ResourceLimitId::MaxLayoutWorkUnits)
+            .map(saturating_u64)
+    }
+
+    fn check_work_ceiling(
+        &self,
+        used: u64,
+        additional: u64,
+        phase: OperationPhase,
+    ) -> Result<u64, OperationWorkError> {
+        let next = used
+            .checked_add(additional)
+            .ok_or_else(|| self.layout_work_overflow(phase))?;
+        if let Some(limit) = self.work_ceiling()
+            && next > limit
+        {
+            let terminal = self
+                .control
+                .terminate_resource_limit(OperationResourceLimitExceeded {
+                    id: ResourceLimitId::MaxLayoutWorkUnits.as_str(),
+                    phase,
+                    resource_phase: ResourceLimitPhase::LayoutModel.as_str(),
+                    limit,
+                    consumed: used,
+                    requested: additional,
+                    provenance: self.operation_resource_provenance(),
+                });
+            return Err(self.map_terminal_error(terminal));
+        }
+        Ok(next)
+    }
+
+    fn layout_work_overflow(&self, phase: OperationPhase) -> OperationWorkError {
+        let terminal = self.control.terminate_resource_overflow(
+            ResourceLimitId::MaxLayoutWorkUnits.as_str(),
+            phase,
+            ResourceLimitPhase::LayoutModel.as_str(),
+            u64::MAX,
+            self.work_ceiling().unwrap_or(u64::MAX),
+            self.operation_resource_provenance(),
+        );
+        self.map_terminal_error(terminal)
     }
 
     /// Atomically reserves operation-local bytes retained by one prepared-text owner.
@@ -396,12 +420,7 @@ impl OperationWorkMeter {
     }
 
     pub fn arithmetic_overflow(&self) -> OperationWorkError {
-        self.terminate_resource_error(
-            self.layout_work_overflow_details(),
-            OperationPhase::Layout,
-            self.used(),
-            1,
-        )
+        self.layout_work_overflow(OperationPhase::Layout)
     }
 
     /// Charges one producer-owned, disjoint projected contribution to the SVG byte ledger.
@@ -798,6 +817,10 @@ impl OperationWorkMeter {
     }
 
     pub fn used(&self) -> usize {
+        saturating_usize(self.used_work_units())
+    }
+
+    fn used_work_units(&self) -> u64 {
         self.used.load(std::sync::atomic::Ordering::Relaxed)
     }
 

@@ -46,6 +46,8 @@ pub(super) fn expand_self_loops(
                     id: id.clone(),
                     source_style: String::new(),
                     _source_style_retained: None,
+                    #[cfg(feature = "layout-shoal")]
+                    stroke_width: 0.0,
                     parent: parents[&edge.source].clone(),
                     source_label: String::new(),
                     label: UsecaseLabelPlan {

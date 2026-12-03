@@ -71,8 +71,12 @@ fn render_service_title(title: &str, responsive: bool) -> String {
     let source = format!(
         "%%{{init: {{\"architecture\": {{\"padding\": 0, \"iconSize\": 80, \"useMaxWidth\": {responsive}, \"numIter\": 1, \"randomize\": false}}}}}}%%\narchitecture-beta\nservice api[{title}]\n",
     );
+    render_source(&source)
+}
+
+fn render_source(source: &str) -> String {
     let parsed = MermaidEngine::new()
-        .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
         .expect("parse Architecture service title")
         .expect("detect Architecture")
         .into_presentation();
@@ -101,6 +105,37 @@ fn render_service_title(title: &str, responsive: bool) -> String {
         .expect("render Architecture service title")
         .svg()
         .to_owned()
+}
+
+#[test]
+fn architecture_fcose_bottom_loop_viewport_includes_later_bold_ink() {
+    let svg = render_source(
+        "%%{init: {\"architecture\": {\"padding\": 0, \"numIter\": 1}}}%%\n\
+         architecture-beta\nservice api(server)\napi:B -[first<br/>**last**]-> B:api\n",
+    );
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let label = document
+        .descendants()
+        .find(|node| node.has_tag_name("tspan") && node.attribute("font-weight") == Some("bold"))
+        .unwrap();
+    assert_eq!(label.text(), Some("last"));
+    let transform: svgtypes::Transform = label
+        .ancestors()
+        .find_map(|node| node.attribute("transform"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let view: svgtypes::ViewBox = document
+        .root_element()
+        .attribute("viewBox")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let ink_bottom = transform.f + 16.0 * 1.1 - 12.0 + 48.0;
+    assert!(
+        view.y + view.h >= ink_bottom - 1e-6,
+        "{view:?} clips {ink_bottom}"
+    );
 }
 
 fn assert_service_title_viewport(
@@ -273,4 +308,28 @@ fn architecture_standalone_service_responsive_width_uses_final_face_bounds() {
         [-60.0, 0.0, 160.0, 116.0],
         true,
     );
+}
+
+#[test]
+fn architecture_classic_grouped_service_title_extends_the_root_viewport() {
+    let svg = render_source(
+        "---\nconfig:\n  architecture: {padding: 0}\n---\n\
+         architecture-beta\ngroup owner\nservice api[**WWWW**<br/>*WWWW*] in owner\n",
+    );
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let view_box: svgtypes::ViewBox = doc
+        .root_element()
+        .attribute("viewBox")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let service = doc
+        .descendants()
+        .find(|node| node.attribute("class") == Some("architecture-service"))
+        .unwrap();
+    let anchor: svgtypes::Transform = service.attribute("transform").unwrap().parse().unwrap();
+    let second_row_baseline = anchor.f + 80.0 + 17.6;
+    assert!(view_box.y + view_box.h >= second_row_baseline + 40.0 - 1e-6);
+    assert!(view_box.x <= anchor.e + 40.0 - 60.0 + 1e-6);
+    assert!(view_box.x + view_box.w >= anchor.e + 40.0 + 140.0 - 1e-6);
 }

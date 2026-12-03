@@ -1,4 +1,5 @@
 use super::*;
+use crate::hierarchy::swimlane::SwimlaneGroupKind;
 #[cfg(test)]
 use merman_model::families::flowchart::{FlowEdgeMarker, FlowEdgeStroke, FlowEdgeVisibility};
 use rustc_hash::FxHashMap;
@@ -28,58 +29,19 @@ pub(super) fn label_backing(
     )
 }
 
-fn is_pool_cluster(ctx: &FlowchartRenderCtx<'_>, id: &str) -> bool {
-    ctx.subgraphs_by_id.get(id).is_some_and(|group| {
-        group
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.get("laneRole"))
-            .and_then(serde_json::Value::as_str)
-            == Some("pool")
-            && ctx
-                .swimlane_lanes_by_id
-                .values()
-                .any(|child| child.parent_id.as_deref() == Some(id))
-    })
+fn group_kind(ctx: &FlowchartRenderCtx<'_>, id: &str) -> Option<SwimlaneGroupKind> {
+    ctx.swimlane_layout?
+        .edge_owners
+        .swimlane_hierarchy()?
+        .group_kind(id)
 }
 
 fn uses_pool_shell(ctx: &FlowchartRenderCtx<'_>, id: &str) -> bool {
-    is_pool_cluster(ctx, id) && !reuses_default_lane(ctx, id)
-}
-
-fn reuses_default_lane(ctx: &FlowchartRenderCtx<'_>, id: &str) -> bool {
-    if id != "__swimlane_default__" {
-        return false;
-    }
-    if ctx.layout.route_contract.is_canonical_axis() {
-        // Preparation reuses the reserved group as a lane when it must adopt loose cards.
-        // The solved parent map already contains those synthetic memberships.
-        let authored: FxHashSet<_> = ctx.model.visible_memberships().map(|(id, _)| id).collect();
-        ctx.swimlane_layout.is_some_and(|layout| {
-            layout.nodes.iter().any(|node| {
-                !node.is_edge_label
-                    && node.parent_id.as_deref() == Some(id)
-                    && !authored.contains(node.id.as_str())
-            })
-        })
-    } else {
-        ctx.layout
-            .nodes
-            .iter()
-            .any(|node| !ctx.parent.contains_key(node.id.as_str()))
-    }
+    group_kind(ctx, id) == Some(SwimlaneGroupKind::Pool)
 }
 
 pub(super) fn is_lane_or_pool_cluster(ctx: &FlowchartRenderCtx<'_>, id: &str) -> bool {
-    ctx.swimlane_lanes_by_id.get(id).is_some_and(|group| {
-        group.parent_id.is_none()
-            || is_pool_cluster(ctx, id)
-            || group
-                .parent_id
-                .as_deref()
-                .is_some_and(|parent| is_pool_cluster(ctx, parent))
-            || (ctx.layout.route_contract.is_canonical_axis() && reuses_default_lane(ctx, id))
-    })
+    group_kind(ctx, id).is_some_and(SwimlaneGroupKind::is_shell)
 }
 
 pub(super) fn apply_swimlane_edge_curves<'a>(

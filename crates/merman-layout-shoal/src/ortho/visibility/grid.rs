@@ -142,8 +142,9 @@ pub(in crate::ortho) struct Grid {
     pub lines: Vec<OrthoSegment>,
     origins: Vec<Option<usize>>,
     ray_horizontals: Vec<usize>,
-    blocked: [Vec<[f64; 2]>; 2],
+    blocked: [[Vec<[f64; 2]>; 2]; 2],
     ray_events: Vec<Event>,
+    far_frame_events: Vec<Event>,
     tails: Vec<Option<usize>>,
     active: ActiveRuns,
     packed: PackedGrid,
@@ -492,14 +493,46 @@ impl Grid {
             .partition_point(|l| l.axis == Axis::Horizontal);
         self.scoped_horizontal = horizontal;
         self.ray_events.clear();
+        self.scoped_events.clear();
+        self.far_frame_events.clear();
+        // Clipped horizontal runs share frame coordinates. Their near starts
+        // precede the sweep and their far ends follow it, each in run order.
         for (id, &line) in self.scoped_lines[..horizontal].iter().enumerate() {
             work.visit(1)?;
-            Event::append(&mut self.ray_events, id, line)?;
+            let start = if line.min == bounds.x[0] {
+                &mut self.scoped_events
+            } else {
+                &mut self.ray_events
+            };
+            push(
+                start,
+                Event {
+                    x: line.min,
+                    kind: EventKind::Start,
+                    line: id,
+                },
+            )?;
+            let end = if line.max == bounds.x[1] {
+                &mut self.far_frame_events
+            } else {
+                &mut self.ray_events
+            };
+            push(
+                end,
+                Event {
+                    x: line.max,
+                    kind: EventKind::End,
+                    line: id,
+                },
+            )?;
         }
         sort(&mut self.ray_events, Event::order, work)?;
-        self.scoped_events.clear();
         self.scoped_events
-            .try_reserve(self.ray_events.len() + (self.scoped_lines.len() - horizontal))
+            .try_reserve(
+                self.ray_events.len()
+                    + (self.scoped_lines.len() - horizontal)
+                    + self.far_frame_events.len(),
+            )
             .map_err(|_| LayoutError::AllocationLimit)?;
         let (mut hi, mut vi) = (0usize, horizontal);
         let h_len = self.ray_events.len();
@@ -530,6 +563,8 @@ impl Grid {
             };
             self.scoped_events.push(next);
         }
+        work.visit(self.far_frame_events.len())?;
+        self.scoped_events.extend_from_slice(&self.far_frame_events);
         work.charge(0)?;
         self.scope = Some((bounds, guarded, cap));
         Ok(())
@@ -580,15 +615,18 @@ impl Grid {
         guarded: bool,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
-        for axis in [Axis::Horizontal, Axis::Vertical] {
+        for blocked in self.blocked.iter_mut().flatten() {
+            blocked.clear();
+        }
+        if guarded {
+            obstacles.frame_blockers(bounds, &mut self.blocked, work)?;
+        }
+        for (axis, blocked) in [Axis::Horizontal, Axis::Vertical]
+            .into_iter()
+            .zip(&mut self.blocked)
+        {
             let ([min, max], across) = bounds.project(axis);
-            for blocked in &mut self.blocked {
-                blocked.clear();
-            }
-            if guarded {
-                obstacles.frame_blockers(bounds, axis, &mut self.blocked, work)?;
-            }
-            for (fixed, blocked) in across.into_iter().zip(&mut self.blocked) {
+            for (fixed, blocked) in across.into_iter().zip(blocked) {
                 sort(blocked, |a, b| a[0].total_cmp(&b[0]), work)?;
                 let mut start = min;
                 for [a, b] in blocked.iter().copied().chain([[max, max]]) {

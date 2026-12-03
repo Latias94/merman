@@ -22,11 +22,34 @@ pub struct Alignment {
     pub axis: Axis,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct PlacementHints<'a> {
+/// Authored placement hints and width-adaptation policy for a four-sided grid.
+#[derive(Clone, Copy)]
+#[non_exhaustive]
+pub struct GridOptions<'a> {
     pub alignments: &'a [Alignment],
     /// Junction links are processed after declared alignments and spine links.
     pub junctions: &'a [NodeId],
+    /// Direct children anchoring group ports, in edge and endpoint order. Empty leaves all
+    /// ports unanchored. Anchored junctions retain their interior wires.
+    pub group_ports: &'a [[Option<GroupPortAnchor>; 2]],
+    /// Allow overwide scopes to fold rows and stack linked sibling groups.
+    pub allow_folds: bool,
+    /// Reports painted width, excluding fixed viewport padding. The result must be finite and
+    /// at least the geometry's width. The work budget covers one visit per node, group, edge,
+    /// and route point before the callback is invoked.
+    pub painted_width: Option<&'a dyn Fn(&LayoutGeometry) -> f64>,
+}
+
+impl Default for GridOptions<'_> {
+    fn default() -> Self {
+        Self {
+            alignments: &[],
+            junctions: &[],
+            group_ports: &[],
+            allow_folds: true,
+            painted_width: None,
+        }
+    }
 }
 
 /// The authored child behind a group endpoint. A junction also keeps its interior wire.
@@ -58,102 +81,26 @@ pub struct GroupPortLayout {
     pub junction_wires: Vec<JunctionWires>,
 }
 
-/// Lays out measured nodes and nested groups on an integer grid and routes their physical ports.
-/// Declared alignments take precedence over edge placement preferences. An occupied cell or a
-/// conflicting preference may turn an edge, while both of its declared contact sides stay fixed.
-/// Fit-width placement can stack linked sibling groups in an overwide scope.
-/// Geometry is returned in input order, using drawing units. Captured ranks are local grid indices.
-pub fn layout_with_control(
+/// Lays out measured nodes and nested groups on a grid and routes their physical ports.
+/// Declared alignments take precedence over edge placement preferences. Geometry is in
+/// input order and uses drawing units. Captured ranks are local grid indices.
+pub fn layout(
     graph: &Graph,
-    alignments: &[Alignment],
-    options: &Options,
-    control: &mut impl WorkControl,
-) -> Result<LayoutGeometry, LayoutError> {
-    layout_with_placement_hints(
-        graph,
-        PlacementHints {
-            alignments,
-            ..Default::default()
-        },
-        options,
-        control,
-    )
-}
-
-/// Lays out a four-sided grid with authored alignments and explicit junction identities.
-/// Fit-width row folds can turn the center contacts of consecutive point junctions.
-pub fn layout_with_placement_hints(
-    graph: &Graph,
-    hints: PlacementHints<'_>,
-    options: &Options,
-    control: &mut impl WorkControl,
-) -> Result<LayoutGeometry, LayoutError> {
-    Ok(layout_with_group_port_anchors(graph, hints, &[], options, control)?.geometry)
-}
-
-/// Lays out the same group endpoints, using their authored children's rows and columns when
-/// seating contacts. Anchors must be direct children and are supplied in edge and endpoint order.
-/// An empty slice leaves all ports unanchored. Interior wires share the corresponding group
-/// contact, so the edge geometry still starts and ends at the marker contacts.
-pub fn layout_with_group_port_anchors(
-    graph: &Graph,
-    hints: PlacementHints<'_>,
-    group_ports: &[[Option<GroupPortAnchor>; 2]],
+    grid_options: GridOptions<'_>,
     options: &Options,
     control: &mut impl WorkControl,
 ) -> Result<GroupPortLayout, LayoutError> {
-    layout_grid(graph, hints, group_ports, options, true, None, control)
-}
-
-/// Tries natural and compact track spacing without folding the grid. The drawing can exceed
-/// the target width, allowing callers to try tighter measurements before enabling folds.
-pub fn layout_unfolded_with_group_port_anchors(
-    graph: &Graph,
-    hints: PlacementHints<'_>,
-    group_ports: &[[Option<GroupPortAnchor>; 2]],
-    options: &Options,
-    control: &mut impl WorkControl,
-) -> Result<GroupPortLayout, LayoutError> {
-    layout_grid(graph, hints, group_ports, options, false, None, control)
-}
-
-/// Fits the painted width of an Architecture grid, including any ink beyond its routed geometry.
-/// The measurement must return a finite width at least as large as the geometry's width and
-/// may visit each node, group, edge and route point once. This work is admitted before calling
-/// the measurement. The width policy excludes any fixed viewport padding.
-#[doc(hidden)]
-pub fn layout_with_painted_width(
-    graph: &Graph,
-    hints: PlacementHints<'_>,
-    group_ports: &[[Option<GroupPortAnchor>; 2]],
-    options: &Options,
-    allow_folds: bool,
-    painted_width: impl Fn(&LayoutGeometry) -> f64,
-    control: &mut impl WorkControl,
-) -> Result<GroupPortLayout, LayoutError> {
-    layout_grid(
-        graph,
-        hints,
+    let GridOptions {
+        alignments,
+        junctions,
         group_ports,
-        options,
         allow_folds,
-        Some(&painted_width),
-        control,
-    )
-}
-
-fn layout_grid(
-    graph: &Graph,
-    hints: PlacementHints<'_>,
-    group_ports: &[[Option<GroupPortAnchor>; 2]],
-    options: &Options,
-    allow_folds: bool,
-    painted_width: Option<&dyn Fn(&LayoutGeometry) -> f64>,
-    control: &mut impl WorkControl,
-) -> Result<GroupPortLayout, LayoutError> {
+        painted_width,
+    } = grid_options;
     let mut work = Work::new(control);
     work.check()?;
     validate::options(options)?;
+    validate::graph(graph, &mut work)?;
     if !graph.lane_order.is_empty() {
         return Err(LayoutError::Unsupported(
             "swimlane placement on an Architecture grid",
@@ -181,8 +128,8 @@ fn layout_grid(
         }
     }
     let mut edges = reserve_batch(graph.edges.len(), &mut work)?;
-    work.charge(hints.alignments.len())?;
-    for &Alignment { first, next, axis } in hints.alignments {
+    work.charge(alignments.len())?;
+    for &Alignment { first, next, axis } in alignments {
         work.visit(1)?;
         if first == next {
             return Err(LayoutError::InvalidInput(
@@ -248,7 +195,7 @@ fn layout_grid(
         let folded = folded_junction_ports(
             graph,
             &edges,
-            hints.junctions,
+            junctions,
             group_ports,
             &hierarchy,
             placement,
@@ -273,7 +220,7 @@ fn layout_grid(
     let layout = place::fit(
         graph,
         &hierarchy,
-        hints.junctions,
+        junctions,
         metrics,
         options,
         allow_folds,
@@ -962,10 +909,11 @@ pub(crate) fn rect(drawing: &LayoutOutput, item: usize) -> Rect {
 }
 
 pub(crate) fn item_rect_mut(drawing: &mut LayoutOutput, item: usize) -> &mut Rect {
-    if item < drawing.nodes.len() {
+    let nodes = drawing.nodes.len();
+    if item < nodes {
         &mut drawing.nodes[item]
     } else {
-        &mut drawing.groups[item - drawing.nodes.len()].rect
+        &mut drawing.groups[item - nodes].rect
     }
 }
 

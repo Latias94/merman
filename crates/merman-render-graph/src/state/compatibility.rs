@@ -449,12 +449,20 @@ impl StateCompatibilityPlan {
             Density::Balanced => (1.0, 1.0),
             Density::Airy => (1.25, 1.2),
         };
+        let gap_scale = |root, nested| {
+            let root_value = merman_render_core::config::config_f64(config, &[root]);
+            let path = if root_value.is_some_and(|value| value != 0.0) {
+                root
+            } else {
+                nested
+            };
+            if owns(path) { 1.0 } else { spacing }
+        };
         let native_layout_scale = [
-            ("state.padding", padding),
-            ("state.nodeSpacing", spacing),
-            ("state.rankSpacing", spacing),
-        ]
-        .map(|(path, scale)| if owns(path) { 1.0 } else { scale });
+            if owns("state.padding") { 1.0 } else { padding },
+            gap_scale("nodeSpacing", "state.nodeSpacing"),
+            gap_scale("rankSpacing", "state.rankSpacing"),
+        ];
 
         let typography = &theme.typography;
         let (font_family_css, root_font_family_css) =

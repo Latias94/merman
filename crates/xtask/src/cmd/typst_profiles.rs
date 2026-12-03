@@ -297,7 +297,12 @@ fn validate_catalog(
 fn validate_typst_layout_feature_closure(
     manifest: &CargoProfileManifest,
 ) -> Result<(), XtaskError> {
-    for layout_feature in ["layout-cytoscape", "layout-dagre", "layout-elk"] {
+    for layout_feature in [
+        "layout-cytoscape",
+        "layout-dagre",
+        "layout-elk",
+        "layout-shoal",
+    ] {
         let dependencies = manifest.features.get(layout_feature).ok_or_else(|| {
             profile_error(format!(
                 "Cargo feature `{layout_feature}` must exist and enable the crate `svg` feature"
@@ -512,18 +517,19 @@ mod tests {
 
     #[test]
     fn descriptor_rejects_a_layout_feature_that_does_not_enable_svg() {
-        let manifest = valid_manifest().replace(
-            "layout-dagre = [\"svg\", \"merman-bindings-core/layout-dagre\"]",
-            "layout-dagre = [\"merman-bindings-core/layout-dagre\"]",
-        );
-        let error = parse_and_validate(&valid_descriptor(), &manifest).unwrap_err();
-
-        assert!(
-            error
-                .to_string()
-                .contains("layout-dagre` must enable the crate `svg` feature"),
-            "{error}"
-        );
+        for feature in ["layout-dagre", "layout-shoal"] {
+            let manifest = valid_manifest().replace(
+                &format!("{feature} = [\"svg\", \"merman-bindings-core/{feature}\"]"),
+                &format!("{feature} = [\"merman-bindings-core/{feature}\"]"),
+            );
+            let error = parse_and_validate(&valid_descriptor(), &manifest).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("{feature}` must enable the crate `svg` feature")),
+                "{error}"
+            );
+        }
     }
 
     #[test]
@@ -635,6 +641,7 @@ mod tests {
           layout-cytoscape = ["svg", "merman-bindings-core/layout-cytoscape"]
           layout-dagre = ["svg", "merman-bindings-core/layout-dagre"]
           layout-elk = ["svg", "merman-bindings-core/layout-elk"]
+          layout-shoal = ["svg", "merman-bindings-core/layout-shoal"]
         "#
     }
 }

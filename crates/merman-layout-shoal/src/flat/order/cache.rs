@@ -14,6 +14,14 @@ use crate::{
 use std::borrow::Cow;
 use std::mem::{swap, take};
 
+const ENTRY_WEIGHT: usize = 4240;
+crate::scratch::retention_weights! {
+    Entry => ENTRY_WEIGHT,
+    crate::NodeSpec => 216,
+    crate::EdgeSpec => 184,
+    crate::RankConstraint => 20,
+}
+
 const MAX_BYTES: usize = 64 * 1024;
 
 type Tier = (u64, bool);
@@ -214,7 +222,7 @@ struct Entry {
     graph: Graph,
     expanded: Expanded,
     prepared: Option<Prepared>,
-    order_work: usize,
+    order_work: u64,
 }
 
 pub(in crate::flat) struct Prepared {
@@ -245,7 +253,7 @@ fn spacing(options: &Options) -> (f64, f64) {
 
 impl Entry {
     fn bytes(&self) -> usize {
-        size_of::<Self>()
+        ENTRY_WEIGHT
             + capacity_bytes(&self.graph.nodes)
             + capacity_bytes(&self.graph.edges)
             + capacity_bytes(&self.graph.rank_constraints)
@@ -413,13 +421,21 @@ impl LevelOrder {
         options: &Options,
         scratch: &mut Expanded,
         work: &mut Work<'_>,
-    ) -> LayoutResult<(LayoutOutput, usize)> {
+    ) -> LayoutResult<(LayoutOutput, u64)> {
         if let Some(mut entry) = self.0.pop() {
             let fits = entry.key == reuse_key(options)
                 && entry.expanded.rank.len() - entry.graph.nodes.len() <= options.caps.max_dummies;
             let matches = if fits {
                 work.visit(graph.nodes.len() + graph.edges.len() + graph.rank_constraints.len())
-                    .map(|()| entry.graph == *graph)
+                    .map(|()| {
+                        entry.graph == *graph
+                            && entry
+                                .graph
+                                .nodes
+                                .iter()
+                                .zip(&graph.nodes)
+                                .all(|(cached, current)| cached.solver == current.solver)
+                    })
             } else {
                 Ok(false)
             };
@@ -588,6 +604,7 @@ fn flat_reuse_key(options: &Options) -> Options {
     key.spacing.node = 0.0;
     key.spacing.rank = 0.0;
     key.packing = PackingPolicy::Strip;
+    key.packing_override = None;
     key.width_policy = WidthPolicy::Natural;
     key.capture_node_ranks = false;
     key.caps.max_dummies = 0;
@@ -766,14 +783,14 @@ pub(in crate::flat) fn graph_hash(graph: &Graph, work: &mut Work<'_>) -> LayoutR
             }
             None => h.u64(0),
         }
-        h.u64(node.current_incident_signature.unwrap_or(0));
-        h.u64(u64::from(node.current_incident_signature.is_some()));
-        h.opt_f64(node.internal_cross_key);
-        h.u64(u64::from(node.cross_only_order_hint));
-        h.u64(node.boundary.map_or(u64::MAX, |b| b as u64));
-        h.u64(node.pin as u64);
-        h.u64(u64::from(node.group_proxy));
-        h.u64(u64::from(node.compound_contact));
+        h.u64(node.solver.current_incident_signature.unwrap_or(0));
+        h.u64(u64::from(node.solver.current_incident_signature.is_some()));
+        h.opt_f64(node.solver.internal_cross_key);
+        h.u64(u64::from(node.solver.cross_only_order_hint));
+        h.u64(node.solver.boundary.map_or(u64::MAX, |b| b as u64));
+        h.u64(node.solver.pin as u64);
+        h.u64(u64::from(node.solver.group_proxy));
+        h.u64(u64::from(node.solver.compound_contact));
     }
     for edge in &graph.edges {
         work.visit(1)?;
@@ -819,7 +836,7 @@ mod tests {
                     },
                     seq,
                 );
-                node.internal_cross_key = Some(f64::from(seq));
+                node.solver.internal_cross_key = Some(f64::from(seq));
                 node
             })
             .collect();
@@ -968,7 +985,7 @@ mod tests {
                 Err(crate::WorkError::Interrupted)
             }
 
-            fn charge(&mut self, _: usize) -> Result<(), crate::WorkError> {
+            fn charge(&mut self, _: u64) -> Result<(), crate::WorkError> {
                 self.check()
             }
         }
@@ -1019,7 +1036,7 @@ mod tests {
         let mut work = Work::new(&mut control);
         let mut scratch = Expanded::default();
         let mut edited = graph.clone();
-        edited.nodes[1].internal_cross_key = Some(6.0);
+        edited.nodes[1].solver.internal_cross_key = Some(6.0);
         let mut capped = options;
         capped.caps.max_dummies = 0;
         for (input, trial) in [(&edited, options), (&graph, capped)] {

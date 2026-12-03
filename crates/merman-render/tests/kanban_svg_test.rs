@@ -1,3 +1,5 @@
+#![cfg(feature = "diagram-kanban")]
+
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::LayoutOptions;
 use merman_render::environment::RenderEnvironment;

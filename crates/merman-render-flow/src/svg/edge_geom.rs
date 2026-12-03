@@ -17,6 +17,8 @@ fn edge_paint_error(
 mod boundary;
 #[cfg(feature = "canonical-edge-paint")]
 mod canonical;
+#[cfg(feature = "canonical-edge-paint")]
+pub(super) use canonical::PaintedObstacleBounds;
 mod compute;
 mod elk_points;
 #[cfg(feature = "layout-grid")]

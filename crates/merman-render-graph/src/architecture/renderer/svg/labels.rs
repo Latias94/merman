@@ -79,11 +79,12 @@ pub(super) fn write_architecture_centered_text(
 mod tests {
     use super::*;
     use crate::architecture::renderer::labels::{
-        svg_line_computed_length_px, svg_line_formatted_bbox_width_px, svg_line_plain_text,
-        wrap_svg_words_to_lines, wrap_svg_words_to_lines_controlled,
+        architecture_svg_text_terminal_bounds_with_rows, svg_line_formatted_bbox_width_px,
+        svg_line_plain_text, wrap_svg_words_to_lines_controlled,
+        wrap_svg_words_to_lines_with_charge as wrap_with_work,
     };
     use merman_render_core::text::{TextMeasurer, TextMetrics, TextStyle};
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     type MeasurementCall = (String, Option<String>, Option<String>);
 
@@ -126,6 +127,34 @@ mod tests {
         fn measure_svg_tspan_text_bbox_width_px(&self, _text: &str, _style: &TextStyle) -> f64 {
             panic!("Architecture formatted rows must not use the single-tspan operation")
         }
+
+        fn measure_svg_tspan_text_bbox_height_px(&self, _text: &str, style: &TextStyle) -> f64 {
+            if style.font_weight.as_deref() == Some("bold") {
+                48.0
+            } else {
+                16.0
+            }
+        }
+
+        fn measure_svg_create_text_bbox_y_offset_px(&self, _text: &str, style: &TextStyle) -> f64 {
+            if style.font_weight.as_deref() == Some("bold") {
+                -12.0
+            } else {
+                -4.0
+            }
+        }
+    }
+
+    fn wrap_svg_words_to_lines(
+        text: &str,
+        width: f64,
+        measurer: &dyn TextMeasurer,
+        style: &TextStyle,
+    ) -> Vec<SvgLine> {
+        wrap_with_work(text, width, measurer, style, |_| {
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap()
     }
 
     fn text_style() -> merman_render_core::text::TextStyle {
@@ -135,6 +164,73 @@ mod tests {
             font_weight: None,
             font_style: None,
         }
+    }
+
+    #[derive(Default)]
+    struct ScannedBytes(Cell<usize>);
+
+    impl TextMeasurer for ScannedBytes {
+        fn measure(&self, _text: &str, _style: &TextStyle) -> TextMetrics {
+            panic!("expected SVG computed length")
+        }
+
+        fn measure_svg_text_computed_length_px(&self, text: &str, _style: &TextStyle) -> f64 {
+            self.0.set(self.0.get() + text.len());
+            text.len() as f64
+        }
+    }
+
+    #[test]
+    fn architecture_multiline_group_title_unions_each_row_at_its_baseline() {
+        let measurer = ExactPrimitiveProbe::default();
+        let style = text_style();
+        let lines = wrap_svg_words_to_lines("x<br/>x **WW**", 80.0, &measurer, &style);
+        assert_eq!(lines.len(), 2);
+        let mut widths = Vec::new();
+        let bounds = architecture_svg_text_terminal_bounds_with_rows(
+            &lines,
+            10.0,
+            20.0,
+            &measurer,
+            &style,
+            |width| widths.push(width),
+        );
+        assert_eq!(widths, [211.0, 211.0]);
+        assert_eq!(bounds.min_y, 16.0);
+        assert!((bounds.max_y - 73.6).abs() < 1e-6, "{bounds:?}");
+    }
+
+    #[test]
+    fn architecture_narrow_word_wrap_preserves_face() {
+        let measurer = ScannedBytes::default();
+        let title = "**abcdef**";
+        let lines = wrap_svg_words_to_lines(title, 2.0, &measurer, &text_style());
+        let chunks: Vec<_> = lines
+            .iter()
+            .map(|line| {
+                assert_eq!(line.len(), 1);
+                assert_eq!(line[0].word_type, SvgWordType::Strong);
+                line[0].content.as_str()
+            })
+            .collect();
+        assert_eq!(chunks, ["ab", "cd", "ef"]);
+    }
+
+    #[test]
+    fn architecture_overwide_atomic_word_preserves_internal_whitespace() {
+        let measurer = ScannedBytes::default();
+        let title = "<abbr title=\"a  b\t words\">";
+        let lines = wrap_svg_words_to_lines(title, 8.0, &measurer, &text_style());
+        let chunks: Vec<_> = lines
+            .iter()
+            .map(|line| {
+                assert_eq!(line.len(), 1);
+                assert_eq!(line[0].word_type, SvgWordType::Normal);
+                line[0].content.as_str()
+            })
+            .collect();
+        assert!(chunks.len() > 1);
+        assert_eq!(chunks.concat(), title);
     }
 
     #[test]
@@ -343,7 +439,6 @@ mod tests {
         let lines = wrap_svg_words_to_lines("**Bold words**", 1_000.0, &measurer, &style);
         let line = lines.first().expect("one bold line");
 
-        assert_eq!(svg_line_computed_length_px(line, &measurer, &style), 200.0);
         assert_eq!(
             svg_line_formatted_bbox_width_px(line, &measurer, &style),
             211.0

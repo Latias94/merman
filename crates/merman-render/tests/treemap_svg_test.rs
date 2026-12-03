@@ -1,3 +1,5 @@
+#![cfg(feature = "diagram-treemap")]
+
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::{
     HostMeasurementResult, HostTextMeasurement, HostTextMeasurementRequest, HostTextMeasurer,

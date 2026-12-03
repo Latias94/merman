@@ -821,6 +821,13 @@ pub(super) struct HubScratch {
     saved: Vec<SavedRoute>,
 }
 
+crate::scratch::retention_weights! {
+    Face => 72,
+    Tail => 64,
+    (usize, Edit) => 208,
+    SavedRoute => 48,
+}
+
 impl HubScratch {
     pub(super) fn retained_bytes(&self) -> usize {
         use crate::scratch::capacity_bytes;

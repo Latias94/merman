@@ -1,3 +1,5 @@
+#![cfg(feature = "diagram-flowchart")]
+
 use base64::Engine as _;
 use futures::executor::block_on;
 use merman_core::{MermaidEngine, ParseOptions};

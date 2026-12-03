@@ -1,9 +1,9 @@
-use super::invalid;
 use crate::Result;
 use crate::architecture_metrics::extend_bounds;
 use crate::graph_layout::canonical::{CanonicalPaintedEdge, CanonicalRoutes, RouteContours};
 use crate::graph_layout::route_paint::{
-    CanonicalPaintScratch, CurveTerminals, RoutePaintRequest, RouteStyle, group_lead_side,
+    CanonicalPaintScratch, CurveTerminals, RoutePaintMode, RoutePaintRequest, RoutePaintWork,
+    RouteStyle, group_lead_side,
 };
 use crate::layout_frame::GraphPlacement;
 use crate::layout_work::OperationLayoutWorkControl;
@@ -12,6 +12,7 @@ use crate::resources::OperationWorkMeter;
 use kurbo::Vec2;
 use merman_layout_shoal::grid::JunctionWires;
 use merman_layout_shoal::{RoutePoint, Side};
+use merman_model::OperationPhase;
 use rustc_hash::FxHashMap;
 
 #[derive(Debug)]
@@ -94,6 +95,7 @@ impl ArchitectureRoutes {
     ) -> Result<CanonicalPaintedEdge<&'points [LayoutPoint]>> {
         let mut continuation = String::new();
         let mut bounds = None;
+        let paint = RoutePaintWork::new(work, OperationPhase::Emit);
         if let Some(wires) = self.wires.get(&edge.id) {
             // Keep corner rounding within the clearance already checked by the grid router.
             let wire_style = match style {
@@ -104,11 +106,12 @@ impl ArchitectureRoutes {
                 if points.is_empty() {
                     continue;
                 }
-                work.charge_emit_work(points.len())?;
                 let points = if translation == Vec2::ZERO {
                     points.as_slice()
                 } else {
                     scratch.points.clear();
+                    paint.charge(points.len())?;
+                    paint.try_reserve(&mut scratch.points, points.len())?;
                     scratch.points.extend(points.iter().map(|point| RoutePoint {
                         x: point.x + translation.x,
                         y: point.y + translation.y,
@@ -125,12 +128,14 @@ impl ArchitectureRoutes {
                     stitches: &[],
                     clearance: None,
                 }
-                .paint_svg(&mut scratch.route)
-                .map_err(|error| {
-                    invalid(format!(
-                        "Could not paint Architecture junction wire for `{}`: {error}",
-                        edge.id
-                    ))
+                .paint_svg(&mut scratch.route, RoutePaintMode::Strict, paint)
+                .map_err(|error| paint.map_error(error, Some(&edge.id)))?;
+                paint.charge(wire.d.len().div_ceil(32))?;
+                continuation.try_reserve(wire.d.len()).map_err(|_| {
+                    paint.map_error(
+                        merman_render_core::route_paint::RoutePaintError::ShaftAllocationFailed,
+                        Some(&edge.id),
+                    )
                 })?;
                 continuation.push_str(&wire.d);
                 extend_bounds(&mut bounds, wire.bounds);
@@ -147,6 +152,17 @@ impl ArchitectureRoutes {
         )?;
         if let Some(wire_bounds) = bounds {
             // Preserve the outer subpath's marker references and trimmed shaft.
+            paint.charge(continuation.len().div_ceil(32))?;
+            painted
+                .path
+                .d
+                .try_reserve(continuation.len())
+                .map_err(|_| {
+                    paint.map_error(
+                        merman_render_core::route_paint::RoutePaintError::ShaftAllocationFailed,
+                        Some(&edge.id),
+                    )
+                })?;
             painted.path.d.push_str(&continuation);
             let bounds = &mut painted.path.bounds;
             bounds.min_x = bounds.min_x.min(wire_bounds.min_x);

@@ -1,3 +1,4 @@
+use super::group_frames::allocation_failed;
 use super::metrics::{
     architecture_cytoscape_child_contribution_bounds, architecture_cytoscape_child_label_bounds,
     architecture_cytoscape_edge_label_metrics,
@@ -173,7 +174,7 @@ enum ArchitectureNodeType {
     Junction,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Dir {
     L,
     R,
@@ -195,6 +196,93 @@ impl Dir {
     fn is_x(self) -> bool {
         matches!(self, Self::L | Self::R)
     }
+
+    fn outward(self) -> kurbo::Vec2 {
+        match self {
+            Self::L => kurbo::Vec2::new(-1.0, 0.0),
+            Self::R => kurbo::Vec2::new(1.0, 0.0),
+            Self::T => kurbo::Vec2::new(0.0, -1.0),
+            Self::B => kurbo::Vec2::new(0.0, 1.0),
+        }
+    }
+}
+
+fn architecture_self_loop(
+    node: &LayoutNode,
+    kind: ArchitectureNodeType,
+    from: Dir,
+    to: Dir,
+    lane: usize,
+    work_meter: &OperationWorkMeter,
+) -> Result<Vec<LayoutPoint>> {
+    use kurbo::{Point, Vec2};
+
+    let half = if kind == ArchitectureNodeType::Service {
+        node.width / 2.0
+    } else {
+        0.0
+    };
+    let center = Point::new(node.x + node.width / 2.0, node.y + node.height / 2.0);
+    let start_dir = from.outward();
+    let end_dir = to.outward();
+    let lane = lane as f64;
+    let base_rail = (node.width / 3.0).max(8.0);
+    let rail = base_rail + lane * base_rail.max(16.0);
+    let side = |offset| {
+        if from.is_x() {
+            Vec2::new(0.0, offset)
+        } else {
+            Vec2::new(offset, 0.0)
+        }
+    };
+    let mut route = Vec::new();
+    work_meter.charge(6)?;
+    route.try_reserve_exact(6).map_err(allocation_failed)?;
+    let mut push = |point: Point| {
+        route.push(LayoutPoint {
+            x: point.x,
+            y: point.y,
+        })
+    };
+    if from == to && kind == ArchitectureNodeType::Junction {
+        let neck = center + start_dir * base_rail;
+        let far = neck + start_dir * rail;
+        let turn = side(rail);
+        for point in [center, neck, neck + turn, far + turn, far, center] {
+            push(point);
+        }
+        return Ok(route);
+    }
+    let stagger = if from == to {
+        let first = (half / 2.0).min(10.0);
+        side(first + (half - first) * (lane / (lane + 1.0)))
+    } else {
+        Vec2::ZERO
+    };
+    let start = center + start_dir * half - stagger;
+    let end = center + end_dir * half + stagger;
+    let exit = start + start_dir * rail;
+    let entry = end + end_dir * rail;
+    push(start);
+    push(exit);
+    if from.is_x() != to.is_x() {
+        push(if from.is_x() {
+            Point::new(exit.x, entry.y)
+        } else {
+            Point::new(entry.x, exit.y)
+        });
+    } else if from != to {
+        let around = if from.is_x() {
+            Vec2::new(0.0, -half - rail)
+        } else {
+            Vec2::new(half + rail, 0.0)
+        };
+        push(exit + around);
+        push(entry + around);
+    }
+    push(entry);
+    push(end);
+    Ok(route)
 }
 
 fn dir_pair_key(source: Dir, target: Dir) -> Option<&'static str> {
@@ -907,6 +995,9 @@ fn build_architecture_spatial_maps<'a>(
     let mut incident_edges: FxHashMap<&'a str, Vec<usize>> = FxHashMap::default();
     incident_edges.reserve(model.nodes.len().saturating_mul(2));
     for (edge_idx, e) in model.edges.iter().enumerate() {
+        if e.lhs_id == e.rhs_id {
+            continue;
+        }
         incident_edges.entry(e.lhs_id).or_default().push(edge_idx);
         incident_edges.entry(e.rhs_id).or_default().push(edge_idx);
     }
@@ -1084,6 +1175,7 @@ struct ArchitectureFcoseInputPlan<'a> {
 
 struct ArchitectureFcoseInputPlanInput<'m, 'a> {
     model: &'m ArchitectureModelView<'a>,
+    spring_ordinals: &'m [usize],
     layout_nodes: &'m [LayoutNode],
     node_bounds_extras: &'m FxHashMap<&'a str, manatee::BoundsExtras>,
     text_measurer: &'m dyn TextMeasurer,
@@ -1103,6 +1195,7 @@ fn build_architecture_fcose_input_plan<'a>(
 ) -> Result<ArchitectureFcoseInputPlan<'a>> {
     let ArchitectureFcoseInputPlanInput {
         model,
+        spring_ordinals,
         layout_nodes,
         node_bounds_extras,
         text_measurer,
@@ -1365,7 +1458,7 @@ fn build_architecture_fcose_input_plan<'a>(
         fcose_num_iter,
         model.nodes.len(),
         model.groups.len(),
-        model.edges.len(),
+        spring_ordinals.len(),
         true,
     )
     .map_err(|_| work_meter.arithmetic_overflow())?;
@@ -1389,23 +1482,15 @@ fn build_architecture_fcose_input_plan<'a>(
     relative.extend(automatic_relative);
 
     let mut edges: Vec<manatee::algo::fcose::IndexedEdge> = Vec::new();
+    edges
+        .try_reserve_exact(spring_ordinals.len())
+        .map_err(allocation_failed)?;
     let mut default_edge_length_sum = 0.0f64;
     let mut default_edge_length_cnt = 0.0f64;
     let edge_text_style = architecture_cytoscape_edge_text_style();
 
-    // Cytoscape FCoSE de-duplicates multiple edges between the same two nodes when building
-    // its internal layout graph:
-    //
-    // `sourceNode.getEdgesBetween(targetNode).length == 0`
-    //
-    // This means bidirectional/multi edges still render in the final SVG, but only the first
-    // edge between each undirected node pair contributes forces to the layout.
-    //
-    // Without this, our spring forces can cancel in small symmetric graphs, which makes the
-    // final spacing (and thus the root `viewBox/max-width`) diverge from Mermaid baselines.
-    let mut seen_undirected_layout_edges: FxHashSet<(usize, usize)> = FxHashSet::default();
-
-    for e in &model.edges {
+    for &ordinal in spring_ordinals {
+        let e = &model.edges[ordinal];
         let Some(&a_idx) = node_index_by_id.get(e.lhs_id) else {
             return Err(Error::InvalidModel {
                 message: format!("edge lhs node not found: {}", e.lhs_id),
@@ -1416,15 +1501,6 @@ fn build_architecture_fcose_input_plan<'a>(
                 message: format!("edge rhs node not found: {}", e.rhs_id),
             });
         };
-        let (k1, k2) = if a_idx <= b_idx {
-            (a_idx, b_idx)
-        } else {
-            (b_idx, a_idx)
-        };
-        if !seen_undirected_layout_edges.insert((k1, k2)) {
-            continue;
-        }
-
         let lhs_g = node_group.get(e.lhs_id).and_then(|v| *v);
         let rhs_g = node_group.get(e.rhs_id).and_then(|v| *v);
         let same_parent = lhs_g == rhs_g;
@@ -1527,7 +1603,6 @@ fn build_architecture_fcose_input_plan<'a>(
             };
         indexed_compounds.push(manatee::algo::fcose::IndexedCompound { parent });
     }
-
     let graph = manatee::algo::fcose::IndexedGraph {
         nodes: indexed_nodes,
         edges,
@@ -1670,9 +1745,10 @@ fn project_architecture_fcose_result(
     ArchitectureFcoseResultProjection { compound_bounds }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 struct ArchitectureLayoutAdmission {
     fcose_num_iter: usize,
+    spring_ordinals: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1720,18 +1796,49 @@ fn checked_architecture_layout_admission_plan(
     })
 }
 
-fn admit_architecture_layout(
+fn architecture_spring_ordinals<'a>(
+    endpoints: impl Iterator<Item = (&'a str, &'a str)>,
+    mut admit_scan: impl FnMut(usize) -> Result<()>,
+) -> Result<Vec<usize>> {
+    let mut springs = Vec::new();
+    let mut seen = FxHashSet::default();
+    for (ordinal, (from, to)) in endpoints.enumerate() {
+        admit_scan(from.len().saturating_add(to.len()).saturating_mul(4))?;
+        if from == to {
+            continue;
+        }
+        let pair = if from < to { (from, to) } else { (to, from) };
+        if !seen.contains(&pair) {
+            seen.try_reserve(1).map_err(allocation_failed)?;
+            springs.try_reserve(1).map_err(allocation_failed)?;
+            seen.insert(pair);
+            springs.push(ordinal);
+        }
+    }
+    Ok(springs)
+}
+
+fn admit_architecture_layout<'a>(
     node_count: usize,
     group_count: usize,
-    edge_count: usize,
-    adapter_work_plan: ArchitectureAdapterWorkPlan,
+    endpoints: impl Iterator<Item = (&'a str, &'a str)>,
+    mut adapter_work_plan: ArchitectureAdapterWorkPlan,
     effective_config: &(impl ConfigLookup + ?Sized),
     work_meter: &OperationWorkMeter,
 ) -> Result<ArchitectureLayoutAdmission> {
+    work_meter.preflight(adapter_work_plan.work_units)?;
+    let spring_ordinals = architecture_spring_ordinals(endpoints, |bytes| {
+        adapter_work_plan.work_units = adapter_work_plan
+            .work_units
+            .checked_add(bytes)
+            .ok_or_else(|| work_meter.arithmetic_overflow())?;
+        work_meter.preflight(adapter_work_plan.work_units)?;
+        Ok(())
+    })?;
     let plan = checked_architecture_layout_admission_plan(
         node_count,
         group_count,
-        edge_count,
+        spring_ordinals.len(),
         adapter_work_plan,
         effective_config,
     )
@@ -1741,6 +1848,7 @@ fn admit_architecture_layout(
 
     Ok(ArchitectureLayoutAdmission {
         fcose_num_iter: plan.fcose_num_iter,
+        spring_ordinals,
     })
 }
 
@@ -1757,7 +1865,10 @@ pub(super) fn layout_architecture_diagram_typed(
     let admission = admit_architecture_layout(
         model.nodes.len(),
         model.groups.len(),
-        model.edges.len(),
+        model
+            .edges
+            .iter()
+            .map(|edge| (edge.lhs_id.as_str(), edge.rhs_id.as_str())),
         adapter_work_plan,
         effective_config,
         work_meter,
@@ -1787,7 +1898,7 @@ fn layout_architecture_diagram_model(
     let admission = admit_architecture_layout(
         model.nodes.len(),
         model.groups.len(),
-        model.edges.len(),
+        model.edges.iter().map(|edge| (edge.lhs_id, edge.rhs_id)),
         adapter_work_plan,
         effective_config,
         work_meter,
@@ -1880,6 +1991,7 @@ fn layout_architecture_diagram_model_admitted(
     if !nodes.is_empty() {
         let plan = build_architecture_fcose_input_plan(ArchitectureFcoseInputPlanInput {
             model,
+            spring_ordinals: &admission.spring_ordinals,
             layout_nodes: &nodes,
             node_bounds_extras: &node_bounds_extras,
             text_measurer,
@@ -1928,24 +2040,31 @@ fn layout_architecture_diagram_model_admitted(
     let cytoscape_service_bounds =
         architecture_cytoscape_service_bounds(model, &nodes, text_measurer, icon_size, text_style);
 
-    let mut node_by_id: FxHashMap<&str, &LayoutNode> = FxHashMap::default();
-    node_by_id.reserve(nodes.len());
-    for n in &nodes {
-        node_by_id.insert(n.id.as_str(), n);
+    let mut node_by_id = FxHashMap::default();
+    node_by_id
+        .try_reserve(nodes.len())
+        .map_err(allocation_failed)?;
+    for (index, node) in nodes.iter().enumerate() {
+        node_by_id.insert(node.id.as_str(), index);
     }
 
     let mut edges: Vec<LayoutEdge> = Vec::new();
+    edges
+        .try_reserve_exact(model.edges.len())
+        .map_err(allocation_failed)?;
+    let mut loop_lanes = FxHashMap::default();
     for (idx, e) in model.edges.iter().enumerate() {
-        let Some(&a) = node_by_id.get(e.lhs_id) else {
+        let Some(&source_index) = node_by_id.get(e.lhs_id) else {
             return Err(Error::InvalidModel {
                 message: format!("edge lhs node not found: {}", e.lhs_id),
             });
         };
-        let Some(&b) = node_by_id.get(e.rhs_id) else {
+        let Some(&target_index) = node_by_id.get(e.rhs_id) else {
             return Err(Error::InvalidModel {
                 message: format!("edge rhs node not found: {}", e.rhs_id),
             });
         };
+        let (a, b) = (&nodes[source_index], &nodes[target_index]);
 
         fn endpoint(
             x: f64,
@@ -1962,9 +2081,6 @@ fn layout_architecture_diagram_model_admitted(
                 _ => (x + half_icon, y + half_icon),
             }
         }
-
-        let (sx, sy) = endpoint(a.x, a.y, e.lhs_dir, icon_size, half_icon);
-        let (tx, ty) = endpoint(b.x, b.y, e.rhs_dir, icon_size, half_icon);
 
         fn cytoscape_segments_weight_distance_for_point(
             source: (f64, f64),
@@ -2056,33 +2172,60 @@ fn layout_architecture_diagram_model_admitted(
         //
         // Note: Group/junction endpoint shifts are applied later during SVG emission; these
         // layout points represent the raw Cytoscape endpoints.
-        let is_xy = match (
-            e.lhs_dir.and_then(Dir::from_char),
-            e.rhs_dir.and_then(Dir::from_char),
-        ) {
-            (Some(a), Some(b)) => a.is_x() != b.is_x(),
-            _ => false,
-        };
-        let mid = if is_xy {
-            let (point_x, point_y) = if matches!(e.lhs_dir, Some('T' | 'B')) {
-                (sx, ty)
+        let from = e.lhs_dir.and_then(Dir::from_char);
+        let to = e.rhs_dir.and_then(Dir::from_char);
+        let points = if source_index == target_index
+            && let (Some(from), Some(to)) = (from, to)
+        {
+            let key = (source_index, from, to);
+            let lane = if let Some(next) = loop_lanes.get_mut(&key) {
+                let lane = *next;
+                *next += 1;
+                lane
             } else {
-                (tx, sy)
+                loop_lanes.try_reserve(1).map_err(allocation_failed)?;
+                loop_lanes.insert(key, 1);
+                0
             };
-            let (w, d) = cytoscape_segments_weight_distance_for_point(
-                (sx, sy),
-                (tx, ty),
-                (point_x, point_y),
-            )
-            .unwrap_or((0.0, 0.0));
-            let (mx, my) = cytoscape_segments_point_from_weight_distance((sx, sy), (tx, ty), w, d)
-                .unwrap_or((point_x, point_y));
-            LayoutPoint { x: mx, y: my }
+            architecture_self_loop(
+                a,
+                model.nodes[source_index].node_type,
+                from,
+                to,
+                lane,
+                work_meter,
+            )?
         } else {
-            LayoutPoint {
-                x: (sx + tx) / 2.0,
-                y: (sy + ty) / 2.0,
-            }
+            let (sx, sy) = endpoint(a.x, a.y, e.lhs_dir, icon_size, half_icon);
+            let (tx, ty) = endpoint(b.x, b.y, e.rhs_dir, icon_size, half_icon);
+            let is_xy = from.zip(to).is_some_and(|(a, b)| a.is_x() != b.is_x());
+            let mid = if is_xy {
+                let (point_x, point_y) = if matches!(e.lhs_dir, Some('T' | 'B')) {
+                    (sx, ty)
+                } else {
+                    (tx, sy)
+                };
+                let (w, d) = cytoscape_segments_weight_distance_for_point(
+                    (sx, sy),
+                    (tx, ty),
+                    (point_x, point_y),
+                )
+                .unwrap_or((0.0, 0.0));
+                let (mx, my) =
+                    cytoscape_segments_point_from_weight_distance((sx, sy), (tx, ty), w, d)
+                        .unwrap_or((point_x, point_y));
+                LayoutPoint { x: mx, y: my }
+            } else {
+                LayoutPoint {
+                    x: (sx + tx) / 2.0,
+                    y: (sy + ty) / 2.0,
+                }
+            };
+            vec![
+                LayoutPoint { x: sx, y: sy },
+                mid,
+                LayoutPoint { x: tx, y: ty },
+            ]
         };
         edges.push(LayoutEdge {
             id: format!("edge-{idx}"),
@@ -2090,11 +2233,7 @@ fn layout_architecture_diagram_model_admitted(
             to: e.rhs_id.to_string(),
             from_cluster: None,
             to_cluster: None,
-            points: vec![
-                LayoutPoint { x: sx, y: sy },
-                mid,
-                LayoutPoint { x: tx, y: ty },
-            ],
+            points,
             label: None,
             start_label_left: None,
             start_label_right: None,
@@ -2149,8 +2288,14 @@ mod tests {
         let work_meter = merman_render_core::resources::OperationWorkMeter::new(
             merman_render_core::resources::RenderResourcePolicy::unbounded_for_trusted_input(),
         );
+        let springs = super::architecture_spring_ordinals(
+            model.edges.iter().map(|edge| (edge.lhs_id, edge.rhs_id)),
+            |_| Ok(()),
+        )
+        .unwrap();
         super::build_architecture_fcose_input_plan(super::ArchitectureFcoseInputPlanInput {
             model,
+            spring_ordinals: &springs,
             layout_nodes,
             node_bounds_extras,
             text_measurer: &measurer,
@@ -2578,6 +2723,58 @@ mod tests {
             ),
             Some(472)
         );
+    }
+
+    #[test]
+    fn architecture_fcose_budget_reserves_iterations_for_springs_only() {
+        use merman_render_core::resources::{
+            OperationWorkMeter, RenderResourcePolicy, ResourceLimitId,
+        };
+
+        let mut model = single_node_model();
+        model.nodes.push(super::ArchitectureNodeView {
+            id: "db",
+            node_type: super::ArchitectureNodeType::Service,
+            title: None,
+            in_group: None,
+        });
+        for _ in 0..40 {
+            model.edges.push(super::ArchitectureEdgeView {
+                lhs_id: "api",
+                rhs_id: "api",
+                lhs_dir: Some('T'),
+                rhs_dir: Some('T'),
+                title: None,
+            });
+            model.edges.push(super::ArchitectureEdgeView {
+                lhs_id: "api",
+                rhs_id: "db",
+                lhs_dir: Some('R'),
+                rhs_dir: Some('L'),
+                title: None,
+            });
+        }
+        let config = serde_json::json!({"architecture": {"numIter": 100}});
+        let measurer = merman_render_core::text::DeterministicTextMeasurer::default();
+        let limit = 8_000;
+        let all_edge_plan = super::checked_architecture_layout_admission_plan(
+            model.nodes.len(),
+            model.groups.len(),
+            model.edges.len(),
+            super::checked_architecture_adapter_work_plan(&model).unwrap(),
+            &config,
+        )
+        .unwrap();
+        assert!(all_edge_plan.preflight_work_units > limit);
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, limit)
+            .unwrap();
+        let meter = OperationWorkMeter::new(policy);
+        let layout =
+            super::layout_architecture_diagram_model(&model, &config, &measurer, 1, &meter)
+                .unwrap();
+        assert_eq!(layout.edges.len(), 80);
+        assert!(meter.used() >= model.edges.len() * 5);
     }
 
     #[test]
@@ -3123,6 +3320,7 @@ mod tests {
         let plan =
             super::build_architecture_fcose_input_plan(super::ArchitectureFcoseInputPlanInput {
                 model: &model,
+                spring_ordinals: &[],
                 layout_nodes: &layout_nodes,
                 node_bounds_extras: &Default::default(),
                 text_measurer: &measurer,

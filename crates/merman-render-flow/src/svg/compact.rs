@@ -7,10 +7,10 @@ use merman_model::{
     OperationPhase,
     families::flowchart::{FlowEdgeMarker, FlowEdgeStroke, FlowEdgeVisibility},
 };
-#[cfg(feature = "layout-shoal")]
-use merman_render_core::route_paint::RouteCommand;
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
-use merman_render_core::{Bounds, LayoutLabel};
+use merman_render_core::LayoutLabel;
+#[cfg(feature = "layout-shoal")]
+use merman_render_core::route_paint::{RouteCommand, RoutePaintWork};
 use merman_render_core::{
     Error, Result,
     number_format::canonicalize_number,
@@ -494,47 +494,47 @@ fn append_linear_route(
     commands: &mut Vec<ScenePathCommand>,
     meter: &OperationWorkMeter,
     translation: Vec2,
-) -> Result<(Bounds, Option<LayoutLabel>)> {
+) -> Result<(Rect, Option<LayoutLabel>)> {
     meter.charge_emit_work(route.points.len())?;
     reserve(commands, route.points.len())?;
+    let project = |x, y| {
+        let point = [x + translation.x, y + translation.y];
+        if !point.into_iter().all(f64::is_finite) {
+            return Err(invalid("non-finite Flowchart compact route point"));
+        }
+        Ok(point.map(canonicalize_number))
+    };
     for (index, point) in route.points.into_iter().enumerate() {
-        let point = [point.x + translation.x, point.y + translation.y];
+        let point = project(point.x, point.y)?;
         commands.push(if index == 0 {
             ScenePathCommand::MoveTo(point)
         } else {
             ScenePathCommand::LineTo(point)
         });
     }
-    Ok((
-        Bounds {
-            min_x: route.bounds.min_x,
-            min_y: route.bounds.min_y,
-            max_x: route.bounds.max_x,
-            max_y: route.bounds.max_y,
-        },
-        route.label,
-    ))
+    let [x0, y0] = project(route.bounds.min_x, route.bounds.min_y)?;
+    let [x1, y1] = project(route.bounds.max_x, route.bounds.max_y)?;
+    Ok((Rect::new(x0, y0, x1, y1), route.label))
 }
 
 #[cfg(feature = "layout-shoal")]
 fn append_shoal_command(
     command: RouteCommand,
     commands: &mut Vec<ScenePathCommand>,
-    meter: &OperationWorkMeter,
-    translation: Vec2,
+    work: RoutePaintWork<'_>,
 ) -> Result<()> {
-    let project = |point: kurbo::Point| [point.x + translation.x, point.y + translation.y];
+    let coordinates = |point: kurbo::Point| [point.x, point.y];
     let command = match command {
-        RouteCommand::MoveTo(point) => ScenePathCommand::MoveTo(project(point)),
-        RouteCommand::LineTo(point) => ScenePathCommand::LineTo(project(point)),
+        RouteCommand::MoveTo(point) => ScenePathCommand::MoveTo(coordinates(point)),
+        RouteCommand::LineTo(point) => ScenePathCommand::LineTo(coordinates(point)),
         RouteCommand::CubicTo {
             control1,
             control2,
             end,
         } => ScenePathCommand::CubicTo {
-            control1: project(control1),
-            control2: project(control2),
-            end: project(end),
+            control1: coordinates(control1),
+            control2: coordinates(control2),
+            end: coordinates(end),
         },
         RouteCommand::QuarterArcTo {
             radius,
@@ -545,11 +545,10 @@ fn append_shoal_command(
             radii: [radius; 2],
             large_arc: false,
             clockwise,
-            end: project(end),
+            end: coordinates(end),
         },
     };
-    meter.charge_emit_work(1)?;
-    reserve(commands, 1)?;
+    work.try_reserve(commands, 1)?;
     commands.push(command);
     Ok(())
 }
@@ -739,7 +738,7 @@ fn render_scene<T>(
                 .ok_or_else(|| meter.arithmetic_overflow())?;
             meter.charge_emit_work(label_route_work)?;
         }
-        let (route_bounds, mut label) = match ctx.layout.route_contract {
+        let (shaft, mut label) = match ctx.layout.route_contract {
             #[cfg(feature = "layout-dagre")]
             FlowchartSvgRoute::DagreParity => {
                 #[cfg(feature = "layout-shoal")]
@@ -769,17 +768,18 @@ fn render_scene<T>(
             #[cfg(feature = "layout-shoal")]
             FlowchartSvgRoute::CanonicalAxis(axis) => {
                 let (request, offsets) = charged_edge_route_request(ctx, edge, hierarchy)?;
+                // Canonical scopes share one root coordinate space, including grouped diagrams.
+                // The route painter has already snapped these points and measured their bounds.
+                debug_assert_eq!(translation, Vec2::ZERO);
+                let work = RoutePaintWork::new(meter, OperationPhase::Emit);
                 let geometry = paint_canonical_edge_commands(
                     request,
                     axis,
                     &mut scratch,
                     &mut commands,
-                    |command, commands| append_shoal_command(command, commands, meter, translation),
+                    |command, commands| append_shoal_command(command, commands, work),
                 )?
                 .ok_or_else(|| invalid("missing Flowchart canonical route"))?;
-                if commands.len() - start < 2 {
-                    return Err(unsupported(meter, "flowchart-shoal-painted-route"));
-                }
                 prepared_nodes.admit_shoal_contacts(
                     ctx,
                     axis,
@@ -787,7 +787,7 @@ fn render_scene<T>(
                     geometry.tips,
                     Vec2::new(offsets.origin_x - ctx.tx, offsets.origin_y - ctx.ty),
                 )?;
-                tips = geometry.tips.map(|tip| tip.map(|tip| tip + translation));
+                tips = geometry.tips;
                 let label = ctx
                     .layout_edge(edge.key)
                     .and_then(|edge| edge.label())
@@ -797,7 +797,11 @@ fn render_scene<T>(
                         label.y += ctx.ty - offsets.origin_y;
                         label
                     });
-                (geometry.bounds, label)
+                let bounds = geometry.bounds;
+                (
+                    Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y),
+                    label,
+                )
             }
             _ => return Err(invalid("unadmitted Flowchart compact route contract")),
         };
@@ -836,12 +840,6 @@ fn render_scene<T>(
             marker_bounds(markers[0], true)?,
             marker_bounds(markers[1], false)?,
         ];
-        let shaft = Rect::new(
-            route_bounds.min_x,
-            route_bounds.min_y,
-            route_bounds.max_x,
-            route_bounds.max_y,
-        ) + translation;
         bounds = bounds.union(shaft);
         if line_color.alpha > 0.0 {
             let miter_outset = canonicalize_number(stroke_width) / 2.0 * SVG_DEFAULT_MITER_LIMIT;
@@ -894,11 +892,10 @@ fn render_scene<T>(
         FlowchartEdgeFillPlan::prepare_with_routes(ctx, hierarchy, services, |index, _| {
             let edge = &ranges[index];
             let commands = &commands[edge.commands.clone()];
-            meter.charge_emit_work(commands.len())?;
-            let mut shaft = kurbo::BezPath::new();
-            captions::shaft_geometry(commands, &mut shaft);
+            let mut elements = Vec::new();
+            captions::shaft_elements(commands, &mut elements, meter)?;
             Ok(Some(FillRoute {
-                shaft,
+                shaft: kurbo::BezPath::from_vec(elements),
                 tips: edge.tips,
                 layout_offset: Vec2::new(-ctx.tx, -ctx.ty),
             }))
@@ -1241,7 +1238,9 @@ mod tests {
     use merman_model::OperationLedgerError;
     use merman_render_core::{
         resources::{RenderResourcePolicy, ResourceLimitId},
-        route_paint::{CurveTerminals, RouteCommandError, RoutePaintRequest, RouteStyle},
+        route_paint::{
+            CurveTerminals, RouteCommandError, RoutePaintMode, RoutePaintRequest, RouteStyle,
+        },
         route_types::{Axis, RoutePoint, Side},
     };
 
@@ -1272,7 +1271,7 @@ mod tests {
     }
 
     #[test]
-    fn shoal_compact_command_sink_keeps_the_admitted_work_prefix_and_phase() {
+    fn shoal_compact_charges_each_command_once_and_rolls_back_on_error() {
         let points = [
             RoutePoint::new(0.0, 0.0, Axis::Horizontal),
             RoutePoint::new(64.0, 0.0, Axis::Horizontal),
@@ -1288,12 +1287,23 @@ mod tests {
         };
         let render = |meter: &OperationWorkMeter, cancel: bool| {
             let mut commands = Vec::new();
-            let result = route().paint_commands(&mut Default::default(), |command| {
-                append_shoal_command(command, &mut commands, meter, Vec2::ZERO)?;
-                if cancel {
-                    meter.control().cancel();
-                }
-                Ok::<_, Error>(())
+            let work = RoutePaintWork::new(meter, OperationPhase::Emit);
+            let result = route().paint_commands(
+                &mut Default::default(),
+                RoutePaintMode::Solved,
+                &mut commands,
+                |command, commands| {
+                    append_shoal_command(command, commands, work)?;
+                    if cancel {
+                        meter.control().cancel();
+                    }
+                    Ok::<_, Error>(())
+                },
+                work,
+            );
+            let result = result.map_err(|error| match error {
+                RouteCommandError::Geometry(error) => work.map_error(error, None),
+                RouteCommandError::Sink(error) => error,
             });
             (result, commands.len())
         };
@@ -1305,32 +1315,32 @@ mod tests {
             )
         };
 
-        let exact = meter(2);
+        let exact = meter(4);
         let (result, commands) = render(&exact, false);
         assert!(result.is_ok());
-        assert_eq!((commands, exact.used()), (2, 2));
+        assert_eq!((commands, exact.used()), (2, 4));
 
-        let limited = meter(1);
+        let limited = meter(3);
         let (result, commands) = render(&limited, false);
         assert!(matches!(
             result,
-            Err(RouteCommandError::Sink(Error::ResourceLimitExceeded(limit)))
-                if limit.limit == "max_layout_work_units" && limit.actual == 2 && limit.max == 1
+            Err(Error::ResourceLimitExceeded(limit))
+                if limit.limit == "max_layout_work_units" && limit.actual == 4 && limit.max == 3
         ));
-        assert_eq!((commands, limited.used()), (1, 1));
+        assert_eq!((commands, limited.used()), (0, 3));
         assert!(matches!(
             limited.control().terminal_checkpoint_at(OperationPhase::Layout),
             Err(OperationLedgerError::ResourceLimitExceeded(error))
                 if error.phase == OperationPhase::Emit
         ));
 
-        let cancelled = meter(2);
+        let cancelled = meter(4);
         let (result, commands) = render(&cancelled, true);
         assert!(matches!(
             result,
-            Err(RouteCommandError::Sink(Error::Cancelled(error))) if error.phase == OperationPhase::Emit
+            Err(Error::Cancelled(error)) if error.phase == OperationPhase::Emit
         ));
-        assert_eq!((commands, cancelled.used()), (1, 1));
+        assert_eq!((commands, cancelled.used()), (0, 3));
         assert!(matches!(
             cancelled.control().terminal_checkpoint_at(OperationPhase::Layout),
             Err(OperationLedgerError::Cancelled(error)) if error.phase == OperationPhase::Emit

@@ -292,6 +292,7 @@ pub(in crate::svg) fn render_flowchart_cluster_pass(
         translation,
         group_origin,
         canonical_group_title: ctx.layout.route_contract.group_parents().is_some(),
+        uses_shoal_group_markdown: ctx.layout.edge_owners.solved_node_parents().is_some(),
         painted_markdown,
         markdown_wrap_width,
         label_type,

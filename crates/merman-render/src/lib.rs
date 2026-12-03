@@ -428,6 +428,7 @@ pub struct LayoutOptions {
     /// Allow eligible Shoal leaf fans to occupy multiple rows during fit-width layout.
     pub fold_wide_ranks: bool,
     adaptation_if_supported: bool,
+    pub(crate) svg_viewbox_padding: f64,
     pub(crate) capture_shoal_frame: bool,
     pub(crate) previous_shoal_frame: Option<std::sync::Arc<ShoalLayoutFrame>>,
 }
@@ -441,6 +442,7 @@ impl Default for LayoutOptions {
             screen_available_width: None,
             fold_wide_ranks: false,
             adaptation_if_supported: false,
+            svg_viewbox_padding: crate::svg::SvgRenderOptions::default().viewbox_padding,
             capture_shoal_frame: false,
             previous_shoal_frame: None,
         }
@@ -486,6 +488,12 @@ impl LayoutOptions {
         self
     }
 
+    /// Supplies the SVG viewBox padding for FitWidth layouts that use this host setting.
+    pub fn with_svg_viewbox_padding(mut self, padding: f64) -> Self {
+        self.svg_viewbox_padding = padding.max(0.0);
+        self
+    }
+
     /// Requests a Shoal preview frame and optionally reuses hints from the same diagram.
     pub fn with_shoal_layout_frame(
         mut self,
@@ -493,6 +501,12 @@ impl LayoutOptions {
     ) -> Self {
         self.capture_shoal_frame = true;
         self.previous_shoal_frame = previous;
+        self
+    }
+
+    /// Sets whether to return a new Shoal preview frame while preserving any replay hints.
+    pub fn with_shoal_frame_capture(mut self, capture: bool) -> Self {
+        self.capture_shoal_frame = capture;
         self
     }
 }
@@ -567,6 +581,14 @@ impl<'a> LayoutExecution<'a> {
         self.family.native_theme()
     }
 
+    #[cfg(feature = "layout-shoal")]
+    pub(crate) fn canvas_padding(&self) -> f64 {
+        self.family
+            .session()
+            .native_theme()
+            .map_or(0.0, |theme| theme.resolved().canvas().padding_px)
+    }
+
     pub(crate) fn math_renderer(&self) -> Option<&(dyn crate::math::MathRenderer + Send + Sync)> {
         self.family.session().math_renderer()
     }
@@ -591,14 +613,7 @@ impl<'a> LayoutExecution<'a> {
     ) -> merman_layout_shoal::LayoutScratch {
         use merman_layout_shoal::LayoutScratch;
 
-        let policy = self.family.session().resource_policy();
-        let limit = ResourceLimitId::MaxLayoutWorkUnits;
-        let constrained = RenderResourcePolicy::constrained().value(limit);
-        if policy.profile() == RenderResourceProfile::Constrained
-            || policy
-                .value(limit)
-                .is_some_and(|units| constrained.is_some_and(|cap| units <= cap))
-        {
+        if !self.family.session().allows_shoal_scratch_retention() {
             return LayoutScratch::with_max_retained_bytes(0);
         }
         previous

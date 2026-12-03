@@ -548,14 +548,14 @@ fn interlocking_corridor_is_admitted_before_grid_allocation_and_clears_every_wal
         rect(9., -3., 2., 2.),
     ];
     struct Meter {
-        max: usize,
-        used: usize,
+        max: u64,
+        used: u64,
     }
     impl WorkControl for Meter {
         fn check(&mut self) -> Result<(), WorkError> {
             Ok(())
         }
-        fn charge(&mut self, n: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, n: u64) -> Result<(), WorkError> {
             if self.used + n > self.max {
                 return Err(WorkError::Interrupted);
             }
@@ -563,7 +563,7 @@ fn interlocking_corridor_is_admitted_before_grid_allocation_and_clears_every_wal
             Ok(())
         }
     }
-    let draw = |boxes: &[Rect], budget| -> LayoutResult<(Vec<Point>, usize)> {
+    let draw = |boxes: &[Rect], budget| -> LayoutResult<(Vec<Point>, u64)> {
         let mut meter = Meter {
             max: budget,
             used: 0,
@@ -597,7 +597,7 @@ fn interlocking_corridor_is_admitted_before_grid_allocation_and_clears_every_wal
         w.finish()?;
         Ok((path, meter.used))
     };
-    let (path, units) = draw(&boxes, usize::MAX).unwrap();
+    let (path, units) = draw(&boxes, u64::MAX).unwrap();
     assert_eq!(path, [p(0., 0.), p(0., -1.), p(10., -1.), p(10., 0.)]);
     let pts: Vec<_> = path
         .iter()
@@ -626,7 +626,7 @@ fn interlocking_corridor_is_admitted_before_grid_allocation_and_clears_every_wal
     );
 
     let repeated = boxes.repeat(128);
-    let (repeated_path, repeated_units) = draw(&repeated, usize::MAX).unwrap();
+    let (repeated_path, repeated_units) = draw(&repeated, u64::MAX).unwrap();
     assert_eq!(repeated_path, path);
     assert_eq!(draw(&repeated, repeated_units).unwrap().0, path);
     assert_eq!(

@@ -1,4 +1,4 @@
-use merman_layout_shoal::{
+use crate::{
     Direction, EdgeSpec, Graph, LayoutError, LayoutOutput, LayoutScratch, MarkerMetrics, NodeId,
     NodeSpec, Options, Point, Rect, RoutingStyle, Size, WorkControl, WorkError, layout,
     layout_with_control,
@@ -125,7 +125,7 @@ fn separate_parallel_occurrences_and_dense_ranks_keep_their_labels_in_place() {
         }
         let options = opt_in();
         let old = legacy(&graph, &options);
-        assert!(old.stats.dummy_nodes >= arcs.len());
+        assert!(old.stats.dummy_nodes as usize >= arcs.len());
         assert_eq!(layout(&graph, &options).unwrap(), old);
         assert!(old.edges.iter().all(|e| e.label_center.is_some()));
     }
@@ -206,7 +206,7 @@ fn a_foreign_marker_restores_its_blocked_gap_and_keeps_a_later_inline_label() {
 
 #[test]
 fn wide_studio_diamond_keeps_short_yes_no_labels_inline() {
-    use merman_layout_shoal::ShapeContourHint;
+    use crate::ShapeContourHint;
     let mut graph = graph(
         Direction::Down,
         &[
@@ -236,8 +236,8 @@ fn wide_studio_diamond_keeps_short_yes_no_labels_inline() {
 }
 
 struct Budget {
-    used: usize,
-    limit: usize,
+    used: u64,
+    limit: u64,
 }
 
 impl WorkControl for Budget {
@@ -245,7 +245,7 @@ impl WorkControl for Budget {
         Ok(())
     }
 
-    fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+    fn charge(&mut self, units: u64) -> Result<(), WorkError> {
         if units > self.limit - self.used {
             return Err(WorkError::Interrupted);
         }
@@ -270,7 +270,7 @@ fn horizontal_gap_budgets_both_visible_markers_before_trying_inline_placement() 
         let mut scratch = LayoutScratch::default();
         let mut meter = Budget {
             used: 0,
-            limit: usize::MAX,
+            limit: u64::MAX,
         };
         options.inline_labels = false;
         let split = layout_with_control(&graph, &options, &mut scratch, &mut meter).unwrap();
@@ -313,7 +313,7 @@ fn work_rejection_and_zero_dummy_capacity_recover_without_losing_labels() {
         let old = legacy(&graph, &options);
         let mut meter = Budget {
             used: 0,
-            limit: usize::MAX,
+            limit: u64::MAX,
         };
         assert_eq!(
             layout_with_control(&graph, &options, &mut scratch, &mut meter).unwrap(),

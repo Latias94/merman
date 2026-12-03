@@ -1,8 +1,26 @@
 use super::{
-    Axis, Gap, Grid, GridMap, OperationWorkMeter, Result, SizedBlock, search_work, spanned_width,
-    try_push, try_vec,
+    Axis, Error, Gap, Grid, GridMap, OperationWorkMeter, Result, SizedBlock, search_work,
+    spanned_width, try_push, try_vec,
 };
 use crate::block::geometry::composite_title_inset;
+
+fn projection_error() -> Error {
+    Error::InvalidModel {
+        message: "Block grid spans exceed drawing-coordinate precision for Shoal".into(),
+    }
+}
+
+fn check_projection(block: &SizedBlock) -> Result<()> {
+    for (center, size) in [(block.x, block.width), (block.y, block.height)] {
+        let low = center - size / 2.0;
+        let high = center + size / 2.0;
+        if !low.is_finite() || !high.is_finite() || (size > 0.0 && !(low < center && center < high))
+        {
+            return Err(projection_error());
+        }
+    }
+    Ok(())
+}
 
 pub(super) fn place(
     root: usize,
@@ -96,6 +114,9 @@ pub(super) fn place(
         };
         scope.column_origin = left + padding / 2.0;
         scope.column_step = unit + padding;
+        if !scope.column_origin.is_finite() || !scope.column_step.is_finite() || !top.is_finite() {
+            return Err(projection_error());
+        }
         let mut offset = 0.0;
         for row in &mut scope.rows {
             row.top = top + offset;
@@ -114,12 +135,20 @@ pub(super) fn place(
                 cursor = left;
             }
             let [first, end] = cell.columns;
+            if scope.column_step > 0.0 {
+                let [lo, hi] =
+                    [first, end].map(|column| scope.column_origin + column * scope.column_step);
+                if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+                    return Err(projection_error());
+                }
+            }
             child.width_in_columns = end - first;
             child.width = spanned_width(child.width_in_columns, unit, padding);
             child.height = row.height;
             child.x = cursor + padding + child.width / 2.0;
             cursor = child.x + child.width / 2.0;
             child.y = row.top + row.height / 2.0;
+            check_projection(child)?;
         }
     }
     Ok(())
@@ -234,6 +263,7 @@ pub(super) fn reflow(
     let [width, height] = growth[root].each_ref().map(Growth::total);
     records[root].width += width;
     records[root].height += height;
+    check_projection(&records[root])?;
     let mut origin_shift = try_vec(records.len())?;
     origin_shift.resize(records.len(), [0.0; 2]);
     // Keep the root grid vertically centered and retain the original left origin.
@@ -262,6 +292,7 @@ pub(super) fn reflow(
             block.y += dy + top + extra_height / 2.0;
             block.width += extra_width;
             block.height += extra_height;
+            check_projection(block)?;
         }
     }
     Ok(())

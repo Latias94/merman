@@ -103,7 +103,11 @@ fn add_crossings<'a>(
 }
 
 fn lookup_work(lines: &Lines) -> usize {
-    lines.len().checked_ilog2().unwrap_or(0) as usize + 1
+    if lines.is_empty() {
+        0
+    } else {
+        lines.len().ilog2() as usize + 1
+    }
 }
 
 #[derive(Default)]
@@ -397,7 +401,7 @@ impl Trails {
         let result = (|| {
             for &leg in &self.pending {
                 let lines = &mut self.lines[axis_id(leg.axis)];
-                work.visit(lookup_work(lines))?;
+                work.visit(lookup_work(lines).max(1))?;
                 lines.insert(leg)?;
                 inserted += 1;
             }
@@ -433,6 +437,9 @@ impl Trails {
             return Ok(None);
         }
         let crossing = &self.lines[1 - axis_id(leg.axis)];
+        if crossing.is_empty() {
+            return Ok(Some(parallel));
+        }
         work.visit(lookup_work(crossing))?;
         let bound = |value| {
             let key = Ordinate::new(value);
@@ -481,14 +488,16 @@ impl Trails {
         work: &mut Work<'_>,
     ) -> LayoutResult<f64> {
         let lines = &self.lines[axis_id(leg.axis)];
+        if lines.is_empty() {
+            return Ok(0.0);
+        }
+        work.visit(lookup_work(lines))?;
         if self.spacing <= 0.0 {
-            work.visit(lookup_work(lines))?;
             return match lines.get(Ordinate::new(leg.fixed)) {
                 Some(line) => line.add_overlap(leg, 0.0, work),
                 None => Ok(0.0),
             };
         }
-        work.visit(lookup_work(lines))?;
         let nearby = (
             Included(Ordinate::new(leg.fixed - self.spacing)),
             Included(Ordinate::new(leg.fixed + self.spacing)),
@@ -703,7 +712,7 @@ mod tests {
 
     #[derive(Default)]
     struct Meter {
-        units: usize,
+        units: u64,
         checks: usize,
         stop_at: Option<usize>,
     }
@@ -716,7 +725,7 @@ mod tests {
             self.checks += 1;
             Ok(())
         }
-        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, units: u64) -> Result<(), WorkError> {
             self.units += units;
             Ok(())
         }

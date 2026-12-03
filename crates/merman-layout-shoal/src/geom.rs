@@ -11,13 +11,31 @@ use std::cmp::Ordering;
 
 /// Measure the union of the layout extent and the candidate's individual node paint extents.
 pub fn width_with_node_outsets(width: f64, nodes: &[Rect], outsets: &[[f64; 2]]) -> f64 {
-    let mut left = 0.0_f64;
-    let mut right = width;
+    let [left, right] = include_node_outsets([0.0, width], nodes, outsets);
+    right - left
+}
+
+pub(crate) fn include_node_outsets(
+    [mut left, mut right]: [f64; 2],
+    nodes: &[Rect],
+    outsets: &[[f64; 2]],
+) -> [f64; 2] {
     for (rect, &[before, after]) in nodes.iter().zip(outsets) {
         left = left.min(rect.x - before);
         right = right.max(rect.x + rect.width + after);
     }
-    right - left
+    [left, right]
+}
+
+/// A group marker can face into its frame when the route approaches from inside.
+pub(crate) fn group_lead_side(side: Side, port: Point, neighbor: Point) -> Side {
+    match side {
+        Side::Top if neighbor.y > port.y => Side::Bottom,
+        Side::Right if neighbor.x < port.x => Side::Left,
+        Side::Bottom if neighbor.y < port.y => Side::Top,
+        Side::Left if neighbor.x > port.x => Side::Right,
+        _ => side,
+    }
 }
 
 /// Compares finite ray directions in counterclockwise order using only IEEE arithmetic.

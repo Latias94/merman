@@ -308,7 +308,6 @@ impl SvgEnvironment {
         self
     }
 
-    #[cfg(feature = "native-fonts")]
     pub(super) const fn capability_policy(&self) -> RenderCapabilityPolicy {
         self.backend.capability_policy()
     }

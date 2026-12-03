@@ -231,6 +231,7 @@ pub fn family_capabilities(family: crate::DiagramFamilyId) -> ThemeCapabilityFla
                 | STATUS_COLORS
                 | RADIUS
                 | EDGE_STYLE
+                | MARKER_STYLE
                 | TYPOGRAPHY
         ),
         #[cfg(feature = "diagram-sequence")]

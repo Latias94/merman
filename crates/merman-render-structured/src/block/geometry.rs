@@ -87,6 +87,26 @@ struct BlockShapeAllocation {
 }
 
 impl BlockShapeGeometry {
+    #[cfg(feature = "layout-shoal")]
+    pub(super) fn with_minimum_circle_diameter(mut self, diameter: f64) -> Self {
+        match self.boundary {
+            BlockShapeBoundary::Circle { radius, .. } if diameter > 2.0 * radius => {
+                self.boundary = BlockShapeBoundary::Circle {
+                    radius: diameter / 2.0,
+                    width_attribute: diameter,
+                    height_attribute: diameter,
+                };
+            }
+            BlockShapeBoundary::DoubleCircle { outer_radius, .. }
+                if diameter > 2.0 * outer_radius =>
+            {
+                self.boundary = double_circle_boundary(diameter / 2.0);
+            }
+            _ => {}
+        }
+        self
+    }
+
     pub(crate) fn from_layout_node(
         node: &LayoutNode,
         block_type: &str,

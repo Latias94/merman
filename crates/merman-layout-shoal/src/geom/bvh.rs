@@ -235,14 +235,14 @@ mod tests {
     use super::*;
     use crate::WorkControl;
 
-    struct Budget(usize);
+    struct Budget(u64);
 
     impl WorkControl for Budget {
         fn check(&mut self) -> Result<(), WorkError> {
             Ok(())
         }
 
-        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, units: u64) -> Result<(), WorkError> {
             self.0 = self.0.checked_sub(units).ok_or(WorkError::Interrupted)?;
             Ok(())
         }
@@ -272,7 +272,7 @@ mod tests {
             y: [0.0, 1.0],
         };
         for len in (0..=2 * LEAF_SIZE * LEAF_SIZE).chain([511, 512, 513, 4097]) {
-            let mut meter = Budget(expected(len));
+            let mut meter = Budget(expected(len) as u64);
             let mut work = Work::new(&mut meter);
             let tree = Bvh::from_bounds(vec![bounds; len], &mut work).unwrap();
             assert_eq!(tree.root_bounds(), (len > 0).then_some(bounds));

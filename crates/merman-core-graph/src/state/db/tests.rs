@@ -278,6 +278,70 @@ B --> C
 }
 
 #[test]
+fn deep_state_memberships_are_linear_and_cycle_ancestor_hops_are_metered() {
+    use std::fmt::Write as _;
+
+    const LINKS: usize = 512;
+    let mut source = String::from("stateDiagram-v2\n");
+    for parent in 0..LINKS {
+        writeln!(&mut source, "state S{parent} {{\n  S{}\n}}", parent + 1).unwrap();
+    }
+    writeln!(&mut source, "S{LINKS}").unwrap();
+    let make_db = |suffix: &str| {
+        let control = OperationControl::new();
+        StateSyntax::lex(&(source.clone() + suffix), &control)
+            .unwrap()
+            .into_source(&control)
+            .unwrap()
+            .unwrap()
+            .0
+    };
+    let same_parent = make_db("state S0 {\n  S1\n}\n");
+    let would_cycle = make_db(&format!("state S{LINKS} {{\n  S0\n}}\n"));
+    let build = |db: &StateDb, allowance| {
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(allowance);
+        build_state_graph(
+            &db.document,
+            &db.states,
+            &db.style_classes,
+            &MermaidConfig::default(),
+            #[cfg(feature = "presentation")]
+            false,
+            &control,
+        )
+    };
+
+    let mut low = 0;
+    let mut high = 4 * LINKS;
+    assert!(build(&same_parent, high).is_ok());
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if build(&same_parent, middle).is_ok() {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    // `StateContainment::would_create_containment_cycle` checks once on entry and every 128 hops.
+    const HOP_CHECKPOINTS: usize = 1 + LINKS.div_ceil(128);
+    assert!(matches!(
+        build(&would_cycle, low + HOP_CHECKPOINTS - 1),
+        Err(StateBuildError::Cancelled(_))
+    ));
+    let graph = build(&would_cycle, low + HOP_CHECKPOINTS).unwrap();
+    assert_eq!(graph.nodes.len(), LINKS + 1);
+    assert_eq!(graph.nodes[0].id, "S0");
+    assert_eq!(graph.nodes[0].parent_id, None);
+    for (slot, node) in graph.nodes.iter().enumerate().skip(1) {
+        assert_eq!(
+            node.parent_id.as_deref(),
+            Some(format!("S{}", slot - 1).as_str())
+        );
+    }
+}
+
+#[test]
 fn composite_state_upgrades_prior_transition_target_to_choice_fork_join() {
     let source = "\
 stateDiagram-v2
@@ -775,6 +839,44 @@ fn state_consuming_projection_preserves_programmatic_hidden_note_inputs() {
         ("Legacy", "Legacy----note-0", "transition note-edge")
     );
     assert!(edge.arrow_type_end.is_empty());
+}
+
+#[test]
+fn state_generated_note_rejects_nested_relation_endpoints() {
+    let control = OperationControl::new();
+    let config = MermaidConfig::empty_object();
+    let source =
+        "stateDiagram-v2\nnote right of A : Generated note\nstate Panel {\n  From --> To\n}\n";
+    for colliding_source in [false, true] {
+        let mut document = parse_document(source, &control);
+        let [StateStatement::State(_), StateStatement::State(panel)] = document.root_statements()
+        else {
+            panic!("expected a note owner and the nested Panel");
+        };
+        let nested = panel.doc.unwrap();
+        let [StateStatement::Relation(relation)] = document.get_mut(nested).as_mut_slice() else {
+            panic!("expected a nested transition");
+        };
+        let endpoint = if colliding_source {
+            &mut relation.state1
+        } else {
+            &mut relation.state2
+        };
+        endpoint.id = "A----note-0".to_owned();
+        let mut db = StateDb::new();
+        db.set_root_doc(document, &control).unwrap();
+        let error = StateSource(db)
+            .into_semantic_model_controlled(&config, &control)
+            .unwrap()
+            .expect_err("the nested transition endpoint owns the note id");
+        let StateModelError::Graph(message) = error else {
+            panic!("expected an identity conflict, got {error:?}");
+        };
+        assert_eq!(
+            message,
+            "Authored state id `A----note-0` conflicts with generated note id for state `A`"
+        );
+    }
 }
 
 #[test]

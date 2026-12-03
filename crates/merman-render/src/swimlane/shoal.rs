@@ -28,10 +28,12 @@ use merman_render_core::graph_layout::contour::Outline;
 use merman_render_core::graph_layout::shoal::project_endpoint;
 use merman_render_core::route_types::Marker;
 use merman_render_flow::cluster_shell::cluster_container_radius;
+use merman_render_flow::cluster_shell::swimlane::measure_shell_stroke_outsets;
 use merman_render_flow::edge_labels::SwimlaneLabelBacking;
 use merman_render_flow::layout_config::FlowchartConfigView;
 use merman_render_flow::node_geometry::contour as flow_contour;
 use merman_render_flow::projection::{FlowchartEdgeKey, ProjectedFlowchartEdge};
+use merman_render_flow::style::FlowchartFitWidthNodeStrokes;
 use merman_render_flow::swimlane::CanonicalFlowSwimlaneInput;
 use merman_render_flow::theme::FlowchartPreparedTheme;
 use merman_theme_contract::v2::MarkerStyle;
@@ -52,8 +54,105 @@ struct Bindings {
     profiles: Vec<ShapePortProfile>,
     markers: Vec<(Marker, Marker)>,
     shaft_widths: Vec<f64>,
+    edge_stroke_outset: f64,
+    node_stroke_outsets: Vec<[f64; 2]>,
+    shell_stroke_outsets: Vec<f64>,
     flow_relative_nodes: Vec<(usize, Axis)>,
     rank_constraints: Vec<RankConstraint>,
+}
+
+struct FitWidthViewport {
+    base_insets: [f64; 2],
+    canvas_padding: f64,
+    trial_outset: f64,
+    trial_node_outsets: Vec<[f64; 2]>,
+}
+
+impl FitWidthViewport {
+    fn new(
+        config: &FlowchartConfigView<'_, PresentationConfig>,
+        theme: &FlowchartPreparedTheme,
+        execution: &LayoutExecution<'_>,
+        bindings: &Bindings,
+        header: [f64; 2],
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<Self> {
+        let base_insets = merman_render_flow::document::shoal_viewport_x_insets(
+            theme,
+            config,
+            false,
+            bindings.edge_stroke_outset,
+        );
+        let canvas_padding = execution
+            .family
+            .session()
+            .native_theme()
+            .map_or(0.0, |theme| theme.resolved().canvas().padding_px);
+        work.charge_adapter(bindings.shell_stroke_outsets.len())?;
+        let shell_outset = bindings
+            .shell_stroke_outsets
+            .iter()
+            .copied()
+            .fold(0.0, f64::max);
+        let trial_insets = [
+            base_insets[0].max(shell_outset) + header[0],
+            base_insets[1].max(shell_outset) + header[1],
+        ];
+        let trial_outset = canvas_padding + trial_insets[0].midpoint(trial_insets[1]);
+        work.charge_adapter(bindings.node_stroke_outsets.len())?;
+        let mut trial_node_outsets = Vec::new();
+        for (slot, &[before, after]) in bindings.node_stroke_outsets.iter().enumerate() {
+            let residual = [
+                (before - trial_insets[0]).max(0.0),
+                (after - trial_insets[1]).max(0.0),
+            ];
+            if residual != [0.0; 2] {
+                if trial_node_outsets.is_empty() {
+                    trial_node_outsets =
+                        work.try_filled(bindings.node_stroke_outsets.len(), [0.0; 2])?;
+                }
+                trial_node_outsets[slot] = residual;
+            }
+        }
+        Ok(Self {
+            base_insets,
+            canvas_padding,
+            trial_outset,
+            trial_node_outsets,
+        })
+    }
+
+    fn observed_width(
+        &self,
+        solved: &SolvedGraph,
+        [left, right]: [f64; 2],
+        bindings: &Bindings,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<f64> {
+        if solved.nodes.is_empty() && solved.groups.is_empty() {
+            return Ok(0.0);
+        }
+        let mut left = left - self.base_insets[0];
+        let mut right = right + self.base_insets[1];
+        work.charge_adapter(bindings.shell_stroke_outsets.len())?;
+        for (group, &stroke) in solved.groups.iter().zip(&bindings.shell_stroke_outsets) {
+            let rect = group.rect;
+            if stroke > 0.0 && rect.width > 0.0 && rect.height > 0.0 {
+                left = left.min(rect.x - stroke);
+                right = right.max(rect.x + rect.width + stroke);
+            }
+        }
+        work.charge_adapter(bindings.node_stroke_outsets.len())?;
+        for (node, &[before, after]) in solved.nodes.iter().zip(&bindings.node_stroke_outsets) {
+            left = left.min(node.x - before);
+            right = right.max(node.x + node.width + after);
+        }
+        let width = right - left + 2.0 * self.canvas_padding;
+        if !width.is_finite() {
+            return Err(work.record_arithmetic_overflow().into());
+        }
+        Ok(width)
+    }
 }
 
 type PaintInputs<'a> = (
@@ -67,7 +166,6 @@ struct PaintMetrics {
     markers: MarkerStyle,
     container_radius: Option<f64>,
     label_backing: SwimlaneLabelBacking,
-    reserve_shaft_widths: bool,
 }
 
 fn direction(value: SwimlaneDirection) -> Direction {
@@ -104,9 +202,18 @@ pub(super) fn solve(
     routing: RoutingStyle,
     execution: &LayoutExecution<'_>,
     paint: PaintInputs<'_>,
+    diagram_title: Option<&str>,
 ) -> Result<SwimlaneShoal> {
     OperationLayoutWorkControl::scope(execution.work_meter(), |work| {
-        solve_with_work(input, effective_config, routing, execution, paint, work)
+        solve_with_work(
+            input,
+            effective_config,
+            routing,
+            execution,
+            paint,
+            diagram_title,
+            work,
+        )
     })
 }
 
@@ -116,61 +223,55 @@ fn solve_with_work(
     routing: RoutingStyle,
     execution: &LayoutExecution<'_>,
     (labels, edge_styles, theme): PaintInputs<'_>,
+    diagram_title: Option<&str>,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<SwimlaneShoal> {
     let native = theme.native.as_ref();
+    let config_view = FlowchartConfigView::new(effective_config);
+    let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
     let metrics = PaintMetrics {
         markers: native.map_or(MarkerStyle::Classic, |theme| theme.form.marker_style),
         container_radius: native.map(|theme| theme.form.container_radius),
         label_backing: SwimlaneLabelBacking::resolve(
             native,
             &theme.compatibility.edge_label_background,
-            FlowchartConfigView::new(effective_config).effective_html_labels(),
+            config_view.effective_html_labels(),
         ),
-        reserve_shaft_widths: native.is_some(),
     };
     let (graph, columns, bindings) = measure(
         &input,
         effective_config,
         routing,
-        (labels, edge_styles),
+        (labels, edge_styles, theme),
         metrics,
+        fit_width,
         work,
     )?;
     let CanonicalFlowSwimlaneInput {
         working,
         render_model: view,
         visible_edges,
+        spacing,
         ..
     } = input;
     let ids = |&slot: &usize| working.nodes[slot].id.as_str();
     let edge_ports = columns.edge_ports(&graph, work)?;
-    let pool_width = if execution.adaptation == LayoutAdaptation::FitWidth {
-        columns.horizontal_header_width
-    } else {
-        0.0
-    };
-    let inner_request;
-    let inner_execution;
-    let inner = if pool_width > 0.0 {
-        inner_request = (**execution).clone().with_container_size(
-            (execution.container_width - pool_width).max(f64::MIN_POSITIVE),
-            execution.container_height,
-        );
-        inner_execution = LayoutExecution::new(
-            &inner_request,
-            execution.family,
-            execution.presentation_config,
-        );
-        &inner_execution
-    } else {
-        execution
-    };
+    let viewport = fit_width
+        .then(|| {
+            let width = columns.horizontal_header_width;
+            let header = match working.direction {
+                SwimlaneDirection::Lr => [width, 0.0],
+                SwimlaneDirection::Rl => [0.0, width],
+                _ => [0.0; 2],
+            };
+            FitWidthViewport::new(&config_view, theme, execution, &bindings, header, work)
+        })
+        .transpose()?;
     let (mut solved, mut placement) = placement::solve(
         &graph,
         bindings.node_slots.iter().map(ids),
         bindings.group_slots.iter().map(ids),
-        Some(inner),
+        Some(execution),
         placement::Constraints {
             flow_relative_nodes: &bindings.flow_relative_nodes,
             lane_order: &columns.order,
@@ -178,6 +279,14 @@ fn solve_with_work(
             edge_ports: &edge_ports,
             edge_shaft_widths: &bindings.shaft_widths,
             rank_constraints: &bindings.rank_constraints,
+            resolved_spacing: Some(spacing),
+            viewport_x_outset: viewport
+                .as_ref()
+                .map_or(0.0, |viewport| viewport.trial_outset),
+            fit_width_node_outsets: viewport
+                .as_ref()
+                .map(|viewport| viewport.trial_node_outsets.as_slice())
+                .unwrap_or_default(),
             capture_ranks: true,
             // Pool header minima were apportioned to the child columns on the authored axis.
             allow_turn: !columns.has_expanded_shells(),
@@ -186,14 +295,29 @@ fn solve_with_work(
         work,
     )?;
     drop(graph);
-    columns.restore_shells(&mut solved, work)?;
-    if pool_width > 0.0 {
-        let width = solved.bounds.width + pool_width;
-        if !width.is_finite() {
-            return Err(work.record_arithmetic_overflow().into());
+    let extent = columns.restore_shells(&mut solved, work)?;
+    if let (Some(observation), Some(viewport)) = (placement.adaptation, viewport) {
+        let mut width = viewport.observed_width(&solved, extent, &bindings, work)?;
+        if let Some(title) = diagram_title
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+        {
+            let title_style = merman_render_flow::document::diagram_title_style(
+                native,
+                &config_view.font_family(),
+            );
+            let title_width = merman_render_flow::document::shoal_title_viewport_width(
+                title,
+                &title_style,
+                observation.requested_width(),
+                config_view.render_diagram_padding() + viewport.canvas_padding,
+                execution.text_measurer(),
+                work,
+            )?;
+            width = width.max(title_width);
         }
         placement.adaptation = Some(LayoutAdaptationObservation::fit_width(
-            execution.container_width,
+            observation.requested_width(),
             width,
         ));
     }
@@ -216,17 +340,15 @@ fn measure(
     input: &CanonicalFlowSwimlaneInput<'_, '_>,
     effective_config: &PresentationConfig,
     routing: RoutingStyle,
-    (labels, edge_styles): (
-        Option<&FlowchartSvgLabelSidecarBuilder>,
-        &crate::svg::FlowchartEdgeStylePlan,
-    ),
+    (labels, edge_styles, theme): PaintInputs<'_>,
     metrics: PaintMetrics,
+    fit_width: bool,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<(MeasuredGraph, columns::Columns, Bindings)> {
     let working = &*input.working;
     let view = &input.render_model;
     let visible_edges = input.visible_edges;
-    let config = input.config;
+    let [node_spacing, rank_spacing] = input.spacing.map(|metric| metric.value);
     work.charge_adapter(working.nodes.len())?;
     let flow = direction(working.direction);
     let horizontal = matches!(flow, Direction::Left | Direction::Right);
@@ -271,9 +393,9 @@ fn measure(
     let mut graph = MeasuredGraph {
         direction: flow,
         routing,
-        node_spacing: config.node_gap,
-        rank_spacing: config.layer_gap,
-        component_spacing: config.node_gap,
+        node_spacing,
+        rank_spacing,
+        component_spacing: node_spacing,
         inherit_crossed_group_direction: false,
         nodes: work.try_vec_with_capacity(node_slots.len())?,
         groups: work.try_vec_with_capacity(group_slots.len())?,
@@ -334,6 +456,20 @@ fn measure(
             .rev()
             .map(|(ordinal, group)| (group.id.as_str(), ordinal)),
     );
+    let shell_stroke_outsets = if fit_width {
+        let sources = group_slots.iter().map(|&slot| {
+            let group = &working.nodes[slot];
+            is_lane_shell(group).then(|| {
+                group_ordinals
+                    .get(group.id.as_str())
+                    .map(|&ordinal| view.effective_subgraph_css(ordinal, &view.subgraphs[ordinal]))
+                    .unwrap_or_default()
+            })
+        });
+        measure_shell_stroke_outsets(view, sources, theme.compatibility.look, work)?
+    } else {
+        Vec::new()
+    };
     let neo = crate::config::mermaid_config_diagram_look(effective_config).is_neo();
     let configured_radius =
         crate::config::config_f64(effective_config, &["themeVariables", "radius"])
@@ -342,6 +478,9 @@ fn measure(
         && effective_config.explicit_config_owns_path("themeVariables.radius"))
     .then_some(configured_radius)
     .flatten();
+    let mut node_strokes = fit_width
+        .then(|| FlowchartFitWidthNodeStrokes::new(&view.class_defs, &theme.compatibility));
+    let mut node_stroke_outsets = Vec::new();
     let mut profiles = work.try_vec_with_capacity(node_slots.len())?;
     let mut flow_relative_nodes = Vec::new();
     for &slot in &node_slots {
@@ -356,13 +495,23 @@ fn measure(
         } else {
             authored.map(|(_, ordinal)| ordinal)
         };
-        let synthetic;
+        let mut synthetic;
         let source = if node.shape != "collapsedGroup"
             && let Some((source, _)) = authored
         {
             source
         } else {
             synthetic = synthetic_node(&node.id, &node.label, Some(&node.label_type), &node.shape);
+            if fit_width
+                && node.shape == "collapsedGroup"
+                && let Some(&ordinal) = group_ordinals.get(node.id.as_str())
+            {
+                let (classes, styles) =
+                    view.effective_subgraph_css(ordinal, &view.subgraphs[ordinal]);
+                work.charge_adapter(work.checked_add(classes.len(), styles.len())?)?;
+                synthetic.classes.extend_from_slice(classes);
+                synthetic.styles.extend_from_slice(styles);
+            }
             &synthetic
         };
         let geometry = labels.zip(owner).and_then(|(labels, owner)| {
@@ -410,6 +559,21 @@ fn measure(
             width: node.width,
             height: node.height,
         };
+        if let Some(strokes) = &mut node_strokes
+            && let Some(pen) =
+                strokes.authored_pen(source, shape, |units| work.charge_adapter(units))?
+        {
+            if node_stroke_outsets.is_empty() {
+                work.charge_adapter(node_slots.len())?;
+                node_stroke_outsets = work.try_filled(node_slots.len(), [0.0; 2])?;
+            }
+            node_stroke_outsets[graph.nodes.len()] = flow_contour::horizontal_stroke_outsets(
+                profile.outline(),
+                &pen,
+                size.width,
+                &mut |units| work.charge_adapter(units),
+            )?;
+        }
         graph.nodes.push(MeasuredNode {
             size,
             contour: if shape == FlowchartShape::Stadium {
@@ -443,12 +607,10 @@ fn measure(
         ));
     }
     let mut markers = work.try_vec_with_capacity(visible_edges.len())?;
-    let mut shaft_widths = if metrics.reserve_shaft_widths {
-        work.try_vec_with_capacity(visible_edges.len())?
-    } else {
-        Vec::new()
-    };
+    let mut shaft_widths = work.try_vec_with_capacity(visible_edges.len())?;
     let mut widest_shaft = 0.0_f64;
+    let compatibility = &theme.compatibility;
+    let edge_clearance = merman_layout_shoal::Spacing::default().edge;
     for ((key, edge), binding) in visible_edges.iter().zip(&working.original_edges) {
         work.charge_adapter(1)?;
         let label = binding.label_node_id.as_ref().map(|id| &working.nodes[id]);
@@ -459,9 +621,17 @@ fn measure(
             edge_styles.reserve_marker_stroke(*key, edge.semantic, neo, paint)?;
         let shaft_outset = edge_styles.stroke_outset_for(*key)?.unwrap_or_default();
         widest_shaft = widest_shaft.max(shaft_outset);
-        if metrics.reserve_shaft_widths {
-            shaft_widths.push(2.0 * shaft_outset);
-        }
+        let width = 2.0 * shaft_outset;
+        let classic_width = if compatibility.look.is_hand_drawn() {
+            1.0
+        } else if edge.semantic.stroke.as_deref() == Some("thick") {
+            3.5
+        } else {
+            f64::from(compatibility.node_stroke_width)
+        };
+        let use_classic_clearance =
+            theme.native.is_none() && width == classic_width && width <= edge_clearance;
+        shaft_widths.push(if use_classic_clearance { 0.0 } else { width });
         graph.edges.push(MeasuredEdge {
             source: endpoint(edge.from)?,
             target: endpoint(edge.to)?,
@@ -487,7 +657,7 @@ fn measure(
     }
     // Ordinary strokes fit in the lane router's existing edge clearance. A broad shaft
     // needs more room around the caption slot before the lane columns are packed.
-    let reserve = (widest_shaft - merman_layout_shoal::Spacing::default().edge * 0.5).max(0.0);
+    let reserve = (widest_shaft - edge_clearance * 0.5).max(0.0);
     if reserve > 0.0 {
         work.charge_adapter(graph.edges.len())?;
         for label in graph
@@ -509,6 +679,9 @@ fn measure(
             profiles,
             markers,
             shaft_widths,
+            edge_stroke_outset: widest_shaft,
+            node_stroke_outsets,
+            shell_stroke_outsets,
             flow_relative_nodes,
             rank_constraints,
         },
@@ -579,7 +752,8 @@ impl Bindings {
             let rect = solved.nodes[index];
             profiles[index] = flow_contour::fork_join(rect.width, rect.height);
         }
-        let mut obstacles = Vec::new();
+        work.charge_adapter(node_slots.len())?;
+        let mut obstacles = work.try_vec_with_capacity(node_slots.len())?;
         for (id, (&slot, bounds)) in node_slots.iter().zip(&solved.nodes).enumerate() {
             work.charge_adapter(1)?;
             let center = bounds.center();
@@ -634,8 +808,11 @@ impl Bindings {
             node.requested_dir = Some(swimlane_direction(group.direction).as_str().to_owned());
             if let Some(label) = &group.title {
                 if group.title_struck {
-                    work.charge_adapter(node.id.len())?;
-                    struck_group_titles.insert(node.id.clone());
+                    work.charge_adapter(work.checked_add(node.id.len(), 1)?)?;
+                    struck_group_titles.try_reserve(1).map_err(|_| {
+                        work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
+                    })?;
+                    struck_group_titles.insert(work.try_string(&node.id)?);
                 }
                 let size = if turned && is_lane_shell(node) {
                     (label.height, label.width)
@@ -649,6 +826,8 @@ impl Bindings {
                     top: rect.y0,
                     bottom: rect.y1,
                 });
+                work.charge_adapter(1)?;
+                work.try_reserve_vec(&mut obstacles, 1)?;
                 obstacles.push((rect, ObstacleOwner::GroupTitle(id as u32)));
             }
         }
@@ -718,9 +897,13 @@ impl Bindings {
                             )
                         }
                     };
-                    obstacles.extend(swimlane_marker_obstacle(
-                        edge, endpoint, port, contact, lead, marker,
-                    ));
+                    if let Some(obstacle) =
+                        swimlane_marker_obstacle(edge, endpoint, port, contact, lead, marker)
+                    {
+                        work.charge_adapter(1)?;
+                        work.try_reserve_vec(&mut obstacles, 1)?;
+                        obstacles.push(obstacle);
+                    }
                 }
             }
             let (points, knots) = route
@@ -742,6 +925,8 @@ impl Bindings {
                 let node = &mut working.nodes[id];
                 node.x = label.x;
                 node.y = label.y;
+                work.charge_adapter(1)?;
+                work.try_reserve_vec(&mut obstacles, 1)?;
                 obstacles.push((
                     metrics
                         .label_backing
@@ -763,8 +948,6 @@ impl Bindings {
         for stitch in &mut solved.border_stitches {
             stitch.edge = visible_edges[stitch.edge].0.semantic_index();
         }
-        let levels = obstacles.len().checked_ilog2().unwrap_or(0) as usize + 1;
-        work.charge_adapter(work.checked_mul(obstacles.len(), levels)?)?;
         Ok(RouteContract::CanonicalAxis(
             AxisRoutes {
                 nodes: profiles,

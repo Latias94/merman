@@ -18,11 +18,8 @@ use super::{
     BlockLoopPorts, BlockOrthogonalRoute, BlockShapeBoundary, BlockShapeGeometry, EdgePlacement,
     HashMap, LayoutLabel, LayoutPoint, OperationLayoutWorkControl, Request, Result, RouteClearance,
     RouteStyle, Terminal, Wall, across_coordinate, contact_work, face_span, intersects, knot_point,
-    label_box, layout_point, marker_bounds, normal, route_paint, to_point,
+    label_box, layout_point, marker_bounds, normal, route_paint, shape_box, to_point,
 };
-
-#[cfg(test)]
-use super::shape_box;
 
 const BASE_RADIUS: f64 = BlockLoopFootprint::RADIUS;
 const RADIUS_PITCH: f64 = BlockLoopFootprint::RADIUS_PITCH;
@@ -55,6 +52,10 @@ pub(super) struct LoopPlan {
 }
 
 impl LoopPlan {
+    pub(super) fn marker_walls(&self) -> &[Wall] {
+        &self.marker_walls
+    }
+
     pub(super) fn walls(
         &self,
         occurrence: usize,
@@ -118,7 +119,7 @@ pub(super) fn place(
     placements: &[EdgePlacement],
     model: &BlockDiagramRenderModel,
     layout: &BlockDiagramLayout,
-    bounds: &[Rect],
+    (bounds, frames): (&[Rect], &[Rect]),
     walls: &[Wall],
     (route_clearance, style): (RouteClearance, RouteStyle),
     work: &mut OperationLayoutWorkControl,
@@ -163,6 +164,7 @@ pub(super) fn place(
             placement,
             shape,
             body,
+            frame: placement.shared_enclosure.map(|body| frames[body as usize]),
             outline_work: node.outline_work,
             walls,
             earlier: &plans,
@@ -174,7 +176,21 @@ pub(super) fn place(
         let ordered = ports.count > 1
             && matches!(shape.boundary, BlockShapeBoundary::Rectangle { width, height, radius, .. }
                 if width.min(height) >= ports.span(margin) + 2.0 * radius);
-        let plan = if ordered {
+        let orthogonal = matches!(
+            style,
+            RouteStyle::Step | RouteStyle::StepBefore | RouteStyle::StepAfter
+        );
+        let plan = if orthogonal {
+            plan_exterior_loop(
+                &mut node.exterior,
+                ports,
+                label,
+                markers,
+                &clearance,
+                &mut scratch,
+                work,
+            )?
+        } else if ordered {
             let exterior = plan_exterior_loop(
                 &mut node.exterior,
                 ports,
@@ -370,7 +386,8 @@ fn plan_exterior_loop(
         );
         let ends = std::array::from_fn(|slot| {
             let side = sides[slot];
-            let [lo, hi] = face_span(body, side);
+            let shape_bounds = shape_box(shape);
+            let [lo, hi] = face_span(shape_bounds, side);
             let toward_corner = across_coordinate(Point::ORIGIN + normals[1 - slot], side);
             let face_radius = match &shape.boundary {
                 BlockShapeBoundary::Rectangle { radius, .. } => *radius,
@@ -385,8 +402,9 @@ fn plan_exterior_loop(
             let offset = ((slots - 1) as f64 / 2.0 - lane.placed as f64) * pitch;
             let across = across_coordinate(Point::new(shape.allocated.x, shape.allocated.y), side)
                 + toward_corner * offset;
-            let contact = to_point(&shape.face_contact(side, across)?);
             let outward = normals[slot];
+            let stroke_outset = (body.x1 - shape_bounds.x1).max(0.0);
+            let contact = to_point(&shape.face_contact(side, across)?) + outward * stroke_outset;
             let marker = markers[slot];
             let reference = contact + outward * marker.map_or(0.0, |marker| marker.routing.trim);
             if marker
@@ -648,6 +666,7 @@ struct LoopClearance<'a> {
     placement: EdgePlacement,
     shape: &'a BlockShapeGeometry,
     body: Rect,
+    frame: Option<Rect>,
     outline_work: usize,
     walls: &'a [Wall],
     earlier: &'a [(EdgePlacement, LoopPlan)],
@@ -665,6 +684,12 @@ impl LoopClearance<'_> {
         approach: Option<&Terminal>,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<bool> {
+        if self
+            .frame
+            .is_some_and(|frame| !super::containment::encloses(frame, extent))
+        {
+            return Ok(false);
+        }
         work.charge_adapter(self.earlier.len())?;
         let earlier_walls = self
             .earlier
@@ -735,7 +760,7 @@ fn finish_loop(
             .zip(metrics)
             .zip(sides)
             .any(|((end, marker), side)| {
-                let [lo, hi] = face_span(body, side);
+                let [lo, hi] = face_span(shape_box(shape), side);
                 let corner_inset = clearance.route_clearance.margin.min((hi - lo) / 4.0);
                 (end.contact - corner).hypot() < corner_inset + marker.width / 2.0
             })
@@ -998,6 +1023,7 @@ mod tests {
             let mut node = NodeLoops::new(&shape, body, &mut work).unwrap().unwrap();
             let clearance = LoopClearance {
                 placement: placement(0),
+                frame: None,
                 shape: &shape,
                 body,
                 outline_work: node.outline_work,
@@ -1060,6 +1086,7 @@ mod tests {
         let mut node = NodeLoops::new(&shape, body, &mut work).unwrap().unwrap();
         let clearance = LoopClearance {
             placement: placement(0),
+            frame: None,
             shape: &shape,
             body,
             outline_work: node.outline_work,
@@ -1142,6 +1169,7 @@ mod tests {
             for index in 0..3 {
                 let clearance = LoopClearance {
                     placement: placement(index),
+                    frame: None,
                     shape: &shape,
                     body,
                     outline_work: node.outline_work,

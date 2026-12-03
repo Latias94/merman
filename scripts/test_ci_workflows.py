@@ -375,6 +375,21 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         self.assertIn("if-no-files-found: error", upload)
         self.assertLess(job.index(build), job.index(audit))
         self.assertLess(job.index(audit), job.index(upload))
+        profiles = steps["Test Shoal render profiles and frame replay"]
+        self.assertNotIn("\n        if:", profiles)
+        self.assertEqual(profiles.split("run: >-\n", 1)[1].split(), [
+            "cargo", "nextest", "run", "--locked", "-p", "merman", "--no-default-features",
+            "--features", "all-diagrams,layout-shoal,native-compact,svg",
+            "--test", "shoal_profiles_matrix", "--cargo-quiet",
+        ])
+
+    def test_typst_plugin_crate_tests_use_the_publish_profile(self) -> None:
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        job = workflow_job(ci, "typst-package")
+        step = job.split("- name: Test Typst plugin crate\n", 1)[1].split("\n      - ", 1)[0]
+        recipes = json.loads((ROOT / "capabilities/artifact-profiles-v2.json").read_text(encoding="utf-8"))
+        recipe = next(profile["cargo"] for profile in recipes["profiles"] if profile["id"] == "typst-wasm")
+        self.assertIn(f"--features {','.join(recipe['features'])}\n", step)
 
     def test_parser_differential_has_bounded_reference_and_independent_discovery_owners(self) -> None:
         ci = workflow_job((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"), "svg-parity")

@@ -54,11 +54,18 @@ Eliminate solver-painter guesswork across crate boundaries:
 - **Corridor Safety Proof**. Record a proved clearance radius in `corridor_clearance`, in drawing
   units. The canonical painter can use it for a curved edge when the stroke outset is known and
   smaller than the radius, the box and contour contacts coincide, and the edge has no stitches.
-- **Solved-Route Recovery**. If a paint-time obstacle traps a solved route, the painter tries a
-  guarded polyline that can skip trapped interior knots while preserving border stitches and
-  terminal runways. It first relaxes overlapping markers at the same node face, then tests node
-  bodies and group titles alone. The solved polyline is the last fallback. All attempts share the
-  same detour budget, and invalid geometry, allocation, and output errors remain terminal.
+  Clean node-only bands can be certified within their component. Final label boxes and other
+  edges' marker footprints constrain that radius, as does the space between packed components.
+- **Solved-Route Recovery**. The painter tries the requested style and clearance first. If a
+  detour fails, it tries a guarded straight or orthogonal polyline that can skip trapped interior
+  knots while preserving border stitches and terminal runways. For each obstacle set it tries the
+  full outset, lowers the node outset to the stroke outset, then checks hard obstacles at zero
+  outset. It keeps marker and label clearance for the first set, then allows overlapping sibling
+  markers on the same face, then checks node bodies and group titles alone. Each new obstacle set
+  starts again at full outset. If zero-outset hard obstacles still block the route, painting
+  returns `NoClearDetour`. Every retry debits the same operation's work meter. Standalone paints
+  without an operation meter share a bounded detour budget across retries. Invalid geometry,
+  allocation, work and sink errors end recovery immediately.
 
 ### 3. Single Evolving Native Default and Print-Grade Polish
 
@@ -90,15 +97,25 @@ Keep one public Shoal IR, `WorkControl`, geometry verifier, and `route_paint` co
 
 ### 5. Complexity Control, Budget Consistency, Performance, and Geometry Validation
 
-- **Correctness and Crossings Edge Cases**: preserve dense layer sentinel semantics (`u32::MAX`) in `prepare_layers` so dropped label sublayers never corrupt `g.inserted_ranks` monotonicity; canonicalize undirected segment endpoints `(a, b)` / `(b, a)` in `flat/crossings.rs` so reverse-collinear segments deduplicate under `compress_shared`; prevent `O(E^2)` degradation on unbundled high-fan edges under `LayoutDetail::Full`.
-- **Proportional `WorkControl` Accounting**: index-accelerated sweeps and queries (`BvhIndex::sweep` in `flat/crossings.rs`, `hub::Clearance::allows`, and shared BVH traversals) charge `WorkControl` proportional to actual tree nodes visited and hits reported rather than legacy linear/quadratic full-scan counts, so large sparse graphs retain the full benefit of indexing under bounded budgets.
-- **High-Fan Routing by Grammar**: when `RoutingStyle::Curved` encounters `ids.len() > max_weighed_gap_pieces`, skip `greedy_tracks` and emit single-cubic radial S-curves. For `RoutingStyle::Orthogonal` / `Rounded` unlabelled high-degree fans (degree >= 6), refactor `flat/bus.rs` onto shared `geom::Bvh<T>` and `face_reach` and enable it by default as the orthogonal comb-bus path (also serving Grid Core architecture buses).
-- **Shared Read-Only BVH and Scratch Buffers**. Consolidate the four static obstacle indexes in
-  `flat/route_scene.rs`, `ortho/visibility.rs`, `flat/hub.rs`, and `route_paint/clearance.rs` onto
-  `merman_layout_shoal::geom::Bvh<T>`. The standalone `route-paint` feature uses a linear scan.
+- **Dense Ranks and Crossing Counts**. `prepare_layers` in `flat/expand.rs` drops label subranks
+  remapped to `u32::MAX`, preserving the order of `inserted_ranks`. In large crossing indexes,
+  `CrossingLeg::key` orders both endpoints for spans without a following leg so reversed spans
+  can share an index entry. Crossing counts deduplicate by edge pair.
+- **Proportional `WorkControl` Accounting**. `flat/crossings.rs` counts crossing pairs through
+  `geom::count_crossing_pairs`, which uses a BVH-backed `CrossingIndex` for route spans.
+  `flat/hub.rs` uses BVHs for wall and route clearance queries. Traversal charges `WorkControl`
+  for the index nodes visited and candidate geometry checked.
+- **High-Fan Routing by Grammar**. Curved gaps above `max_weighed_gap_pieces` skip
+  `greedy_tracks`, leaving eligible spans as direct sweeps. `bus_routing` is enabled by default.
+  The layered and Architecture kernels use it for eligible `Orthogonal` fans with degree at least
+  six. The painter can round the resulting orthogonal corners.
+- **Shared Read-Only BVH and Scratch Buffers**. `flat/route_scene.rs`, `ortho/visibility.rs`, and
+  `flat/hub.rs` share `merman_layout_shoal::geom::Bvh<T>`. The painter's `route_paint/clearance.rs`
+  uses the same BVH with `layout-shoal` enabled. Its standalone path scans a vector of obstacles.
   Use `FxHashMap` for adapter endpoint lookup and defer edge identity materialization on the SVG
-  path. Pool `refine`, `routing`, and `hub` scratch buffers in `LayoutScratch` and set the default
-  `max_transpose_nodes` to `600`.
+  path. The layered solver holds `refine`, `routing`, and `hub` scratch buffers in `Expanded`.
+  `LayoutScratch` bounds the workspace retained between solves. The default `max_transpose_nodes`
+  is `600`.
 - **Geometry Validation**: extend aesthetic validation with quantitative geometry gates for `label_optical_balance_ratio`, `max_s_curve_handle_ratio <= 0.50`, `max_s_curve_flatness <= 3.5` (preventing pancake sweeps in shallow inserted-label slits and guard-heavy compound gaps, with interior cluster gaps preserving local sweeps), `max_corner_arm_px <= 16.0` on bounded orthogonal/grid routes, `max_corner_arm_ratio <= 3.05` (preventing unbounded right-angle curved corners from bowing long straight corridors into banana arcs), `micro_kink_count == 0` across `<= 2.05 px` offsets on curved, rounded, and step routes (enforcing pitch-aware de-jitter and boundary alignment), `face_turn_coherence`, `sibling_departure_symmetry` (enforced across both inline labels and forced label sub-ranks by anchoring sibling horizon to the first physical stop), and `large_fan_cubic_ratio <= 1.05`. Enforce these gates across the real product matrix (Mermaid default and Native Theme v2 `studio`, `Curved` and `Rounded` grammars, and flat, nested-compound, Architecture Grid Core, and C4 Card-Grid families).
 
 ## Implementation notes

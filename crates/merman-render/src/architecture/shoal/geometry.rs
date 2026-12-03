@@ -242,7 +242,11 @@ pub(super) fn flatten_top_corridors(
                 .border_stitches
                 .partition_point(|stitch| stitch.edge <= index);
             let stitches = &solved.border_stitches[start..end];
-            if stitches.is_empty() || stitches.iter().any(|stitch| jog.contains(&stitch.point)) {
+            if stitches.is_empty()
+                || stitches
+                    .iter()
+                    .any(|stitch| jog.contains(&(stitch.point as usize)))
+            {
                 continue;
             }
             let a = edge.points[jog.start - 1];
@@ -275,8 +279,9 @@ pub(super) fn flatten_top_corridors(
             edge.points[jog.end].axis = Axis::Horizontal;
             let count = jog.len();
             for stitch in &mut solved.border_stitches[start..end] {
-                if stitch.point >= jog.end {
-                    stitch.point -= count;
+                if stitch.point as usize >= jog.end {
+                    stitch.point -=
+                        u32::try_from(count).expect("removed knots fit within the stitch index");
                 }
             }
             edge.points.drain(jog);

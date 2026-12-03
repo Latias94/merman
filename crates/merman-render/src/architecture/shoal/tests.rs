@@ -442,6 +442,68 @@ fn native_fit_width_keeps_the_compact_row_and_preserves_authored_size_and_paddin
 }
 
 #[test]
+fn zero_edge_fit_width_is_independent_of_native_connector_width() {
+    let source = "---\nconfig:\n  layout: shoal\n  architecture: {padding: 0, iconSize: 80}\n---\n\
+                  architecture-beta\nservice first(server)\nservice second(server)\n";
+    let theme = |connector_width| {
+        NativeTheme::new(
+            ThemeCompiler::new()
+                .compile_json(
+                    format!(
+                        r#"{{"schema_version":2,"extends":"studio","form":{{"connector_width":{connector_width}}}}}"#
+                    )
+                    .as_bytes(),
+                    None,
+                )
+                .unwrap(),
+        )
+    };
+    let (_, natural_svg) = render_with_theme(source, &LayoutOptions::default(), Some(theme(1)));
+    let natural_width = view_box(&natural_svg).w;
+    let options = LayoutOptions::headless_svg_defaults()
+        .with_adaptation(LayoutAdaptation::FitWidth)
+        .with_container_size(natural_width + 0.01, 600.0);
+    let (layout, svg) = render_with_theme(source, &options, Some(theme(4)));
+    let [first, second] = layout.nodes.as_slice() else {
+        panic!("expected two services");
+    };
+    assert!(first.x < second.x && first.y == second.y, "{layout:?}");
+    assert!((view_box(&svg).w - natural_width).abs() < 1e-6);
+}
+
+#[test]
+fn architecture_declared_alignments_hold_across_unequal_group_spans() {
+    let (layout, _) = render(
+        "architecture-beta\n\
+         group wide\n\
+         group narrow\n\
+         service a(server) in wide\n\
+         service aa(server) in wide\n\
+         service b(server) in wide\n\
+         service x(server) in narrow\n\
+         service y(server) in narrow\n\
+         align row a aa\n\
+         align column a b\n\
+         align column x y\n\
+         align row aa x\n\
+         align row b y\n",
+        &LayoutOptions::default(),
+    );
+    let node = |id| layout.nodes.iter().find(|node| node.id == id).unwrap();
+    for (first, second) in [("a", "aa"), ("aa", "x"), ("b", "y")] {
+        let (a, b) = (node(first), node(second));
+        assert_eq!(a.y, b.y, "{first}, {second}");
+        assert!(a.x < b.x, "{first}, {second}");
+    }
+    for (first, second) in [("a", "b"), ("x", "y")] {
+        let (a, b) = (node(first), node(second));
+        assert_eq!(a.x, b.x, "{first}, {second}");
+        assert!(a.y < b.y, "{first}, {second}");
+    }
+    assert!(node("wide").width > node("narrow").width);
+}
+
+#[test]
 fn fit_width_preserves_the_junction_spine_and_side_by_side_shelves() {
     let theme = NativeTheme::new(
         ThemeCompiler::new()
@@ -493,8 +555,17 @@ fn fit_width_preserves_the_junction_spine_and_side_by_side_shelves() {
 }
 
 #[test]
-fn stacked_tall_self_loops_stay_inside_group_with_vertical_chain() {
-    let long_label = vec!["wrapped label words"; 40].join(" ");
+fn stacked_top_self_loops_stay_inside_group_with_vertical_chain() {
+    assert_stacked_vertical_loop_backplates_inside_ancestors('T');
+}
+
+#[test]
+fn stacked_opposite_side_self_loops_stay_inside_group_with_vertical_chain() {
+    assert_stacked_vertical_loop_backplates_inside_ancestors('B');
+}
+
+fn assert_stacked_vertical_loop_backplates_inside_ancestors(second_side: char) {
+    let long_label = vec!["wrapped label words"; 20].join(" ");
     let source = format!(
         "---\nconfig:\n  layout: shoal\n  architecture:\n    padding: 0\n---\n\
          architecture-beta\n\
@@ -507,8 +578,8 @@ fn stacked_tall_self_loops_stay_inside_group_with_vertical_chain() {
          a:B --> T:b0\n\
          b0:B --> T:b1\n\
          b1:B --> T:b2\n\
-         a:R -[{long_label}]-> R:a\n\
-         a:R -[{long_label}]-> R:a\n"
+         a:T -[{long_label}]-> T:a\n\
+         a:{second_side} -[{long_label}]-> {second_side}:a\n"
     );
     let theme = ThemeCompiler::new()
         .compile_preset(BuiltinPreset::Studio, None)
@@ -528,10 +599,8 @@ fn stacked_tall_self_loops_stay_inside_group_with_vertical_chain() {
         .iter()
         .find(|node| node.id == "outer")
         .expect("outer group");
-    let inner_bottom = inner.y + inner.height;
-    let outer_bottom = outer.y + outer.height;
     let doc = roxmltree::Document::parse(&rendered).unwrap();
-    let label_bottoms: Vec<f64> = doc
+    let plates: Vec<_> = doc
         .descendants()
         .filter(|node| node.attribute("data-et") == Some("edge-label"))
         .map(|label| {
@@ -543,16 +612,20 @@ fn stacked_tall_self_loops_stay_inside_group_with_vertical_chain() {
                     node.has_tag_name("rect") && node.attribute("class") == Some("background")
                 })
                 .unwrap();
-            anchor.f
-                + plate.attribute("y").unwrap().parse::<f64>().unwrap()
-                + plate.attribute("height").unwrap().parse::<f64>().unwrap()
+            let [x, y, width, height]: [f64; 4] = ["x", "y", "width", "height"]
+                .map(|attr| plate.attribute(attr).unwrap().parse().unwrap());
+            kurbo::Rect::from_origin_size((anchor.e + x, anchor.f + y), (width, height))
         })
         .collect();
-    assert_eq!(label_bottoms.len(), 2);
-    for bottom in label_bottoms {
-        assert!(
-            bottom <= inner_bottom + 1.0 && bottom <= outer_bottom + 1.0,
-            "stacked self-loop label bottom {bottom} exceeds inner ({inner_bottom}) / outer ({outer_bottom})"
-        );
+    let [first, second] = plates.as_slice() else {
+        panic!("expected two loop caption backplates");
+    };
+    assert!(first.intersect(*second).is_zero_area(), "{plates:?}");
+    for group in [inner, outer] {
+        let frame = kurbo::Rect::from_origin_size((group.x, group.y), (group.width, group.height))
+            .inflate(1e-6, 1e-6);
+        for &ink in &plates {
+            assert_eq!(frame.union(ink), frame, "{}: {ink:?}", group.id);
+        }
     }
 }

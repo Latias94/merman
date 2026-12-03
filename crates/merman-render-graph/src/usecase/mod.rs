@@ -134,6 +134,8 @@ pub struct UsecaseNodePlan {
     pub id: String,
     pub(crate) source_style: String,
     _source_style_retained: Option<Arc<PreparedTextRetainedReservation>>,
+    #[cfg(feature = "layout-shoal")]
+    stroke_width: f64,
     pub parent: Option<String>,
     pub(crate) source_label: String,
     pub label: UsecaseLabelPlan,
@@ -148,6 +150,21 @@ pub struct UsecaseNodePlan {
     pub(crate) layered_ellipse: Option<kurbo::Size>,
     pub(crate) table: Option<UsecaseJsonTablePlan>,
     pub(crate) dagre_helper: bool,
+}
+
+impl UsecaseNodePlan {
+    #[doc(hidden)]
+    #[cfg(feature = "layout-shoal")]
+    pub fn stroke_outset(&self) -> f64 {
+        self.stroke_width / 2.0
+    }
+}
+
+#[doc(hidden)]
+pub fn usecase_diagram_padding(config: &Value) -> f64 {
+    merman_render_core::config::config_f64(config, &["usecase", "diagramPadding"])
+        .unwrap_or(20.0)
+        .max(0.0)
 }
 
 #[derive(Debug, Clone)]

@@ -42,8 +42,13 @@ pub(crate) fn layout_swimlane_typed_with_work_meter_and_svg_label_sidecar(
     execution: &LayoutExecution<'_>,
     svg_label_sidecar: Option<&crate::flowchart::FlowchartSvgLabelSidecarBuilder>,
     edge_style_plan: &crate::svg::FlowchartEdgeStylePlan,
-    #[cfg(feature = "layout-shoal")] theme: &merman_render_flow::theme::FlowchartPreparedTheme,
+    #[cfg(feature = "layout-shoal")] shoal_context: (
+        &merman_render_flow::theme::FlowchartPreparedTheme,
+        Option<&str>,
+    ),
 ) -> Result<SwimlaneLayout> {
+    #[cfg(feature = "layout-shoal")]
+    let (theme, diagram_title) = shoal_context;
     let request = FlowSwimlaneLayoutRequest {
         model,
         render_context: render_label_sources,
@@ -58,10 +63,9 @@ pub(crate) fn layout_swimlane_typed_with_work_meter_and_svg_label_sidecar(
     let (projected, shoal) = if execution.layout_backend()
         == crate::layout_backend::GraphLayoutBackend::Shoal
     {
-        let edge_style = theme.native.as_ref().map(|native| native.form.edge_style);
         let (projected, shoal) = merman_render_flow::swimlane::layout_canonical_flow_swimlane(
             request,
-            edge_style,
+            theme,
             |input| {
                 let route_style = crate::graph_layout::route_paint::RouteStyle::from_interpolate(
                     input.default_curve,
@@ -73,6 +77,7 @@ pub(crate) fn layout_swimlane_typed_with_work_meter_and_svg_label_sidecar(
                     route_style.routing_style(),
                     execution,
                     (svg_label_sidecar, edge_style_plan, theme),
+                    diagram_title,
                 )
             },
         )?;

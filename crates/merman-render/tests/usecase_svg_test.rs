@@ -2567,6 +2567,37 @@ class Data earlier,heavy
     }
 }
 
+#[cfg(feature = "layout-dagre")]
+#[test]
+fn usecase_dagre_json_insets_resolve_absolute_stroke_lengths() {
+    let (_, svg) = render(
+        r#"usecase-beta
+json Data@{"key":"value"}
+style Data stroke-width:9pt
+"#,
+        "dagre",
+    );
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let x = |class| {
+        doc.descendants()
+            .find(|node| {
+                node.has_tag_name("rect")
+                    && node.attribute("class").is_some_and(|classes| {
+                        classes.split_ascii_whitespace().any(|name| name == class)
+                    })
+            })
+            .unwrap()
+            .attribute("x")
+            .unwrap()
+            .parse::<f64>()
+            .unwrap()
+    };
+    assert_eq!(
+        x("usecase-json-title-cell") - x("usecase-json-border"),
+        12.0
+    );
+}
+
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn usecase_shoal_business_nodes_share_typography_and_json_text_has_no_stroke() {
@@ -2804,6 +2835,30 @@ fn usecase_shoal_hand_drawn_paints_shells_glyphs_and_relationships() {
                     && node.attribute("d").unwrap().matches('M').count() > 1
             })
     );
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn usecase_shoal_sketch_viewport_resolves_absolute_stroke_lengths() {
+    let viewport_width = |width| {
+        let (_, svg) = render_config(
+            &format!("usecase-beta\nactor User(\"User\")\nstyle User stroke-width:{width}\n"),
+            json!({"layout": "shoal", "look": "handDrawn", "handDrawnSeed": 17,
+                "htmlLabels": false, "usecase": {"diagramPadding": 0}}),
+        );
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        doc.root_element()
+            .attribute("viewBox")
+            .unwrap()
+            .split_whitespace()
+            .nth(2)
+            .unwrap()
+            .parse::<f64>()
+            .unwrap()
+    };
+    let wide = viewport_width("48px");
+    assert!(wide > viewport_width("1px"));
+    assert_eq!(viewport_width("0.5in"), wide);
 }
 
 #[cfg(feature = "layout-dagre")]
@@ -3684,6 +3739,160 @@ fn usecase_native_theme_paints_sketch_with_a_cutout_on_the_labeled_edge() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn shoal_usecase_reserves_ink_clearance_for_parallel_styled_shafts() {
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
+
+    let source = r#"usecase-beta
+direction TB
+A[Source]
+B[Target]
+A wide@-- B
+A narrow@-- B
+classDef heavy stroke-width:24pt !important
+class wide heavy
+style wide stroke-width:2px
+style narrow stroke-width:0.25in
+"#;
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::PaperCut, None)
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let (projection, svg) = render_config_with_session(
+        source,
+        json!({"layout":"shoal", "htmlLabels":false, "flowchart":{"curve":"linear"}}),
+        session,
+    );
+    let edges = projection["layout"]["UsecaseDiagram"]["edges"]
+        .as_array()
+        .unwrap();
+    let points = |id| {
+        edges.iter().find(|edge| edge["id"] == id).unwrap()["points"]
+            .as_array()
+            .unwrap()
+    };
+    let (wide, narrow) = (points("wide"), points("narrow"));
+    for (one, other) in [
+        (&wide[0], &narrow[0]),
+        (wide.last().unwrap(), narrow.last().unwrap()),
+    ] {
+        let clearance = (one["x"].as_f64().unwrap() - other["x"].as_f64().unwrap()).abs();
+        assert!(
+            clearance > 28.0,
+            "shaft ink overlaps at a port: {clearance}"
+        );
+    }
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    for (id, width) in [("wide", "24pt"), ("narrow", "0.25in")] {
+        let edge = document
+            .descendants()
+            .find(|node| node.has_tag_name("path") && node.attribute("data-id") == Some(id))
+            .unwrap();
+        assert!(
+            edge.attribute("style")
+                .unwrap()
+                .contains(&format!("stroke-width:{width}"))
+        );
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_usecase_caption_uses_its_enclosing_panel_fill_on_a_transparent_canvas() {
+    use merman_render::theme::{Color, NativeTheme};
+    use merman_theme_contract::v2::ThemeCompiler;
+
+    let source = r#"usecase-beta
+direction TB
+systemBoundary Payments("Payments")
+  A[Authorize]
+  B[Capture]
+end
+systemBoundary Orders("Orders")
+  C[Select]
+  D[Confirm]
+end
+A payment@-- payment --> B
+C order@-- order --> D
+classDef local fill:#1A1A2E
+class Payments local
+style Orders fill:#26374A
+style order COLOR:#777777
+"#;
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br#"{"schema_version":2,"extends":"paper-cut","form":{"edge_label_bg":"auto"}}"#,
+            None,
+        )
+        .unwrap();
+    for html in [false, true] {
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(NativeTheme::new(theme.clone()))
+            .unwrap()
+            .with_canvas_background(Color::TRANSPARENT);
+        let (_, svg) = render_config_with_session(
+            source,
+            json!({"layout":"shoal", "htmlLabels":html}),
+            session,
+        );
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        for (id, fill) in [("payment", "#1A1A2E"), ("order", "#26374A")] {
+            let caption = document
+                .descendants()
+                .find(|node| {
+                    node.attribute("class") == Some("label")
+                        && node.attribute("data-id") == Some(id)
+                })
+                .unwrap();
+            let plate = caption
+                .prev_sibling_element()
+                .expect("automatic caption backplate");
+            assert_eq!(
+                plate.attribute("class"),
+                Some("merman-edge-label-background")
+            );
+            assert_eq!(
+                plate
+                    .attribute("fill")
+                    .and_then(|fill| Color::parse(fill).ok()),
+                Color::parse(fill).ok(),
+                "{id}, html={html}"
+            );
+            let terminal = caption
+                .descendants()
+                .find(|node| node.has_tag_name(if html { "span" } else { "text" }))
+                .unwrap();
+            let property = if html { "color" } else { "fill" };
+            let paint = terminal
+                .attribute("style")
+                .unwrap()
+                .split(';')
+                .rev()
+                .find_map(|declaration| {
+                    let (key, value) = declaration.split_once(':')?;
+                    key.eq_ignore_ascii_case(property).then_some(value)
+                })
+                .unwrap()
+                .trim_end_matches(" !important");
+            if id == "payment" {
+                assert!(
+                    Color::parse(paint)
+                        .unwrap()
+                        .contrast(Color::parse(fill).unwrap())
+                        >= 4.5,
+                    "{paint} on {fill}, html={html}"
+                );
+            } else {
+                assert_eq!(paint, "#777777", "html={html}");
+            }
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn shoal_usecase_cuts_panel_captions_on_an_opaque_canvas() {
     use merman_render::theme::{Appearance, Color, NativeTheme};
     use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
@@ -3943,7 +4152,7 @@ A forward@--> B
 C reverse@<-- D
 A required@..> : include C
 B optional@..> : extend D
-style optional stroke:#e51765,stroke-width:4px
+style optional stroke:#e51765,stroke-width:3pt
 "#;
     for preset in ["paper", "blueprint"] {
         let theme = ThemeCompiler::new()

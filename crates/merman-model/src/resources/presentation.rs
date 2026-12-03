@@ -19,6 +19,19 @@ pub(crate) fn check_presentation_construction(
     policy: &InputResourcePolicy,
     control: &crate::OperationControl,
 ) -> crate::OperationControlResult<Result<(), InputResourceLimitExceeded>> {
+    #[cfg(feature = "diagram-state")]
+    if let RenderSemanticModel::State(state) = model {
+        let mut complexity = state.frozen_counts();
+        complexity.text_bytes = complexity
+            .text_bytes
+            .saturating_add(context.retained_text_bytes_for_model(model));
+        if let Err(error) = policy.check_model_complexity(complexity) {
+            return Ok(Err(error));
+        }
+        complexity.nesting_depth = state.nesting_depth(Some(control))?;
+        return Ok(policy.check_model_complexity(complexity));
+    }
+
     let mut complexity = match model {
         #[cfg(any(
             feature = "diagram-flowchart",
@@ -283,6 +296,97 @@ pub fn model_complexity_from_presentation(diagram: &PresentationDiagram) -> Mode
             .retained_text_bytes_for_model(diagram.model()),
     );
     complexity
+}
+
+#[cfg(all(test, feature = "diagram-state"))]
+mod state_construction_tests {
+    use super::*;
+    use crate::{OperationControl, OperationPhase, families::state::StateDiagramRenderModel};
+    use serde_json::json;
+
+    #[test]
+    fn frozen_state_admits_items_and_text_before_entering_controlled_parent_depth() {
+        const DEPTH: usize = 32;
+        let nodes = (0..=DEPTH)
+            .rev()
+            .map(|slot| {
+                serde_json::from_value(json!({
+                    "id": format!("S{slot}"),
+                    "shape": "roundedWithTitle",
+                    "isGroup": true,
+                    "parentId": slot.checked_sub(1).map(|parent| format!("S{parent}")),
+                }))
+                .unwrap()
+            })
+            .collect();
+        let state = StateDiagramRenderModel {
+            nodes,
+            ..Default::default()
+        };
+        let counts = state.frozen_counts();
+        let model = RenderSemanticModel::State(state);
+        let exact = InputResourcePolicy::for_profile(ResourceProfile::UnboundedForTrustedInput)
+            .with_limit(InputResourceLimitId::MaxModelItems, counts.items)
+            .unwrap()
+            .with_limit(InputResourceLimitId::MaxModelTextBytes, counts.text_bytes)
+            .unwrap()
+            .with_limit(InputResourceLimitId::MaxModelNestingDepth, DEPTH)
+            .unwrap();
+
+        for (id, actual) in [
+            (InputResourceLimitId::MaxModelItems, counts.items),
+            (InputResourceLimitId::MaxModelTextBytes, counts.text_bytes),
+        ] {
+            let policy = exact
+                .with_limit(id, actual - 1)
+                .unwrap()
+                .with_limit(InputResourceLimitId::MaxModelNestingDepth, 1)
+                .unwrap();
+            let control = OperationControl::new();
+            control.cancel_after_checkpoints(0);
+            let error = check_presentation_construction(
+                &model,
+                &PresentationContext::None,
+                &policy,
+                &control,
+            )
+            .unwrap()
+            .unwrap_err();
+            assert_eq!(error.limit, id.as_str());
+            assert_eq!(error.actual, actual);
+            assert!(!control.is_cancelled());
+        }
+
+        let control = OperationControl::new().for_phase(OperationPhase::Parse);
+        control.cancel_after_checkpoints(12);
+        let cancelled =
+            check_presentation_construction(&model, &PresentationContext::None, &exact, &control)
+                .unwrap_err();
+        assert_eq!(cancelled.phase, OperationPhase::Parse);
+        assert!(
+            check_presentation_construction(
+                &model,
+                &PresentationContext::None,
+                &exact,
+                &OperationControl::new(),
+            )
+            .unwrap()
+            .is_ok()
+        );
+        let below = exact
+            .with_limit(InputResourceLimitId::MaxModelNestingDepth, DEPTH - 1)
+            .unwrap();
+        let error = check_presentation_construction(
+            &model,
+            &PresentationContext::None,
+            &below,
+            &OperationControl::new(),
+        )
+        .unwrap()
+        .unwrap_err();
+        assert_eq!(error.limit, "max_model_nesting_depth");
+        assert_eq!(error.actual, DEPTH);
+    }
 }
 
 #[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-class")))]

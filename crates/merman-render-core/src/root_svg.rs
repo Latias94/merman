@@ -871,6 +871,10 @@ impl RootedSvg {
         self.family
     }
 
+    pub const fn view_box(&self) -> Option<ViewBox> {
+        self.view_box
+    }
+
     /// Inserts a trusted fragment at the start of the existing root body under the same budget.
     /// The writer receives the original root ID and resolved viewport, and may only append text.
     pub fn prepend_body(

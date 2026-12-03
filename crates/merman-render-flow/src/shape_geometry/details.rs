@@ -290,6 +290,7 @@ impl WindowPaneGeometry {
 }
 
 pub(crate) struct TriangleGeometry {
+    pub(crate) width: f64,
     pub(crate) height: f64,
     pub(crate) points: [(f64, f64); 3],
 }
@@ -298,12 +299,20 @@ impl TriangleGeometry {
     pub(crate) fn new(label: Size, padding: f64, neo: bool, inverted: bool) -> Self {
         let width = label.width + if neo { 2.0 * padding } else { padding } + label.height;
         let height = if inverted { width.max(1.0) } else { width };
+        Self::from_dimensions(width, height, inverted)
+    }
+
+    pub(crate) fn from_dimensions(width: f64, height: f64, inverted: bool) -> Self {
         let points = if inverted {
             [(0.0, -height), (width, -height), (width / 2.0, 0.0)]
         } else {
             [(0.0, 0.0), (width, 0.0), (width / 2.0, -height)]
         };
-        Self { height, points }
+        Self {
+            width,
+            height,
+            points,
+        }
     }
 
     pub(crate) fn label_y(

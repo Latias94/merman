@@ -15,12 +15,12 @@ use merman_model::families::usecase::{UsecaseDiagramModel, UsecaseNodeKind};
 use merman_render_graph::usecase::{
     UsecaseLabelPlan, UsecaseMeasured, configured_usecase_spacing,
     layout::{edge as layout_edge, node as layout_node},
-    package_tab_geometry, package_tab_size,
+    package_tab_geometry, package_tab_size, usecase_diagram_padding,
 };
 use rustc_hash::FxHashMap;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::ops::ControlFlow::{Break, Continue};
+use std::ops::ControlFlow::Continue;
 
 const BOUNDARY_PADDING: f64 = 20.0;
 
@@ -28,7 +28,7 @@ const BOUNDARY_PADDING: f64 = 20.0;
 pub(super) struct UsecaseCanonicalLayout {
     pub(super) titles: HashMap<String, (LayoutLabel, bool)>,
     pub(super) boundary_order: Vec<(usize, usize)>,
-    pub(super) panel_captions: Vec<bool>,
+    pub(super) panel_captions: Vec<Option<usize>>,
 }
 
 fn dimensions(label: &UsecaseLabelPlan) -> (f64, f64) {
@@ -68,6 +68,7 @@ fn boundary_paint_order(
     for (index, group) in groups.iter().enumerate() {
         work.charge_adapter(0)?;
         if let Some(parent) = group.parent {
+            work.try_reserve_vec(&mut children[parent as usize], 1)?;
             children[parent as usize].push((index, plan_indices[index]));
         } else {
             order.push((index, plan_indices[index]));
@@ -85,8 +86,9 @@ fn boundary_paint_order(
 fn panel_captions(
     groups: &[SolvedGroup],
     edges: &[SolvedEdge],
+    boundary_order: &[(usize, usize)],
     work: &mut OperationLayoutWorkControl,
-) -> Result<Vec<bool>> {
+) -> Result<Vec<Option<usize>>> {
     if groups.is_empty() {
         return Ok(Vec::new());
     }
@@ -95,29 +97,31 @@ fn panel_captions(
         return Ok(Vec::new());
     }
     work.charge_adapter(work.checked_add(groups.len(), edges.len())?)?;
+    let mut panels = work.try_vec_with_capacity(groups.len())?;
+    for (paint_index, &(group, _)) in boundary_order.iter().enumerate() {
+        work.charge_adapter(0)?;
+        let rect = groups[group].rect;
+        panels.push((
+            Rect::new(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height),
+            paint_index,
+        ));
+    }
     let panels = Bvh::build_controlled(
-        groups
-            .iter()
-            .map(|group| {
-                let rect = group.rect;
-                Rect::new(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height)
-            })
-            .collect(),
-        |panel| ShoalBounds {
+        panels,
+        |(panel, _)| ShoalBounds {
             x: [panel.x0, panel.x1],
             y: [panel.y0, panel.y1],
         },
         work,
     )
     .map_err(|error| work.map_shoal_error(error))?;
-    edges
-        .iter()
-        .map(|edge| {
-            let Some(label) = &edge.label else {
-                return Ok(false);
-            };
+    let mut captions = work.try_vec_with_capacity(edges.len())?;
+    for edge in edges {
+        work.charge_adapter(0)?;
+        let mut panel = None;
+        if let Some(label) = &edge.label {
             let ink = Rect::from_center_size((label.x, label.y), (label.width, label.height));
-            let found = panels.visit(|entry| -> Result<_> {
+            let _ = panels.visit(|entry| -> Result<_> {
                 work.charge_adapter(1)?;
                 Ok(match entry {
                     BvhEntry::Node(bounds) => {
@@ -125,13 +129,21 @@ fn panel_captions(
                         let [top, bottom] = bounds.y;
                         Continue(Rect::new(left, top, right, bottom).intersect(ink).area() > 0.0)
                     }
-                    BvhEntry::Item(bounds) if bounds.intersect(ink).area() > 0.0 => Break(()),
-                    BvhEntry::Item(_) => Continue(true),
+                    BvhEntry::Item((bounds, paint_index)) => {
+                        if bounds.intersect(ink).area() > 0.0 {
+                            let priority = (bounds.contains(ink.center()), *paint_index);
+                            if panel.is_none_or(|current| priority > current) {
+                                panel = Some(priority);
+                            }
+                        }
+                        Continue(true)
+                    }
                 })
             })?;
-            Ok(found.is_break())
-        })
-        .collect()
+        }
+        captions.push(panel.map(|(_, paint_index)| paint_index));
+    }
+    Ok(captions)
 }
 
 pub(super) fn layout(
@@ -186,6 +198,12 @@ pub(super) fn layout(
     }
     let mut profiles = work.try_vec_with_capacity(plans.len())?;
     let mut node_ids = work.try_vec_with_capacity(plans.len())?;
+    let fit_width = execution.is_some_and(|e| e.adaptation == crate::LayoutAdaptation::FitWidth);
+    let mut node_outsets = if fit_width {
+        work.try_vec_with_capacity(plans.len())?
+    } else {
+        Vec::new()
+    };
     let mut boundary_plans = work.try_vec_with_capacity(model.boundaries.len())?;
     let index = |len: usize, work: &OperationLayoutWorkControl| {
         u32::try_from(len).map_err(|_| Error::from(work.record_arithmetic_overflow()))
@@ -270,6 +288,9 @@ pub(super) fn layout(
             });
             node_ids.push(plan.id.as_str());
             profiles.push(profile);
+            if fit_width {
+                node_outsets.push([plan.stroke_outset(); 2]);
+            }
             node
         };
         endpoints.insert(plan.id.as_str(), endpoint);
@@ -311,8 +332,10 @@ pub(super) fn layout(
         }
     }
     work.charge_adapter(edge_plans.len())?;
+    let mut edge_shaft_widths = work.try_vec_with_capacity(edge_plans.len())?;
     for plan in edge_plans {
         work.charge_adapter(0)?;
+        edge_shaft_widths.push(plan.stroke_width());
         let marker = |start| {
             measured
                 .marker_for_edge(plan, start)
@@ -336,14 +359,18 @@ pub(super) fn layout(
         boundary_plans.iter().map(|&index| plans[index].id.as_str()),
         execution,
         placement::Constraints {
+            edge_shaft_widths: &edge_shaft_widths,
             allow_turn: true,
             flush_top_left_titles: true,
+            viewport_x_outset: usecase_diagram_padding(config)
+                + execution.map_or(0.0, LayoutExecution::canvas_padding),
+            fit_width_node_outsets: &node_outsets,
             ..Default::default()
         },
         work,
     )?;
     let boundary_order = boundary_paint_order(&solved.groups, &boundary_plans, work)?;
-    let panel_captions = panel_captions(&solved.groups, &solved.edges, work)?;
+    let panel_captions = panel_captions(&solved.groups, &solved.edges, &boundary_order, work)?;
     work.charge_adapter(work.checked_add(plans.len(), edge_plans.len())?)?;
     let mut nodes = work.try_vec_with_capacity(plans.len())?;
     let mut titles = work.try_hash_map(solved.groups.len())?;

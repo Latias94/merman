@@ -1155,6 +1155,7 @@ impl GridEnv<'_> {
                 let mut title_band = [0.0; 2];
                 let mut loop_stack = 0.0;
                 let mut single_loop_overflow = false;
+                let mut loop_count = 0;
                 if let Some(title) = group.title {
                     title_band[usize::from(!is_top_title(group.title_position))] =
                         self.metrics.title_inset() + title.height;
@@ -1166,10 +1167,12 @@ impl GridEnv<'_> {
                         if 2.0 * half > frame_height {
                             single_loop_overflow = true;
                         }
+                        loop_count += 1;
                         loop_stack += caption.height + clearance;
                     }
                 }
-                let stack_loops = single_loop_overflow || loop_stack > frame_height;
+                let stack_loops =
+                    single_loop_overflow || loop_stack > frame_height || loop_count > 1;
                 for caption in &scope.caption_edges {
                     work.visit(1)?;
                     let half = caption.height / 2.0 + clearance;
@@ -1376,8 +1379,7 @@ impl GridEnv<'_> {
     fn measure(
         &self,
         junctions: &[bool],
-        fits: &[Option<ScopeFit>],
-        root_width: Option<f64>,
+        fit: Option<FitRequest<'_>>,
         compact: bool,
         work: &mut Work<'_>,
     ) -> LayoutResult<PlacedGrid> {
@@ -1394,12 +1396,13 @@ impl GridEnv<'_> {
             occupied: Occupied::default(),
         };
         let mut folded_rows = if compact && !junctions.is_empty() {
-            work.charge(fits.len())?;
-            filled(fits.len(), false)?
+            let count = fit.map_or(0, |fit| fit.scopes.len());
+            work.charge(count)?;
+            filled(count, false)?
         } else {
             Vec::new()
         };
-        let mut group_column_widths = if root_width.is_some() {
+        let mut group_column_widths = if fit.is_some() {
             work.charge(h.root())?;
             filled(h.root(), 0.0_f64)?
         } else {
@@ -1414,56 +1417,37 @@ impl GridEnv<'_> {
             if reflowed {
                 continue;
             }
-            let fit = fits.get(scope).copied().flatten();
-            let mut local_column_width = 0.0_f64;
-            let limit = if let Some(root_width) = root_width {
-                for &item in &local.items {
-                    work.visit(1)?;
-                    let width = self.graph.nodes.get(item).map_or_else(
-                        || group_column_widths[item - h.node_count],
-                        |node| node.size.width,
-                    );
-                    local_column_width = local_column_width.max(width);
-                }
-                fit.map(|f| f.width)
-                    .or_else(|| (scope == h.root()).then_some(root_width))
-                    .map(|width| column_limit(width, local_column_width, gap))
+            let measured_width = if fit.is_some() {
+                self.local_column_width(local, &group_column_widths, work)?
             } else {
-                None
+                0.0
             };
-            let fold = fit.map_or(Fold::None, |f| f.fold);
+            let limit = fit
+                .and_then(|fit| fit.width(scope, h.root()))
+                .map(|width| column_limit(width, measured_width, gap));
+            let fold = fit
+                .and_then(|fit| fit.scopes[scope])
+                .map_or(Fold::None, |f| f.fold);
             if let Some(folded) = folded_rows.get_mut(scope) {
                 *folded = fold == Fold::Rows;
             }
             match placement.scope(scope, limit, fold, work) {
                 Err(align::CONFLICT | align::NO_PACKING) if h.root() != 0 => {
-                    let columns = if let Some(width) = root_width {
-                        work.visit(self.graph.nodes.len())?;
-                        let widest = self
-                            .graph
-                            .nodes
-                            .iter()
-                            .map(|node| node.size.width)
-                            .fold(0.0, f64::max);
-                        Some(column_limit(width, widest, gap))
-                    } else {
-                        None
-                    };
-                    placement.blocks = align::reflow(h, columns, work)?;
+                    let limits = fit
+                        .map(|fit| self.reflow_limits(fit, work))
+                        .transpose()?
+                        .unwrap_or_default();
+                    placement.blocks = align::reflow(h, &limits, work)?;
                     work.visit(folded_rows.len())?;
                     folded_rows.fill(false);
                     reflowed = true;
+                    continue;
                 }
                 result => result?,
             }
             if let Some(column_width) = group_column_widths.get_mut(scope) {
-                let group = &self.graph.groups[scope];
-                let span = placement.blocks[h.node_count + scope].size[0] as f64;
-                let pad = architecture_group_padding(group, local, self.metrics);
-                let padded = local_column_width + pad.left / span + pad.right / span;
-                let minimum =
-                    self.group_width_minimum(group, local) / span - gap * (1.0 - 1.0 / span);
-                *column_width = padded.max(minimum);
+                let span = placement.blocks[h.node_count + scope].size[0];
+                *column_width = self.group_column_width(scope, span, measured_width);
             }
         }
         let [col_captions, row_captions] = placement.caption_gaps(self, compact, work)?;
@@ -1511,6 +1495,82 @@ impl GridEnv<'_> {
             folded_rows,
             compact,
         })
+    }
+
+    fn local_column_width(
+        &self,
+        scope: &Scope,
+        group_widths: &[f64],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<f64> {
+        let mut widest = 0.0_f64;
+        for &item in &scope.items {
+            work.visit(1)?;
+            widest = widest.max(self.item_column_width(item, group_widths));
+        }
+        Ok(widest)
+    }
+
+    fn item_column_width(&self, item: usize, group_widths: &[f64]) -> f64 {
+        self.graph.nodes.get(item).map_or_else(
+            || group_widths[item - self.hierarchy.node_count],
+            |node| node.size.width,
+        )
+    }
+
+    fn group_column_width(&self, scope: usize, span: i64, content: f64) -> f64 {
+        let span = span as f64;
+        let group = &self.graph.groups[scope];
+        let local = &self.hierarchy.scopes[scope];
+        let pad = architecture_group_padding(group, local, self.metrics);
+        let padded = content + pad.left / span + pad.right / span;
+        let minimum =
+            self.group_width_minimum(group, local) / span - self.gap_on(0) * (1.0 - 1.0 / span);
+        padded.max(minimum)
+    }
+
+    fn reflow_limits(
+        &self,
+        fit: FitRequest<'_>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Vec<Option<i64>>> {
+        let h = self.hierarchy;
+        work.charge(
+            h.root()
+                .checked_add(h.scopes.len())
+                .ok_or(WorkError::ArithmeticOverflow)?,
+        )?;
+        let mut group_widths = filled(h.root(), 0.0)?;
+        let mut limits = filled(h.scopes.len(), None)?;
+        let gap = self.gap_on(0);
+        for &scope in h.order.iter().rev() {
+            work.visit(1)?;
+            let local = &h.scopes[scope];
+            let width = if scope == h.root() {
+                // Root peers can occupy different rows. A wide sibling cannot set
+                // the pitch for every column of the aligned child scopes. Measure
+                // the actual width after reflowing the peers.
+                work.visit(local.items.len())?;
+                local
+                    .items
+                    .iter()
+                    .map(|&item| self.item_column_width(item, &group_widths))
+                    .reduce(f64::min)
+                    .unwrap_or_default()
+            } else {
+                self.local_column_width(local, &group_widths, work)?
+            };
+            if let Some(budget) = fit.width(scope, h.root()) {
+                limits[scope] = Some(column_limit(budget, width, gap));
+            }
+            if scope != h.root() {
+                // Independent placement can fail before measuring a sibling. Use the
+                // corresponding span from the last complete placement in that case.
+                let span = fit.basis[h.node_count + scope].size[0];
+                group_widths[scope] = self.group_column_width(scope, span, width);
+            }
+        }
+        Ok(limits)
     }
 
     fn fit_scopes(
@@ -1590,6 +1650,21 @@ struct ScopeFit {
     fold: Fold,
 }
 
+#[derive(Clone, Copy)]
+struct FitRequest<'a> {
+    scopes: &'a [Option<ScopeFit>],
+    root_width: f64,
+    basis: &'a [Block],
+}
+
+impl FitRequest<'_> {
+    fn width(self, scope: usize, root: usize) -> Option<f64> {
+        self.scopes[scope]
+            .map(|fit| fit.width)
+            .or_else(|| (scope == root).then_some(self.root_width))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn fit(
     graph: &Graph,
@@ -1602,9 +1677,6 @@ pub(super) fn fit(
     draw: impl Fn(&mut PlacedGrid, &mut Work<'_>) -> LayoutResult<GroupPortLayout>,
     work: &mut Work<'_>,
 ) -> LayoutResult<GroupPortLayout> {
-    if matches!(options.width_policy, WidthPolicy::FitWidth { .. }) {
-        validate::width_outsets(graph, work)?;
-    }
     let env = GridEnv {
         graph,
         hierarchy,
@@ -1633,7 +1705,7 @@ pub(super) fn fit(
             work,
         );
     }
-    let mut original = match env.measure(&junctions, &[], None, false, work) {
+    let mut original = match env.measure(&junctions, None, false, work) {
         Err(align::CONFLICT) => {
             return Err(LayoutError::InvalidInput(
                 "conflicting Architecture grid alignments",
@@ -1641,7 +1713,8 @@ pub(super) fn fit(
         }
         result => result?,
     };
-    let WidthPolicy::FitWidth { max_width, .. } = options.width_policy else {
+    let WidthPolicy::FitWidth(crate::FitWidthOptions { max_width, .. }) = options.width_policy
+    else {
         return draw(&mut original, work);
     };
     let try_draw = |placed: &mut PlacedGrid,
@@ -1708,7 +1781,7 @@ pub(super) fn fit(
         None
     };
     let mut best = None;
-    let compact_basis = match env.measure(&junctions, &[], None, true, work) {
+    let compact_basis = match env.measure(&junctions, None, true, work) {
         Ok(mut compact) => {
             if compact.xs.span < best_width
                 && let Ok(drawing) = try_draw(&mut compact, work)?
@@ -1723,34 +1796,32 @@ pub(super) fn fit(
                     best = Some(drawing);
                 }
             }
-            Some(compact.xs)
+            Some(compact)
         }
         Err(LayoutError::Unroutable(_)) => None,
         Err(error) => return Err(error),
     };
     let mut prev_rows_fits: Option<Vec<Option<ScopeFit>>> = None;
-    let mut rows_basis: Option<Tracks> = None;
+    let mut rows_basis: Option<PlacedGrid> = None;
     for (fold, compact) in [(Fold::Groups, false), (Fold::Rows, true)]
         .into_iter()
         .take(if allow_folds { 2 } else { 0 })
     {
-        let basis = compact_basis.as_ref().unwrap_or(&original.xs);
-        let available = env.fit_scopes(basis, content_limit, fold, work)?;
-        if available.is_none() {
+        let basis = compact_basis.as_ref().unwrap_or(&original);
+        let Some(available) = env.fit_scopes(&basis.xs, content_limit, fold, work)? else {
             continue;
-        }
-        let mut candidate = match env.measure(
-            &junctions,
-            available.as_deref().unwrap_or_default(),
-            Some(content_limit),
-            compact,
-            work,
-        ) {
+        };
+        let fit = FitRequest {
+            scopes: &available,
+            root_width: content_limit,
+            basis: &basis.blocks,
+        };
+        let mut candidate = match env.measure(&junctions, Some(fit), compact, work) {
             Ok(cand) if cand.xs.span < best_width => cand,
             Ok(cand) => {
                 if compact {
-                    prev_rows_fits = available;
-                    rows_basis = Some(cand.xs);
+                    prev_rows_fits = Some(available);
+                    rows_basis = Some(cand);
                 }
                 continue;
             }
@@ -1758,7 +1829,7 @@ pub(super) fn fit(
             Err(error) => return Err(error),
         };
         if compact {
-            prev_rows_fits = available;
+            prev_rows_fits = Some(available);
         }
         if let Ok(drawing) = try_draw(&mut candidate, work)? {
             let width = measure_width(&drawing, work)?;
@@ -1773,7 +1844,7 @@ pub(super) fn fit(
             }
         }
         if compact {
-            rows_basis = Some(candidate.xs);
+            rows_basis = Some(candidate);
         }
     }
     // Compact fan caption gaps and tightened content_limit after routed overhang can push
@@ -1785,7 +1856,8 @@ pub(super) fn fit(
         let Some(basis) = rows_basis.take() else {
             break;
         };
-        let Some(mut available) = env.fit_scopes(&basis, content_limit, Fold::Rows, work)? else {
+        let Some(mut available) = env.fit_scopes(&basis.xs, content_limit, Fold::Rows, work)?
+        else {
             break;
         };
         let mut added = prev_rows_fits.is_none();
@@ -1812,12 +1884,16 @@ pub(super) fn fit(
         if !added {
             break;
         }
-        let mut candidate =
-            match env.measure(&junctions, &available, Some(content_limit), true, work) {
-                Ok(candidate) => candidate,
-                Err(LayoutError::Unroutable(_)) => break,
-                Err(error) => return Err(error),
-            };
+        let fit = FitRequest {
+            scopes: &available,
+            root_width: content_limit,
+            basis: &basis.blocks,
+        };
+        let mut candidate = match env.measure(&junctions, Some(fit), true, work) {
+            Ok(candidate) => candidate,
+            Err(LayoutError::Unroutable(_)) => break,
+            Err(error) => return Err(error),
+        };
         if candidate.xs.span < best_width
             && let Ok(drawing) = try_draw(&mut candidate, work)?
         {
@@ -1833,7 +1909,7 @@ pub(super) fn fit(
             }
         }
         prev_rows_fits = Some(available);
-        rows_basis = Some(candidate.xs);
+        rows_basis = Some(candidate);
     }
     match (best, original_result) {
         (Some(drawing), None) if original.xs.span < best_width => {
@@ -1867,8 +1943,11 @@ pub(super) fn materialize(
         options,
     };
     let mut drawing = LayoutOutput {
-        direction: graph.direction,
-        node_ranks: std::mem::take(&mut placed.node_ranks),
+        geometry: crate::LayoutGeometry {
+            direction: graph.direction,
+            node_ranks: std::mem::take(&mut placed.node_ranks),
+            ..Default::default()
+        },
         ..Default::default()
     };
     if placed.blocks.is_empty() {
@@ -1899,9 +1978,15 @@ pub(super) fn materialize(
         if item < hierarchy.node_count {
             drawing.nodes.push(rect);
         } else {
-            let group = &graph.groups[item - hierarchy.node_count];
+            let id = item - hierarchy.node_count;
+            let group = &graph.groups[id];
             drawing.groups.push(GroupGeometry {
                 parent: group.parent,
+                effective_padding: architecture_group_padding(
+                    group,
+                    &hierarchy.scopes[id],
+                    metrics,
+                ),
                 rect,
                 title_center: group_title_center(group, rect, metrics.title_inset(), true),
                 title_struck: false,

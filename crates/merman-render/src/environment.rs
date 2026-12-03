@@ -212,7 +212,8 @@ impl RenderEnvironment {
     ///
     /// This environment and its clones share one idle slot with at most 64 KiB of row storage.
     /// Keep an environment alive across operations to reuse it. Each operation still owns its
-    /// session and resource accounting, and preview frames keep their own storage.
+    /// session and resource accounting, and preview frames keep their own storage. Constrained
+    /// operations and operations with an equally low layout-work limit bypass this slot.
     #[cfg(feature = "layout-shoal")]
     pub fn with_shoal_scratch_reuse(mut self) -> Self {
         self.shoal_scratch.get_or_insert_with(Arc::default);
@@ -534,7 +535,16 @@ impl RenderSession {
         reason = "Only the shared layered Shoal solver reads the session pool."
     )]
     pub(crate) fn shoal_scratch(&self) -> Option<Arc<ShoalScratchPool>> {
-        self.shoal_scratch.upgrade()
+        if self.allows_shoal_scratch_retention() {
+            self.shoal_scratch.upgrade()
+        } else {
+            None
+        }
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    pub(crate) fn allows_shoal_scratch_retention(&self) -> bool {
+        shoal_scratch::allows_retention(self.resource_policy())
     }
 
     /// Checks the operation-owned control at an SVG/render phase boundary.

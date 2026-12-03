@@ -1,8 +1,8 @@
 use super::super::{ArchitectureCanonicalEdge, ArchitectureCanonicalSvg};
 use super::{
     ArchitectureArrowGeometry, ArchitectureArrowPoints, ArchitectureArrowTransform,
-    ArchitectureCaptionPlate, ArchitectureEdgeLabelPlan, EdgeArrows, SvgDiagramId, SvgOutput,
-    bounds_from_rect, fmt, write_architecture_edge_id_attr,
+    ArchitectureCaptionPlate, ArchitectureEdgeLabelPlan, ArchitectureEdgeSvgId, EdgeArrows,
+    SvgDiagramId, SvgOutput, bounds_from_rect, fmt,
 };
 use crate::architecture::ArchitectureDiagramLayout;
 use crate::architecture::metrics::ARCHITECTURE_SHOAL_CAPTION_PADDING;
@@ -59,8 +59,7 @@ impl<'a> Shaft<'a> {
     pub(super) fn write(
         &self,
         out: &mut impl SvgOutput,
-        diagram_id: SvgDiagramId<'_>,
-        ordinal: usize,
+        id: ArchitectureEdgeSvgId<'_>,
         points_json: &mut Vec<u8>,
         points_base64: &mut String,
         clip_id: Option<&str>,
@@ -77,14 +76,7 @@ impl<'a> Shaft<'a> {
         out.push_str(r#"<path d=""#);
         escape_attr_into(out, &self.painted.path.d);
         out.push_str(r#"" class="edge" id=""#);
-        write_architecture_edge_id_attr(
-            out,
-            diagram_id,
-            "L",
-            &self.edge.from,
-            &self.edge.to,
-            ordinal,
-        );
+        id.write(out);
         out.push('"');
         super::super::write_geometry_attrs(out, "edge", &self.edge.id);
         for (side, id) in ["source", "target"].into_iter().zip(self.endpoints) {

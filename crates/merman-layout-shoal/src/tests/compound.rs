@@ -1,4 +1,4 @@
-use merman_layout_shoal::{
+use crate::{
     Direction, EdgeSpec, Endpoint, Graph, GroupId, GroupSpec, Insets, LayoutScratch, MarkerMetrics,
     NodeId, NodeSpec, Options, OrderHint, Point, PortSideHint, RankConstraint, Rect, RoutePoint,
     Side, Size, TitlePosition, WidthPolicy, WorkControl, WorkError, layout,
@@ -258,14 +258,14 @@ fn mixed_direction_crossings_share_ordered_border_knots_and_clear_siblings() {
                     .all(|pair| pair[0].point < pair[1].point)
             );
             for stitch in declared {
-                let point = knots[stitch.point];
+                let point = knots[stitch.point as usize];
                 let group = drawing.groups[stitch.group.0 as usize].rect;
                 assert!(on_border(&point, group));
                 let gap = match stitch.side {
-                    merman_layout_shoal::Side::Top => point.y - group.y,
-                    merman_layout_shoal::Side::Bottom => point.y - (group.y + group.height),
-                    merman_layout_shoal::Side::Left => point.x - group.x,
-                    merman_layout_shoal::Side::Right => point.x - (group.x + group.width),
+                    crate::Side::Top => point.y - group.y,
+                    crate::Side::Bottom => point.y - (group.y + group.height),
+                    crate::Side::Left => point.x - group.x,
+                    crate::Side::Right => point.x - (group.x + group.width),
                 };
                 assert!(gap.abs() <= EPS);
             }
@@ -422,12 +422,13 @@ fn beside_title_zero_shoulder_capacity_widens_or_reserves_header_and_flags_fixed
     // Tight FitWidth: container cannot widen past `max_width`, so `solve_shell` reserves header
     // room instead of panicking or overflowing.
     let mut fitted = natural;
-    fitted.width_policy = WidthPolicy::FitWidth {
+    fitted.width_policy = WidthPolicy::FitWidth(crate::FitWidthOptions {
         max_width: 190.0,
         allow_turn: false,
         turn_breakpoint: 0.0,
         fold_wide_ranks: false,
-    };
+        ..crate::FitWidthOptions::new(190.0)
+    });
     let compact = layout(&graph, &fitted).unwrap();
     let compact_title = label(
         compact.groups[0].title_center.unwrap(),
@@ -631,7 +632,7 @@ fn p09b_six_cluster_compound_projects_flow_ports_cleanly_with_low_crossings() {
     );
     for stitch in &first.border_stitches {
         let pts = &first.edges[stitch.edge.0 as usize].points;
-        let p = pts[stitch.point];
+        let p = pts[stitch.point as usize];
         let rect = first.groups[stitch.group.0 as usize].rect;
         assert!(
             on_border(&p, rect),
@@ -641,7 +642,7 @@ fn p09b_six_cluster_compound_projects_flow_ports_cleanly_with_low_crossings() {
         );
         // Flow-face stitches must meet the group border cleanly along the flow axis.
         if matches!(stitch.side, Side::Top | Side::Bottom) && stitch.point > 0 {
-            let prev = pts[stitch.point - 1];
+            let prev = pts[stitch.point as usize - 1];
             assert!(
                 (prev.x - p.x).abs() <= EPS || (prev.y - p.y).abs() <= EPS,
                 "non-axis-aligned segment into border stitch {:?}",
@@ -652,12 +653,13 @@ fn p09b_six_cluster_compound_projects_flow_ports_cleanly_with_low_crossings() {
 
     // FitWidth 520 must stay narrower than Natural and keep routed crossings <= 25.
     let mut fitted = options;
-    fitted.width_policy = WidthPolicy::FitWidth {
+    fitted.width_policy = WidthPolicy::FitWidth(crate::FitWidthOptions {
         max_width: 520.0,
         allow_turn: false,
         turn_breakpoint: 0.0,
         fold_wide_ranks: true,
-    };
+        ..crate::FitWidthOptions::new(520.0)
+    });
     let fit_out = layout(&graph, &fitted).unwrap();
     assert_eq!(fit_out.edges.len(), graph.edges.len());
     assert!(
@@ -750,14 +752,14 @@ fn p09b_measured_fit_width_520_stays_narrow_low_crossing_and_within_budget() {
     }
 
     struct CappedMeter {
-        used: usize,
-        limit: usize,
+        used: u64,
+        limit: u64,
     }
     impl WorkControl for CappedMeter {
         fn check(&mut self) -> Result<(), WorkError> {
             Ok(())
         }
-        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, units: u64) -> Result<(), WorkError> {
             self.used = self.used.saturating_add(units);
             if self.used > self.limit {
                 Err(WorkError::Interrupted)
@@ -773,12 +775,13 @@ fn p09b_measured_fit_width_520_stays_narrow_low_crossing_and_within_budget() {
     let natural = layout(&graph, &natural_opts).unwrap();
 
     let mut fitted = natural_opts;
-    fitted.width_policy = WidthPolicy::FitWidth {
+    fitted.width_policy = WidthPolicy::FitWidth(crate::FitWidthOptions {
         max_width: 520.0,
         allow_turn: false,
         turn_breakpoint: 0.0,
         fold_wide_ranks: true,
-    };
+        ..crate::FitWidthOptions::new(520.0)
+    });
     let mut full_meter = CappedMeter {
         used: 0,
         limit: 115_000,
@@ -895,7 +898,7 @@ fn s104_four_deep_nested_clusters_with_group_endpoints_avoid_top_rank_crossings(
             "TopAuto/Curved/Nat",
             TitlePosition::TopAuto,
             false,
-            merman_layout_shoal::RoutingStyle::Curved,
+            crate::RoutingStyle::Curved,
             None,
             1,
         ),
@@ -903,7 +906,7 @@ fn s104_four_deep_nested_clusters_with_group_endpoints_avoid_top_rank_crossings(
             "TopAuto/Curved/Fit640",
             TitlePosition::TopAuto,
             false,
-            merman_layout_shoal::RoutingStyle::Curved,
+            crate::RoutingStyle::Curved,
             Some(640.0),
             1,
         ),
@@ -911,7 +914,7 @@ fn s104_four_deep_nested_clusters_with_group_endpoints_avoid_top_rank_crossings(
             "TopAuto/Ortho/Nat",
             TitlePosition::TopAuto,
             false,
-            merman_layout_shoal::RoutingStyle::Orthogonal,
+            crate::RoutingStyle::Orthogonal,
             None,
             1,
         ),
@@ -919,7 +922,7 @@ fn s104_four_deep_nested_clusters_with_group_endpoints_avoid_top_rank_crossings(
             "TopLeft/Curved/Nat",
             TitlePosition::TopLeft,
             false,
-            merman_layout_shoal::RoutingStyle::Curved,
+            crate::RoutingStyle::Curved,
             None,
             1,
         ),
@@ -927,7 +930,7 @@ fn s104_four_deep_nested_clusters_with_group_endpoints_avoid_top_rank_crossings(
             "TopRight/Curved/Nat",
             TitlePosition::TopRight,
             false,
-            merman_layout_shoal::RoutingStyle::Curved,
+            crate::RoutingStyle::Curved,
             None,
             1,
         ),
@@ -935,7 +938,7 @@ fn s104_four_deep_nested_clusters_with_group_endpoints_avoid_top_rank_crossings(
             "TopCenter/Curved/Nat",
             TitlePosition::TopCenter,
             false,
-            merman_layout_shoal::RoutingStyle::Curved,
+            crate::RoutingStyle::Curved,
             None,
             0,
         ),
@@ -943,7 +946,7 @@ fn s104_four_deep_nested_clusters_with_group_endpoints_avoid_top_rank_crossings(
             "TopCenter+adapt/Curved/Nat",
             TitlePosition::TopCenter,
             true,
-            merman_layout_shoal::RoutingStyle::Curved,
+            crate::RoutingStyle::Curved,
             None,
             1,
         ),
@@ -954,12 +957,13 @@ fn s104_four_deep_nested_clusters_with_group_endpoints_avoid_top_rank_crossings(
         options.group_policy.adaptive_centered_titles = adapt_center;
         options.routing = routing;
         options.width_policy = match fit_w {
-            Some(max_width) => WidthPolicy::FitWidth {
+            Some(max_width) => WidthPolicy::FitWidth(crate::FitWidthOptions {
                 max_width,
                 allow_turn: false,
                 turn_breakpoint: 0.0,
                 fold_wide_ranks: true,
-            },
+                ..crate::FitWidthOptions::new(max_width)
+            }),
             None => WidthPolicy::Natural,
         };
         let out = layout(&graph, &options).unwrap();
@@ -980,7 +984,7 @@ fn s104_four_deep_nested_clusters_with_group_endpoints_avoid_top_rank_crossings(
                     s.edge.0 as usize == edge_idx && s.group == GroupId(0) && s.side == Side::Top
                 })
                 .expect("top client edge must stitch L1 top border");
-            let stitch_x = out.edges[edge_idx].points[stitch.point].x;
+            let stitch_x = out.edges[edge_idx].points[stitch.point as usize].x;
             pairs.push((out.nodes[node_idx].center().x, stitch_x));
         }
         pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1084,7 +1088,7 @@ fn port_turn_hints_uncrosses_opposite_direction_facing_groups() {
 
 #[test]
 fn nested_mixed_direction_clusters_keep_parallel_handoffs_uncrossed() {
-    use merman_layout_shoal::MarkerMetrics;
+    use crate::MarkerMetrics;
 
     let mut graph = Graph::default();
     graph.direction = Direction::Down;

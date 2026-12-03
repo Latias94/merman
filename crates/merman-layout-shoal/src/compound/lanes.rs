@@ -5,6 +5,7 @@ mod bypass;
 mod compact;
 mod route;
 mod scene;
+pub(super) use scene::marker_envelope;
 #[cfg(test)]
 mod tests;
 
@@ -21,10 +22,25 @@ use crate::flat::{
 };
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
-    Axis, Direction, Graph, GroupSpec, LayoutError, LayoutOutput, Options, Point, PortSideHint,
-    Rect, Side, Size, WidthPolicy,
+    Axis, Direction, Graph, GroupId, GroupSpec, LayoutError, LayoutOutput, NodeId, Options, Point,
+    PortSideHint, Rect, Side, Size, WidthPolicy,
 };
 use std::cmp::{Ordering, Reverse};
+
+pub(super) fn interior_curve_shell(
+    graph: &Graph,
+    membership: &LaneMembership,
+    [source, target]: [NodeId; 2],
+) -> Option<GroupId> {
+    let shell = graph.lane_order[membership.item(graph, source.into())];
+    let [a, b] = [source, target].map(|id| &graph.nodes[id.0 as usize]);
+    (source != target
+        && a.parent == Some(shell)
+        && b.parent == Some(shell)
+        && !a.solver.group_proxy
+        && !b.solver.group_proxy)
+        .then_some(shell)
+}
 
 pub(super) struct PendingLanes {
     pub(super) width_floor: f64,
@@ -218,6 +234,7 @@ fn choose_sides(
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
     let gap = options.spacing.edge.max(1.0);
+    let mut faces = None;
     for wire in wires {
         work.visit(1)?;
         let runways = wire.spec.marker_runways();
@@ -240,6 +257,16 @@ fn choose_sides(
             // A lateral face may directly abut the intervening lane. Free shell
             // contacts can leave the bank directly from its untitled end wall.
             let side = named(hint).unwrap_or(if needs_apron { axes.finish } else { side });
+            let faces = match &mut faces {
+                Some(faces) => faces,
+                empty => {
+                    work.charge(shells.len())?;
+                    empty.insert(filled(shells.len(), [(0usize, 0.0_f64); 4])?)
+                }
+            };
+            let (count, width) = &mut faces[index][side as usize];
+            *count += 1;
+            *width = width.max(wire.spec.port_widths()[end]);
             if let PortSideHint::FixedOffset { offset, .. } = hint {
                 shells[index].keep_offset(side, offset)?;
             }
@@ -266,6 +293,18 @@ fn choose_sides(
                 side,
                 inward,
             };
+        }
+    }
+    if let Some(faces) = faces {
+        for (shell, faces) in shells.iter_mut().zip(faces) {
+            for (side, (count, width)) in SIDES.into_iter().zip(faces) {
+                work.visit(1)?;
+                if count > 1 {
+                    let inset = options.spacing.corner_clearance.max(width * 0.5);
+                    let pitch = BoundaryRoutes::port_pitch(width, &options.spacing);
+                    shell.keep_offset(side, finite(inset + (count - 1) as f64 * pitch * 0.5)?)?;
+                }
+            }
         }
     }
     Ok(())
@@ -392,12 +431,11 @@ fn shell_contacts(
             if slots.is_empty() {
                 continue;
             }
-            let inset = slots
-                .iter()
-                .fold(options.spacing.corner_clearance, |acc, s| {
-                    let sp = &wires[s.wire].spec;
-                    acc.max(sp.port_widths()[s.end] * 0.5)
-                });
+            let width = slots.iter().fold(0.0_f64, |acc, s| {
+                let sp = &wires[s.wire].spec;
+                acc.max(sp.port_widths()[s.end])
+            });
+            let inset = options.spacing.corner_clearance.max(width * 0.5);
             let center = cross(side, rect.center());
             let span = (across(
                 side,
@@ -408,13 +446,16 @@ fn shell_contacts(
             ) * 0.5
                 - inset)
                 .max(0.0);
-            fit_title::spread(
+            let minimum = BoundaryRoutes::port_pitch(width, &options.spacing);
+            if !fit_title::spread_with_minimum(
                 slots,
-                center - span,
-                center + span,
+                (center - span, center + span),
                 options.spacing.port_pitch,
+                minimum,
                 work,
-            )?;
+            )? {
+                return Err(LayoutError::Unroutable("lane face has no separated ports"));
+            }
             for s in slots {
                 wires[s.wire].contacts[s.end] = Some(Contact {
                     at: face(rect, side, s.at),
@@ -496,7 +537,6 @@ fn reserve_shell_leads(
                 continue;
             }
             let widths = wire.spec.port_widths();
-            let separate_ports = options.strict_lane_routing || wire.spec.shaft_width > 0.0;
             for (end, marker) in [wire.spec.start_marker, wire.spec.end_marker]
                 .into_iter()
                 .enumerate()
@@ -519,6 +559,10 @@ fn reserve_shell_leads(
                 }
                 if !fixed {
                     let term = wire.ends[end];
+                    let shell = matches!(term, End::Lane { .. });
+                    let separation =
+                        (shell || options.strict_lane_routing || wire.spec.shaft_width > 0.0)
+                            .then_some(&options.spacing);
                     let preferred = Some(public.side);
                     let opposite = Some(routes::opposite(public.side));
                     let sides = match term {
@@ -532,6 +576,7 @@ fn reserve_shell_leads(
                         }
                         _ => [preferred, None, None, None],
                     };
+                    let mut seated = false;
                     for side in sides.into_iter().flatten() {
                         let Some((rect, span)) =
                             movable_span(term, side, widths[end], nodes, shells, graph, options)
@@ -549,7 +594,7 @@ fn reserve_shell_leads(
                             id as u32,
                             (at, stem),
                             (&wire.spec, end),
-                            separate_ports,
+                            separation,
                             &mut blocked,
                             work,
                         )?;
@@ -570,7 +615,8 @@ fn reserve_shell_leads(
                                 at: face(rect, side, c),
                                 side: stem,
                             };
-                        } else if marker.length > 0.0
+                        } else if !shell
+                            && marker.length > 0.0
                             && marker.width > 0.0
                             && router.marker_clear(id as u32, (at, stem), marker, work)?
                         {
@@ -582,7 +628,13 @@ fn reserve_shell_leads(
                             at: contact.at,
                             side,
                         });
+                        seated = true;
                         break;
+                    }
+                    if shell && !seated {
+                        return Err(LayoutError::Unroutable(
+                            "lane face has no clear terminal lead",
+                        ));
                     }
                 }
                 router.reserve_lead(
@@ -899,7 +951,7 @@ fn finish_attempt(
             frame: Frame {
                 bounds: drawing.bounds,
                 items: Vec::new(),
-                item_ranks: drawing.node_ranks,
+                item_ranks: drawing.geometry.node_ranks,
                 title: None,
                 legs: Vec::new(),
                 ports: Vec::new(),
@@ -961,7 +1013,7 @@ fn finish_attempt(
         for r in w.label_rects().into_iter().flatten() {
             extent.include(r)?;
         }
-        let edge = w.route.take().expect("resolved lane route");
+        let mut edge = w.route.take().expect("resolved lane route");
         if required_exits
             && deferred[id]
             && !route::clears_closed_lanes(
@@ -969,6 +1021,14 @@ fn finish_attempt(
                 closed.excluding_endpoints(&w, lane_geometry.owners),
                 &lane_geometry.rects,
                 w.spec.shaft_width * 0.5,
+                std::array::from_fn(|end| {
+                    let marker = [w.spec.start_marker, w.spec.end_marker][end];
+                    let item = w.ends[end].node().map(|n| {
+                        let slot = n.0 as usize;
+                        (&graph.nodes[slot], drawing.nodes[slot])
+                    });
+                    scene::marker_fp(travel(&w, end), marker, item)
+                }),
                 work,
             )?
         {
@@ -989,12 +1049,14 @@ fn finish_attempt(
                 extent.include(routes::marker_rect(travel(&w, end), m))?;
             }
         }
+        // The proof is rebuilt from the settled lane geometry after FitWidth selection.
+        edge.corridor_clearance = 0.0;
         legs.push(edge);
     }
     let mut frame = Frame {
         bounds: drawing.bounds,
-        items: drawing.nodes,
-        item_ranks: drawing.node_ranks,
+        items: drawing.geometry.nodes,
+        item_ranks: drawing.geometry.node_ranks,
         title: None,
         legs,
         ports: Vec::new(),
@@ -1085,7 +1147,7 @@ impl LaneRun<'_> {
             .ctx
             .lane_order_cache
             .filter(|_| {
-                matches!(self.ctx.options.width_policy, WidthPolicy::FitWidth { .. })
+                matches!(self.ctx.options.width_policy, WidthPolicy::FitWidth(_))
                     && (!has_deferred || self.ctx.options.strict_lane_routing)
             })
             .and_then(|c| c.try_borrow_mut().ok());
@@ -1227,7 +1289,7 @@ impl LaneRun<'_> {
         let mut plain = filled(self.wires.len(), false)?;
         let mut margins = filled(self.shells.len(), [0.0_f64; 2])?;
         let mut converge_cache = OrderCache::default();
-        let fit_width = matches!(self.ctx.options.width_policy, WidthPolicy::FitWidth { .. });
+        let fit_width = matches!(self.ctx.options.width_policy, WidthPolicy::FitWidth(_));
         let retire_set = |attempt: &Attempt,
                           try_blocked: bool,
                           work: &mut Work<'_>|
@@ -1906,8 +1968,8 @@ pub(super) fn root(
         order
     };
     let mut rank_options = *ctx.options;
-    rank_options.capture_node_ranks |= rank_options.compact_ranks
-        || matches!(rank_options.width_policy, WidthPolicy::FitWidth { .. });
+    rank_options.capture_node_ranks |=
+        rank_options.compact_ranks || matches!(rank_options.width_policy, WidthPolicy::FitWidth(_));
 
     let mut required_exits = false;
     let deferred = if ctx.options.strict_lane_routing {
@@ -1947,7 +2009,10 @@ pub(super) fn root(
     };
     let custom = wires.iter().any(|w| !w.flat());
     let mut saved_openings = None;
-    if !custom && let WidthPolicy::FitWidth { max_width, .. } = ctx.options.width_policy {
+    if !custom
+        && let WidthPolicy::FitWidth(crate::FitWidthOptions { max_width, .. }) =
+            ctx.options.width_policy
+    {
         let mut raw_extent = Extent::new(step.drawing.bounds);
         for (&id, &(rect, title)) in ctx.graph.lane_order.iter().zip(&step.rects) {
             work.visit(1)?;

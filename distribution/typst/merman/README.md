@@ -501,7 +501,7 @@ Source fixtures cover API, options, themes, environments, context, errors, figur
 
 The builder verifies artifact-recipe provenance in its private build directory, stages only the runtime wrapper, WASM, examples, and legal materials, then snapshots and verifies their complete file shape and contents. It rechecks live source identity before atomically replacing the version directory. Build receipts are not published.
 
-The sole package profile, `publish`, includes SVG rendering, analysis, the complete Mermaid language catalog, and the Cytoscape, Dagre, and ELK layout engines. There are no alternate bridge-only or SVG-only profiles. ASCII, PNG, JPEG, and PDF operations are not compiled because this wrapper exposes none of them. Maintainer experiments use direct Cargo features without creating another package identity or release recipe.
+The sole package profile, `publish`, includes SVG rendering, analysis, the complete Mermaid language catalog, and the Cytoscape, Dagre, ELK, and Shoal layout engines. There are no alternate bridge-only or SVG-only profiles. ASCII, PNG, JPEG, and PDF operations are not compiled because this wrapper exposes none of them. Maintainer experiments use direct Cargo features without creating another package identity or release recipe.
 
 ## License
 

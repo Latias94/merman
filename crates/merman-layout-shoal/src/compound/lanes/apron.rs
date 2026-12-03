@@ -402,7 +402,7 @@ fn validate_gate(
     }
     let metric = [wire.spec.start_marker, wire.spec.end_marker][end];
     let Some(marker_fp) =
-        scene.marker_clearance((id, end), contact, metric, slots, rects[end], work)?
+        scene.marker_clearance((id, end), contact, metric, (slots, rects[end]), true, work)?
     else {
         return Ok(None);
     };
@@ -676,6 +676,7 @@ fn try_pair(
         foreign,
         &lanes.rects,
         wire.spec.shaft_width * 0.5,
+        [sg.marker_fp, tg.marker_fp],
         work,
     )? {
         return Ok(());

@@ -359,6 +359,14 @@ impl Centering {
     }
 }
 
+crate::scratch::retention_weights! {
+    PortRole => 1,
+    Pool => 24,
+    Interval => 16,
+    PendingFace => 48,
+    FacePort => 40,
+}
+
 impl SpinePorts {
     #[cfg(test)]
     pub(super) fn reserve_for_test(&mut self, slots: usize) {
@@ -943,7 +951,7 @@ pub(super) struct ParallelFan {
 
 #[derive(Default)]
 pub(super) struct ParallelPorts {
-    pub(super) direct: Vec<[f64; 2]>,
+    pub(super) direct: Vec<Option<[f64; 2]>>,
     pub(super) fans: Vec<[Option<ParallelFan>; 2]>,
 }
 
@@ -1222,7 +1230,13 @@ pub(super) fn balance_parallel_ports(
         }
         let usable = (ranges[0][1] - ranges[0][0]).min(ranges[1][1] - ranges[1][0]);
         let center = ranges.map(|[lo, hi]| lo.midpoint(hi));
-        let pitch = options.spacing.port_pitch.max(required).min(usable / steps);
+        // An all-direct bundle has no channel allocation to give it edge spacing.
+        let preferred_pitch = if previous.is_none() {
+            options.spacing.port_pitch.max(options.spacing.edge)
+        } else {
+            options.spacing.port_pitch
+        };
+        let pitch = preferred_pitch.max(required).min(usable / steps);
         let even = pitch > 0.0 && pitch >= required;
         let mut used = -usable * 0.5;
         let extra = if even {
@@ -1276,9 +1290,9 @@ pub(super) fn balance_parallel_ports(
             } else {
                 if result.direct.is_empty() {
                     work.charge(c.links.len())?;
-                    result.direct = filled(c.links.len(), [0.0; 2])?;
+                    result.direct = filled(c.links.len(), None)?;
                 }
-                result.direct[member.edge] = [source, target];
+                result.direct[member.edge] = Some([source, target]);
             }
         }
     }
@@ -2091,15 +2105,15 @@ mod tests {
     use crate::{NodeId, NoopWorkControl, RoutePoint, Size, WorkControl};
 
     struct Budget {
-        left: usize,
-        used: usize,
+        left: u64,
+        used: u64,
     }
 
     impl WorkControl for Budget {
         fn check(&mut self) -> Result<(), WorkError> {
             Ok(())
         }
-        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, units: u64) -> Result<(), WorkError> {
             self.left = self.left.checked_sub(units).ok_or(WorkError::Interrupted)?;
             self.used += units;
             Ok(())
@@ -2183,7 +2197,7 @@ mod tests {
         let edges = graph.edges.len();
         let sort = edges * (edges.ilog2() as usize + 1);
         let mut budget = Budget {
-            left: sort + 64 * TARGETS as usize,
+            left: sort as u64 + 64 * TARGETS as u64,
             used: 0,
         };
         let x = vec![0.0; vertices];
@@ -2296,7 +2310,7 @@ mod tests {
         let pair_step = |_: f64, _: f64| 12.0;
         let mut out = Vec::new();
         let mut full = Budget {
-            left: usize::MAX,
+            left: u64::MAX,
             used: 0,
         };
         {
@@ -2311,7 +2325,7 @@ mod tests {
         }
         // 28 binary-search iterations over 80 anchors must charge substantially more than O(group).
         assert!(
-            full.used >= 28 * (group.len() + anchors.len()),
+            full.used >= 28 * (group.len() + anchors.len()) as u64,
             "expected binary search metering >= {}, got {}",
             28 * (group.len() + anchors.len()),
             full.used
@@ -2430,7 +2444,7 @@ mod tests {
         let options = Options::default();
 
         let mut full_spread = Budget {
-            left: usize::MAX,
+            left: u64::MAX,
             used: 0,
         };
         let mut ports_full = ports.clone();
@@ -2448,7 +2462,7 @@ mod tests {
             .unwrap();
             work.finish().unwrap();
         }
-        let pair_checks = count * (count - 1) / 2;
+        let pair_checks = count as u64 * (count as u64 - 1) / 2;
         assert!(
             full_spread.used >= pair_checks,
             "expected quadratic pair scan metering >= {pair_checks}, got {}",

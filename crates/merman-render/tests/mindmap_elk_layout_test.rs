@@ -1,3 +1,5 @@
+#![cfg(feature = "diagram-mindmap")]
+
 use base64::Engine as _;
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::LayoutOptions;

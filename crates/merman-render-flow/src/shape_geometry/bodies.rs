@@ -340,7 +340,11 @@ pub(super) fn prepare(
         }
         Triangle | ManualFile => {
             let inverted = input.shape == ManualFile;
-            let triangle = TriangleGeometry::new(label, padding, neo, inverted);
+            let triangle = if input.canonical {
+                TriangleGeometry::from_dimensions(width, height, inverted)
+            } else {
+                TriangleGeometry::new(label, padding, neo, inverted)
+            };
             build.offset.y = triangle.label_y(
                 lh,
                 padding,
@@ -350,7 +354,7 @@ pub(super) fn prepare(
             );
             build.polygon(
                 &triangle.points,
-                (-triangle.height / 2.0, triangle.height / 2.0),
+                (-triangle.width / 2.0, triangle.height / 2.0),
             )?
         }
         ManualInput => {

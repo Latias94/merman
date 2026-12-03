@@ -24,13 +24,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     options.spacing.node = 24.0;
     options.spacing.rank = 48.0;
     let drawing = layout(&graph, &options)?;
-    for (name, rect) in ["Receive", "Review", "Archive"].iter().zip(drawing.nodes) {
+    for (name, rect) in ["Receive", "Review", "Archive"].iter().zip(&drawing.nodes) {
         println!(
             "{name} at ({}, {}), {} × {}",
             rect.x, rect.y, rect.width, rect.height
         );
     }
-    for (spec, route) in graph.edges.iter().zip(drawing.edges) {
+    for (spec, route) in graph.edges.iter().zip(&drawing.edges) {
         println!(
             "{:?} -> {:?} via {:?} on {:?}",
             spec.source, spec.target, route.ports, route.points

@@ -2,15 +2,17 @@
 
 mod place;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
+use crate::geom::{Bounds, group_lead_side, include_node_outsets};
 use crate::grid::{Hierarchy, Metrics, Projection, rect, reserve_batch, route};
 use crate::validate;
-use crate::work::{LayoutResult, Work, filled};
+use crate::work::{LayoutResult, Work, count_u32, filled, push};
 use crate::{
-    Graph, LayoutError, LayoutGeometry, LayoutOutput, NodeId, Options, PackingPolicy, PortSideHint,
-    Rect, Side, Size, WidthPolicy, WorkControl,
+    Axis, ComponentPacking, Endpoint, Graph, LayoutError, LayoutGeometry, LayoutOutput, NodeId,
+    Options, Point, PortSideHint, Rect, Side, Size, WidthPolicy, WorkControl, WorkError,
 };
+use std::num::NonZeroU32;
 
 pub(crate) const TITLE_INSET: f64 = 10.0;
 
@@ -23,11 +25,71 @@ pub(crate) fn track_spacing(options: &Options) -> f64 {
 
 fn fit_width_target(options: &Options) -> f64 {
     match options.width_policy {
-        WidthPolicy::FitWidth { max_width, .. } => max_width,
-        WidthPolicy::Natural => match options.packing {
-            PackingPolicy::FitWidth { max_width } => max_width,
+        WidthPolicy::FitWidth(crate::FitWidthOptions { max_width, .. }) => max_width,
+        WidthPolicy::Natural => match options.component_packing() {
+            ComponentPacking::FitWidth { max_width } => max_width,
             _ => f64::INFINITY,
         },
+    }
+}
+
+fn painted_width(
+    graph: &Graph,
+    drawing: &LayoutOutput,
+    profile: CardGridGeometryProfile,
+    work: &mut Work<'_>,
+) -> LayoutResult<f64> {
+    // Routing has normalized the occupied extent. Add ink that can extend past
+    // the solved boxes and knots, retaining the overhang on each side separately.
+    work.charge(graph.fit_width_node_outsets.len())?;
+    let [mut left, mut right] = include_node_outsets(
+        [0.0, drawing.bounds.width],
+        &drawing.nodes,
+        &graph.fit_width_node_outsets,
+    );
+    let mut truncated = drawing.truncated_routes.iter().peekable();
+    let position = |p: crate::RoutePoint| Point { x: p.x, y: p.y };
+    for (id, (route, spec)) in drawing.edges.iter().zip(&graph.edges).enumerate() {
+        work.visit(1)?;
+        let endpoints = if truncated
+            .peek()
+            .is_some_and(|route| route.edge.0 as usize == id)
+        {
+            let route = truncated.next().unwrap();
+            [route.source, route.target]
+        } else {
+            [spec.source, spec.target]
+        };
+        let shaft_outset = spec.shaft_width * 0.5 + profile.sketch_clearance();
+        if shaft_outset > 0.0 {
+            for knot in &route.points {
+                work.visit(1)?;
+                left = left.min(knot.x - shaft_outset);
+                right = right.max(knot.x + shaft_outset);
+            }
+        }
+        let last = route.points.len() - 1;
+        for (endpoint, (terminal, neighbor, side, marker)) in endpoints.into_iter().zip([
+            (0, 1, route.ports.0, spec.start_marker),
+            (last, last - 1, route.ports.1, spec.end_marker),
+        ]) {
+            let at = position(route.points[terminal]);
+            let side = if matches!(endpoint, Endpoint::Group(_)) {
+                group_lead_side(side, at, position(route.points[neighbor]))
+            } else {
+                side
+            };
+            if let Some(ink) = Bounds::marker_footprint(at, side, marker) {
+                left = left.min(ink.x[0]);
+                right = right.max(ink.x[1]);
+            }
+        }
+    }
+    let width = right - left;
+    if width.is_finite() {
+        Ok(width)
+    } else {
+        Err(LayoutError::Precision("non-finite painted layout width"))
     }
 }
 
@@ -78,17 +140,18 @@ impl CardGridGeometryProfile {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct CardGridOptions {
-    pub card_columns: Option<usize>,
-    pub boundary_columns: Option<usize>,
+    pub card_columns: Option<NonZeroU32>,
+    pub boundary_columns: Option<NonZeroU32>,
     preferred: [bool; 2],
     compact_mixed_scopes: bool,
     profile: CardGridGeometryProfile,
+    check_port_spans: bool,
 }
 
 impl CardGridOptions {
     pub fn with_column_limits(
-        card_columns: Option<usize>,
-        boundary_columns: Option<usize>,
+        card_columns: Option<NonZeroU32>,
+        boundary_columns: Option<NonZeroU32>,
     ) -> Self {
         Self {
             card_columns,
@@ -114,6 +177,13 @@ impl CardGridOptions {
         ]
     }
 
+    fn limit_columns(&mut self, limit: usize) -> LayoutResult<()> {
+        let limit = NonZeroU32::new(count_u32(limit)?).expect("positive column limit");
+        self.card_columns = Some(self.card_columns.unwrap_or(limit).min(limit));
+        self.boundary_columns = Some(self.boundary_columns.unwrap_or(limit).min(limit));
+        Ok(())
+    }
+
     /// Allows automatic natural rows to flank a single leaf boundary when it saves space.
     pub fn compact_mixed_scopes(mut self, compact: bool) -> Self {
         self.compact_mixed_scopes = compact;
@@ -125,63 +195,46 @@ impl CardGridOptions {
         self.profile = profile;
         self
     }
+
+    /// Reports insufficient port spans so the caller can remeasure cards before routing.
+    pub fn with_port_span_checks(mut self, check: bool) -> Self {
+        self.check_port_spans = check;
+        self
+    }
 }
 
-/// Places each boundary's cards on a compact grid in authored order. Nested boundaries occupy
-/// their own rows after the cards. A requested width can reduce the number of columns at every depth.
-/// Geometry remains in input order. Captured ranks are local row indices.
-pub fn layout_with_control(
-    graph: &Graph,
-    options: &Options,
-    control: &mut impl WorkControl,
-) -> Result<LayoutGeometry, LayoutError> {
-    layout_with_hints(graph, options, CardGridOptions::default(), control)
-}
-
-/// Places a card grid with caller-supplied row limits. `None` uses the aspect target.
-pub fn layout_with_hints(
-    graph: &Graph,
-    options: &Options,
-    hints: CardGridOptions,
-    control: &mut impl WorkControl,
-) -> Result<LayoutGeometry, LayoutError> {
-    let CardGridLayout::Placed(geometry) = layout(graph, options, hints, false, control)? else {
-        unreachable!("port span checks are disabled")
-    };
-    Ok(geometry)
+#[derive(Debug)]
+pub struct CardGridCandidate {
+    pub geometry: LayoutGeometry,
+    pub painted_width: f64,
 }
 
 /// Result of laying out renderer-owned card contours.
-#[doc(hidden)]
+#[derive(Debug)]
 pub enum CardGridLayout {
-    Placed(LayoutGeometry),
+    Placed(CardGridCandidate),
     /// The owner must remeasure these cards before routing. Width is the usable top/bottom
     /// port span, and height is the usable left/right port span.
-    NeedsPortSpan(Vec<(NodeId, Size)>),
+    NeedsPortSpan {
+        spans: Vec<(NodeId, Size)>,
+        retry: CardGridOptions,
+        wider: Option<CardGridCandidate>,
+    },
 }
 
-/// Lays out cards, returning any missing native port spans to the contour owner before routing.
-#[doc(hidden)]
-pub fn layout_with_port_capacity(
-    graph: &Graph,
-    options: &Options,
-    hints: CardGridOptions,
-    control: &mut impl WorkControl,
-) -> Result<CardGridLayout, LayoutError> {
-    layout(graph, options, hints, true, control)
-}
-
-fn layout(
+/// Places cards in authored order and child boundaries in their own rows. A width budget
+/// can reduce the number of columns at any depth. Geometry is returned in input order.
+/// Captured ranks are local row indices.
+pub fn layout(
     graph: &Graph,
     options: &Options,
     mut hints: CardGridOptions,
-    check_port_capacity: bool,
     control: &mut impl WorkControl,
 ) -> Result<CardGridLayout, LayoutError> {
     let mut work = Work::new(control);
     work.check()?;
     validate::options(options)?;
-    validate::width_outsets(graph, &mut work)?;
+    validate::graph(graph, &mut work)?;
     if !graph.lane_order.is_empty() {
         return Err(LayoutError::Unsupported("swimlanes on a card grid"));
     }
@@ -203,7 +256,7 @@ fn layout(
     let mut edges = reserve_batch(projections.len(), &mut work)?;
     let mut retry = CongestionRetry::default();
     let max_width = fit_width_target(options);
-    let mut best: Option<(f64, LayoutOutput)> = None;
+    let mut best: Option<CardGridCandidate> = None;
     let mut last_unroutable: Option<LayoutError> = None;
     loop {
         let place::Placement {
@@ -243,9 +296,11 @@ fn layout(
                 &mut edges,
                 &retry.edge_order,
                 options,
-                check_port_capacity,
+                hints.check_port_spans,
                 &mut work,
             )?
+        } else if hints.check_port_spans {
+            classic_port_spans(graph, &drawing, &edges, options, &mut work)?
         } else {
             Vec::new()
         };
@@ -269,19 +324,25 @@ fn layout(
             ) {
                 Ok(_) => {
                     let width = if max_width.is_finite() {
-                        crate::adaptive::painted_width(graph, &drawing, &mut work)?
+                        painted_width(graph, &drawing, profile, &mut work)?
                     } else {
                         drawing.bounds.width
                     };
                     if width <= max_width {
                         work.finish()?;
-                        return Ok(CardGridLayout::Placed(drawing.into()));
+                        return Ok(CardGridLayout::Placed(CardGridCandidate {
+                            geometry: drawing.into(),
+                            painted_width: width,
+                        }));
                     }
                     if best
                         .as_ref()
-                        .is_none_or(|(narrowest, _)| width < *narrowest)
+                        .is_none_or(|candidate| width < candidate.painted_width)
                     {
-                        best = Some((width, drawing));
+                        best = Some(CardGridCandidate {
+                            geometry: drawing.into(),
+                            painted_width: width,
+                        });
                     }
                 }
                 Err(error) => {
@@ -308,24 +369,98 @@ fn layout(
                     }
                 }
             }
-        } else if best.is_none() {
+        } else {
+            if best.is_some() {
+                hints.limit_columns(columns)?;
+            }
             work.finish()?;
-            return Ok(CardGridLayout::NeedsPortSpan(needs));
+            return Ok(CardGridLayout::NeedsPortSpan {
+                spans: needs,
+                retry: hints,
+                wider: best,
+            });
         }
         if columns <= 1 {
-            let Some((_, drawing)) = best else {
+            let Some(candidate) = best else {
                 return Err(last_unroutable.expect(
                     "narrowing ended with neither a routed layout nor an unroutable error",
                 ));
             };
             work.finish()?;
-            return Ok(CardGridLayout::Placed(drawing.into()));
+            return Ok(CardGridLayout::Placed(candidate));
         }
-        let limit = columns - 1;
-        hints.card_columns = Some(hints.card_columns.unwrap_or(limit).min(limit));
-        hints.boundary_columns = Some(hints.boundary_columns.unwrap_or(limit).min(limit));
+        hints.limit_columns(columns - 1)?;
         retry.reset(&mut work)?;
     }
+}
+
+fn classic_port_spans(
+    graph: &Graph,
+    drawing: &LayoutOutput,
+    edges: &[(Projection, [Side; 2])],
+    options: &Options,
+    work: &mut Work<'_>,
+) -> LayoutResult<Vec<(NodeId, Size)>> {
+    if edges.is_empty() {
+        return Ok(Vec::new());
+    }
+    work.charge(graph.nodes.len())?;
+    let mut faces = filled(graph.nodes.len(), [(0usize, 0.0_f64); 4])?;
+    for (edge, &(projection, sides)) in graph.edges.iter().zip(edges) {
+        work.visit(2)?;
+        let hints = [edge.source_port, edge.target_port];
+        let widths = edge.port_widths();
+        for (end, item) in projection.ends.into_iter().enumerate() {
+            if let Some(card) = faces.get_mut(item) {
+                let (count, width) = &mut card[sides[end] as usize];
+                *count += usize::from(!matches!(hints[end], PortSideHint::FixedOffset { .. }));
+                *width = width.max(widths[end]);
+            }
+        }
+    }
+    let mut needs = Vec::new();
+    for (item, faces) in faces.into_iter().enumerate() {
+        work.visit(4)?;
+        let body = drawing.nodes[item];
+        let node = &graph.nodes[item];
+        let mut spans = Size::default();
+        for side in [Side::Top, Side::Right, Side::Bottom, Side::Left] {
+            let (count, width) = faces[side as usize];
+            if count < 2 {
+                continue;
+            }
+            let need = (count - 1) as f64 * options.spacing.port_pitch.max(width);
+            if !need.is_finite() {
+                return Err(LayoutError::Precision(
+                    "card port span exceeds finite precision",
+                ));
+            }
+            let (extent, center, requested) = match side.axis() {
+                Axis::Vertical => (body.width, body.width / 2.0, &mut spans.width),
+                Axis::Horizontal => (
+                    body.height,
+                    node.anchor_y.unwrap_or(body.height / 2.0),
+                    &mut spans.height,
+                ),
+            };
+            let half_span = if side.axis() == graph.direction.axis() {
+                node.port_span
+            } else {
+                node.perpendicular_port_span.or(node.port_span)
+            }
+            .unwrap_or(extent)
+                / 2.0;
+            let available = (center + half_span).min(extent) - (center - half_span).max(0.0);
+            if need > available + 1e-9 {
+                *requested = requested.max(need);
+            }
+        }
+        if spans != Size::default() {
+            let id = u32::try_from(item).map_err(|_| WorkError::ArithmeticOverflow)?;
+            push(&mut needs, (NodeId(id), spans))?;
+        }
+    }
+    Ok(needs)
 }
 
 #[derive(Default)]

@@ -89,18 +89,24 @@ fn usecase_transparent_and_panel_captions_cut_foreign_shafts_with_authored_marke
     // Both centerlines clear the middle caption. Only the wider stroke reaches it.
     let grazing_y = caption_bottom + 2.0;
     for (fill, panels, cutout, title_struck, title_gap) in [
-        (Some("transparent"), [false; 5], true, false, None),
-        (None, [false, true, true, false, false], true, false, None),
+        (Some("transparent"), [None; 5], true, false, None),
+        (
+            None,
+            [None, Some(0), Some(0), None, None],
+            true,
+            false,
+            None,
+        ),
         (
             Some("#ffffff"),
-            [false, true, true, false, false],
+            [None, Some(0), Some(0), None, None],
             false,
             false,
             None,
         ),
-        (Some("#ffffff"), [false; 5], false, true, Some(0.0)),
-        (Some("#ffffff"), [false; 5], false, false, Some(0.25)),
-        (Some("#ffffff"), [false; 5], false, false, Some(0.75)),
+        (Some("#ffffff"), [None; 5], false, true, Some(0.0)),
+        (Some("#ffffff"), [None; 5], false, false, Some(0.25)),
+        (Some("#ffffff"), [None; 5], false, false, Some(0.75)),
     ] {
         let mut config = json!({"layout":"shoal", "look":"classic", "htmlLabels":false});
         if let Some(fill) = fill {

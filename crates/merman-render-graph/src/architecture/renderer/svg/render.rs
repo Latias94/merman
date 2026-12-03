@@ -1,10 +1,15 @@
-use super::super::metrics::architecture_estimate_service_bounds;
-use crate::architecture::{ArchitectureCytoscapeServiceBounds, ArchitectureDiagramLayout};
+use super::super::group_frames::{allocation_failed, architecture_group_frames};
+use super::super::metrics::{
+    architecture_cytoscape_child_contribution_bounds, architecture_cytoscape_child_label_bounds,
+};
+use crate::architecture::{ArchitectureCytoscapeServiceBounds, ArchitecturePreparedArtifact};
 use merman_model::families::architecture::{
     ArchitectureDiagramModel, ArchitectureNodeKind, ArchitectureNodeModel,
 };
 use merman_render_core::{
-    Bounds, Result, root_svg,
+    Bounds, Error, Result,
+    resources::OperationWorkMeter,
+    root_svg,
     svg_css::PreparedLookDefs,
     svg_output::{BoundedSvgOutput, SvgOutput, timing::RenderTimings},
     theme_svg::{
@@ -13,13 +18,12 @@ use merman_render_core::{
     },
 };
 
-use super::super::labels::{svg_service_title_bounds, wrap_svg_words_to_lines_controlled};
 #[cfg(feature = "layout-shoal")]
 use super::ArchitectureCanonicalSvg;
 #[cfg(feature = "layout-shoal")]
 use super::edges::ArchitectureShoalPaint;
 use super::edges::{ArchitectureEdgeRenderContext, push_architecture_edges};
-use super::geometry::{GroupRect, GroupRectComputer, bounds_from_rect, extend_bounds};
+use super::geometry::{GroupRect, bounds_from_rect, extend_bounds};
 use super::icons::ArchitectureNodeResources;
 use super::nodes::{
     ArchitectureNodeRenderContext, GroupSurfaceStyle, push_architecture_group_surfaces,
@@ -96,18 +100,19 @@ impl<'a> ArchitectureDrawingGeometry<'a> {
 }
 
 fn architecture_cytoscape_geometry<'a>(
-    layout: &ArchitectureDiagramLayout,
+    artifact: &ArchitecturePreparedArtifact,
     model: &'a ArchitectureDiagramModel,
     node_xy: &rustc_hash::FxHashMap<&'a str, (f64, f64)>,
     settings: &ArchitectureRenderSettings,
     text_measurer: &dyn merman_render_core::text::TextMeasurer,
     mut classic_bounds: Option<&mut Option<Bounds>>,
-    work_meter: &merman_render_core::resources::OperationWorkMeter,
+    work_meter: &OperationWorkMeter,
 ) -> Result<ArchitectureDrawingGeometry<'a>> {
+    let cached_frames = artifact.fcose_group_frames();
+    let needs_members = cached_frames.is_none() && !model.groups.is_empty();
     let icon_size_px = settings.icon_size_px;
     let padding_px = settings.padding_px;
     let arch_font_size_px = settings.arch_font_size_px;
-    let text_style = &settings.text_style;
     let compound_text_style = &settings.compound_text_style;
 
     // Mermaid Architecture uses `setupGraphViewbox()` which expands the viewBox based on the
@@ -115,95 +120,62 @@ fn architecture_cytoscape_geometry<'a>(
     // emitted geometry, cached Cytoscape bounds, and operation-owned text measurements.
     let classic = classic_bounds.is_some();
 
-    // Service/root text bounds use the exact tspan-height and middle-baseline operations. Compound
-    // sizing stays on the separate Cytoscape child-bbox phases cached by layout; the two DOM
-    // consumers intentionally do not share a vertical extent.
-
     let mut cached_service_bounds_by_id: rustc_hash::FxHashMap<
         &str,
         &ArchitectureCytoscapeServiceBounds,
     > = rustc_hash::FxHashMap::default();
-    cached_service_bounds_by_id.reserve(layout.cytoscape_service_bounds.len());
-    for bounds in &layout.cytoscape_service_bounds {
-        cached_service_bounds_by_id.insert(bounds.id.as_str(), bounds);
+    let mut members = Vec::new();
+    if needs_members {
+        let service_bounds = &artifact.layout().cytoscape_service_bounds;
+        work_meter.charge_emit_work(service_bounds.len())?;
+        cached_service_bounds_by_id
+            .try_reserve(service_bounds.len())
+            .map_err(allocation_failed)?;
+        for bounds in service_bounds {
+            cached_service_bounds_by_id.insert(bounds.id.as_str(), bounds);
+        }
+        members
+            .try_reserve_exact(model.nodes.len())
+            .map_err(allocation_failed)?;
     }
-
-    let mut service_bounds: rustc_hash::FxHashMap<&str, Bounds> = rustc_hash::FxHashMap::default();
     for svc in model
         .nodes
         .iter()
         .filter(|node| node.node_type == ArchitectureNodeKind::Service)
     {
-        if !classic && svc.in_group.is_none() {
+        if !classic && !needs_members {
             continue;
         }
         let (x, y) = node_xy.get(svc.id.as_str()).copied().unwrap_or((0.0, 0.0));
-        if svc.in_group.is_some()
-            && let Some(cached) = architecture_cached_service_child_bounds(
-                &cached_service_bounds_by_id,
-                svc,
-                x,
-                y,
-                icon_size_px,
-            )
-        {
-            service_bounds.insert(svc.id.as_str(), cached.union_bounds.clone());
-            if let Some(bounds) = classic_bounds.as_deref_mut() {
-                extend_bounds(bounds, cached.body_bounds.clone());
-            }
+        let icon_bounds = bounds_from_rect(x, y, icon_size_px, icon_size_px);
+        if let Some(bounds) = classic_bounds.as_deref_mut() {
+            extend_bounds(bounds, icon_bounds.clone());
+        }
+        if !needs_members {
             continue;
         }
-
-        let svg_title_bounds = if classic
-            && let Some(title) = svc
-                .title
-                .as_deref()
-                .map(str::trim)
-                .filter(|title| !title.is_empty())
-        {
-            let lines = wrap_svg_words_to_lines_controlled(
-                title,
-                icon_size_px * 1.5,
-                text_measurer,
-                text_style,
-                work_meter,
-            )?;
-            svg_service_title_bounds(&lines, text_measurer, text_style)
-        } else {
-            None
-        };
-        let estimate = architecture_estimate_service_bounds(
+        let parent = svc.in_group.as_deref();
+        let bounds = if parent.is_none() {
+            icon_bounds
+        } else if let Some(cached) = architecture_cached_service_child_bounds(
+            &cached_service_bounds_by_id,
+            svc,
             x,
             y,
             icon_size_px,
-            arch_font_size_px,
-            svc.title.as_deref(),
-            text_measurer,
-            compound_text_style,
-            |_| svg_title_bounds.clone(),
-        );
-        let b_full = if svc.in_group.is_some() {
-            estimate
-                .cytoscape_group_child_contribution
-                .union_bounds
-                .clone()
+        ) {
+            cached.union_bounds.clone()
         } else {
-            estimate.svg_root_bounds.clone()
+            let label = architecture_cytoscape_child_label_bounds(
+                svc.title.as_deref(),
+                text_measurer,
+                compound_text_style,
+                arch_font_size_px,
+            );
+            architecture_cytoscape_child_contribution_bounds(&icon_bounds, label.as_ref())
+                .union_bounds
         };
-        // Group rectangles (compound nodes) are sized by Cytoscape to include service labels, so
-        // extending the root `getBBox()` estimate with *in-group* label bounds can double-count
-        // and inflate the final `viewBox` / `max-width` in parity-root comparisons.
-        //
-        // Keep full label bounds for group sizing, but only union label extents into the root
-        // viewport bounds when the service is not inside a group.
-        service_bounds.insert(svc.id.as_str(), b_full.clone());
-        if let Some(bounds) = classic_bounds.as_deref_mut() {
-            if svc.in_group.is_none() {
-                extend_bounds(bounds, estimate.svg_root_bounds);
-            } else {
-                extend_bounds(bounds, estimate.emitted_icon_bounds);
-            }
-        }
+        members.push((parent, bounds));
     }
 
     let mut junction_bounds: rustc_hash::FxHashMap<&str, Bounds> = rustc_hash::FxHashMap::default();
@@ -217,88 +189,61 @@ fn architecture_cytoscape_geometry<'a>(
             .copied()
             .unwrap_or((0.0, 0.0));
         let b = bounds_from_rect(x, y, icon_size_px, icon_size_px);
+        junction_bounds.try_reserve(1).map_err(allocation_failed)?;
         junction_bounds.insert(junction.id.as_str(), b.clone());
         if let Some(bounds) = classic_bounds.as_deref_mut() {
-            extend_bounds(bounds, b);
+            extend_bounds(bounds, b.clone());
+        }
+        if needs_members {
+            members.push((junction.in_group.as_deref(), b));
         }
     }
 
-    // Groups (outer rects, including nested groups).
-    let mut child_groups: rustc_hash::FxHashMap<&str, Vec<&str>> = rustc_hash::FxHashMap::default();
+    let fallback_frames;
+    let frames = if let Some(cached) = cached_frames {
+        cached
+    } else {
+        fallback_frames = architecture_group_frames(
+            model
+                .groups
+                .iter()
+                .map(|group| (group.id.as_str(), group.in_group.as_deref())),
+            members.into_iter(),
+            icon_size_px,
+            padding_px,
+            |units| Ok(work_meter.charge_emit_work(units)?),
+        )?;
+        &fallback_frames.bounds
+    };
+    if frames.len() != model.groups.len() {
+        return Err(Error::InvalidModel {
+            message: "prepared Architecture group frame count does not match the model".into(),
+        });
+    }
+
+    let mut group_rects = Vec::new();
+    group_rects
+        .try_reserve_exact(model.groups.len())
+        .map_err(allocation_failed)?;
     for g in &model.groups {
-        if let Some(parent) = g.in_group.as_deref() {
-            child_groups.entry(parent).or_default().push(g.id.as_str());
-        }
-    }
-    for v in child_groups.values_mut() {
-        v.sort_unstable();
-    }
-
-    let mut services_in_group: rustc_hash::FxHashMap<&str, Vec<&str>> =
-        rustc_hash::FxHashMap::default();
-    for svc in model
-        .nodes
-        .iter()
-        .filter(|node| node.node_type == ArchitectureNodeKind::Service)
-    {
-        if let Some(parent) = svc.in_group.as_deref() {
-            services_in_group
-                .entry(parent)
-                .or_default()
-                .push(svc.id.as_str());
-        }
-    }
-    for v in services_in_group.values_mut() {
-        v.sort_unstable();
-    }
-
-    let mut junctions_in_group: rustc_hash::FxHashMap<&str, Vec<&str>> =
-        rustc_hash::FxHashMap::default();
-    for junction in model
-        .nodes
-        .iter()
-        .filter(|node| node.node_type == ArchitectureNodeKind::Junction)
-    {
-        if let Some(parent) = junction.in_group.as_deref() {
-            junctions_in_group
-                .entry(parent)
-                .or_default()
-                .push(junction.id.as_str());
-        }
-    }
-    for v in junctions_in_group.values_mut() {
-        v.sort_unstable();
-    }
-
-    let mut group_rects_computer = GroupRectComputer::new(
-        icon_size_px,
-        padding_px,
-        &services_in_group,
-        &junctions_in_group,
-        &child_groups,
-        &service_bounds,
-        &junction_bounds,
-    );
-    for g in &model.groups {
-        let _ = group_rects_computer.compute(g.id.as_str());
-    }
-
-    let mut group_rects: Vec<GroupRect<'_>> = Vec::with_capacity(model.groups.len());
-    for g in &model.groups {
-        if let Some(b) = group_rects_computer.get(g.id.as_str()) {
-            group_rects.push(GroupRect {
-                id: g.id.as_str(),
-                parent: g.in_group.as_deref(),
-                x: b.min_x,
-                y: b.min_y,
-                w: (b.max_x - b.min_x).max(1.0),
-                h: (b.max_y - b.min_y).max(1.0),
-                icon: g.icon.as_deref(),
-                title: g.title.as_deref(),
-            });
-            if let Some(bounds) = classic_bounds.as_deref_mut() {
-                extend_bounds(bounds, b.clone());
-            }
+        work_meter.charge_emit_work(g.id.len())?;
+        let b = frames
+            .get(g.id.as_str())
+            .ok_or_else(|| Error::InvalidModel {
+                message: "prepared Architecture group frame is missing from the model".into(),
+            })?;
+        group_rects.push(GroupRect {
+            id: g.id.as_str(),
+            parent: g.in_group.as_deref(),
+            x: b.min_x,
+            y: b.min_y,
+            w: (b.max_x - b.min_x).max(1.0),
+            h: (b.max_y - b.min_y).max(1.0),
+            icon: g.icon.as_deref(),
+            title: g.title.as_deref(),
+        });
+        if let Some(bounds) = classic_bounds.as_deref_mut() {
+            extend_bounds(bounds, b.clone());
         }
     }
     Ok(ArchitectureDrawingGeometry {
@@ -396,8 +341,11 @@ pub fn render_architecture_diagram_svg_typed_with_config(
     let text_measurer = options.text_measurer;
 
     let cytoscape_geometry = |viewport: &mut ArchitectureViewport<'_>| {
+        options
+            .work_meter
+            .charge_emit_work(model.nodes.len().saturating_add(model.groups.len()))?;
         architecture_cytoscape_geometry(
-            layout,
+            artifact,
             model,
             &node_xy,
             &settings,

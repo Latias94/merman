@@ -33,6 +33,15 @@ pub use geometry::{
     swimlane_terminal_geometry,
 };
 
+#[doc(hidden)]
+pub fn uses_solved_classic_group_size(
+    agentflow: bool,
+    native: bool,
+    look: merman_render_core::config::DiagramLook<'_>,
+) -> bool {
+    !agentflow && !native && !look.is_hand_drawn()
+}
+
 const ROUGHNESS: f32 = 0.7;
 const FILL_WEIGHT: f32 = 3.0;
 const HACHURE_GAP: f32 = 1.5;
@@ -77,7 +86,11 @@ pub struct ClusterHandDrawn<'a> {
 
 impl ClusterHandDrawn<'_> {
     fn stroke_width(&self) -> f32 {
-        self.stroke_width
+        Self::resolve_stroke_width(self.stroke_width)
+    }
+
+    fn resolve_stroke_width(stroke_width: Option<&str>) -> f32 {
+        stroke_width
             .and_then(|raw| raw.trim_end_matches("px").trim().parse::<f32>().ok())
             .unwrap_or(1.3)
     }

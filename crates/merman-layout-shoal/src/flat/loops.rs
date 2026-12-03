@@ -82,8 +82,15 @@ impl FaceLoopSpan {
         2.0 * self.safe.min(self.span * 0.5)
     }
 
-    fn needs_shared_stem(self, count: usize, marker_width: f64, spacing: &Spacing) -> bool {
-        count > 1
+    fn needs_shared_stem(
+        self,
+        (count, marker_width): (usize, f64),
+        hints: [PortSideHint; 2],
+        spacing: &Spacing,
+    ) -> bool {
+        // Distinct contacts on a crowded face would put neighboring marker ink in the shafts.
+        hints == [PortSideHint::Auto; 2]
+            && count > 1
             && marker_width > 0.0
             && self.usable() < (2 * count - 1) as f64 * marker_width.max(spacing.min_port_pitch)
     }
@@ -207,20 +214,6 @@ fn coincident_fixed_offset(canonical: [PortSideHint; 2], side: Side) -> Option<f
         ] if sa == side && sb == side && oa == ob => Some(if oa == 0.0 { 0.0 } else { oa }),
         _ => None,
     }
-}
-
-fn auto_shared_stem(
-    node: &NodeSpec,
-    side: Side,
-    span: FaceLoopSpan,
-    (count, marker_width): (usize, f64),
-    hints: [PortSideHint; 2],
-    spacing: &Spacing,
-) -> bool {
-    side.axis() == Axis::Horizontal
-        && measured_face_span(node, side.axis()).is_some()
-        && hints == [PortSideHint::Auto; 2]
-        && span.needs_shared_stem(count, marker_width, spacing)
 }
 
 /// Slide directions for loop labels perpendicular to `side`: index 0 moves toward negative
@@ -475,7 +468,7 @@ pub(super) fn reserve_margins(
         }
         let node = &mut components[owner[id] as usize].nodes[local[id] as usize];
         if node.contour != crate::ShapeContourHint::Rectangle
-            || node.boundary.is_some()
+            || node.solver.boundary.is_some()
             || node.port_span.is_some()
             || node.perpendicular_port_span.is_some()
             || node.anchor_y.is_some()
@@ -547,16 +540,10 @@ pub(super) fn reserve_margins(
                 .map(|port| to_canonical_port(graph.direction, port));
             let anchor_offset = if let Some(offset) = coincident_fixed_offset(canonical, l.side) {
                 Some(offset)
-            } else if auto_shared_stem(
-                node,
-                l.side,
-                face_span,
-                (bank.count, bank.width),
-                canonical,
-                &s,
-            ) || (face_span.contact_offset(0, bank.count) == 0.0
-                && !matches!(canonical[0], PortSideHint::FixedOffset { .. })
-                && !matches!(canonical[1], PortSideHint::FixedOffset { .. }))
+            } else if face_span.needs_shared_stem((bank.count, bank.width), canonical, &s)
+                || (face_span.contact_offset(0, bank.count) == 0.0
+                    && !matches!(canonical[0], PortSideHint::FixedOffset { .. })
+                    && !matches!(canonical[1], PortSideHint::FixedOffset { .. }))
             {
                 Some(face_span.anchor_offset)
             } else {
@@ -759,10 +746,7 @@ pub(super) fn loop_geometry(
         options.spacing.corner_clearance,
     );
     let hints = [spec.source_port, spec.target_port].map(|hint| to_canonical_port(dir, hint));
-    let offset = if auto_shared_stem(
-        node,
-        side,
-        face_span,
+    let offset = if face_span.needs_shared_stem(
         (side_total, 2.0 * marker_half_width),
         hints,
         &options.spacing,

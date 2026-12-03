@@ -97,13 +97,14 @@ pub fn prepare(
     work.checkpoint(OperationPhase::Layout)?;
     let css = resolve_css(config, native, canvas);
     OperationLayoutWorkControl::try_scope(Arc::clone(work), |control| {
+        let indices = measure::ModelIndices::new(model, control)?;
         let (nodes, edges) =
-            measure::measure_layered(model, config, &css, measurer, math_renderer, control)?;
+            measure::measure_layered(&indices, config, &css, measurer, math_renderer, control)?;
         let mut prepared = control.try_with_direct_meter(|work| {
             prepare_measured(model, config, UsecaseMeasured { css, nodes, edges }, work)
         })?;
         measure::prepare_layered_boundary_labels(
-            model,
+            &indices,
             config,
             &prepared.measured.css,
             measurer,

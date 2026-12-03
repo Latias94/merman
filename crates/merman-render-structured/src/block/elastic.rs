@@ -8,7 +8,7 @@ use super::{
     BlockEdgeMarkerGeometry, BlockEdgeMarkerTheme, BlockLayoutPolicy, BlockRectangleKind,
     BlockShapeBoundary, BlockShapeGeometry, BlockTypographyThemePlan, MeasuredBlockEdge,
     SHOAL_LONG_TRACK_CLEARANCE, SHOAL_MIN_NODE_CLEARANCE, SHOAL_ROUGH_SHAFT_OUTSET, SizedBlock,
-    calculate_block_position, filled_columns,
+    allocation_failed, calculate_block_position, filled_columns, try_push, try_vec,
 };
 use indexmap::IndexMap;
 use merman_model::families::block::{BlockEdge, BlockEdgeThickness};
@@ -18,6 +18,7 @@ use merman_render_core::{
     resources::OperationWorkMeter,
     route_types::{MIN_MARKER_LEAD, Marker, Side},
 };
+use merman_theme_contract::v2::EdgeStyle;
 
 #[path = "elastic_demand.rs"]
 mod demand;
@@ -28,24 +29,6 @@ use demand::{Caption, GapUse, HorizontalRun};
 
 type GridMap<K, V> = IndexMap<K, V, BuildHasherDefault<DefaultHasher>>;
 type GapUses = GridMap<Gap, Vec<GapUse>>;
-
-fn allocation_failed<E>(_: E) -> Error {
-    Error::LayoutAllocationFailed { backend: "block" }
-}
-
-fn try_push<T>(items: &mut Vec<T>, item: T) -> Result<()> {
-    items.try_reserve(1).map_err(allocation_failed)?;
-    items.push(item);
-    Ok(())
-}
-
-fn try_vec<T>(capacity: usize) -> Result<Vec<T>> {
-    let mut items = Vec::new();
-    items
-        .try_reserve_exact(capacity)
-        .map_err(allocation_failed)?;
-    Ok(items)
-}
 
 /// Drawing-unit spacing for the two faces used by a bank of exterior self-loops.
 #[doc(hidden)]
@@ -146,6 +129,12 @@ pub(super) struct Spacing {
     native_radii: Option<(f64, f64)>,
     marker_theme: BlockEdgeMarkerTheme,
     policy: BlockLayoutPolicy,
+    orthogonal: bool,
+}
+
+#[doc(hidden)]
+pub fn block_frame_inset(radius: f64, margin: f64) -> f64 {
+    (1.0 - std::f64::consts::FRAC_1_SQRT_2) * radius + margin
 }
 
 impl Spacing {
@@ -168,6 +157,9 @@ impl Spacing {
             native_radii,
             marker_theme: typography.edge_marker_theme(),
             policy: typography.layout_policy(),
+            orthogonal: typography
+                .native()
+                .is_some_and(|style| style.form.edge_style == EdgeStyle::Orthogonal),
         }
     }
 }
@@ -180,6 +172,7 @@ struct Cell {
     columns: [f64; 2],
     body_index: usize,
     port_growth: [f64; 2],
+    circle_diameter: f64,
 }
 
 impl Cell {
@@ -189,6 +182,27 @@ impl Cell {
             Axis::Column => self.columns.map(f64::to_bits),
             Axis::Row => [self.row as u64, self.row as u64 + 1],
         }
+    }
+
+    fn fit_circle(
+        &mut self,
+        block: &SizedBlock,
+        shape: &BlockShapeGeometry,
+        required: f64,
+    ) -> bool {
+        let radius = match shape.boundary {
+            BlockShapeBoundary::Circle { radius, .. } => radius,
+            BlockShapeBoundary::DoubleCircle { outer_radius, .. } => outer_radius,
+            _ => return false,
+        };
+        if required <= 2.0 * radius {
+            return false;
+        }
+        self.circle_diameter = self.circle_diameter.max(required);
+        for (current, size) in self.port_growth.iter_mut().zip([block.width, block.height]) {
+            *current = current.max(required - size);
+        }
+        true
     }
 }
 
@@ -309,6 +323,7 @@ impl Grid {
                     columns,
                     body_index: row.bodies.len(),
                     port_growth: [0.0; 2],
+                    circle_diameter: 0.0,
                 };
                 scope.column_end = scope.column_end.max(columns[1]);
                 if child_block.block_type != "space" {
@@ -549,18 +564,13 @@ impl Grid {
         Ok(room.is_finite().then_some(room))
     }
 
-    fn diagonal_gutter(
+    fn diagonal_cuts(
         &self,
-        diagonal: &mut DiagonalChannel,
-        uses: &GapUses,
+        siblings: [usize; 2],
         records: &[SizedBlock],
-        minimum: f64,
         work: &OperationWorkMeter,
-    ) -> Result<Option<(Gap, f64)>> {
-        if let Some(gutter) = diagonal.unique_gutter {
-            return Ok(Some(gutter));
-        }
-        let [first, last] = diagonal.siblings.map(|index| self.cells[index]);
+    ) -> Result<Vec<(Gap, f64)>> {
+        let [first, last] = siblings.map(|index| self.cells[index]);
         let parent = first.parent;
         let scope = &self.scopes[parent];
         let [left, right] = if first.columns[0] < last.columns[0] {
@@ -570,10 +580,9 @@ impl Grid {
         };
         let [lo, hi] = [left.columns[1], right.columns[0]];
         if !(0.0 < lo && lo <= hi && hi < scope.column_end) {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let rows = &scope.rows[first.row + 1..last.row];
-        let across = [first.row as u64 + 1, last.row as u64];
         let mut cuts = try_vec(2)?;
         cuts.extend([lo.to_bits(), hi.to_bits()]);
         for row in rows {
@@ -604,25 +613,43 @@ impl Grid {
                 candidates.push((Gap::column(parent, cut), room));
             }
         }
-        if let [only] = candidates.as_slice() {
-            // A mandatory cut is stable across edge demand and occupancy.
-            diagonal.unique_gutter = Some(*only);
-            return Ok(Some(*only));
+        Ok(candidates)
+    }
+
+    fn diagonal_gutter(
+        &self,
+        diagonal: &mut DiagonalChannel,
+        reservations: &mut GapReservations,
+        records: &[SizedBlock],
+        minimum: f64,
+        work: &OperationWorkMeter,
+    ) -> Result<Option<(Gap, f64)>> {
+        if diagonal.candidates.is_none() {
+            diagonal.candidates = Some(self.diagonal_cuts(diagonal.siblings, records, work)?);
         }
+        let candidates = diagonal.candidates.as_deref().unwrap_or_default();
+        if candidates.len() <= 1 {
+            return Ok(candidates.first().copied());
+        }
+        let [first, last] = diagonal.siblings.map(|index| self.cells[index]);
+        let [left, right] = if first.columns[0] < last.columns[0] {
+            [first, last]
+        } else {
+            [last, first]
+        };
+        let [lo, hi] = [left.columns[1], right.columns[0]];
+        let across = [first.row as u64 + 1, last.row as u64];
+        let rows = self.scopes[first.parent].rows.len();
         let mut best = None;
-        for (gap, room) in candidates {
+        for &(gap, room) in candidates {
+            work.charge(1)?;
             let cut = f64::from_bits(gap.cut);
-            let tracks = uses.get(&gap).map_or(&[][..], Vec::as_slice);
-            work.charge(tracks.len())?;
-            let load = tracks
-                .iter()
-                .filter(|usage| usage.across[0] < across[1] && across[0] < usage.across[1])
-                .count();
+            let (load, tracks) = reservations.load(gap, across, rows, work)?;
             let score = (
                 load,
                 room < minimum,
                 (cut - lo).min(hi - cut).to_bits(),
-                tracks.len(),
+                tracks,
                 demand::drawing_key(-room),
                 gap.cut,
             );
@@ -725,6 +752,13 @@ impl Grid {
                     bands,
                     diagonal: None,
                     exterior_row: false,
+                    containment_apron: Some(ContainmentApron {
+                        frame,
+                        branch: child,
+                        count: 0,
+                        runway: 0.0,
+                        pitch: 0.0,
+                    }),
                 });
             }
         };
@@ -747,7 +781,7 @@ impl Grid {
             || diagonal_collapsed_turn;
         let diagonal = (!overlap && a.row.abs_diff(b.row) >= 2).then_some(DiagonalChannel {
             siblings: ordered,
-            unique_gutter: None,
+            candidates: None,
         });
         for slot in 0..2 {
             let mut node = ends[slot];
@@ -807,6 +841,7 @@ impl Grid {
             exterior_row: exterior_row && (bands.is_empty() || diagonal_collapsed_turn),
             bands,
             diagonal,
+            containment_apron: None,
         })
     }
 
@@ -850,13 +885,8 @@ impl Grid {
         let Some(channel) = diagonal else {
             return Ok(None);
         };
-        let Some((gutter, room)) = self.diagonal_gutter(
-            channel,
-            &reservations.uses,
-            records,
-            demand.gutter_minimum,
-            work,
-        )?
+        let Some((gutter, room)) =
+            self.diagonal_gutter(channel, reservations, records, demand.gutter_minimum, work)?
         else {
             // An empty candidate set remains empty until the grid is reflowed.
             *diagonal = None;
@@ -916,6 +946,30 @@ impl Grid {
         gaps: &mut GridMap<Gap, f64>,
         work: &OperationWorkMeter,
     ) -> Result<()> {
+        let cell = self.cells[node];
+        let [block, parent] = [node, cell.parent].map(|index| &records[index]);
+        if self.loop_enclosure(node, records).is_some() {
+            let right = self
+                .local_gap(node, Side::Right, records)
+                .unwrap_or_else(|| {
+                    (
+                        Gap::column(cell.parent, cell.columns[1]),
+                        outward_edge(parent, Side::Right) - outward_edge(block, Side::Right),
+                    )
+                });
+            let top = self.local_gap(node, Side::Top, records).unwrap_or_else(|| {
+                let frame_room = outward_edge(parent, Side::Top) - outward_edge(block, Side::Top);
+                let title = if parent.label_width > 0.0 && parent.label_height > 0.0 {
+                    (self.scopes[cell.parent].top_inset + parent.label_height) / 2.0
+                } else {
+                    0.0
+                };
+                (Gap::row(cell.parent, cell.row), frame_room - title)
+            });
+            reserve(gaps, right.0, pocket.width - right.1, work)?;
+            reserve(gaps, top.0, pocket.height - top.1, work)?;
+            return Ok(());
+        }
         let right = self.side_channel(node, Side::Right, records, work)?;
         if let Some(band) = right {
             reserve(gaps, band.gap, pocket.width - band.room, work)?;
@@ -929,6 +983,12 @@ impl Grid {
             reserve(gaps, band.gap, height - band.room, work)?;
         }
         Ok(())
+    }
+
+    fn loop_enclosure(&self, node: usize, records: &[SizedBlock]) -> Option<usize> {
+        let parent = self.cells[node].parent;
+        (self.cells[parent].depth > 0 && records[parent].block_type == "composite")
+            .then_some(parent)
     }
 }
 
@@ -1002,11 +1062,20 @@ struct EdgeChannels {
     bands: Vec<Channel>,
     diagonal: Option<DiagonalChannel>,
     exterior_row: bool,
+    containment_apron: Option<ContainmentApron>,
+}
+
+struct ContainmentApron {
+    frame: usize,
+    branch: usize,
+    count: usize,
+    runway: f64,
+    pitch: f64,
 }
 
 struct DiagonalChannel {
     siblings: [usize; 2],
-    unique_gutter: Option<(Gap, f64)>,
+    candidates: Option<Vec<(Gap, f64)>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1057,13 +1126,76 @@ impl EdgeDemand {
 struct GapReservations {
     growth: GridMap<Gap, f64>,
     uses: GapUses,
+    loads: GridMap<Gap, TrackLoad>,
 }
 
 impl GapReservations {
     fn push(&mut self, gap: Gap, usage: GapUse, work: &OperationWorkMeter) -> Result<()> {
         work.charge(1)?;
+        if let Some(load) = self.loads.get_mut(&gap) {
+            load.add(usage.across, work)?;
+        }
         self.uses.try_reserve(1).map_err(allocation_failed)?;
         try_push(self.uses.entry(gap).or_default(), usage)
+    }
+
+    fn load(
+        &mut self,
+        gap: Gap,
+        across: [u64; 2],
+        rows: usize,
+        work: &OperationWorkMeter,
+    ) -> Result<(usize, usize)> {
+        let uses = self.uses.get(&gap).map_or(&[][..], Vec::as_slice);
+        if !self.loads.contains_key(&gap) {
+            work.charge(1)?;
+            self.loads.try_reserve(1).map_err(allocation_failed)?;
+            let mut load = TrackLoad {
+                limit: rows.saturating_add(1),
+                bins: GridMap::default(),
+            };
+            for usage in uses {
+                load.add(usage.across, work)?;
+            }
+            self.loads.insert(gap, load);
+        }
+        Ok((self.loads[&gap].overlap(across, work)?, uses.len()))
+    }
+}
+
+struct TrackLoad {
+    limit: usize,
+    bins: GridMap<usize, [usize; 2]>,
+}
+
+impl TrackLoad {
+    fn add(&mut self, across: [u64; 2], work: &OperationWorkMeter) -> Result<()> {
+        for (slot, endpoint) in across.into_iter().enumerate() {
+            let mut bin = (endpoint as usize) + 1;
+            while bin <= self.limit {
+                work.charge(1)?;
+                self.bins.try_reserve(1).map_err(allocation_failed)?;
+                self.bins.entry(bin).or_default()[slot] += 1;
+                let Some(next) = bin.checked_add(bin & bin.wrapping_neg()) else {
+                    break;
+                };
+                bin = next;
+            }
+        }
+        Ok(())
+    }
+
+    fn overlap(&self, [start, end]: [u64; 2], work: &OperationWorkMeter) -> Result<usize> {
+        let count = |slot: usize, mut prefix: usize| -> Result<usize> {
+            let mut total = 0;
+            while prefix != 0 {
+                work.charge(1)?;
+                total += self.bins.get(&prefix).map_or(0, |counts| counts[slot]);
+                prefix &= prefix - 1;
+            }
+            Ok(total)
+        };
+        Ok(count(0, end as usize)? - count(1, (start as usize) + 1)?)
     }
 }
 
@@ -1088,6 +1220,16 @@ struct ExteriorPortDemand {
     node_outset: f64,
 }
 
+impl ExteriorPortDemand {
+    fn span(&self, spacing: &Spacing) -> f64 {
+        let pitch = spacing.pitch.max(self.marker_width + spacing.margin);
+        let inset = (self.marker_width / 2.0 + spacing.margin)
+            .max(self.node_outset)
+            .max(pitch / 2.0);
+        2.0 * inset + self.count.saturating_sub(1) as f64 * pitch
+    }
+}
+
 fn reserve(
     gaps: &mut GridMap<Gap, f64>,
     gap: Gap,
@@ -1107,15 +1249,79 @@ fn search_work(len: usize) -> usize {
     1 + len.max(1).ilog2() as usize
 }
 
+fn reserve_stroke_gaps(
+    grid: &Grid,
+    records: &[SizedBlock],
+    margin: f64,
+    gaps: &mut GridMap<Gap, f64>,
+    work: &OperationWorkMeter,
+) -> Result<GridMap<usize, f64>> {
+    work.charge(grid.order.len())?;
+    let mut scope_outsets = GridMap::default();
+    for &parent in &grid.order {
+        let scope = &grid.scopes[parent];
+        work.charge(scope.rows.len())?;
+        let mut scope_max = 0.0_f64;
+        let mut prev_row = None;
+        for (row_index, row) in scope.rows.iter().enumerate() {
+            work.charge(row.bodies.len())?;
+            let mut row_max = 0.0_f64;
+            let mut previous: Option<usize> = None;
+            for &index in row
+                .bodies
+                .iter()
+                .filter(|&&index| records[index].id != "root")
+            {
+                let current = &records[index];
+                row_max = row_max.max(current.stroke_outset);
+                if let Some(previous) = previous {
+                    let gap_outset = records[previous].stroke_outset + current.stroke_outset;
+                    if gap_outset > 0.0 {
+                        let room = axis_room(&records[previous], current, Axis::Column);
+                        reserve(
+                            gaps,
+                            Gap::column(parent, grid.cells[index].columns[0]),
+                            gap_outset + margin - room,
+                            work,
+                        )?;
+                    }
+                }
+                previous = Some(index);
+            }
+            if previous.is_none() {
+                continue;
+            }
+            scope_max = scope_max.max(row_max);
+            if let Some(previous_max) = prev_row {
+                let gap_outset = previous_max + row_max;
+                if gap_outset > 0.0 {
+                    reserve(
+                        gaps,
+                        Gap::row(parent, row_index),
+                        gap_outset + margin - scope.row_room[row_index],
+                        work,
+                    )?;
+                }
+            }
+            prev_row = Some(row_max);
+        }
+        if scope_max > 0.0 {
+            scope_outsets.try_reserve(1).map_err(allocation_failed)?;
+            scope_outsets.insert(parent, scope_max);
+        }
+    }
+    Ok(scope_outsets)
+}
+
 pub(super) fn place(
     root: usize,
     records: &mut [SizedBlock],
     edges: &[BlockEdge],
     measured: &[MeasuredBlockEdge],
     spacing: Spacing,
-    geometry: impl Fn(&SizedBlock) -> Result<BlockShapeGeometry>,
+    geometry: impl Fn(usize, &SizedBlock) -> Result<BlockShapeGeometry>,
     work: &Arc<OperationWorkMeter>,
-) -> Result<()> {
+) -> Result<Vec<f64>> {
     OperationLayoutWorkControl::scope(Arc::clone(work), |control| {
         control.with_direct_meter(|work| {
             place_grid(root, records, edges, measured, spacing, geometry, work)
@@ -1129,13 +1335,24 @@ fn place_grid(
     edges: &[BlockEdge],
     measured: &[MeasuredBlockEdge],
     spacing: Spacing,
-    geometry: impl Fn(&SizedBlock) -> Result<BlockShapeGeometry>,
+    geometry: impl Fn(usize, &SizedBlock) -> Result<BlockShapeGeometry>,
     work: &OperationWorkMeter,
-) -> Result<()> {
+) -> Result<Vec<f64>> {
     let mut grid = Grid::new(root, records, work)?;
     placement::place(root, records, &mut grid, spacing.padding, work)?;
+    let mut reservations = GapReservations::default();
+    let scope_stroke_outset = reserve_stroke_gaps(
+        &grid,
+        records,
+        spacing.margin,
+        &mut reservations.growth,
+        work,
+    )?;
     if measured.is_empty() {
-        return Ok(());
+        if !reservations.growth.is_empty() {
+            placement::reflow(root, records, &grid, reservations.growth, work)?;
+        }
+        return Ok(Vec::new());
     }
     let native_clearance = spacing
         .policy
@@ -1147,10 +1364,10 @@ fn place_grid(
         0.0
     };
     let loop_clearance = spacing.margin.max(SHOAL_MIN_NODE_CLEARANCE) + sketch_outset;
-    let mut reservations = GapReservations::default();
     let mut channels = GridMap::<[usize; 2], EdgeChannels>::default();
     let mut loops = GridMap::<usize, LoopDemand>::default();
     let mut exterior_ports = GridMap::<usize, ExteriorPortDemand>::default();
+    let mut face_ports = GridMap::<(usize, u8), ExteriorPortDemand>::default();
     let mut grows_ports = false;
     for edge in measured {
         work.charge(1)?;
@@ -1202,7 +1419,13 @@ fn place_grid(
             let reach = footprint.reach(edge.caption);
             demand.next_outset = footprint.next_outset(reach[0].max(reach[1]));
             // Leave a clear band between the painted envelope and the inflated walls.
-            demand.exterior = reach.map(|reach| reach + loop_clearance + spacing.margin);
+            let loop_outset = loop_clearance
+                + scope_stroke_outset
+                    .get(&grid.cells[a].parent)
+                    .copied()
+                    .unwrap_or_default()
+                    .max(records[a].stroke_outset);
+            demand.exterior = reach.map(|reach| reach + loop_outset + spacing.margin);
             continue;
         }
         let pair = [a.min(b), a.max(b)];
@@ -1215,6 +1438,7 @@ fn place_grid(
             bands,
             diagonal,
             exterior_row,
+            containment_apron,
         } = match channels.entry(pair) {
             indexmap::map::Entry::Occupied(entry) => entry.into_mut(),
             indexmap::map::Entry::Vacant(entry) => {
@@ -1231,12 +1455,55 @@ fn place_grid(
         let pitch = spacing.pitch.max(marker_width + spacing.margin);
         // A long track must be able to move a full separation from the middle of
         // its gutter while clearing the wall on either side with its painted stroke.
-        let node_outset =
-            spacing.margin.max(SHOAL_MIN_NODE_CLEARANCE + stroke / 2.0) + sketch_outset;
+        let wall_stroke_outset = bands
+            .iter()
+            .map(|channel| {
+                scope_stroke_outset
+                    .get(&channel.gap.scope)
+                    .copied()
+                    .unwrap_or_default()
+            })
+            .fold(
+                records[a].stroke_outset.max(records[b].stroke_outset),
+                f64::max,
+            );
+        let node_outset = spacing.margin.max(SHOAL_MIN_NODE_CLEARANCE + stroke / 2.0)
+            + sketch_outset
+            + wall_stroke_outset;
+        if let Some(apron) = containment_apron {
+            apron.count += 1;
+            apron.runway = apron.runway.max(start + end + 2.0 * node_outset);
+            apron.pitch = apron.pitch.max(pitch);
+        }
         if *exterior_row {
             for (node, marker) in edge.endpoints.into_iter().zip(markers) {
                 exterior_ports.try_reserve(1).map_err(allocation_failed)?;
                 let ports = exterior_ports.entry(node).or_default();
+                ports.count += 1;
+                ports.marker_width = ports.marker_width.max(marker.width);
+                ports.node_outset = ports.node_outset.max(node_outset);
+            }
+        } else {
+            let [from, to] = edge.endpoints.map(|node| &records[node]);
+            let horizontal = (to.x - from.x).abs() >= (to.y - from.y).abs();
+            let sides = if horizontal {
+                if from.x <= to.x {
+                    [Side::Right, Side::Left]
+                } else {
+                    [Side::Left, Side::Right]
+                }
+            } else if from.y <= to.y {
+                [Side::Bottom, Side::Top]
+            } else {
+                [Side::Top, Side::Bottom]
+            };
+            for ((node, marker), side) in edge.endpoints.into_iter().zip(markers).zip(sides) {
+                if records[node].block_type == "composite" {
+                    continue;
+                }
+                work.charge(1)?;
+                face_ports.try_reserve(1).map_err(allocation_failed)?;
+                let ports = face_ports.entry((node, side as u8)).or_default();
                 ports.count += 1;
                 ports.marker_width = ports.marker_width.max(marker.width);
                 ports.node_outset = ports.node_outset.max(node_outset);
@@ -1247,9 +1514,9 @@ fn place_grid(
             caption: edge.caption,
             pitch,
             clearance,
-            runway: start + end + clearance,
-            turn_runway: start.max(end) + clearance,
-            gutter_minimum: (pitch + clearance + stroke).ceil(),
+            runway: start + end + clearance + 2.0 * wall_stroke_outset,
+            turn_runway: start.max(end) + clearance + 2.0 * wall_stroke_outset,
+            gutter_minimum: (pitch + clearance + stroke + 2.0 * wall_stroke_outset).ceil(),
             shared_gutter_minimum: 2.0 * gutter_outset,
         };
         let diagonal = if native_clearance.is_some() {
@@ -1303,9 +1570,15 @@ fn place_grid(
                         *current = current.max(growth);
                         grows_ports |= growth > 0.0;
                     }
-                    marker_gap + 2.0 * spacing.margin
-                } else if has_composite && marker_gap > spacing.padding {
-                    marker_gap
+                    marker_gap + 2.0 * spacing.margin + 2.0 * wall_stroke_outset
+                } else if !has_composite
+                    && markers.iter().any(|marker| marker.depth > MIN_MARKER_LEAD)
+                {
+                    start + end + 2.0 * spacing.margin + 2.0 * wall_stroke_outset
+                } else if (has_composite && marker_gap > spacing.padding)
+                    || wall_stroke_outset > 0.0
+                {
+                    marker_gap + 2.0 * wall_stroke_outset
                 } else {
                     0.0
                 };
@@ -1354,20 +1627,76 @@ fn place_grid(
     let GapReservations {
         growth: mut gaps,
         uses,
+        ..
     } = reservations;
+    work.charge(channels.len())?;
+    for apron in channels
+        .values()
+        .filter_map(|channel| channel.containment_apron.as_ref())
+        .filter(|apron| apron.count > 0)
+    {
+        let scope = &grid.scopes[apron.frame];
+        let row = grid.cells[apron.branch].row;
+        let tracks = if apron.count == 1 {
+            0
+        } else {
+            apron.count.div_ceil(2)
+        };
+        let depth = apron.runway + tracks as f64 * apron.pitch;
+        for cut in [row, row + 1] {
+            let room = if cut == 0 || cut == scope.rows.len() {
+                let side = if cut == 0 { Side::Top } else { Side::Bottom };
+                let mut room = outward_edge(&records[apron.frame], side)
+                    - outward_edge(&records[apron.branch], side);
+                if cut == 0
+                    && records[apron.frame].label_height > 0.0
+                    && records[apron.frame].label_width > 0.0
+                {
+                    room -= (scope.top_inset + records[apron.frame].label_height) / 2.0;
+                }
+                room
+            } else {
+                scope.row_room[cut]
+            };
+            reserve(&mut gaps, Gap::row(apron.frame, cut), depth - room, work)?;
+        }
+    }
     work.charge(exterior_ports.len())?;
     for (node, ports) in exterior_ports {
         // An exterior row bypass has unlimited track depth, but still needs
         // enough room on the endpoint faces to reach those tracks.
-        let pitch = spacing.pitch.max(ports.marker_width + spacing.margin);
-        let inset = (ports.marker_width / 2.0 + spacing.margin)
-            .max(ports.node_outset)
-            .max(pitch / 2.0);
-        let span = 2.0 * inset + (ports.count - 1) as f64 * pitch;
+        let span = ports.span(&spacing);
+        let block = &records[node];
+        if ports.count > 1 && matches!(block.block_type.as_str(), "circle" | "doublecircle") {
+            grows_ports |=
+                grid.cells[node].fit_circle(block, &geometry(node, block)?, span.next_up());
+        }
         let growth = (span - records[node].width).max(0.0);
         let current = &mut grid.cells[node].port_growth[Axis::Column as usize];
         *current = current.max(growth);
         grows_ports |= growth > 0.0;
+    }
+    for ((node, side), ports) in face_ports {
+        work.charge(1)?;
+        if ports.count > 1 {
+            let block = &records[node];
+            let span = ports.span(&spacing).next_up();
+            if matches!(block.block_type.as_str(), "circle" | "doublecircle") {
+                let shape = geometry(node, block)?;
+                grows_ports |= grid.cells[node].fit_circle(block, &shape, span);
+            } else {
+                let across = if side == Side::Top as u8 || side == Side::Bottom as u8 {
+                    Axis::Column
+                } else {
+                    Axis::Row
+                };
+                let face = [block.width, block.height][across as usize];
+                let growth = (span - face).max(0.0);
+                let current = &mut grid.cells[node].port_growth[across as usize];
+                *current = current.max(growth);
+                grows_ports |= growth > 0.0;
+            }
+        }
     }
     for (gap, mut uses) in uses {
         reserve(
@@ -1381,7 +1710,7 @@ fn place_grid(
     for (node, demand) in loops.sorted_unstable_by(|a, _, b, _| a.cmp(b)) {
         work.charge(1)?;
         let block = &records[node];
-        let shape = geometry(block)?;
+        let shape = geometry(node, block)?;
         let (x0, y0, x1, y1) = shape.rendered_extents();
         let [body_width, body_height] = [x1 - x0, y1 - y0];
         let count = demand.ports.count;
@@ -1411,24 +1740,54 @@ fn place_grid(
         // The circumference can fit both marker chords and still leave no clear
         // approach past text at the outline. Repeated rectangular loops also need
         // straight faces for their ordered exterior lanes.
-        let needs_exterior = body_width.min(body_height) / 2.0 < demand.required_radius
+        let diameter = demand
+            .ports
+            .span(spacing.margin)
+            .max(2.0 * demand.required_radius);
+        let circle_grew = grid.cells[node].fit_circle(block, &shape, diameter.next_up());
+        grows_ports |= circle_grew;
+        let enclosure = grid.loop_enclosure(node, records);
+        let needs_exterior = spacing.orthogonal
+            || circle_grew
+            || body_width.min(body_height) / 2.0 < demand.required_radius
             || tight_text
             || (rectangle.is_some() && count > 1);
+        if needs_exterior || enclosure.is_some() {
+            let inset = if let Some(parent) = enclosure {
+                let frame = geometry(parent, &records[parent])?;
+                let radius = match frame.boundary {
+                    BlockShapeBoundary::Rectangle { radius, .. } => radius,
+                    _ => 0.0,
+                };
+                let inset = block_frame_inset(radius, spacing.margin);
+                let cell = grid.cells[node];
+                for (side, gap) in [
+                    (Side::Left, Gap::column(parent, cell.columns[0])),
+                    (Side::Bottom, Gap::row(parent, cell.row + 1)),
+                ] {
+                    let room = outward_edge(&records[parent], side) - outward_edge(block, side);
+                    reserve(&mut gaps, gap, inset - room, work)?;
+                }
+                inset - spacing.margin
+            } else {
+                0.0
+            };
+            let [width, height] = demand.exterior.map(|reach| reach + inset);
+            grid.reserve_loop(
+                node,
+                LoopPocket {
+                    width,
+                    height,
+                    row_only: height,
+                },
+                records,
+                &mut gaps,
+                work,
+            )?;
+        }
         if !needs_exterior {
             continue;
         }
-        let [width, height] = demand.exterior;
-        grid.reserve_loop(
-            node,
-            LoopPocket {
-                width,
-                height,
-                row_only: height,
-            },
-            records,
-            &mut gaps,
-            work,
-        )?;
         if let Some(radius) = rectangle {
             let corner_room = if count == 1 { 0.0 } else { 2.0 * radius };
             let span = demand.ports.span(spacing.margin) + corner_room + spacing.margin;
@@ -1439,8 +1798,58 @@ fn place_grid(
             grows_ports |= growth.into_iter().any(|extra| extra > 0.0);
         }
     }
-    if gaps.is_empty() && !grows_ports {
-        return Ok(());
+    if !gaps.is_empty() || grows_ports {
+        placement::reflow(root, records, &grid, gaps, work)?;
     }
-    placement::reflow(root, records, &grid, gaps, work)
+    if !grows_ports {
+        return Ok(Vec::new());
+    }
+    work.charge(grid.cells.len())?;
+    let mut diameters = try_vec(grid.cells.len())?;
+    diameters.extend(grid.cells.iter().map(|cell| cell.circle_diameter));
+    Ok(diameters)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merman_render_core::resources::RenderResourcePolicy;
+
+    #[test]
+    fn adjacent_block_rows_use_one_metered_maximum_per_row() {
+        let columns = 512;
+        let block = |id: String| SizedBlock {
+            id,
+            block_type: "square".into(),
+            children: Vec::new(),
+            columns: 1.0,
+            width_in_columns: 1.0,
+            width: 20.0,
+            height: 20.0,
+            label_width: 0.0,
+            label_height: 0.0,
+            stroke_outset: 3.0,
+            x: 0.0,
+            y: 0.0,
+        };
+        let mut root = block("root".into());
+        root.block_type = "composite".into();
+        root.columns = columns as f64;
+        root.children.extend(1..=2 * columns);
+        let mut records = vec![root];
+        records.extend((1..=2 * columns).map(|index| block(format!("n{index}"))));
+        records[1].stroke_outset = 14.0;
+        records[2 * columns].stroke_outset = 19.0;
+
+        let meter = || OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let setup = meter();
+        let mut grid = Grid::new(0, &records, &setup).unwrap();
+        placement::place(0, &mut records, &mut grid, 0.0, &setup).unwrap();
+        let work = meter();
+        let mut gaps = GridMap::default();
+        let outsets = reserve_stroke_gaps(&grid, &records, 2.0, &mut gaps, &work).unwrap();
+        assert_eq!(outsets[&0], 19.0);
+        assert_eq!(gaps[&Gap::row(0, 1)], 35.0);
+        assert!((2 * columns..=7 * columns).contains(&work.used()));
+    }
 }

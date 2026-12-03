@@ -336,6 +336,8 @@ mod tests {
             },
             source_style: String::new(),
             _source_style_retained: None,
+            #[cfg(feature = "layout-shoal")]
+            stroke_width: 2.0,
             parent: None,
             source_label: String::new(),
             stereotype: None,

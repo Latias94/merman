@@ -1,10 +1,10 @@
 //! Reserve, order, and distribute termini on the faces of placed grid blocks.
 
 use super::{
-    BlockShapeGeometry, HashMap, ObstacleOwner, OperationLayoutWorkControl, Point, Rect, Request,
-    Result, RouteClearance, Side, Spacing, Terminal, WallSearch, across_coordinate, contact_work,
-    face_span, intersects, knot_point, minimum_pitch, normal, parallel_spacing, rect_bounds,
-    runway, separation,
+    BlockShapeGeometry, HashMap, LayoutLabel, ObstacleOwner, OperationLayoutWorkControl, Point,
+    Rect, Request, Result, RouteClearance, Side, SolvedRequest, Spacing, Terminal, WallSearch,
+    across_coordinate, contact_work, face_span, intersects, knot_point, label_box, minimum_pitch,
+    normal, parallel_spacing, rect_bounds, runway, separation, shape_box,
 };
 use merman_layout_shoal::geom::BoundsIndex;
 
@@ -16,6 +16,27 @@ pub(super) struct Reservations {
 }
 
 impl Reservations {
+    pub(super) fn reserve_route(
+        &mut self,
+        route: &SolvedRequest,
+        caption: Option<&LayoutLabel>,
+        clearance: RouteClearance,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<()> {
+        self.reserve(&route.request, clearance.margin, work)?;
+        let stroke = route.request.placement.stroke_width / 2.0 + clearance.rough;
+        for rect in route
+            .shafts()
+            .map(|shaft| shaft.rect.inflate(stroke, stroke))
+            .chain(caption.map(label_box))
+        {
+            self.boxes
+                .insert(rect_bounds(rect), work)
+                .map_err(|error| work.map_shoal_error(error))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn clear(
         &self,
         end: &Terminal,
@@ -89,10 +110,12 @@ struct FaceEndpoint {
     request: usize,
     slot: usize,
     node: u32,
+    peer_node: u32,
     side: Side,
     peer_across: f64,
     peer_heading: merman_layout_shoal::Point,
     peer_distance: f64,
+    nesting_rank: usize,
 }
 
 pub(super) fn spread_face_terminals(
@@ -114,24 +137,33 @@ pub(super) fn spread_face_terminals(
             continue;
         }
         for (slot, end) in edge.ends.iter().enumerate() {
-            let peer = &shapes[edge.placement.bodies[1 - slot] as usize].allocated;
+            let peer_node = edge.placement.bodies[1 - slot];
+            let peer = &shapes[peer_node as usize].allocated;
             let peer = edge
                 .label
                 .map_or(Point::new(peer.x, peer.y), |pass| pass.bridge().center());
             let contact = knot_point(end.contact);
             let peer_across = across_coordinate(peer, end.side);
             let peer_distance = (peer - contact).dot(normal(end.side));
+            let peer_offset = peer_across - across_coordinate(contact, end.side);
+            let nesting_rank = if end.side == edge.ends[1 - slot].side && peer_offset > 0.0 {
+                usize::MAX - request
+            } else {
+                request
+            };
             endpoints.push(FaceEndpoint {
                 request,
                 slot,
                 node: edge.placement.bodies[slot],
+                peer_node,
                 side: end.side,
                 peer_across,
                 peer_heading: merman_layout_shoal::Point {
                     x: peer_distance.max(0.0),
-                    y: peer_across - across_coordinate(contact, end.side),
+                    y: peer_offset,
                 },
                 peer_distance,
+                nesting_rank,
             });
         }
     }
@@ -142,14 +174,21 @@ pub(super) fn spread_face_terminals(
             .then_with(|| a.peer_across.total_cmp(&b.peer_across))
             // Equal projections order from nearer to farther along the outward normal.
             .then_with(|| a.peer_distance.total_cmp(&b.peer_distance))
-            .then_with(|| (a.request, a.slot).cmp(&(b.request, b.slot)))
+            .then_with(|| {
+                (a.peer_node, a.nesting_rank, a.request, a.slot).cmp(&(
+                    b.peer_node,
+                    b.nesting_rank,
+                    b.request,
+                    b.slot,
+                ))
+            })
     });
     let spacing = Spacing::default();
     for face in endpoints.chunk_by(|a, b| a.node == b.node && a.side == b.side) {
         let [first, _, ..] = face else { continue };
         let shape = &shapes[first.node as usize];
         let bounds = bounds_by_node[first.node as usize];
-        let [lo, hi] = face_span(bounds, first.side);
+        let [lo, hi] = face_span(shape_box(shape), first.side);
         let widest = face
             .iter()
             .filter_map(|end| requests[end.request].ends[end.slot].marker)

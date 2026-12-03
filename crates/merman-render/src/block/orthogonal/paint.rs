@@ -3,10 +3,13 @@
 use super::{
     BlockOrthogonalRoute, EdgeClearance, Marker, ObstacleOwner, OperationLayoutWorkControl,
     PathSeg, Point, Rect, Request, Result, RoutePoint, RouteStyle, Terminal, Wall,
-    canonical_number, canonicalize_number, knot_point, layout_point, route_paint,
+    canonicalize_number, knot_point, layout_point, route_paint,
 };
 use kurbo::Line;
-use merman_render_core::route_paint::{CurveTerminals, RoutePaintError};
+use merman_model::OperationPhase;
+use merman_render_core::route_paint::{
+    CurveTerminals, RoutePaintError, RoutePaintMode, RoutePaintWork,
+};
 
 pub(super) struct SolvedRequest {
     pub(super) request: Request,
@@ -52,24 +55,18 @@ impl SolvedRequest {
         if a.anchor == a.contact && b.anchor == b.contact {
             // Short straight requests have already reserved the full ink footprint. Their
             // shaft needs neither turn leads nor a second comparison of marker depth.
-            let bounds = Rect::from_points(a.reference, b.reference);
+            let [start, end] = [a.reference, b.reference].map(|point| {
+                Point::new(canonicalize_number(point.x), canonicalize_number(point.y))
+            });
+            let bounds = Rect::from_points(start, end);
             if let Some(recorded) = recorded {
                 recorded
                     .try_reserve(1)
                     .map_err(|_| crate::Error::LayoutAllocationFailed { backend: "shoal" })?;
-                let [start, end] = [a.reference, b.reference].map(|point| {
-                    Point::new(canonicalize_number(point.x), canonicalize_number(point.y))
-                });
                 recorded.push(PathSeg::Line(Line::new(start, end)));
             }
             return Ok(Some(BlockOrthogonalRoute {
-                path: format!(
-                    "M{},{}L{},{}",
-                    canonical_number(a.reference.x),
-                    canonical_number(a.reference.y),
-                    canonical_number(b.reference.x),
-                    canonical_number(b.reference.y),
-                ),
+                path: format!("M{},{}L{},{}", start.x, start.y, end.x, end.y,),
                 bounds: merman_render_core::Bounds {
                     min_x: bounds.x0,
                     min_y: bounds.y0,
@@ -83,7 +80,7 @@ impl SolvedRequest {
         if recorded.is_some() {
             scratch.record_segments();
         }
-        let painted = route_paint::RoutePaintRequest {
+        let request = route_paint::RoutePaintRequest {
             points: &self.points,
             sides: (a.direction(), b.direction()),
             style,
@@ -91,26 +88,19 @@ impl SolvedRequest {
             curve_terminals: CurveTerminals::Fixed,
             stitches: &[],
             clearance: clearance.map(|guard| guard.with_terminal_contacts((a.contact, b.contact))),
-        }
-        .paint_svg_controlled(scratch, work);
-        let path = match painted {
-            Ok(path) => path,
-            Err(
-                RoutePaintError::InvalidGeometry
-                | RoutePaintError::NoClearDetour
-                | RoutePaintError::DetourBudgetExceeded,
-            ) => return Ok(None),
-            Err(
-                RoutePaintError::ClearanceAllocationFailed | RoutePaintError::ShaftAllocationFailed,
-            ) => {
-                return Err(work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit));
+        };
+        let path = work.with_direct_meter(|meter| {
+            let paint = RoutePaintWork::new(meter, OperationPhase::Layout);
+            // A zero-padding port can touch its own label boundary. Solved recovery
+            // can relax the outset while keeping the label itself a hard obstacle.
+            match request.paint_svg(scratch, RoutePaintMode::Solved, paint) {
+                Ok(path) => Ok(Some(path)),
+                Err(RoutePaintError::InvalidGeometry | RoutePaintError::NoClearDetour) => Ok(None),
+                Err(error) => Err(paint.map_error(error, None)),
             }
-            Err(RoutePaintError::Work(error)) => return Err(work.map_shoal_error(error.into())),
-            Err(error) => {
-                return Err(crate::Error::InvalidModel {
-                    message: format!("Block route {}: {error}", self.request.placement.occurrence),
-                });
-            }
+        })?;
+        let Some(path) = path else {
+            return Ok(None);
         };
         if let Some(recorded) = recorded {
             let segments = scratch.segments();

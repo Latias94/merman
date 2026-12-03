@@ -4,8 +4,11 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 use super::complexity::StateRecords;
-use super::{StateDocument, StateLinks, StateRecord, StateRelation, StateStyleClass};
+use super::{
+    StateDocument, StateLinks, StateRecord, StateRelation, StateStyleClass, StateTerminalView,
+};
 use crate::resources::ModelComplexity;
+use crate::{OperationControl, OperationControlResult};
 
 #[derive(Debug, Clone, Default)]
 pub struct StateDiagramRenderModel {
@@ -58,14 +61,28 @@ impl StateDiagramRenderModel {
     }
 
     pub fn model_complexity(&self) -> ModelComplexity {
+        let mut result = self.frozen_counts();
+        result.nesting_depth = self
+            .nesting_depth(None)
+            .expect("uncontrolled State accounting cannot be cancelled");
+        result
+    }
+
+    pub(crate) fn nesting_depth(
+        &self,
+        control: Option<&OperationControl>,
+    ) -> OperationControlResult<usize> {
+        StateTerminalView::from_render(self).nesting_depth(None, control)
+    }
+
+    pub(crate) fn frozen_counts(&self) -> ModelComplexity {
         let mut result = ModelComplexity::from_serializable(&self.fields());
-        let documents = self.document.complexities();
+        result.nesting_depth = 0;
+        let documents = self.document.compatibility_counts();
         for state in self.states.values() {
             if let Some(doc) = state.doc.and_then(|id| documents.get(id.0)).copied() {
                 result.items = result.items.saturating_add(doc.items);
                 result.text_bytes = result.text_bytes.saturating_add(doc.text_bytes);
-                // The old wire shape places a document array below root, states map and state.
-                result.nesting_depth = result.nesting_depth.max(2usize.saturating_add(doc.depth));
             }
         }
         result

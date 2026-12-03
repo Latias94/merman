@@ -1,4 +1,7 @@
-use super::{FlowchartMeasurement, FlowchartRenderModelRef, direction, direction_name, index};
+use super::{
+    FlowchartMeasurement, FlowchartPreparedTheme, FlowchartRenderModelRef, direction,
+    direction_name, index,
+};
 use crate::Result;
 use crate::flowchart::FlowchartLayoutSettings;
 use crate::graph_layout::ir::{
@@ -77,6 +80,7 @@ pub(super) fn measure<'a>(
     view: FlowchartRenderModelRef<'a>,
     measurement: &FlowchartMeasurement<'_>,
     config: &PresentationConfig,
+    theme: &FlowchartPreparedTheme,
     graph: &mut MeasuredGraph,
     endpoints: &mut FxHashMap<&'a str, Endpoint>,
     work: &mut OperationLayoutWorkControl,
@@ -89,8 +93,12 @@ pub(super) fn measure<'a>(
     let mut declarations = work.try_vec_with_capacity(count)?;
     graph.groups = work.try_vec_with_capacity(count)?;
     let mut collapsed = Vec::new();
-    let mut parents = FxHashMap::default();
     let settings = &measurement.settings;
+    let use_css_size = merman_render_flow::cluster_shell::uses_solved_classic_group_size(
+        view.keyword == "agentflow-beta",
+        theme.native.is_some(),
+        theme.compatibility.look,
+    );
     let title_path = "flowchart.subGraphTitlePosition";
     let title_position_is_explicit = config.explicit_config_owns_path(title_path);
     let default_position = config
@@ -142,27 +150,31 @@ pub(super) fn measure<'a>(
         } else {
             (title_band, padding)
         };
+        let [width, height] = if use_css_size {
+            measurement.shoal_classic_group_size(group, ordinal, work)?
+        } else {
+            [None; 2]
+        };
         graph.groups.push(MeasuredGroup {
             seq: index(work.checked_add(view.nodes.len(), ordinal)?, work)?,
             parent: None,
             direction: group.dir.as_deref().map(direction).transpose()?,
             padding: Insets::new(padding, top, padding, bottom),
             min_size: Size {
-                width: padding * 2.0 + title.map_or(0.0, |size| size.width),
-                height: top + bottom,
+                width: (padding * 2.0 + title.map_or(0.0, |size| size.width))
+                    .max(width.unwrap_or(0.0)),
+                height: (top + bottom).max(height.unwrap_or(0.0)),
             },
             title,
             title_position: position,
         });
     }
-    for (member, parent) in view.visible_memberships() {
+    let forest = accepted_memberships(view.membership_candidates(), work)?;
+    work.charge_adapter(forest.len())?;
+    let mut parents = work.try_hash_map(forest.len())?;
+    for (member, parent) in forest.into_parents() {
         work.charge_adapter(1)?;
         if let Some(Endpoint::Group(id)) = endpoints.get(parent) {
-            if parents.len() == parents.capacity() && !parents.contains_key(member) {
-                parents.try_reserve(1).map_err(|_| {
-                    work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
-                })?;
-            }
             parents.insert(member, *id);
         }
     }
@@ -176,6 +188,49 @@ pub(super) fn measure<'a>(
         parents,
         directions,
     })
+}
+
+fn accepted_memberships<'a>(
+    candidates: impl Iterator<Item = (&'a str, &'a str)>,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<merman_model::ContainmentForest<'a>> {
+    let mut forest = merman_model::ContainmentForest::new();
+    for (member, parent) in candidates {
+        forest.try_set_parent(member, parent, || work.charge_adapter(1))?;
+    }
+    Ok(forest)
+}
+
+#[cfg(test)]
+#[test]
+fn containment_admission_charges_rejected_ancestor_hops() {
+    use crate::resources::{OperationWorkMeter, RenderResourcePolicy, ResourceLimitId};
+    use std::sync::Arc;
+
+    let ids = (0..32).map(|index| format!("G{index}")).collect::<Vec<_>>();
+    let candidates = ids
+        .windows(2)
+        .map(|pair| (pair[1].as_str(), pair[0].as_str()))
+        .chain(std::iter::once((
+            ids.first().unwrap().as_str(),
+            ids.last().unwrap().as_str(),
+        )));
+    let prepare = |limit, candidates| {
+        let policy = RenderResourcePolicy::trusted_native()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, limit)
+            .unwrap();
+        OperationLayoutWorkControl::scope(Arc::new(OperationWorkMeter::new(policy)), |work| {
+            accepted_memberships(candidates, work)
+        })
+    };
+    assert!(matches!(
+        prepare(ids.len() + 2, candidates.clone()),
+        Err(crate::Error::ResourceLimitExceeded(_))
+    ));
+    let parents = prepare(ids.len() * 2, candidates).unwrap();
+    assert_eq!(parents.len(), ids.len() - 1);
+    assert_eq!(parents.parent_of(&ids[0]), None);
+    assert_eq!(parents.parent_of(&ids[31]), Some("G30"));
 }
 
 fn at_bottom(position: TitlePosition) -> bool {
@@ -328,10 +383,12 @@ fn agentflow_title_pressure(
             continue;
         }
         let points = &solved.edges[stitch.edge].points;
-        let port = points[stitch.point];
+        let port = points[stitch.point as usize];
         let (Some(before), Some(after)) = (
-            stitch.point.checked_sub(1).and_then(|i| points.get(i)),
-            points.get(stitch.point + 1),
+            (stitch.point as usize)
+                .checked_sub(1)
+                .and_then(|i| points.get(i)),
+            points.get(stitch.point as usize + 1),
         ) else {
             continue;
         };

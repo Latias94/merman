@@ -692,7 +692,7 @@ pub(crate) fn render_builtin_family_artifact(
     options: &SvgRenderOptions,
     debug: &SvgDebugOptions,
     generation: super::SvgGeneration,
-) -> Result<(String, bool)> {
+) -> Result<(String, bool, Option<f64>)> {
     let mut execution = SvgExecution::new(options, debug, family_execution)?;
     execution.generation = generation;
     let rooted_svg = render_builtin_family_artifact_raw(family, metadata, &execution);
@@ -706,9 +706,9 @@ pub(crate) fn render_native_compact_family_artifact(
     family_execution: FamilyExecutionView<'_>,
     options: &SvgRenderOptions,
     debug: &SvgDebugOptions,
-) -> Result<String> {
+) -> Result<(String, f64)> {
     let session = family_execution.session();
-    let svg = with_native_compact_family_scene(
+    let (svg, viewport_width) = with_native_compact_family_scene(
         family,
         metadata,
         family_execution,
@@ -716,16 +716,20 @@ pub(crate) fn render_native_compact_family_artifact(
         debug,
         false,
         |scene, layers, id| {
-            merman_render_core::paint_scene::write_svg_with_edge_layers(
+            let svg = merman_render_core::paint_scene::write_svg_with_edge_layers(
                 scene,
                 id,
                 session.work_meter(),
                 layers,
-            )
+            )?;
+            let width = merman_render_core::number_format::canonicalize_number(
+                scene.viewport.view_box.width,
+            );
+            Ok((svg, width))
         },
     )?;
     super::pipeline::validate_native_compact_svg(&svg, session)?;
-    Ok(svg)
+    Ok((svg, viewport_width))
 }
 
 #[cfg(feature = "native-compact")]
@@ -798,7 +802,7 @@ pub(crate) fn render_architecture_family_artifact(
     family_execution: FamilyExecutionView<'_>,
     options: &SvgRenderOptions,
     debug: &SvgDebugOptions,
-) -> Result<(String, bool)> {
+) -> Result<(String, bool, Option<f64>)> {
     // Keep the deep-group Architecture path out of the heterogeneous dispatcher so it fits in
     // the renderer's supported low-stack worker budget.
     let execution = SvgExecution::new(options, debug, family_execution)?;
@@ -810,7 +814,7 @@ fn finish_family_svg(
     rooted_svg: Result<root_svg::RootedSvg>,
     execution: &SvgExecution<'_>,
     effective_config: &merman_model::presentation::PresentationConfig,
-) -> Result<(String, bool)> {
+) -> Result<(String, bool, Option<f64>)> {
     use merman_theme_contract::v2::Paint;
 
     execution.finish_diagram_id_projection()?;
@@ -843,8 +847,12 @@ fn finish_family_svg(
     } else {
         rooted_svg
     };
+    let viewport_width = rooted_svg
+        .view_box()
+        .map(|view_box| merman_render_core::number_format::canonicalize_number(view_box.width));
     let svg = rooted_svg.into_string_for(execution.family_id())?;
-    apply_theme_css(svg, effective_config, session)
+    let (svg, output_mutated) = apply_theme_css(svg, effective_config, session)?;
+    Ok((svg, output_mutated, viewport_width))
 }
 
 fn apply_root_canvas(

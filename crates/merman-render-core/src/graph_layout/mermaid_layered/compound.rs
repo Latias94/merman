@@ -1084,7 +1084,7 @@ impl Compound<'_> {
             .ok_or(CompoundError::InconsistentLevel("missing boundary contact"))?;
         Ok(BorderStitch {
             edge: port.edge,
-            point,
+            point: u32::try_from(point).map_err(|_| CompoundError::ArithmeticOverflow)?,
             group: (group - self.node_count) as u32,
             side: port.side,
         })

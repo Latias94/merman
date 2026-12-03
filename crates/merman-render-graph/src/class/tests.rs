@@ -364,6 +364,28 @@ fn class_svg_prepared_labels_own_retained_bytes_and_release_partial_preparation(
 }
 
 #[test]
+fn class_shared_layout_admission_does_not_charge_namespace_extraction() {
+    use merman_render_core::resources::{OperationWorkMeter, RenderResourcePolicy};
+    use std::sync::Arc;
+
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(
+            "classDiagram\nnamespace Domain {\nclass A\nclass B\n}\nA --> B\nA ..> B",
+            ParseOptions::strict(),
+        )
+        .unwrap()
+        .unwrap()
+        .into_presentation();
+    let RenderSemanticModel::Class(model) = parsed.model() else {
+        panic!("expected Class render model");
+    };
+    let work = super::OperationLayoutWorkControl::new(Arc::new(OperationWorkMeter::new(
+        RenderResourcePolicy::unbounded_for_trusted_input(),
+    )));
+    assert_eq!(super::class_layout_work_units(model, &work).unwrap(), 20);
+}
+
+#[test]
 fn class_prepared_reservation_observes_cancellation_before_its_byte_ceiling() {
     use merman_render_core::resources::{
         OperationWorkMeter, RenderResourcePolicy, ResourceLimitId,

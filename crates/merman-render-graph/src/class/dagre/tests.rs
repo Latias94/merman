@@ -1,7 +1,8 @@
 use super::super::measured::{MeasuredEdge, MeasuredGraph, MeasuredNode};
 use super::{
     ClassLayoutGraph, EdgeTerminalMetrics, OperationLayoutWorkControl, class_cluster_candidates,
-    layout_prepared, prepare_graph, project_debug_graph, project_layout_graph,
+    extract_cluster_graph, layout_prepared, prepare_graph, project_debug_graph,
+    project_layout_graph,
 };
 use dugong::graphlib::{Graph, GraphOptions};
 use dugong::{EdgeLabel, GraphLabel, NodeLabel};
@@ -112,7 +113,7 @@ fn class_dagre_preserves_typed_terminals_through_extraction_and_keeps_debug_extr
     assert_eq!(metrics[0].start_marker, 0.0);
     assert_eq!(metrics[0].end_marker, 8.0);
 
-    let mut prepared = prepare_graph(Box::new(layout)).unwrap();
+    let mut prepared = prepare_graph(Box::new(layout), &mut work).unwrap();
     assert!(prepared.graphs.len() > 1);
     let mut roots = Vec::new();
     let (fragments, _) =
@@ -158,6 +159,63 @@ fn class_candidate_test_graph(edges: &[(&str, &str)]) -> ClassLayoutGraph {
         );
     }
     graph
+}
+
+#[test]
+fn dagre_namespace_extraction_charges_sparse_copy_and_removal_batches() {
+    use merman_render_core::resources::ResourceLimitId;
+
+    for max in [22, 23] {
+        let mut graph = class_candidate_test_graph(&[
+            ("outside", "outside_child"),
+            ("leaf", "sibling"),
+            ("leaf", "b"),
+            ("leaf", "sibling"),
+            ("outside", "outside_child"),
+        ]);
+        graph.set_node("retired", NodeLabel::default());
+        graph.set_node("survivor", NodeLabel::default());
+        assert!(graph.remove_node("retired"));
+        assert!(graph.remove_edge("outside", "outside_child", Some("0")));
+        assert_eq!((graph.node_slot_count(), graph.node_count()), (9, 8));
+        assert_eq!((graph.edge_slot_count(), graph.edge_count()), (5, 4));
+        graph.prepare_adjacency_cache();
+        let nodes_before = graph.node_ids();
+        let edges_before = graph.edge_keys();
+        let meter = Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, max)
+                .unwrap(),
+        ));
+        let result = OperationLayoutWorkControl::scope(Arc::clone(&meter), |work| {
+            extract_cluster_graph("root", &mut graph, work)
+        });
+        if max == 23 {
+            let (child, moved) = result.unwrap();
+            assert_eq!(meter.used(), 4 + 9 + 5 + 5);
+            assert_eq!(moved.len(), 4);
+            assert_eq!(child.node_ids(), ["leaf", "b", "a", "sibling"]);
+            assert_eq!(child.parent("leaf"), Some("b"));
+            assert_eq!(child.parent("b"), Some("a"));
+            assert_eq!(child.edge_keys(), edges_before[..3]);
+            assert_eq!(
+                graph.node_ids(),
+                ["root", "outside", "outside_child", "survivor"]
+            );
+            assert!(graph.children("root").is_empty());
+            assert!(!graph.is_adjacency_cache_current());
+            assert_eq!(graph.out_edges("outside", None), edges_before[3..]);
+        } else {
+            let Some(merman_render_core::Error::ResourceLimitExceeded(limit)) = result.err() else {
+                panic!("expected the namespace extraction batch to exceed the work limit");
+            };
+            assert_eq!((limit.actual, limit.max), (23, 22));
+            assert_eq!(graph.node_ids(), nodes_before);
+            assert_eq!(graph.edge_keys(), edges_before);
+            assert_eq!(graph.children("root"), ["a", "sibling"]);
+            assert!(graph.is_adjacency_cache_current());
+        }
+    }
 }
 
 fn reference_class_cluster_candidates(graph: &ClassLayoutGraph) -> Vec<String> {

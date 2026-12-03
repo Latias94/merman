@@ -8,7 +8,7 @@ use merman_render_core::{
 
 use super::{
     FlowchartBaseTypographyPlan, FlowchartBaseTypographyStyles, FlowchartConfigView,
-    scale_node_padding,
+    scale_resolved_node_padding,
 };
 use crate::theme::{
     FlowchartCompatibilityBinding, FlowchartNativeStyle, default_curve, default_curve_with_root,
@@ -49,7 +49,10 @@ impl FlowchartRenderConfig {
         config: &PresentationConfig,
         uses_elk: bool,
     ) {
-        self.node_padding = scale_node_padding(self.node_padding, native.form.density);
+        self.node_padding = scale_resolved_node_padding(
+            FlowchartConfigView::new(config).resolved_node_padding(),
+            native.form.density,
+        );
         self.cluster_fill_color = native.container.to_string();
         if !uses_elk && let Some(curve) = default_curve(native.form.edge_style, model, config) {
             self.default_edge_interpolate = curve.to_owned();
@@ -63,10 +66,14 @@ impl FlowchartRenderConfig {
         &mut self,
         native: &FlowchartNativeStyle,
         model: &FlowchartModel,
+        config: &PresentationConfig,
         root: &ResolvedRootConfig,
         uses_elk: bool,
     ) {
-        self.node_padding = scale_node_padding(self.node_padding, native.form.density);
+        self.node_padding = scale_resolved_node_padding(
+            FlowchartConfigView::with_root(config, root).resolved_node_padding(),
+            native.form.density,
+        );
         self.cluster_fill_color = native.container.to_string();
         if !uses_elk
             && let Some(curve) = default_curve_with_root(native.form.edge_style, model, root)
@@ -230,7 +237,7 @@ mod tests {
         let mut direct = render();
         direct.apply_native(&native, &model, &config, false);
         let mut with_root = render();
-        with_root.apply_native_with_root(&native, &model, &root, false);
+        with_root.apply_native_with_root(&native, &model, &config, &root, false);
         assert_eq!(layout_padding, 18.75);
         assert_eq!(direct.node_padding, layout_padding);
         assert_eq!(with_root.node_padding, layout_padding);

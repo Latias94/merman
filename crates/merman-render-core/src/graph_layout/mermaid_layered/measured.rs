@@ -440,6 +440,7 @@ fn run<E>(
         geometry(title.is_finite())?;
         groups.push(SolvedGroup {
             rect: rect(bounds)?,
+            padding: group.padding,
             title: placed_label(group.title, Some(title)),
             parent: c.parent.map(|p| (p - node_count) as u32),
             title_struck: false,

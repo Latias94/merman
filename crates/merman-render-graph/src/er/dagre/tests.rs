@@ -1,5 +1,9 @@
-use super::{ErDagreLayout, layout};
+use super::{
+    ErDagreGraph, ErDagreLayout, GROUP_TITLE_INSET, layout, title_footprints::TitleFootprints,
+};
 use crate::er::{ErConfigView, ErPreparedLabels};
+use dugong::graphlib::GraphOptions;
+use dugong::{EdgeLabel, GraphLabel, NodeLabel};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_model::MermaidConfig;
 use merman_model::families::er::{ErDiagramModel, ErEntity, ErRelationship, ErSubgraph};
@@ -148,7 +152,37 @@ fn er_direct_model_breaks_compound_cycles_and_rejects_helper_parent_cycles() {
 }
 
 #[test]
-fn er_direct_model_preserves_membership_overwrites_and_child_order() {
+fn er_direct_model_claims_subgraph_members_before_breaking_cycles() {
+    let model = ErDiagramModel {
+        direction: "TB".to_string(),
+        subgraphs: [("A", "B"), ("B", "C"), ("C", "B")]
+            .into_iter()
+            .map(|(id, child)| ErSubgraph {
+                id: id.to_string(),
+                title: id.to_string(),
+                nodes: vec![child.to_string()],
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let layout = solve(&model, &serde_json::json!({"htmlLabels": false})).unwrap();
+    let group = |id| layout.clusters.iter().find(|group| group.id == id).unwrap();
+    for (parent, child) in [("A", "B"), ("B", "C")] {
+        let (parent, child) = (group(parent), group(child));
+        assert!(
+            (child.x - parent.x).abs() + child.width / 2.0 <= parent.width / 2.0 + 1e-6,
+            "{parent:?} must contain {child:?}"
+        );
+        assert!(
+            (child.y - parent.y).abs() + child.height / 2.0 <= parent.height / 2.0 + 1e-6,
+            "{parent:?} must contain {child:?}"
+        );
+    }
+}
+
+#[test]
+fn er_direct_model_preserves_first_ownership_and_child_order() {
     let model = ErDiagramModel {
         direction: "TB".to_string(),
         entities: ["ONE", "TWO", "THREE"]
@@ -165,8 +199,6 @@ fn er_direct_model_preserves_membership_overwrites_and_child_order() {
                 )
             })
             .collect(),
-        // Reverse subgraph traversal (`Right` then `Left`) matches Mermaid's `ErDB.getData()`:
-        // `Left` wins ownership of `THREE` and `ONE`'s repeated occurrence moves it after `TWO`.
         subgraphs: [
             ("Left", vec!["ONE", "TWO", "ONE", "THREE"]),
             ("Right", vec!["THREE"]),
@@ -196,6 +228,91 @@ fn er_direct_model_preserves_membership_overwrites_and_child_order() {
         })
     };
     assert_eq!(project(&model), project(&final_membership));
+}
+
+#[test]
+fn er_dagre_html_group_title_with_enough_room_keeps_geometry_and_routes() {
+    let graph = || {
+        let mut graph = ErDagreGraph::new(GraphOptions {
+            compound: true,
+            directed: true,
+            multigraph: true,
+        });
+        graph.set_graph(GraphLabel {
+            ranksep: 120.0,
+            ..Default::default()
+        });
+        graph.set_node("Group", NodeLabel::default());
+        for id in ["Member", "External"] {
+            graph.set_node(
+                id,
+                NodeLabel {
+                    width: 100.0,
+                    height: 40.0,
+                    ..Default::default()
+                },
+            );
+        }
+        graph
+            .try_set_unparented_parents_ix(&[(
+                graph.node_ix("Member").unwrap(),
+                graph.node_ix("Group").unwrap(),
+            )])
+            .unwrap();
+        graph.set_edge_named(
+            "External",
+            "Member",
+            Some("er-rel-0"),
+            Some(EdgeLabel {
+                width: 35.0,
+                height: 14.0,
+                weight: 1.0,
+                ..Default::default()
+            }),
+        );
+        graph
+    };
+    let meter = Arc::new(OperationWorkMeter::new(
+        RenderResourcePolicy::unbounded_for_trusted_input(),
+    ));
+    let mut work = OperationLayoutWorkControl::new(meter);
+    let mut baseline = graph();
+    dugong::layout_controlled(&mut baseline, &mut work).unwrap();
+    let title = (40.0, 17.0);
+    let group = baseline.node("Group").unwrap();
+    let member = baseline.node("Member").unwrap();
+    let top = |node: &NodeLabel| node.y.unwrap() - node.height / 2.0;
+    assert!(group.width >= title.0 + 2.0 * GROUP_TITLE_INSET);
+    assert!(top(member) - top(group) >= title.1 + GROUP_TITLE_INSET);
+
+    let mut with_title = graph();
+    TitleFootprints::solve(
+        &mut with_title,
+        Some(&[("Group".to_string(), title)].into_iter().collect()),
+        &mut work,
+    )
+    .unwrap();
+
+    let geometry = |graph: &ErDagreGraph| {
+        let nodes = graph
+            .node_ids()
+            .into_iter()
+            .map(|id| {
+                let node = graph.node(&id).unwrap();
+                (id, node.x, node.y, node.width, node.height)
+            })
+            .collect::<Vec<_>>();
+        let edges = graph
+            .edges()
+            .map(|key| {
+                let edge = graph.edge_by_key(key).unwrap();
+                let points = edge.points.iter().map(|point| (point.x, point.y));
+                (edge.x, edge.y, points.collect::<Vec<_>>())
+            })
+            .collect::<Vec<_>>();
+        (nodes, edges)
+    };
+    assert_eq!(geometry(&with_title), geometry(&baseline));
 }
 
 #[test]

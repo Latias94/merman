@@ -371,6 +371,91 @@ fn shoal_class_budgets_both_faces_for_captionless_multiplicities() {
 }
 
 #[test]
+fn shoal_class_ports_and_multiplicities_clear_the_authored_relation_stroke() {
+    let source = r#"---
+config:
+  layout: shoal
+  look: classic
+  htmlLabels: false
+  themeVariables: {strokeWidth: 12px}
+---
+classDiagram
+direction LR
+A "1" -- "1" B
+A "2" -- "2" B
+A "3" -- "3" B
+"#;
+    let (layout, svg) = render_class(source, 125_000);
+    assert!(svg.contains(".relation{") && svg.contains("stroke-width:12px;fill:none;"));
+    assert_eq!(layout.edges.len(), 3);
+    let mut ports = layout
+        .edges
+        .iter()
+        .map(|edge| edge.points.first().unwrap().y)
+        .collect::<Vec<_>>();
+    ports.sort_unstable_by(f64::total_cmp);
+    for pair in ports.windows(2) {
+        assert!(pair[1] - pair[0] >= 12.0 - 1e-6, "{ports:?}");
+    }
+    for edge in &layout.edges {
+        let label = edge
+            .start_label_right
+            .as_ref()
+            .expect("source multiplicity");
+        let shaft_clearance_box = label_rect(label).inflate(6.0 - 1e-6, 6.0 - 1e-6);
+        assert!(
+            layout
+                .edges
+                .iter()
+                .all(|shaft| !hits(shaft_clearance_box, shaft)),
+            "{} multiplicity overlaps a 12 px shaft",
+            edge.id
+        );
+    }
+}
+
+#[test]
+fn shoal_class_absolute_relation_widths_share_ports_fit_width_and_viewbox() {
+    use merman_render::LayoutAdaptation;
+
+    let prepare = |stroke| {
+        let source = format!(
+            "---\nconfig:\n  layout: shoal\n  htmlLabels: false\n  themeVariables: {{strokeWidth: {stroke}}}\n---\n\
+             classDiagram\ndirection LR\nA -- B\nA -- B\nA -- B\n"
+        );
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let options = LayoutOptions::headless_svg_defaults()
+            .with_adaptation(LayoutAdaptation::FitWidth)
+            .with_container_size(340.0, 600.0);
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let artifact = family::prepare(&parsed, &options, session).unwrap();
+        let layout =
+            artifact.layout_geometry_json().unwrap()["layout"]["ClassDiagramV2"]["edges"].clone();
+        let actual_width = artifact.layout_adaptation().unwrap().actual_width();
+        let svg = artifact
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let doc = roxmltree::Document::parse(svg.svg()).unwrap();
+        (
+            layout,
+            actual_width,
+            doc.root_element().attribute("viewBox").unwrap().to_owned(),
+        )
+    };
+
+    for (absolute, pixels) in [("18pt", "24px"), ("24pt", "32px"), ("1in", "96px")] {
+        let with_absolute = prepare(absolute);
+        let with_pixels = prepare(pixels);
+        assert_eq!(with_absolute.0.as_array().unwrap().len(), 3);
+        assert_eq!(with_absolute, with_pixels, "{absolute} / {pixels}");
+    }
+}
+
+#[test]
 fn shoal_class_keeps_namespace_leads_and_multiplicities_clear() {
     let namespaces = "namespace World {\n  namespace LeftGroup {\n    class A\n  }\n\
                       namespace RightGroup {\n    class B\n  }\n}\n";

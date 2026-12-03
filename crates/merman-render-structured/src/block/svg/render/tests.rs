@@ -1,17 +1,20 @@
 use super::*;
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_model::{
-    family::DiagramFamilyId, presentation::RenderSemanticModel, runtime::RuntimePolicy,
+    families::block::BlockDiagramRenderModel,
+    family::DiagramFamilyId,
+    presentation::{PresentationConfig, RenderSemanticModel},
+    runtime::RuntimePolicy,
 };
 use merman_render_core::resources::{
     RenderResourcePolicy, ResourceLimitCause, ResourceLimitId, ResourceLimitPhase,
 };
 use merman_render_core::text::DeterministicTextMeasurer;
 use merman_render_core::{
-    LayoutNode,
+    LayoutEdge, LayoutNode,
     svg_css::{SvgDiagramIdProjection, SvgId},
 };
-use merman_theme_contract::v2::FamilyTheme;
+use merman_theme_contract::v2::{Color, FamilyTheme};
 use std::cell::Cell;
 use std::fmt;
 use std::ops::Range;
@@ -78,57 +81,17 @@ fn block_shared_rough_protocol_matches_fixed_head_and_following_prng() {
     }
 }
 
-fn layout_edge(id: &str) -> LayoutEdge {
-    LayoutEdge {
-        id: id.to_string(),
-        from: "from".to_string(),
-        to: "to".to_string(),
-        from_cluster: None,
-        to_cluster: None,
-        points: Vec::new(),
-        label: None,
-        start_label_left: None,
-        start_label_right: None,
-        end_label_left: None,
-        end_label_right: None,
-        start_marker: None,
-        end_marker: None,
-        stroke_dasharray: None,
-    }
-}
-
-#[test]
-fn block_layout_edge_index_preserves_first_match_and_missing_behavior() {
-    let edges = [
-        layout_edge("duplicate"),
-        layout_edge("other"),
-        layout_edge("duplicate"),
-    ];
-    let work = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
-    let index = BlockLayoutEdgeIndex::new(&edges, &work).unwrap();
-
-    assert!(std::ptr::eq(
-        index.get("duplicate").expect("duplicate edge lookup"),
-        &edges[0],
-    ));
-    assert!(std::ptr::eq(
-        index.get("other").expect("unique edge lookup"),
-        &edges[1],
-    ));
-    assert!(index.get("missing").is_none());
-}
-
 fn render_block_direct_with_policy(
     policy: RenderResourcePolicy,
 ) -> merman_render_core::Result<root_svg::RootedSvg> {
-    render_block_direct(BOUNDED_BLOCK_SOURCE, policy, None, false, |_| {})
+    render_block_direct(BOUNDED_BLOCK_SOURCE, policy, None, (false, None), |_| {})
 }
 
 fn render_block_direct(
     source: &str,
     policy: RenderResourcePolicy,
     native: Option<&FamilyTheme>,
-    shoal: bool,
+    mode: (bool, Option<Color>),
     adjust_layout: impl FnOnce(&mut BlockDiagramLayout),
 ) -> merman_render_core::Result<root_svg::RootedSvg> {
     let parsed = MermaidEngine::new()
@@ -153,29 +116,394 @@ fn render_block_direct(
         &layout_meter,
     )?;
     adjust_layout(&mut layout);
-    let work_meter = OperationWorkMeter::new(policy);
-    let projection = SvgDiagramIdProjection::new(&work_meter);
+    let node_bindings = BlockNodeBindings::prepare(model, &layout, &layout_meter)?;
+    write_prepared_block(
+        model,
+        &layout,
+        &node_bindings,
+        &prepared_labels,
+        &typography_theme,
+        BlockSvgRoutes::empty(),
+        &OperationWorkMeter::new(policy),
+        mode,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Exercises the public writer with separately prepared inputs."
+)]
+fn write_prepared_block(
+    model: &BlockDiagramRenderModel,
+    layout: &BlockDiagramLayout,
+    bindings: &BlockNodeBindings,
+    labels: &BlockPreparedLabels,
+    typography: &BlockTypographyThemePlan,
+    routes: BlockSvgRoutes<'_>,
+    work: &OperationWorkMeter,
+    (shoal, canvas_background): (bool, Option<Color>),
+) -> Result<root_svg::RootedSvg> {
+    let projection = SvgDiagramIdProjection::new(work);
     let diagram_id = SvgId::new("merman").unwrap().with_projection(&projection);
     let operation = RuntimePolicy::deterministic().begin_operation().unwrap();
     let options = BlockSvgContext {
         diagram_id,
         viewport: root_svg::RootViewportContext::new(DiagramFamilyId::BLOCK, diagram_id),
-        work_meter: &work_meter,
-        text_measurer: &measurer,
+        work_meter: work,
+        text_measurer: &DeterministicTextMeasurer::default(),
         operation: &operation,
-        canvas_background: None,
+        canvas_background,
         shoal,
     };
-    let node_bindings = BlockNodeBindings::prepare(model, &layout, &layout_meter)?;
-    render_block_diagram_svg_model_with_theme(
-        &layout,
-        model,
-        &node_bindings,
-        &[],
-        &typography_theme,
-        &prepared_labels,
-        &options,
+    render_block_diagram_svg_model_with_route_paint(
+        layout, model, bindings, routes, typography, labels, &options,
     )
+}
+
+fn typed_model(source: &str) -> BlockDiagramRenderModel {
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap()
+        .into_presentation();
+    let RenderSemanticModel::Block(model) = parsed.model() else {
+        panic!("expected Block source");
+    };
+    model.clone()
+}
+
+#[test]
+fn block_polygon_vertices_are_metered_in_label_validation_and_svg() {
+    use std::sync::Arc;
+
+    let model = typed_model("block\nA{{\"Hexagon\"}}\n");
+    let meter = || OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+    let work = Arc::new(meter());
+    let (layout, labels, typography) = crate::block::prepare_block_layout(
+        &model,
+        &PresentationConfig::default(),
+        None,
+        &DeterministicTextMeasurer::default(),
+        &work,
+    )
+    .unwrap();
+    let bindings = BlockNodeBindings::prepare(&model, &layout, &work).unwrap();
+    let mut larger = layout.clone();
+    let BlockShapeBoundary::Polygon { points, .. } = &mut larger.shape_geometries[0].boundary
+    else {
+        panic!("expected a polygon");
+    };
+    let added = 256;
+    points.extend(std::iter::repeat_n(points[0].clone(), added));
+
+    let validation_work = |layout| {
+        let work = meter();
+        labels
+            .validate(&model, layout, typography.css_binding().html_labels, &work)
+            .unwrap();
+        work.used()
+    };
+    assert_eq!(validation_work(&larger) - validation_work(&layout), added);
+
+    let svg_work = |layout| {
+        let work = meter();
+        write_prepared_block(
+            &model,
+            layout,
+            &bindings,
+            &labels,
+            &typography,
+            BlockSvgRoutes::empty(),
+            &work,
+            (false, None),
+        )
+        .unwrap();
+        work.used()
+    };
+    assert!(svg_work(&larger) - svg_work(&layout) >= 3 * added);
+}
+
+#[test]
+fn public_writer_rejects_prepared_labels_from_another_model_or_layout() {
+    let model = typed_model("block\nA[\"First\"] B[\"Second\"]\nA -- \"note\" --> B\n");
+    let mut equal_length = model.clone();
+    equal_length.blocks_flat[1].label = "Other".into();
+    equal_length.edges[0].label = "more".into();
+    let longer = typed_model("block\nA[\"First\"] B[\"Second\"] C\nA -- \"note\" --> B\n");
+    let work = std::sync::Arc::new(OperationWorkMeter::new(
+        RenderResourcePolicy::unbounded_for_trusted_input(),
+    ));
+    let prepare = |model| {
+        crate::block::prepare_block_layout(
+            model,
+            &PresentationConfig::default(),
+            None,
+            &DeterministicTextMeasurer::default(),
+            &work,
+        )
+        .unwrap()
+    };
+    let (mut layout, labels, typography) = prepare(&model);
+    let render = |model: &BlockDiagramRenderModel,
+                  layout: &BlockDiagramLayout,
+                  typography: &BlockTypographyThemePlan| {
+        let bindings = BlockNodeBindings::prepare(model, layout, &work).unwrap();
+        write_prepared_block(
+            model,
+            layout,
+            &bindings,
+            &labels,
+            typography,
+            BlockSvgRoutes::empty(),
+            &work,
+            (false, None),
+        )
+    };
+    assert!(render(&model, &layout, &typography).is_ok());
+    for different in [&equal_length, &longer] {
+        let (layout, _, typography) = prepare(different);
+        assert!(matches!(
+            render(different, &layout, &typography),
+            Err(Error::InvalidModel { .. })
+        ));
+    }
+    layout.nodes[0].x += 1.0;
+    assert!(matches!(
+        render(&model, &layout, &typography),
+        Err(Error::InvalidModel { .. })
+    ));
+}
+
+#[test]
+fn node_records_and_edge_occurrences_own_their_svg_geometry() {
+    use merman_model::families::block::BlockEdge;
+    use merman_render_core::route_types::Marker;
+
+    let mut model = typed_model(concat!(
+        "block\ncolumns 3\nA[\"First\"] B((\"Second\")) C\n",
+        "A -- \"forward\" --> C\nC -- \"back\" --> B\n",
+    ));
+    model.blocks_flat[2].id = "A".into();
+    model.edges[1].end = "A".into();
+    model.edges[1].id = model.edges[0].id.clone();
+    model.edges.insert(
+        1,
+        BlockEdge {
+            start: "missing".into(),
+            end: "C".into(),
+            ..Default::default()
+        },
+    );
+    let work = std::sync::Arc::new(OperationWorkMeter::new(
+        RenderResourcePolicy::unbounded_for_trusted_input(),
+    ));
+    let (layout, labels, typography) = crate::block::prepare_block_layout(
+        &model,
+        &PresentationConfig::default(),
+        None,
+        &DeterministicTextMeasurer::default(),
+        &work,
+    )
+    .unwrap();
+    assert_eq!(layout.node_records, [1, 2, 3]);
+    assert_eq!(layout.edge_occurrences, [0, 2]);
+    assert_ne!(layout.nodes[0].x, layout.nodes[1].x);
+    assert_eq!(layout.edges[0].points[0].x, layout.nodes[1].x);
+    assert_eq!(layout.edges[1].points.last().unwrap().x, layout.nodes[1].x);
+    let projection = serde_json::to_value(&layout).unwrap();
+    assert!(projection.get("nodeRecords").is_none());
+    assert!(projection.get("edgeOccurrences").is_none());
+    let route = |y| {
+        Some(BlockOrthogonalRoute {
+            path: format!("M0,{y}L20,{y}"),
+            bounds: Bounds {
+                min_x: 0.0,
+                min_y: y,
+                max_x: 20.0,
+                max_y: y,
+            },
+            marker_refs: [0.0, 20.0].map(|x| LayoutPoint { x, y }),
+            markers: (Marker::default(), Marker::default()),
+        })
+    };
+    let routes = [route(11.0), None, route(22.0)];
+    let bindings = BlockNodeBindings::prepare(&model, &layout, &work).unwrap();
+    let svg = write_prepared_block(
+        &model,
+        &layout,
+        &bindings,
+        &labels,
+        &typography,
+        BlockSvgRoutes::new(&routes),
+        &work,
+        (false, None),
+    )
+    .unwrap();
+    let doc = roxmltree::Document::parse(svg.as_str()).unwrap();
+    let nodes: Vec<_> = doc
+        .descendants()
+        .filter(|node| {
+            node.attribute("class")
+                .is_some_and(|class| class.starts_with("node "))
+        })
+        .collect();
+    assert!(nodes[0].children().any(|shape| shape.has_tag_name("rect")));
+    assert!(
+        nodes[0]
+            .descendants()
+            .any(|node| node.is_text() && node.text() == Some("First"))
+    );
+    assert!(
+        nodes[1]
+            .children()
+            .any(|shape| shape.has_tag_name("circle"))
+    );
+    assert!(
+        nodes[1]
+            .descendants()
+            .any(|node| node.is_text() && node.text() == Some("Second"))
+    );
+    assert_ne!(nodes[0].attribute("id"), nodes[1].attribute("id"));
+    let shafts: Vec<_> = doc
+        .descendants()
+        .filter(|node| node.attribute("data-edge") == Some("true"))
+        .collect();
+    assert_eq!(shafts.len(), 2);
+    assert_eq!(shafts[0].attribute("d"), Some("M0,11L20,11"));
+    assert_eq!(shafts[1].attribute("d"), Some("M0,22L20,22"));
+    assert_ne!(shafts[0].attribute("id"), shafts[1].attribute("id"));
+}
+
+#[test]
+fn classic_box_inline_style_overrides_prepared_class_css() {
+    let mut model = typed_model("block\nA\n");
+    let mut class = merman_model::families::block::BlockClassDef::new("paint");
+    class.styles = vec!["fill:#222 !important".into(), "Stroke-Width:6px".into()];
+    model.class_defs.insert("paint".into(), class);
+    let node = &mut model.blocks_flat[1];
+    node.classes.push("paint".into());
+    node.styles = vec![
+        "FiLL:#06c".into(),
+        "STROKE-WIDTH:12px !IMPORTANT".into(),
+        "stroke-width:2px".into(),
+    ];
+    let work = std::sync::Arc::new(OperationWorkMeter::new(RenderResourcePolicy::default()));
+    let (layout, labels, typography) = crate::block::prepare_block_layout(
+        &model,
+        &PresentationConfig::default(),
+        None,
+        &DeterministicTextMeasurer::default(),
+        &work,
+    )
+    .unwrap();
+    assert_eq!(
+        typography.authored_node_stroke_width(&model.blocks_flat[1]),
+        Some(12.0)
+    );
+    let bindings = BlockNodeBindings::prepare(&model, &layout, &work).unwrap();
+    let svg = write_prepared_block(
+        &model,
+        &layout,
+        &bindings,
+        &labels,
+        &typography,
+        BlockSvgRoutes::empty(),
+        &work,
+        (false, None),
+    )
+    .unwrap();
+    let doc = roxmltree::Document::parse(svg.as_str()).unwrap();
+    let css = doc
+        .descendants()
+        .find(|node| node.has_tag_name("style"))
+        .unwrap()
+        .text()
+        .unwrap();
+    assert!(css.contains(".paint>*{fill:#222!important;Stroke-Width:6px!important;}"));
+    let rect = doc
+        .descendants()
+        .find(|node| node.attribute("class") == Some("basic label-container"))
+        .unwrap();
+    assert_eq!(
+        rect.attribute("style"),
+        Some("FiLL:#06c !important;STROKE-WIDTH:12px !IMPORTANT;")
+    );
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn classic_hand_drawn_composites_use_redux_paint_and_layered_caption_ink() {
+    let source = r##"---
+config:
+  theme: redux-color
+  look: handDrawn
+  htmlLabels: false
+  themeVariables:
+    edgeLabelBackground: transparent
+    nodeTextColor: "#333333"
+    borderColorArray: ["#445566"]
+    bkgColorArray: ["#aabbcc"]
+---
+block
+  block:outer
+    block:inner
+      columns 2
+      A B
+    end
+  end
+  C D
+  A -- "inside" --> B
+  C -- "outside" --> D
+  style outer fill:#000
+  style inner fill:#fff,fill-opacity:0.25
+"##;
+    let rendered = render_block_direct(
+        source,
+        RenderResourcePolicy::unbounded_for_trusted_input(),
+        None,
+        (true, Some(Color::rgb(255, 255, 255))),
+        |layout| {
+            let inner = layout.nodes.iter().find(|node| node.id == "inner").unwrap();
+            let outside = layout.nodes.iter().find(|node| node.id == "D").unwrap();
+            for (edge, center) in layout.edges.iter_mut().zip([inner, outside]) {
+                let label = edge.label.as_mut().unwrap();
+                (label.x, label.y) = (center.x, center.y);
+            }
+        },
+    )
+    .unwrap();
+    let document = roxmltree::Document::parse(rendered.as_str()).unwrap();
+    let css = document
+        .descendants()
+        .find(|node| node.has_tag_name("style"))
+        .unwrap()
+        .text()
+        .unwrap();
+    assert!(
+        css.contains(r#" [data-look="handDrawn"][data-color-id="color-0"].node path.composite{stroke:#445566;fill:#aabbcc;}"#),
+        "{css}"
+    );
+    let shells = document.descendants().filter(|node| {
+        node.has_tag_name("path")
+            && node
+                .attribute("class")
+                .is_some_and(|class| class.split_whitespace().any(|token| token == "composite"))
+    });
+    assert_eq!(shells.count(), 2);
+    let mut captions = document
+        .descendants()
+        .filter(|node| node.has_tag_name("g") && node.attribute("class") == Some("edgeLabel"))
+        .map(|group| {
+            group
+                .descendants()
+                .find(|node| node.has_tag_name("text"))
+                .unwrap()
+        });
+    assert_eq!(
+        captions.next().unwrap().attribute("style"),
+        Some("fill:#FFFFFF !important")
+    );
+    assert_eq!(captions.next().unwrap().attribute("style"), Some(""));
 }
 
 #[test]
@@ -188,8 +516,22 @@ fn open_point_fallback_can_use_the_whole_collinear_run() {
     form.marker_style = MarkerStyle::Open;
     form.connector_width = 3.0;
     let marker_theme = BlockEdgeMarkerTheme::native(form);
-    let mut layout = layout_edge("tight");
-    layout.points = [0.0, 2.5, 5.0].map(|x| LayoutPoint { x, y: 1.0 }).to_vec();
+    let layout = LayoutEdge {
+        id: "tight".into(),
+        from: "from".into(),
+        to: "to".into(),
+        from_cluster: None,
+        to_cluster: None,
+        points: [0.0, 2.5, 5.0].map(|x| LayoutPoint { x, y: 1.0 }).to_vec(),
+        label: None,
+        start_label_left: None,
+        start_label_right: None,
+        end_label_left: None,
+        end_label_right: None,
+        start_marker: None,
+        end_marker: None,
+        stroke_dasharray: None,
+    };
     let mut edge = BlockEdge {
         thickness: BlockEdgeThickness::Thick,
         arrow_type_end: Some("arrow_point".into()),
@@ -231,7 +573,7 @@ fn a_block_caption_cutout_keeps_the_thick_marker_on_its_carrier() {
         "block\ncolumns 3\nA space B\nA -- \"caption\" <==> B\n",
         RenderResourcePolicy::unbounded_for_trusted_input(),
         Some(theme.family("block")),
-        true,
+        (true, None),
         |layout| {
             let edge = &mut layout.edges[0];
             let target = layout
@@ -483,6 +825,8 @@ fn diagram_id_terminal_precedes_later_block_model_validation() {
             label_height: None,
         }],
         edges: Vec::new(),
+        node_records: vec![1],
+        edge_occurrences: Vec::new(),
         shape_geometries: Vec::new(),
         bounds: None,
     };

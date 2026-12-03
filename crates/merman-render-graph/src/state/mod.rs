@@ -4,6 +4,7 @@ type StateNode = merman_model::families::state::StateDiagramRenderNode;
 
 mod compatibility;
 mod config;
+mod containment;
 #[cfg(feature = "layout-dagre")]
 mod dagre;
 #[cfg(feature = "layout-elk")]
@@ -31,6 +32,8 @@ use compatibility::{StateNodeKind, StateTerminalPaintProperty, StateTerminalSurf
 pub use config::{
     StateConfigView, StateLayoutSettings, normalize_dir, state_node_is_effective_group,
 };
+#[doc(hidden)]
+pub use containment::StateContainment;
 #[cfg(feature = "layout-dagre")]
 pub use dagre::{debug_build_state_diagram_dagre_graph, debug_extract_state_diagram_cluster_graph};
 use geometry::RectWithTitleGeometry;

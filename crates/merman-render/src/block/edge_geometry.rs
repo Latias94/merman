@@ -54,11 +54,12 @@ impl BlockEdgeRoutes {
     pub(crate) fn paint(&self) -> BlockSvgRoutes<'_> {
         #[cfg(feature = "layout-shoal")]
         {
-            BlockSvgRoutes::new(self.orthogonal.as_deref().unwrap_or_default(), &self.shafts)
+            BlockSvgRoutes::new(self.orthogonal.as_deref().unwrap_or_default())
+                .with_shafts(&self.shafts)
         }
         #[cfg(not(feature = "layout-shoal"))]
         {
-            BlockSvgRoutes::new(&[])
+            BlockSvgRoutes::empty()
         }
     }
 

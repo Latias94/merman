@@ -88,10 +88,12 @@ impl StatePreparation<'_> {
     ) -> Result<PreparedState<StateRoutePlan>> {
         let work = self.work_meter;
         let attempt = {
-            let style = self.resolve_style(GraphLayoutBackend::Layered);
             let labels = StateLabelSidecarBuilder::default();
-            OperationLayoutWorkControl::scope(Arc::clone(work), |control| {
-                self.admit(GraphLayoutBackend::Layered, control)
+            let style = OperationLayoutWorkControl::scope(Arc::clone(work), |control| {
+                self.admit(GraphLayoutBackend::Layered, control)?;
+                control.with_direct_meter(|meter| {
+                    self.resolve_style(GraphLayoutBackend::Layered, meter)
+                })
             })?;
             layered::layout(
                 self.model,
@@ -139,6 +141,21 @@ impl StatePreparation<'_> {
         backend: GraphLayoutBackend,
         providers: RootlessLayoutProviders<'_>,
     ) -> Result<PreparedState<StateRoutePlan>> {
+        let available = match (backend, providers) {
+            #[cfg(feature = "layout-grid")]
+            (GraphLayoutBackend::Grid, _) => true,
+            #[cfg(feature = "layout-dagre")]
+            (GraphLayoutBackend::Dagre, providers) => providers.dagre,
+            #[cfg(feature = "layout-elk")]
+            (GraphLayoutBackend::Elk(_), providers) => providers.elk,
+            _ => false,
+        };
+        if !available {
+            return OperationLayoutWorkControl::scope(Arc::clone(self.work_meter), |work| {
+                self.admit(backend, work)?;
+                Err(backend.unavailable_for("stateDiagram"))
+            });
+        }
         self.prepare_classic(backend, |style, labels, work| {
             match (backend, providers, style, labels, work) {
                 #[cfg(feature = "layout-grid")]
@@ -198,22 +215,28 @@ impl StatePreparation<'_> {
         ) -> Result<(StateDiagramLayout, Routes)>,
     ) -> Result<PreparedState<Routes>> {
         let labels = StateLabelSidecarBuilder::default();
-        let style = self.resolve_style(backend);
-        let (layout, routes) =
+        let (layout, routes, style) =
             OperationLayoutWorkControl::scope(Arc::clone(self.work_meter), |work| {
                 self.admit(backend, work)?;
-                solve(&style, &labels, work)
+                let style = work.with_direct_meter(|meter| self.resolve_style(backend, meter))?;
+                let (layout, routes) = solve(&style, &labels, work)?;
+                Ok((layout, routes, style))
             })?;
         Ok((layout, routes, labels.finish(), style))
     }
 
-    fn resolve_style(&self, backend: GraphLayoutBackend) -> StateStylePlan {
+    fn resolve_style(
+        &self,
+        backend: GraphLayoutBackend,
+        work: &OperationWorkMeter,
+    ) -> Result<StateStylePlan> {
         StateStylePlan::resolve_for_layout(
             self.model,
             self.config,
             backend,
             self.native_theme,
             self.canvas_background,
+            Some(work),
         )
     }
 

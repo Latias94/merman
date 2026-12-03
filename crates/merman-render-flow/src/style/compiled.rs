@@ -205,6 +205,21 @@ impl<'a> FlowchartNodeClassStyles<'a> {
         .unwrap_or_else(|never| match never {})
     }
 
+    pub(crate) fn compile_group_with_meter(
+        &mut self,
+        classes: &[String],
+        inline_styles: &[String],
+        work: &resources::OperationWorkMeter,
+    ) -> std::result::Result<FlowchartCompiledStyles, resources::OperationWorkError> {
+        let mut charge = |units| work.charge(units);
+        self.compile_for_names(
+            classes.iter().map(String::as_str),
+            inline_styles,
+            Some("cluster"),
+            &mut charge,
+        )
+    }
+
     pub(crate) fn compile_with_charge<E>(
         &mut self,
         classes: &[String],
@@ -237,7 +252,7 @@ impl<'a> FlowchartNodeClassStyles<'a> {
             return Ok(compiled.clone());
         }
         let compiled =
-            self.compile_for_names(classes.iter().copied(), inline_styles, &mut charge)?;
+            self.compile_for_names(classes.iter().copied(), inline_styles, None, &mut charge)?;
         let cache_bytes = compiled
             .cache_weight()
             .saturating_add(classes.len().saturating_mul(size_of::<&str>()));
@@ -260,9 +275,10 @@ impl<'a> FlowchartNodeClassStyles<'a> {
         &mut self,
         classes: impl Iterator<Item = &'b str> + Clone,
         inline_styles: &[String],
+        rectangle_class: Option<&'static str>,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<FlowchartCompiledStyles, E> {
-        for name in classes.clone() {
+        for name in rectangle_class.into_iter().chain(classes.clone()) {
             if !self.prepared.classes.contains_key(name)
                 && let Some((name, declarations)) = self.source.get_key_value(name)
             {
@@ -275,6 +291,7 @@ impl<'a> FlowchartNodeClassStyles<'a> {
             classes,
             inline_styles,
             &[],
+            rectangle_class,
             true,
             charge,
         )
@@ -804,6 +821,7 @@ pub fn flowchart_compile_prepared_styles(
         classes.iter().map(String::as_str),
         inline_styles_a,
         inline_styles_b,
+        None,
         work_meter.is_some(),
         &mut |units| charge_style_work(work_meter, units),
     )
@@ -814,6 +832,7 @@ fn flowchart_compile_prepared_styles_for_class_names<'a, E>(
     classes: impl Iterator<Item = &'a str>,
     inline_styles_a: &[String],
     inline_styles_b: &[String],
+    rectangle_class: Option<&'static str>,
     charge_serialization: bool,
     charge: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<FlowchartCompiledStyles, E> {
@@ -933,6 +952,15 @@ fn flowchart_compile_prepared_styles_for_class_names<'a, E>(
     let mut label_style = String::new();
     let mut label_div_decls = Vec::new();
     let mut rectangle_size = FlowchartRectangleCssSize::default();
+    if let Some(structural_class) = rectangle_class.and_then(|name| class_styles.classes.get(name))
+    {
+        charge(structural_class.declaration_count)?;
+        for declaration in &structural_class.declarations {
+            rectangle_size.observe(declaration.property(), declaration.important(), || {
+                declaration.svg_rect_length_px()
+            });
+        }
+    }
     for declaration in emission.values() {
         rectangle_size.observe(declaration.property(), declaration.important(), || {
             declaration.svg_rect_length_px()
@@ -1054,7 +1082,7 @@ fn is_source_color(raw: &str) -> bool {
 }
 
 pub(crate) fn admitted_flowchart_source_stroke_width(value: &str) -> Option<f32> {
-    let value = mermaid_style::parse_svg_number_or_px(value)?;
+    let value = mermaid_style::parse_css_absolute_length_px(value)?;
     (value <= f32::MAX as f64).then_some(value as f32)
 }
 

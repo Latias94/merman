@@ -48,22 +48,39 @@ fn number_at(root: &Value, path: &[&str]) -> Option<f64> {
 
 impl SwimlaneConfig {
     pub fn from_config(config: &PresentationConfig) -> Self {
+        Self::from_config_with_spacing_provenance(config).0
+    }
+
+    pub fn from_config_with_spacing_provenance(config: &PresentationConfig) -> (Self, [bool; 2]) {
         let root = config.as_value();
-        Self {
-            // Mermaid layoutCore uses nullish-coalescing here. In a fully merged config the
-            // normal values are Flowchart's 50/50 defaults; a user-provided zero remains zero.
-            node_gap: number_at(root, &["flowchart", "nodeSpacing"]).unwrap_or(40.0),
-            layer_gap: number_at(root, &["flowchart", "rankSpacing"]).unwrap_or(100.0),
-            ignore_cross_lane_edges: config_bool(root, &["swimlane", "ignoreCrossLaneEdges"])
-                .unwrap_or(true),
-            optimize_ranks_by_crossings: config_bool(
-                root,
-                &["swimlane", "optimizeRanksByCrossings"],
+        // Mermaid reads Flowchart's 50/50 defaults from the merged config and keeps zero.
+        let [(node_gap, node_explicit), (layer_gap, layer_explicit)] = [
+            ("nodeSpacing", "flowchart.nodeSpacing", 40.0),
+            ("rankSpacing", "flowchart.rankSpacing", 100.0),
+        ]
+        .map(|(key, path, fallback)| {
+            let gap = number_at(root, &["flowchart", key]);
+            (
+                gap.unwrap_or(fallback),
+                gap.is_some() && config.explicit_config_owns_path(path),
             )
-            .unwrap_or(true),
-            automatic_lane_ordering: config_bool(root, &["swimlane", "automaticLaneOrdering"])
-                .unwrap_or(false),
-        }
+        });
+        (
+            Self {
+                node_gap,
+                layer_gap,
+                ignore_cross_lane_edges: config_bool(root, &["swimlane", "ignoreCrossLaneEdges"])
+                    .unwrap_or(true),
+                optimize_ranks_by_crossings: config_bool(
+                    root,
+                    &["swimlane", "optimizeRanksByCrossings"],
+                )
+                .unwrap_or(true),
+                automatic_lane_ordering: config_bool(root, &["swimlane", "automaticLaneOrdering"])
+                    .unwrap_or(false),
+            },
+            [node_explicit, layer_explicit],
+        )
     }
 }
 

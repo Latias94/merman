@@ -8,7 +8,7 @@ use serde::{Serialize, Serializer};
 use super::StateDocumentId;
 use super::{
     StateDiagramModel, StateDocument, StateEdge, StateLinks, StateNode, StateNote, StateRecord,
-    StateRelation, StateStatement, StateStatementState, StateStyleClass,
+    StateRelation, StateStatement, StateStatementState, StateStyleClass, StateTerminalView,
 };
 use crate::resources::ModelComplexity;
 
@@ -98,25 +98,26 @@ impl StateDiagramModel {
     }
 
     pub fn model_complexity(&self) -> ModelComplexity {
-        let mut complexity = ModelComplexity::from_serializable(&self.terminal_fields());
-        complexity.nesting_depth = complexity
-            .nesting_depth
-            .max(self.document.semantic_nesting_depth());
-        complexity
+        StateTerminalView::from_semantic(self).complexity()
     }
 }
 
 impl StateDocument {
-    pub(super) fn semantic_nesting_depth(&self) -> usize {
+    pub(super) fn semantic_nesting_depth<E>(
+        &self,
+        mut on_step: impl FnMut() -> Result<(), E>,
+    ) -> Result<usize, E> {
         let Some(root) = self.root else {
-            return 0;
+            return Ok(0);
         };
         let mut maximum = 0usize;
         // Grammar documents form a tree; state records may share references to that tree.
         let mut pending = vec![(root, 0usize)];
         while let Some((id, depth)) = pending.pop() {
+            on_step()?;
             maximum = maximum.max(depth);
             for statement in &self.documents[id.0] {
+                on_step()?;
                 if let StateStatement::State(state) = statement
                     && let Some(child) = state.doc
                 {
@@ -124,7 +125,7 @@ impl StateDocument {
                 }
             }
         }
-        maximum
+        Ok(maximum)
     }
 }
 
@@ -291,15 +292,14 @@ impl Serialize for StatementFields<'_> {
 
 #[cfg(feature = "presentation-data")]
 #[derive(Debug, Clone, Copy, Default)]
-pub(super) struct DocumentComplexity {
+pub(super) struct DocumentCounts {
     pub items: usize,
     pub text_bytes: usize,
-    pub depth: usize,
 }
 
 #[cfg(feature = "presentation-data")]
 impl StateDocument {
-    pub(super) fn complexities(&self) -> Vec<DocumentComplexity> {
+    pub(super) fn compatibility_counts(&self) -> Vec<DocumentCounts> {
         let mut completed = vec![None; self.documents.len()];
         for root in 0..self.documents.len() {
             if completed[root].is_some() {
@@ -321,18 +321,16 @@ impl StateDocument {
                     }
                     continue;
                 }
-                let mut result = DocumentComplexity {
+                let mut result = DocumentCounts {
                     items: self.documents[id.0].len(),
                     text_bytes: 0,
-                    depth: 1,
                 };
                 for statement in &self.documents[id.0] {
                     let own = ModelComplexity::from_serializable(&StatementFields {
                         statement,
                         canonical: false,
                     });
-                    // The serializer reports depth relative to its root container.
-                    let depth = usize::from(matches!(
+                    let is_container = matches!(
                         statement,
                         StateStatement::State(_)
                             | StateStatement::Relation(_)
@@ -341,24 +339,18 @@ impl StateDocument {
                             | StateStatement::Style { .. }
                             | StateStatement::Direction(_)
                             | StateStatement::Click(_)
-                    ));
+                    );
                     result.items = result
                         .items
-                        .saturating_add(own.items.saturating_sub(usize::from(depth == 0)));
+                        .saturating_add(own.items.saturating_sub(usize::from(!is_container)));
                     result.text_bytes = result.text_bytes.saturating_add(own.text_bytes);
-                    result.depth = result.depth.max(
-                        1usize
-                            .saturating_add(own.nesting_depth)
-                            .saturating_add(depth),
-                    );
                     if let StateStatement::State(state) = statement
                         && let Some(child) = state.doc
                     {
-                        let child: DocumentComplexity =
+                        let child: DocumentCounts =
                             completed[child.0].expect("child document completed first");
                         result.items = result.items.saturating_add(child.items);
                         result.text_bytes = result.text_bytes.saturating_add(child.text_bytes);
-                        result.depth = result.depth.max(2usize.saturating_add(child.depth));
                     }
                 }
                 completed[id.0] = Some(result);

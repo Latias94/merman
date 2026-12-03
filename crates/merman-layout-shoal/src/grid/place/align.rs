@@ -251,11 +251,17 @@ struct Decision {
     active: Option<AddedOrder>,
 }
 
+struct ColumnLimit {
+    start: Option<usize>,
+    end: usize,
+    columns: i64,
+}
+
 struct Packing<'a> {
     axes: &'a mut [TrackOrder; 2],
     spans: &'a [Span],
     blocks: &'a mut [Block],
-    width: Option<(usize, i64)>,
+    widths: &'a [ColumnLimit],
 }
 
 impl Packing<'_> {
@@ -267,11 +273,24 @@ impl Packing<'_> {
             .ok_or(WorkError::ArithmeticOverflow.into())
     }
 
-    fn fits(&self) -> LayoutResult<bool> {
-        match self.width {
-            Some((end, limit)) => Ok(self.axes[0].position(end)? <= limit),
-            None => Ok(true),
+    fn fits(&self, work: &mut Work<'_>) -> LayoutResult<bool> {
+        let columns = &self.axes[0];
+        for limit in self.widths {
+            work.visit(1)?;
+            let start = limit
+                .start
+                .map(|item| columns.position(item))
+                .transpose()?
+                .unwrap_or(0);
+            let span = columns
+                .position(limit.end)?
+                .checked_sub(start)
+                .ok_or(WorkError::ArithmeticOverflow)?;
+            if span > limit.columns {
+                return Ok(false);
+            }
         }
+        Ok(true)
     }
 
     fn add(
@@ -353,7 +372,7 @@ impl Packing<'_> {
                     }
                 }
             }
-            if !self.axes[axis].solve(work)? || !self.fits()? {
+            if !self.axes[axis].solve(work)? || (axis == 0 && !self.fits(work)?) {
                 return Ok(false);
             }
         }
@@ -366,7 +385,7 @@ impl Packing<'_> {
         added: &mut Vec<AddedOrder>,
         work: &mut Work<'_>,
     ) -> LayoutResult<bool> {
-        let axis = usize::from(self.width.is_some());
+        let axis = usize::from(!self.widths.is_empty());
         let mut peers = Vec::new();
         for items in scopes {
             work.visit(1)?;
@@ -406,7 +425,7 @@ impl Packing<'_> {
                 }
             }
         }
-        Ok(self.axes[axis].solve(work)? && self.fits()?)
+        self.axes[axis].solve(work)
     }
 
     fn collision<'items>(
@@ -447,7 +466,7 @@ impl Packing<'_> {
     ) -> LayoutResult<bool> {
         let mut decisions: Vec<Decision> = Vec::new();
         let mut backtracks = 0;
-        let preferred_axis = usize::from(self.width.is_some());
+        let preferred_axis = usize::from(!self.widths.is_empty());
         'packing: loop {
             let Some(items) = self.collision(scopes.clone(), work)? else {
                 return Ok(true);
@@ -480,7 +499,7 @@ impl Packing<'_> {
                 decision.alternative += 1;
                 let order =
                     self.add(axis, decision.items[first], decision.items[1 - first], work)?;
-                if self.axes[axis].solve(work)? && self.fits()? {
+                if self.axes[axis].solve(work)? && (axis != 0 || self.fits(work)?) {
                     decision.active = Some(order);
                     continue 'packing;
                 }
@@ -504,7 +523,7 @@ impl Packing<'_> {
         scopes: impl Iterator<Item = &'items [usize]> + Clone,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
-        if !self.fits()? {
+        if !self.fits(work)? {
             return Err(NO_PACKING);
         }
         let mut hard_batches = Vec::new();
@@ -622,7 +641,7 @@ impl Declared {
             axes: &mut axes,
             spans: &spans,
             blocks: &mut offsets,
-            width: None,
+            widths: &[],
         };
         for cluster in &members {
             work.visit(1)?;
@@ -655,15 +674,16 @@ impl Declared {
 /// the independently packed groups. Each group encloses the tracks of its immediate items.
 pub(super) fn reflow(
     h: &Hierarchy,
-    max_columns: Option<i64>,
+    max_columns: &[Option<i64>],
     work: &mut Work<'_>,
 ) -> LayoutResult<Vec<Block>> {
     let items = h.parent.len();
     let group_ends = items
         .checked_add(h.root())
         .ok_or(WorkError::ArithmeticOverflow)?;
+    let limit_root = max_columns.get(h.root()).is_some_and(Option::is_some);
     let count = group_ends
-        .checked_add(usize::from(max_columns.is_some()))
+        .checked_add(usize::from(limit_root))
         .ok_or(WorkError::ArithmeticOverflow)?;
     let mut spans = reserve_batch(items, work)?;
     spans.extend((0..items).map(|item| {
@@ -713,20 +733,33 @@ pub(super) fn reflow(
                 let group = h.node_count + scope;
                 axis.order(group, item, 0, work)?;
                 axis.order(span.last, spans[group].last, span.tail[index], work)?;
-            } else if index == 0 && max_columns.is_some() {
+            } else if index == 0 && limit_root {
                 axis.order(span.last, group_ends, span.tail[0], work)?;
             }
         }
         axis.reset(work)?;
     }
 
+    let mut widths = reserve_batch(max_columns.len(), work)?;
+    for (scope, &limit) in max_columns.iter().enumerate() {
+        work.visit(1)?;
+        if let Some(columns) = limit {
+            let start = (scope != h.root()).then_some(h.node_count + scope);
+            let end = start.map_or(group_ends, |item| spans[item].last);
+            widths.push(ColumnLimit {
+                start,
+                end,
+                columns,
+            });
+        }
+    }
     let mut blocks = reserve_batch(items, work)?;
     blocks.resize(items, Block::CELL);
     Packing {
         axes: &mut axes,
         spans: &spans,
         blocks: &mut blocks,
-        width: max_columns.map(|limit| (group_ends, limit)),
+        widths: &widths,
     }
     .arrange(h.scopes.iter().map(|scope| scope.items.as_slice()), work)?;
 

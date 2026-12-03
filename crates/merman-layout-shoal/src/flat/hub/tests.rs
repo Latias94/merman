@@ -245,7 +245,7 @@ fn marked_fanout_and_fanin_use_the_correct_physical_faces_in_all_directions() {
     ] {
         let graph = measured_fan(direction, 16, true, false);
         let options = Options::default();
-        let routes = crate::layout(&graph, &options).unwrap().edges;
+        let routes = crate::layout(&graph, &options).unwrap().geometry.edges;
         check_hub(&routes[..16], End::Source, direction);
         check_hub(&routes[16..], End::Target, direction);
     }
@@ -290,8 +290,8 @@ fn lead_only_ports_keep_their_existing_routes_even_below_minimum_pitch() {
 
 #[derive(Default)]
 struct Meter {
-    total: usize,
-    budget: Option<usize>,
+    total: u64,
+    budget: Option<u64>,
 }
 
 impl WorkControl for Meter {
@@ -299,7 +299,7 @@ impl WorkControl for Meter {
         Ok(())
     }
 
-    fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+    fn charge(&mut self, units: u64) -> Result<(), WorkError> {
         let total = self.total + units;
         if self.budget.is_some_and(|budget| total > budget) {
             return Err(WorkError::Interrupted);
@@ -320,7 +320,7 @@ fn a_250_leaf_fan_without_face_capacity_uses_only_linear_work() {
     spread(&mut drawing, &c, &graph, &options, &mut work).unwrap();
     work.finish().unwrap();
     assert_eq!(drawing.edges, before);
-    assert!(meter.total <= 2 * c.nodes.len() + c.links.len());
+    assert!(meter.total <= (2 * c.nodes.len() + c.links.len()) as u64);
 }
 
 #[test]

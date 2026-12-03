@@ -176,7 +176,8 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
             entry.insert(sg);
             subgraph_index_by_id.insert(id, subgraph_index);
         }
-        if !sg.nodes.is_empty()
+        if swimlane_layout.is_none()
+            && !sg.nodes.is_empty()
             && !render_context.is_subgraph_collapsed(id)
             && render_context.collapsed_replacement(id).is_none()
         {
@@ -184,20 +185,36 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
         }
     }
 
-    let mut parent: FxHashMap<&str, &str> = model.visible_memberships().collect();
-    apply_solved_group_parents(
-        layout.clusters,
-        layout.route_contract.group_parents(),
-        &mut parent,
-        &mut subgraph_ids_with_children,
-    );
-    if let Some(swimlane) = swimlane_layout.filter(|layout| layout.has_canonical_routes) {
-        for node in swimlane.nodes {
-            if let Some(owner) = &node.parent_id {
-                parent.insert(&node.id, owner);
+    let mut parent = if let Some(swimlane) = swimlane_layout {
+        match swimlane.edge_owners.swimlane_hierarchy() {
+            Some(hierarchy) => hierarchy.project(
+                swimlane.nodes,
+                swimlane.lanes,
+                swimlane.has_canonical_routes,
+                &mut subgraph_ids_with_children,
+                services.work_meter,
+                work_phase,
+            )?,
+            None if swimlane.nodes.is_empty() && swimlane.lanes.is_empty() => FxHashMap::default(),
+            None => {
+                return Err(Error::InvalidModel {
+                    message: "missing prepared Swimlane hierarchy".into(),
+                });
             }
         }
-    }
+    } else {
+        crate::hierarchy::flowchart_physical_parents(
+            *model,
+            (layout.nodes, layout.clusters),
+            (
+                layout.edge_owners.solved_node_parents(),
+                layout.route_contract.group_parents(),
+            ),
+            &mut subgraph_ids_with_children,
+            services.work_meter,
+            work_phase,
+        )?
+    };
     for n in &extra_nodes {
         let id = n.id.as_str();
         let Some((base, _)) = id.split_once("---") else {
@@ -294,6 +311,8 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
         native: prepared_theme.native.as_ref(),
         canvas,
         container_label_layers: std::cell::OnceCell::new(),
+        #[cfg(feature = "canonical-edge-paint")]
+        painted_obstacle_bounds: std::cell::OnceCell::new(),
         palette,
         synthetic_lane_color_slot,
         hand_drawn_seed,
@@ -371,10 +390,55 @@ pub(super) fn charged_edge_route_request<'a>(
         trace_enabled: false,
     };
     if let Some(layout_edge) = ctx.layout_edge(edge.key) {
-        ctx.work_meter
-            .charge_work(layout_edge.points().len().max(2), edge_paint_phase(ctx))?;
+        charge_route_request_points(
+            ctx.layout.route_contract,
+            layout_edge.points().len(),
+            ctx.work_meter,
+            edge_paint_phase(ctx),
+        )?;
     }
     Ok((request, offsets))
+}
+
+fn charge_route_request_points(
+    route: FlowchartSvgRoute<'_>,
+    count: usize,
+    work: &merman_render_core::resources::OperationWorkMeter,
+    phase: OperationPhase,
+) -> Result<()> {
+    if !route.is_canonical_axis() {
+        work.charge_work(count.max(2), phase)?;
+    }
+    Ok(())
+}
+
+#[cfg(all(test, feature = "canonical-edge-paint"))]
+#[test]
+fn canonical_route_request_leaves_point_work_to_the_copy() {
+    use merman_render_core::resources::{OperationWorkMeter, RenderResourcePolicy};
+
+    let axis = crate::graph::AxisRoutes {
+        nodes: Vec::new(),
+        group_parents: Vec::new(),
+        struck_group_titles: Default::default(),
+        border_stitches: Vec::new(),
+        clearance: Default::default(),
+        routes: Vec::new(),
+        #[cfg(feature = "layout-shoal")]
+        svg_edges: None,
+    };
+    let work = OperationWorkMeter::new(RenderResourcePolicy::default());
+    charge_route_request_points(
+        FlowchartSvgRoute::CanonicalAxis(&axis),
+        12,
+        &work,
+        OperationPhase::Layout,
+    )
+    .unwrap();
+    assert_eq!(work.used(), 0);
+    charge_route_request_points(FlowchartSvgRoute::Legacy, 12, &work, OperationPhase::Layout)
+        .unwrap();
+    assert_eq!(work.used(), 12);
 }
 
 /// Prepares one painted shaft under the shared per-edge work debit.
@@ -479,7 +543,12 @@ pub fn prepare_edge_routes(
 ) -> Result<FxHashMap<crate::projection::FlowchartEdgeKey, FlowchartEdgePathCacheEntry>> {
     let phase = edge_paint_phase(ctx);
     ctx.work_meter.charge_work(render_edges.len(), phase)?;
-    let mut cache = FxHashMap::with_capacity_and_hasher(render_edges.len(), Default::default());
+    let mut cache = FxHashMap::default();
+    cache
+        .try_reserve(render_edges.len())
+        .map_err(|_| Error::LayoutAllocationFailed {
+            backend: "flowchart SVG",
+        })?;
     let mut scratch = FlowchartEdgeDataPointsScratch::default();
     if ctx.uses_elk_adapter_dom {
         for (request, offsets, route) in
@@ -545,8 +614,7 @@ pub fn prepare_edge_routes(
             ctx,
             preserve_dash_mask_length,
         )?;
-        ctx.work_meter
-            .checkpoint(merman_model::OperationPhase::Layout)?;
+        ctx.work_meter.checkpoint(phase)?;
         return Ok(cache);
     }
     if legacy_hops {

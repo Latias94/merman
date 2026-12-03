@@ -1249,6 +1249,43 @@ fn rendered_document_retains_selected_theme_and_portability() {
     assert_eq!(outcome.appearance, Some(Appearance::Dark));
 }
 
+#[cfg(all(
+    feature = "svg",
+    feature = "layout-shoal",
+    feature = "diagram-flowchart"
+))]
+#[test]
+fn rendered_document_retains_the_shoal_frame_and_can_replay_without_capture() {
+    const SOURCE: &str = "---\nconfig: {layout: shoal}\n---\nflowchart TD\nA --> B";
+    let renderer = Renderer::new();
+    let render = |layout| {
+        let output = renderer
+            .render(RenderRequest::document(
+                SOURCE,
+                OperationControl::new(),
+                merman::SvgRequest {
+                    layout,
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+        let RenderOutput::Document(Some(document)) = output else {
+            panic!("expected a rendered document");
+        };
+        document
+    };
+    let options = merman::svg::LayoutOptions::headless_svg_defaults();
+    let captured = render(options.clone().with_shoal_layout_frame(None));
+    let frame = captured.shoal_layout_frame().expect("captured Shoal frame");
+    let replayed = render(
+        options
+            .with_shoal_layout_frame(Some(std::sync::Arc::new(frame.clone())))
+            .with_shoal_frame_capture(false),
+    );
+    assert!(replayed.shoal_layout_frame().is_none());
+    assert_eq!(replayed.svg(), captured.svg());
+}
+
 #[cfg(all(feature = "svg", feature = "math"))]
 #[test]
 fn rendered_document_binds_prepared_math_terminal_proof() {

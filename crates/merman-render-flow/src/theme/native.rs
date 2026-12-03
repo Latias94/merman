@@ -1,7 +1,9 @@
 use merman_model::{families::flowchart::FlowchartModel, presentation::PresentationConfig};
 use merman_render_core::theme_svg::edge_label_background::TransparentCanvasCaption;
 use merman_render_core::{mermaid_style::font_family_css, text::TextStyle};
-use merman_theme_contract::v2::{Color, DataPalette, EdgeStyle, Elevation, FamilyTheme, Form};
+use merman_theme_contract::v2::{
+    Color, DataPalette, EdgeLabelBackground, EdgeStyle, Elevation, FamilyTheme, Form,
+};
 
 use crate::shapes::FlowchartShape;
 
@@ -54,6 +56,20 @@ impl FlowchartNativeStyle {
 
     pub(crate) fn uses_node_ordinal_palette(&self) -> bool {
         self.node_ordinal_palette
+    }
+
+    pub(crate) fn edge_label_backing_mode(&self) -> EdgeLabelBackground {
+        match self.form.edge_label_bg {
+            EdgeLabelBackground::Canvas if self.canvas.channels()[3] == 0 => {
+                EdgeLabelBackground::Transparent
+            }
+            EdgeLabelBackground::Pill
+                if self.node.channels()[3] == 0 && self.border.channels()[3] == 0 =>
+            {
+                EdgeLabelBackground::Transparent
+            }
+            mode => mode,
+        }
     }
 
     pub fn node_colors(

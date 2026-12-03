@@ -17,13 +17,14 @@ pub(in crate::svg::render::node) fn render_manual_file(
     details: &mut crate::svg::types::FlowchartRenderDetails,
 ) {
     let (label_height, triangle) = prepare_manual_file_geometry(ctx, common, label);
+    let w = triangle.width;
     let h = triangle.height;
     let path_data = path_from_points(&triangle.points);
     if let Some((fill_d, stroke_d)) = helpers::hand_drawn_path_pair(common, details, &path_data) {
         let _ = write!(
             out,
             r#"<g transform="translate({},{})" class="outer-path" style="{}">"#,
-            fmt_display(-h / 2.0),
+            fmt_display(-w / 2.0),
             fmt_display(h / 2.0),
             escape_attr_display(helpers::hand_drawn_group_style(common)),
         );
@@ -34,7 +35,7 @@ pub(in crate::svg::render::node) fn render_manual_file(
             out,
             r#"<path d="{}" class="outer-path" transform="translate({}, {})" style="{}"/>"#,
             escape_attr_display(&path_data),
-            fmt_display(-h / 2.0),
+            fmt_display(-w / 2.0),
             fmt_display(h / 2.0),
             escape_attr_display(common.style),
         );
@@ -54,7 +55,7 @@ pub(in crate::svg::render::node) fn render_manual_file(
         let _ = write!(
             out,
             r#"<g transform="translate({},{})" class="outer-path"{}>"#,
-            fmt_display(-h / 2.0),
+            fmt_display(-w / 2.0),
             fmt_display(h / 2.0),
             styles.group_attr(),
         );
@@ -65,7 +66,7 @@ pub(in crate::svg::render::node) fn render_manual_file(
             out,
             r#"<path d="{}" class="outer-path" transform="translate({}, {})" style="{}"/>"#,
             escape_attr_display(&path_data),
-            fmt_display(-h / 2.0),
+            fmt_display(-w / 2.0),
             fmt_display(h / 2.0),
             escape_attr_display(common.style),
         );
@@ -179,15 +180,17 @@ fn prepare_manual_file_geometry(
         common.node_classes,
         common.node_styles,
     );
-    (
-        metrics.height,
+    let triangle = if common.canonical_axis {
+        TriangleGeometry::from_dimensions(common.layout_node.width, common.layout_node.height, true)
+    } else {
         TriangleGeometry::new(
             (metrics.width, metrics.height).into(),
             ctx.node_padding,
             common.look_is_neo(),
             true,
-        ),
-    )
+        )
+    };
+    (metrics.height, triangle)
 }
 
 fn prepare_manual_input_geometry(

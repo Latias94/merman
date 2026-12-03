@@ -1,6 +1,5 @@
 //! Flowchart final viewBox/content-bounds preparation.
 
-use crate::stylesheet::TITLE_FONT_SIZE_PX;
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 
@@ -23,15 +22,7 @@ pub(super) fn title_style<'a>(
     ctx: &'a FlowchartRenderCtx<'_>,
     font_family: &str,
 ) -> Cow<'a, TextStyle> {
-    match ctx.native {
-        Some(native) => Cow::Borrowed(&native.title_style),
-        None => Cow::Owned(TextStyle {
-            font_family: Some(font_family.to_string()),
-            font_size: TITLE_FONT_SIZE_PX,
-            font_weight: None,
-            font_style: None,
-        }),
-    }
+    crate::document::diagram_title_style(ctx.native, font_family)
 }
 
 pub(in crate::svg) struct FlowchartViewboxBoundsRequest<'borrow, 'view, 'data, 'title> {
@@ -372,6 +363,9 @@ fn builtin_neo_paint_bounds(
     let shadow_offset = merman_render_core::theme_svg::NEO_SHADOW_OFFSET_PX;
     for cluster in ctx.layout_clusters_by_id.values() {
         ctx.work_meter.charge(1)?;
+        if ctx.swimlane_layout.is_some() && !ctx.subgraph_has_children(&cluster.id) {
+            continue;
+        }
         let frame = painted_cluster_frame(ctx, cluster).bounds();
         if frame.is_zero_area() {
             continue;

@@ -183,6 +183,16 @@ pub(super) fn marker_fp(
     Bounds::marker_footprint(at, c.side, m)
 }
 
+/// Bound a settled marker through any contour inset within its measured box.
+pub(in crate::compound) fn marker_envelope(
+    contact: Contact,
+    marker: MarkerMetrics,
+    inset_limit: Point,
+) -> Option<Bounds> {
+    let ink = marker_fp(contact, marker, None)?;
+    Some(ink.union(Bounds::marker(inset_limit, contact.side, marker)))
+}
+
 pub(super) fn build_knots(
     points: &[Point],
     source_axis: Axis,
@@ -1020,8 +1030,8 @@ impl<'a> LaneScene<'a> {
         (wire_id, end): (usize, usize),
         contact: Contact,
         metric: MarkerMetrics,
-        terminals: [usize; 2],
-        rect: Rect,
+        (terminals, rect): ([usize; 2], Rect),
+        strict_markers: bool,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Option<Bounds>>> {
         let slot = terminals[end];
@@ -1038,7 +1048,13 @@ impl<'a> LaneScene<'a> {
                 fp,
                 &terminals,
                 ignore,
-                |it| wire_clearance((fp, paint), it, self.spacing.edge),
+                |it| {
+                    if strict_markers && matches!(it.paint, Paint::Marker { .. }) {
+                        (!fp.overlaps(it.bounds)).then_some(0)
+                    } else {
+                        wire_clearance((fp, paint), it, self.spacing.edge)
+                    }
+                },
                 work,
             )?
             .is_none()
@@ -1320,8 +1336,8 @@ impl<'a> LaneScene<'a> {
                 (id, end),
                 contacts[end],
                 metrics[end],
-                slots,
-                rects[end],
+                (slots, rects[end]),
+                false,
                 work,
             )?
             else {

@@ -559,6 +559,61 @@ fn shoal_explicitly_transparent_edge_labels_get_a_cutout_on_an_opaque_canvas() {
     }
 }
 
+#[test]
+fn shoal_flowchart_a_fully_transparent_pill_still_cuts_the_shaft() {
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br##"{"schema_version":2,"extends":"studio",
+                  "roles":{"surface.node":"#00000000","stroke.border":"#00000000"},
+                  "form":{"edge_label_bg":"pill","elevation":"flat"}}"##,
+            None,
+        )
+        .unwrap();
+    let source = "---\nconfig: {layout: shoal, htmlLabels: false}\n---\n\
+                  flowchart LR\nA e@-->|Caption| B\n";
+    for resvg in [false, true] {
+        let svg = render_with_theme(
+            source,
+            Color::rgb(255, 255, 255),
+            resvg,
+            Some(NativeTheme::new(theme.clone())),
+        );
+        assert!(!svg.contains("merman-edge-label-background"), "{svg}");
+        assert_label_cutout(&svg);
+    }
+}
+
+#[test]
+fn shoal_flowchart_keeps_the_backplate_when_only_the_pill_border_is_visible() {
+    let theme = ThemeCompiler::new()
+        .compile_json(
+            br##"{"schema_version":2,"extends":"studio",
+                  "roles":{"surface.node":"#00000000","stroke.border":"#0f172a"},
+                  "form":{"edge_label_bg":"pill","elevation":"flat"}}"##,
+            None,
+        )
+        .unwrap();
+    let source = "---\nconfig: {layout: shoal, htmlLabels: false}\n---\n\
+                  flowchart LR\nA e@-->|Caption| B\n";
+    let svg = render_with_theme(
+        source,
+        Color::rgb(255, 255, 255),
+        false,
+        Some(NativeTheme::new(theme)),
+    );
+    let doc = Document::parse(&svg).unwrap();
+    let plate = doc
+        .descendants()
+        .find(|node| node.attribute("class") == Some("merman-edge-label-background"))
+        .unwrap();
+    assert!(plate.attribute("stroke").is_some());
+    let edge = doc
+        .descendants()
+        .find(|node| node.attribute("data-edge") == Some("true"))
+        .unwrap();
+    assert!(edge.attribute("clip-path").is_none());
+}
+
 fn assert_label_cutout(svg: &str) {
     let doc = Document::parse(svg).unwrap();
     let edge = doc

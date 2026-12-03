@@ -3,10 +3,11 @@ use super::super::metrics::{
     architecture_create_text_middle_bbox_y_range_px,
 };
 use merman_model::families::architecture::{ArchitectureDiagramModel, ArchitectureEdgeModel};
-use merman_render_core::Bounds;
 use merman_render_core::svg_css::{scoped_svg_id, scoped_svg_url};
 use merman_render_core::text::TextMeasurer;
 use merman_render_core::theme_svg::marker::{CanonicalMarkerSpec, PositionedMarker};
+use merman_render_core::xml::is_xml_1_0_char;
+use merman_render_core::{Bounds, LayoutPoint, Result, resources::OperationWorkMeter};
 use merman_theme_contract::v2::EdgeStyle;
 use std::borrow::Cow;
 
@@ -15,7 +16,7 @@ mod canonical;
 
 use super::super::labels::{
     SvgLine, svg_line_formatted_bbox_width_px, svg_line_plain_text, svg_lines_have_visible_text,
-    wrap_svg_words_to_lines_controlled,
+    svg_service_title_bounds, wrap_svg_words_to_lines_controlled,
 };
 #[cfg(feature = "layout-shoal")]
 use super::ArchitectureCanonicalSvg;
@@ -110,14 +111,15 @@ impl ArchitectureArrowPoints {
 }
 
 #[derive(Clone, Copy)]
-enum ArchitectureEdgeRoute {
+enum ArchitectureEdgeRoute<'a> {
     Straight,
     Curved,
     Orthogonal { first: (f64, f64), last: (f64, f64) },
     Segments,
+    Loop(&'a [LayoutPoint]),
 }
 
-impl ArchitectureEdgeRoute {
+impl ArchitectureEdgeRoute<'_> {
     fn resolve(
         edge: &ArchitectureEdgeModel,
         points: ArchitectureEdgePoints,
@@ -161,6 +163,10 @@ impl ArchitectureEdgeRoute {
             Self::Orthogonal { first, last } => (first, last),
             Self::Curved | Self::Segments => {
                 ((points.mid_x, points.mid_y), (points.mid_x, points.mid_y))
+            }
+            Self::Loop(knots) => {
+                let (first, last) = (&knots[0], &knots[knots.len() - 1]);
+                ((first.x, first.y), (last.x, last.y))
             }
         }
     }
@@ -234,31 +240,37 @@ impl EdgeArrows<'_> {
     }
 }
 
-fn write_architecture_edge_id_attr(
-    out: &mut impl SvgOutput,
-    diagram_id: SvgDiagramId<'_>,
-    prefix: &str,
-    from: &str,
-    to: &str,
-    counter: usize,
-) {
-    let _ = write!(out, "{diagram_id}");
-    out.push('-');
-    escape_attr_into(out, prefix);
-    out.push('_');
-    escape_attr_into(out, from);
-    out.push('_');
-    escape_attr_into(out, to);
-    out.push('_');
-    let _ = write!(out, "{counter}");
+struct ArchitectureEdgeSvgId<'a> {
+    diagram: SvgDiagramId<'a>,
+    prefix: &'a str,
+    occurrence: usize,
+}
+
+fn write_edge_id_prefix(prefix: &mut String, from: &str, to: &str) -> Result<()> {
+    prefix.clear();
+    prefix
+        .try_reserve(from.len().saturating_add(to.len()).saturating_add(3))
+        .map_err(super::super::group_frames::allocation_failed)?;
+    prefix.push_str("L_");
+    prefix.extend(from.chars().filter(|&ch| is_xml_1_0_char(ch)));
+    prefix.push('_');
+    prefix.extend(to.chars().filter(|&ch| is_xml_1_0_char(ch)));
+    Ok(())
+}
+
+impl ArchitectureEdgeSvgId<'_> {
+    fn write(&self, out: &mut impl SvgOutput) {
+        let _ = write!(out, "{}-", self.diagram);
+        escape_attr_into(out, self.prefix);
+        let _ = write!(out, "_{}", self.occurrence);
+    }
 }
 
 fn write_architecture_edge_path(
     out: &mut impl SvgOutput,
-    diagram_id: SvgDiagramId<'_>,
-    edge: &ArchitectureEdgeModel,
+    id: ArchitectureEdgeSvgId<'_>,
     points: ArchitectureEdgePoints,
-    route: ArchitectureEdgeRoute,
+    route: ArchitectureEdgeRoute<'_>,
 ) {
     out.push_str(r#"<path d="M "#);
     fmt_into(out, points.start_x);
@@ -286,12 +298,18 @@ fn write_architecture_edge_path(
             fmt_into(out, points.mid_y);
             out.push_str(" L");
         }
+        ArchitectureEdgeRoute::Loop(knots) => {
+            for knot in knots {
+                let _ = write!(out, " L{},{}", fmt(knot.x), fmt(knot.y));
+            }
+            out.push_str(" L");
+        }
     }
     fmt_into(out, points.end_x);
     out.push(',');
     fmt_into(out, points.end_y);
     out.push_str(r#" " class="edge" id=""#);
-    write_architecture_edge_id_attr(out, diagram_id, "L", &edge.lhs_id, &edge.rhs_id, 0);
+    id.write(out);
     out.push('"');
     out.push_str("/>");
 }
@@ -354,7 +372,7 @@ fn architecture_dir_unit(dir: char) -> (f64, f64) {
 fn native_arrows(
     marker: CanonicalMarkerSpec,
     points: &mut ArchitectureEdgePoints,
-    route: &mut ArchitectureEdgeRoute,
+    route: &mut ArchitectureEdgeRoute<'_>,
     edge: &ArchitectureEdgeModel,
 ) -> [Option<PositionedMarker>; 2] {
     if edge.lhs_into != Some(true) && edge.rhs_into != Some(true) {
@@ -378,7 +396,7 @@ fn native_arrows(
                 points.mid_y = start.1.midpoint(end.1);
             }
         }
-        ArchitectureEdgeRoute::Straight => {}
+        ArchitectureEdgeRoute::Straight | ArchitectureEdgeRoute::Loop(_) => {}
     }
     let (start_lead, end_lead) = route.arrow_neighbors(*points);
     let trim = marker.routing().trim;
@@ -513,8 +531,8 @@ fn architecture_edge_label_plan(
     settings: &ArchitectureRenderSettings,
     text_measurer: &dyn TextMeasurer,
     classic: bool,
-    work: &merman_render_core::resources::OperationWorkMeter,
-) -> merman_render_core::Result<Option<ArchitectureEdgeLabelPlan<'static>>> {
+    work_meter: &OperationWorkMeter,
+) -> Result<Option<ArchitectureEdgeLabelPlan<'static>>> {
     let Some(label) = edge
         .title
         .as_deref()
@@ -523,15 +541,21 @@ fn architecture_edge_label_plan(
     else {
         return Ok(None);
     };
-    let axis = match (is_arch_dir_x(edge.lhs_dir), is_arch_dir_x(edge.rhs_dir)) {
-        (true, true) => "X",
-        (false, false) => "Y",
+    let self_loop = edge.lhs_id == edge.rhs_id;
+    let axis = match (
+        self_loop,
+        is_arch_dir_x(edge.lhs_dir),
+        is_arch_dir_x(edge.rhs_dir),
+    ) {
+        (true, _, _) | (_, true, true) => "X",
+        (_, false, false) => "Y",
         _ => "XY",
     };
 
-    let wrap_width = match axis {
-        "X" => (points.start_x - points.end_x).abs(),
-        "Y" => (points.start_y - points.end_y).abs() / 1.5,
+    let wrap_width = match (self_loop, axis) {
+        (true, _) => ARCHITECTURE_CREATE_TEXT_DEFAULT_WRAP_WIDTH_PX,
+        (_, "X") => (points.start_x - points.end_x).abs(),
+        (_, "Y") => (points.start_y - points.end_y).abs() / 1.5,
         _ => (points.start_x - points.end_x).abs() / 2.0,
     };
     let wrap_width = if wrap_width.is_finite() && wrap_width > 0.0 {
@@ -544,8 +568,27 @@ fn architecture_edge_label_plan(
         wrap_width,
         text_measurer,
         &settings.text_style,
-        work,
+        work_meter,
     )?;
+
+    if self_loop {
+        work_meter.charge_emit_work(label.len().saturating_mul(4))?;
+        let bounds = svg_service_title_bounds(&lines, text_measurer, &settings.text_style)
+            .unwrap_or_else(|| bounds_from_rect(0.0, 0.0, 0.0, 0.0));
+        return Ok(Some(ArchitectureEdgeLabelPlan {
+            lines: Cow::Owned(lines),
+            bounds: Bounds {
+                min_x: points.mid_x + bounds.min_x,
+                min_y: points.mid_y + bounds.min_y,
+                max_x: points.mid_x + bounds.max_x,
+                max_y: points.mid_y + bounds.max_y,
+            },
+            dominant_baseline: "middle",
+            transform: format!(r#"translate({}, {})"#, fmt(points.mid_x), fmt(points.mid_y)),
+            #[cfg(feature = "layout-shoal")]
+            backplate: None,
+        }));
+    }
 
     let mut bbox_w = 0.0f64;
     let mut first_line_text = None;
@@ -675,11 +718,7 @@ fn architecture_edge_label_plan(
 }
 
 enum ArchitectureShaft<'a> {
-    Legacy(
-        ArchitectureEdgePoints,
-        &'a ArchitectureEdgeModel,
-        ArchitectureEdgeRoute,
-    ),
+    Legacy(ArchitectureEdgePoints, ArchitectureEdgeRoute<'a>),
     #[cfg(feature = "layout-shoal")]
     Shoal(canonical::Shaft<'a>),
 }
@@ -689,12 +728,18 @@ impl ArchitectureShaft<'_> {
         use kurbo::{Point, QuadBez, Shape};
 
         match self {
-            Self::Legacy(points, _, _) if classic => architecture_edge_segment_bounds(*points),
-            Self::Legacy(points, _, route) => {
+            Self::Legacy(points, route) => {
                 let start = (points.start_x, points.start_y);
                 let middle = (points.mid_x, points.mid_y);
                 let end = (points.end_x, points.end_y);
                 match route {
+                    ArchitectureEdgeRoute::Loop(knots) => Bounds::from_points(
+                        [start, end]
+                            .into_iter()
+                            .chain(knots.iter().map(|point| (point.x, point.y))),
+                    )
+                    .expect("loop route has endpoints"),
+                    _ if classic => architecture_edge_segment_bounds(*points),
                     ArchitectureEdgeRoute::Straight => Bounds::from_points([start, end]).unwrap(),
                     ArchitectureEdgeRoute::Orthogonal { first, last } => {
                         Bounds::from_points([start, *first, *last, end]).unwrap()
@@ -716,28 +761,16 @@ impl ArchitectureShaft<'_> {
     fn write(
         &self,
         out: &mut impl SvgOutput,
-        diagram_id: SvgDiagramId<'_>,
-        ordinal: usize,
+        id: ArchitectureEdgeSvgId<'_>,
         #[cfg(feature = "layout-shoal")] points_json: &mut Vec<u8>,
         #[cfg(feature = "layout-shoal")] points_base64: &mut String,
         #[cfg(feature = "layout-shoal")] clip_id: Option<&str>,
     ) -> merman_render_core::Result<()> {
         match self {
-            Self::Legacy(points, edge, route) => {
-                write_architecture_edge_path(out, diagram_id, edge, *points, *route)
-            }
+            Self::Legacy(points, route) => write_architecture_edge_path(out, id, *points, *route),
             #[cfg(feature = "layout-shoal")]
-            Self::Shoal(shaft) => shaft.write(
-                out,
-                diagram_id,
-                ordinal,
-                points_json,
-                points_base64,
-                clip_id,
-            )?,
+            Self::Shoal(shaft) => shaft.write(out, id, points_json, points_base64, clip_id)?,
         }
-        #[cfg(not(feature = "layout-shoal"))]
-        let _ = ordinal;
         Ok(())
     }
 }
@@ -947,10 +980,38 @@ pub(super) fn push_architecture_edges<O: SvgOutput>(
                 )
             })
             .transpose()?;
+        let mut occurrences = rustc_hash::FxHashMap::<String, usize>::default();
+        let mut prefix = String::new();
         for (edge_idx, edge) in model.edges.iter().enumerate() {
+            checkpoints.work_meter.charge_emit_work(1)?;
             let legacy = || {
-                let mut points = edge_points(edge_idx, edge);
-                let mut route = ArchitectureEdgeRoute::resolve(edge, points, edge_style);
+                let layout_loop = (edge.lhs_id == edge.rhs_id)
+                    .then(|| layout.edges.get(edge_idx))
+                    .flatten()
+                    .filter(|edge| edge.points.len() >= 4);
+                let (mut points, mut route) = if let Some(edge) = layout_loop {
+                    let start = &edge.points[0];
+                    let end = &edge.points[edge.points.len() - 1];
+                    let knots = &edge.points[1..edge.points.len() - 1];
+                    let middle = [&knots[(knots.len() - 1) / 2], &knots[knots.len() / 2]];
+                    (
+                        ArchitectureEdgePoints {
+                            start_x: start.x,
+                            start_y: start.y,
+                            mid_x: middle[0].x.midpoint(middle[1].x),
+                            mid_y: middle[0].y.midpoint(middle[1].y),
+                            end_x: end.x,
+                            end_y: end.y,
+                        },
+                        ArchitectureEdgeRoute::Loop(knots),
+                    )
+                } else {
+                    let points = edge_points(edge_idx, edge);
+                    (
+                        points,
+                        ArchitectureEdgeRoute::resolve(edge, points, edge_style),
+                    )
+                };
                 let label = architecture_edge_label_plan(
                     edge,
                     points,
@@ -994,7 +1055,7 @@ pub(super) fn push_architecture_edges<O: SvgOutput>(
                     ))
                 };
                 Ok::<_, merman_render_core::Error>((
-                    ArchitectureShaft::Legacy(points, edge, route),
+                    ArchitectureShaft::Legacy(points, route),
                     arrows,
                     label,
                 ))
@@ -1025,6 +1086,26 @@ pub(super) fn push_architecture_edges<O: SvgOutput>(
             #[cfg(not(feature = "layout-shoal"))]
             let (shaft, arrows, label_plan) = legacy()?;
 
+            let (from, to) = match &shaft {
+                ArchitectureShaft::Legacy(..) => (edge.lhs_id.as_str(), edge.rhs_id.as_str()),
+                #[cfg(feature = "layout-shoal")]
+                ArchitectureShaft::Shoal(shaft) => {
+                    (shaft.edge.from.as_str(), shaft.edge.to.as_str())
+                }
+            };
+            let prefix_len = from.len().saturating_add(to.len()).saturating_add(3);
+            checkpoints.work_meter.charge_emit_work(prefix_len)?;
+            write_edge_id_prefix(&mut prefix, from, to)?;
+            let occurrence = if let Some(count) = occurrences.get_mut(prefix.as_str()) {
+                let occurrence = *count;
+                *count += 1;
+                occurrence
+            } else {
+                occurrences
+                    .try_reserve(1)
+                    .map_err(super::super::group_frames::allocation_failed)?;
+                0
+            };
             let centerline_bounds = shaft.centerline_bounds(classic);
 
             out.push_str("<g>");
@@ -1074,8 +1155,11 @@ pub(super) fn push_architecture_edges<O: SvgOutput>(
             };
             shaft.write(
                 out,
-                diagram_id,
-                edge_idx,
+                ArchitectureEdgeSvgId {
+                    diagram: diagram_id,
+                    prefix: &prefix,
+                    occurrence,
+                },
                 #[cfg(feature = "layout-shoal")]
                 &mut points_json,
                 #[cfg(feature = "layout-shoal")]
@@ -1083,6 +1167,9 @@ pub(super) fn push_architecture_edges<O: SvgOutput>(
                 #[cfg(feature = "layout-shoal")]
                 clip_id.as_deref(),
             )?;
+            if occurrence == 0 {
+                occurrences.insert(std::mem::take(&mut prefix), 1);
+            }
             checkpoints.checkpoint()?;
             viewport.include(centerline_bounds, settings.edge_stroke_outset)?;
 
@@ -1387,6 +1474,61 @@ mod tests {
             );
             assert!(out.retained.contains("first"));
             assert!(!out.retained.contains("second"));
+        });
+    }
+
+    #[test]
+    fn architecture_typed_edges_count_ids_after_xml_character_filtering() {
+        let mut first = render_edge("");
+        first.lhs_id = "a\0pi".into();
+        first.title = None;
+        let mut second = first.clone();
+        second.lhs_id = "api".into();
+        let model = ArchitectureDiagramModel {
+            title: None,
+            acc_title: None,
+            acc_descr: None,
+            nodes: Vec::new(),
+            groups: Vec::new(),
+            edges: vec![first, second],
+            layout_hints: Vec::new(),
+        };
+        let layout = ArchitectureDiagramLayout {
+            nodes: Vec::new(),
+            edges: vec![layout_edge("edge-0"), layout_edge("edge-1")],
+            cytoscape_service_bounds: Vec::new(),
+            fcose_compound_bounds: Vec::new(),
+            bounds: None,
+        };
+        with_test_svg_id("architecture", |diagram_id, work_meter| {
+            let typography =
+                crate::architecture::renderer::ArchitectureTypographyThemePlan::resolve(
+                    &merman_model::presentation::PresentationConfig::empty_object(),
+                    None,
+                );
+            let settings = ArchitectureRenderSettings::from_prepared(&typography, None);
+            let mut viewport = ArchitectureViewport::Classic(None);
+            let mut out = String::new();
+            push_architecture_edges(&mut ArchitectureEdgeRenderContext {
+                out: &mut out,
+                diagram_id,
+                layout: &layout,
+                #[cfg(feature = "layout-shoal")]
+                shoal: None,
+                model: &model,
+                node_xy: &Default::default(),
+                settings: &settings,
+                binding: typography.css_binding(),
+                native: None,
+                text_measurer: &DeterministicTextMeasurer::default(),
+                viewport: &mut viewport,
+                junction_bounds: &Default::default(),
+                checkpoints: ArchitectureEmitCheckpoints::new(work_meter),
+            })
+            .unwrap();
+            for id in ["architecture-L_api_db_0", "architecture-L_api_db_1"] {
+                assert_eq!(out.matches(&format!(r#"id="{id}""#)).count(), 1, "{out}");
+            }
         });
     }
 }

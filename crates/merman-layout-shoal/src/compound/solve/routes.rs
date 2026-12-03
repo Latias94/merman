@@ -3,6 +3,7 @@
 mod channels;
 
 use super::*;
+use crate::compound::clearance::Corridor;
 use crate::geom::{Bounds, BoundsIndex, Bvh, BvhEntry};
 use crate::work::push;
 use crate::{MarkerMetrics, Options, RoutingStyle};
@@ -91,13 +92,26 @@ pub(super) fn item_boxes(
     Ok(boxes)
 }
 
+#[derive(Clone, Copy)]
 struct SeamWall {
     rect: Rect,
+    body: Option<usize>,
     marker: Option<(usize, Contact)>,
 }
 
+impl SeamWall {
+    fn label(rect: Rect) -> Self {
+        Self {
+            rect,
+            body: None,
+            marker: None,
+        }
+    }
+}
+
 struct RouteWalls {
-    boxes: Vec<Rect>,
+    node_boxes: usize,
+    boxes: Vec<SeamWall>,
     markers: Vec<(usize, Contact, Rect)>,
     title: Option<Rect>,
     index: Option<Bvh<SeamWall>>,
@@ -110,10 +124,24 @@ impl RouteWalls {
         title: Option<Rect>,
         work: &mut Work<'_>,
     ) -> LayoutResult<Self> {
-        let boxes = item_boxes(nodes, wires, work)?;
+        work.charge(nodes.len())?;
+        let mut boxes = reserved(nodes.len())?;
+        for (slot, &rect) in nodes.iter().enumerate() {
+            if rect.width > 0.0 && rect.height > 0.0 {
+                boxes.push(SeamWall {
+                    rect,
+                    body: Some(slot),
+                    marker: None,
+                });
+            }
+        }
+        let node_boxes = boxes.len();
         let mut markers = Vec::new();
         for (i, w) in wires.iter().enumerate() {
             work.visit(1)?;
+            for rect in w.label_rects().into_iter().flatten() {
+                push(&mut boxes, SeamWall::label(rect))?;
+            }
             for (end, m) in [w.spec.start_marker, w.spec.end_marker]
                 .into_iter()
                 .enumerate()
@@ -125,6 +153,7 @@ impl RouteWalls {
             }
         }
         Ok(Self {
+            node_boxes,
             boxes,
             markers,
             title,
@@ -141,19 +170,80 @@ impl RouteWalls {
                 .ok_or(WorkError::ArithmeticOverflow)?;
             work.charge(count)?;
             let mut items = reserved(count)?;
-            items.extend(
-                self.boxes
-                    .iter()
-                    .copied()
-                    .map(|rect| SeamWall { rect, marker: None }),
-            );
+            items.extend_from_slice(&self.boxes);
             items.extend(self.markers.iter().map(|&(i, p, rect)| SeamWall {
                 rect,
+                body: None,
                 marker: Some((i, p)),
             }));
             self.index = Some(Bvh::build_with_work(items, |w| Bounds::of(w.rect), work)?);
         }
         Ok(self.index.as_ref().unwrap())
+    }
+
+    fn certify(
+        &mut self,
+        wires: &[Wire],
+        legs: &mut [EdgeGeometry],
+        fit: &fit_title::Fit,
+        options: &Options,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        let frame = Rect {
+            width: fit.size.width,
+            height: fit.size.height,
+            ..Rect::default()
+        };
+        let title = self.title.filter(|&r| Bounds::of(r).has_area());
+        for (id, (wire, route)) in wires.iter().zip(legs).enumerate() {
+            work.visit(1)?;
+            route.corridor_clearance = 0.0;
+            let [
+                End::Item {
+                    slot: source,
+                    child: None,
+                    ..
+                },
+                End::Item {
+                    slot: target,
+                    child: None,
+                    ..
+                },
+            ] = wire.ends
+            else {
+                continue;
+            };
+            if options.routing != RoutingStyle::Curved || source == target {
+                continue;
+            }
+            let Some(mut proof) = Corridor::new(
+                route,
+                wire.spec.marker_runways(),
+                options.spacing.edge.max(1.0),
+                work,
+            )?
+            else {
+                continue;
+            };
+            proof.contain(frame);
+            if let Some(title) = title {
+                proof.limit(Bounds::of(title));
+            }
+            proof.search(
+                self.index(work)?,
+                |proof, wall| {
+                    if wall.body != Some(source)
+                        && wall.body != Some(target)
+                        && wall.marker.is_none_or(|(owner, _)| owner != id)
+                    {
+                        proof.limit(Bounds::of(wall.rect));
+                    }
+                },
+                work,
+            )?;
+            route.corridor_clearance = proof.radius();
+        }
+        Ok(())
     }
 
     fn for_leg(
@@ -1220,7 +1310,12 @@ pub(super) fn straighten_group_contacts(
     options: &Options,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
-    if !graph.nodes.iter().take(rects.len()).any(|n| n.group_proxy) {
+    if !graph
+        .nodes
+        .iter()
+        .take(rects.len())
+        .any(|n| n.solver.group_proxy)
+    {
         return Ok(());
     }
     let pitch = options.spacing.port_pitch;
@@ -1238,7 +1333,7 @@ pub(super) fn straighten_group_contacts(
             else {
                 continue;
             };
-            if !graph.nodes[slot].group_proxy
+            if !graph.nodes[slot].solver.group_proxy
                 || [wires[wi].spec.start_label, wires[wi].spec.end_label][end].is_some()
             {
                 continue;
@@ -1405,11 +1500,17 @@ pub(super) fn finish(
     }
     let mut legs = reserved(wires.len())?;
     if ports.is_empty() {
+        let mut walls = (options.routing == RoutingStyle::Curved)
+            .then(|| RouteWalls::new(nodes, wires, title, work))
+            .transpose()?;
         legs.extend(
             wires
                 .iter_mut()
                 .map(|w| w.route.take().expect("flat route")),
         );
+        if let Some(walls) = &mut walls {
+            walls.certify(wires, &mut legs, fit, options, work)?;
+        }
         return Ok(legs);
     }
     let mut walls = RouteWalls::new(nodes, wires, title, work)?;
@@ -1453,7 +1554,7 @@ pub(super) fn finish(
                             walls
                                 .boxes
                                 .iter()
-                                .copied()
+                                .map(|wall| wall.rect)
                                 .chain(walls.title)
                                 .chain(walls.markers.iter().map(|e| e.2))
                                 .chain(fit.seats.iter().flatten().flatten().copied()),
@@ -1475,7 +1576,7 @@ pub(super) fn finish(
                 }
             }
             placed[i][lbl] = Some(rect.center());
-            push(&mut walls.boxes, rect)?;
+            push(&mut walls.boxes, SeamWall::label(rect))?;
         }
     }
     let (mut label_boxes, mut seat_idx, mut cur) = (
@@ -1489,7 +1590,7 @@ pub(super) fn finish(
                 if slot == 0 {
                     seat_idx[i] = Some(label_boxes.len());
                 }
-                push(&mut label_boxes, walls.boxes[cur])?;
+                push(&mut label_boxes, walls.boxes[cur].rect)?;
                 cur += 1;
             }
         }
@@ -1524,6 +1625,7 @@ pub(super) fn finish(
     // Rehome detached border captions onto or beside their own route's longest clear segment.
     let gap = options.spacing.edge.max(4.0);
     let mut rehome_scene = None;
+    let mut rehomed = false;
     for i in 0..wires.len() {
         work.visit(1)?;
         let (Some(sz), Some(cur_c), Some(box_slot)) =
@@ -1620,7 +1722,7 @@ pub(super) fn finish(
                             slot @ None => slot.insert(CapScene::new(
                                 walls.boxes[..base_boxes]
                                     .iter()
-                                    .copied()
+                                    .map(|wall| wall.rect)
                                     .chain(walls.title)
                                     .chain(walls.markers.iter().map(|e| e.2)),
                                 &label_boxes,
@@ -1644,7 +1746,21 @@ pub(super) fn finish(
                 .place(rect, Some(box_slot), work)?;
             legs[i].label_center = Some(center);
             label_boxes[box_slot] = rect;
+            rehomed = true;
         }
+    }
+    if options.routing == RoutingStyle::Curved {
+        if rehomed {
+            walls.boxes.truncate(walls.node_boxes);
+            walls.index = None;
+            for (wire, leg) in wires.iter().zip(&legs) {
+                work.visit(1)?;
+                for rect in label_rects(leg, &wire.spec).into_iter().flatten() {
+                    push(&mut walls.boxes, SeamWall::label(rect))?;
+                }
+            }
+        }
+        walls.certify(wires, &mut legs, fit, options, work)?;
     }
     Ok(legs)
 }

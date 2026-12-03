@@ -1473,6 +1473,14 @@ pub fn render_requirement_diagram_svg_model(
             (height > 0.0).then_some((fill, height))
         });
         if let Some(native) = native_box {
+            let outset = visual.native_stroke_outset;
+            if outset > 0.0 {
+                options.work_meter.charge_emit_work(1)?;
+                content_bounds.min_x = content_bounds.min_x.min(n.x - outset);
+                content_bounds.min_y = content_bounds.min_y.min(n.y - outset);
+                content_bounds.max_x = content_bounds.max_x.max(n.x + n.width + outset);
+                content_bounds.max_y = content_bounds.max_y.max(n.y + n.height + outset);
+            }
             let radius = native.radius.min(n.width / 2.0).min(n.height / 2.0);
             let (left, top, width, height, rx) =
                 (fmt(x), fmt(y), fmt(n.width), fmt(n.height), fmt(radius));

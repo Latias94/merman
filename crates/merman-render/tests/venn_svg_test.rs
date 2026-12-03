@@ -1,3 +1,5 @@
+#![cfg(feature = "diagram-venn")]
+
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::LayoutOptions;
 

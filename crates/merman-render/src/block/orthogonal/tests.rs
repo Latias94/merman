@@ -5,6 +5,7 @@ use crate::resources::{RenderResourcePolicy, ResourceLimitId};
 use kurbo::{BezPath, Line, ParamCurve, ParamCurveArclen, PathSeg, Shape};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_model::{OperationControl, OperationPhase, presentation::RenderSemanticModel};
+use merman_render_core::number_format::canonical_number;
 use merman_render_core::route_paint::CurveTerminals;
 use merman_render_core::text::DeterministicTextMeasurer;
 use merman_theme_contract::v2::{Appearance, BuiltinPreset, FamilyTheme, ThemeCompiler};
@@ -202,6 +203,35 @@ fn separation_route_with_stroke(
         points,
         reserved_shaft: edge != 0,
     })
+}
+
+#[test]
+fn short_straight_shaft_has_the_same_bounds_and_points_as_its_svg() {
+    let (_, _, _, meter) = placed("block\nA\n");
+    let route = separation_route(
+        0,
+        &[(5.0 + 1e-7, 3.0 - 1e-7), (20.0 - 1e-7, 3.0 - 1e-7)],
+        [Side::Right, Side::Left],
+    )
+    .unwrap();
+    let mut segments = Vec::new();
+    let painted = route
+        .paint(
+            RouteStyle::Linear,
+            None,
+            &mut route_paint::RoutePaintScratch::default(),
+            Some(&mut segments),
+            &mut OperationLayoutWorkControl::new(meter),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(painted.path, "M5,3L20,3");
+    assert_eq!(
+        segments,
+        [PathSeg::Line(Line::new((5.0, 3.0), (20.0, 3.0)))]
+    );
+    assert_eq!((painted.bounds.min_x, painted.bounds.max_x), (5.0, 20.0));
+    assert_eq!((painted.bounds.min_y, painted.bounds.max_y), (3.0, 3.0));
 }
 
 #[test]
@@ -522,7 +552,8 @@ fn adjacent_composite_gaps_fit_shoal_markers_and_captions_on_both_axes() {
             let source =
                 format!("---\nconfig: {{layout: shoal, htmlLabels: false}}\n---\n{body}{edge}\n");
             let (model, mut layout, typography, meter) = placed_with_spacing(&source, None, true);
-            let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+            let routes = prepare(&model, &mut layout, &typography, &meter)
+                .unwrap_or_else(|error| panic!("{columns}: {edge}: {error}"));
             let route = routes[0]
                 .as_ref()
                 .unwrap_or_else(|| panic!("{columns}: {edge}"));
@@ -692,6 +723,49 @@ fn descendant_routes_inside_its_ancestor_and_around_siblings_and_title() {
     }
 }
 
+#[test]
+fn single_child_edge_has_an_apron_inside_a_low_padding_block_frame() {
+    for padding in [0, 4] {
+        let source = format!(
+            "---\nconfig: {{htmlLabels: false, block: {{padding: {padding}}}}}\n---\n\
+             block\nblock:G\ncolumns 2\nA B\nend\nB --> G\n"
+        );
+        let (model, mut layout, typography, meter) = placed_with_spacing(&source, None, true);
+        let routes = prepare(&model, &mut layout, &typography, &meter)
+            .unwrap_or_else(|error| panic!("padding {padding}: {error}"));
+        let route = routes[0].as_ref().expect("the single edge needs a shaft");
+        let path =
+            assert_enclosing_terminals(&model, &layout, route, 1, typography.edge_marker_theme());
+        assert!(path.perimeter(1e-6) > 8.0);
+        let sibling = layout
+            .shape_geometries
+            .iter()
+            .find(|shape| shape.id == "A")
+            .unwrap();
+        assert_shaft_clears_body(&route.path, shape_box(sibling), 0.0);
+    }
+}
+
+#[test]
+fn block_routing_uses_the_same_recovered_root_as_layout() {
+    let source = "block\nblock:G\nA[\"Child\"]\nend\nA --> G\n";
+    let (mut model, layout, typography, meter) = placed_with_spacing(source, None, true);
+    let mut reference = layout.clone();
+    let routes = prepare(&model, &mut reference, &typography, &meter).unwrap();
+    let shaft = &routes[0].as_ref().expect("contained edge").path;
+    let wrong_record = model
+        .blocks_flat
+        .iter()
+        .position(|block| block.id == "G")
+        .unwrap();
+    for root in [usize::MAX, wrong_record] {
+        model.root = Some(root);
+        let mut layout = layout.clone();
+        let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+        assert_eq!(&routes[0].as_ref().expect("contained edge").path, shaft);
+    }
+}
+
 fn assert_enclosing_terminals(
     model: &BlockDiagramRenderModel,
     layout: &BlockDiagramLayout,
@@ -836,7 +910,7 @@ fn assert_shaft_clears_body(path: &str, body: Rect, clearance: f64) {
 }
 
 #[test]
-fn crowded_self_loop_stays_on_the_grid_path() {
+fn blocked_crowded_self_loop_does_not_publish_the_grid_path() {
     let source = "block-beta\n  columns 3\n  B1 B2 B3\n  B4 A B6\n  B7 B8 B9\n  A --> A\n";
     let (model, mut layout, typography, meter) = placed(source);
     let neighbor = layout.nodes.iter().find(|node| node.id == "B6").unwrap();
@@ -844,20 +918,102 @@ fn crowded_self_loop_stays_on_the_grid_path() {
         x: neighbor.x,
         y: neighbor.y,
     };
-    for points in [
-        layout.edges[0].points.clone(),
-        [
-            layout.edges[0].points[0].clone(),
-            midpoint,
-            layout.edges[0].points[2].clone(),
-        ]
-        .to_vec(),
-    ] {
-        layout.edges[0].points = points;
-        let original = serde_json::to_value(&layout.edges).unwrap();
+    layout.edges[0].points[1] = midpoint;
+    let original = serde_json::to_value(&layout.edges).unwrap();
+    assert!(matches!(
+        prepare(&model, &mut layout, &typography, &meter),
+        Err(crate::Error::InvalidModel { .. })
+    ));
+    assert_eq!(serde_json::to_value(&layout.edges).unwrap(), original);
+}
+
+#[test]
+fn route_occupancy_does_not_claim_the_first_port_when_the_second_is_unavailable() {
+    let (_, _, _, meter) = placed("block\nA B\nA --> B\n");
+    OperationLayoutWorkControl::scope(meter, |work| {
+        let mut occupancy = RouteOccupancy::new(3, work)?;
+        let placement = |occurrence, bodies| EdgePlacement {
+            occurrence,
+            index: occurrence,
+            bodies,
+            enclosing_slot: None,
+            shared_enclosure: None,
+            exterior_composites: [None; 2],
+            marker_theme: BlockEdgeMarkerTheme::CLASSIC,
+            stroke_width: 1.0,
+        };
+        let marker = |body: u32| {
+            let left = f64::from(body) * 20.0;
+            Wall::marker(
+                Rect::new(left, 0.0, left + 10.0, 10.0),
+                0,
+                body,
+                RoutePoint::new(left, 0.0, Axis::Horizontal),
+            )
+        };
+        let grid = |markers| {
+            Candidate::Grid(
+                fallback::GridEdge {
+                    markers,
+                    ..Default::default()
+                },
+                None,
+            )
+        };
+        assert!(occupancy.admit(
+            placement(0, [0, 1]),
+            grid([None, Some(marker(1))]),
+            None,
+            1,
+            work
+        )?);
+        let mut cross_node_marker = marker(0);
+        cross_node_marker.rect = marker(1).rect.inflate(0.5, 0.5);
+        assert!(!occupancy.admit(
+            placement(1, [1, 0]),
+            grid([Some(marker(0)), Some(cross_node_marker)]),
+            None,
+            2,
+            work,
+        )?);
+        assert!(occupancy.admit(
+            placement(2, [0, 1]),
+            grid([Some(marker(0)), None]),
+            None,
+            1,
+            work
+        )?);
+        let (_, updates) = occupancy.finish();
+        assert_eq!(updates.len(), 2);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn empty_circle_block_self_loop_leaves_a_visible_shaft_for_either_marker_count() {
+    for edge in ["A --> A", "A <--> A"] {
+        let source = format!(
+            "---\nconfig: {{htmlLabels: false, block: {{padding: 0}}}}\n---\n\
+             block\nA((\" \"))\n{edge}\n"
+        );
+        let (model, mut layout, typography, meter) = placed_with_spacing(&source, None, true);
         let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
-        assert!(matches!(routes.as_slice(), [None]));
-        assert_eq!(serde_json::to_value(&layout.edges).unwrap(), original);
+        let route = routes[0]
+            .as_ref()
+            .expect("the empty circle loop needs a shaft");
+        let path = BezPath::from_svg(&route.path).unwrap();
+        assert!(path.perimeter(1e-6) >= 8.0 + route.markers.0.depth + route.markers.1.depth);
+        let circle = shape_box(&layout.shape_geometries[0]);
+        let contacts = [
+            layout.edges[0].points.first(),
+            layout.edges[0].points.last(),
+        ]
+        .map(|point| to_point(point.unwrap()));
+        assert_ne!(contacts[0], contacts[1]);
+        for contact in contacts {
+            assert!(((contact - circle.center()).hypot() - circle.width() / 2.0).abs() < 1e-6);
+        }
     }
 }
 
@@ -1088,6 +1244,63 @@ fn exterior_loops_follow_native_axis_and_straight_paint() {
     }
 }
 
+#[test]
+fn explicit_orthogonal_style_also_keeps_roomy_self_loops_polyline() {
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Prism, Some(Appearance::Light))
+        .unwrap();
+    let source = "block\nA[\"A roomy self-loop node\"]\nA <--> A\n";
+    let (model, mut layout, typography, meter) =
+        placed_with_spacing(source, Some(theme.family("block")), true);
+    let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+    let route = routes[0].as_ref().expect("the wide loop must be drawn");
+    let path = BezPath::from_svg(&route.path).unwrap();
+    assert!(path.segments().count() >= 4);
+    assert!(path.segments().all(|segment| {
+        matches!(segment, PathSeg::Line(line) if line.p0.x == line.p1.x || line.p0.y == line.p1.y)
+    }), "{}", route.path);
+}
+
+#[test]
+fn prism_block_self_loop_stays_inside_its_direct_composite() {
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Prism, Some(Appearance::Light))
+        .unwrap();
+    for (child, edge) in [
+        ("A[\"roomy node\"]\n", "A -- \"return\" --> A"),
+        ("block:A\nB[\"roomy node\"]\nend\n", "A --> A"),
+    ] {
+        let source = format!(
+            "---\nconfig: {{block: {{padding: 12}}}}\n---\nblock\nblock:G\n{child}end\n{edge}\n"
+        );
+        let (model, mut layout, typography, meter) =
+            placed_with_spacing(&source, Some(theme.family("block")), true);
+        let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+        let route = routes[0].as_ref().expect("nested orthogonal self-loop");
+        let path = BezPath::from_svg(&route.path).unwrap();
+        let frame = layout
+            .shape_geometries
+            .iter()
+            .find(|shape| shape.id == "G")
+            .unwrap();
+        let frame = shape_box(frame).inflate(1e-6, 1e-6);
+        let ink = Rect::new(
+            route.bounds.min_x,
+            route.bounds.min_y,
+            route.bounds.max_x,
+            route.bounds.max_y,
+        );
+        assert!(
+            containment::encloses(frame, ink),
+            "{edge}: {ink:?} escapes {frame:?}"
+        );
+        assert!(path.segments().count() >= 4);
+        if let Some(caption) = &layout.edges[0].label {
+            assert!(containment::encloses(frame, label_box(caption)));
+        }
+    }
+}
+
 fn assert_clear_bidirectional_loop(
     source: &str,
     studio: &merman_theme_contract::v2::ResolvedThemeV2,
@@ -1261,7 +1474,11 @@ fn rounded_corner_avoids_a_caption_that_keeps_its_grid_seat() {
                 0.5,
             )),
         }
-        .paint_svg(&mut route_paint::RoutePaintScratch::default())
+        .paint_svg(
+            &mut route_paint::RoutePaintScratch::default(),
+            route_paint::RoutePaintMode::Strict,
+            route_paint::RoutePaintWork::unmetered(),
+        )
         .unwrap();
         BezPath::from_svg(&path.d).unwrap()
     };
@@ -1294,7 +1511,11 @@ fn rounded_block_corner_keeps_four_pixels_between_ink_and_foreign_node() {
         let painted = route
             .paint(
                 RouteStyle::Rounded(10.0),
-                Some(clearance.paint_guard(&walls, route.request.placement)),
+                Some(
+                    clearance
+                        .paint_guard(&walls, route.request.placement)
+                        .unwrap(),
+                ),
                 &mut route_paint::RoutePaintScratch::default(),
                 None,
                 &mut work,
@@ -2136,6 +2357,181 @@ fn facing_ports(connections: &str) {
 #[test]
 fn reciprocal_routes_keep_distinct_facing_ports() {
     facing_ports("  A --> B\n  B --> A\n");
+}
+
+#[test]
+fn t05_reciprocal_sibling_rails_do_not_cross_in_any_torture_theme() {
+    let source = concat!(
+        "---\nconfig: {layout: shoal, look: handDrawn}\n---\n",
+        "block-beta\ncolumns 3\n",
+        "A[\"Gateway\"] B[\"Router\"] C[\"Store\"]\n",
+        "D[\"Worker 1\"] E[\"Worker 2\"] F[\"Audit\"]\n",
+        "A -- \"route\" --> C\nA -- \"fanout\" --> F\nC -- \"retry\" --> A\n",
+        "D -- \"sync\" --> F\nB -- \"check\" --> E\n",
+    );
+    for preset in [
+        None,
+        Some((BuiltinPreset::Studio, Appearance::Light)),
+        Some((BuiltinPreset::Tokyo, Appearance::Dark)),
+    ] {
+        let theme = preset.map(|(preset, appearance)| {
+            ThemeCompiler::new()
+                .compile_preset(preset, Some(appearance))
+                .unwrap()
+        });
+        let (model, mut layout, typography, meter) = placed_with_spacing(
+            source,
+            theme.as_ref().map(|theme| theme.family("block")),
+            true,
+        );
+        let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+        let [forward, reverse] = [0, 2].map(|slot| routes[slot].as_ref().unwrap());
+        let [forward, reverse] = [forward, reverse].map(|route| {
+            let path = BezPath::from_svg(&route.path).unwrap();
+            let mut lines = Vec::new();
+            kurbo::flatten(path, 0.05, |element| match element {
+                kurbo::PathEl::MoveTo(point) => lines.push(Line::new(point, point)),
+                kurbo::PathEl::LineTo(point) => {
+                    let tip = lines.last().unwrap().p1;
+                    lines.push(Line::new(tip, point));
+                }
+                _ => unreachable!(),
+            });
+            lines
+        });
+        assert!(
+            forward.iter().all(|&line| {
+                reverse.iter().all(|&other| {
+                    PathSeg::Line(line).intersect_line(other).iter().all(|hit| {
+                        !(1e-6..1.0 - 1e-6).contains(&hit.segment_t)
+                            || !(1e-6..1.0 - 1e-6).contains(&hit.line_t)
+                    })
+                })
+            }),
+            "{preset:?}: {:?} crosses {:?}",
+            layout.edges[0].points,
+            layout.edges[2].points,
+        );
+    }
+}
+
+#[test]
+fn facing_circle_rows_fit_the_constrained_work_budget() {
+    use std::fmt::Write as _;
+
+    let mut source =
+        String::from("---\nconfig: {layout: shoal, htmlLabels: false}\n---\nblock\ncolumns 3\n");
+    for row in 0..180 {
+        writeln!(source, "A{row}((\"Left\")) space B{row}((\"Right\"))").unwrap();
+    }
+    for row in 0..180 {
+        writeln!(source, "A{row} --> B{row}").unwrap();
+    }
+    let (model, mut layout, typography, meter) = placed_with_spacing(&source, None, true);
+    let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+    assert_eq!(routes.len(), 180);
+    assert!(routes.iter().all(Option::is_some));
+    assert!(
+        meter.used() <= 125_000,
+        "charged {} work units",
+        meter.used()
+    );
+}
+
+#[test]
+fn tiny_zero_padding_terminal_capacity_keeps_repeat_routes_and_loop_markers() {
+    let studio = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, Some(Appearance::Light))
+        .unwrap();
+    let header = "---\nconfig: {layout: shoal, htmlLabels: false, block: {padding: 0}}\n---\n";
+    let source = format!(
+        "{header}block\ncolumns 3\nA((\" \")) X B\n{}",
+        "A --> B\n".repeat(5)
+    );
+    let (model, mut layout, typography, meter) =
+        placed_with_spacing(&source, Some(studio.family("block")), true);
+    let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+    assert_eq!(routes.len(), 5);
+    let body = shape_box(&layout.shape_geometries[1]);
+    for route in routes.iter().map(|route| route.as_ref().unwrap()) {
+        assert_shaft_clears_body(&route.path, body, 0.0);
+        assert!(route.markers.1.width > 0.0);
+    }
+
+    let source = format!("{header}block\nA((\" \"))\nA <--> A\n");
+    let (model, mut layout, typography, meter) =
+        placed_with_spacing(&source, Some(studio.family("block")), true);
+    let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+    let route = routes[0].as_ref().expect("a routed tiny self-loop");
+    assert!(route.markers.0.width > 0.0 && route.markers.1.width > 0.0);
+    assert_ne!(
+        to_point(&route.marker_refs[0]),
+        to_point(&route.marker_refs[1])
+    );
+}
+
+#[test]
+fn blocked_grid_fallback_never_escapes_the_child_ancestor_route_scope() {
+    let source = concat!(
+        "---\nconfig: {layout: shoal, htmlLabels: false, block: {padding: 0}}\n---\n",
+        "block\nblock:G\ncolumns 3\nX A((\" \")) Y\nend\n",
+        "A --- G\nA --- G\n",
+    );
+    let (model, mut layout, typography, meter) = placed_with_spacing(source, None, true);
+    let routes = prepare(&model, &mut layout, &typography, &meter).unwrap_or_else(|error| {
+        let boxes: Vec<_> = layout.shape_geometries.iter().map(shape_box).collect();
+        panic!("{error} in {boxes:?}");
+    });
+    let frame = shape_box(&layout.shape_geometries[0]).inflate(1e-6, 1e-6);
+    assert_eq!(routes.len(), 2);
+    for (edge, route) in layout.edges.iter().zip(routes) {
+        let route = route.expect("the outer-face grid fallback is invalid for this edge");
+        assert!(
+            edge.points
+                .iter()
+                .all(|point| frame.contains(to_point(point)))
+        );
+        assert_ne!(
+            to_point(&route.marker_refs[0]),
+            to_point(&route.marker_refs[1])
+        );
+    }
+}
+
+#[test]
+fn bypass_clears_the_authored_stroke_of_the_middle_block() {
+    let source = concat!(
+        "---\nconfig: {layout: shoal, htmlLabels: false, block: {padding: 12}}\n---\n",
+        "block\ncolumns 3\nA B C\nA ==> C\nstyle B stroke-width:12px\n",
+    );
+    let (model, mut layout, typography, meter) = placed_with_spacing(source, None, true);
+    let middle = shape_box(&layout.shape_geometries[1]);
+    let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+    let route = routes[0].as_ref().expect("a routed bypass");
+    assert_shaft_clears_body(&route.path, middle, 9.99);
+}
+
+#[test]
+fn duplicate_typed_node_and_edge_ids_do_not_disable_routing() {
+    use merman_model::presentation::PresentationConfig;
+
+    let (mut model, _, _, meter) = placed("block\ncolumns 4\nA B C D\nC --> D\nD --> C\n");
+    model.blocks_flat[2].id = model.blocks_flat[1].id.clone();
+    model.edges[1].id = model.edges[0].id.clone();
+    let (mut layout, _, typography) = prepare_shoal_block_layout(
+        &model,
+        &PresentationConfig::default(),
+        None,
+        &DeterministicTextMeasurer::default(),
+        &meter,
+        Spacing::default().edge,
+    )
+    .unwrap();
+    let routes = prepare(&model, &mut layout, &typography, &meter).unwrap();
+    assert_eq!(layout.node_records, [1, 2, 3, 4]);
+    assert_eq!(layout.edge_occurrences, [0, 1]);
+    assert_ne!(layout.nodes[0].x, layout.nodes[1].x);
+    assert!(routes.iter().all(Option::is_some));
 }
 
 #[test]
@@ -3186,7 +3582,13 @@ fn composite_ancestry_shared_enclosure_is_metered_and_fast_for_top_level_blocks(
         RenderResourcePolicy::unbounded_for_trusted_input(),
     ));
     let mut work = OperationLayoutWorkControl::new(Arc::clone(&unbounded));
-    let ancestry = containment::ancestry(&model, &bodies, &mut work).unwrap();
+    let record_bodies: Vec<_> = model
+        .blocks_flat
+        .iter()
+        .map(|block| bodies.get(block.id.as_str()).copied())
+        .collect();
+    let ancestry =
+        containment::ancestry(&model, &record_bodies, composite_flags.len(), &mut work).unwrap();
     work.flush_adapter().unwrap();
 
     let top_a = bodies["TopA"];

@@ -1,3 +1,5 @@
+#![cfg(feature = "diagram-swimlane")]
+
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::environment::{RenderEnvironment, RenderSession};
 use merman_render::family;
@@ -366,6 +368,118 @@ const CLAIMS_SWIMLANE: &str = include_str!(
 );
 
 #[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_swimlane_preserves_authored_spacing_and_node_padding() {
+    use merman_render::{LayoutAdaptation, theme::NativeTheme};
+    use merman_theme_contract::v2::ThemeCompiler;
+
+    let source = r#"---
+config:
+  layout: shoal
+  look: classic
+  htmlLabels: false
+  flowchart:
+    nodeSpacing: 91
+    rankSpacing: 113
+    padding: 20
+    minNodeWidth: 0
+---
+swimlane-beta TB
+subgraph Lane[Review]
+  A --> B & C
+  B & C --> D
+end
+"#;
+    let natural = LayoutOptions::headless_svg_defaults();
+    let fit = natural
+        .clone()
+        .with_adaptation(LayoutAdaptation::FitWidth)
+        .with_container_size(210.0, 600.0);
+    for recipe in [
+        br#"{"schema_version":2,"extends":"studio","form":{"density":"compact"}}"#.as_slice(),
+        br#"{"schema_version":2,"extends":"studio","form":{"density":"airy"}}"#.as_slice(),
+    ] {
+        let theme = NativeTheme::new(ThemeCompiler::new().compile_json(recipe, None).unwrap());
+        for options in [&natural, &fit] {
+            let session = RenderEnvironment::deterministic()
+                .begin_session_with_native_theme(theme.clone())
+                .unwrap();
+            let (svg, layout, _, observation) =
+                render_swimlane_session(source, "owned-metrics", options, session).unwrap();
+            let node = |id| layout.nodes.iter().find(|node| node.id == id).unwrap();
+            let (start, left, right) = (node("A"), node("B"), node("C"));
+            assert!((left.y - right.y).abs() < 1e-6);
+            let node_gap = (left.x - right.x).abs() - (left.width + right.width) / 2.0;
+            let rank_gap = left.y - start.y - (left.height + start.height) / 2.0;
+            assert!((node_gap - 91.0).abs() < 1e-6, "{node_gap}");
+            assert!((rank_gap - 113.0).abs() < 1e-6, "{rank_gap}");
+            assert!((start.height - start.label_height - 40.0).abs() < 1e-6);
+            if let Some(observation) = observation {
+                assert!(observation.overflowed());
+            }
+            let doc = roxmltree::Document::parse(&svg).unwrap();
+            let body = node_element(&doc, "owned-metrics", "A")
+                .descendants()
+                .find(|node| node.has_tag_name("rect") && has_class(*node, "label-container"))
+                .unwrap();
+            let height = body.attribute("height").unwrap().parse::<f64>().unwrap();
+            assert!((height - start.height).abs() < 1e-6);
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_swimlane_fit_width_reports_overflow_from_a_node_stroke() {
+    use merman_render::{LayoutAdaptation, theme::NativeTheme};
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
+
+    let plain = r#"---
+config:
+  layout: shoal
+  htmlLabels: false
+  flowchart: {padding: 8, minNodeWidth: 0}
+---
+swimlane-beta TB
+subgraph Lane[L]
+  A
+end
+"#;
+    let theme = NativeTheme::new(
+        ThemeCompiler::new()
+            .compile_preset(BuiltinPreset::Studio, None)
+            .unwrap(),
+    );
+    let options = LayoutOptions::headless_svg_defaults()
+        .with_adaptation(LayoutAdaptation::FitWidth)
+        .with_container_size(180.0, 600.0);
+    let render = |source| {
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_native_theme(theme.clone())
+            .unwrap();
+        render_swimlane_session(source, "stroke-width-fit", &options, session).unwrap()
+    };
+    let (_, before, _, thin) = render(plain);
+    let (svg, after, _, thick) = render(&format!("{plain}style A stroke-width:200px\n"));
+    let thick = thick.unwrap();
+    assert!(!thin.unwrap().overflowed());
+    assert!(thick.overflowed());
+    assert_eq!(before.nodes[0].width, after.nodes[0].width);
+    assert!(thick.actual_width() >= after.nodes[0].width + 200.0 - 1e-6);
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let width = doc
+        .root_element()
+        .attribute("viewBox")
+        .unwrap()
+        .split_whitespace()
+        .nth(2)
+        .unwrap()
+        .parse::<f64>()
+        .unwrap();
+    assert!(width >= after.nodes[0].width + 200.0 - 1e-6);
+}
+
+#[cfg(feature = "layout-shoal")]
 fn render_studio_swimlane(
     source: &str,
     fit_width: f64,
@@ -454,7 +568,19 @@ fn render_studio_frame_bypass(edge: &str) -> String {
 fn frame_bypass_geometry<'a>(
     doc: &'a roxmltree::Document<'a>,
 ) -> (roxmltree::Node<'a, 'a>, kurbo::BezPath, kurbo::Rect) {
-    let interior = semantic_element(doc, "LaneB", "cluster")
+    let interior = middle_lane_interior(doc);
+    let shaft = doc
+        .descendants()
+        .find(|node| node.has_tag_name("path") && has_class(*node, "flowchart-link"))
+        .unwrap();
+    let path = kurbo::BezPath::from_svg(shaft.attribute("d").unwrap()).unwrap();
+    assert!(path.segments().count() >= 3);
+    (shaft, path, interior)
+}
+
+#[cfg(feature = "layout-shoal")]
+fn middle_lane_interior(doc: &roxmltree::Document<'_>) -> kurbo::Rect {
+    semantic_element(doc, "LaneB", "cluster")
         .children()
         .filter(|node| has_class(*node, "swimlane-body") || has_class(*node, "swimlane-title"))
         .map(|rect| {
@@ -463,14 +589,7 @@ fn frame_bypass_geometry<'a>(
         })
         .reduce(|body, header| body.union(header))
         .unwrap()
-        .inflate(-1e-7, -1e-7);
-    let shaft = doc
-        .descendants()
-        .find(|node| node.has_tag_name("path") && has_class(*node, "flowchart-link"))
-        .unwrap();
-    let path = kurbo::BezPath::from_svg(shaft.attribute("d").unwrap()).unwrap();
-    assert!(path.segments().count() >= 3);
-    (shaft, path, interior)
+        .inflate(-1e-7, -1e-7)
 }
 
 #[cfg(feature = "layout-shoal")]
@@ -561,6 +680,246 @@ fn shoal_studio_reserves_thick_bypass_strokes_outside_the_middle_lane() {
         );
         assert!(shaft.attribute("marker-end").is_none());
         assert_frame_bypass_shaft_clear(&path, lane, 25.0);
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+fn render_nested_lane_bypass(edges: &str) -> (String, SwimlaneLayout) {
+    use merman_render::theme::NativeTheme;
+    use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
+
+    let source = format!(
+        r#"---
+config:
+  layout: shoal
+  htmlLabels: false
+  flowchart: {{curve: linear, nodeSpacing: 0}}
+  swimlane: {{lineHops: false}}
+---
+swimlane-beta TB
+  subgraph OuterA[First]
+    subgraph LaneA[Inner]
+      A[Handle request]
+    end
+  end
+  subgraph LaneB[Middle]
+    B[Unrelated]
+  end
+  subgraph LaneC[C]
+    C@{{ shape: choice }}
+  end
+  {edges}
+"#
+    );
+    let theme = ThemeCompiler::new()
+        .compile_preset(BuiltinPreset::Studio, None)
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let (svg, layout, _, _) = render_swimlane_session(
+        &source,
+        "nested-bypass",
+        &LayoutOptions::headless_svg_defaults(),
+        session,
+    )
+    .unwrap_or_else(|error| panic!("{edges}: {error}"));
+    assert_eq!(
+        layout
+            .lanes
+            .iter()
+            .find(|lane| lane.id == "LaneA")
+            .unwrap()
+            .parent_id
+            .as_deref(),
+        Some("OuterA")
+    );
+    (svg, layout)
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_nested_lane_bypass_resolves_structural_stroke_before_port_selection() {
+    let (inline, inline_layout) =
+        render_nested_lane_bypass("LaneA --- C\nlinkStyle 0 stroke-width:50px");
+    let (css, css_layout) =
+        render_nested_lane_bypass("LaneA --- C\nclassDef edgePaths stroke-width:50px");
+    assert!(css.contains("stroke-width:50px!important"));
+    assert_eq!(css_layout.edges.len(), 1);
+    let points = |layout: &SwimlaneLayout| {
+        layout.edges[0]
+            .points
+            .iter()
+            .map(|point| (point.x, point.y))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(points(&css_layout), points(&inline_layout));
+    for svg in [&inline, &css] {
+        let doc = roxmltree::Document::parse(svg).unwrap();
+        let (shaft, path, lane) = frame_bypass_geometry(&doc);
+        assert!(shaft.attribute("marker-end").is_none());
+        assert_frame_bypass_shaft_clear(&path, lane, 25.0);
+    }
+    let middle = css_layout
+        .lanes
+        .iter()
+        .find(|lane| lane.id == "LaneB")
+        .unwrap();
+    let target = css_layout.nodes.iter().find(|node| node.id == "C").unwrap();
+    assert_eq!(target.shape, "choice");
+    let right = middle.x + middle.width / 2.0;
+    let contact = css_layout.edges[0].points.last().unwrap();
+    assert!(contact.x - right >= 25.0 - 1e-6, "{contact:?}");
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_nested_lane_bypass_separates_parallel_proxy_edges() {
+    use kurbo::{BezPath, ParamCurve, ParamCurveExtrema, PathSeg};
+
+    let (svg, layout) =
+        render_nested_lane_bypass("LaneA --- C\nLaneA --- C\nclassDef edgePaths stroke-width:3px");
+    let [first, second] = layout.edges.as_slice() else {
+        panic!("both proxy occurrences must survive");
+    };
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let lane = middle_lane_interior(&doc);
+    let paths = [first, second].map(|edge| {
+        let shaft = semantic_element(&doc, &edge.id, "edge");
+        assert!(shaft.attribute("marker-end").is_none());
+        let path = BezPath::from_svg(shaft.attribute("d").unwrap()).unwrap();
+        assert_frame_bypass_shaft_clear(&path, lane, 1.5);
+        path
+    });
+    for terminal in [
+        paths
+            .each_ref()
+            .map(|path| path.segments().next().unwrap().start()),
+        paths
+            .each_ref()
+            .map(|path| path.segments().last().unwrap().end()),
+    ] {
+        assert!(
+            (terminal[0] - terminal[1]).hypot() > 1e-6,
+            "overlapping parallel contacts {terminal:?}"
+        );
+    }
+    let axis_lines = |path: &BezPath| {
+        path.segments()
+            .filter_map(|segment| {
+                let PathSeg::Line(line) = segment else {
+                    return None;
+                };
+                let bounds = line.bounding_box();
+                if bounds.height() == 0.0 {
+                    Some((true, bounds.y0, bounds.x0, bounds.x1))
+                } else if bounds.width() == 0.0 {
+                    Some((false, bounds.x0, bounds.y0, bounds.y1))
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let [first_legs, second_legs] = paths.each_ref().map(axis_lines);
+    for (axis, offset, low, high) in first_legs {
+        for &(other_axis, other_offset, other_low, other_high) in &second_legs {
+            if axis == other_axis && high.min(other_high) - low.max(other_low) >= 12.0 {
+                assert!((offset - other_offset).abs() >= 3.0 - 1e-6);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_t20_swimlane_corner_grammar_matches_across_themes() {
+    use kurbo::{BezPath, ParamCurve, PathSeg, Vec2};
+    use merman_render::{LayoutAdaptation, theme::NativeTheme};
+    use merman_theme_contract::v2::{Appearance, BuiltinPreset, ThemeCompiler};
+
+    let source = r#"---
+config:
+  layout: shoal
+---
+swimlane-beta TB
+  subgraph L1[Customer]
+    C1[Submit] --> C2[Confirm]
+  end
+  subgraph L2[Sales]
+    S1[Quote] --> S2[Approve]
+  end
+  subgraph L3[Finance]
+    F1[Invoice] --> F2[Settle]
+  end
+  subgraph L4[Ops]
+    O1[Ship] --> O2[Close]
+  end
+  C1 --> S1
+  S1 --> C2
+  C2 --> S2
+  S2 --> F1
+  F1 --> O1
+  O1 --> F2
+  F2 --> O2
+  O2 -. escalate .-> S1
+"#;
+    let options = LayoutOptions::headless_svg_defaults()
+        .with_adaptation(LayoutAdaptation::FitWidth)
+        .with_container_size(480.0, 600.0);
+    for (name, preset) in [
+        ("Classic", None),
+        ("Studio", Some((BuiltinPreset::Studio, Appearance::Light))),
+        ("Tokyo dark", Some((BuiltinPreset::Tokyo, Appearance::Dark))),
+    ] {
+        let environment = RenderEnvironment::deterministic();
+        let session = match preset {
+            Some((preset, appearance)) => {
+                let theme = ThemeCompiler::new()
+                    .compile_preset(preset, Some(appearance))
+                    .unwrap();
+                environment.begin_session_with_native_theme(NativeTheme::new(theme))
+            }
+            None => environment.begin_session(),
+        }
+        .unwrap();
+        let (svg, layout, _, fit) =
+            render_swimlane_session(source, "many-lanes", &options, session)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(fit.unwrap().requested_width(), 480.0);
+        assert_eq!(layout.lanes.len(), 4, "{name}");
+        assert_eq!(layout.edges.len(), 12, "{name}");
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        let perpendicular = |first: Vec2, second: Vec2| {
+            let length = first.hypot() * second.hypot();
+            length > 0.0 && first.dot(second).abs() <= 0.09 * length
+        };
+        let mut rounded = false;
+        for edge in &layout.edges {
+            let shaft = semantic_element(&doc, &edge.id, "edge");
+            let data = shaft.attribute("d").unwrap();
+            let path = BezPath::from_svg(data).unwrap();
+            let mut previous = None;
+            for segment in path.segments() {
+                let chord = segment.end() - segment.start();
+                if chord.hypot() <= 0.5 {
+                    continue;
+                }
+                let (start, end) = match segment {
+                    PathSeg::Line(_) => (chord, chord),
+                    PathSeg::Quad(quad) => (quad.p1 - quad.p0, quad.p2 - quad.p1),
+                    PathSeg::Cubic(cubic) => (cubic.p1 - cubic.p0, cubic.p3 - cubic.p2),
+                };
+                assert!(
+                    previous.is_none_or(|incoming| !perpendicular(incoming, start)),
+                    "{name} has a sharp corner on {}: {data}",
+                    edge.id
+                );
+                rounded |= perpendicular(start, end);
+                previous = Some(end);
+            }
+        }
+        assert!(rounded, "{name} must exercise rounded bends");
     }
 }
 
@@ -1477,17 +1836,15 @@ fn shoal_swimlane_line_hops_modify_only_the_painted_straights() {
             .collect::<Result<Vec<_>, _>>()
             .unwrap()
     };
-    let bends = |path: &[PathSegment]| {
-        path.iter()
-            .filter(|segment| {
-                matches!(
-                    segment,
-                    PathSegment::EllipticalArc { .. } | PathSegment::CurveTo { .. }
-                )
-            })
-            .copied()
-            .collect::<Vec<_>>()
+    let is_bend = |segment: &PathSegment| {
+        matches!(
+            segment,
+            PathSegment::EllipticalArc { .. }
+                | PathSegment::CurveTo { .. }
+                | PathSegment::Quadratic { .. }
+        )
     };
+    let bends = |path: &[PathSegment]| path.iter().copied().filter(is_bend).collect::<Vec<_>>();
     let moves = |path: &[PathSegment]| {
         path.iter()
             .filter(|command| matches!(command, PathSegment::MoveTo { .. }))
@@ -1516,17 +1873,24 @@ fn shoal_swimlane_line_hops_modify_only_the_painted_straights() {
         }
         let expected_bends = bends(&base);
         assert_eq!(bends(&gap), expected_bends);
-        let arc_bends = bends(&arc);
         // The fixture has ordinary rounded elbows. Their parameters and order must survive.
-        let mut remaining = arc_bends.iter();
-        assert!(
-            expected_bends
-                .iter()
-                .all(|bend| remaining.any(|other| other == bend))
-        );
+        let mut remaining = expected_bends.iter().peekable();
+        let mut jump_count = 0;
+        let mut previous_jump_curve = false;
+        for segment in &arc {
+            let jump_curve = if remaining.peek().copied() == Some(segment) {
+                let _ = remaining.next();
+                false
+            } else {
+                is_bend(segment)
+            };
+            jump_count += usize::from(jump_curve && !previous_jump_curve);
+            previous_jump_curve = jump_curve;
+        }
+        assert!(remaining.next().is_none());
         assert_eq!(moves(&arc), 1);
-        assert_eq!(moves(&gap) - 1, arc_bends.len() - expected_bends.len());
-        hopped += moves(&gap) - 1;
+        assert_eq!(moves(&gap) - 1, jump_count);
+        hopped += jump_count;
     }
     assert!(hopped > 0, "fixture must contain a paintable crossing");
 }
@@ -2217,5 +2581,127 @@ fn nested_mixed_lane_titles_and_nodes_escape_entities_and_remove_strict_unsafe_l
                 .any(|node| node.has_tag_name("foreignObject")),
             html_labels
         );
+    }
+}
+
+#[cfg(all(feature = "layout-shoal", feature = "math"))]
+#[test]
+fn shoal_nested_swimlane_math_title_uses_the_ordinary_cluster_label_mode() {
+    use merman_render::svg::SvgPipeline;
+
+    for html_labels in [false, true] {
+        let source = format!(
+            r#"---
+config:
+  layout: shoal
+  htmlLabels: {html_labels}
+  flowchart: {{htmlLabels: true}}
+---
+swimlane-beta TB
+subgraph OuterA[Outer]
+  subgraph LaneA["$$x^2$$"]
+    A --> B
+  end
+end
+"#
+        );
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let session = RenderEnvironment::deterministic()
+            .with_compiled_math_renderer()
+            .begin_session()
+            .unwrap();
+        let artifact =
+            family::prepare(&parsed, &LayoutOptions::headless_svg_defaults(), session).unwrap();
+        let rendered = artifact
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let portable = rendered.finalize_resvg(&SvgPipeline::resvg_safe()).unwrap();
+        let doc = roxmltree::Document::parse(portable.svg().as_str()).unwrap();
+        let cluster = semantic_element(&doc, "LaneA", "cluster");
+        assert!(!has_class(cluster, "swimlane"));
+        let title = cluster
+            .children()
+            .find(|node| has_class(*node, "cluster-label"))
+            .unwrap();
+        let math = title.descendants().find(|node| {
+            node.has_tag_name("use") && has_class(*node, "merman-prepared-math-native")
+        });
+        if html_labels {
+            let target = math
+                .unwrap()
+                .attribute("href")
+                .unwrap()
+                .strip_prefix('#')
+                .unwrap();
+            assert!(
+                element_by_id(&doc, target)
+                    .descendants()
+                    .any(|node| node.has_tag_name("path"))
+            );
+        } else {
+            assert!(math.is_none());
+            assert_eq!(text_content(title), "$$x^2$$");
+        }
+        assert!(
+            !title
+                .descendants()
+                .any(|node| node.has_tag_name("foreignObject"))
+        );
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_swimlane_inline_block_border_expands_the_node_and_label_box() {
+    let source = r#"---
+config:
+  layout: shoal
+  htmlLabels: true
+  flowchart: {minNodeWidth: 0}
+---
+swimlane-beta TB
+subgraph Lane[Review]
+  Plain[same]
+  Bordered[same]:::framed
+end
+classDef framed display:inline-block,border:8px solid red
+"#;
+    let (svg, layout) = render_swimlane_with_layout(source, "inline-block");
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let measured = |id| layout.nodes.iter().find(|node| node.id == id).unwrap();
+    let viewport = |id| {
+        let label = node_element(&doc, "inline-block", id)
+            .descendants()
+            .find(|node| node.has_tag_name("foreignObject"))
+            .unwrap();
+        ["width", "height"].map(|name| label.attribute(name).unwrap().parse::<f64>().unwrap())
+    };
+    let (plain, bordered) = (measured("Plain"), measured("Bordered"));
+    for (before, after, label_before, label_after, svg_before, svg_after) in [
+        (
+            plain.width,
+            bordered.width,
+            plain.label_width,
+            bordered.label_width,
+            viewport("Plain")[0],
+            viewport("Bordered")[0],
+        ),
+        (
+            plain.height,
+            bordered.height,
+            plain.label_height,
+            bordered.label_height,
+            viewport("Plain")[1],
+            viewport("Bordered")[1],
+        ),
+    ] {
+        assert!((after - before - 16.0).abs() < 1e-6);
+        assert!((label_after - label_before - 16.0).abs() < 1e-6);
+        assert!((svg_before - label_before).abs() < 1e-6);
+        assert!((svg_after - label_after).abs() < 1e-6);
     }
 }

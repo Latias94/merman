@@ -514,6 +514,16 @@ impl BaseBindingOptions {
 
         let mut merged = self.normalized_wire.as_ref().clone();
         let merged_site_config = merge_site_config_overlay(&mut merged, &mut normalized_wire);
+        if normalized_wire
+            .value
+            .pointer("/layout/previous_shoal_frame")
+            .is_some()
+            && let Some(mut root) = merged.object_mut()
+            && let Some(mut layout) = root.child_object("layout")
+        {
+            // Frame node indices refer to the groups in the same snapshot.
+            layout.swap_remove("previous_shoal_frame");
+        }
         merged.merge(normalized_wire);
         if let Some(site_config) = merged_site_config {
             merged

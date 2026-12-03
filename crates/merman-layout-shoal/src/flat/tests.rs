@@ -108,7 +108,7 @@ fn named_self_loop_banks_reserve_distinct_contacts_on_short_faces() {
         let drawing = crate::layout(&graph, &Options::default()).unwrap();
         let node = drawing.nodes[0];
         let mut contacts = Vec::new();
-        for route in drawing.edges {
+        for route in drawing.geometry.edges {
             assert_eq!(route.ports, (side, side));
             for endpoint in [route.points[0], *route.points.last().unwrap()] {
                 contacts.push(match side {
@@ -160,7 +160,7 @@ fn opposite_self_loop_banks_do_not_collapse_each_contact_pair_on_a_point() {
     let drawing = crate::layout(&graph, &Options::default()).unwrap();
     assert_eq!(drawing.edges[0].ports, (Side::Right, Side::Right));
     assert_eq!(drawing.edges[1].ports, (Side::Left, Side::Left));
-    for route in drawing.edges {
+    for route in drawing.geometry.edges {
         let [first, .., last] = route.points.as_slice() else {
             panic!("a self-loop needs two contacts");
         };
@@ -205,14 +205,14 @@ fn rankward_self_loop_keeps_its_marker_runway_before_the_next_rank() {
 
 #[derive(Default)]
 struct Meter {
-    used: usize,
-    left: Option<usize>,
+    used: u64,
+    left: Option<u64>,
 }
 impl WorkControl for Meter {
     fn check(&mut self) -> Result<(), WorkError> {
         Ok(())
     }
-    fn charge(&mut self, n: usize) -> Result<(), WorkError> {
+    fn charge(&mut self, n: u64) -> Result<(), WorkError> {
         if let Some(left) = self.left.as_mut() {
             *left = left.checked_sub(n).ok_or(WorkError::Interrupted)?;
         }

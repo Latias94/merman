@@ -1,5 +1,7 @@
 mod labels;
 
+use std::{borrow::Cow, collections::hash_map::Entry};
+
 use super::{
     C4_ROUNDED_RADIUS, C4ClusterThemePlan, C4ConfigView, C4Measurement, C4TypographyThemePlan,
     measure_c4_relation, measure_c4_shape, prepare_c4_boundary_layout, title_ink,
@@ -8,7 +10,7 @@ use crate::graph_layout::Marker;
 use crate::graph_layout::canonical::{
     CanonicalPaintScratch, CanonicalPaintedEdge, CanonicalRoutes, CaptionClearance,
 };
-use crate::graph_layout::contour::{c4_shape, c4_shape_for_ports, shoal_contour};
+use crate::graph_layout::contour::{ShapePortProfile, c4_shape, c4_shape_for_ports, shoal_contour};
 use crate::graph_layout::ir::{
     Direction, Endpoint, MeasuredEdge, MeasuredGraph, MeasuredGroup, MeasuredNode, Rect, Side,
     Size, TitlePosition,
@@ -20,20 +22,21 @@ use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{Bounds, C4DiagramLayout, C4RelLayout};
 use crate::{Error, LayoutAdaptation, LayoutAdaptationObservation, LayoutExecution, Result};
 use kurbo::{Insets, Shape, Vec2};
-use merman_layout_shoal::card_grid::{CardGridGeometryProfile, CardGridLayout};
-use merman_layout_shoal::{WidthPolicy, card_grid};
+use merman_layout_shoal::card_grid::{CardGridCandidate, CardGridGeometryProfile, CardGridLayout};
+use merman_layout_shoal::{FitWidthOptions, LayoutError, WidthPolicy, card_grid};
 use merman_model::families::c4::{C4DiagramModel, C4LayoutConfig, C4RowPreferences};
-use merman_render_core::graph_layout::shoal::{Placement, project_input, project_output};
+use merman_render_core::graph_layout::shoal::{
+    Constraints, Placement, project_input, project_output,
+};
 use merman_render_core::rough_svg::{
-    constrained_rough_edge_in_corridor, constrained_rough_edge_with_geometry, element_randomness,
-    operation_randomness,
+    constrained_rough_edge_in_corridor, element_randomness, operation_randomness,
 };
 use merman_render_core::theme_svg::marker::{CanonicalMarkerSpec, MarkerCasing};
 use merman_render_graph::c4::{
     C4PaintedShaft, C4RoutedBoundaryTitle, C4RoutedGeometry, C4RoutedRelation, C4ShoalSvgRoutes,
     CLASSIC_SHAFT_OUTLINE_WIDTH,
 };
-use merman_theme_contract::v2::EdgeStyle;
+use merman_theme_contract::v2::{Color, EdgeStyle};
 use rustc_hash::FxHashMap;
 use serde_json::Value;
 
@@ -52,6 +55,18 @@ pub(crate) struct C4ShoalGeometry {
     shafts: Vec<C4PaintedShaft>,
     rough_centerlines: Vec<Option<String>>,
     viewport_padding: Option<[f64; 2]>,
+    canvas_background: Option<Color>,
+}
+
+struct CardPortSnapshot {
+    index: usize,
+    node: MeasuredNode,
+    profile: ShapePortProfile,
+    paint: Size,
+    label_y: f64,
+    type_y: f64,
+    description_y: Option<f64>,
+    dx: f64,
 }
 
 struct PaintedRelation {
@@ -69,6 +84,7 @@ impl C4ShoalGeometry {
     pub(crate) const fn routed(&self) -> C4ShoalSvgRoutes<'_> {
         C4ShoalSvgRoutes::new(&self.routed, self.shafts.as_slice())
             .with_viewport_padding(self.viewport_padding)
+            .with_canvas_background(self.canvas_background)
     }
 
     pub(crate) fn rough_centerlines(&self) -> &[Option<String>] {
@@ -219,23 +235,22 @@ fn layout_c4_shoal_with_work(
     );
     let measurer = execution.text_measurer();
     let mut node_indices: FxHashMap<_, _> = work.try_hash_map(shape_count)?;
+    let mut node_keys = work.try_vec_with_capacity(shape_count)?;
     for (ordinal, shape) in model.shapes.iter().enumerate() {
         work.charge_adapter(shape.alias.len())?;
-        if node_indices
-            .insert(shape.alias.as_str(), index(ordinal, work)?)
-            .is_some()
-        {
-            return Err(invalid(format!(
-                "c4: duplicate element alias `{}`",
-                shape.alias
-            )));
-        }
+        let alias = shape.alias.as_str();
+        let key = match node_indices.entry(alias) {
+            Entry::Vacant(entry) => {
+                entry.insert(index(ordinal, work)?);
+                Cow::Borrowed(alias)
+            }
+            Entry::Occupied(_) => Cow::Owned(format!("\0{ordinal}")),
+        };
+        node_keys.push(key);
     }
-    let root_alias = model
-        .root_boundary()
-        .ok_or_else(|| invalid("c4: expected one implicit root boundary"))?
-        .alias
-        .as_str();
+    let tree = cluster_theme.tree();
+    let root = tree.root();
+    let root_alias = model.boundaries[root].alias.as_str();
     // Normally the synthetic boundary is the unboxed root. A relation can name its border,
     // in which case the group supplies that contact without emitting a visible frame.
     let route_to_root = !node_indices.contains_key(root_alias)
@@ -244,37 +259,34 @@ fn layout_c4_shoal_with_work(
             .iter()
             .any(|relation| relation.from_alias == root_alias || relation.to_alias == root_alias);
     let mut group_ids = work.try_vec_with_capacity(boundary_count)?;
-    let mut group_indices: FxHashMap<_, _> = work.try_hash_map(boundary_count)?;
-    for boundary in &model.boundaries {
+    let mut group_records = work.try_vec_with_capacity(boundary_count)?;
+    let mut group_indices = work.try_vec_with_capacity(boundary_count)?;
+    let mut groups_by_alias: FxHashMap<_, _> = work.try_hash_map(boundary_count)?;
+    for (ordinal, boundary) in model.boundaries.iter().enumerate() {
         work.charge_adapter(boundary.alias.len())?;
         let alias = boundary.alias.as_str();
-        if boundary.parent_boundary.is_empty() && !route_to_root {
+        if ordinal == root && !route_to_root {
+            group_indices.push(None);
             continue;
         }
-        if group_indices
-            .insert(alias, index(group_ids.len(), work)?)
-            .is_some()
-        {
-            return Err(invalid(format!("c4: duplicate boundary alias `{alias}`")));
-        }
-        group_ids.push(alias);
+        let group = index(group_ids.len(), work)?;
+        let key = match groups_by_alias.entry(alias) {
+            Entry::Vacant(entry) => {
+                entry.insert(group);
+                Cow::Borrowed(alias)
+            }
+            Entry::Occupied(_) => Cow::Owned(format!("\0{ordinal}")),
+        };
+        group_ids.push(key);
+        group_records.push(ordinal);
+        group_indices.push(Some(group));
     }
-    let parent = |alias: &str| {
-        if alias == root_alias && !route_to_root {
-            return Ok(None);
-        }
-        group_indices
-            .get(alias)
-            .copied()
-            .map(Some)
-            .ok_or_else(|| invalid(format!("c4: missing parent boundary `{alias}`")))
-    };
     let endpoint = |alias: &str, terminal: &str| {
         node_indices
             .get(alias)
             .copied()
             .map(Endpoint::Node)
-            .or_else(|| group_indices.get(alias).copied().map(Endpoint::Group))
+            .or_else(|| groups_by_alias.get(alias).copied().map(Endpoint::Group))
             .ok_or_else(|| {
                 invalid(format!(
                     "c4: relationship references missing {terminal} element {alias}"
@@ -293,12 +305,10 @@ fn layout_c4_shoal_with_work(
     let node_radius = native.map_or(C4_ROUNDED_RADIUS, |theme| theme.radius);
     let marker_glyph = native.and_then(|theme| theme.relation_marker());
     let authored_background = cluster_theme.has_authored_background();
-    let can_emit_casing = authored_background
-        || execution
-            .family
-            .session()
-            .canvas_background()
-            .is_some_and(|color| color.channels()[3] == 0);
+    let canvas_background =
+        cluster_theme.resolve_canvas_background(execution.family.session().canvas_background());
+    let can_emit_casing =
+        authored_background || canvas_background.is_some_and(|color| color.channels()[3] == 0);
     let marker_casing = native.zip(marker_glyph).and_then(|(theme, glyph)| {
         can_emit_casing
             .then(|| glyph.casing(theme.routed_shaft_outline_width()))
@@ -341,6 +351,8 @@ fn layout_c4_shoal_with_work(
         (true, false) => CardGridGeometryProfile::Native,
         (true, true) => CardGridGeometryProfile::NativeHandDrawn,
     };
+    let sketch_clearance =
+        f64::from(sketch.is_some()) * CardGridGeometryProfile::NativeHandDrawn.sketch_clearance();
     let mut graph = MeasuredGraph {
         direction: Direction::Down,
         routing: route_style.routing_style(),
@@ -387,7 +399,7 @@ fn layout_c4_shoal_with_work(
             size,
             contour: shoal_contour(&profile, size),
             seq: index(ordinal, work)?,
-            parent: parent(&shape.parent_boundary)?,
+            parent: group_indices[tree.shape_parent(ordinal)],
             port_span: Some(profile.port_span(Side::Top)),
             perpendicular_port_span: Some(profile.port_span(Side::Left)),
             anchor_y: profile.anchor_y(),
@@ -411,22 +423,20 @@ fn layout_c4_shoal_with_work(
                 work: meter,
             };
             let (mut layout, _) = prepare_c4_boundary_layout(boundary, title_width, &measure)?;
-            let title = if boundary.parent_boundary.is_empty() {
+            let title = if ordinal == root {
                 None
             } else {
                 title_ink(&mut layout, &measure)?
             };
             Ok((layout, title))
         })?;
-        if group_indices.contains_key(boundary.alias.as_str()) {
+        if group_indices[ordinal].is_some() {
             let height = title.map_or(0.0, |ink| ink.height());
             graph.groups.push(MeasuredGroup {
                 seq: index(ordinal, work)?,
-                parent: if boundary.parent_boundary.is_empty() {
-                    None
-                } else {
-                    parent(&boundary.parent_boundary)?
-                },
+                parent: tree
+                    .parent(ordinal)
+                    .and_then(|parent| group_indices[parent]),
                 direction: None,
                 padding: if profile == CardGridGeometryProfile::Classic {
                     Insets::new(padding, padding + height, padding, padding)
@@ -451,15 +461,9 @@ fn layout_c4_shoal_with_work(
     let mut labels = work.try_vec_with_capacity(relation_count)?;
     let mut ids = work.try_vec_with_capacity(relation_count)?;
     let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
-    let fit_ink_width = fit_width.then(|| {
-        // The SVG root applies canvas padding outside the C4 diagram margins.
-        let canvas_padding = execution
-            .family
-            .session()
-            .native_theme()
-            .map_or(0.0, |theme| theme.resolved().canvas().padding_px);
-        conf.ink_width_for_viewport(execution.container_width, canvas_padding)
-    });
+    let canvas_padding = execution.canvas_padding();
+    let fit_ink_width =
+        fit_width.then(|| conf.ink_width_for_viewport(execution.container_width, canvas_padding));
     let paint_style = match route_style {
         // Bound the bend within the card grid's right-angle channels.
         RouteStyle::Curved => RouteStyle::Rounded(card_grid::CURVED_CORNER_RADIUS),
@@ -480,7 +484,7 @@ fn layout_c4_shoal_with_work(
             RouteStyle::Rounded(radius) => radius,
             _ => 0.0,
         }
-        + f64::from(sketch.is_some());
+        + sketch_clearance;
     for (ordinal, rel) in model.rels.iter().enumerate() {
         let previous =
             if reuse_captions && !rel.wrap && rel.offset_x.is_none() && rel.offset_y.is_none() {
@@ -542,27 +546,43 @@ fn layout_c4_shoal_with_work(
         labels.push(label);
         ids.push(format!("c4-rel-{ordinal}"));
     }
-    let node_ids = || model.shapes.iter().map(|shape| shape.alias.as_str());
+    let node_ids = || node_keys.iter().map(Cow::as_ref);
     let hints = placement::previous_order_hints(
         &graph,
         node_ids(),
-        group_ids.iter().copied(),
+        group_ids.iter().map(Cow::as_ref),
         execution,
         work,
     )?;
+    let card_outset = execution
+        .family
+        .native_theme()
+        .map_or(1.0, |theme| theme.form.stroke_width / 2.0);
+    let (edge_shaft_widths, node_outsets) = if fit_width {
+        work.charge_adapter(work.checked_add(relation_count, shape_count)?)?;
+        let mut shafts = work.try_vec_with_capacity(relation_count)?;
+        let mut nodes = work.try_vec_with_capacity(shape_count)?;
+        // Native hand-drawn profiles already include their sketch displacement.
+        let extra = sketch_clearance - profile.sketch_clearance();
+        shafts.resize(relation_count, 2.0 * (stroke_outset + extra));
+        nodes.resize(shape_count, [card_outset; 2]);
+        (shafts, nodes)
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let input = Placement {
         width: if let Some(max_width) = fit_ink_width {
-            WidthPolicy::FitWidth {
-                max_width,
-                allow_turn: false,
-                turn_breakpoint: 0.0,
-                fold_wide_ranks: true,
-            }
+            WidthPolicy::FitWidth(FitWidthOptions::new(max_width))
         } else {
             WidthPolicy::Natural
         },
         capture_ranks: execution.capture_shoal_frame,
         hints: &hints,
+        constraints: Constraints {
+            edge_shaft_widths: &edge_shaft_widths,
+            fit_width_node_outsets: &node_outsets,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let mut options = input.options_for(&graph);
@@ -574,14 +594,21 @@ fn layout_c4_shoal_with_work(
         options.spacing.edge = track_spacing;
         options.spacing.min_port_pitch = track_spacing;
     }
-    let paint_clearance = if native.is_some() {
-        stroke_outset.max(profile.node_clearance(options.spacing.edge))
+    let title_clearance = stroke_outset + sketch_clearance;
+    let node_clearance = if native.is_some() {
+        title_clearance.max(profile.node_clearance(options.spacing.edge))
     } else {
-        stroke_outset
+        title_clearance
     };
     let mut measured = project_input(&graph, &input, work)?;
-    let row_limit = |value: f64| (value.is_finite() && value >= 1.0).then_some(value as usize);
-    let rows = if let Some(authored) = authored_rows {
+    let row_limit = |value: f64| {
+        if value.is_finite() {
+            std::num::NonZeroU32::new(value as u32)
+        } else {
+            None
+        }
+    };
+    let mut rows = if let Some(authored) = authored_rows {
         let card_columns = authored.cards.and_then(row_limit);
         let boundary_columns = authored.boundaries.and_then(row_limit);
         card_grid::CardGridOptions::with_column_limits(
@@ -597,17 +624,45 @@ fn layout_c4_shoal_with_work(
         )
         .prefer_columns(true, true)
     }
-    .with_geometry_profile(profile);
-    let geometry = loop {
-        let attempt = crate::layout_work::measure_layout_solve!(
-            card_grid::layout_with_port_capacity(&measured, &options, rows, work)
-        )
-        .map_err(|error| work.map_shoal_error(error))?;
+    .with_geometry_profile(profile)
+    .with_port_span_checks(true);
+    let mut fallback: Option<CardGridCandidate> = None;
+    let mut rollback = Vec::new();
+    let narrowed = loop {
+        let attempt = crate::layout_work::measure_layout_solve!(card_grid::layout(
+            &measured, &options, rows, work
+        ));
         let spans = match attempt {
-            CardGridLayout::Placed(geometry) => break geometry,
-            CardGridLayout::NeedsPortSpan(spans) => spans,
+            Ok(CardGridLayout::Placed(candidate)) => {
+                break fallback
+                    .as_ref()
+                    .is_none_or(|wider| candidate.painted_width < wider.painted_width)
+                    .then_some(candidate.geometry);
+            }
+            Ok(CardGridLayout::NeedsPortSpan {
+                spans,
+                retry,
+                wider,
+            }) => {
+                rows = retry;
+                if let Some(wider) = wider
+                    && fallback
+                        .as_ref()
+                        .is_none_or(|old| wider.painted_width < old.painted_width)
+                {
+                    work.charge_adapter(rollback.len())?;
+                    fallback = Some(wider);
+                    rollback.clear();
+                }
+                spans
+            }
+            Err(LayoutError::Unroutable(_)) if fallback.is_some() => break None,
+            Err(error) => return Err(work.map_shoal_error(error)),
         };
         work.charge_adapter(spans.len())?;
+        if fallback.is_some() {
+            work.try_reserve_vec(&mut rollback, spans.len())?;
+        }
         for (id, mut spans) in spans {
             work.charge_adapter(0)?;
             let item = id.0 as usize;
@@ -639,22 +694,60 @@ fn layout_c4_shoal_with_work(
                 .anchor_y()
                 .zip(resized.anchor_y())
                 .map_or((paint.height - shape.height) / 2.0, |(old, new)| new - old);
+            let node = &mut graph.nodes[item];
+            let resized_node = MeasuredNode {
+                size,
+                contour: shoal_contour(&resized, size),
+                port_span: Some(new_spans[0]),
+                perpendicular_port_span: Some(new_spans[1]),
+                anchor_y: resized.anchor_y(),
+                seq: node.seq,
+                parent: node.parent,
+            };
+            if fallback.is_some() {
+                rollback.push(CardPortSnapshot {
+                    index: item,
+                    node: std::mem::replace(node, resized_node),
+                    profile: std::mem::replace(profile, resized),
+                    paint: old_paint,
+                    label_y: shape.label.y,
+                    type_y: shape.type_block.y,
+                    description_y: shape.descr.as_ref().map(|description| description.y),
+                    dx: shape_offsets[item],
+                });
+            } else {
+                *node = resized_node;
+                *profile = resized;
+            }
             shape.label.y += offset;
             shape.type_block.y += offset;
             if let Some(description) = &mut shape.descr {
                 description.y += offset;
             }
             (shape.width, shape.height) = (paint.width, paint.height);
-            let node = &mut graph.nodes[item];
-            node.size = size;
-            node.contour = shoal_contour(&resized, size);
-            node.port_span = Some(new_spans[0]);
-            node.perpendicular_port_span = Some(new_spans[1]);
-            node.anchor_y = resized.anchor_y();
-            *profile = resized;
             shape_offsets[item] = dx;
         }
         measured = project_input(&graph, &input, work)?;
+    };
+    let geometry = if let Some(narrowed) = narrowed {
+        narrowed
+    } else {
+        work.charge_adapter(rollback.len())?;
+        for previous in rollback.into_iter().rev() {
+            let item = previous.index;
+            let shape = &mut shapes[item];
+            shape.width = previous.paint.width;
+            shape.height = previous.paint.height;
+            shape.label.y = previous.label_y;
+            shape.type_block.y = previous.type_y;
+            if let Some((description, y)) = shape.descr.as_mut().zip(previous.description_y) {
+                description.y = y;
+            }
+            graph.nodes[item] = previous.node;
+            profiles[item] = previous.profile;
+            shape_offsets[item] = previous.dx;
+        }
+        fallback.expect("a wider layout was retained").geometry
     };
     // Captions without a grid seat remain in `labels` for the painted-shaft search.
     work.charge_adapter(graph.edges.len())?;
@@ -673,7 +766,7 @@ fn layout_c4_shoal_with_work(
         &profiles,
         |id| {
             cluster_theme
-                .boundary_tokens(group_ids[id as usize])
+                .boundary_tokens(group_records[id as usize])
                 .and_then(|(_, _, radius)| radius.parse().ok())
                 .unwrap_or(0.0)
         },
@@ -688,24 +781,18 @@ fn layout_c4_shoal_with_work(
         max_x: solved.bounds.width,
         max_y: solved.bounds.height,
     };
-    let card_outset = execution
-        .family
-        .native_theme()
-        .map_or(1.0, |theme| theme.form.stroke_width / 2.0);
-    if fit_width {
-        let rectangles = solved
-            .nodes
-            .iter()
-            .copied()
-            .chain(solved.groups.iter().map(|group| group.rect));
-        work.charge_adapter(work.checked_add(solved.nodes.len(), solved.groups.len())?)?;
-        let mut rectangles = rectangles.peekable();
-        if let Some(&first) = rectangles.peek() {
-            bounds = rect_ink(first);
-            for rect in rectangles {
-                include_ink(&mut bounds, &rect_ink(rect), card_outset);
-            }
-        }
+    work.charge_adapter(work.checked_add(solved.nodes.len(), solved.groups.len())?)?;
+    let mut rectangles = solved
+        .nodes
+        .iter()
+        .copied()
+        .chain(solved.groups.iter().map(|group| group.rect))
+        .peekable();
+    if fit_width && let Some(&first) = rectangles.peek() {
+        bounds = rect_ink(first);
+    }
+    for rect in rectangles {
+        include_ink(&mut bounds, &rect_ink(rect), card_outset);
     }
     let mut painted_routes = work.try_vec_with_capacity(relation_count)?;
     let check_labels = labels.iter().any(Option::is_some);
@@ -726,11 +813,11 @@ fn layout_c4_shoal_with_work(
             paint_scratch.route.record_segments();
         }
         let (painted, rough_centerline, rough) = work.with_direct_meter(|meter| {
-            let mut painted = routes.paint_points_with_scratch(
+            let mut painted = routes.paint_points_with_clearance(
                 id,
                 edge.points.iter().map(|p| (p.x, p.y)),
                 Vec2::ZERO,
-                paint_clearance,
+                (title_clearance, node_clearance),
                 paint_style,
                 meter,
                 &mut paint_scratch,
@@ -738,22 +825,13 @@ fn layout_c4_shoal_with_work(
             let mut rough_centerline = None;
             let rough = if let Some(randomness) = &sketch {
                 let randomness = element_randomness(randomness, "c4.relation", id);
-                let (d, geometry) = if profile == CardGridGeometryProfile::NativeHandDrawn {
-                    constrained_rough_edge_in_corridor(
-                        &painted.path.d,
-                        painted.markers,
-                        meter,
-                        &randomness,
-                        profile.sketch_clearance(),
-                    )
-                } else {
-                    constrained_rough_edge_with_geometry(
-                        &painted.path.d,
-                        painted.markers,
-                        meter,
-                        &randomness,
-                    )
-                }?;
+                let (d, geometry) = constrained_rough_edge_in_corridor(
+                    &painted.path.d,
+                    painted.markers,
+                    meter,
+                    &randomness,
+                    sketch_clearance,
+                )?;
                 let ink = geometry.bounding_box();
                 rough_centerline = Some(std::mem::replace(&mut painted.path.d, d));
                 painted.path.bounds = Bounds {
@@ -850,8 +928,8 @@ fn layout_c4_shoal_with_work(
                 solved
                     .groups
                     .iter()
-                    .zip(&group_ids)
-                    .filter(|&(_, &alias)| alias != root_alias)
+                    .zip(&group_records)
+                    .filter(|&(_, &record)| record != root)
                     .flat_map(|(group, _)| frame_walls(group.rect, frame_outset)),
             );
             let horizontal = fit_ink_width.map(|width| {
@@ -897,7 +975,7 @@ fn layout_c4_shoal_with_work(
         &graph,
         &solved,
         node_ids(),
-        group_ids.iter().copied(),
+        group_ids.iter().map(Cow::as_ref),
         execution,
         work,
     )?;
@@ -908,10 +986,9 @@ fn layout_c4_shoal_with_work(
         shape.y = center.y - shape.height / 2.0;
     }
     let mut boundary_titles = work.try_vec_with_capacity(boundary_count)?;
-    for (boundary, title_y) in boundaries.iter_mut().zip(title_centers) {
-        let group = group_indices
-            .get(boundary.alias.as_str())
-            .map(|&id| &solved.groups[id as usize]);
+    for ((boundary, title_y), group) in boundaries.iter_mut().zip(title_centers).zip(group_indices)
+    {
+        let group = group.map(|id| &solved.groups[id as usize]);
         let rect = group.map_or(
             Rect {
                 width: solved.bounds.width,
@@ -924,12 +1001,6 @@ fn layout_c4_shoal_with_work(
         boundary.y = rect.y;
         boundary.width = rect.width;
         boundary.height = rect.height;
-        if boundary.alias != root_alias {
-            boundary.parent_boundary = group
-                .and_then(|group| group.parent)
-                .map_or(root_alias, |id| group_ids[id as usize])
-                .to_owned();
-        }
         let title = group.and_then(|group| {
             group
                 .title
@@ -993,7 +1064,7 @@ fn layout_c4_shoal_with_work(
     if placement.adaptation.is_some() {
         placement.adaptation = Some(LayoutAdaptationObservation::fit_width(
             execution.container_width,
-            ink_width,
+            ink_width.max(1.0) + 2.0 * conf.viewport_x_outset(canvas_padding),
         ));
     }
     let layout = C4DiagramLayout::from_routed(
@@ -1014,6 +1085,7 @@ fn layout_c4_shoal_with_work(
             shafts,
             rough_centerlines: rough_centerlines.unwrap_or_default(),
             viewport_padding: native.map(|_| conf.viewport_padding()),
+            canvas_background,
             routed: C4RoutedGeometry {
                 boundary_titles,
                 relations: geometry,
@@ -1064,7 +1136,8 @@ mod tests {
             .unwrap();
         let doc = roxmltree::Document::parse(svg.svg()).unwrap();
         let viewport = doc.root_element().attribute("viewBox").unwrap();
-        let expected = [-50.0, -10.0, 372.0, 226.5611111104];
+        // Natural bounds include the 1px card/boundary stroke outset outside the layout box.
+        let expected = [-51.0, -11.0, 374.0, 228.5611111104];
         assert_eq!(viewport.split_whitespace().count(), expected.len());
         for (value, expected) in viewport.split_whitespace().zip(expected) {
             assert!(
@@ -1093,8 +1166,9 @@ mod tests {
             .unwrap();
         let (_, report) = svg.into_completion().into_output_and_report();
         let units = report.session_report().layout_work_units();
+        // Matches the constrained layout ceiling including metered Clearance BVH paint queries.
         assert!(
-            units <= 115_000,
+            units <= 125_000,
             "64-card C4 used {units} layout work units"
         );
     }
@@ -1158,8 +1232,14 @@ mod tests {
             );
             let execution = LayoutExecution::new(&options, family, Some(config));
             let typography = C4TypographyThemePlan::resolve(family.native_theme(), config, model);
-            let cluster_theme =
-                C4ClusterThemePlan::resolve(family.native_theme(), &model.boundaries, config, true);
+            let cluster_theme = C4ClusterThemePlan::resolve(
+                family.native_theme(),
+                model,
+                config,
+                true,
+                execution.work_meter_ref(),
+            )
+            .unwrap();
             let (layout, geometry) = layout_c4_shoal(
                 model,
                 parsed.render_context().c4_row_preferences(),
@@ -1227,11 +1307,11 @@ mod tests {
     }
 
     #[test]
-    fn native_sketch_in_classic_look_keeps_the_shaft_in_its_corridor() {
+    fn c4_classic_hand_drawn_and_native_sketch_keep_shafts_in_their_corridors() {
         let source = r#"---
 config:
   layout: shoal
-  look: classic
+  look: LOOK
   handDrawnSeed: 7
   c4:
     c4ShapeMargin: 5000
@@ -1242,44 +1322,55 @@ System(a, "A")
 System(b, "B")
 Rel(a, b, "")
 "#;
-        let parsed = MermaidEngine::new()
-            .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
-            .unwrap()
-            .unwrap();
         let theme = crate::theme::ThemeCompiler::new()
             .compile_json(
                 br#"{"schema_version":2,"extends":"studio","form":{"edge_style":"sketch"}}"#,
                 None,
             )
             .unwrap();
-        let session = RenderEnvironment::deterministic()
-            .begin_session_with_native_theme(crate::theme::NativeTheme::new(theme))
+        for (look, native) in [("handDrawn", false), ("classic", true)] {
+            let source = source.replace("LOOK", look);
+            let parsed = MermaidEngine::new()
+                .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+                .unwrap()
+                .unwrap();
+            let environment = RenderEnvironment::deterministic();
+            let session = if native {
+                environment
+                    .begin_session_with_native_theme(crate::theme::NativeTheme::new(theme.clone()))
+            } else {
+                environment.begin_session()
+            }
             .unwrap();
-        let options = crate::LayoutOptions::headless_svg_defaults();
-        let rendered = crate::family::prepare(parsed.presentation(), &options, session)
-            .unwrap()
-            .render_svg(&Default::default(), &Default::default())
-            .unwrap();
-        let doc = roxmltree::Document::parse(rendered.svg()).unwrap();
-        let shaft = doc
-            .descendants()
-            .find(|node| node.attribute("data-et") == Some("edge"))
-            .unwrap();
-        let center = BezPath::from_svg(shaft.attribute("data-merman-centerline").unwrap())
-            .unwrap()
-            .bounding_box();
-        assert!(center.width() > 4000.0 && center.height() < 1e-7);
-        let sketch = BezPath::from_svg(shaft.attribute("d").unwrap()).unwrap();
-        assert!(
-            sketch
-                .segments()
-                .any(|seg| matches!(seg, kurbo::PathSeg::Cubic(_)))
-        );
-        let ink = sketch.bounding_box();
-        assert!(
-            ink.y0 >= center.y0 - 1.5 && ink.y1 <= center.y1 + 1.5,
-            "{center:?} versus {ink:?}"
-        );
+            let options = crate::LayoutOptions::headless_svg_defaults();
+            let rendered = crate::family::prepare(parsed.presentation(), &options, session)
+                .unwrap()
+                .render_svg(&Default::default(), &Default::default())
+                .unwrap();
+            let doc = roxmltree::Document::parse(rendered.svg()).unwrap();
+            let shaft = doc
+                .descendants()
+                .find(|node| node.attribute("data-et") == Some("edge"))
+                .unwrap();
+            let center = BezPath::from_svg(shaft.attribute("data-merman-centerline").unwrap())
+                .unwrap()
+                .bounding_box();
+            assert!(
+                center.width() > 4000.0 && center.height() < 1e-7,
+                "{look}: {center:?}"
+            );
+            let sketch = BezPath::from_svg(shaft.attribute("d").unwrap()).unwrap();
+            assert!(
+                sketch
+                    .segments()
+                    .any(|seg| matches!(seg, kurbo::PathSeg::Cubic(_)))
+            );
+            let ink = sketch.bounding_box();
+            assert!(
+                ink.y0 >= center.y0 - 1.5 && ink.y1 <= center.y1 + 1.5,
+                "{look}: {center:?} versus {ink:?}"
+            );
+        }
     }
 
     #[test]
@@ -1423,8 +1514,14 @@ C4Context
             FamilyExecutionView::for_test(&session, DiagramFamilyId::C4, GraphLayoutBackend::Shoal);
         let execution = LayoutExecution::new(&options, family, Some(config));
         let typography = C4TypographyThemePlan::resolve(family.native_theme(), config, model);
-        let cluster_theme =
-            C4ClusterThemePlan::resolve(family.native_theme(), &model.boundaries, config, true);
+        let cluster_theme = C4ClusterThemePlan::resolve(
+            family.native_theme(),
+            model,
+            config,
+            true,
+            execution.work_meter_ref(),
+        )
+        .unwrap();
         let (mut layout, geometry) = layout_c4_shoal(
             model,
             parsed.render_context().c4_row_preferences(),
@@ -1612,7 +1709,9 @@ C4Context
             );
             let execution = LayoutExecution::new(&options, family, Some(config));
             let typography = C4TypographyThemePlan::resolve(None, config, model);
-            let cluster_theme = C4ClusterThemePlan::resolve(None, &model.boundaries, config, true);
+            let cluster_theme =
+                C4ClusterThemePlan::resolve(None, model, config, true, execution.work_meter_ref())
+                    .unwrap();
             let (mut layout, geometry) = layout_c4_shoal(
                 model,
                 parsed.render_context().c4_row_preferences(),
@@ -1687,6 +1786,90 @@ C4Context
                             foreign.sqrt(),
                         );
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_c4_boundary_title_uses_stroke_clearance_rather_than_node_clearance() {
+        let source = r#"C4Container
+title Payment Platform
+Person(user, "Customer", "Uses mobile app")
+System_Boundary(api_b, "API Tier") {
+    Container(web, "Web App", "React", "UI")
+    Container(gw, "Gateway", "Go", "Edge")
+}
+System_Boundary(data_b, "Data Tier") {
+    ContainerDb(pg, "Primary DB", "Postgres", "Ledger")
+    ContainerDb(cache, "Cache", "Redis", "Hot reads")
+    ContainerQueue(bus, "Event Bus", "Kafka", "Async events")
+}
+Rel(user, web, "Visits", "HTTPS")
+Rel(user, gw, "Calls", "HTTPS")
+Rel(web, gw, "Proxies", "JSON")
+Rel(gw, pg, "Writes", "SQL")
+Rel(gw, cache, "Reads", "RESP")
+Rel(gw, bus, "Publishes", "Protobuf")
+Rel(bus, pg, "Materializes", "SQL")
+"#;
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let RenderSemanticModel::C4(model) = parsed.model() else {
+            panic!("expected C4 presentation");
+        };
+        let config = &parsed.metadata().effective_config;
+        let theme = crate::theme::ThemeCompiler::new()
+            .compile_preset(
+                crate::theme::BuiltinPreset::Studio,
+                Some(crate::theme::Appearance::Light),
+            )
+            .unwrap();
+        let session = RenderEnvironment::deterministic()
+            .with_resource_policy(crate::resources::RenderResourcePolicy::constrained())
+            .begin_session_with_native_theme(crate::theme::NativeTheme::new(theme))
+            .unwrap();
+        let options = crate::LayoutOptions::headless_svg_defaults();
+        let family =
+            FamilyExecutionView::for_test(&session, DiagramFamilyId::C4, GraphLayoutBackend::Shoal);
+        let execution = LayoutExecution::new(&options, family, Some(config));
+        let typography = C4TypographyThemePlan::resolve(family.native_theme(), config, model);
+        let cluster_theme = C4ClusterThemePlan::resolve(
+            family.native_theme(),
+            model,
+            config,
+            true,
+            execution.work_meter_ref(),
+        )
+        .unwrap();
+        let (_layout, geometry) = layout_c4_shoal(
+            model,
+            parsed.render_context().c4_row_preferences(),
+            config.as_value(),
+            &typography,
+            &cluster_theme,
+            &execution,
+        )
+        .unwrap();
+        let routes = &geometry.routed.relations;
+        assert_eq!(routes.len(), 7);
+        for route in routes {
+            let path = BezPath::from_svg(&route.path).unwrap();
+            let segments: Vec<_> = path.segments().collect();
+            for pair in segments.windows(2) {
+                if let [kurbo::PathSeg::Line(a), kurbo::PathSeg::Line(b)] = pair {
+                    let da = a.p1 - a.p0;
+                    let db = b.p1 - b.p0;
+                    let cross = da.cross(db).abs();
+                    assert!(
+                        cross <= 1e-3 * da.hypot() * db.hypot(),
+                        "unexpected sharp bend in C4 native relation `{}`: {}",
+                        route.id,
+                        route.path
+                    );
                 }
             }
         }

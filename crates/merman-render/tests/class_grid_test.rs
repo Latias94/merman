@@ -250,6 +250,45 @@ classDiagram
     }
 
     #[test]
+    fn grid_relation_path_and_label_ids_remain_unique_when_the_diagram_id_overlaps() {
+        let parsed = parse(
+            "---\nconfig: {layout: grid, htmlLabels: false}\n---\n\
+             classDiagram\nA --> B : links\n",
+        );
+        let rendered = prepare(&parsed)
+            .render_svg(
+                &SvgRenderOptions {
+                    diagram_id: Some("edge-label-A-B".into()),
+                    ..Default::default()
+                },
+                &Default::default(),
+            )
+            .unwrap();
+        let assert_unique_ids = |svg: &str, path_id: &str| {
+            let doc = roxmltree::Document::parse(svg).unwrap();
+            let mut ids = std::collections::HashSet::new();
+            for id in doc.descendants().filter_map(|node| node.attribute("id")) {
+                assert!(ids.insert(id), "duplicate SVG ID {id}");
+            }
+            let path = doc
+                .descendants()
+                .find(|node| node.attribute("data-id") == Some("id_A_B_1"))
+                .unwrap();
+            assert!(path.has_tag_name("path"));
+            assert_eq!(path.attribute("id"), Some(path_id));
+            let label = elements(&doc, "label edgeLabel").next().unwrap();
+            assert!(label.attribute("id").is_some());
+            assert_eq!(text(label), "links");
+        };
+        assert_unique_ids(rendered.svg(), "edge-label-A-B-id_A_B_1");
+
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let rebased =
+            merman_render::svg::rebase_svg_ids(rendered.svg(), "rebased", &session).unwrap();
+        assert_unique_ids(&rebased, "rebased-edge-label-A-B-id_A_B_1");
+    }
+
+    #[test]
     fn pinned_class_fixture_preserves_placements_relations_and_capability_admission() {
         let parsed = parse(AUTHORED_PLACEMENTS);
         let environment = RenderEnvironment::deterministic();

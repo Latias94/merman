@@ -10,8 +10,7 @@ use merman_theme_contract::v2::FamilyTheme;
 
 use super::{
     ErCssBinding, ErEntitySourceStyle, ErNativeStyle, ErPreparedLabels, ErPreparedSvgLayout,
-    ErSubgraphSourceStyles, prepare_er_source_visuals,
-    source_style::prepare_er_subgraph_source_styles_with_cascade,
+    prepare_er_source_visuals,
 };
 
 /// Prepared HTML title and its retained text reservation.
@@ -96,15 +95,12 @@ impl ErEntityThemePlan {
             Some((theme, native)) => ErCssBinding::from_native(theme, native, config),
             None => ErCssBinding::resolve(config),
         };
-        let ErSubgraphSourceStyles {
-            subgraphs,
-            styles: subgraph_source_styles,
-        } = prepare_er_subgraph_source_styles_with_cascade(
-            model,
-            layout.geometry.clusters,
-            work_meter,
-            layout.prepared_labels.source_css_cascade,
-        )?;
+        let mut subgraphs = BTreeMap::new();
+        for subgraph in &model.subgraphs {
+            work_meter.charge(1)?;
+            subgraphs.entry(subgraph.id.as_str()).or_insert(subgraph);
+        }
+        let mut subgraph_source_styles = BTreeMap::new();
         let config = super::ErConfigView::new(config);
         // Only top-level lanes use flowchart.htmlLabels and unconditional Markdown titles.
         // Nested groups retain the ordinary cluster writer's root mode and label type.
@@ -117,6 +113,12 @@ impl ErEntityThemePlan {
             .collect::<BTreeMap<_, _>>();
         let mut html_subgraph_labels = BTreeMap::new();
         for cluster in layout.geometry.clusters {
+            work_meter.checkpoint(merman_model::OperationPhase::Layout)?;
+            if let Some(source) = layout.prepared_labels.subgraph_source_style(&cluster.id) {
+                subgraph_source_styles
+                    .entry(cluster.id.clone())
+                    .or_insert_with(|| source.clone());
+            }
             let lane = swimlane_lanes.get(cluster.id.as_str());
             if !config.subgraph_html_labels(lane.is_some(), relationship_html_labels)
                 || html_subgraph_labels.contains_key(&cluster.id)
@@ -153,7 +155,6 @@ impl ErEntityThemePlan {
             )?;
             html_subgraph_labels.insert(key, label);
         }
-        let mut subgraph_source_styles = subgraph_source_styles;
         prepare_er_source_visuals(
             &css_binding,
             entities
@@ -195,6 +196,13 @@ impl ErEntityThemePlan {
 
     pub(super) fn html_subgraph_label(&self, id: &str) -> Option<&ErPreparedHtmlSubgraphLabel> {
         self.html_subgraph_labels.get(id)
+    }
+
+    pub(super) fn html_subgraph_title_style(
+        &self,
+        id: &str,
+    ) -> Option<&merman_render_core::text::TextStyle> {
+        self._prepared_labels.html_subgraph_title_style(id)
     }
 }
 

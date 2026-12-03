@@ -14,7 +14,7 @@ use merman_layout_shoal::geom::Bounds;
 use merman_layout_shoal::{Axis, Rect as Obstacle, RoutePoint, Side, Spacing};
 use merman_model::families::block::{BlockDiagramRenderModel, BlockEdge, BlockEdgeThickness};
 use merman_render_core::graph_layout::{Endpoint, Marker};
-use merman_render_core::number_format::{canonical_number, canonicalize_number};
+use merman_render_core::number_format::canonicalize_number;
 use merman_render_core::route_paint::{
     self, Clearance, EdgeClearance, ObstacleOwner, RouteStyle, TerminalContact,
 };
@@ -34,6 +34,7 @@ mod facing;
 mod fallback;
 mod loops;
 mod obstacles;
+mod occupancy;
 mod paint;
 mod ports;
 mod requests;
@@ -47,6 +48,7 @@ mod tests;
 
 #[cfg(test)]
 use obstacles::span_obstacles;
+use occupancy::{Candidate, RouteOccupancy};
 use paint::SolvedRequest;
 use ports::{Reservations, spread_face_terminals};
 #[cfg(test)]
@@ -105,6 +107,13 @@ impl EdgePlacement {
 
     fn markers(self, edge: &BlockEdge) -> [Option<BlockEdgeMarkerGeometry>; 2] {
         [true, false].map(|start| BlockEdgeMarkerGeometry::for_edge(edge, start, self.marker_theme))
+    }
+
+    fn marker_count(self, model: &BlockDiagramRenderModel) -> usize {
+        self.markers(&model.edges[self.occurrence])
+            .iter()
+            .flatten()
+            .count()
     }
 
     fn exterior_walls(self, bounds: &[Rect]) -> [Option<Wall>; 2] {
@@ -234,9 +243,19 @@ pub(super) fn prepare_with_shafts(
     if layout.edges.is_empty() || layout.nodes.len() != layout.shape_geometries.len() {
         return Ok(Vec::new());
     }
+    let mut shafts = Vec::new();
     let (routes, updates) = OperationLayoutWorkControl::scope(Arc::clone(meter), |work| {
-        prepare_with_shafts_in_scope(model, layout, typography, recorded, work)
+        prepare_with_shafts_in_scope(
+            model,
+            layout,
+            typography,
+            recorded.is_some().then_some(&mut shafts),
+            work,
+        )
     })?;
+    if let Some(recorded) = recorded {
+        *recorded = shafts;
+    }
     for (index, points, caption) in updates {
         let edge = &mut layout.edges[index];
         if let Some(points) = points {
@@ -257,63 +276,54 @@ fn prepare_with_shafts_in_scope(
     work: &mut OperationLayoutWorkControl,
 ) -> Result<(Vec<Option<BlockOrthogonalRoute>>, Vec<EdgeLayoutUpdate>)> {
     work.charge_adapter(work.checked_add(layout.nodes.len(), layout.edges.len())?)?;
-    let mut bodies: HashMap<_, _> = work.try_hash_map(layout.shape_geometries.len())?;
-    for (ordinal, shape) in layout.shape_geometries.iter().enumerate() {
+    let source_records = work.with_direct_meter(|meter| {
+        resolve_block_node_sources(model, &layout.node_records, meter)
+    })?;
+    work.charge_adapter(model.blocks_flat.len())?;
+    let mut record_bodies = work.try_filled(model.blocks_flat.len(), None)?;
+    for (ordinal, &record) in layout.node_records.iter().enumerate() {
         let index = u32::try_from(ordinal).map_err(|_| work.record_arithmetic_overflow())?;
-        bodies.insert(shape.id.as_str(), index);
-    }
-    let mut edge_indices: HashMap<_, _> = work.try_hash_map(layout.edges.len())?;
-    edge_indices.extend(
-        layout
-            .edges
-            .iter()
-            .enumerate()
-            .map(|(index, edge)| (edge.id.as_str(), index)),
-    );
-    // Duplicate ids retain the renderer's historical first match.
-    if bodies.len() != layout.nodes.len() || edge_indices.len() != layout.edges.len() {
-        return Ok((Vec::new(), Vec::new()));
+        record_bodies[record] = Some(index);
     }
     work.charge_adapter(model.edges.len())?;
     let marker_theme = typography.edge_marker_theme();
     let mut placements = work.try_vec_with_capacity(model.edges.len())?;
-    placements.extend(
-        model
-            .edges
-            .iter()
-            .enumerate()
-            .filter_map(|(occurrence, edge)| {
-                let nodes = [
-                    *bodies.get(edge.start.as_str())?,
-                    *bodies.get(edge.end.as_str())?,
-                ];
-                Some(EdgePlacement {
-                    occurrence,
-                    index: *edge_indices.get(edge.id.as_str())?,
-                    bodies: nodes,
-                    enclosing_slot: None,
-                    shared_enclosure: None,
-                    exterior_composites: [None; 2],
-                    marker_theme,
-                    stroke_width: edge_stroke_width(edge, typography),
-                })
-            }),
-    );
+    placements.extend(layout.edge_occurrences.iter().enumerate().filter_map(
+        |(index, &occurrence)| {
+            let edge = &model.edges[occurrence];
+            let nodes = [
+                record_bodies[*source_records.get(edge.start.as_str())?]?,
+                record_bodies[*source_records.get(edge.end.as_str())?]?,
+            ];
+            Some(EdgePlacement {
+                occurrence,
+                index,
+                bodies: nodes,
+                enclosing_slot: None,
+                shared_enclosure: None,
+                exterior_composites: [None; 2],
+                marker_theme,
+                stroke_width: edge_stroke_width(edge, typography),
+            })
+        },
+    ));
     let is_composite_body = |body: u32| is_composite(&layout.shape_geometries[body as usize]);
     if layout.shape_geometries.iter().any(is_composite) {
-        let ancestry = containment::ancestry(model, &bodies, work)?;
+        let ancestry = containment::ancestry(model, &record_bodies, layout.nodes.len(), work)?;
         work.charge_adapter(placements.len())?;
         for placement in &mut placements {
             placement.enclosing_slot = ancestry
                 .enclosing_slot(placement.bodies)
                 .filter(|&slot| is_composite_body(placement.bodies[slot]));
-            if placement.enclosing_slot.is_none() && !placement.is_loop() {
+            if placement.enclosing_slot.is_none() {
                 placement.shared_enclosure =
                     ancestry.shared_enclosure(placement.bodies, is_composite_body, work)?;
-                placement.exterior_composites = placement
-                    .bodies
-                    .map(|body| is_composite_body(body).then_some(body));
-                placement.exterior_composites.sort_unstable();
+                if !placement.is_loop() {
+                    placement.exterior_composites = placement
+                        .bodies
+                        .map(|body| is_composite_body(body).then_some(body));
+                    placement.exterior_composites.sort_unstable();
+                }
             }
         }
     }
@@ -323,11 +333,23 @@ fn prepare_with_shafts_in_scope(
         Some(style) => RouteStyle::from_theme(style),
     };
     let mut bounds = work.try_vec_with_capacity(layout.shape_geometries.len())?;
-    for shape in &layout.shape_geometries {
+    for (shape, &record) in layout.shape_geometries.iter().zip(&layout.node_records) {
         work.charge_adapter(contact_work(shape))?;
-        bounds.push(shape_box(shape));
+        let mut rect = shape_box(shape);
+        if !is_composite(shape) {
+            let source = &model.blocks_flat[record];
+            work.charge_adapter(source.styles.len().saturating_add(source.classes.len()))?;
+            let outset = typography
+                .authored_node_stroke_width(source)
+                .unwrap_or_default()
+                / 2.0;
+            if outset > 0.0 {
+                rect = rect.inflate(outset, outset);
+            }
+        }
+        bounds.push(rect);
     }
-    let Some(mut walls) = fixed_walls(model, layout, &bounds, typography.padding(), work)? else {
+    let Some(mut walls) = fixed_walls(model, layout, &bounds, typography, work)? else {
         return Ok((Vec::new(), Vec::new()));
     };
     let mut group_title_wall = work.try_filled(layout.nodes.len(), None)?;
@@ -371,24 +393,63 @@ fn prepare_with_shafts_in_scope(
     let mut captions = work.try_filled(model.edges.len(), None)?;
     let mut solved = work.try_vec_with_capacity(model.edges.len())?;
     solved.resize_with(model.edges.len(), || None);
-    let mut reserved = Reservations::default();
+    let mut occupancy = RouteOccupancy::new(model.edges.len(), work)?;
+    let reserved = &mut occupancy.draft;
     facing::place(
         &placements,
         model,
         layout,
         &bounds,
         &mut walls,
-        &mut reserved,
+        reserved,
         &mut captions,
         &mut solved,
         (clearance, typography.padding()),
         work,
     )?;
+    if placements.iter().all(|placement| {
+        solved[placement.occurrence].is_some() && layout.edges[placement.index].label.is_none()
+    }) {
+        let mut scratch = route_paint::RoutePaintScratch::default();
+        if let Some(shafts) = recorded
+            .as_deref_mut()
+            .filter(|_| !policy.uses_rough_shaft())
+        {
+            work.charge_adapter(model.edges.len())?;
+            *shafts = work.try_vec_with_capacity(model.edges.len())?;
+            shafts.resize_with(model.edges.len(), Vec::new);
+        } else {
+            recorded = None;
+        }
+        work.charge_adapter(placements.len())?;
+        for placement in placements {
+            let occurrence = placement.occurrence;
+            let route = solved[occurrence].as_ref().expect("admitted facing route");
+            let shaft = recorded
+                .as_deref_mut()
+                .map(|shafts| &mut shafts[occurrence]);
+            let ancestor = placement.enclosure().map(|body| bounds[body as usize]);
+            let painted = route.paint(route_style, None, &mut scratch, shaft, work)?;
+            if let Some(painted) = painted
+                && occupancy.admit(
+                    placement,
+                    Candidate::Solved(route, painted, None),
+                    ancestor,
+                    placement.marker_count(model),
+                    work,
+                )?
+            {
+                continue;
+            }
+            return Err(no_clear_route(model, placement));
+        }
+        return Ok(occupancy.finish());
+    }
     let loop_plans = loops::place(
         &placements,
         model,
         layout,
-        &bounds,
+        (&bounds, &frames),
         &walls,
         (clearance, route_style),
         work,
@@ -435,7 +496,7 @@ fn prepare_with_shafts_in_scope(
                 placement,
                 None,
                 WallSearch::with_index(&walls, &fixed_index),
-                PortSearch::Draft(&reserved),
+                PortSearch::Draft(reserved),
                 FaceConstraints::default(),
                 work,
             )?
@@ -487,7 +548,7 @@ fn prepare_with_shafts_in_scope(
     for request in requests {
         if request.clear(
             added_walls.with_exterior(request.placement, &bounds),
-            &reserved,
+            reserved,
             clearance,
             work,
         )? {
@@ -503,7 +564,7 @@ fn prepare_with_shafts_in_scope(
             original.placement,
             None,
             WallSearch::with_index(&seating_walls, &fixed_index),
-            PortSearch::Retry(&reserved),
+            PortSearch::Retry(reserved),
             FaceConstraints {
                 forbidden,
                 preferred: [None, None],
@@ -515,7 +576,7 @@ fn prepare_with_shafts_in_scope(
                 original.placement,
                 None,
                 WallSearch::with_index(&seating_walls, &fixed_index),
-                PortSearch::Retry(&reserved),
+                PortSearch::Retry(reserved),
                 FaceConstraints::default(),
                 work,
             )?;
@@ -677,10 +738,6 @@ fn prepare_with_shafts_in_scope(
         *shafts = work.try_vec_with_capacity(model.edges.len())?;
         shafts.resize_with(model.edges.len(), Vec::new);
     }
-    let mut updates = work.try_vec_with_capacity(work.checked_add(
-        work.checked_add(solved.len(), loop_plans.len())?,
-        placements.len(),
-    )?)?;
     let mut scratch = route_paint::RoutePaintScratch::default();
     let mut paint_declined = false;
     for slot in &mut solved {
@@ -689,7 +746,8 @@ fn prepare_with_shafts_in_scope(
         let placement = route.request.placement;
         let guard = paint_clearance
             .as_ref()
-            .map(|obstacles| clearance.paint_guard(obstacles, placement));
+            .map(|obstacles| clearance.paint_guard(obstacles, placement))
+            .transpose()?;
         let shaft = recorded
             .as_deref_mut()
             .map(|shafts| &mut shafts[placement.occurrence]);
@@ -774,7 +832,7 @@ fn prepare_with_shafts_in_scope(
         let occurrence = placement.occurrence;
         if solved[occurrence].is_some()
             || placement.is_loop()
-            || !grid.get(occurrence, work)?.requires_detour
+            || !grid.is_blocked(occurrence, work)?
         {
             continue;
         }
@@ -793,44 +851,62 @@ fn prepare_with_shafts_in_scope(
                 (route_style, &mut scratch, shaft),
                 work,
             )?
-            .ok_or_else(|| crate::Error::InvalidModel {
-                message: format!(
-                    "no clear Shoal Block route for `{}`",
-                    model.edges[occurrence].id
-                ),
-            })?;
+            .ok_or_else(|| no_clear_route(model, placement))?;
         routes[occurrence] = Some(route);
     }
-    drop(grid);
-    work.charge_adapter(work.checked_add(solved.len(), placements.len())?)?;
-    for (solved, painted) in solved.into_iter().zip(&mut routes) {
-        let Some(solved) = solved else {
-            *painted = None;
-            continue;
-        };
-        let placement = solved.request.placement;
-        let mut points = work.try_vec_with_capacity(solved.points.len())?;
-        points.extend(
-            solved
-                .points
-                .into_iter()
-                .map(|point| layout_point(knot_point(point))),
-        );
-        updates.push((
-            placement.index,
-            Some(points),
-            captions[placement.occurrence].take(),
-        ));
-    }
-    for &placement in &placements {
-        if let Some(caption) = captions[placement.occurrence].take() {
-            updates.push((placement.index, None, Some(caption)));
+    for (placement, plan) in loop_plans {
+        if !occupancy.admit(
+            placement,
+            Candidate::Loop(plan),
+            placement.shared_enclosure.map(|body| frames[body as usize]),
+            placement.marker_count(model),
+            work,
+        )? {
+            return Err(no_clear_route(model, placement));
         }
     }
-    for (placement, plan) in loop_plans {
-        routes[placement.occurrence] = Some(plan.route);
-        updates.push((placement.index, Some(plan.points), plan.caption));
+    work.charge_adapter(placements.len())?;
+    for &placement in &placements {
+        let occurrence = placement.occurrence;
+        if placed_loops[occurrence] {
+            continue;
+        }
+        let caption = captions[occurrence].take();
+        let ancestor = placement.enclosure().map(|body| bounds[body as usize]);
+        let expected_markers = placement.marker_count(model);
+        if let (Some(solved), Some(painted)) =
+            (solved[occurrence].as_ref(), routes[occurrence].take())
+            && occupancy.admit(
+                placement,
+                Candidate::Solved(solved, painted, caption.clone()),
+                ancestor,
+                expected_markers,
+                work,
+            )?
+        {
+            continue;
+        }
+        if !occupancy.admit(
+            placement,
+            Candidate::Grid(grid.get(occurrence, work)?, caption),
+            ancestor,
+            expected_markers,
+            work,
+        )? {
+            return Err(no_clear_route(model, placement));
+        }
+        if let Some(shafts) = recorded.as_deref_mut() {
+            shafts[occurrence].clear();
+        }
     }
-    work.charge_adapter(updates.len())?;
-    Ok((routes, updates))
+    Ok(occupancy.finish())
+}
+
+fn no_clear_route(model: &BlockDiagramRenderModel, placement: EdgePlacement) -> crate::Error {
+    crate::Error::InvalidModel {
+        message: format!(
+            "no clear Shoal Block route for `{}`",
+            model.edges[placement.occurrence].id
+        ),
+    }
 }

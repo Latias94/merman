@@ -729,11 +729,20 @@ fn text_operation_result(
     let output = result.map_err(binding_error_to_js)?;
     let (_, _, data, metadata) = output.into_parts();
     let text = String::from_utf8(data).map_err(|error| JsValue::from_str(&error.to_string()))?;
-    let metadata: serde_json::Value = serde_json::from_slice(metadata.json_bytes())
+    let json = text_operation_json(text_field, text, metadata.json_bytes())
         .map_err(|error| JsValue::from_str(&error.to_string()))?;
-    serde_json::json!({ (text_field): text, "metadata": metadata })
-        .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
-        .map_err(|error| JsValue::from_str(&error.to_string()))
+    // JSON.parse creates own data properties for literal keys such as "__proto__".
+    js_sys::JSON::parse(&json)
+}
+
+#[cfg(any(feature = "svg", feature = "ascii"))]
+fn text_operation_json(
+    text_field: &str,
+    text: String,
+    metadata: &[u8],
+) -> Result<String, serde_json::Error> {
+    let metadata: serde_json::Value = serde_json::from_slice(metadata)?;
+    serde_json::to_string(&serde_json::json!({ (text_field): text, "metadata": metadata }))
 }
 
 #[cfg(any(feature = "svg", feature = "ascii", feature = "compat-json"))]
@@ -746,9 +755,8 @@ fn json_value_result(result: Result<Vec<u8>, BindingError>) -> Result<JsValue, J
     let bytes = result.map_err(binding_error_to_js)?;
     let value: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|err| JsValue::from_str(&err.to_string()))?;
-    value
-        .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
-        .map_err(|err| JsValue::from_str(&err.to_string()))
+    let json = serde_json::to_string(&value).map_err(|err| JsValue::from_str(&err.to_string()))?;
+    js_sys::JSON::parse(&json)
 }
 
 pub(crate) fn binding_error_to_js(err: BindingError) -> JsValue {

@@ -17,6 +17,7 @@ pub(crate) struct GraphPlacement {
 /// that diagram. Geometry is measured again from the current model. An in-memory frame can
 /// also transfer its reusable layout storage to the next render.
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, try_from = "ShoalLayoutFrameWire")]
 pub struct ShoalLayoutFrame {
     pub(crate) family: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -25,6 +26,46 @@ pub struct ShoalLayoutFrame {
     #[cfg(feature = "layout-shoal")]
     #[serde(skip)]
     pub(crate) scratch: Option<Arc<Mutex<Option<merman_layout_shoal::LayoutScratch>>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShoalLayoutFrameWire {
+    family: String,
+    #[serde(default)]
+    groups: Vec<String>,
+    nodes: ShoalFrameNodes,
+}
+
+impl TryFrom<ShoalLayoutFrameWire> for ShoalLayoutFrame {
+    type Error = String;
+
+    fn try_from(wire: ShoalLayoutFrameWire) -> Result<Self, Self::Error> {
+        if wire.nodes.0.iter().any(|(_, node)| {
+            node.parent
+                .is_some_and(|parent| parent as usize >= wire.groups.len())
+        }) {
+            return Err("Shoal preview node parent is out of range".into());
+        }
+        if wire.groups.len() > 1 {
+            let mut names = Vec::new();
+            names
+                .try_reserve_exact(wire.groups.len())
+                .map_err(|error| error.to_string())?;
+            names.extend(wire.groups.iter().map(String::as_str));
+            names.sort_unstable();
+            if names.windows(2).any(|pair| pair[0] == pair[1]) {
+                return Err("duplicate Shoal preview group ID".into());
+            }
+        }
+        Ok(Self {
+            family: wire.family,
+            groups: wire.groups,
+            nodes: wire.nodes,
+            #[cfg(feature = "layout-shoal")]
+            scratch: None,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,6 +173,7 @@ impl ShoalLayoutFrame {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ShoalFrameNode {
     pub(crate) parent: Option<u32>,
     pub(crate) rank: u32,
@@ -145,14 +187,15 @@ pub(crate) struct ShoalFrameNode {
 impl Eq for ShoalFrameNode {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ShoalFramePosition {
     #[serde(deserialize_with = "finite")]
     pub(crate) x: f64,
     #[serde(deserialize_with = "finite")]
     pub(crate) y: f64,
-    #[serde(deserialize_with = "finite")]
+    #[serde(deserialize_with = "nonnegative")]
     pub(crate) width: f64,
-    #[serde(deserialize_with = "finite")]
+    #[serde(deserialize_with = "nonnegative")]
     pub(crate) height: f64,
     pub(crate) component: FrameSignature,
     pub(crate) incident_signature: FrameSignature,
@@ -195,6 +238,17 @@ fn finite<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
     }
 }
 
+fn nonnegative<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    let value = finite(deserializer)?;
+    if value >= 0.0 {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom(
+            "expected nonnegative placement extent",
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{FrameDirection, FrameSignature, ShoalLayoutFrame};
@@ -231,6 +285,43 @@ mod tests {
             assert_eq!(
                 serde_json::from_str::<FrameDirection>(json).unwrap(),
                 direction
+            );
+        }
+    }
+
+    #[test]
+    fn previous_frame_rejects_invalid_geometry_and_group_ordinals() {
+        let valid = serde_json::json!({
+            "family": "flowchart",
+            "groups": ["G"],
+            "nodes": {"A": {
+                "parent": 0, "rank": 0, "cross_key": 20, "direction": "down",
+                "position": {
+                    "x": -1, "y": -1, "width": 0, "height": 0,
+                    "component": [0, 0], "incident_signature": [0, 0]
+                }
+            }}
+        });
+        assert!(serde_json::from_value::<ShoalLayoutFrame>(valid.clone()).is_ok());
+        for (path, replacement) in [
+            ("/nodes/A/position/width", serde_json::json!(-1)),
+            ("/nodes/A/position/height", serde_json::json!(-1)),
+            ("/nodes/A/parent", serde_json::json!(1)),
+            ("/groups", serde_json::json!(["G", "G"])),
+        ] {
+            let mut invalid = valid.clone();
+            *invalid.pointer_mut(path).unwrap() = replacement;
+            assert!(
+                serde_json::from_value::<ShoalLayoutFrame>(invalid).is_err(),
+                "{path}"
+            );
+        }
+        for path in ["", "/nodes/A", "/nodes/A/position"] {
+            let mut invalid = valid.clone();
+            invalid.pointer_mut(path).unwrap()["unknown"] = serde_json::json!(true);
+            assert!(
+                serde_json::from_value::<ShoalLayoutFrame>(invalid).is_err(),
+                "{path}"
             );
         }
     }

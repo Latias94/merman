@@ -11,7 +11,7 @@
         )
     ),
 ))]
-pub(crate) mod axis_clearance;
+pub(crate) use merman_render_core::graph_layout::axis_clearance;
 #[cfg(all(
     feature = "layout-shoal",
     any(
@@ -30,7 +30,11 @@ pub(crate) mod canonical;
     all(test, feature = "diagram-flowchart", feature = "layout-dagre")
 ))]
 pub(crate) mod contour;
-pub(crate) mod ir;
+#[cfg(any(
+    feature = "layout-shoal",
+    all(test, feature = "diagram-flowchart", feature = "layout-dagre")
+))]
+pub(crate) use merman_render_core::graph_layout as ir;
 #[cfg(feature = "layout-shoal")]
 pub(crate) mod placement;
 #[cfg(feature = "layout-shoal")]

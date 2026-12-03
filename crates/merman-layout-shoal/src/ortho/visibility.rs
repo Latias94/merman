@@ -39,6 +39,33 @@ impl Bounds {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SpanQuery {
+    axis: Axis,
+    at: f64,
+    across: [f64; 2],
+    span: [f64; 2],
+}
+
+impl SpanQuery {
+    fn touches(self, bounds: Bounds) -> bool {
+        let ([lo, hi], [a, b]) = bounds.project(self.axis);
+        a < self.across[1] && self.across[0] < b && lo < self.span[1] && self.span[0] < hi
+    }
+
+    fn clip(&mut self, bounds: Bounds) -> bool {
+        let ([lo, hi], _) = bounds.project(self.axis);
+        if hi <= self.at {
+            self.span[0] = self.span[0].max(hi);
+        } else if self.at <= lo {
+            self.span[1] = self.span[1].min(lo);
+        } else {
+            return false;
+        }
+        true
+    }
+}
+
 /// A static balanced box index for repeated visibility and channel queries.
 pub(super) struct Obstacles {
     rects: Bvh<Bounds>,
@@ -138,6 +165,28 @@ impl Obstacles {
             .is_continue())
     }
 
+    pub(super) fn orthogonal_legs_are_clear(
+        &self,
+        legs: &[Bounds],
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        Ok(self
+            .rects
+            .visit(|entry| -> LayoutResult<_> {
+                work.visit(1)?;
+                let bounds = match entry {
+                    BvhEntry::Node(bounds) | BvhEntry::Item(&bounds) => bounds,
+                };
+                let intersects = legs.iter().any(|&leg| bounds.overlaps_strictly(leg));
+                Ok(match entry {
+                    BvhEntry::Node(_) => Continue(intersects),
+                    BvhEntry::Item(_) if intersects => Break(()),
+                    BvhEntry::Item(_) => Continue(true),
+                })
+            })?
+            .is_continue())
+    }
+
     pub(super) fn window(&self, start: Point, end: Point, margin: f64) -> Option<Bounds> {
         let mut b = Bounds::between(start, end);
         if let Some(root) = self.rects.root_bounds() {
@@ -157,37 +206,45 @@ impl Obstacles {
         bounds.finite().then_some(bounds)
     }
 
+    /// Clips a small batch of terminal rays in one walk. As each free span shrinks,
+    /// its original anchor stays inside it and farther obstacles can be pruned.
     pub(super) fn rays(
         &self,
-        point: Point,
+        seeds: &[(Axis, Point)],
         bounds: Bounds,
         work: &mut Work<'_>,
-    ) -> LayoutResult<Option<[OrthoSegment; 2]>> {
-        let Some(h) = self.ray(Axis::Horizontal, point, bounds, work)? else {
-            return Ok(None);
-        };
-        let Some(v) = self.ray(Axis::Vertical, point, bounds, work)? else {
-            return Ok(None);
-        };
-        Ok(Some([h, v]))
-    }
-
-    pub(super) fn ray(
-        &self,
-        axis: Axis,
-        point: Point,
-        bounds: Bounds,
-        work: &mut Work<'_>,
-    ) -> LayoutResult<Option<OrthoSegment>> {
-        let (along, fixed) = project(axis, point);
-        Ok(self
-            .free_span(axis, along, [fixed; 2], bounds.project(axis).0, work)?
-            .map(|[min, max]| OrthoSegment {
+    ) -> LayoutResult<[Option<OrthoSegment>; 8]> {
+        let query = |(axis, point)| {
+            let (at, fixed) = project(axis, point);
+            SpanQuery {
                 axis,
-                fixed,
-                min,
-                max,
-            }))
+                at,
+                across: [fixed; 2],
+                span: bounds.project(axis).0,
+            }
+        };
+        let mut spans = [None; 8];
+        for (span, &seed) in spans.iter_mut().zip(seeds) {
+            *span = Some(query(seed));
+        }
+        self.clip_spans(&mut spans[..seeds.len()], work)?;
+        Ok(spans.map(|span| {
+            span.map(
+                |SpanQuery {
+                     axis,
+                     across: [fixed, _],
+                     span: [min, max],
+                     ..
+                 }| {
+                    OrthoSegment {
+                        axis,
+                        fixed,
+                        min,
+                        max,
+                    }
+                },
+            )
+        }))
     }
 
     pub(super) fn free_span(
@@ -195,58 +252,76 @@ impl Obstacles {
         axis: Axis,
         at: f64,
         across: [f64; 2],
-        mut span: [f64; 2],
+        span: [f64; 2],
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<[f64; 2]>> {
-        let touches = |b: Bounds, span: [f64; 2]| {
-            let ([lo, hi], [a, c]) = b.project(axis);
-            a < across[1] && across[0] < c && lo < span[1] && span[0] < hi
-        };
-        let result = self.rects.visit(|entry| -> LayoutResult<_> {
+        let mut query = Some(SpanQuery {
+            axis,
+            at,
+            across,
+            span,
+        });
+        self.clip_spans(std::slice::from_mut(&mut query), work)?;
+        Ok(query.map(|query| query.span))
+    }
+
+    fn clip_spans(&self, spans: &mut [Option<SpanQuery>], work: &mut Work<'_>) -> LayoutResult<()> {
+        let mut remaining = spans.len();
+        let _ = self.rects.visit(|entry| -> LayoutResult<_> {
             work.visit(1)?;
             Ok(match entry {
-                BvhEntry::Node(b) => Continue(touches(b, span)),
-                BvhEntry::Item(&rect) if touches(rect, span) => {
-                    let ([lo, hi], _) = rect.project(axis);
-                    if hi <= at {
-                        span[0] = span[0].max(hi);
-                    } else if at <= lo {
-                        span[1] = span[1].min(lo);
-                    } else {
-                        return Ok(Break(()));
-                    }
-                    Continue(true)
+                BvhEntry::Node(bounds) => {
+                    Continue(spans.iter().flatten().any(|span| span.touches(bounds)))
                 }
-                BvhEntry::Item(_) => Continue(true),
+                BvhEntry::Item(&rect) => {
+                    for span in &mut *spans {
+                        if let Some(query) = span
+                            && query.touches(rect)
+                            && !query.clip(rect)
+                        {
+                            *span = None;
+                            remaining -= 1;
+                        }
+                    }
+                    if remaining == 0 {
+                        Break(())
+                    } else {
+                        Continue(true)
+                    }
+                }
             })
         })?;
-        Ok(result.is_continue().then_some(span))
+        Ok(())
     }
 
     /// Collects the open interiors that cut either parallel side of a routing frame.
     fn frame_blockers(
         &self,
         bounds: Bounds,
-        axis: Axis,
-        blocked: &mut [Vec<[f64; 2]>; 2],
+        blocked: &mut [[Vec<[f64; 2]>; 2]; 2],
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
-        let ([min, max], sides) = bounds.project(axis);
         let _ = self.rects.visit(|entry| -> LayoutResult<_> {
             work.visit(1)?;
             let rect = match entry {
                 BvhEntry::Node(rect) | BvhEntry::Item(&rect) => rect,
             };
-            let ([a, b], [lo, hi]) = rect.project(axis);
-            let cuts = sides.map(|fixed| a < max && min < b && lo < fixed && fixed < hi);
+            let cuts = [Axis::Horizontal, Axis::Vertical].map(|axis| {
+                let ([min, max], sides) = bounds.project(axis);
+                let ([a, b], [lo, hi]) = rect.project(axis);
+                sides.map(|fixed| a < max && min < b && lo < fixed && fixed < hi)
+            });
             if matches!(entry, BvhEntry::Item(_)) {
-                for (list, cut) in blocked.iter_mut().zip(cuts) {
-                    if cut {
-                        push(list, [a, b])?;
+                for (axis, (sides, cuts)) in blocked.iter_mut().zip(cuts).enumerate() {
+                    let along = if axis == 0 { rect.x } else { rect.y };
+                    for (list, cut) in sides.iter_mut().zip(cuts) {
+                        if cut {
+                            push(list, along)?;
+                        }
                     }
                 }
             }
-            Ok(Continue(cuts[0] || cuts[1]))
+            Ok(Continue(cuts.into_iter().flatten().any(|cut| cut)))
         })?;
         Ok(())
     }

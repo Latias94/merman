@@ -1,9 +1,13 @@
 //! Shared helpers for state diagram layout.
 
 use super::StateNode;
+#[cfg(feature = "layout-shoal")]
+use merman_model::presentation::PresentationConfig;
 use merman_render_core::config::{
     ConfigLookup, HandDrawnSeedPolicy, ResolvedRootConfig, config_f64, config_f64_css_px,
 };
+#[cfg(feature = "layout-shoal")]
+use merman_render_core::graph_layout::ResolvedMetric;
 use merman_render_core::graph_layout::{Direction, direction_from_rank};
 use merman_render_core::text::WrapMode;
 use serde_json::Value;
@@ -203,6 +207,53 @@ impl<'a> StateConfigView<'a> {
         .flatten()
         .find(|value| *value != 0.0)
         .unwrap_or(default)
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    pub fn shoal_spacing(
+        &self,
+        config: &PresentationConfig,
+        defaults: [f64; 2],
+        density: f64,
+        classic: bool,
+    ) -> [ResolvedMetric; 2] {
+        let resolve = |key, nested_key, flow_key, fallback, default| {
+            let owned = |path| config.explicit_config_owns_path(path);
+            if classic && [key, nested_key, flow_key].into_iter().any(owned) {
+                return ResolvedMetric::new(self.layout_spacing(key, fallback), true);
+            }
+            [
+                (key, self.root_compat_f64(key)),
+                (nested_key, self.state_compat_f64(key)),
+            ]
+            .into_iter()
+            .find_map(|(path, value)| {
+                value
+                    .filter(|&value| value != 0.0)
+                    .map(|value| (path, value))
+            })
+            .filter(|(path, _)| owned(path))
+            .map_or_else(
+                || ResolvedMetric::new(default, false).scaled(density),
+                |(_, value)| ResolvedMetric::new(value, true),
+            )
+        };
+        [
+            resolve(
+                "nodeSpacing",
+                "state.nodeSpacing",
+                "flowchart.nodeSpacing",
+                DEFAULT_STATE_NODE_SPACING,
+                defaults[0],
+            ),
+            resolve(
+                "rankSpacing",
+                "state.rankSpacing",
+                "flowchart.rankSpacing",
+                DEFAULT_STATE_RANK_SPACING,
+                defaults[1],
+            ),
+        ]
     }
 }
 

@@ -1,6 +1,4 @@
-use super::{
-    CardGridGeometryProfile, CardGridOptions, layout_with_control, layout_with_hints, place,
-};
+use super::{CardGridGeometryProfile, CardGridLayout, CardGridOptions, layout, place};
 use crate::grid::{Hierarchy, Metrics};
 use crate::work::Work;
 use crate::{
@@ -8,6 +6,19 @@ use crate::{
     NodeSpec, NoopWorkControl, Options, Point, PortSideHint, Rect, RoutePoint, Side, Size,
     WidthPolicy, WorkControl, WorkError,
 };
+use std::num::NonZeroU32;
+
+pub(crate) fn geometry(
+    graph: &Graph,
+    options: &Options,
+    hints: CardGridOptions,
+    control: &mut impl WorkControl,
+) -> Result<crate::LayoutGeometry, LayoutError> {
+    let CardGridLayout::Placed(candidate) = layout(graph, options, hints, control)? else {
+        panic!("the test did not request port span checks");
+    };
+    Ok(candidate.geometry)
+}
 
 fn cards(count: u32) -> Graph {
     let mut graph = Graph::default();
@@ -88,8 +99,7 @@ fn classic_single_card_boundary_keeps_baseline_geometry() {
     });
     graph.groups.push(group);
     let hints = CardGridOptions::default().with_geometry_profile(CardGridGeometryProfile::Classic);
-    let layout =
-        layout_with_hints(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
+    let layout = geometry(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
     assert_eq!(layout.groups[0].rect.width, 272.0);
     assert_eq!(layout.groups[0].rect.height, 146.0);
     assert_eq!(
@@ -131,7 +141,7 @@ fn default_card_profile_rejects_a_foreign_runway_across_the_middle() {
         routing: crate::RoutingStyle::Orthogonal,
         ..Default::default()
     };
-    let solve = |hints| layout_with_hints(&graph, &options, hints, &mut NoopWorkControl);
+    let solve = |hints| geometry(&graph, &options, hints, &mut NoopWorkControl);
     assert!(matches!(
         solve(CardGridOptions::default()),
         Err(LayoutError::Unroutable(_))
@@ -158,7 +168,8 @@ fn corridor_expansion_is_local_to_the_requested_scope() {
     graph.nodes[2].parent = Some(GroupId(1));
 
     let options = Options::default();
-    let hints = CardGridOptions::with_column_limits(Some(2), Some(2)).prefer_columns(true, true);
+    let hints = CardGridOptions::with_column_limits(NonZeroU32::new(2), NonZeroU32::new(2))
+        .prefer_columns(true, true);
     let (base, base_gutters) = placement(&graph, &options, hints);
     let (expanded, expanded_gutters) = placement_with_expansion(&graph, &options, hints, &[12.0]);
     let [first, second] = [base.groups[0].rect, expanded.groups[0].rect];
@@ -247,7 +258,8 @@ fn boundary_contacts_only_reserve_caption_room_on_the_shared_face() {
     graph.edges.push(caption);
     let mut options = Options::default();
     options.spacing.edge = 8.0;
-    let hints = CardGridOptions::with_column_limits(Some(2), Some(2)).prefer_columns(true, true);
+    let hints = CardGridOptions::with_column_limits(NonZeroU32::new(2), NonZeroU32::new(2))
+        .prefer_columns(true, true);
     let gap = |graph: &Graph| {
         let (drawing, _) = placement(graph, &options, hints);
         drawing.nodes[1].x - drawing.nodes[0].x - drawing.nodes[0].width
@@ -324,12 +336,24 @@ fn a_local_caption_does_not_add_an_empty_boundary_row() {
     }
     graph.edges.push(edge(0, 1));
     let options = Options::default();
-    let without = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    let without = geometry(
+        &graph,
+        &options,
+        CardGridOptions::default(),
+        &mut NoopWorkControl,
+    )
+    .unwrap();
     graph.edges[0].label = Some(Size {
         width: 38.0,
         height: 20.0,
     });
-    let with = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    let with = geometry(
+        &graph,
+        &options,
+        CardGridOptions::default(),
+        &mut NoopWorkControl,
+    )
+    .unwrap();
     assert!(with.edges[0].label_center.is_some());
     assert_eq!(with.groups[0].rect.height, without.groups[0].rect.height);
 }
@@ -339,12 +363,24 @@ fn a_wide_caption_reserves_only_its_crossed_gutter() {
     let mut graph = cards(9);
     graph.edges.push(edge(0, 1));
     let options = Options::default();
-    let without = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    let without = geometry(
+        &graph,
+        &options,
+        CardGridOptions::default(),
+        &mut NoopWorkControl,
+    )
+    .unwrap();
     graph.edges[0].label = Some(Size {
         width: 100.0,
         height: 20.0,
     });
-    let with = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    let with = geometry(
+        &graph,
+        &options,
+        CardGridOptions::default(),
+        &mut NoopWorkControl,
+    )
+    .unwrap();
     let gap = |nodes: &[Rect], left: usize| nodes[left + 1].x - nodes[left].x;
     assert!(gap(&with.nodes, 0) > gap(&without.nodes, 0));
     assert_eq!(gap(&with.nodes, 1), gap(&without.nodes, 1));
@@ -369,7 +405,7 @@ fn parallel_caption_shelves_only_increase_their_column_pairs_row_gap() {
     let mut options = Options::default();
     options.spacing.edge = 8.0;
     let native_hints =
-        CardGridOptions::with_column_limits(Some(2), None).prefer_columns(true, false);
+        CardGridOptions::with_column_limits(NonZeroU32::new(2), None).prefer_columns(true, false);
     for (measured_runway, expected_runway) in [(0.0, 22.0), (19.0, 19.0)] {
         let mut graph = cards(4);
         let captioned = |from, to| {
@@ -378,8 +414,7 @@ fn parallel_caption_shelves_only_increase_their_column_pairs_row_gap() {
             relation
         };
         let gaps = |graph: &Graph| {
-            let layout =
-                layout_with_hints(graph, &options, native_hints, &mut NoopWorkControl).unwrap();
+            let layout = geometry(graph, &options, native_hints, &mut NoopWorkControl).unwrap();
             let [a, b, c, _] = layout.nodes.as_slice() else {
                 panic!("expected four cards");
             };
@@ -412,23 +447,25 @@ fn automatic_card_rows_avoid_a_three_card_orphan_and_balance_four_cards() {
         ..Options::default()
     };
     let ranks = |count, options: &Options, hints| {
-        layout_with_hints(&cards(count), options, hints, &mut NoopWorkControl)
+        geometry(&cards(count), options, hints, &mut NoopWorkControl)
             .unwrap()
             .node_ranks
     };
     let auto = CardGridOptions::default();
     assert_eq!(ranks(3, &options, auto), [0, 0, 0]);
     assert_eq!(ranks(4, &options, auto), [0, 0, 1, 1]);
-    let explicit = CardGridOptions::with_column_limits(Some(2), None).prefer_columns(true, false);
+    let explicit =
+        CardGridOptions::with_column_limits(NonZeroU32::new(2), None).prefer_columns(true, false);
     assert_eq!(ranks(3, &options, explicit), [0, 0, 1]);
 
     for (width, expected) in [(385.0, [0, 0, 0]), (280.0, [0, 0, 1])] {
-        options.width_policy = WidthPolicy::FitWidth {
+        options.width_policy = WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width: width,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: true,
-        };
+            ..crate::FitWidthOptions::new(width)
+        });
         assert_eq!(ranks(3, &options, auto), expected);
     }
 }
@@ -444,10 +481,10 @@ fn card_and_boundary_columns_have_separate_limits() {
         capture_node_ranks: true,
         ..Options::default()
     };
-    let one = layout_with_hints(
+    let one = geometry(
         &graph,
         &options,
-        CardGridOptions::with_column_limits(Some(1), Some(1)),
+        CardGridOptions::with_column_limits(NonZeroU32::new(1), NonZeroU32::new(1)),
         &mut NoopWorkControl,
     )
     .unwrap();
@@ -457,10 +494,10 @@ fn card_and_boundary_columns_have_separate_limits() {
             .windows(2)
             .all(|pair| pair[0].rect.y < pair[1].rect.y)
     );
-    let two = layout_with_hints(
+    let two = geometry(
         &graph,
         &options,
-        CardGridOptions::with_column_limits(Some(2), Some(1)),
+        CardGridOptions::with_column_limits(NonZeroU32::new(2), NonZeroU32::new(1)),
         &mut NoopWorkControl,
     )
     .unwrap();
@@ -488,11 +525,11 @@ fn clearing_preferred_column_limits_restores_the_natural_rows() {
         ..Options::default()
     };
     for (graph, cards) in [(cards(4), true), (boundaries, false)] {
-        let solve =
-            |hints| layout_with_hints(&graph, &options, hints, &mut NoopWorkControl).unwrap();
+        let solve = |hints| geometry(&graph, &options, hints, &mut NoopWorkControl).unwrap();
         let natural = solve(CardGridOptions::default());
         let mut preferred =
-            CardGridOptions::with_column_limits(Some(4), Some(4)).prefer_columns(cards, !cards);
+            CardGridOptions::with_column_limits(NonZeroU32::new(4), NonZeroU32::new(4))
+                .prefer_columns(cards, !cards);
         assert_ne!(solve(preferred), natural);
         if cards {
             preferred.card_columns = None;
@@ -518,19 +555,21 @@ fn mixed_scopes_use_requested_columns_for_each_item_kind() {
         capture_node_ranks: true,
         ..Options::default()
     };
-    let hints = CardGridOptions::with_column_limits(Some(4), Some(1)).prefer_columns(true, true);
-    let wide = layout_with_hints(&graph, &options, hints, &mut NoopWorkControl).unwrap();
+    let hints = CardGridOptions::with_column_limits(NonZeroU32::new(4), NonZeroU32::new(1))
+        .prefer_columns(true, true);
+    let wide = geometry(&graph, &options, hints, &mut NoopWorkControl).unwrap();
     assert_eq!(wide.node_ranks, [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2]);
     assert!(wide.groups[0].rect.y > wide.nodes[11].y + wide.nodes[11].height);
     assert!(wide.groups[1].rect.y > wide.groups[0].rect.y + wide.groups[0].rect.height);
 
-    options.width_policy = WidthPolicy::FitWidth {
+    options.width_policy = WidthPolicy::FitWidth(crate::FitWidthOptions {
         max_width: 280.0,
         allow_turn: false,
         turn_breakpoint: 0.0,
         fold_wide_ranks: true,
-    };
-    let narrow = layout_with_hints(&graph, &options, hints, &mut NoopWorkControl).unwrap();
+        ..crate::FitWidthOptions::new(280.0)
+    });
+    let narrow = geometry(&graph, &options, hints, &mut NoopWorkControl).unwrap();
     assert!(narrow.bounds.width <= 280.0);
     assert_eq!(narrow.node_ranks, [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5]);
     assert!(narrow.groups[1].rect.y > narrow.groups[0].rect.y + narrow.groups[0].rect.height);
@@ -569,8 +608,7 @@ fn natural_mixed_scope_packs_a_card_column_beside_a_dominant_boundary() {
         capture_node_ranks: true,
         ..Options::default()
     };
-    let layout =
-        |options, hints| layout_with_hints(&graph, options, hints, &mut NoopWorkControl).unwrap();
+    let layout = |options, hints| geometry(&graph, options, hints, &mut NoopWorkControl).unwrap();
     let hints = CardGridOptions::default();
     let stacked = layout(&options, hints);
     let compact = layout(&options, hints.compact_mixed_scopes(true));
@@ -596,20 +634,21 @@ fn natural_mixed_scope_packs_a_card_column_beside_a_dominant_boundary() {
     }
 
     for (cards, boundaries) in [(true, false), (false, true)] {
-        let explicit =
-            CardGridOptions::with_column_limits(Some(2), Some(1)).prefer_columns(cards, boundaries);
+        let explicit = CardGridOptions::with_column_limits(NonZeroU32::new(2), NonZeroU32::new(1))
+            .prefer_columns(cards, boundaries);
         assert_eq!(
             layout(&options, explicit),
             layout(&options, explicit.compact_mixed_scopes(true))
         );
     }
     let fit = Options {
-        width_policy: WidthPolicy::FitWidth {
+        width_policy: WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width: 480.0,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: true,
-        },
+            ..crate::FitWidthOptions::new(480.0)
+        }),
         ..options
     };
     assert_eq!(
@@ -622,12 +661,15 @@ fn natural_mixed_scope_packs_a_card_column_beside_a_dominant_boundary() {
 fn clearing_a_preferred_limit_reenables_mixed_scope_compaction() {
     let graph = dominant_boundary();
     let options = Options::default();
-    let solve = |hints| layout_with_hints(&graph, &options, hints, &mut NoopWorkControl).unwrap();
+    let solve = |hints| geometry(&graph, &options, hints, &mut NoopWorkControl).unwrap();
     let natural = solve(CardGridOptions::default().compact_mixed_scopes(true));
     for (card, boundary) in [(Some(2), None), (None, Some(1))] {
-        let mut preferred = CardGridOptions::with_column_limits(card, boundary)
-            .prefer_columns(true, true)
-            .compact_mixed_scopes(true);
+        let mut preferred = CardGridOptions::with_column_limits(
+            card.and_then(NonZeroU32::new),
+            boundary.and_then(NonZeroU32::new),
+        )
+        .prefer_columns(true, true)
+        .compact_mixed_scopes(true);
         assert_ne!(solve(preferred), natural);
         preferred.card_columns = None;
         preferred.boundary_columns = None;
@@ -671,12 +713,12 @@ fn positive_row_and_column_gaps_must_survive_card_grid_rounding() {
                 ],
                 ..Default::default()
             };
-            let hints = CardGridOptions::with_column_limits(Some(columns), None)
+            let hints = CardGridOptions::with_column_limits(NonZeroU32::new(columns), None)
                 .prefer_columns(true, false)
                 .with_geometry_profile(profile);
             assert!(
                 matches!(
-                    layout_with_hints(&graph, &Options::default(), hints, &mut NoopWorkControl),
+                    geometry(&graph, &Options::default(), hints, &mut NoopWorkControl),
                     Err(LayoutError::Precision(_)),
                 ),
                 "{profile:?}, {columns} columns"
@@ -706,7 +748,13 @@ fn automatic_marker_leaves_room_for_a_fixed_contact_at_the_adjacent_corner() {
     graph.edges.extend([right, top]);
 
     let options = Options::default();
-    let drawing = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    let drawing = geometry(
+        &graph,
+        &options,
+        CardGridOptions::default(),
+        &mut NoopWorkControl,
+    )
+    .unwrap();
     let right = drawing.edges[0].points.last().unwrap();
     let top = drawing.edges[1].points.last().unwrap();
     assert_eq!(top.x - drawing.nodes[0].center().x, 39.0);
@@ -732,18 +780,31 @@ fn card_chain_wraps_deterministically_and_folds_to_available_width() {
         },
         ..Options::default()
     };
-    let natural = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    let natural = geometry(
+        &graph,
+        &options,
+        CardGridOptions::default(),
+        &mut NoopWorkControl,
+    )
+    .unwrap();
     assert_eq!(natural.node_ranks, [0, 0, 0, 1, 1, 1, 2, 2, 2]);
     assert_eq!(natural.nodes[0].center().x, natural.nodes[3].center().x);
     assert_eq!(natural.nodes[0].center().y, natural.nodes[1].center().y);
 
-    options.width_policy = WidthPolicy::FitWidth {
+    options.width_policy = WidthPolicy::FitWidth(crate::FitWidthOptions {
         max_width: 240.0,
         allow_turn: false,
         turn_breakpoint: 640.0,
         fold_wide_ranks: true,
-    };
-    let narrow = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+        ..crate::FitWidthOptions::new(240.0)
+    });
+    let narrow = geometry(
+        &graph,
+        &options,
+        CardGridOptions::default(),
+        &mut NoopWorkControl,
+    )
+    .unwrap();
     assert!(narrow.bounds.width <= 240.0, "{:?}", narrow.bounds);
     assert_eq!(narrow.node_ranks, [0, 0, 1, 1, 2, 2, 3, 3, 4]);
     assert_eq!(narrow.edges.len(), graph.edges.len());
@@ -756,7 +817,13 @@ fn card_chain_wraps_deterministically_and_folds_to_available_width() {
     }));
     assert_eq!(
         narrow,
-        layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap()
+        geometry(
+            &graph,
+            &options,
+            CardGridOptions::default(),
+            &mut NoopWorkControl
+        )
+        .unwrap()
     );
 }
 
@@ -783,7 +850,13 @@ fn aligned_routes_stay_straight_or_detour_into_distinct_channels() {
         width: 8.0,
     };
     graph.edges.extend([edge(0, 1), blocked, blocked]);
-    let output = layout_with_control(&graph, &Options::default(), &mut NoopWorkControl).unwrap();
+    let output = geometry(
+        &graph,
+        &Options::default(),
+        CardGridOptions::default(),
+        &mut NoopWorkControl,
+    )
+    .unwrap();
 
     let straight = &output.edges[0];
     assert_eq!(straight.ports, (Side::Right, Side::Left));
@@ -864,9 +937,9 @@ fn skip_routes_use_the_perimeter_even_with_a_nearer_internal_gutter() {
         skip.start_marker = marker;
         skip.end_marker = marker;
         graph.edges.extend([skip, edge(b, c)]);
-        let hints = CardGridOptions::with_column_limits(Some(3), None).prefer_columns(true, false);
-        let layout =
-            layout_with_hints(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
+        let hints = CardGridOptions::with_column_limits(NonZeroU32::new(3), None)
+            .prefer_columns(true, false);
+        let layout = geometry(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
         let [skip, adjacent] = layout.edges.as_slice() else {
             unreachable!()
         };
@@ -917,9 +990,9 @@ fn skip_routes_use_the_card_perimeter_in_a_mixed_scope() {
         width: 10.0,
     };
     graph.edges.extend([edge(2, 5), skip]);
-    let hints = CardGridOptions::with_column_limits(Some(3), Some(2)).prefer_columns(true, true);
-    let layout =
-        layout_with_hints(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
+    let hints = CardGridOptions::with_column_limits(NonZeroU32::new(3), NonZeroU32::new(2))
+        .prefer_columns(true, true);
+    let layout = geometry(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
     let blocker = layout.nodes[5];
     let [left, right] = [layout.groups[0].rect, layout.groups[1].rect];
     let boundary_gutter = (left.x + left.width).midpoint(right.x);
@@ -966,7 +1039,8 @@ fn internal_skip_scores_a_real_adjacent_branch_before_track_distance() {
         });
         let adjacent = edge(index(0, 1), b);
         let skip = edge(a, c);
-        let hints = CardGridOptions::with_column_limits(Some(3), None).prefer_columns(true, false);
+        let hints = CardGridOptions::with_column_limits(NonZeroU32::new(3), None)
+            .prefer_columns(true, false);
         for with_branch in [false, true] {
             graph.edges.clear();
             graph.edges.push(wide_gap);
@@ -975,8 +1049,7 @@ fn internal_skip_scores_a_real_adjacent_branch_before_track_distance() {
             }
             graph.edges.push(skip);
             let layout =
-                layout_with_hints(&graph, &Options::default(), hints, &mut NoopWorkControl)
-                    .unwrap();
+                geometry(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
             let across = |rect: Rect| {
                 if vertical {
                     [rect.x, rect.x + rect.width]
@@ -1015,9 +1088,9 @@ fn internal_skip_scores_a_real_adjacent_branch_before_track_distance() {
 fn diagonal_relation_uses_one_elbow_at_the_empty_cell() {
     let mut graph = cards(3);
     graph.edges.push(edge(1, 2));
-    let hints = CardGridOptions::with_column_limits(Some(2), None).prefer_columns(true, false);
-    let output =
-        layout_with_hints(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
+    let hints =
+        CardGridOptions::with_column_limits(NonZeroU32::new(2), None).prefer_columns(true, false);
+    let output = geometry(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
     let route = &output.edges[0];
     assert_eq!(route.ports, (Side::Bottom, Side::Right));
     assert_eq!(
@@ -1051,7 +1124,13 @@ fn visibility_cap_falls_back_to_clear_card_gutters() {
     graph.edges.push(relation);
     let mut options = Options::default();
     options.caps.max_ortho_grid_nodes = 0;
-    let output = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    let output = geometry(
+        &graph,
+        &options,
+        CardGridOptions::default(),
+        &mut NoopWorkControl,
+    )
+    .unwrap();
     let route = &output.edges[0];
     assert!(route.points.windows(2).all(|leg| {
         output
@@ -1095,7 +1174,13 @@ fn nested_titles_and_routes_keep_their_input_occurrences() {
     let back = EdgeSpec::new(NodeId(1).into(), GroupId(0).into());
     graph.edges.extend([forward, back]);
 
-    let output = layout_with_control(&graph, &Options::default(), &mut NoopWorkControl).unwrap();
+    let output = geometry(
+        &graph,
+        &Options::default(),
+        CardGridOptions::default(),
+        &mut NoopWorkControl,
+    )
+    .unwrap();
     assert_eq!(output.groups[1].parent, Some(GroupId(0)));
     for (group, inner_top) in output
         .groups
@@ -1119,7 +1204,7 @@ fn nested_titles_and_routes_keep_their_input_occurrences() {
     for stitch in stitches {
         assert!(on_face(
             output.groups[stitch.group.0 as usize].rect,
-            output.edges[0].points[stitch.point],
+            output.edges[0].points[stitch.point as usize],
             stitch.side,
         ));
     }
@@ -1141,13 +1226,18 @@ fn work_control_can_stop_card_grid_placement() {
             Ok(())
         }
 
-        fn charge(&mut self, _units: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, _units: u64) -> Result<(), WorkError> {
             Err(WorkError::Interrupted)
         }
     }
 
     assert_eq!(
-        layout_with_control(&cards(9), &Options::default(), &mut RefuseCharges),
+        geometry(
+            &cards(9),
+            &Options::default(),
+            CardGridOptions::default(),
+            &mut RefuseCharges
+        ),
         Err(LayoutError::Work(WorkError::Interrupted)),
     );
 }
@@ -1177,7 +1267,13 @@ fn same_row_person_cards_keep_direct_neighbor_straight_and_avoid_crossing() {
         packing: crate::PackingPolicy::AspectTargeted { target_ratio: 3.0 },
         ..Options::default()
     };
-    let output = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    let output = geometry(
+        &graph,
+        &options,
+        CardGridOptions::default(),
+        &mut NoopWorkControl,
+    )
+    .unwrap();
     // Confirm cards 0, 1, 2 sit on the same top row with aligned horizontal anchors.
     assert!(output.nodes[0].x < output.nodes[1].x && output.nodes[1].x < output.nodes[2].x);
     let direct = &output.edges[1].points;
@@ -1208,27 +1304,46 @@ fn fit_width_keeps_two_cards_within_the_unframed_root_budget() {
         capture_node_ranks: true,
         ..Default::default()
     };
-    let natural = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    let natural = geometry(
+        &graph,
+        &options,
+        CardGridOptions::default(),
+        &mut NoopWorkControl,
+    )
+    .unwrap();
     assert_eq!(natural.bounds.width, 244.0);
     assert_eq!(natural.node_ranks, [0, 0]);
 
     let options = Options {
-        width_policy: WidthPolicy::FitWidth {
+        width_policy: WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width: 250.0,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: true,
-        },
+            ..crate::FitWidthOptions::new(250.0)
+        }),
         ..options
     };
-    let fitted = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    let fitted = geometry(
+        &graph,
+        &options,
+        CardGridOptions::default(),
+        &mut NoopWorkControl,
+    )
+    .unwrap();
     assert_eq!(fitted, natural);
 
     graph.groups.push(GroupSpec::new(0));
     for card in &mut graph.nodes {
         card.parent = Some(GroupId(0));
     }
-    let enclosed = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    let enclosed = geometry(
+        &graph,
+        &options,
+        CardGridOptions::default(),
+        &mut NoopWorkControl,
+    )
+    .unwrap();
     assert!(enclosed.bounds.width <= 250.0);
     assert_eq!(enclosed.node_ranks, [0, 1]);
 }
@@ -1240,15 +1355,94 @@ fn width_trial_cards() -> (Graph, Options) {
     }
     let options = Options {
         capture_node_ranks: true,
-        width_policy: WidthPolicy::FitWidth {
+        spacing: crate::Spacing {
+            node: 44.0,
+            ..Default::default()
+        },
+        width_policy: WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width: 250.0,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: true,
-        },
+            ..crate::FitWidthOptions::new(250.0)
+        }),
         ..Default::default()
     };
     (graph, options)
+}
+
+#[test]
+fn fit_width_keeps_a_routed_card_row_within_its_ink_budget() {
+    let (mut graph, options) = width_trial_cards();
+    let mut relation = edge(0, 1);
+    relation.shaft_width = 2.0;
+    relation.end_marker = crate::MarkerMetrics {
+        length: 8.0,
+        width: 6.0,
+    };
+    graph.edges.push(relation);
+
+    let drawing = geometry(
+        &graph,
+        &options,
+        CardGridOptions::default(),
+        &mut NoopWorkControl,
+    )
+    .unwrap();
+    assert_eq!(drawing.node_ranks, [0, 0]);
+    assert_eq!(drawing.bounds.width, 244.0);
+    assert!(
+        drawing.edges[0]
+            .points
+            .iter()
+            .all(|p| (0.0..=244.0).contains(&p.x))
+    );
+}
+
+#[test]
+fn fit_width_retries_when_the_exterior_shaft_ink_exceeds_the_budget() {
+    let (mut graph, mut options) = width_trial_cards();
+    let mut relation = edge(0, 0);
+    let port = PortSideHint::FixedOffset {
+        side: Side::Left,
+        offset: 0.0,
+    };
+    relation.source_port = port;
+    relation.target_port = port;
+    relation.shaft_width = 16.0;
+    graph.edges.push(relation);
+    let natural = geometry(
+        &graph,
+        &Options {
+            width_policy: WidthPolicy::Natural,
+            ..options
+        },
+        CardGridOptions::default(),
+        &mut NoopWorkControl,
+    )
+    .unwrap();
+    assert_eq!(natural.node_ranks, [0, 0]);
+    options.width_policy = WidthPolicy::FitWidth(crate::FitWidthOptions {
+        max_width: natural.bounds.width + 4.0,
+        allow_turn: false,
+        turn_breakpoint: 0.0,
+        fold_wide_ranks: true,
+        ..crate::FitWidthOptions::new(natural.bounds.width + 4.0)
+    });
+    let CardGridLayout::Placed(candidate) = layout(
+        &graph,
+        &options,
+        CardGridOptions::default().with_port_span_checks(true),
+        &mut NoopWorkControl,
+    )
+    .unwrap() else {
+        panic!("fixed loop ports should fit on the card")
+    };
+    assert_eq!(candidate.geometry.node_ranks, [0, 1]);
+    assert_eq!(
+        candidate.painted_width,
+        candidate.geometry.bounds.width + 8.0
+    );
 }
 
 #[test]
@@ -1266,11 +1460,23 @@ fn fit_width_retries_when_a_routed_loop_overhangs_the_card_row() {
         width_policy: WidthPolicy::Natural,
         ..options
     };
-    let layout = layout_with_control(&graph, &natural, &mut NoopWorkControl).unwrap();
+    let layout = geometry(
+        &graph,
+        &natural,
+        CardGridOptions::default(),
+        &mut NoopWorkControl,
+    )
+    .unwrap();
     assert_eq!(layout.node_ranks, [0, 0]);
     assert_eq!(layout.bounds.width, 272.0);
 
-    let fitted = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    let fitted = geometry(
+        &graph,
+        &options,
+        CardGridOptions::default(),
+        &mut NoopWorkControl,
+    )
+    .unwrap();
     assert_eq!(fitted.node_ranks, [0, 1]);
     assert_eq!(fitted.bounds.width, 128.0);
     assert!(
@@ -1285,17 +1491,19 @@ fn fit_width_retries_when_a_routed_loop_overhangs_the_card_row() {
 fn fit_width_retries_with_painted_node_outsets() {
     let (mut graph, options) = width_trial_cards();
     graph.fit_width_node_outsets = vec![[10.0, 0.0], [0.0, 10.0]];
-    let fitted = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    let CardGridLayout::Placed(candidate) = layout(
+        &graph,
+        &options,
+        CardGridOptions::default().with_port_span_checks(true),
+        &mut NoopWorkControl,
+    )
+    .unwrap() else {
+        panic!("an edgeless card grid does not need port growth");
+    };
+    let fitted = candidate.geometry;
     assert_eq!(fitted.node_ranks, [0, 1]);
     assert_eq!(fitted.bounds.width, 100.0);
-    assert_eq!(
-        crate::geom::width_with_node_outsets(
-            fitted.bounds.width,
-            &fitted.nodes,
-            &graph.fit_width_node_outsets,
-        ),
-        120.0,
-    );
+    assert_eq!(candidate.painted_width, 120.0);
 }
 
 #[test]
@@ -1308,7 +1516,12 @@ fn card_grid_rejects_invalid_fit_width_node_outsets() {
     ] {
         graph.fit_width_node_outsets = outsets;
         assert!(matches!(
-            layout_with_control(&graph, &options, &mut NoopWorkControl),
+            geometry(
+                &graph,
+                &options,
+                CardGridOptions::default(),
+                &mut NoopWorkControl
+            ),
             Err(LayoutError::InvalidInput("invalid FitWidth node outsets"))
         ));
     }
@@ -1337,16 +1550,18 @@ fn fit_width_with_heterogeneous_cards_uses_exact_column_search() {
             edge: 4.0,
             ..crate::Spacing::default()
         },
-        width_policy: WidthPolicy::FitWidth {
+        width_policy: WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width: 480.0,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: true,
-        },
+            ..crate::FitWidthOptions::new(480.0)
+        }),
         ..Options::default()
     };
-    let hints = CardGridOptions::with_column_limits(Some(4), None).prefer_columns(true, false);
-    let drawing = layout_with_hints(&graph, &options, hints, &mut NoopWorkControl).unwrap();
+    let hints =
+        CardGridOptions::with_column_limits(NonZeroU32::new(4), None).prefer_columns(true, false);
+    let drawing = geometry(&graph, &options, hints, &mut NoopWorkControl).unwrap();
     // 3 columns fit (240 + 80 + 80 + 40 + padding <= 480), whereas the old widest-card
     // heuristic collapsed straight to 1 column.
     assert!(
@@ -1368,9 +1583,8 @@ fn fit_width_with_heterogeneous_cards_uses_exact_column_search() {
         ));
     }
     let many_hints =
-        CardGridOptions::with_column_limits(Some(20), None).prefer_columns(true, false);
-    let many_drawing =
-        layout_with_hints(&many, &options, many_hints, &mut NoopWorkControl).unwrap();
+        CardGridOptions::with_column_limits(NonZeroU32::new(20), None).prefer_columns(true, false);
+    let many_drawing = geometry(&many, &options, many_hints, &mut NoopWorkControl).unwrap();
     assert!(
         many_drawing.bounds.width <= 480.0,
         "many width={}",
@@ -1408,16 +1622,18 @@ fn fit_width_finds_non_monotonic_column_count_counterexample() {
             edge: 4.0,
             ..crate::Spacing::default()
         },
-        width_policy: WidthPolicy::FitWidth {
+        width_policy: WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width: 1216.0,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: true,
-        },
+            ..crate::FitWidthOptions::new(1216.0)
+        }),
         ..Options::default()
     };
-    let hints = CardGridOptions::with_column_limits(Some(18), None).prefer_columns(true, false);
-    let drawing = layout_with_hints(&graph, &options, hints, &mut NoopWorkControl).unwrap();
+    let hints =
+        CardGridOptions::with_column_limits(NonZeroU32::new(18), None).prefer_columns(true, false);
+    let drawing = geometry(&graph, &options, hints, &mut NoopWorkControl).unwrap();
     assert!(
         drawing.bounds.width <= 1216.0,
         "width={}",
@@ -1428,15 +1644,16 @@ fn fit_width_finds_non_monotonic_column_count_counterexample() {
 
     // When even c = 1 exceeds available width, fall back cleanly to 1 column.
     let too_narrow = Options {
-        width_policy: WidthPolicy::FitWidth {
+        width_policy: WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width: 200.0,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: true,
-        },
+            ..crate::FitWidthOptions::new(200.0)
+        }),
         ..options
     };
-    let single = layout_with_hints(&graph, &too_narrow, hints, &mut NoopWorkControl).unwrap();
+    let single = geometry(&graph, &too_narrow, hints, &mut NoopWorkControl).unwrap();
     assert_eq!(single.node_ranks.iter().filter(|&&r| r == 0).count(), 1);
 }
 
@@ -1456,15 +1673,22 @@ fn tight_c4_boundary_with_wide_caption_does_not_panic() {
     });
     graph.edges.push(rel);
     let options = Options {
-        width_policy: WidthPolicy::FitWidth {
+        width_policy: WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width: 220.0,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: true,
-        },
+            ..crate::FitWidthOptions::new(220.0)
+        }),
         ..Options::default()
     };
-    let solved = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    let solved = geometry(
+        &graph,
+        &options,
+        CardGridOptions::default(),
+        &mut NoopWorkControl,
+    )
+    .unwrap();
     assert_eq!(solved.edges.len(), 1);
 }
 
@@ -1545,8 +1769,7 @@ fn g10_dynamic_birel_stacks_external_systems_above_the_boundary() {
     ]);
 
     let hints = CardGridOptions::default().compact_mixed_scopes(true);
-    let output =
-        layout_with_hints(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
+    let output = geometry(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
 
     let b1 = output.groups[0].rect;
     for card in [output.nodes[0], output.nodes[4]] {
@@ -1696,7 +1919,7 @@ fn four_nested_c4_boundaries_emit_no_micro_hairpin_uturns() {
             }
             graph.edges.push(e);
         }
-        let out = layout_with_hints(&graph, &opts, hints, &mut NoopWorkControl).unwrap();
+        let out = geometry(&graph, &opts, hints, &mut NoopWorkControl).unwrap();
         for (ei, e) in out.edges.iter().enumerate() {
             assert!(
                 has_micro_hairpin(&e.points, max_hairpin).is_none(),
@@ -1710,8 +1933,8 @@ fn four_nested_c4_boundaries_emit_no_micro_hairpin_uturns() {
 #[test]
 fn indexed_flanking_places_many_external_cards_accurately_and_respects_work_budget() {
     struct Budget {
-        used: usize,
-        limit: Option<usize>,
+        used: u64,
+        limit: Option<u64>,
     }
 
     impl WorkControl for Budget {
@@ -1719,7 +1942,7 @@ fn indexed_flanking_places_many_external_cards_accurately_and_respects_work_budg
             Ok(())
         }
 
-        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, units: u64) -> Result<(), WorkError> {
             self.used = self
                 .used
                 .checked_add(units)
@@ -1768,8 +1991,7 @@ fn indexed_flanking_places_many_external_cards_accurately_and_respects_work_budg
     }
 
     let hints = CardGridOptions::default().compact_mixed_scopes(true);
-    let output =
-        layout_with_hints(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
+    let output = geometry(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
     let b_rect = output.groups[0].rect;
     for (seq, &card) in output.nodes.iter().enumerate().take(16).skip(4) {
         if seq % 2 == 0 {
@@ -1787,16 +2009,23 @@ fn indexed_flanking_places_many_external_cards_accurately_and_respects_work_budg
     }
     assert_eq!(
         output,
-        layout_with_hints(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap()
+        geometry(&graph, &Options::default(), hints, &mut NoopWorkControl).unwrap()
     );
 
     // The same contacts save less than five percent beside a taller boundary.
     let mut taller = graph.clone();
     taller.groups[0].min_size.height = 900.0;
-    let stacked =
-        |graph| layout_with_control(graph, &Options::default(), &mut NoopWorkControl).unwrap();
+    let stacked = |graph| {
+        geometry(
+            graph,
+            &Options::default(),
+            CardGridOptions::default(),
+            &mut NoopWorkControl,
+        )
+        .unwrap()
+    };
     let compact =
-        |graph| layout_with_hints(graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
+        |graph| geometry(graph, &Options::default(), hints, &mut NoopWorkControl).unwrap();
     assert_eq!(compact(&taller), stacked(&taller));
 
     // The original area advantage is irrelevant once the boundary has its own child boundary.
@@ -1861,7 +2090,7 @@ fn indexed_flanking_places_many_external_cards_accurately_and_respects_work_budg
         used: 0,
         limit: None,
     };
-    let full = layout_with_hints(&nested, &Options::default(), hints, &mut measure).unwrap();
+    let full = geometry(&nested, &Options::default(), hints, &mut measure).unwrap();
     assert!(measure.used > 0);
     // Low budget must interrupt cleanly during flanking / placement.
     let mut tight = Budget {
@@ -1869,12 +2098,12 @@ fn indexed_flanking_places_many_external_cards_accurately_and_respects_work_budg
         limit: Some(measure.used / 8),
     };
     assert_eq!(
-        layout_with_hints(&nested, &Options::default(), hints, &mut tight),
+        geometry(&nested, &Options::default(), hints, &mut tight),
         Err(LayoutError::Work(WorkError::Interrupted))
     );
     // Unrestricted re-run still reproduces the exact same layout.
     assert_eq!(
-        layout_with_hints(&nested, &Options::default(), hints, &mut NoopWorkControl).unwrap(),
+        geometry(&nested, &Options::default(), hints, &mut NoopWorkControl).unwrap(),
         full
     );
 }
@@ -1900,7 +2129,7 @@ fn classic_perimeter_track_does_not_shift_under_loop_reserve() {
         graph.edges.push(loop_edge);
     }
     let options = Options::default();
-    let hints = CardGridOptions::with_column_limits(Some(3), None)
+    let hints = CardGridOptions::with_column_limits(NonZeroU32::new(3), None)
         .prefer_columns(true, false)
         .with_geometry_profile(CardGridGeometryProfile::Classic);
     let (drawing, gutters) = placement(&graph, &options, hints);
@@ -1908,7 +2137,7 @@ fn classic_perimeter_track_does_not_shift_under_loop_reserve() {
     // Classic perimeter track stays at base (root_wall / 2.0 == margin / 2.0 == 14.0),
     // unaffected by loop_reserve expansion.
     assert_eq!(gutters[0][1][0] - group_rect.y, 14.0);
-    let routed = layout_with_hints(&graph, &options, hints, &mut NoopWorkControl).unwrap();
+    let routed = geometry(&graph, &options, hints, &mut NoopWorkControl).unwrap();
     assert_eq!(routed.edges.len(), 3);
 }
 
@@ -1941,7 +2170,13 @@ fn native_curved_route_preserves_fixed_ports_beside_a_centered_title() {
     };
     options.spacing.edge = 8.0;
 
-    let layout = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    let layout = geometry(
+        &graph,
+        &options,
+        CardGridOptions::default(),
+        &mut NoopWorkControl,
+    )
+    .unwrap();
     let group = &layout.groups[0];
     let card = layout.nodes[0];
     let points = &layout.edges[0].points;
@@ -1978,8 +2213,9 @@ fn native_reserved_leads_allow_short_diverging_fixed_ports() {
     graph.edges.extend([top, bottom]);
     let mut options = Options::default();
     options.spacing.edge = 5.0;
-    let hints = CardGridOptions::with_column_limits(Some(2), None).prefer_columns(true, false);
-    let routed = layout_with_hints(&graph, &options, hints, &mut NoopWorkControl).unwrap();
+    let hints =
+        CardGridOptions::with_column_limits(NonZeroU32::new(2), None).prefer_columns(true, false);
+    let routed = geometry(&graph, &options, hints, &mut NoopWorkControl).unwrap();
     assert_eq!(routed.edges.len(), 2);
 }
 
@@ -2015,16 +2251,18 @@ fn native_card_grid_narrows_columns_when_wider_column_count_is_unroutable() {
     };
     graph.edges.push(loop_edge);
     let options = Options {
-        width_policy: WidthPolicy::FitWidth {
+        width_policy: WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width: 550.0,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: false,
-        },
+            ..crate::FitWidthOptions::new(550.0)
+        }),
         ..Options::default()
     };
-    let hints = CardGridOptions::with_column_limits(Some(2), None).prefer_columns(true, false);
-    let routed = layout_with_hints(&graph, &options, hints, &mut NoopWorkControl).unwrap();
+    let hints =
+        CardGridOptions::with_column_limits(NonZeroU32::new(2), None).prefer_columns(true, false);
+    let routed = geometry(&graph, &options, hints, &mut NoopWorkControl).unwrap();
     assert!(routed.nodes[0].y < routed.nodes[1].y);
     assert!(routed.bounds.width <= 550.0);
 }

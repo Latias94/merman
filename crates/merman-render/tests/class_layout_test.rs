@@ -6,6 +6,19 @@ use merman_render::family;
 use merman_render::model::ClassDiagramLayout;
 use std::path::PathBuf;
 
+const CLASS_LAYOUT_BACKENDS: &[&str] = &[
+    #[cfg(feature = "layout-dagre")]
+    "dagre",
+    #[cfg(feature = "layout-elk")]
+    "elk",
+    #[cfg(feature = "layout-grid")]
+    "grid",
+    #[cfg(feature = "layout-layered")]
+    "layered",
+    #[cfg(feature = "layout-shoal")]
+    "shoal",
+];
+
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
@@ -18,6 +31,25 @@ fn parse_class(text: &str) -> PresentationDiagram {
         .expect("parse ok")
         .expect("diagram detected")
         .into_presentation()
+}
+
+#[cfg(all(feature = "diagram-class", not(feature = "layout-dagre")))]
+#[test]
+fn class_without_dagre_reports_the_missing_layout_capability() {
+    use merman_render::{DiagramFamilyId, RenderCapability};
+
+    let parsed = parse_class(
+        "---\nconfig: {layout: dagre}\n---\n\
+         classDiagram\nA --> B\n",
+    );
+    let session = RenderEnvironment::deterministic().begin_session().unwrap();
+    let plan = family::plan_render(&parsed, &session).unwrap();
+    assert_eq!(plan.family_id(), DiagramFamilyId::CLASS);
+    assert_eq!(
+        plan.required_capabilities(),
+        [RenderCapability::LayoutDagre]
+    );
+    assert_eq!(plan.missing_capabilities(), [RenderCapability::LayoutDagre]);
 }
 
 #[cfg(feature = "layout-shoal")]
@@ -82,6 +114,37 @@ fn shoal_preserves_a_class_sharing_its_name_with_a_namespace() {
                 "{id}"
             );
         }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_class_reports_the_solved_namespace_direction_after_a_width_turn() {
+    use merman_render::LayoutAdaptation;
+
+    let parsed = parse_class(
+        "---\nconfig: {layout: shoal, htmlLabels: false}\n---\n\
+         classDiagram\ndirection LR\nnamespace Scope {\n  class A\n  class B\n  class C\n  class D\n}\n\
+         A --> B\nB --> C\nC --> D\n",
+    );
+    let environment = RenderEnvironment::deterministic();
+    let options = LayoutOptions::headless_svg_defaults();
+    for (options, direction) in [
+        (options.clone(), "LR"),
+        (
+            options
+                .with_adaptation(LayoutAdaptation::FitWidth)
+                .with_container_size(260.0, 900.0),
+            "TB",
+        ),
+    ] {
+        let artifact =
+            family::prepare(&parsed, &options, environment.begin_session().unwrap()).unwrap();
+        let layout: ClassDiagramLayout = serde_json::from_value(
+            artifact.layout_geometry_json().unwrap()["layout"]["ClassDiagramV2"].clone(),
+        )
+        .unwrap();
+        assert_eq!(layout.clusters[0].effective_dir, direction);
     }
 }
 
@@ -168,6 +231,64 @@ fn shoal_class_namespace_id_stays_unique_when_it_matches_a_class_dom_id() {
         .find(|node| node.attribute("data-id") == Some("classId-Core-0"))
         .unwrap();
     assert_ne!(namespace.attribute("id"), Some(class_id.as_str()));
+}
+
+#[test]
+fn class_accessibility_ids_are_reserved_before_namespace_ids() {
+    use merman_render::svg::{SvgRenderOptions, rebase_svg_ids};
+    use std::collections::HashSet;
+
+    for &backend in CLASS_LAYOUT_BACKENDS {
+        let parsed = parse_class(&format!(
+            "---\nconfig: {{layout: {backend}, htmlLabels: false}}\n---\n\
+             classDiagram\naccTitle: Accounts\naccDescr: Customer records\n\
+             namespace title-chart {{\n  class Customer\n}}\n\
+             namespace desc-chart {{\n  class Record\n}}\n\
+             Customer --> Record\n"
+        ));
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let artifact = family::prepare(&parsed, &LayoutOptions::default(), session).unwrap();
+        let rendered = artifact
+            .render_svg(
+                &SvgRenderOptions {
+                    diagram_id: Some("chart".into()),
+                    ..Default::default()
+                },
+                &Default::default(),
+            )
+            .unwrap();
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let rebased = rebase_svg_ids(rendered.svg(), "rebased", &session).unwrap();
+        for svg in [rendered.svg(), rebased.as_str()] {
+            let doc = roxmltree::Document::parse(svg).unwrap();
+            let root = doc.root_element();
+            let mut ids = HashSet::new();
+            assert!(
+                doc.descendants()
+                    .filter_map(|node| node.attribute("id"))
+                    .all(|id| ids.insert(id)),
+                "{backend}"
+            );
+            for (attribute, tag, text) in [
+                ("aria-labelledby", "title", "Accounts"),
+                ("aria-describedby", "desc", "Customer records"),
+            ] {
+                let target = root.attribute(attribute).unwrap();
+                let element = root
+                    .children()
+                    .find(|node| node.attribute("id") == Some(target))
+                    .unwrap();
+                assert!(element.has_tag_name(tag), "{backend}: {target}");
+                assert_eq!(element.text(), Some(text));
+            }
+            for id in ["title-chart", "desc-chart"] {
+                assert!(doc.descendants().any(|node| {
+                    node.attribute("class") == Some("cluster undefined")
+                        && node.attribute("data-id") == Some(id)
+                }));
+            }
+        }
+    }
 }
 
 #[cfg(feature = "layout-shoal")]
@@ -750,6 +871,14 @@ fn independent_class_presentation(
     namespaces: serde_json::Value,
     classes: serde_json::Value,
 ) -> PresentationDiagram {
+    independent_class_presentation_for_layout(namespaces, classes, "dagre")
+}
+
+fn independent_class_presentation_for_layout(
+    namespaces: serde_json::Value,
+    classes: serde_json::Value,
+    layout: &str,
+) -> PresentationDiagram {
     use merman_model::families::class::{ClassDiagram, ClassDiagramModel};
     use merman_model::presentation::{AuthoredPresentationMetadata, PresentationContext};
     use merman_model::resources::InputResourcePolicy;
@@ -771,7 +900,7 @@ fn independent_class_presentation(
     }))
     .expect("independently authored Class data");
     let config = MermaidConfig::from_value(json!({
-        "layout": "dagre",
+        "layout": layout,
         "htmlLabels": false,
         "class": {"hierarchicalNamespaces": true}
     }));
@@ -790,6 +919,52 @@ fn independent_class_presentation(
     )
     .expect("presentation construction should not cancel")
     .expect("layout owns normalized parent admission")
+}
+
+#[test]
+fn class_namespaces_paint_ancestors_before_an_earlier_direct_child() {
+    use serde_json::json;
+
+    for &backend in CLASS_LAYOUT_BACKENDS {
+        let parsed = independent_class_presentation_for_layout(
+            json!({
+                "AChild": {"id": "AChild", "parent": " ZOuter "},
+                "BSeparate": {"id": "BSeparate"},
+                "ZOuter": {"id": "ZOuter"}
+            }),
+            json!({
+                "Inner": {"id": "Inner", "label": "Inner", "text": "Inner", "parent": "AChild"},
+                "External": {"id": "External", "label": "External", "text": "External", "parent": "BSeparate"},
+                "ZOuter": {"id": "ZOuter", "label": "ZOuter", "text": "ZOuter", "parent": "ZOuter"}
+            }),
+            backend,
+        );
+        assert_eq!(
+            class_model(&parsed).namespaces().next().unwrap().0,
+            "AChild"
+        );
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let rendered = family::prepare(&parsed, &LayoutOptions::default(), session)
+            .unwrap()
+            .render_svg(&Default::default(), &Default::default())
+            .unwrap();
+        let document = roxmltree::Document::parse(rendered.svg()).unwrap();
+        let root = document.root_element().attribute("id").unwrap();
+        let cluster_index = |id| {
+            let target = format!("{root}-{id}");
+            document
+                .descendants()
+                .position(|node| {
+                    node.attribute("class") == Some("cluster undefined")
+                        && node.attribute("id") == Some(target.as_str())
+                })
+                .unwrap_or_else(|| panic!("{backend}: missing {target}"))
+        };
+        assert!(
+            cluster_index("ZOuter-namespace") < cluster_index("AChild"),
+            "{backend}: the parent background would cover the child"
+        );
+    }
 }
 
 #[test]

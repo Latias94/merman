@@ -204,6 +204,30 @@ impl<'a> FlowchartMeasurement<'a> {
         self.measure_subgraph_title(group, index, mode, max_width_px, charge)
     }
 
+    #[cfg(feature = "layout-shoal")]
+    pub fn shoal_classic_group_size(
+        &self,
+        group: &FlowSubgraph,
+        index: usize,
+        work: &mut merman_render_core::layout_work::OperationLayoutWorkControl,
+    ) -> Result<[Option<f64>; 2]> {
+        let (classes, styles) = self.model.effective_subgraph_css(index, group);
+        let class_defs = self.class_defs.source();
+        if styles.is_empty()
+            && (class_defs.is_empty()
+                || (classes.is_empty() && !class_defs.contains_key("cluster")))
+        {
+            return Ok([None; 2]);
+        }
+        work.with_direct_meter(|meter| {
+            Ok(self
+                .local_styles
+                .borrow_mut()
+                .compile_group_with_meter(classes, styles, meter)?
+                .rectangle_size)
+        })
+    }
+
     #[cfg(any(feature = "layout-grid", feature = "layout-layered"))]
     pub(crate) fn check_measurement<T>(&self, result: Result<T>) -> Result<T> {
         if let Some(labels) = self.svg_label_sidecar {
@@ -296,6 +320,40 @@ impl<'a> FlowchartMeasurement<'a> {
         let (mut style, _) = cascade.resolve(parent.as_ref(), |_| {}, &mut charge)?;
         if let Some(structural) = structural {
             structural.apply_to_content(&mut style.style);
+        }
+        #[cfg(feature = "layout-shoal")]
+        if self.shoal_svg_node_wrapping
+            && !collapsed
+            && mode == WrapMode::SvgLike
+            && label_type == "markdown"
+        {
+            use merman_render_core::text::{
+                inline_html::SvgTextEntityMode, measure_svg_markdown_word_lines,
+                mermaid_markdown_to_wrapped_word_lines,
+            };
+
+            charge(title.len().div_ceil(64).max(1))?;
+            let lines = mermaid_markdown_to_wrapped_word_lines(
+                self.measurer,
+                title,
+                style.as_ref(),
+                max_width_px,
+                mode,
+            );
+            for line in &lines {
+                charge(line.len().saturating_add(1))?;
+            }
+            let metrics = measure_svg_markdown_word_lines(
+                self.measurer,
+                &lines,
+                style.as_ref(),
+                SvgTextEntityMode::CreateTextSource,
+            );
+            charge(0)?;
+            if let Some(labels) = self.svg_label_sidecar {
+                labels.retain_shoal_svg_group_title(index, &group.id, style.as_ref(), lines)?;
+            }
+            return Ok(metrics);
         }
         #[cfg(feature = "layout-shoal")]
         if self.shoal_svg_node_wrapping
@@ -630,6 +688,7 @@ impl<'a> FlowchartMeasurement<'a> {
                         && self.model.subgraphs.is_empty()
                         && self.settings.node_wrap_mode != WrapMode::HtmlLike
                         && crate::shapes::is_flowchart_process_shape(shape),
+                    self.model.keyword == "agentflow-beta",
                 ),
                 minimum,
             ),

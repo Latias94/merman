@@ -159,6 +159,19 @@ pub fn state_fork_join_painted_dimensions(direction: Direction) -> (f64, f64) {
     }
 }
 
+pub(super) fn state_leaf_label_width(
+    node: &StateNode,
+    label: &str,
+    measured_width: f64,
+    default_minimum: f64,
+) -> f64 {
+    if label.is_empty() || !matches!(node.shape.as_str(), "rect" | "note") {
+        measured_width.max(0.0)
+    } else {
+        measured_width.max(node.min_width.unwrap_or(default_minimum).max(0.0))
+    }
+}
+
 pub fn state_node_dimensions(
     n: &StateNode,
     settings: &StateLayoutSettings,
@@ -200,13 +213,7 @@ pub fn state_node_dimensions(
                 settings.wrap_mode,
                 label_sidecar,
             );
-            let tw = merman_render_core::text::TextMetrics {
-                width: tw,
-                height: th,
-                line_count: 1,
-            }
-            .with_label_min_width(&label_text, settings.label_min_width, None)
-            .width;
+            let tw = state_leaf_label_width(n, &label_text, tw, settings.label_min_width);
             (tw + padding * 2.0, th + padding * 2.0)
         }
         "rectWithTitle" => {
@@ -252,13 +259,7 @@ pub fn state_node_dimensions(
                 settings.wrap_mode,
                 label_sidecar,
             );
-            let tw = merman_render_core::text::TextMetrics {
-                width: tw,
-                height: th,
-                line_count: 1,
-            }
-            .with_label_min_width(&label_text, settings.label_min_width, None)
-            .width;
+            let tw = state_leaf_label_width(n, &label_text, tw, settings.label_min_width);
             // Mermaid converts `rect` into `roundedRect` when rx/ry is set.
             let radius = node_style
                 .and_then(super::StateNodeStylePlan::radius_override)

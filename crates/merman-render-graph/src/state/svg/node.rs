@@ -1,18 +1,5 @@
 use super::*;
-
-fn state_leaf_label_width(
-    node: &StateSvgNode,
-    ctx: &StateRenderCtx<'_>,
-    label: &str,
-    measured_width: f64,
-) -> f64 {
-    let width = measured_width.max(0.0);
-    if matches!(node.shape.as_str(), "rect" | "note") && !label.is_empty() {
-        width.max(node.min_width.unwrap_or(ctx.label_min_width).max(0.0))
-    } else {
-        width
-    }
-}
+use crate::state::measure::state_leaf_label_width;
 use merman_render_core::svg_security::{
     MermaidNavigationSecurity, normalize_mermaid_tooltip_attribute, prepare_mermaid_navigation_href,
 };
@@ -649,7 +636,7 @@ pub(super) fn render_state_node_svg(
             if let Some(s) = measure_start {
                 details.leaf_nodes_measure += s.elapsed();
             }
-            let lw = state_leaf_label_width(node, ctx, &label, metrics.width);
+            let lw = state_leaf_label_width(node, &label, metrics.width, ctx.label_min_width);
             let lh = metrics.height.max(0.0);
             let rough_start = timing.start();
             let note_radius = super::roughjs::normalized_rounded_rect_radius(
@@ -1027,7 +1014,7 @@ pub(super) fn render_state_node_svg(
                 details.leaf_nodes_measure += s.elapsed();
             }
 
-            let lw = state_leaf_label_width(node, ctx, &label, metrics.width);
+            let lw = state_leaf_label_width(node, &label, metrics.width, ctx.label_min_width);
             let lh = metrics.height.max(0.0);
 
             let surface = compatibility

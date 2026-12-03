@@ -9,6 +9,7 @@ use merman_render_core::{
     config::DiagramLook,
     html::HTML_LABEL_FOREIGN_OBJECT_OVERFLOW_ATTR,
     math::MathRenderer,
+    mermaid_style::parse_svg_number_or_px,
     number_format::canonical_number as fmt_display,
     svg_output::SvgOutput,
     text::{
@@ -33,6 +34,7 @@ use crate::{
     lane_title::zero_width_lane_title_rows,
     layout_config::FLOWCHART_FIXED_LABEL_WRAP_WIDTH,
     projection::FlowchartRenderModelRef,
+    style::compiled::FlowchartCompiledStyles,
     stylesheet::ContainerPalette,
     svg_label::{
         FlowchartSvgLabelRenderPlan, FlowchartSvgLabelSidecar, OptionalStyleAttr,
@@ -40,6 +42,96 @@ use crate::{
         write_flowchart_svg_label_plan, write_flowchart_svg_text_markdown,
     },
 };
+
+fn rect_stroke_outset(style: Option<&FlowchartCompiledStyles>) -> f64 {
+    if style
+        .and_then(|style| style.stroke.as_deref())
+        .is_some_and(|stroke| stroke.eq_ignore_ascii_case("none"))
+    {
+        return 0.0;
+    }
+    style
+        .and_then(|style| style.stroke_width.as_deref())
+        .and_then(parse_svg_number_or_px)
+        .filter(|&width| width >= 0.0)
+        .unwrap_or(1.0)
+        * 0.5
+}
+
+#[cfg(feature = "layout-shoal")]
+fn authored_rect_stroke_outset(style: Option<&FlowchartCompiledStyles>) -> f64 {
+    if style
+        .and_then(|style| style.stroke.as_deref())
+        .is_some_and(|stroke| stroke.eq_ignore_ascii_case("none"))
+    {
+        return 0.0;
+    }
+    style
+        .and_then(|style| style.stroke_width.as_deref())
+        .and_then(parse_svg_number_or_px)
+        .filter(|&width| width >= 0.0)
+        .unwrap_or(0.0)
+        * 0.5
+}
+
+#[cfg(feature = "layout-shoal")]
+#[doc(hidden)]
+pub fn measure_shell_stroke_outsets<'a>(
+    model: &FlowchartRenderModelRef<'_>,
+    sources: impl ExactSizeIterator<Item = Option<(&'a [String], &'a [String])>> + Clone,
+    look: DiagramLook<'_>,
+    work: &mut merman_render_core::layout_work::OperationLayoutWorkControl,
+) -> Result<Vec<f64>> {
+    use crate::style::compiled::{FlowchartPreparedClassStyles, flowchart_compile_prepared_styles};
+
+    let has_authored_styles = sources.clone().flatten().any(|(names, inline)| {
+        !inline.is_empty() || (!names.is_empty() && !model.class_defs.is_empty())
+    });
+    if !has_authored_styles && !look.is_hand_drawn() {
+        work.charge_adapter(sources.len())?;
+        return Ok(Vec::new());
+    }
+    let mut outsets = work.try_vec_with_capacity(sources.len())?;
+    work.with_direct_meter(|meter| {
+        let classes = FlowchartPreparedClassStyles::prepare(
+            &model.class_defs,
+            sources
+                .clone()
+                .flatten()
+                .flat_map(|(classes, _)| classes.iter().map(String::as_str)),
+            Some(meter),
+        )?;
+        let mut any_nonzero = false;
+        for source in sources {
+            meter.charge(1)?;
+            let Some((names, inline)) = source else {
+                outsets.push(0.0);
+                continue;
+            };
+            let style = (!inline.is_empty() || !names.is_empty() && !model.class_defs.is_empty())
+                .then(|| {
+                    flowchart_compile_prepared_styles(&classes, names, inline, &[], Some(meter))
+                })
+                .transpose()?;
+            let outset = if look.is_hand_drawn() {
+                let width = super::ClusterHandDrawn::resolve_stroke_width(
+                    style
+                        .as_ref()
+                        .and_then(|style| style.stroke_width.as_deref()),
+                );
+                f64::from(width.max(0.0)) * 0.5
+            } else {
+                authored_rect_stroke_outset(style.as_ref())
+            };
+            any_nonzero |= outset > 0.0;
+            outsets.push(outset);
+        }
+        if !any_nonzero {
+            outsets.clear();
+        }
+        Ok(outsets)
+    })
+}
 
 /// Borrowed geometry, source projection, paint, and label services for one lane or pool.
 pub struct SwimlaneClusterSvg<'a> {
@@ -208,7 +300,7 @@ pub(crate) fn write_swimlane_cluster_with_label_ink(
     out.push('>');
 
     let bounds = if pass != FlowchartClusterPass::Label {
-        write_swimlane_shell(
+        let painted = write_swimlane_shell(
             out,
             [body, title],
             input.translation,
@@ -218,7 +310,17 @@ pub(crate) fn write_swimlane_cluster_with_label_ink(
             input
                 .shape
                 .hand_drawn(input.look, canonical, color_slot.is_some()),
-        )?
+        )?;
+        painted.or_else(|| {
+            let frame = body.union(title);
+            if !canonical || frame.is_zero_area() {
+                return None;
+            }
+            let outset = rect_stroke_outset(Some(&input.shape.terminal.compiled));
+            (outset > 0.0).then(|| {
+                frame.inflate(outset, outset) + (input.translation - input.group_origin.to_vec2())
+            })
+        })
     } else {
         None
     };

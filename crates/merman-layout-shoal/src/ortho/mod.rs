@@ -25,159 +25,80 @@ pub struct OrthogonalSpan {
 
 type SpanWalls<'a> = (&'a [Rect], &'a [Rect]);
 
-/// Routes fixed spans in drawing coordinates with one obstacle index.
+/// The visibility search used for the spans in a routing request.
+#[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
+pub enum SpanRouteMode<'a> {
+    /// Seed routes from obstacle faces.
+    #[default]
+    Visibility,
+    /// Prefer the centerlines of clear grid channels before searching obstacle faces.
+    Grid,
+    /// Prefer padded grid channels, using the hard clearance when padding causes a detour.
+    SoftClearance {
+        obstacles: &'a [Rect],
+        blockers: &'a [Rect],
+    },
+}
+
+/// Fixed spans and their routing scene in drawing coordinates.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct SpanRouteRequest<'a> {
+    pub obstacles: &'a [Rect],
+    /// Clearance-only obstacles. Both sets block routes, while guides seed the initial search.
+    pub blockers: &'a [Rect],
+    /// Inclusive drawing limit for every span.
+    pub bounds: Option<Rect>,
+    /// Separation between edges. Obstacles are padded by half this distance.
+    pub edge_separation: f64,
+    pub routing: RoutingStyle,
+    /// Desired separation between parallel runs. Wall and terminal clearance take precedence.
+    pub parallel_spacing: f64,
+    /// Existing paths that participate in crossing and spacing costs from the first span.
+    pub trails: &'a [&'a [RoutePoint]],
+    pub spans: &'a [OrthogonalSpan],
+    pub mode: SpanRouteMode<'a>,
+}
+
+impl<'a> SpanRouteRequest<'a> {
+    pub fn new(obstacles: &'a [Rect], spans: &'a [OrthogonalSpan], edge_separation: f64) -> Self {
+        Self {
+            obstacles,
+            blockers: &[],
+            bounds: None,
+            edge_separation,
+            routing: RoutingStyle::Orthogonal,
+            parallel_spacing: 0.0,
+            trails: &[],
+            spans,
+            mode: SpanRouteMode::Visibility,
+        }
+    }
+}
+
+/// Routes spans in order with one obstacle index. Successful paths include both fixed knots
+/// and affect later spans' costs. Polyline routing may use a clear direct diagonal, while
+/// curved routing returns channel knots for the caller's painter.
 ///
-/// Obstacles receive half the edge separation on each side. `bounds`, when
-/// supplied, is an inclusive limit for all spans. The visibility search admits
-/// at most 4,096 vertices per span. If the cap prevents the search, the router
-/// keeps a valid straight or single-turn shortcut when available, even if it
-/// incurs a crossing or overlap penalty. The result contains `None` for any
-/// span where no route is found. Successful paths include both fixed knots and
-/// affect later spans' crossing and overlap cost. Cancellation and work
-/// exhaustion abort the batch with an error.
-pub fn route_orthogonal_spans(
-    obstacles: &[Rect],
-    bounds: Option<Rect>,
-    edge_sep: f64,
-    spans: &[OrthogonalSpan],
+/// The visibility search admits at most 4,096 vertices per span. At the cap the router can
+/// keep a valid straight or single-turn shortcut. A span without a route yields `None`.
+/// Cancellation and work exhaustion abort the batch.
+pub fn route_spans(
+    request: &SpanRouteRequest<'_>,
     control: &mut impl WorkControl,
 ) -> Result<Vec<Option<Vec<RoutePoint>>>, LayoutError> {
-    route_span_batch(
-        (obstacles, &[]),
+    let SpanRouteRequest {
+        obstacles: guides,
+        blockers,
         bounds,
-        edge_sep,
-        (0.0, &[]),
+        edge_separation: edge_sep,
+        routing,
+        parallel_spacing,
+        trails,
         spans,
-        (RoutingStyle::Orthogonal, false, None),
-        control,
-    )
-}
-
-/// Routes fixed spans with the same walls and terminal leads as [`route_orthogonal_spans`].
-/// Polyline routing may use a direct diagonal in a clear corridor. Curved routing
-/// returns channel knots for the caller's curve painter.
-pub fn route_fixed_spans(
-    obstacles: &[Rect],
-    bounds: Option<Rect>,
-    edge_sep: f64,
-    spans: &[OrthogonalSpan],
-    routing: RoutingStyle,
-    control: &mut impl WorkControl,
-) -> Result<Vec<Option<Vec<RoutePoint>>>, LayoutError> {
-    route_span_batch(
-        (obstacles, &[]),
-        bounds,
-        edge_sep,
-        (0.0, &[]),
-        spans,
-        (routing, false, None),
-        control,
-    )
-}
-
-/// Routes fixed spans while giving closely spaced parallel runs the same cost as overlap.
-/// The provided tracks take part in the spacing and crossing costs from the first span.
-/// When the available space is too narrow, wall and terminal clearance take precedence.
-#[doc(hidden)]
-pub fn route_separated_spans(
-    obstacles: &[Rect],
-    bounds: Option<Rect>,
-    edge_sep: f64,
-    tracks: (f64, &[&[RoutePoint]]),
-    spans: &[OrthogonalSpan],
-    routing: RoutingStyle,
-    control: &mut impl WorkControl,
-) -> Result<Vec<Option<Vec<RoutePoint>>>, LayoutError> {
-    route_span_batch(
-        (obstacles, &[]),
-        bounds,
-        edge_sep,
-        tracks,
-        spans,
-        (routing, false, None),
-        control,
-    )
-}
-
-/// Routes spans with guides and clearance-only obstacles. Both kinds block
-/// visibility. Begin with runs seeded by guides. Consider clearance-only faces
-/// when the bounded guide grid leaves room to improve the route.
-#[doc(hidden)]
-pub fn route_separated_spans_with_blockers(
-    obstacles: (&[Rect], &[Rect]),
-    bounds: Option<Rect>,
-    edge_sep: f64,
-    tracks: (f64, &[&[RoutePoint]]),
-    spans: &[OrthogonalSpan],
-    routing: RoutingStyle,
-    control: &mut impl WorkControl,
-) -> Result<Vec<Option<Vec<RoutePoint>>>, LayoutError> {
-    route_span_batch(
-        obstacles,
-        bounds,
-        edge_sep,
-        tracks,
-        spans,
-        (routing, false, None),
-        control,
-    )
-}
-
-/// Routes around placed grid cells via the centers of unobstructed gaps. When no
-/// uncontested centerline route exists, the obstacle-face search can improve it.
-#[doc(hidden)]
-pub fn route_grid_spans_with_blockers(
-    obstacles: (&[Rect], &[Rect]),
-    bounds: Option<Rect>,
-    edge_sep: f64,
-    tracks: (f64, &[&[RoutePoint]]),
-    spans: &[OrthogonalSpan],
-    routing: RoutingStyle,
-    control: &mut impl WorkControl,
-) -> Result<Vec<Option<Vec<RoutePoint>>>, LayoutError> {
-    route_span_batch(
-        obstacles,
-        bounds,
-        edge_sep,
-        tracks,
-        spans,
-        (routing, true, None),
-        control,
-    )
-}
-
-/// Prefer the padded obstacle set when it offers a similarly direct route. Compare it
-/// against the hard-clearance set if it sends the shaft outside its local corridor.
-#[doc(hidden)]
-pub fn route_grid_spans_with_soft_clearance(
-    (padded, hard): (SpanWalls<'_>, SpanWalls<'_>),
-    bounds: Option<Rect>,
-    edge_sep: f64,
-    tracks: (f64, &[&[RoutePoint]]),
-    spans: &[OrthogonalSpan],
-    routing: RoutingStyle,
-    control: &mut impl WorkControl,
-) -> Result<Vec<Option<Vec<RoutePoint>>>, LayoutError> {
-    route_span_batch(
-        padded,
-        bounds,
-        edge_sep,
-        tracks,
-        spans,
-        (routing, true, Some(hard)),
-        control,
-    )
-}
-
-fn route_span_batch(
-    (guides, blockers): SpanWalls<'_>,
-    bounds: Option<Rect>,
-    edge_sep: f64,
-    (parallel_spacing, tracks): (f64, &[&[RoutePoint]]),
-    spans: &[OrthogonalSpan],
-    (routing, prefer_channels, hard): (RoutingStyle, bool, Option<SpanWalls<'_>>),
-    control: &mut impl WorkControl,
-) -> Result<Vec<Option<Vec<RoutePoint>>>, LayoutError> {
+        mode,
+    } = *request;
     let mut work = Work::new(control);
     work.check()?;
     if spans.is_empty() {
@@ -196,13 +117,20 @@ fn route_span_batch(
         return Err(LayoutError::InvalidInput("invalid parallel route spacing"));
     }
     router.trails.spacing = parallel_spacing;
-    router.trails.seed(tracks, &mut work)?;
-    let mut soft = hard.map(|walls| SoftClearance {
-        walls,
-        tight: None,
-        edge_sep,
-        routing,
-    });
+    router.trails.seed(trails, &mut work)?;
+    let prefer_channels = !matches!(mode, SpanRouteMode::Visibility);
+    let mut soft = match mode {
+        SpanRouteMode::SoftClearance {
+            obstacles,
+            blockers,
+        } => Some(SoftClearance {
+            walls: (obstacles, blockers),
+            tight: None,
+            edge_sep,
+            routing,
+        }),
+        _ => None,
+    };
     for &span in spans {
         let path = if let Some(soft) = &mut soft {
             soft.route(&mut router, span, bounds, &mut work)?
@@ -618,9 +546,19 @@ impl OrthoRouter {
         else {
             return Ok(None);
         };
-        let Some(start_rays) = self.obstacles.rays(start, bounds, work)? else {
+        let seeds = [
+            (Axis::Horizontal, start),
+            (Axis::Vertical, start),
+            (Axis::Horizontal, end),
+            (Axis::Vertical, end),
+        ];
+        let count = if start == end { 2 } else { 4 };
+        let [Some(h), Some(v), end_h, end_v, ..] =
+            self.obstacles.rays(&seeds[..count], bounds, work)?
+        else {
             return Ok(None);
         };
+        let start_rays = [h, v];
         if start == end {
             let mut path = reserved(2)?;
             path.push(request.start);
@@ -629,9 +567,10 @@ impl OrthoRouter {
             }
             return Ok(Some(path));
         }
-        let Some(end_rays) = self.obstacles.rays(end, bounds, work)? else {
+        let (Some(h), Some(v)) = (end_h, end_v) else {
             return Ok(None);
         };
+        let end_rays = [h, v];
         let goal = search::Goal::new(end, end_rays, request.end_side);
         if !goal.has_terminal_leg()
             || !search::Goal::new(start, start_rays, request.start_side).has_terminal_leg()
@@ -902,10 +841,11 @@ impl OrthoRouter {
         work: &mut Work<'_>,
     ) -> LayoutResult<usize> {
         let pitch = self.trails.spacing;
-        let mut count = 4;
         if pitch == 0.0 || self.trails.is_empty() {
-            return Ok(count);
+            return Ok(4);
         }
+        let mut seeds = [(Axis::Horizontal, anchors[0]); 8];
+        let mut seed_count = 0;
         for (slot, at) in anchors.into_iter().enumerate() {
             for (axis, ray) in [
                 (Axis::Horizontal, rays[2 * slot + 1]),
@@ -919,12 +859,22 @@ impl OrthoRouter {
                         } else {
                             Point { x: offset, ..at }
                         };
-                        if let Some(ray) = self.obstacles.ray(axis, pt, bounds, work)? {
-                            rays[count] = ray;
-                            count += 1;
-                        }
+                        seeds[seed_count] = (axis, pt);
+                        seed_count += 1;
                     }
                 }
+            }
+        }
+        let mut count = 4;
+        if seed_count > 0 {
+            for ray in self
+                .obstacles
+                .rays(&seeds[..seed_count], bounds, work)?
+                .into_iter()
+                .flatten()
+            {
+                rays[count] = ray;
+                count += 1;
             }
         }
         Ok(count)
@@ -980,6 +930,47 @@ impl OrthoRouter {
         Ok(result)
     }
 
+    /// Checks a fixed orthogonal trace in batches. A clearance-only query need
+    /// not find the two obstacles limiting how far each leg could slide.
+    pub(crate) fn orthogonal_path_is_clear(
+        &self,
+        path: &[RoutePoint],
+        frame: Rect,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        let frame = Bounds::new(frame)?;
+        const LEGS: usize = 8;
+        for (index, chunk) in path.get(1..).unwrap_or_default().chunks(LEGS).enumerate() {
+            let mut from = at(path[index * LEGS]);
+            let mut legs = [frame; LEGS];
+            let mut count = 0;
+            for &knot in chunk {
+                let to = at(knot);
+                if from == to {
+                    continue;
+                }
+                if OrthoSegment::from_points(from, to).is_none()
+                    || !frame.contains(from)
+                    || !frame.contains(to)
+                {
+                    return Ok(false);
+                }
+                legs[count] = Bounds::between(from, to);
+                count += 1;
+                from = to;
+            }
+            if count != 0
+                && !self
+                    .obstacles
+                    .orthogonal_legs_are_clear(&legs[..count], work)?
+            {
+                return Ok(false);
+            }
+        }
+        work.finish()?;
+        Ok(true)
+    }
+
     /// Checks a guarded corner or terminal footprint against the scope's obstacle halos.
     pub(crate) fn area_is_clear(
         &self,
@@ -1025,6 +1016,7 @@ fn other_axis(axis: Axis) -> Axis {
     }
 }
 
+#[track_caller]
 fn sort<T>(
     values: &mut [T],
     cmp: impl Fn(&T, &T) -> Ordering,

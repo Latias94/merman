@@ -30,6 +30,54 @@ fn er_streaming_omit_matches_bulk_render_topology() {
 }
 
 #[test]
+fn er_bare_members_resolve_without_rebinding_explicit_entities_or_nested_occurrences() {
+    let source = r#"erDiagram
+subgraph Outer
+  Shared
+  Shared["Explicit entity"]
+  Local
+  subgraph Shared["Nested occurrence"]
+    First
+  end
+end
+subgraph Shared["Later occurrence"]
+  Last
+end
+"#;
+    let control = OperationControl::new();
+    let (model, topology) = parse_omitting_editor_facts(source, true, &control)
+        .unwrap()
+        .unwrap();
+    let topology = topology.unwrap();
+    assert_eq!(
+        model
+            .subgraphs
+            .iter()
+            .map(|group| group.id.as_str())
+            .collect::<Vec<_>>(),
+        ["Shared", "Outer", "Shared"]
+    );
+    let shared = model.entities.get_index_of("Shared").unwrap();
+    let local = model.entities.get_index_of("Local").unwrap();
+    assert!(topology.declared_entities[shared]);
+    assert_eq!(
+        topology.group_members[1],
+        [
+            ErGroupMember::Subgraph(2),
+            ErGroupMember::Entity(shared),
+            ErGroupMember::Entity(local),
+            ErGroupMember::Subgraph(0),
+        ]
+    );
+    let classic = ErSyntax::lex(source, &control)
+        .unwrap()
+        .into_model(&control)
+        .unwrap()
+        .unwrap();
+    assert_eq!(format!("{model:?}"), format!("{classic:?}"));
+}
+
+#[test]
 fn er_streaming_omit_preserves_first_error_with_a_lexical_suffix() {
     let source = format!(
         "erDiagram\r\n]\r\nA {{{}!}}\r\nAFTER\r\n",

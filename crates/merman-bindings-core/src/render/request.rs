@@ -609,9 +609,13 @@ impl RenderOperationConfig {
                 layout.screen_available_width =
                     Some(finite_positive(width, "layout.screen_available_width")?);
             }
-            let capture_shoal_frame = layout_json.capture_shoal_frame == Some(true)
-                || layout_json.previous_shoal_frame.is_some();
-            if (capture_shoal_frame || layout_json.fold_wide_ranks == Some(true))
+            let has_previous_frame = layout_json.previous_shoal_frame.is_some();
+            let capture_shoal_frame = layout_json
+                .capture_shoal_frame
+                .unwrap_or(has_previous_frame);
+            if (has_previous_frame
+                || capture_shoal_frame
+                || layout_json.fold_wide_ranks == Some(true))
                 && (!cfg!(feature = "layout-shoal")
                     || !capability_policy.allows(RenderCapability::LayoutShoal))
             {
@@ -625,13 +629,15 @@ impl RenderOperationConfig {
                 if let Some(fold) = layout_json.fold_wide_ranks {
                     layout = layout.with_fold_wide_ranks(fold);
                 }
-                if capture_shoal_frame {
+                if has_previous_frame || capture_shoal_frame {
                     let previous = layout_json
                         .previous_shoal_frame
                         .as_deref()
                         .map(parse_previous_shoal_frame)
                         .transpose()?;
-                    layout = layout.with_shoal_layout_frame(previous.map(std::sync::Arc::new));
+                    layout = layout
+                        .with_shoal_layout_frame(previous.map(std::sync::Arc::new))
+                        .with_shoal_frame_capture(capture_shoal_frame);
                 }
             }
         }
@@ -974,29 +980,39 @@ fn finite_positive_f32(value: f64, name: &'static str) -> Result<f32, BindingErr
 }
 
 #[cfg(feature = "layout-shoal")]
+const SHOAL_FRAME_ENVELOPE_HEADROOM_BYTES: usize = 4096;
+
+#[cfg(feature = "layout-shoal")]
 fn project_shoal_layout_frame(
     frame: &impl serde::Serialize,
-) -> Result<Option<serde_json::Value>, BindingError> {
-    let mut budget = ShoalFrameJsonBudget(crate::BINDING_OPTIONS_JSON_MAX_BYTES);
-    match serde_json::to_writer(&mut budget, frame) {
-        Ok(()) => serde_json::to_value(frame)
-            .map(Some)
-            .map_err(internal_json_error),
+) -> Result<Option<Box<serde_json::value::RawValue>>, BindingError> {
+    let mut json = ShoalFrameJson(Vec::new());
+    match serde_json::to_writer(&mut json, frame) {
+        Ok(()) => serde_json::value::RawValue::from_string(
+            String::from_utf8(json.0).map_err(|error| BindingError::internal(error.to_string()))?,
+        )
+        .map(Some)
+        .map_err(internal_json_error),
         Err(error) if error.io_error_kind() == Some(std::io::ErrorKind::StorageFull) => Ok(None),
         Err(error) => Err(internal_json_error(error)),
     }
 }
 
 #[cfg(feature = "layout-shoal")]
-struct ShoalFrameJsonBudget(usize);
+struct ShoalFrameJson(Vec<u8>);
 
 #[cfg(feature = "layout-shoal")]
-impl std::io::Write for ShoalFrameJsonBudget {
+impl std::io::Write for ShoalFrameJson {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 = self
-            .0
-            .checked_sub(bytes.len())
-            .ok_or(std::io::ErrorKind::StorageFull)?;
+        const FRAME_LIMIT: usize =
+            crate::BINDING_OPTIONS_JSON_MAX_BYTES - SHOAL_FRAME_ENVELOPE_HEADROOM_BYTES;
+        if bytes.len() > FRAME_LIMIT - self.0.len() {
+            return Err(std::io::ErrorKind::StorageFull.into());
+        }
+        self.0
+            .try_reserve(bytes.len())
+            .map_err(|_| std::io::ErrorKind::OutOfMemory)?;
+        self.0.extend_from_slice(bytes);
         Ok(bytes.len())
     }
 
@@ -1163,34 +1179,40 @@ fn unexpected_render_output(target: &str) -> BindingError {
 mod tests {
     use super::*;
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(all(feature = "layout-shoal", feature = "diagram-flowchart"))]
     #[test]
-    fn shoal_capture_omits_frames_beyond_the_options_byte_limit() {
-        #[derive(serde::Serialize)]
-        struct Frame<'a> {
-            node_id: &'a str,
-        }
+    fn maximum_shoal_frame_replays_with_standard_options() {
+        use crate::{BindingOperationRequest, execute_once};
+        use serde_json::json;
 
-        let mut node_id = String::from("界\"");
-        let overhead = serde_json::to_vec(&Frame { node_id: &node_id })
+        let frame = |id: &str| -> merman::svg::ShoalLayoutFrame {
+            serde_json::from_value(json!({
+                "family": "flowchart",
+                "nodes": {(id): {"parent": null, "rank": 0, "cross_key": 0.0, "direction": "down"}}
+            }))
             .unwrap()
-            .len();
-        node_id.extend(std::iter::repeat_n(
-            'x',
-            crate::BINDING_OPTIONS_JSON_MAX_BYTES - overhead,
-        ));
-        let frame = project_shoal_layout_frame(&Frame { node_id: &node_id })
-            .unwrap()
-            .unwrap();
-        assert_eq!(frame["node_id"].as_str(), Some(node_id.as_str()));
-        drop(frame);
-
-        node_id.push('x');
-        assert!(
-            project_shoal_layout_frame(&Frame { node_id: &node_id })
-                .unwrap()
-                .is_none()
+        };
+        let prefix = "界\"";
+        let overhead = serde_json::to_vec(&frame(prefix)).unwrap().len();
+        let max_frame_bytes =
+            crate::BINDING_OPTIONS_JSON_MAX_BYTES - SHOAL_FRAME_ENVELOPE_HEADROOM_BYTES;
+        let mut id = format!("{prefix}{}", "x".repeat(max_frame_bytes - overhead));
+        let wire = project_shoal_layout_frame(&frame(&id)).unwrap().unwrap();
+        assert_eq!(wire.get().len(), max_frame_bytes);
+        let options = format!(
+            r#"{{"layout":{{"previous_shoal_frame":{},"adaptation":"fit-width","container_width":320,"capture_shoal_frame":false}},"theme":{{"preset":"studio","appearance":"dark","precedence":"source"}}}}"#,
+            wire.get(),
         );
+        let source = b"---\nconfig:\n  layout: shoal\n---\nflowchart TD\nA --> B";
+        let result = execute_once(
+            BindingOperationRequest::new("svg", source).with_options_json(options.as_bytes()),
+        )
+        .unwrap();
+        assert!(result.metadata().layout_adaptation().is_some());
+        assert!(result.metadata().shoal_layout_frame().is_none());
+
+        id.push('x');
+        assert!(project_shoal_layout_frame(&frame(&id)).unwrap().is_none());
     }
 
     #[cfg(feature = "native-fonts")]

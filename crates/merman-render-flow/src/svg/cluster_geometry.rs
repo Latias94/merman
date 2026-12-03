@@ -43,6 +43,17 @@ pub(super) fn cluster_css_size(ctx: &FlowchartRenderCtx<'_>, id: &str) -> Option
     if ctx.diagram_type == "agentflow" {
         return None;
     }
+    if ctx.layout.route_contract.is_canonical_axis()
+        && ctx.swimlane_layout.is_none()
+        && (ctx.native.is_some()
+            || crate::cluster_shell::uses_solved_classic_group_size(
+                false,
+                false,
+                ctx.compatibility.look,
+            ))
+    {
+        return None;
+    }
     let size = terminal.compiled.rectangle_size;
     (size != [None; 2]).then_some(size)
 }

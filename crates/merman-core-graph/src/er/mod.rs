@@ -100,7 +100,7 @@ fn resolve(
         Err(diagnostic) => return Ok(Err(diagnostic)),
     };
     let mut db = ErDb::new();
-    db.topology = (capture_topology && arena.has_subgraphs).then(ErRenderTopology::default);
+    db.topology = (capture_topology && arena.subgraph_count != 0).then(ErRenderTopology::default);
     match db.replay(arena, actions, control, STYLE_REPLAY_LIMIT) {
         Ok(()) => Ok(Ok(db.finish())),
         Err(ErFailure::Syntax(diagnostic)) => Ok(Err(diagnostic)),
@@ -113,6 +113,11 @@ enum Action {
     AddEntity {
         name: String,
         alias: Option<String>,
+        bare: bool,
+    },
+    ResolveBareMember {
+        group: usize,
+        slot: usize,
     },
     AddAttributes {
         entity: String,
@@ -140,6 +145,7 @@ enum Action {
         span: SourceSpan,
     },
     AddSubgraph {
+        ordinal: usize,
         id: String,
         title: String,
         label_type: String,
@@ -166,12 +172,12 @@ struct ErActionRecord {
 #[derive(Debug, Default)]
 struct ErActionArena {
     records: Vec<ErActionRecord>,
-    has_subgraphs: bool,
+    subgraph_count: usize,
 }
 
 impl ErActionArena {
     fn push(&mut self, action: Action) -> ErActionList {
-        self.has_subgraphs |= matches!(action, Action::AddSubgraph { .. });
+        self.subgraph_count += usize::from(matches!(action, Action::AddSubgraph { .. }));
         let index = self.records.len();
         self.records.push(ErActionRecord {
             action: Some(action),
@@ -208,6 +214,7 @@ impl ErActionArena {
 }
 
 struct ErSubgraphCompletion {
+    ordinal: usize,
     id: String,
     title: String,
     label_type: String,
@@ -283,18 +290,26 @@ impl ErDb {
         }
     }
 
-    fn capture_declared_entity(&mut self, name: &str, scope: Option<&mut ErSubgraphCompletion>) {
-        if let Some(topology) = &mut self.topology
-            && let Some(index) = self.entities.get_index_of(name)
-        {
+    fn capture_entity(
+        &mut self,
+        name: &str,
+        scope: Option<&mut ErSubgraphCompletion>,
+        bare: bool,
+    ) -> Option<(usize, usize)> {
+        let topology = self.topology.as_mut()?;
+        let index = self.entities.get_index_of(name)?;
+        if !bare || scope.is_none() {
             if topology.declared_entities.len() <= index {
                 topology.declared_entities.resize(index + 1, false);
             }
             topology.declared_entities[index] = true;
-            if let Some(scope) = scope {
-                scope.source_members.push(ErGroupMember::Entity(index));
-            }
         }
+        if let Some(scope) = scope {
+            let slot = scope.source_members.len();
+            scope.source_members.push(ErGroupMember::Entity(index));
+            return bare.then_some((scope.ordinal, slot));
+        }
+        None
     }
 
     fn add_relationship(&mut self, a: &str, role: &str, b: &str, spec: ErRelSpec) {
@@ -330,6 +345,7 @@ impl ErDb {
         control: &OperationControl,
     ) -> OperationControlResult<String> {
         let ErSubgraphCompletion {
+            ordinal,
             id: raw_id,
             title,
             label_type,
@@ -371,6 +387,7 @@ impl ErDb {
             title: title.trim_matches(is_ecmascript_whitespace).to_string(),
         };
         let index = self.subgraphs.len();
+        debug_assert_eq!(ordinal, index);
         self.subgraphs.push(subgraph);
         self.subgraph_lookup.insert(id.clone(), index);
         if let Some(topology) = &mut self.topology {
@@ -392,6 +409,7 @@ impl ErDb {
             subgraph: None,
         }];
         let mut replayed = 0usize;
+        let mut pending_bare_member = None;
         while let Some(frame) = frames.last_mut() {
             if replayed.is_multiple_of(128) {
                 control.checkpoint()?;
@@ -417,19 +435,25 @@ impl ErDb {
             frame.next = record.next;
             let action = record.action.take().expect("an action is replayed once");
             match action {
-                Action::AddEntity { name, alias } => {
+                Action::AddEntity { name, alias, bare } => {
                     if let Some(subgraph) = &mut frame.subgraph {
                         subgraph.members.push(name.clone());
                     }
                     self.add_entity(&name, alias.as_deref());
-                    self.capture_declared_entity(&name, frame.subgraph.as_mut());
+                    if let Some((group, slot)) =
+                        self.capture_entity(&name, frame.subgraph.as_mut(), bare)
+                    {
+                        record.action = Some(Action::ResolveBareMember { group, slot });
+                        record.next = pending_bare_member.replace(index);
+                    }
                 }
+                Action::ResolveBareMember { .. } => unreachable!("deferred until replay ends"),
                 Action::AddAttributes { entity, attributes } => {
                     if let Some(subgraph) = &mut frame.subgraph {
                         subgraph.members.push(entity.clone());
                     }
                     self.add_attributes(&entity, attributes);
-                    self.capture_declared_entity(&entity, frame.subgraph.as_mut());
+                    let _ = self.capture_entity(&entity, frame.subgraph.as_mut(), false);
                 }
                 Action::AddRelationship { a, role, b, spec } => {
                     if let Some(subgraph) = &mut frame.subgraph {
@@ -468,6 +492,7 @@ impl ErDb {
                     span,
                 } => styles.add_css_styles(self, &entities, &raw, span)?,
                 Action::AddSubgraph {
+                    ordinal,
                     id,
                     title,
                     label_type,
@@ -475,6 +500,7 @@ impl ErDb {
                 } => frames.push(ErReplayFrame {
                     next: body.first,
                     subgraph: Some(ErSubgraphCompletion {
+                        ordinal,
                         id,
                         title,
                         label_type,
@@ -495,6 +521,27 @@ impl ErDb {
                 }
                 Action::SetAccDescr(t) => {
                     self.acc_descr = Some(t);
+                }
+            }
+        }
+        if let Some(topology) = &mut self.topology {
+            let mut resolved = 0usize;
+            while let Some(index) = pending_bare_member {
+                if resolved.is_multiple_of(128) {
+                    control.checkpoint()?;
+                }
+                resolved += 1;
+                let record = &arena.records[index];
+                pending_bare_member = record.next;
+                let Some(Action::ResolveBareMember { group, slot }) = record.action.as_ref() else {
+                    unreachable!("pending membership list only contains bare members");
+                };
+                let member = &mut topology.group_members[*group][*slot];
+                if let ErGroupMember::Entity(entity) = *member
+                    && let Some((name, _)) = self.entities.get_index(entity)
+                    && let Some(&subgraph) = self.subgraph_lookup.get(name)
+                {
+                    *member = ErGroupMember::Subgraph(subgraph);
                 }
             }
         }

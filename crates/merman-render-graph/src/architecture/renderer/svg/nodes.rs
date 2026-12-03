@@ -14,7 +14,7 @@ use super::super::labels::{
 #[cfg(feature = "layout-shoal")]
 use super::ArchitectureCanonicalSvg;
 use super::ArchitectureEmitCheckpoints;
-use super::geometry::{GroupRect, bounds_from_rect, extend_bounds, translate_bounds};
+use super::geometry::{GroupRect, bounds_from_rect, translate_bounds};
 use super::icons::{
     ArchitectureNodeResources, arch_icon_needs_id_scope, write_arch_icon_svg,
     write_arch_icon_svg_with_registry,
@@ -192,12 +192,6 @@ pub(super) fn push_architecture_services_and_junctions<O: SvgOutput>(
                     .map(str::trim)
                     .filter(|title| !title.is_empty())
                 {
-                    let painted = if let ArchitectureViewport::Painted(painted) = viewport {
-                        work_meter.charge_emit_work(title.len())?;
-                        Some(painted)
-                    } else {
-                        None
-                    };
                     let style = &settings.text_style;
                     let size = settings.icon_size_px;
                     let lines = wrap_svg_words_to_lines_controlled(
@@ -208,10 +202,8 @@ pub(super) fn push_architecture_services_and_junctions<O: SvgOutput>(
                         work_meter,
                     )?;
                     write_architecture_centered_text(out, &lines, settings.half_icon, size);
-                    if let Some(painted) = painted
-                        && let Some(bounds) = svg_service_title_bounds(&lines, text_measurer, style)
-                    {
-                        painted.include(
+                    if let Some(bounds) = svg_service_title_bounds(&lines, text_measurer, style) {
+                        viewport.include(
                             translate_bounds(bounds, x + settings.half_icon, y + size),
                             0.0,
                         )?;
@@ -610,7 +602,6 @@ pub(super) fn push_architecture_groups<'a, O: SvgOutput>(
             let x = grp.x;
             let y = grp.y;
             let w = grp.w;
-            let h = grp.h;
             let group_icon_size_px = settings.group_icon_size_px;
             let x1 = x - settings.half_icon;
             let y1 = y - settings.half_icon;
@@ -716,22 +707,7 @@ pub(super) fn push_architecture_groups<'a, O: SvgOutput>(
             };
             if let Some((lines, title_x, title_y, terminal_bounds)) = title_plan {
                 if terminal_bounds.max_x > terminal_bounds.min_x {
-                    match viewport {
-                        ArchitectureViewport::Classic(content) => {
-                            // Preserve Mermaid's compound height while accounting for title width.
-                            extend_bounds(
-                                content,
-                                Bounds {
-                                    min_y: y,
-                                    max_y: y + h,
-                                    ..terminal_bounds
-                                },
-                            );
-                        }
-                        ArchitectureViewport::Painted(viewport) => {
-                            viewport.include(terminal_bounds, 0.0)?;
-                        }
-                    }
+                    viewport.include(terminal_bounds, 0.0)?;
                 }
                 let _ = write!(
                     out,

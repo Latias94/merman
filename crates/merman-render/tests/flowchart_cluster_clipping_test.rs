@@ -371,6 +371,126 @@ fn flowchart_explicit_cluster_size_preserves_provider_frame_and_expands_viewport
     }
 }
 
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_classic_cluster_dimensions_size_the_layout_paint_and_boundary() {
+    use kurbo::{BezPath, ParamCurve};
+
+    let body = "flowchart TB\nsubgraph G[Ready]\nA[An ordinary node]\nend\nG e@--- B[Next]\n";
+    for (dimensions, min_width, min_height) in [
+        ("style G width:380px,height:640px", 380.0, 640.0),
+        (
+            "classDef bounds width:16px,height:16px\nclass G bounds",
+            16.0,
+            16.0,
+        ),
+    ] {
+        let (layout, svg) = render(&format!("{body}{dimensions}\n"), "shoal", false);
+        let group = layout
+            .clusters
+            .iter()
+            .find(|group| group.id == "G")
+            .unwrap();
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let frame = cluster(&document, "G")
+            .children()
+            .find(|node| node.has_tag_name("rect"))
+            .unwrap();
+        for (axis, solution, minimum) in [
+            ("width", group.width, min_width),
+            ("height", group.height, min_height),
+        ] {
+            let painted = number(frame, axis);
+            let css = property(frame, axis)
+                .unwrap()
+                .strip_suffix("px !important")
+                .unwrap()
+                .parse::<f64>()
+                .unwrap();
+            assert!(solution >= minimum);
+            assert!((painted - solution).abs() < 1e-6);
+            assert!((css - solution).abs() < 1e-6);
+            assert_eq!((solution - minimum).abs() < 1e-6, minimum > 16.0);
+        }
+        let measured_start = layout.edges[0].points.first().unwrap();
+        assert!((measured_start.y - group.y - group.height / 2.0).abs() < 1e-6);
+        let edge = document
+            .descendants()
+            .find(|node| node.attribute("data-edge") == Some("true"))
+            .unwrap();
+        let painted_edge = BezPath::from_svg(edge.attribute("d").unwrap()).unwrap();
+        let painted_start = painted_edge.segments().next().unwrap().start();
+        assert!((painted_start.y - number(frame, "y") - number(frame, "height")).abs() < 1e-6);
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_svg_markdown_group_title_emits_the_measured_styled_rows() {
+    let title = "**Oversized control plane** *runtime schedule* with multiple independent recovery workers and telemetry pipelines";
+    let (layout, svg) = render(&source(title), "shoal", false);
+    let group = layout
+        .clusters
+        .iter()
+        .find(|group| group.id == "G")
+        .unwrap();
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let label = cluster(&document, "G")
+        .children()
+        .find(|node| node.attribute("class") == Some("cluster-label"))
+        .unwrap();
+    let rows = label
+        .descendants()
+        .filter(|node| {
+            node.has_tag_name("tspan")
+                && node.attribute("class").is_some_and(|classes| {
+                    classes
+                        .split_ascii_whitespace()
+                        .any(|class| class == "text-outer-tspan")
+                })
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        rows.len() >= 3,
+        "expected wrapped SVG rows: {}",
+        &svg[label.range()]
+    );
+    assert!(group.title_label.width <= 200.0 + 1e-6);
+    assert!(group.title_label.height > 30.0);
+    let node = layout.nodes.iter().find(|node| node.id == "A").unwrap();
+    assert!(group.title_label.y + group.title_label.height / 2.0 < node.y - node.height / 2.0);
+    let mut content = String::new();
+    for row in rows {
+        content.push(' ');
+        for text in row.descendants().filter(roxmltree::Node::is_text) {
+            content.push_str(text.text().unwrap());
+        }
+    }
+    assert_eq!(
+        content.split_whitespace().collect::<Vec<_>>(),
+        title
+            .replace('*', "")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+    );
+    let styled_words = |attribute: &str, value: &str| {
+        label
+            .descendants()
+            .filter(|node| node.attribute(attribute) == Some(value))
+            .filter_map(|node| node.text())
+            .flat_map(str::split_whitespace)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        styled_words("font-weight", "bold"),
+        ["Oversized", "control", "plane"]
+    );
+    assert_eq!(
+        styled_words("font-style", "italic"),
+        ["runtime", "schedule"]
+    );
+}
+
 #[test]
 fn flowchart_svg_cluster_titles_keep_their_existing_frame_path() {
     let title = format!("prefix {} suffix", "W".repeat(36));

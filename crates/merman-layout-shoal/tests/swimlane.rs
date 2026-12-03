@@ -14,12 +14,12 @@ const DIRECTIONS: [Direction; 4] = [
 ];
 
 struct CappedMeter {
-    units: usize,
-    limit: usize,
+    units: u64,
+    limit: u64,
 }
 
 impl WorkControl for CappedMeter {
-    fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+    fn charge(&mut self, units: u64) -> Result<(), WorkError> {
         let total = self
             .units
             .checked_add(units)
@@ -35,7 +35,7 @@ impl WorkControl for CappedMeter {
         Ok(())
     }
 
-    fn try_charge_optional(&mut self, units: usize, headroom: usize) -> Result<bool, WorkError> {
+    fn try_charge_optional(&mut self, units: u64, headroom: u64) -> Result<bool, WorkError> {
         let Some(available) = (self.limit - self.units).checked_sub(headroom) else {
             return Ok(false);
         };
@@ -362,7 +362,7 @@ fn ordinary_nested_groups_keep_their_parents_and_one_stitch_per_crossed_group() 
         for seam in stitches {
             assert_eq!(seam.edge, EdgeId(0));
             on_face(
-                path.points[seam.point],
+                path.points[seam.point as usize],
                 drawing.groups[seam.group.0 as usize].rect,
                 seam.side,
             );
@@ -588,12 +588,7 @@ fn invalid_lane_membership_and_width_policy_report_errors() {
         change(&mut invalid_graph);
         invalid(&invalid_graph);
     }
-    options.width_policy = WidthPolicy::FitWidth {
-        max_width: 0.0,
-        allow_turn: false,
-        turn_breakpoint: 0.0,
-        fold_wide_ranks: false,
-    };
+    options.width_policy = WidthPolicy::FitWidth(merman_layout_shoal::FitWidthOptions::new(0.0));
     assert!(matches!(
         layout(&graph, &options),
         Err(LayoutError::InvalidInput(_))
@@ -612,13 +607,11 @@ fn fit_width_turns_measured_lane_titles_and_keeps_upright_nodes_and_lane_order()
     graph.edges = (0..5).map(|id| edge(NodeId(id), NodeId(id + 1))).collect();
     let mut options = Options::default();
     options.routing = RoutingStyle::Orthogonal;
-    options.global_orthogonal = true;
-    options.width_policy = WidthPolicy::FitWidth {
-        max_width: 400.0,
-        allow_turn: true,
-        turn_breakpoint: 640.0,
-        fold_wide_ranks: true,
-    };
+    options.width_policy = WidthPolicy::FitWidth(
+        merman_layout_shoal::FitWidthOptions::new(400.0)
+            .with_turn_breakpoint(640.0)
+            .with_rank_folding(true),
+    );
     for direction in [Direction::Right, Direction::Left] {
         graph.direction = direction;
         let fitted = layout(&graph, &options).unwrap();
@@ -652,11 +645,11 @@ fn fit_width_turns_measured_lane_titles_and_keeps_upright_nodes_and_lane_order()
 fn lane_errors_leave_scratch_reusable_and_empty_shells_keep_extent() {
     #[derive(Default)]
     struct Meter {
-        units: usize,
-        limit: Option<usize>,
+        units: u64,
+        limit: Option<u64>,
     }
     impl WorkControl for Meter {
-        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, units: u64) -> Result<(), WorkError> {
             self.units += units;
             if self.limit.is_some_and(|cap| self.units > cap) {
                 Err(WorkError::Interrupted)
@@ -788,12 +781,11 @@ fn s43_fit_width_swimlane_turns_within_980px_with_zero_foreign_lane_crossings() 
     let mut options = Options::default();
     options.spacing.node = 50.0;
     options.spacing.rank = 50.0;
-    options.width_policy = WidthPolicy::FitWidth {
-        max_width: 500.0,
-        allow_turn: true,
-        turn_breakpoint: 640.0,
-        fold_wide_ranks: true,
-    };
+    options.width_policy = WidthPolicy::FitWidth(
+        merman_layout_shoal::FitWidthOptions::new(500.0)
+            .with_turn_breakpoint(640.0)
+            .with_rank_folding(true),
+    );
 
     let mut meter = CappedMeter {
         units: 0,
@@ -874,12 +866,11 @@ fn horizontal_swimlane_compacted_depth_fits_without_turning_via_pending_lanes() 
 
     let max_width = (natural_compact.bounds.width + raw.bounds.width) * 0.5;
     let mut fitted = compacted;
-    fitted.width_policy = WidthPolicy::FitWidth {
-        max_width,
-        allow_turn: true,
-        turn_breakpoint: max_width,
-        fold_wide_ranks: true,
-    };
+    fitted.width_policy = WidthPolicy::FitWidth(
+        merman_layout_shoal::FitWidthOptions::new(max_width)
+            .with_turn_breakpoint(max_width)
+            .with_rank_folding(true),
+    );
     let out = layout(&graph, &fitted).unwrap();
     assert_eq!(
         out.direction,
@@ -926,12 +917,9 @@ fn vertical_swimlane_converge_retirement_fits_without_tightening_spacing() {
     // Choose max_width strictly below natural.bounds.width but above the converged normal-spacing width.
     let max_width = (natural.bounds.width - 10.0).max(280.0);
     let mut wide_fit = natural_opts;
-    wide_fit.width_policy = WidthPolicy::FitWidth {
-        max_width,
-        allow_turn: false,
-        turn_breakpoint: 0.0,
-        fold_wide_ranks: true,
-    };
+    wide_fit.width_policy = WidthPolicy::FitWidth(
+        merman_layout_shoal::FitWidthOptions::new(max_width).with_rank_folding(true),
+    );
     let out = layout(&graph, &wide_fit).unwrap();
     assert!(
         natural.bounds.width > max_width,
@@ -1108,12 +1096,11 @@ fn stress_swimlanes_s65b_s71_s96_stay_within_constrained_work_budget() {
         let mut options = Options::default();
         options.spacing.node = 50.0;
         options.spacing.rank = 50.0;
-        options.width_policy = WidthPolicy::FitWidth {
-            max_width,
-            allow_turn: true,
-            turn_breakpoint: 640.0,
-            fold_wide_ranks: true,
-        };
+        options.width_policy = WidthPolicy::FitWidth(
+            merman_layout_shoal::FitWidthOptions::new(max_width)
+                .with_turn_breakpoint(640.0)
+                .with_rank_folding(true),
+        );
         let mut meter = CappedMeter {
             units: 0,
             limit: 125_000,

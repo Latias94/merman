@@ -12,10 +12,13 @@ use merman_render_core::{
     resources::OperationWorkMeter,
     svg_output::SvgOutput,
     text::{
-        TextMeasurer, TextMetrics,
+        TextMeasurer, TextMetrics, WrapMode,
+        inline_html::SvgTextEntityMode,
         literal_label::FlowchartSvgWidthMode,
+        mermaid_markdown_to_wrapped_word_lines,
         svg_label::{
-            write_measured_svg_title, write_svg_text_markdown_from_create_text_source_with_style,
+            write_measured_svg_title, write_svg_markdown_word_lines_with_style,
+            write_svg_text_markdown_from_create_text_source_with_style,
         },
     },
     theme_svg::edge_label_background::{adaptive_text_ink, literal_fill},
@@ -368,6 +371,7 @@ impl<'ctx> FlowchartClusterSvg<'ctx> {
         let overlay = self.struck && pass == FlowchartClusterPass::Label;
         let frame_top = self.frame.origin.y;
         let terminal = shape.terminal;
+        let work_meter = shape.work_meter;
         let _ = write!(out, r#"<g class="{}""#, escape_attr_display(&class_attr));
         if !overlay {
             let _ = write!(
@@ -392,8 +396,8 @@ impl<'ctx> FlowchartClusterSvg<'ctx> {
             frame_top,
             terminal,
             title_paint,
-            overlay,
-        );
+            (overlay, work_meter),
+        )?;
         out.push_str("</g></g>");
         Ok(bounds)
     }
@@ -405,6 +409,7 @@ pub struct FlowchartClusterTitle<'a> {
     pub translation: Vec2,
     pub group_origin: Point,
     pub canonical_group_title: bool,
+    pub uses_shoal_group_markdown: bool,
     pub painted_markdown: Option<TextMetrics>,
     pub markdown_wrap_width: f64,
     pub label_type: &'a str,
@@ -436,13 +441,14 @@ impl FlowchartClusterTitle<'_> {
         frame_top: f64,
         terminal: &FlowchartPreparedCluster,
         (halo, ink): (Option<Color>, Option<&str>),
-        overlay: bool,
-    ) {
+        (overlay, work): (bool, &OperationWorkMeter),
+    ) -> Result<()> {
         let Self {
             layout,
             translation,
             group_origin,
             canonical_group_title,
+            uses_shoal_group_markdown,
             painted_markdown,
             markdown_wrap_width,
             label_type,
@@ -589,6 +595,31 @@ impl FlowchartClusterTitle<'_> {
                             Some(markdown_wrap_width),
                         );
                     }
+                } else if uses_shoal_group_markdown {
+                    let lines = sidecar
+                        .zip(title_owner)
+                        .and_then(|(sidecar, owner)| sidecar.group_title_markdown(owner));
+                    let fallback;
+                    let lines = match lines {
+                        Some(lines) => lines,
+                        None => {
+                            work.charge_emit_work(render_title.len().div_ceil(64).max(1))?;
+                            fallback = mermaid_markdown_to_wrapped_word_lines(
+                                measurer,
+                                render_title,
+                                title_text_style,
+                                Some(markdown_wrap_width),
+                                WrapMode::SvgLike,
+                            );
+                            &fallback
+                        }
+                    };
+                    write_svg_markdown_word_lines_with_style(
+                        out,
+                        lines,
+                        Some(svg_text_style.as_ref()),
+                        SvgTextEntityMode::CreateTextSource,
+                    );
                 } else if canonical_group_title {
                     write_svg_text_markdown_from_create_text_source_with_style(
                         out,
@@ -631,6 +662,7 @@ impl FlowchartClusterTitle<'_> {
                 out.push_str("</switch>");
             }
         }
+        Ok(())
     }
 }
 

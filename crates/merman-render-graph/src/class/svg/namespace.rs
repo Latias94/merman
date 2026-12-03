@@ -1,6 +1,7 @@
 use crate::class::model::{Bounds, LayoutCluster};
 use merman_render_core::text::MERMAID_CREATE_TEXT_DEFAULT_WIDTH_PX;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 
 use super::SvgDiagramId;
 use super::bounds::include_xywh;
@@ -10,6 +11,7 @@ use super::relation_ink::ClassRelationInk;
 use super::{SvgOutput, escape_attr_display, escape_xml_display, fmt};
 use merman_render_core::Result;
 use merman_render_core::html::html_label_overflow_attr;
+use merman_render_core::resources::OperationWorkMeter;
 use merman_render_core::svg_output::timing::RenderTiming;
 
 #[derive(Clone, Copy)]
@@ -30,33 +32,104 @@ pub(super) struct ClassNamespaceClusterGroupContext<'a> {
     pub emit: ClassEmitCheckpoint<'a>,
 }
 
-pub(super) fn class_namespace_ids<'a>(
+#[derive(Default)]
+pub(super) struct ClassDomIdOverrides<'a> {
+    pub(super) namespaces: HashMap<&'a str, String>,
+    pub(super) elements: HashMap<&'a str, String>,
+}
+
+pub(super) fn class_dom_id_overrides<'a>(
     clusters: &'a [LayoutCluster],
-    reserved: impl Iterator<Item = &'a str>,
-) -> HashMap<&'a str, String> {
-    if clusters.is_empty() {
-        return HashMap::new();
+    elements: impl Iterator<Item = &'a str>,
+    accessibility: [Option<&'a str>; 2],
+    work: &OperationWorkMeter,
+) -> Result<ClassDomIdOverrides<'a>> {
+    let mut ids = ClassDomIdOverrides::default();
+    if clusters.is_empty() && accessibility.iter().all(Option::is_none) {
+        return Ok(ids);
     }
-    let reserved = reserved
-        .chain(["drop-shadow", "drop-shadow-small", "gradient"])
-        .collect::<HashSet<_>>();
-    let occupied: HashSet<_> = clusters.iter().map(|cluster| cluster.id.as_str()).collect();
-    let mut ids = HashMap::new();
+    let mut reserved = HashSet::new();
+    for id in elements.chain(["drop-shadow", "drop-shadow-small", "gradient"]) {
+        work.charge_emit_work(1)?;
+        reserved
+            .try_reserve(1)
+            .map_err(class_dom_id_allocation_error)?;
+        reserved.insert(id);
+    }
+    work.charge_emit_work(clusters.len())?;
+    let mut occupied = HashSet::new();
+    occupied
+        .try_reserve(clusters.len())
+        .map_err(class_dom_id_allocation_error)?;
+    occupied.extend(clusters.iter().map(|cluster| cluster.id.as_str()));
+    let mut element_ordinal = 0;
+    for suffix in accessibility.into_iter().flatten() {
+        if reserved.contains(suffix) {
+            let id = next_class_dom_suffix(
+                "class-element-",
+                &mut element_ordinal,
+                &reserved,
+                &occupied,
+                work,
+            )?;
+            ids.elements
+                .try_reserve(1)
+                .map_err(class_dom_id_allocation_error)?;
+            ids.elements.insert(suffix, id);
+        }
+        reserved
+            .try_reserve(1)
+            .map_err(class_dom_id_allocation_error)?;
+        reserved.insert(suffix);
+    }
+
     let mut ordinal = 0;
     for cluster in clusters {
         if reserved.contains(cluster.id.as_str()) {
-            let id = loop {
-                let candidate = format!("class-namespace-{ordinal}");
-                ordinal += 1;
-                if !occupied.contains(candidate.as_str()) && !reserved.contains(candidate.as_str())
-                {
-                    break candidate;
-                }
-            };
-            ids.insert(cluster.id.as_str(), id);
+            let id = next_class_dom_suffix(
+                "class-namespace-",
+                &mut ordinal,
+                &reserved,
+                &occupied,
+                work,
+            )?;
+            ids.namespaces
+                .try_reserve(1)
+                .map_err(class_dom_id_allocation_error)?;
+            ids.namespaces.insert(cluster.id.as_str(), id);
         }
     }
-    ids
+    Ok(ids)
+}
+
+pub(super) fn class_dom_id_allocation_error(
+    _: std::collections::TryReserveError,
+) -> merman_render_core::Error {
+    merman_render_core::Error::InvalidModel {
+        message: "failed to reserve Class SVG IDs".to_string(),
+    }
+}
+
+fn next_class_dom_suffix(
+    prefix: &str,
+    ordinal: &mut usize,
+    reserved: &HashSet<&str>,
+    occupied: &HashSet<&str>,
+    work: &OperationWorkMeter,
+) -> Result<String> {
+    let mut candidate = String::new();
+    candidate
+        .try_reserve_exact(prefix.len() + usize::MAX.ilog10() as usize + 1)
+        .map_err(class_dom_id_allocation_error)?;
+    loop {
+        work.charge_emit_work(1)?;
+        candidate.clear();
+        let _ = write!(candidate, "{prefix}{ordinal}");
+        *ordinal += 1;
+        if !occupied.contains(candidate.as_str()) && !reserved.contains(candidate.as_str()) {
+            return Ok(candidate);
+        }
+    }
 }
 
 pub(super) fn render_class_namespace_cluster_group<'a>(

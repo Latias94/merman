@@ -1,3 +1,5 @@
+#![cfg(feature = "diagram-flowchart")]
+
 use futures::executor::block_on;
 mod common;
 

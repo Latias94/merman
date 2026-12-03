@@ -32,7 +32,7 @@ pub(super) fn automatic_caption(
             ctx.canvas.unwrap_or(native.canvas),
         )
     } else {
-        (native.form.edge_label_bg, ctx.canvas?)
+        (native.edge_label_backing_mode(), ctx.canvas?)
     };
     TransparentCanvasCaption::resolve(mode, canvas, surface, native.caption_theme_surface)
 }
@@ -55,9 +55,11 @@ pub(super) fn applies(ctx: &FlowchartRenderCtx<'_>, services: &FlowchartSvgServi
         let mode = if ctx.swimlane_layout.is_some() {
             super::swimlane::label_backing(ctx).mode()
         } else {
-            native.form.edge_label_bg
+            native.edge_label_backing_mode()
         };
-        return transparent_backing_needs_cutout(mode, ctx.canvas)
+        return mode == EdgeLabelBackground::Transparent
+            || (mode == EdgeLabelBackground::Canvas
+                && ctx.canvas.is_some_and(|canvas| canvas.channels()[3] == 0))
             || automatic_caption(ctx, Color::TRANSPARENT).is_some();
     }
     if ctx.diagram_type == "agentflow" {
@@ -73,12 +75,6 @@ pub(super) fn applies(ctx: &FlowchartRenderCtx<'_>, services: &FlowchartSvgServi
             Paint::LinearGradient(_) => None,
         })
         .is_some_and(|canvas| canvas.channels()[3] == 0)
-}
-
-fn transparent_backing_needs_cutout(mode: EdgeLabelBackground, canvas: Option<Color>) -> bool {
-    mode == EdgeLabelBackground::Transparent
-        || (mode == EdgeLabelBackground::Canvas
-            && canvas.is_some_and(|canvas| canvas.channels()[3] == 0))
 }
 
 pub(super) fn protects_group_titles(ctx: &FlowchartRenderCtx<'_>) -> bool {
@@ -242,7 +238,7 @@ mod tests {
         native.form.edge_label_bg = EdgeLabelBackground::Pill;
         let cuts = |native: &_| {
             let backing = SwimlaneLabelBacking::resolve(Some(native), "", false);
-            transparent_backing_needs_cutout(backing.mode(), None)
+            backing.mode() == EdgeLabelBackground::Transparent
         };
         let border = native.border;
         native.node = Color::TRANSPARENT;

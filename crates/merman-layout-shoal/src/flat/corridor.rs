@@ -9,7 +9,7 @@ use crate::ortho::{OrthoRequest, OrthoRouter};
 use crate::work::{LayoutResult, Work, push, reserved};
 use crate::{
     Axis, EdgeGeometry, EdgeSpec, LayoutError, MarkerMetrics, PORT_INK_GAP, Point, Rect,
-    RoutePoint, Side, Size, WorkError,
+    RoutePoint, Side, Size, Spacing, WorkError,
 };
 use std::ops::ControlFlow;
 
@@ -18,6 +18,10 @@ pub(crate) const NO_CORRIDOR: LayoutError =
 
 pub(super) const PRECISION: LayoutError =
     LayoutError::Precision("extra route exceeds coordinate precision");
+
+pub(super) fn boundary_port_gap(spacing: &Spacing) -> f64 {
+    (spacing.edge * 0.5).max(PORT_INK_GAP)
+}
 
 /// Keep small obstacle sets in a flat slice before engaging the binary-counter BVH forest.
 const OBSTACLE_BATCH: usize = 32;
@@ -625,7 +629,7 @@ impl Obstacles {
         &self,
         id: u32,
         (at, side): (Point, Side),
-        (lead, separate_ports): (MarkerMetrics, bool),
+        (lead, spacing): (MarkerMetrics, Option<&Spacing>),
         blocked: &mut Vec<(f64, f64)>,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
@@ -637,15 +641,17 @@ impl Obstacles {
         let _ = self.boxes.visit_matching(
             |bounds| {
                 let (wall_start, wall_end) = along_side(bounds, side);
-                wall_start < end && wall_end > start
+                wall_start < end && (wall_end > start || spacing.is_some() && wall_end == start)
             },
             |owner, wall, work| {
+                let (wall_start, wall_end) = along_side(wall, side);
                 let same_face = matches!(
                     owner,
-                    Owner::LaneMarker(other, face) if other != id && face == side
-                        && along_side(wall, side).0 == start
+                    Owner::LaneMarker(other, face) if other != id && face.axis() == side.axis()
+                        && if face == side { wall_start == start } else { wall_end == start }
                 );
-                if !(separate_ports && same_face) && skip_for_route(owner, wall, id, pair) {
+                let separate_face = spacing.is_some() && same_face;
+                if !separate_face && (wall_end <= start || skip_for_route(owner, wall, id, pair)) {
                     return Ok(ControlFlow::Continue(()));
                 }
                 let [low, high] = if side.axis() == Axis::Vertical {
@@ -653,8 +659,10 @@ impl Obstacles {
                 } else {
                     wall.y
                 };
-                let half = if separate_ports && same_face {
-                    half + PORT_INK_GAP
+                let half = if let Some(spacing) = spacing.filter(|_| same_face) {
+                    let other_half = (high - low) * 0.5;
+                    half + boundary_port_gap(spacing)
+                        .max(spacing.min_port_pitch - half - other_half)
                 } else {
                     half
                 };
@@ -713,6 +721,7 @@ impl Obstacles {
         edge: u32,
         side: Side,
         ink: Bounds,
+        strict: bool,
         work: &mut Work<'_>,
     ) -> LayoutResult<bool> {
         if !ink.has_area() {
@@ -725,7 +734,7 @@ impl Obstacles {
                 let same_face = matches!(
                     owner,
                     Owner::LaneMarker(id, face)
-                        if id == edge || (face == side && along_side(wall, side).0 == ink_plane)
+                        if id == edge || (!strict && face == side && along_side(wall, side).0 == ink_plane)
                 );
                 if !same_face && intersects_label(wall, ink) {
                     Ok(ControlFlow::Break(()))
@@ -1851,12 +1860,12 @@ mod tests {
         assert!(obstacles.fits(ink, Some(0), &mut work).unwrap());
         assert!(
             !obstacles
-                .clear_lane_marker(1, Side::Right, ink, &mut work)
+                .clear_lane_marker(1, Side::Right, ink, false, &mut work)
                 .unwrap()
         );
         assert!(
             obstacles
-                .clear_lane_marker(0, Side::Right, ink, &mut work)
+                .clear_lane_marker(0, Side::Right, ink, false, &mut work)
                 .unwrap()
         );
         let outside = Bounds::of(rect(40.0, 25.0, 20.0, 4.0));
@@ -2116,12 +2125,12 @@ mod tests {
 
     #[test]
     fn perimeter_fallback_respects_tight_work_budget() {
-        struct Budget(usize);
+        struct Budget(u64);
         impl WorkControl for Budget {
             fn check(&mut self) -> Result<(), WorkError> {
                 Ok(())
             }
-            fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+            fn charge(&mut self, units: u64) -> Result<(), WorkError> {
                 self.0 = self.0.checked_sub(units).ok_or(WorkError::Interrupted)?;
                 Ok(())
             }

@@ -1,15 +1,18 @@
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 use merman_render_core::config::{config_css_number_or_string, config_string, config_string_vec};
 use merman_render_core::svg_css::PreparedCommonCss;
 
 use super::config::{RequirementConfigView, RequirementLayoutSettings};
+use super::theme::RequirementNodeVisual;
 
 /// Operation-local final Requirement CSS and the typography used by layout.
 #[derive(Debug)]
 pub struct RequirementCssBinding {
     pub(crate) common: PreparedCommonCss,
     pub(crate) native: Option<super::RequirementNativeStyle>,
+    pub(super) node_visuals: BTreeMap<usize, RequirementNodeVisual>,
     pub layout: RequirementLayoutSettings,
     pub(crate) border_colors: Vec<String>,
     pub(crate) background_colors: Vec<String>,
@@ -34,6 +37,13 @@ pub struct RequirementCssBinding {
 }
 
 impl RequirementCssBinding {
+    #[cfg(feature = "layout-shoal")]
+    pub fn native_card_stroke_outset(&self, source_ordinal: usize) -> f64 {
+        self.node_visuals
+            .get(&source_ordinal)
+            .map_or(0.0, |visual| visual.native_stroke_outset)
+    }
+
     fn node_text_color_source(config: &Value) -> Option<&str> {
         config
             .pointer("/themeVariables/nodeTextColor")
@@ -88,6 +98,7 @@ impl RequirementCssBinding {
         Self {
             common,
             native: None,
+            node_visuals: BTreeMap::new(),
             layout,
             border_colors,
             background_colors,

@@ -1,14 +1,14 @@
 use super::*;
 use crate::{NoopWorkControl, WorkControl};
 
-struct Budget(usize);
+struct Budget(u64);
 
 impl WorkControl for Budget {
     fn check(&mut self) -> Result<(), WorkError> {
         Ok(())
     }
 
-    fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+    fn charge(&mut self, units: u64) -> Result<(), WorkError> {
         self.0 = self.0.checked_sub(units).ok_or(WorkError::Interrupted)?;
         Ok(())
     }
@@ -99,7 +99,7 @@ fn disjoint_bundles_with_long_aligned_shafts_nest_within_the_work_budget() {
                 add_leg((&mut wires, &mut legs), face, from, from + 16.0, 1.0e6);
             }
         }
-        let mut budget = Budget(BUNDLES * 1_200);
+        let mut budget = Budget(BUNDLES as u64 * 1_200);
         let mut work = Work::new(&mut budget);
         let mut walls = RouteWalls::new(&[], &wires, None, &mut work).unwrap();
         coordinate(
@@ -139,7 +139,7 @@ fn dense_staggered_bundle_nests_with_near_linear_work() {
                 10_000.0 + offset * 2.0,
             );
         }
-        let mut budget = Budget(LIMIT);
+        let mut budget = Budget(LIMIT as u64);
         let mut work = Work::new(&mut budget);
         let mut walls = RouteWalls::new(&[], &wires, None, &mut work).unwrap();
         coordinate(

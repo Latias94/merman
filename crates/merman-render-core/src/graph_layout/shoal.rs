@@ -38,7 +38,6 @@ pub struct Constraints<'a> {
     pub lane_order: &'a [u32],
     pub lane_boundaries: &'a [u32],
     pub capture_ranks: bool,
-    pub allow_turn: bool,
     pub flush_top_left_titles: bool,
 }
 
@@ -231,7 +230,6 @@ impl Placement<'_> {
     pub fn options_for(&self, measured: &MeasuredGraph) -> shoal::Options {
         let mut options = shoal::Options::default();
         options.routing = measured.routing;
-        options.global_orthogonal = measured.routing == shoal::RoutingStyle::Orthogonal;
         (
             options.spacing.node,
             options.spacing.rank,
@@ -295,9 +293,11 @@ pub fn project_output(
         measured.groups.iter().zip(solved.groups).enumerate(),
         work,
         |(index, (group, geometry))| {
+            let inset = geometry.effective_padding;
             Ok(SolvedGroup {
                 parent: geometry.parent.map(|id| id.0),
                 rect: geometry.rect,
+                padding: kurbo::Insets::new(inset.left, inset.top, inset.right, inset.bottom),
                 title: placed_label(group.title, geometry.title_center, "group title", index)?,
                 title_struck: geometry.title_struck,
                 direction: geometry.effective_direction,

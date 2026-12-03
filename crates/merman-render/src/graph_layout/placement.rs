@@ -13,26 +13,17 @@ pub(crate) mod layered;
 
 use super::ir::{Direction, MeasuredGraph, Point, Size, SolvedGraph};
 use super::shoal_bridge::{NodeHint, OrderHint};
-#[cfg(any(
-    feature = "diagram-architecture",
-    feature = "diagram-c4",
-    feature = "diagram-state"
-))]
+#[cfg(any(feature = "diagram-architecture", feature = "diagram-c4"))]
 use crate::layout_frame::GraphPlacement;
 use crate::layout_frame::{FrameDirection, ShoalFrameNode, ShoalFrameNodes};
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::{Error, LayoutExecution, Result, ShoalLayoutFrame};
-#[cfg(any(
-    feature = "diagram-architecture",
-    feature = "diagram-c4",
-    feature = "diagram-state"
-))]
+#[cfg(any(feature = "diagram-architecture", feature = "diagram-c4"))]
 use crate::{LayoutAdaptation, LayoutAdaptationObservation};
 use rustc_hash::FxHashMap;
 #[cfg(any(
     feature = "diagram-architecture",
     feature = "diagram-c4",
-    feature = "diagram-state",
     all(test, feature = "diagram-flowchart")
 ))]
 use std::sync::Arc;
@@ -45,11 +36,7 @@ fn previous_frame<'a>(execution: &'a LayoutExecution<'_>) -> Option<&'a ShoalLay
         .filter(|frame| frame.family == family && !frame.nodes.is_empty())
 }
 
-#[cfg(any(
-    feature = "diagram-architecture",
-    feature = "diagram-c4",
-    feature = "diagram-state"
-))]
+#[cfg(any(feature = "diagram-architecture", feature = "diagram-c4"))]
 pub(crate) fn previous_order_hints<'id>(
     graph: &MeasuredGraph,
     nodes: impl ExactSizeIterator<Item = &'id str> + Clone,
@@ -68,11 +55,7 @@ pub(crate) fn previous_order_hints<'id>(
     hints(graph, nodes, groups, previous, None, work)
 }
 
-#[cfg(any(
-    feature = "diagram-architecture",
-    feature = "diagram-c4",
-    feature = "diagram-state"
-))]
+#[cfg(any(feature = "diagram-architecture", feature = "diagram-c4"))]
 pub(crate) fn placement_for_solved<'id>(
     graph: &MeasuredGraph,
     solved: &SolvedGraph,

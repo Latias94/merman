@@ -1,16 +1,22 @@
 mod common;
 
+#[cfg(all(feature = "layout-elk", feature = "layout-cytoscape"))]
 use common::legacy_init_theme_compat_config;
+#[cfg(all(feature = "layout-elk", feature = "layout-cytoscape"))]
 use merman_core::{MermaidEngine, ParseOptions};
+#[cfg(all(feature = "layout-elk", feature = "layout-cytoscape"))]
 use merman_fixture_render_context::RenderContextCatalog;
+#[cfg(all(feature = "layout-elk", feature = "layout-cytoscape"))]
 use merman_model::time::CivilDate;
-use merman_render::LayoutOptions;
-use merman_render::family;
+#[cfg(all(feature = "layout-elk", feature = "layout-cytoscape"))]
+use merman_render::{LayoutOptions, family};
 use regex::Regex;
 use serde_json::Value as JsonValue;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(all(feature = "layout-elk", feature = "layout-cytoscape"))]
+use std::{fs, path::PathBuf};
 
+#[cfg(all(feature = "layout-elk", feature = "layout-cytoscape"))]
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
@@ -22,6 +28,7 @@ fn round_f64(v: f64, decimals: u32) -> f64 {
     (v * p).round() / p
 }
 
+#[cfg(all(feature = "layout-elk", feature = "layout-cytoscape"))]
 fn round_json_numbers(v: &mut JsonValue, decimals: u32) {
     match v {
         JsonValue::Number(n) => {
@@ -214,6 +221,7 @@ fn is_parser_only_fixture(path: &Path) -> bool {
         .is_some()
 }
 
+#[cfg(all(feature = "layout-elk", feature = "layout-cytoscape"))]
 fn collect_mmd_files(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];

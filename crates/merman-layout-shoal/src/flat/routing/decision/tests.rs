@@ -96,12 +96,12 @@ fn decision_topology(drawing: &Drawing) -> (Component, Expanded, Graph) {
 
 #[test]
 fn many_accepted_diamonds_reuse_the_component_obstacle_index() {
-    struct Budget(usize);
+    struct Budget(u64);
     impl WorkControl for Budget {
         fn check(&mut self) -> Result<(), WorkError> {
             Ok(())
         }
-        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, units: u64) -> Result<(), WorkError> {
             self.0 = self.0.checked_sub(units).ok_or(WorkError::Interrupted)?;
             Ok(())
         }

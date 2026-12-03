@@ -16,6 +16,7 @@ pub(in crate::svg::render::node) fn render_triangle_extract(
     details: &mut crate::svg::types::FlowchartRenderDetails,
 ) {
     let (label_height, triangle) = prepare_triangle_extract_geometry(ctx, common, label);
+    let w = triangle.width;
     let h = triangle.height;
     let path_data = path_from_points(&triangle.points);
     if common.look_is_hand_drawn() {
@@ -34,7 +35,7 @@ pub(in crate::svg::render::node) fn render_triangle_extract(
             let _ = write!(
                 out,
                 r#"<g transform="translate({},{})" class="outer-path" style="{}">"#,
-                util::fmt(-h / 2.0),
+                util::fmt(-w / 2.0),
                 util::fmt(h / 2.0),
                 escape_attr(helpers::hand_drawn_group_style(common)),
             );
@@ -47,7 +48,7 @@ pub(in crate::svg::render::node) fn render_triangle_extract(
                 out,
                 r#"<path d="{}" class="outer-path" transform="translate({}, {})" style="{}"/>"#,
                 escape_attr(&path_data),
-                util::fmt(-h / 2.0),
+                util::fmt(-w / 2.0),
                 util::fmt(h / 2.0),
                 escape_attr(common.style),
             );
@@ -69,7 +70,7 @@ pub(in crate::svg::render::node) fn render_triangle_extract(
         let _ = write!(
             out,
             r#"<g transform="translate({},{})" class="outer-path"{}>"#,
-            util::fmt(-h / 2.0),
+            util::fmt(-w / 2.0),
             util::fmt(h / 2.0),
             styles.group_attr(),
         );
@@ -80,7 +81,7 @@ pub(in crate::svg::render::node) fn render_triangle_extract(
             out,
             r#"<path d="{}" class="outer-path" transform="translate({}, {})" style="{}"/>"#,
             escape_attr(&path_data),
-            util::fmt(-h / 2.0),
+            util::fmt(-w / 2.0),
             util::fmt(h / 2.0),
             escape_attr(common.style),
         );
@@ -122,15 +123,21 @@ fn prepare_triangle_extract_geometry(
         common.node_styles,
     );
 
-    (
-        metrics.height,
+    let triangle = if common.canonical_axis {
+        TriangleGeometry::from_dimensions(
+            common.layout_node.width,
+            common.layout_node.height,
+            false,
+        )
+    } else {
         TriangleGeometry::new(
             (metrics.width, metrics.height).into(),
             ctx.node_padding,
             common.look_is_neo(),
             false,
-        ),
-    )
+        )
+    };
+    (metrics.height, triangle)
 }
 
 pub(super) fn advance_triangle_extract_rough_geometry(

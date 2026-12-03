@@ -100,6 +100,7 @@ struct WasmSizeBudgets {
     updated: String,
     compression_source: String,
     notes: String,
+    #[serde(deserialize_with = "deserialize_artifact_budgets")]
     artifact_profiles: BTreeMap<String, WasmArtifactBudget>,
 }
 
@@ -111,6 +112,39 @@ struct WasmArtifactBudget {
     max_stripped_bytes: u64,
     max_gzip_bytes: u64,
     max_brotli_bytes: u64,
+}
+
+#[cfg(any(feature = "wasm-host", test))]
+fn deserialize_artifact_budgets<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, WasmArtifactBudget>, D::Error> {
+    use serde::de::{Error, MapAccess, Visitor};
+    use std::fmt;
+
+    struct ArtifactBudgetsVisitor;
+
+    impl<'de> Visitor<'de> for ArtifactBudgetsVisitor {
+        type Value = BTreeMap<String, WasmArtifactBudget>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a map of unique artifact profile IDs to size budgets")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+            let mut budgets = BTreeMap::new();
+            while let Some(id) = map.next_key::<String>()? {
+                if budgets.contains_key(&id) {
+                    return Err(M::Error::custom(format!(
+                        "duplicate artifact profile `{id}`"
+                    )));
+                }
+                budgets.insert(id, map.next_value()?);
+            }
+            Ok(budgets)
+        }
+    }
+
+    deserializer.deserialize_map(ArtifactBudgetsVisitor)
 }
 
 #[derive(Debug, Deserialize)]
@@ -1046,6 +1080,7 @@ mod tests {
                 "layout-cytoscape",
                 "layout-dagre",
                 "layout-elk",
+                "layout-shoal",
                 "svg"
             ]
         );
@@ -1305,6 +1340,32 @@ mod tests {
             artifacts(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn budget_file_rejects_duplicate_profile_and_top_level_keys() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("budgets.json");
+        let metadata = r#""schema_version":2,"updated":"2026-12-01","compression_source":"stripped","notes":"test""#;
+        let limits = r#"{"max_raw_bytes":50,"max_stripped_bytes":40,"max_gzip_bytes":30,"max_brotli_bytes":20}"#;
+        for (json, diagnostic) in [
+            (
+                format!(
+                    r#"{{{metadata},"artifact_profiles":{{"typst-wasm":{limits},"typst-\u0077asm":{limits}}}}}"#
+                ),
+                "duplicate artifact profile `typst-wasm`",
+            ),
+            (
+                format!(
+                    r#"{{{metadata},"schema_version":2,"artifact_profiles":{{"typst-wasm":{limits}}}}}"#
+                ),
+                "duplicate field `schema_version`",
+            ),
+        ] {
+            fs::write(&path, json).unwrap();
+            let error = load_budget_file(&path, artifacts()).unwrap_err();
+            assert!(error.to_string().contains(diagnostic), "{error}");
+        }
     }
 
     #[test]

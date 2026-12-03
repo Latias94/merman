@@ -278,13 +278,12 @@ fn parallel_spans_can_take_a_separate_track_without_static_walls() {
         start: (RoutePoint::new(0.0, y, Axis::Horizontal), Side::Right),
         end: (RoutePoint::new(80.0, y, Axis::Horizontal), Side::Left),
     });
-    let routes = route_separated_spans(
-        &[],
-        Some(rect(-20.0, -20.0, 120.0, 40.0)),
-        4.0,
-        (8.0, &[]),
-        &spans,
-        RoutingStyle::Orthogonal,
+    let routes = route_spans(
+        &SpanRouteRequest {
+            bounds: Some(rect(-20.0, -20.0, 120.0, 40.0)),
+            parallel_spacing: 8.0,
+            ..SpanRouteRequest::new(&[], &spans, 4.0)
+        },
         &mut NoopWorkControl,
     )
     .unwrap();
@@ -303,13 +302,13 @@ fn parallel_spans_can_take_a_separate_track_without_static_walls() {
     );
     let resume = |tracks| {
         let mut control = CheckLimit::default();
-        let resumed = route_separated_spans(
-            &[],
-            Some(rect(-20.0, -20.0, 120.0, 40.0)),
-            4.0,
-            (8.0, tracks),
-            &spans[1..],
-            RoutingStyle::Orthogonal,
+        let resumed = route_spans(
+            &SpanRouteRequest {
+                bounds: Some(rect(-20.0, -20.0, 120.0, 40.0)),
+                parallel_spacing: 8.0,
+                trails: tracks,
+                ..SpanRouteRequest::new(&[], &spans[1..], 4.0)
+            },
             &mut control,
         )
         .unwrap();
@@ -337,16 +336,16 @@ fn initial_parallel_tracks_have_order_independent_geometry_and_bounded_work() {
             .collect();
         let route = |tracks: Vec<&[RoutePoint]>| {
             let mut control = CheckLimit {
-                budget: Some(count * (3 * (count.ilog2() as usize + 1) + 8) + 16_384),
+                budget: Some(count as u64 * (3 * (u64::from(count.ilog2()) + 1) + 8) + 16_384),
                 ..Default::default()
             };
-            let result = route_separated_spans(
-                &[],
-                Some(rect(-20.0, -20.0, 120.0, 40.0)),
-                4.0,
-                (8.0, &tracks),
-                &[span],
-                RoutingStyle::Orthogonal,
+            let result = route_spans(
+                &SpanRouteRequest {
+                    bounds: Some(rect(-20.0, -20.0, 120.0, 40.0)),
+                    parallel_spacing: 8.0,
+                    trails: &tracks,
+                    ..SpanRouteRequest::new(&[], &[span], 4.0)
+                },
                 &mut control,
             )
             .unwrap();
@@ -451,8 +450,11 @@ fn search_cannot_avoid_crossing_cost_with_an_immediate_backtrack() {
     let bounds = Bounds::new(rect(-1.0, -100.0, 102.0, 200.0)).unwrap();
     let req = request((0.0, 0.0), (100.0, 0.0));
     let anchors = [at(req.start), at(req.end)];
-    let [start_rays, end_rays] =
-        anchors.map(|anchor| obstacles.rays(anchor, bounds, &mut work).unwrap().unwrap());
+    let seeds = anchors.map(|anchor| [(Axis::Horizontal, anchor), (Axis::Vertical, anchor)]);
+    let [a, b, c, d, ..] = obstacles
+        .rays(seeds.as_flattened(), bounds, &mut work)
+        .unwrap();
+    let [start_rays, end_rays] = [[a.unwrap(), b.unwrap()], [c.unwrap(), d.unwrap()]];
     let mut rays = [start_rays[0], start_rays[1], end_rays[0], end_rays[1]];
     let spur = [
         OrthoSegment::between(point(50.0, 1.0), point(51.0, 1.0)).unwrap(),
@@ -532,8 +534,8 @@ fn channel_projects_obstacles_along_the_whole_run() {
 struct CheckLimit {
     checks: usize,
     limit: Option<usize>,
-    units: usize,
-    budget: Option<usize>,
+    units: u64,
+    budget: Option<u64>,
 }
 
 impl WorkControl for CheckLimit {
@@ -545,7 +547,7 @@ impl WorkControl for CheckLimit {
         Ok(())
     }
 
-    fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+    fn charge(&mut self, units: u64) -> Result<(), WorkError> {
         if self
             .budget
             .is_some_and(|budget| units > budget - self.units)
@@ -643,7 +645,13 @@ fn measured_batch_keeps_holes_and_accounts_for_earlier_spans() {
         ..clear
     };
     let route = |control: &mut CheckLimit| {
-        route_orthogonal_spans(&walls, Some(bounds), 4.0, &[clear, blocked, clear], control)
+        route_spans(
+            &SpanRouteRequest {
+                bounds: Some(bounds),
+                ..SpanRouteRequest::new(&walls, &[clear, blocked, clear], 4.0)
+            },
+            control,
+        )
     };
     let mut observed = CheckLimit::default();
     let paths = route(&mut observed).unwrap();
@@ -702,13 +710,12 @@ fn shared_wall_grid_routes_a_batch_with_bounded_work() {
         })
         .collect();
     let mut meter = CheckLimit::default();
-    let paths = route_separated_spans(
-        &walls,
-        requests[0].bounds,
-        4.0,
-        (10.0, &[]),
-        &spans,
-        RoutingStyle::Orthogonal,
+    let paths = route_spans(
+        &SpanRouteRequest {
+            bounds: requests[0].bounds,
+            parallel_spacing: 10.0,
+            ..SpanRouteRequest::new(&walls, &spans, 4.0)
+        },
         &mut meter,
     )
     .unwrap();
@@ -728,12 +735,12 @@ fn fixed_polyline_spans_take_a_clear_diagonal_and_keep_blocked_detours() {
         end: (end, Side::Left),
     };
     let route = |wall| {
-        route_fixed_spans(
-            &[wall],
-            Some(bounds),
-            4.0,
-            &[span],
-            RoutingStyle::Polyline,
+        route_spans(
+            &SpanRouteRequest {
+                bounds: Some(bounds),
+                routing: RoutingStyle::Polyline,
+                ..SpanRouteRequest::new(&[wall], &[span], 4.0)
+            },
             &mut NoopWorkControl,
         )
         .unwrap()
@@ -767,12 +774,11 @@ fn finite_obstacles_with_collapsed_extents_or_overflowing_halos_report_precision
         end: (point(x + 4.0, 8.0), Side::Left),
     }];
     let route = |wall, gap| {
-        route_fixed_spans(
-            &[wall],
-            None,
-            gap,
-            &spans,
-            RoutingStyle::Polyline,
+        route_spans(
+            &SpanRouteRequest {
+                routing: RoutingStyle::Polyline,
+                ..SpanRouteRequest::new(&[wall], &spans, gap)
+            },
             &mut NoopWorkControl,
         )
     };
@@ -805,12 +811,11 @@ fn polyline_shortcuts_distinguish_collapsed_crossings_from_exact_tangency() {
             },
         ] {
             let route = |wall| {
-                route_fixed_spans(
-                    &[wall],
-                    None,
-                    0.0,
-                    &[span],
-                    RoutingStyle::Polyline,
+                route_spans(
+                    &SpanRouteRequest {
+                        routing: RoutingStyle::Polyline,
+                        ..SpanRouteRequest::new(&[wall], &[span], 0.0)
+                    },
                     &mut NoopWorkControl,
                 )
                 .unwrap()
@@ -887,13 +892,12 @@ fn grid_channels_fall_back_to_a_face_when_the_gap_has_no_centerline_seed() {
         start: (start, Side::Right),
         end: (end, Side::Left),
     };
-    let paths = route_grid_spans_with_blockers(
-        (&walls, &[]),
-        bounds,
-        4.0,
-        (0.0, &[]),
-        &[span],
-        RoutingStyle::Orthogonal,
+    let paths = route_spans(
+        &SpanRouteRequest {
+            bounds,
+            mode: SpanRouteMode::Grid,
+            ..SpanRouteRequest::new(&walls, &[span], 4.0)
+        },
         &mut NoopWorkControl,
     )
     .unwrap();

@@ -50,6 +50,8 @@ const TYPST_SUPPLEMENTAL_CAPABILITIES: &[CapabilityKey] = &[
     CapabilityKey::LayoutDagre,
     #[cfg(feature = "layout-elk")]
     CapabilityKey::LayoutElk,
+    #[cfg(feature = "layout-shoal")]
+    CapabilityKey::LayoutShoal,
 ];
 static ARTIFACT_CONTRACT: ValidatedArtifactContract =
     ArtifactContractSpec::new(TargetKey::Typst, BindingTransportKey::Typst)
@@ -81,7 +83,8 @@ include!("generated/typst_plugin_abi.rs");
     any(
         feature = "layout-cytoscape",
         feature = "layout-dagre",
-        feature = "layout-elk"
+        feature = "layout-elk",
+        feature = "layout-shoal"
     ),
     not(feature = "svg")
 ))]
@@ -119,12 +122,8 @@ fn typst_capabilities_json() -> Vec<u8> {
 
 pub fn render_svg_json(source: &[u8], options_json: &[u8]) -> Vec<u8> {
     match execute_typst_once(OperationKey::Svg, source, options_json) {
-        Ok((svg, theme_outcome)) => match std::str::from_utf8(&svg) {
-            Ok(svg) => typst_success_payload(
-                RENDER_OPERATION,
-                json!({ "svg": svg }),
-                theme_outcome.map(|outcome| json!({ "theme_outcome": outcome })),
-            ),
+        Ok((svg, metadata)) => match std::str::from_utf8(&svg) {
+            Ok(svg) => typst_success_payload(RENDER_OPERATION, json!({ "svg": svg }), metadata),
             Err(error) => typst_internal_error_payload(
                 RENDER_OPERATION,
                 format!("render_svg returned non-UTF-8 SVG: {error}"),
@@ -299,7 +298,20 @@ fn execute_typst_once(
             apply_typst_options_policy,
         )?;
         let (_, _, data, metadata) = result.into_parts();
-        return Ok((data, metadata.theme_outcome().cloned()));
+        let mut projected = serde_json::Map::new();
+        if let Some(outcome) = metadata.theme_outcome() {
+            projected.insert("theme_outcome".into(), outcome.clone());
+        }
+        if let Some(adaptation) = metadata.layout_adaptation() {
+            projected.insert("layout_adaptation".into(), json!(adaptation));
+        }
+        if let Some(frame) = metadata.shoal_layout_frame() {
+            projected.insert("shoal_layout_frame".into(), frame.clone());
+        }
+        return Ok((
+            data,
+            (!projected.is_empty()).then_some(Value::Object(projected)),
+        ));
     }
     typst_artifact_contract().execute_once_with_resource_ceiling(
         request,

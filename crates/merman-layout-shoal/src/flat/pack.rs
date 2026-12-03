@@ -1,11 +1,12 @@
 //! Translate complete components together, including middle/terminal labels and fixed-side detours.
 
+use super::route_scene::marker_footprints;
 use super::*;
 use crate::geom::Bounds;
 use crate::work::reserved;
 use crate::{
-    EdgeGeometry, Endpoint, LayoutOutput, LayoutStats, PackingPolicy, Point, Rect, Side,
-    WidthPolicy,
+    ComponentPacking, EdgeGeometry, Endpoint, LayoutOutput, LayoutStats, PackingPolicy, Point,
+    Rect, ShapeContourHint, Side, WidthPolicy,
 };
 use std::collections::VecDeque;
 
@@ -185,11 +186,11 @@ impl Tile {
         drawing.transform(graph.direction, Point::default(), Point::default());
         let bounds = drawing.bounds(
             graph,
-            matches!(width_policy, WidthPolicy::FitWidth { .. }),
+            matches!(width_policy, WidthPolicy::FitWidth(_)),
             work,
         )?;
         let mut x_outsets = [0.0_f64; 2];
-        if matches!(width_policy, WidthPolicy::FitWidth { .. })
+        if matches!(width_policy, WidthPolicy::FitWidth(_))
             && !graph.fit_width_node_outsets.is_empty()
         {
             for (&id, rect) in ids.iter().zip(&drawing.nodes) {
@@ -489,9 +490,11 @@ pub(super) fn assemble(
 ) -> LayoutResult<LayoutOutput> {
     let gap = options.spacing.component;
     let horizontal = matches!(graph.direction, Direction::Left | Direction::Right);
-    let (positions, bounds) = match options.packing {
-        PackingPolicy::Strip => shelves(&tiles, gap, f64::INFINITY, horizontal, false, work)?,
-        PackingPolicy::FitWidth { max_width } => {
+    let (positions, bounds) = match options.component_packing() {
+        ComponentPacking::Standard(PackingPolicy::Strip) => {
+            shelves(&tiles, gap, f64::INFINITY, horizontal, false, work)?
+        }
+        ComponentPacking::FitWidth { max_width } => {
             let fit_paint = !graph.fit_width_node_outsets.is_empty();
             let rows = shelves(&tiles, gap, max_width, false, fit_paint, work)?;
             if tiles.len() >= 3
@@ -514,14 +517,14 @@ pub(super) fn assemble(
                 rows
             }
         }
-        PackingPolicy::AspectTargeted { target_ratio } => {
+        ComponentPacking::Standard(PackingPolicy::AspectTargeted { target_ratio }) => {
             let (area, widest) = aspect_measure(&tiles, gap, horizontal, work)?;
             let root = target_ratio.sqrt();
             let limit = (area.sqrt() * root).max(widest);
             let physical = if horizontal { root.recip() } else { root };
             aspect_shelves(&tiles, gap, limit, horizontal, physical, work)?
         }
-        PackingPolicy::BalancedAspect { target_ratio } => {
+        ComponentPacking::BalancedAspect { target_ratio } => {
             balanced_skyline(&tiles, gap, target_ratio, horizontal, work)?
         }
     };
@@ -535,12 +538,21 @@ pub(super) fn assemble(
     };
     work.charge(graph.edges.len())?;
     let mut edges = filled(graph.edges.len(), None)?;
+    let packed = tiles.len() > 1;
+    let check_overhang = packed && gap > 0.0;
+    let mut ink_overhang = 0.0_f64;
     for (mut tile, at) in tiles.into_iter().zip(positions) {
         let origin = Point {
             x: tile.bounds.x,
             y: tile.bounds.y,
         };
         tile.drawing.transform(Direction::Down, origin, at);
+        let overhang = |ink: Bounds| {
+            (at.x - ink.x[0])
+                .max(ink.x[1] - (at.x + tile.bounds.width))
+                .max(at.y - ink.y[0])
+                .max(ink.y[1] - (at.y + tile.bounds.height))
+        };
         for (&id, rank) in tile.ids.iter().zip(tile.ranks) {
             work.visit(1)?;
             node_ranks[id as usize] = rank;
@@ -551,13 +563,42 @@ pub(super) fn assemble(
             {
                 return Err(PRECISION);
             }
+            if check_overhang
+                && let contour @ ShapeContourHint::OffsetDiamond { .. } =
+                    graph.nodes[id as usize].contour
+            {
+                let (ink, _) = node_envelope(r, contour, Direction::Down);
+                ink_overhang = ink_overhang.max(overhang(ink));
+            }
             nodes[id as usize] = r;
         }
         for (id, e) in tile.drawing.edges {
             work.visit(e.points.len())?;
+            if check_overhang {
+                let spec = &graph.edges[id as usize];
+                let (Endpoint::Node(source), Endpoint::Node(target)) = (spec.source, spec.target)
+                else {
+                    return Err(LayoutError::Unsupported("subgraphs"));
+                };
+                let ends = [source.0 as usize, target.0 as usize];
+                let markers = marker_footprints(&e, spec, Direction::Down, |end| {
+                    let node = ends[end];
+                    (nodes[node], &graph.nodes[node])
+                });
+                for mark in markers.into_iter().flatten() {
+                    ink_overhang = ink_overhang.max(overhang(mark));
+                }
+            }
             edges[id as usize] = Some(e);
         }
     }
+    // Labels are inside the packed tile, but node contours and marker ink can overhang it.
+    let tile_clearance = if packed {
+        let roundoff = 16.0 * f64::EPSILON * bounds.width.max(bounds.height).max(1.0);
+        0.49 * (gap - ink_overhang - roundoff).max(0.0)
+    } else {
+        f64::INFINITY
+    };
     work.charge(edges.len())?;
     let mut routes = reserved(edges.len())?;
     for (pending, spec) in edges.into_iter().zip(&graph.edges) {
@@ -567,17 +608,20 @@ pub(super) fn assemble(
             return Err(LayoutError::Unsupported("subgraphs"));
         };
         snap_to_faces(&mut route, nodes[from.0 as usize], nodes[to.0 as usize])?;
+        route.corridor_clearance = route.corridor_clearance.min(tile_clearance);
         routes.push(route);
     }
     Ok(LayoutOutput {
-        nodes,
-        node_ranks,
-        groups: Vec::new(),
-        edges: routes,
-        truncated_routes: Vec::new(),
-        border_stitches: Vec::new(),
-        direction: graph.direction,
-        bounds,
+        geometry: crate::LayoutGeometry {
+            nodes,
+            node_ranks,
+            groups: Vec::new(),
+            edges: routes,
+            truncated_routes: Vec::new(),
+            border_stitches: Vec::new(),
+            direction: graph.direction,
+            bounds,
+        },
         stats,
     })
 }
@@ -614,7 +658,105 @@ fn snap_to_faces(edge: &mut EdgeGeometry, source: Rect, target: Rect) -> LayoutR
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{GroupId, GroupSpec, NodeSpec, NoopWorkControl, Spacing, layout};
+    use crate::{
+        EdgeSpec, FitWidthOptions, GroupId, GroupSpec, NodeId, NodeSpec, NoopWorkControl,
+        RoutePoint, Spacing, layout,
+    };
+
+    #[test]
+    fn neighboring_offset_diamond_clamps_clearance_without_repacking() {
+        let node = Rect {
+            width: 20.0,
+            height: 20.0,
+            ..Default::default()
+        };
+        let neighbor = Rect {
+            height: 80.0,
+            ..node
+        };
+        let graph = Graph {
+            nodes: [node, node, neighbor]
+                .into_iter()
+                .enumerate()
+                .map(|(id, rect)| {
+                    NodeSpec::new(
+                        Size {
+                            width: rect.width,
+                            height: rect.height,
+                        },
+                        id as u32,
+                    )
+                })
+                .collect(),
+            edges: vec![EdgeSpec::new(NodeId(0).into(), NodeId(1).into())],
+            ..Default::default()
+        };
+        let mut diamond = graph.clone();
+        diamond.nodes[2].contour = ShapeContourHint::OffsetDiamond { x: -8.0, y: 0.0 };
+        // The shaft follows the first tile's right edge, within reach of the shifted diamond.
+        let route = EdgeGeometry {
+            points: vec![
+                RoutePoint::new(20.0, 20.0, Axis::Vertical),
+                RoutePoint::new(20.0, 60.0, Axis::Vertical),
+            ],
+            ports: (Side::Bottom, Side::Top),
+            label_center: None,
+            start_label_center: None,
+            end_label_center: None,
+            shared_bus: false,
+            corridor_clearance: 8.0,
+            reversed_for_ranking: false,
+        };
+        let solve = |graph: &Graph, options: &Options| {
+            let mut control = NoopWorkControl;
+            let mut work = Work::new(&mut control);
+            let mut tile = |ids, nodes, edges| {
+                Tile::new(
+                    ids,
+                    Vec::new(),
+                    Drawing { nodes, edges },
+                    graph,
+                    options.width_policy,
+                    &mut work,
+                )
+                .unwrap()
+            };
+            let tiles = vec![
+                tile(
+                    vec![0, 1],
+                    vec![node, Rect { y: 60.0, ..node }],
+                    vec![(0, route.clone())],
+                ),
+                tile(vec![2], vec![neighbor], Vec::new()),
+            ];
+            assemble(tiles, graph, options, LayoutStats::default(), &mut work).unwrap()
+        };
+
+        let mut options = Options {
+            packing: PackingPolicy::Strip,
+            spacing: Spacing {
+                component: 6.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for width_policy in [
+            WidthPolicy::Natural,
+            WidthPolicy::FitWidth(FitWidthOptions::new(100.0)),
+        ] {
+            options.width_policy = width_policy;
+            options.packing_override = matches!(width_policy, WidthPolicy::FitWidth(_))
+                .then_some(ComponentPacking::FitWidth { max_width: 100.0 });
+            let rectangular = solve(&graph, &options);
+            let shifted = solve(&diamond, &options);
+            assert_eq!(rectangular.nodes[2].x, 26.0);
+            assert!(rectangular.edges[0].corridor_clearance > 2.9);
+            assert_eq!(shifted.edges[0].corridor_clearance, 0.0);
+            assert_eq!(shifted.nodes, rectangular.nodes);
+            assert_eq!(shifted.edges[0].points, rectangular.edges[0].points);
+            assert_eq!(shifted.bounds, rectangular.bounds);
+        }
+    }
 
     #[test]
     fn scope_packing_overrides_only_the_natural_group() {
@@ -644,18 +786,19 @@ mod tests {
                     component: 8.0,
                     ..Default::default()
                 },
-                packing: PackingPolicy::FitWidth {
+                packing_override: Some(ComponentPacking::FitWidth {
                     max_width: inherited_width,
-                },
+                }),
                 ..Default::default()
             };
             let mut fit_width = options;
-            fit_width.width_policy = WidthPolicy::FitWidth {
+            fit_width.width_policy = WidthPolicy::FitWidth(crate::FitWidthOptions {
                 max_width: 44.0,
                 allow_turn: false,
                 turn_breakpoint: 640.0,
                 fold_wide_ranks: false,
-            };
+                ..crate::FitWidthOptions::new(44.0)
+            });
             let fitted = layout(&graph, &fit_width).unwrap();
             assert_eq!(graph.groups[0].packing, None);
             graph.groups[0].packing = Some(PackingPolicy::Strip);
@@ -693,9 +836,9 @@ mod tests {
                 component: 0.0,
                 ..Default::default()
             },
-            packing: PackingPolicy::FitWidth {
+            packing_override: Some(ComponentPacking::FitWidth {
                 max_width: size.width,
-            },
+            }),
             ..Default::default()
         };
         let out = layout(&graph, &options).unwrap();

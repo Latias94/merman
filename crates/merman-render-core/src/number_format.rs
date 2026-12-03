@@ -1,4 +1,5 @@
 const MAX_SAFE_INTEGER_F64: f64 = 9_007_199_254_740_991.0;
+pub(crate) const SVG_INTEGER_SNAP_EPS: f64 = 1e-6;
 const OUTLINE_PRECISION: f64 = 100_000_000.0;
 
 /// Conservative bounds outset for a coordinate snapped to the native outline grid.
@@ -26,7 +27,7 @@ pub fn canonicalize_number(mut value: f64) -> f64 {
         value = 0.0;
     }
     let nearest = value.round();
-    if (value - nearest).abs() < 1e-6 {
+    if (value - nearest).abs() < SVG_INTEGER_SNAP_EPS {
         value = nearest;
     }
     if value == -0.0 { 0.0 } else { value }

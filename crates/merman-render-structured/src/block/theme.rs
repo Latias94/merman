@@ -1,9 +1,16 @@
 use std::borrow::Cow;
 
 use indexmap::IndexMap;
-use merman_model::{families::block::BlockClassDef, presentation::PresentationConfig};
+use merman_model::{
+    families::block::{BlockClassDef, BlockNode},
+    presentation::PresentationConfig,
+};
 use merman_render_core::config::ResolvedRootConfig;
 use merman_render_core::text::TextStyle;
+use merman_render_core::{
+    mermaid_style::{ParsedStyleDeclaration, parse_style_declaration},
+    resources::OperationWorkMeter,
+};
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::{
     svg_output::cutout,
@@ -75,6 +82,42 @@ pub struct BlockTypographyThemePlan {
 }
 
 impl BlockTypographyThemePlan {
+    /// Effective authored stroke width in SVG drawing units, when statically resolvable.
+    pub fn authored_node_stroke_width(&self, block: &BlockNode) -> Option<f64> {
+        let mut direct: Option<ParsedStyleDeclaration<'_>> = None;
+        for raw in &block.styles {
+            if let Some(style) = parse_style_declaration(raw)
+                && style.property() == "stroke-width"
+                && (style.important()
+                    || direct.as_ref().is_none_or(|previous| !previous.important()))
+            {
+                direct = Some(style);
+            }
+        }
+        if let Some(style) = direct {
+            return style.svg_number_or_px().filter(|width| *width >= 0.0);
+        }
+        let definitions = &self.css_binding.class_definitions;
+        let assigned = block
+            .classes
+            .iter()
+            .rev()
+            .find_map(|class| definitions.get(class)?.stroke_width);
+        assigned
+            .or_else(|| {
+                ["node", "flowchart-label"]
+                    .into_iter()
+                    .chain(block.classes.is_empty().then_some("default"))
+                    .filter_map(|name| {
+                        let (order, _, definition) = definitions.get_full(name)?;
+                        (definition.id == name).then_some((order, definition.stroke_width?))
+                    })
+                    .max_by_key(|(order, _)| *order)
+                    .map(|(_, width)| width)
+            })
+            .flatten()
+    }
+
     #[doc(hidden)]
     pub fn default_node_stroke_width(&self) -> f64 {
         self.native.as_ref().map_or_else(
@@ -169,8 +212,10 @@ impl BlockTypographyThemePlan {
     pub(crate) fn prepare_class_definitions(
         &mut self,
         definitions: &IndexMap<String, BlockClassDef>,
-    ) {
-        self.css_binding.prepare_class_definitions(definitions);
+        work: &OperationWorkMeter,
+    ) -> merman_render_core::Result<()> {
+        self.css_binding
+            .prepare_class_definitions(definitions, work)
     }
 
     pub(crate) fn surface_ink(&self, canvas: Option<Color>) -> Option<BlockSurfaceInk> {

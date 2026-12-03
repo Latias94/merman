@@ -53,6 +53,7 @@ pub(super) struct ClassNodeRenderState<'a, O: SvgOutput> {
 
 pub(super) struct ClassNodeShellContext<'a> {
     pub diagram_id: SvgDiagramId<'a>,
+    pub dom_id: &'a str,
     pub emit: ClassEmitCheckpoint<'a>,
     pub look: &'a str,
     pub security_level_loose: bool,
@@ -263,7 +264,7 @@ pub(super) fn render_class_node_shell_open(
     let _ = write!(out, "{}", ctx.diagram_id);
     ctx.emit.checkpoint()?;
     out.push('-');
-    merman_render_core::xml::escape_attr_into(out, node.dom_id);
+    merman_render_core::xml::escape_attr_into(out, ctx.dom_id);
     out.push('"');
     if link.is_none() {
         out.push_str(r#" data-look=""#);

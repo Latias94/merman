@@ -33,6 +33,24 @@ pub(super) enum GeometryIssue {
     UncoveredCaption(usize, usize),
 }
 
+#[test]
+fn mixed_corners_detects_a_ten_pixel_rounded_elbow() {
+    let scene = Scene {
+        edges: vec![
+            Edge::new(0, 1, "M0 0H50V25", CrossAxis::X),
+            Edge::new(2, 3, "M90 90H110A10 10 0 0 1 120 100V140", CrossAxis::X),
+        ],
+        ..Scene::default()
+    };
+    let issues = painted_geometry(&scene, &[2.0; 2], true, |_, _| false).unwrap();
+    assert_eq!(issues, [GeometryIssue::MixedCorners]);
+    assert!(
+        painted_geometry(&scene, &[2.0; 2], false, |_, _| false)
+            .unwrap()
+            .is_empty()
+    );
+}
+
 /// Checks visible shafts on fixtures whose paint and semantic endpoints are known. A caller
 /// can supply the measured caption holes or opaque plates already validated against the SVG.
 pub(super) fn painted_geometry(
@@ -49,7 +67,7 @@ pub(super) fn painted_geometry(
         .collect::<Result<Vec<_>, _>>()?;
     let mut issues = Vec::new();
     let mut sharp = false;
-    let mut wide = false;
+    let mut rounded = false;
     for (index, (edge, shaft)) in scene.edges.iter().zip(&shafts).enumerate() {
         let own_loop = edge.start.body == edge.end.body;
         for pair in shaft.segments.windows(2) {
@@ -65,13 +83,13 @@ pub(super) fn painted_geometry(
             sharp |=
                 matches!((a, b), (PathSeg::Line(_), PathSeg::Line(_))) && dot.abs() <= JOIN_EPSILON;
         }
-        wide |= shaft.segments.iter().any(|&(seg, _)| {
+        rounded |= shaft.segments.iter().any(|&(seg, _)| {
             let curve = match seg {
                 PathSeg::Cubic(curve) => curve,
                 PathSeg::Quad(curve) => curve.raise(),
                 PathSeg::Line(_) => return false,
             };
-            right_angle_corner_arm(curve).is_some_and(|(arm, _)| arm > 14.0)
+            right_angle_corner_arm(curve).is_some()
         });
         if !own_loop
             && shaft.lines.iter().enumerate().any(|(i, &line)| {
@@ -117,7 +135,7 @@ pub(super) fn painted_geometry(
             }
         }
     }
-    if uniform_corners && sharp && wide {
+    if uniform_corners && sharp && rounded {
         issues.push(GeometryIssue::MixedCorners);
     }
     Ok(issues)

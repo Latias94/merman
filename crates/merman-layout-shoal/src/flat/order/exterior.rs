@@ -78,7 +78,7 @@ pub(in crate::flat) fn compound_corridors(
     }
     work.visit(c.nodes.len() + g.rank.len() + g.direct.len() + c.links.len())?;
     if g.direct.contains(&true)
-        || !c.nodes.iter().all(|node| node.group_proxy)
+        || !c.nodes.iter().all(|node| node.solver.group_proxy)
         || !g.layers.iter().all(|rank| rank.iter().filter(|&&v| g.kind[v as usize] == Kind::Node).count() <= 1)
         || !c.links.iter().zip(&orientation.reversed).all(|(link, &reversed)| {
             let edge = graph.edges[link.edge as usize];

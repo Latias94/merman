@@ -1,9 +1,10 @@
 use super::{
     BlockDiagramRenderModel, BlockEdge, BlockShapeBoundary, BlockShapeGeometry, EdgePlacement,
-    HashMap, LayoutLabel, OperationLayoutWorkControl, Point, Rect, Request, Reservations, Result,
-    RouteClearance, SIDES, Terminal, Wall, WallSearch, across_coordinate, contact_work, intersects,
+    LayoutLabel, OperationLayoutWorkControl, Point, Rect, Request, Reservations, Result,
+    RouteClearance, SIDES, Terminal, WallSearch, across_coordinate, contact_work, intersects,
     knot_point, label_box, label_clears_markers, normal,
 };
+use merman_render_structured::block::{block_frame_inset, resolve_block_root};
 
 pub(super) struct Ancestry {
     ranges: Vec<[usize; 2]>,
@@ -80,31 +81,24 @@ impl Ancestry {
 
 pub(super) fn ancestry(
     model: &BlockDiagramRenderModel,
-    bodies: &HashMap<&str, u32>,
+    record_bodies: &[Option<u32>],
+    body_count: usize,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Ancestry> {
-    work.charge_adapter(work.checked_add(model.blocks_flat.len(), bodies.len())?)?;
-    let mut ranges = work.try_filled(bodies.len(), [0; 2])?;
-    let mut parent = work.try_filled(bodies.len(), None)?;
-    let mut depth = work.try_filled(bodies.len(), 0u32)?;
-    let Some(root) = model
-        .blocks_flat
-        .iter()
-        .position(|block| block.id == "root" && block.block_type == "composite")
-    else {
-        return Ok(Ancestry {
-            ranges,
-            parent,
-            depth,
-        });
-    };
+    work.charge_adapter(work.checked_add(model.blocks_flat.len(), body_count)?)?;
+    let mut ranges = work.try_filled(body_count, [0; 2])?;
+    let mut parent = work.try_filled(body_count, None)?;
+    let mut depth = work.try_filled(body_count, 0u32)?;
+    let root = resolve_block_root(model).ok_or_else(|| crate::Error::InvalidModel {
+        message: "missing block root composite".into(),
+    })?;
     enum Frame {
         Enter(usize),
         Exit(Option<usize>),
     }
     // The placed model has a validated tree. Entering and leaving each record
     // gives every visible body a preorder interval plus direct parent pointers and depths.
-    let mut visited = work.try_filled(bodies.len(), false)?;
+    let mut visited = work.try_filled(body_count, false)?;
     let mut stack = work.try_vec_with_capacity(model.blocks_flat.len())?;
     let mut ancestors: Vec<usize> = Vec::new();
     stack.push(Frame::Enter(root));
@@ -118,13 +112,14 @@ pub(super) fn ancestry(
             }
             Frame::Exit(None) => {}
             Frame::Enter(index) => {
-                let block = &model.blocks_flat[index];
+                let block = model
+                    .block(index)
+                    .ok_or_else(|| crate::Error::InvalidModel {
+                        message: format!("invalid Block ancestry record {index}"),
+                    })?;
                 let additional = work.checked_add(1, block.children.len())?;
                 work.charge_adapter(additional)?;
-                let body = (index != root && block.block_type != "space")
-                    .then(|| bodies.get(block.id.as_str()).copied())
-                    .flatten()
-                    .map(|body| body as usize);
+                let body = record_bodies[index].map(|body| body as usize);
                 let entered = if let Some(slot) = body
                     && !visited[slot]
                 {
@@ -166,7 +161,7 @@ pub(super) fn frame(shape: &BlockShapeGeometry, rect: Rect, margin: f64) -> Rect
     };
     // Inset the routing rectangle into the rounded corners. The flat outer
     // contact and its lead connect this rectangle to the painted boundary.
-    let inset = (1.0 - std::f64::consts::FRAC_1_SQRT_2) * radius + margin;
+    let inset = block_frame_inset(radius, margin);
     rect.inflate(-inset, -inset)
 }
 
@@ -185,7 +180,7 @@ pub(super) fn straight(
     label: Option<&LayoutLabel>,
     shapes: &[BlockShapeGeometry],
     bounds: &[Rect],
-    walls: &[Wall],
+    walls: WallSearch<'_>,
     reserved: &Reservations,
     clearance: RouteClearance,
     work: &mut OperationLayoutWorkControl,
@@ -235,12 +230,7 @@ pub(super) fn straight(
                 if !encloses(frame(shapes[outer], bounds[outer], margin), area)
                     || !label_clears_markers(area, &request.ends[0], &request.ends[1])
                     || !reserved.clear_box(area, work)?
-                    || !WallSearch::scan(walls).clear(
-                        area,
-                        0.0,
-                        |wall| intersects(area, wall.rect),
-                        work,
-                    )?
+                    || !walls.clear(area, 0.0, |wall| intersects(area, wall.rect), work)?
                 {
                     continue;
                 }

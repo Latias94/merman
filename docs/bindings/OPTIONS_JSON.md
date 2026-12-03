@@ -204,14 +204,18 @@ must match.
 
 Explicit fit-width results also include `layout_adaptation` metadata with `mode`,
 `requested_width`, `actual_width`, and `overflowed`. Layout JSON places this observation under
-`meta.layout_adaptation`. The fields describe actual family bounds before SVG viewport scaling;
-they do not change the independent terminal `output_plan` or theme evidence. Absent/default
-adaptation omits the observation. Native wrappers retain it in their existing complete metadata
-JSON. See [headless layout](../rendering/HEADLESS_LAYOUT.md#explicit-kanban-width-adaptation).
+`meta.layout_adaptation`. For SVG results, supported Shoal families report the emitted `viewBox`
+width in SVG units. Terminal `output_plan` and theme evidence are reported independently.
+Absent/default adaptation omits the observation. Native wrappers retain it in their existing
+complete metadata JSON.
+[Headless layout](../rendering/HEADLESS_LAYOUT.md#explicit-kanban-width-adaptation)
 
-Successful Shoal Flowchart and Agentflow SVG results can carry `shoal_layout_frame` metadata.
+Successful SVG results from supported Shoal families can carry `shoal_layout_frame` metadata.
 Pass that object back as `layout.previous_shoal_frame` for the next edit of the same diagram.
-Treat its contents as experimental placement state scoped to the preview session.
+In per-request options, this field replaces the entire inherited frame. Pass `null` to clear it.
+`layout.capture_shoal_frame: false` applies the previous hints without returning a new frame.
+Treat frames as experimental placement state scoped to the preview session. Capture omits frames
+that would leave less than 4 KiB for the enclosing options JSON and its other fields.
 
 PNG and JPEG operations also include an `output_plan` object with requested and effective pixel
 dimensions and scale. PDF operations include requested and effective filter-image scale and pixel
@@ -546,8 +550,8 @@ The terminal-grid budget is resource policy, not an ASCII presentation option. S
 | `layout.container_height` | positive finite number | renderer default | Available height of the host layout container in CSS pixels. |
 | `layout.screen_available_width` | positive finite number | `layout.container_width` | Browser `screen.availWidth` in CSS pixels. This is distinct because Mermaid's C4 renderer uses the available screen width rather than the owning container width. |
 | `layout.fold_wide_ranks` | boolean | `false` | Allow Shoal fit-width layout to fold eligible leaf fans into multiple rows. |
-| `layout.capture_shoal_frame` | boolean | `false` | Return experimental placement hints in the complete SVG result. |
-| `layout.previous_shoal_frame` | object | omitted | Replay the last successful Shoal frame for the same diagram and capture the new one. |
+| `layout.capture_shoal_frame` | boolean | `true` with a previous frame, otherwise `false` | Return experimental placement hints in the complete SVG result. |
+| `layout.previous_shoal_frame` | object or `null` | omitted | Replay the last successful Shoal frame for the same diagram. |
 
 Container dimensions describe the element that owns diagram layout, not the browser page viewport
 or the final SVG viewBox. Browser hosts that need C4 parity should also pass

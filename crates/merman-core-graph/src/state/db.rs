@@ -854,12 +854,12 @@ fn insert_generated_node_typed(
     nodes: &mut Vec<StateNode>,
     #[cfg(feature = "presentation")] presentation: &mut Vec<StateNodePresentation>,
     index: &mut HashMap<String, usize>,
-    authored_states: &HashMap<String, StateDbRecord>,
+    reserved_ids: &HashSet<&str>,
     node: ConstructedStateNode,
     generated_kind: &str,
     owner_id: &str,
 ) -> std::result::Result<(), String> {
-    if authored_states.contains_key(&node.model.id) {
+    if reserved_ids.contains(node.model.id.as_str()) {
         return Err(format!(
             "Authored state id `{}` conflicts with generated {generated_kind} id for state `{owner_id}`",
             node.model.id
@@ -1009,6 +1009,52 @@ fn build_state_graph(
     #[cfg(feature = "presentation")] collect_presentation: bool,
     control: &OperationControl,
 ) -> std::result::Result<StateGraphConstruction, StateBuildError> {
+    let identity_allocation_failed = |_| String::from("Unable to allocate State graph identities");
+    let mut reserved_ids = HashSet::new();
+    reserved_ids
+        .try_reserve(states.len())
+        .map_err(identity_allocation_failed)?;
+    let mut scanned = 0usize;
+    let mut tick = || -> OperationControlResult<()> {
+        scanned = scanned.saturating_add(1);
+        if scanned.is_multiple_of(128) {
+            control.checkpoint()?;
+        }
+        Ok(())
+    };
+    for id in states.keys() {
+        tick()?;
+        reserved_ids.insert(id.as_str());
+    }
+    let mut pending = Vec::new();
+    pending.try_reserve(1).map_err(identity_allocation_failed)?;
+    pending.extend(document.root);
+    while let Some(doc) = pending.pop() {
+        tick()?;
+        for statement in document.get(doc).expect("scratch document exists").iter() {
+            tick()?;
+            match statement {
+                StateStatement::State(state) => {
+                    reserved_ids
+                        .try_reserve(1)
+                        .map_err(identity_allocation_failed)?;
+                    reserved_ids.insert(&state.id);
+                    if let Some(doc) = state.doc {
+                        pending.try_reserve(1).map_err(identity_allocation_failed)?;
+                        pending.push(doc);
+                    }
+                }
+                StateStatement::Relation(relation) => {
+                    reserved_ids
+                        .try_reserve(2)
+                        .map_err(identity_allocation_failed)?;
+                    reserved_ids.insert(&relation.state1.id);
+                    reserved_ids.insert(&relation.state2.id);
+                }
+                _ => {}
+            }
+        }
+    }
     let mut nodes: Vec<StateNode> = Vec::new();
     let mut edges: Vec<StateEdge> = Vec::new();
     #[cfg(feature = "presentation")]
@@ -1023,6 +1069,7 @@ fn build_state_graph(
         document: &'doc StateDocumentScratch,
         control: &'a OperationControl,
         states: &'a HashMap<String, StateDbRecord>,
+        reserved_ids: &'a HashSet<&'a str>,
         classes: &'a IndexMap<String, StyleClass>,
         config: &'a MermaidConfig,
         #[cfg(feature = "presentation")]
@@ -1061,14 +1108,14 @@ fn build_state_graph(
             alt_flag,
         }];
 
+        let document = ctx.document;
         let mut inspected = 0usize;
         while let Some(frame) = stack.last_mut() {
             if inspected.is_multiple_of(128) {
                 ctx.control.checkpoint()?;
             }
             inspected = inspected.saturating_add(1);
-            let Some(item) = ctx
-                .document
+            let Some(item) = document
                 .get(frame.doc)
                 .expect("scratch document exists")
                 .get(frame.index)
@@ -1154,10 +1201,11 @@ fn build_state_graph(
         parsed_item: &'doc StateStatementState,
         alt_flag: bool,
     ) -> std::result::Result<(), StateBuildError> {
-        let item_id = parsed_item.id.clone();
-        if item_id == "root" || item_id.is_empty() {
+        let id = parsed_item.id.as_str();
+        if id == "root" || id.is_empty() {
             return Ok(());
         }
+        let item_id = id.to_owned();
 
         let states = ctx.states;
         let classes = ctx.classes;
@@ -1351,7 +1399,7 @@ fn build_state_graph(
             let note_id = format!("{item_id}{NOTE_ID}-{}", *ctx.graph_item_count);
             let parent_base_id = format!("{item_id}{PARENT_ID}");
             let parent_node_id = if ctx.node_index.contains_key(&parent_base_id)
-                || ctx.states.contains_key(&parent_base_id)
+                || ctx.reserved_ids.contains(parent_base_id.as_str())
             {
                 format!("{parent_base_id}-{}", *ctx.graph_item_count)
             } else {
@@ -1393,7 +1441,7 @@ fn build_state_graph(
                 #[cfg(feature = "presentation")]
                 ctx.presentation,
                 ctx.node_index,
-                ctx.states,
+                ctx.reserved_ids,
                 group_node,
                 "note group",
                 &item_id,
@@ -1438,7 +1486,7 @@ fn build_state_graph(
                 #[cfg(feature = "presentation")]
                 ctx.presentation,
                 ctx.node_index,
-                ctx.states,
+                ctx.reserved_ids,
                 note_node,
                 "note",
                 &item_id,
@@ -1482,6 +1530,7 @@ fn build_state_graph(
             document,
             control,
             states,
+            reserved_ids: &reserved_ids,
             classes,
             config,
             #[cfg(feature = "presentation")]

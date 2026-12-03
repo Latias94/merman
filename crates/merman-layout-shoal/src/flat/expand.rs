@@ -30,7 +30,7 @@ impl ProxyPorts<'_> {
         for (i, arc) in arcs.iter().enumerate() {
             work.visit(1)?;
             let (from, to) = (arc.from as usize, arc.to as usize);
-            if (!self.nodes[from].group_proxy && !self.nodes[to].group_proxy)
+            if (!self.nodes[from].solver.group_proxy && !self.nodes[to].solver.group_proxy)
                 || ranks[to].checked_sub(ranks[from]) != Some(1)
             {
                 continue;
@@ -710,7 +710,7 @@ pub(super) fn build(
         let size = canonical_size(graph.direction, node.size);
         g.width.push(size.width);
         g.height.push(size.height);
-        g.kind.push(match node.boundary {
+        g.kind.push(match node.solver.boundary {
             None => Kind::Node,
             Some(BoundaryRank::Start) => Kind::StartPort,
             Some(BoundaryRank::End) => Kind::EndPort,
@@ -1083,14 +1083,14 @@ mod tests {
     }
 
     struct Meter {
-        used: usize,
-        limit: usize,
+        used: u64,
+        limit: u64,
     }
     impl WorkControl for Meter {
         fn check(&mut self) -> Result<(), WorkError> {
             Ok(())
         }
-        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, units: u64) -> Result<(), WorkError> {
             if units > self.limit - self.used {
                 return Err(WorkError::Interrupted);
             }
@@ -1103,7 +1103,7 @@ mod tests {
     fn reused_workspace_recovers_from_interrupted_expansion_and_drops_empty_tiers() {
         let (graph, links, order) = input(3, &[(0, 1, 1), (0, 1, 1), (1, 2, 1)]);
         let mut g = Expanded::default();
-        let run = |g: &mut Expanded, cap: usize, limit: usize| {
+        let run = |g: &mut Expanded, cap: usize, limit: u64| {
             let mut opts = Options::default();
             opts.caps.max_dummies = cap;
             let mut ctl = Meter { used: 0, limit };
@@ -1112,7 +1112,7 @@ mod tests {
             work.finish()?;
             Ok::<_, LayoutError>(ctl.used)
         };
-        let exact = run(&mut g, 2, usize::MAX).unwrap();
+        let exact = run(&mut g, 2, u64::MAX).unwrap();
         let old = g.width.as_ptr();
         for limit in [0, exact / 2, exact - 1] {
             assert_eq!(
@@ -1123,7 +1123,7 @@ mod tests {
             assert_eq!(g.width.as_ptr(), old);
             assert_eq!(g.kind.len(), 5);
         }
-        run(&mut g, 0, usize::MAX).unwrap();
+        run(&mut g, 0, u64::MAX).unwrap();
         assert_eq!(g.logical_rank, [0, 2, 3]);
         assert!(g.inserted_ranks.is_empty());
         assert!(g.layers.iter().all(|r| !r.is_empty()));

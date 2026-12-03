@@ -100,6 +100,24 @@ impl ClassNodeVisualPlan {
             .get(id)
             .expect("prepared Class node visual binding")
     }
+
+    #[doc(hidden)]
+    #[cfg(feature = "layout-shoal")]
+    pub fn node_stroke_outset(&self, id: &str, default_width: f64) -> f64 {
+        use merman_render_core::mermaid_style::parse_css_absolute_length_px;
+
+        let Some(binding) = self.nodes.get(id) else {
+            // Notes and interface occurrences use their own paint and shapes.
+            return 0.5;
+        };
+        binding
+            .stroke_width_override
+            .as_deref()
+            .and_then(parse_css_absolute_length_px)
+            .filter(|width| width.is_finite() && *width >= 0.0)
+            .unwrap_or(default_width)
+            / 2.0
+    }
 }
 
 #[derive(Debug)]

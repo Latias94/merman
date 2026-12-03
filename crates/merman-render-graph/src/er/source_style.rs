@@ -104,15 +104,21 @@ impl ErEntitySourceStyle {
         cascade.finish().into_owned()
     }
 
+    fn typography_declarations(&self) -> impl Iterator<Item = &ErStyleDeclaration> {
+        self.text_declarations.iter().filter(|declaration| {
+            matches!(
+                declaration.property(),
+                "font-family" | "font-size" | "font-weight" | "font-style"
+            )
+        })
+    }
+
+    pub(super) fn has_source_typography(&self) -> bool {
+        self.typography_declarations().next().is_some()
+    }
+
     fn typography_style(&self) -> String {
-        self.text_declarations
-            .iter()
-            .filter(|declaration| {
-                matches!(
-                    declaration.property(),
-                    "font-family" | "font-size" | "font-weight" | "font-style"
-                )
-            })
+        self.typography_declarations()
             .map(|declaration| {
                 format!(
                     "{}:{} !important; ",
@@ -398,15 +404,6 @@ pub fn prepare_er_subgraph_source_styles<'model>(
     clusters: &[LayoutCluster],
     work_meter: &OperationWorkMeter,
 ) -> Result<ErSubgraphSourceStyles<'model>, OperationWorkError> {
-    prepare_er_subgraph_source_styles_with_cascade(model, clusters, work_meter, false)
-}
-
-pub(super) fn prepare_er_subgraph_source_styles_with_cascade<'model>(
-    model: &'model ErDiagramModel,
-    clusters: &[LayoutCluster],
-    work_meter: &OperationWorkMeter,
-    css_cascade: bool,
-) -> Result<ErSubgraphSourceStyles<'model>, OperationWorkError> {
     work_meter.charge(model.subgraphs.len())?;
     let mut subgraphs = BTreeMap::new();
     for subgraph in &model.subgraphs {
@@ -420,17 +417,30 @@ pub(super) fn prepare_er_subgraph_source_styles_with_cascade<'model>(
         if styles.contains_key(&subgraph.id) {
             continue;
         }
-        work_meter.charge(1usize.saturating_add(subgraph.title.len()))?;
-        for raw in &subgraph.css_styles {
-            work_meter.charge(1usize.saturating_add(raw.len()))?;
-        }
-        charge_er_subgraph_class_style_work(&subgraph.classes, &model.classes, work_meter)?;
         styles.insert(
             subgraph.id.clone(),
-            compile_er_subgraph_source_style(subgraph, &model.classes, css_cascade),
+            prepare_er_subgraph_source_style(subgraph, &model.classes, work_meter, false)?,
         );
     }
     Ok(ErSubgraphSourceStyles { subgraphs, styles })
+}
+
+pub(super) fn prepare_er_subgraph_source_style(
+    subgraph: &ErSubgraph,
+    classes: &IndexMap<String, ErClassDef>,
+    work_meter: &OperationWorkMeter,
+    css_cascade: bool,
+) -> Result<ErEntitySourceStyle, OperationWorkError> {
+    work_meter.charge(1usize.saturating_add(subgraph.title.len()))?;
+    for raw in &subgraph.css_styles {
+        work_meter.charge(1usize.saturating_add(raw.len()))?;
+    }
+    charge_er_subgraph_class_style_work(&subgraph.classes, classes, work_meter)?;
+    Ok(compile_er_subgraph_source_style(
+        subgraph,
+        classes,
+        css_cascade,
+    ))
 }
 
 fn charge_er_subgraph_class_style_work(

@@ -284,10 +284,10 @@ pub(crate) fn count_crossings(
         while let Some(&stitch) = stitches.next_if(|s| s.edge.0 as usize == ei) {
             let section = edge
                 .points
-                .get(begin..=stitch.point)
+                .get(begin..=stitch.point as usize)
                 .ok_or(LayoutError::InvalidInput("invalid compound border stitch"))?;
             trace_section(owner, section, style, &mut knots, &mut segs, work)?;
-            begin = stitch.point;
+            begin = stitch.point as usize;
         }
         trace_section(
             owner,
@@ -366,8 +366,11 @@ mod tests {
                 .push(EdgeSpec::new(source.into(), target.into()));
         }
         let output = LayoutOutput {
-            nodes: vec![Rect::default(); graph.nodes.len()],
-            edges,
+            geometry: crate::LayoutGeometry {
+                nodes: vec![Rect::default(); graph.nodes.len()],
+                edges,
+                ..Default::default()
+            },
             ..Default::default()
         };
         (graph, output)
@@ -463,6 +466,7 @@ mod tests {
         ]);
         graph.groups.push(GroupSpec::new(0));
         out.groups.push(GroupGeometry {
+            effective_padding: Default::default(),
             parent: None,
             rect: Rect {
                 x: -50.,
@@ -523,6 +527,7 @@ mod tests {
             height: 40.,
         };
         let group = GroupGeometry {
+            effective_padding: Default::default(),
             parent: None,
             rect,
             title_center: None,
@@ -599,14 +604,14 @@ mod tests {
         use crate::WorkControl;
 
         struct Meter {
-            units: usize,
-            limit: Option<usize>,
+            units: u64,
+            limit: Option<u64>,
         }
         impl WorkControl for Meter {
             fn check(&mut self) -> Result<(), WorkError> {
                 Ok(())
             }
-            fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+            fn charge(&mut self, units: u64) -> Result<(), WorkError> {
                 self.units = self.units.saturating_add(units);
                 if self.limit.is_some_and(|cap| self.units > cap) {
                     Err(WorkError::Interrupted)

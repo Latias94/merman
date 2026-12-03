@@ -3,12 +3,15 @@ use super::contour::ShapePortProfile;
 use super::ir::{
     Axis, BorderStitch, Endpoint, KnotKind, MeasuredGraph, Rect, RoutePoint, Side, SolvedGraph,
 };
-use super::route_paint::{self, ObstacleOwner, PaintedRoute, RouteStyle};
+use super::route_paint::{
+    self, ObstacleOwner, PaintedRoute, RoutePaintMode, RoutePaintWork, RouteStyle,
+};
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{LayoutLabel, LayoutPoint};
 use crate::resources::OperationWorkMeter;
 use crate::{Error, Result};
 use kurbo::Vec2;
+use merman_model::OperationPhase;
 use merman_render_core::graph_layout::axis_clearance::AxisClearance;
 pub(crate) use merman_render_core::route_paint::CanonicalPaintScratch;
 use rustc_hash::FxHashMap;
@@ -224,7 +227,7 @@ impl CanonicalRoutes {
                 }
                 let &port = edge
                     .points
-                    .get(stitch.point)
+                    .get(stitch.point as usize)
                     .ok_or_else(|| invalid("Missing canonical group stitch"))?;
                 stitch_contacts.push(contours.group(
                     stitch.group,
@@ -267,15 +270,15 @@ impl CanonicalRoutes {
                     }),
                 );
             }
-            if paths.insert(id.to_owned(), path).is_some() {
+            let mut owned_id = String::new();
+            owned_id
+                .try_reserve(id.len())
+                .map_err(|_| Error::LayoutAllocationFailed { backend: "shoal" })?;
+            owned_id.push_str(id);
+            if paths.insert(owned_id, path).is_some() {
                 return Err(invalid("Duplicate canonical route identifier"));
             }
         }
-        let levels = obstacles
-            .len()
-            .checked_ilog2()
-            .map_or(0, |levels| levels as usize + 1);
-        work.charge_adapter(work.checked_mul(obstacles.len(), levels)?)?;
         let mut stitches = work.try_vec_with_capacity(solved.border_stitches.len())?;
         stitches.extend_from_slice(&solved.border_stitches);
         Ok(Self {
@@ -326,13 +329,39 @@ impl CanonicalRoutes {
         work: &OperationWorkMeter,
         scratch: &mut CanonicalPaintScratch,
     ) -> Result<CanonicalPaintedEdge> {
-        self.paint_points_with_scratch(
+        self.paint_points_in_phase(
             &edge.id,
             edge.points.iter().map(|p| (p.x, p.y)),
             translation,
-            stroke_outset,
+            (stroke_outset, stroke_outset),
             style,
-            work,
+            (work, OperationPhase::Emit),
+            scratch,
+        )
+    }
+
+    #[cfg(feature = "diagram-c4")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Route identity and coordinates can come from different layout representations."
+    )]
+    pub(crate) fn paint_points_with_clearance(
+        &self,
+        edge_id: &str,
+        coordinates: impl ExactSizeIterator<Item = (f64, f64)>,
+        translation: Vec2,
+        outsets: (f64, f64),
+        style: RouteStyle,
+        work: &OperationWorkMeter,
+        scratch: &mut CanonicalPaintScratch,
+    ) -> Result<CanonicalPaintedEdge> {
+        self.paint_points_in_phase(
+            edge_id,
+            coordinates,
+            translation,
+            outsets,
+            style,
+            (work, OperationPhase::Layout),
             scratch,
         )
     }
@@ -347,28 +376,38 @@ impl CanonicalRoutes {
         clippy::too_many_arguments,
         reason = "Route identity and coordinates can come from different layout representations."
     )]
-    pub(crate) fn paint_points_with_scratch(
+    fn paint_points_in_phase(
         &self,
         edge_id: &str,
         coordinates: impl ExactSizeIterator<Item = (f64, f64)>,
         translation: Vec2,
-        stroke_outset: f64,
+        outsets: (f64, f64),
         style: RouteStyle,
-        work: &OperationWorkMeter,
+        (work, phase): (&OperationWorkMeter, OperationPhase),
         scratch: &mut CanonicalPaintScratch,
     ) -> Result<CanonicalPaintedEdge> {
-        let route =
-            self.fill_paint_points(edge_id, coordinates, translation, &mut scratch.points)?;
+        let paint = RoutePaintWork::new(work, phase);
+        let route = self.fill_paint_points(
+            edge_id,
+            coordinates,
+            translation,
+            &mut scratch.points,
+            paint,
+        )?;
         let painted = self.paint_geometry(
             edge_id,
             route,
             translation,
-            stroke_outset,
+            outsets,
             style,
-            work,
+            (work, phase),
             scratch,
         )?;
-        Ok(painted.with_data_points(layout_points(&scratch.points).collect()))
+        let mut data_points = Vec::new();
+        paint.charge(scratch.points.len())?;
+        paint.reserve(&mut data_points, scratch.points.len())?;
+        data_points.extend(layout_points(&scratch.points));
+        Ok(painted.with_data_points(data_points))
     }
 
     /// Paints an edge whose data points are consumed before the next edge is painted.
@@ -404,22 +443,27 @@ impl CanonicalRoutes {
         CanonicalPaintedEdge<&'points [LayoutPoint]>,
         &'points mut route_paint::RoutePaintScratch,
     )> {
+        let phase = OperationPhase::Emit;
+        let paint = RoutePaintWork::new(work, phase);
         let route = self.fill_paint_points(
             &edge.id,
             edge.points.iter().map(|p| (p.x, p.y)),
             translation,
             &mut scratch.points,
+            paint,
         )?;
         let painted = self.paint_geometry(
             &edge.id,
             route,
             translation,
-            stroke_outset,
+            (stroke_outset, stroke_outset),
             style,
-            work,
+            (work, phase),
             scratch,
         )?;
         scratch.data_points.clear();
+        paint.charge(scratch.points.len())?;
+        paint.reserve(&mut scratch.data_points, scratch.points.len())?;
         scratch.data_points.extend(layout_points(&scratch.points));
         Ok((
             painted.with_data_points(scratch.data_points.as_slice()),
@@ -434,6 +478,7 @@ impl CanonicalRoutes {
         coordinates: impl ExactSizeIterator<Item = (f64, f64)>,
         translation: Vec2,
         points: &mut Vec<RoutePoint>,
+        work: RoutePaintWork<'_>,
     ) -> Result<&AxisPath> {
         let route = self
             .paths
@@ -441,6 +486,8 @@ impl CanonicalRoutes {
             .filter(|route| route.knots.len() == coordinates.len())
             .ok_or_else(|| missing_paint_geometry(edge_id))?;
         points.clear();
+        work.charge(coordinates.len())?;
+        work.reserve(points, coordinates.len())?;
         points.extend(
             coordinates
                 .zip(&route.knots)
@@ -463,11 +510,12 @@ impl CanonicalRoutes {
         edge_id: &str,
         route: &AxisPath,
         translation: Vec2,
-        stroke_outset: f64,
+        (stroke_outset, node_outset): (f64, f64),
         style: RouteStyle,
-        work: &OperationWorkMeter,
+        (work, phase): (&OperationWorkMeter, OperationPhase),
         scratch: &mut CanonicalPaintScratch,
     ) -> Result<CanonicalPaintedEdge<()>> {
+        let paint = RoutePaintWork::new(work, phase);
         let translated = |p: RoutePoint| RoutePoint {
             x: p.x + translation.x,
             y: p.y + translation.y,
@@ -480,36 +528,39 @@ impl CanonicalRoutes {
         let contacts = (translated(route.contacts.0), translated(route.contacts.1));
         (*start, *end) = contacts;
         let stitches = &self.stitches[route.stitches.clone()];
+        paint.charge(stitches.len())?;
         for (stitch, &contact) in stitches
             .iter()
             .zip(&self.stitch_contacts[route.stitches.clone()])
         {
-            points[stitch.point] = translated(contact);
+            points[stitch.point as usize] = translated(contact);
         }
         let (start_ref, start_lead) =
             route_paint::marker_lead(contacts.0, route.sides.0, route.markers.0);
         let (end_ref, end_lead) =
             route_paint::marker_lead(contacts.1, route.sides.1, route.markers.1);
         let clearance = if style == RouteStyle::Curved
-            && route.corridor_clearance > stroke_outset
+            && route.corridor_clearance > stroke_outset.max(node_outset)
             && stitches.is_empty()
-            && !route_paint::may_use_rounded_crossbar(
+            && !paint.may_use_rounded_crossbar(
                 points,
                 route.sides,
                 route.markers,
                 &mut scratch.route,
-            ) {
+            )? {
             None
         } else {
             Some(
                 self.clearance
-                    .resolve(work)?
+                    .resolve_with_phase(work, phase, || Ok(Vec::new()))?
                     .for_edge(
                         route.occurrence,
                         route.endpoints,
                         -translation,
                         stroke_outset,
                     )
+                    .with_node_outset(node_outset)
+                    .map_err(|error| paint.map_error(error, Some(edge_id)))?
                     .with_terminal_contacts(route.contacts)
                     .with_label_bounds(route.label_bounds.map(|label| label + translation))
                     .with_terminal_labels(route.has_terminal_labels),
@@ -524,10 +575,8 @@ impl CanonicalRoutes {
             stitches,
             clearance,
         }
-        .paint_solved_svg(&mut scratch.route)
-        .map_err(|error| Error::InvalidModel {
-            message: format!("Could not paint canonical edge `{edge_id}`: {error}"),
-        })?;
+        .paint_svg(&mut scratch.route, RoutePaintMode::Solved, paint)
+        .map_err(|error| paint.map_error(error, Some(edge_id)))?;
         Ok(CanonicalPaintedEdge {
             path,
             marker_points: [start_ref, start_lead, end_lead, end_ref],
@@ -576,7 +625,7 @@ fn obstacle_inventory(
         0
     };
     entries
-        .try_reserve_exact(work.checked_add(shapes, edge_slots)?)
+        .try_reserve(work.checked_add(shapes, edge_slots)?)
         .map_err(|_| Error::LayoutAllocationFailed { backend: "shoal" })?;
     if let CaptionClearance::AvoidWithPaintedNodes(nodes) = captions {
         for (index, node) in nodes.iter().enumerate() {
@@ -734,16 +783,22 @@ mod tests {
             )
             .unwrap();
             let route = routes
-                .fill_paint_points("edge", points.into_iter(), Vec2::ZERO, &mut scratch.points)
+                .fill_paint_points(
+                    "edge",
+                    points.into_iter(),
+                    Vec2::ZERO,
+                    &mut scratch.points,
+                    RoutePaintWork::new(&meter, OperationPhase::Emit),
+                )
                 .unwrap();
             let painted = routes
                 .paint_geometry(
                     "edge",
                     route,
                     Vec2::ZERO,
-                    0.5,
+                    (0.5, 0.5),
                     RouteStyle::Curved,
-                    &meter,
+                    (&meter, OperationPhase::Emit),
                     &mut scratch,
                 )
                 .unwrap();
