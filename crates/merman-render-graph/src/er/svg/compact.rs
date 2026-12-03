@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use kurbo::{BezPath, Circle, PathEl, Point, Rect, Shape, Vec2};
+use kurbo::{BezPath, Circle, Rect, Shape, Vec2};
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::theme_svg::edge_label_background::TransparentCanvasCaption;
 use merman_render_core::{
@@ -175,24 +175,7 @@ fn rect_item(
 }
 
 fn path_commands(path: &BezPath) -> Vec<ScenePathCommand> {
-    let coordinates = |point: Point| [point.x, point.y];
-    path.elements()
-        .iter()
-        .map(|element| match *element {
-            PathEl::MoveTo(point) => ScenePathCommand::MoveTo(coordinates(point)),
-            PathEl::LineTo(point) => ScenePathCommand::LineTo(coordinates(point)),
-            PathEl::QuadTo(control, end) => ScenePathCommand::QuadTo {
-                control: coordinates(control),
-                end: coordinates(end),
-            },
-            PathEl::CurveTo(control1, control2, end) => ScenePathCommand::CubicTo {
-                control1: coordinates(control1),
-                control2: coordinates(control2),
-                end: coordinates(end),
-            },
-            PathEl::ClosePath => ScenePathCommand::Close,
-        })
-        .collect()
+    crate::compact_path_commands(path, Vec2::ZERO)
 }
 
 struct OwnedPath {

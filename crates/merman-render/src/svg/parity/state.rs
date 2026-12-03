@@ -209,6 +209,7 @@ pub(super) fn with_native_compact_scene<T>(
                 _title_cutouts,
                 session.canvas_background(),
                 textured_canvas,
+                session.allows_trusted_theme_css(),
                 include_interactions,
                 visit,
             )

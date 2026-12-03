@@ -132,6 +132,7 @@ pub(crate) fn primitive_paint_style(element: &BytesStart<'_>) -> Option<String> 
 #[cfg(feature = "math")]
 pub(super) struct RenderedFormula {
     pub(super) svg: String,
+    #[cfg(any(test, feature = "paint-scene", feature = "styled-html-labels"))]
     pub(super) view_box: [f64; 4],
     pub(super) width_em: f64,
     pub(super) height_em: f64,
@@ -157,7 +158,7 @@ pub(super) fn render(
     root_width: f64,
     inherit_foreground: bool,
     foreground_override: Option<ratex_types::Color>,
-    vector_source: &mut Option<String>,
+    vector_source: Option<&mut Option<String>>,
 ) -> Option<RenderedFormula> {
     let options = ratex_svg::SvgOptions {
         font_size: 1.0,
@@ -168,7 +169,7 @@ pub(super) fn render(
     };
     let raw = ratex_svg::render_to_svg(display_list, &options);
     let svg = own_primitive_paint(&raw, inherit_foreground, foreground_override)?;
-    if foreground_override.is_some() {
+    if let Some(vector_source) = vector_source {
         *vector_source = Some(raw);
     }
     let recover_horizontal = root_width < 0.01;
@@ -305,6 +306,7 @@ fn fit_resolved_ink(
         svg: format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{x} {y} {width_em} {height_em}" width="{width_em}em" height="{height_em}em" style="font-size:inherit!important">{body}</svg>"#,
         ),
+        #[cfg(any(test, feature = "paint-scene", feature = "styled-html-labels"))]
         view_box: [x, y, width_em, height_em],
         width_em,
         height_em,
@@ -405,7 +407,7 @@ fn own_primitive_paint(
     String::from_utf8(writer.into_inner()).ok()
 }
 
-#[cfg(feature = "math")]
+#[cfg(all(feature = "math", any(feature = "paint-scene", test)))]
 pub(super) fn decode_vector(
     svg: &str,
     view_box: [f64; 4],
@@ -422,6 +424,7 @@ pub(super) fn decode_vector(
         view_box,
         width_em: view_box[2],
         height_em: view_box[3],
+        clips_viewport: false,
         primitives: Vec::new(),
     };
     let root = document.root_element();
@@ -435,7 +438,7 @@ pub(super) fn decode_vector(
     let mut payload_bytes = 0usize;
     for node in root.children().filter(roxmltree::Node::is_element) {
         meter.charge(1)?;
-        let Some(primitive) = decode_primitive(node) else {
+        let Some((primitive, ink)) = decode_primitive(node) else {
             return Ok(None);
         };
         let (commands, stroke) = match &primitive {
@@ -446,6 +449,12 @@ pub(super) fn decode_vector(
             PreparedMathVectorPrimitive::Line { stroke, .. } => (0, Some(stroke)),
         };
         meter.charge(commands)?;
+        let [left, top, width, height] = view_box;
+        const EPSILON: f64 = 1e-9;
+        vector.clips_viewport |= ink.x0 < left - EPSILON
+            || ink.x1 > left + width + EPSILON
+            || ink.y0 < top - EPSILON
+            || ink.y1 > top + height + EPSILON;
         payload_bytes = payload_bytes
             .saturating_add(commands.saturating_mul(size_of::<super::PreparedMathPathCommand>()))
             .saturating_add(
@@ -466,11 +475,14 @@ pub(super) fn decode_vector(
     Ok(Some(vector))
 }
 
-#[cfg(feature = "math")]
-fn decode_primitive(node: roxmltree::Node<'_, '_>) -> Option<super::PreparedMathVectorPrimitive> {
+#[cfg(all(feature = "math", any(feature = "paint-scene", test)))]
+fn decode_primitive(
+    node: roxmltree::Node<'_, '_>,
+) -> Option<(super::PreparedMathVectorPrimitive, kurbo::Rect)> {
     use super::{
         PreparedMathColor, PreparedMathPathCommand, PreparedMathStroke, PreparedMathVectorPrimitive,
     };
+    use kurbo::{Rect, Shape};
 
     let number = |name| {
         let value = node.attribute(name)?.parse::<f64>().ok()?;
@@ -516,6 +528,7 @@ fn decode_primitive(node: roxmltree::Node<'_, '_>) -> Option<super::PreparedMath
         None
     };
     let fill = || color("fill", "fill-opacity", "black");
+    let outset = stroke.as_ref().map_or(0.0, |stroke| stroke.width_em / 2.0);
     Some(match node.tag_name().name() {
         "path" => {
             let path = kurbo::BezPath::from_svg(node.attribute("d")?).ok()?;
@@ -540,27 +553,64 @@ fn decode_primitive(node: roxmltree::Node<'_, '_>) -> Option<super::PreparedMath
                     kurbo::PathEl::ClosePath => PreparedMathPathCommand::Close,
                 })
                 .collect();
-            PreparedMathVectorPrimitive::Path {
-                commands,
-                fill: fill()?,
-                stroke,
-            }
+            let bounds = path.bounding_box().inflate(outset, outset);
+            (
+                PreparedMathVectorPrimitive::Path {
+                    commands,
+                    fill: fill()?,
+                    stroke,
+                },
+                bounds,
+            )
         }
-        "rect" => PreparedMathVectorPrimitive::Rect {
-            x: number("x")?,
-            y: number("y")?,
-            width: number("width")?,
-            height: number("height")?,
-            fill: fill()?,
-            stroke,
-        },
-        "line" => PreparedMathVectorPrimitive::Line {
-            x1: number("x1")?,
-            y1: number("y1")?,
-            x2: number("x2")?,
-            y2: number("y2")?,
-            stroke: stroke?,
-        },
+        "rect" => {
+            let x = number("x")?;
+            let y = number("y")?;
+            let width = number("width")?;
+            let height = number("height")?;
+            let bounds = Rect::new(x, y, x + width, y + height).inflate(outset, outset);
+            (
+                PreparedMathVectorPrimitive::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                    fill: fill()?,
+                    stroke,
+                },
+                bounds,
+            )
+        }
+        "line" => {
+            let x1 = number("x1")?;
+            let y1 = number("y1")?;
+            let x2 = number("x2")?;
+            let y2 = number("y2")?;
+            let stroke = stroke?;
+            let bounds = Rect::from_points((x1, y1), (x2, y2));
+            let bounds = if stroke.round_cap_join {
+                bounds.inflate(outset, outset)
+            } else {
+                let dx = x2 - x1;
+                let dy = y2 - y1;
+                let length = dx.hypot(dy);
+                if length == 0.0 {
+                    bounds
+                } else {
+                    bounds.inflate(outset * (dy / length).abs(), outset * (dx / length).abs())
+                }
+            };
+            (
+                PreparedMathVectorPrimitive::Line {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    stroke,
+                },
+                bounds,
+            )
+        }
         _ => return None,
     })
 }
@@ -585,7 +635,7 @@ mod tests {
             layout.width,
             true,
             Some(ratex_types::Color::new(1.0, 0.0, 0.0, 1.0)),
-            &mut raw,
+            Some(&mut raw),
         )
         .unwrap();
         let meter = OperationWorkMeter::new(RenderResourcePolicy::interactive());
@@ -673,7 +723,7 @@ mod tests {
             layout.width,
             false,
             None,
-            &mut None,
+            None,
         )
         .unwrap()
     }
@@ -904,7 +954,7 @@ mod tests {
                 items,
                 ..list.clone()
             };
-            let rendered = render(&list, 1.0, false, None, &mut None).unwrap();
+            let rendered = render(&list, 1.0, false, None, None).unwrap();
             assert_eq!((rendered.width_em, rendered.height_em), (1.0, 1.0));
             assert!(rendered.svg.contains(r#"viewBox="0 0 1 1""#));
         }
@@ -973,7 +1023,7 @@ mod tests {
                 height: 0.0,
                 depth: 0.0,
             };
-            let rendered = render(&list, list.width, false, None, &mut None).unwrap();
+            let rendered = render(&list, list.width, false, None, None).unwrap();
             let svg = rendered.svg;
             let document = roxmltree::Document::parse(&svg).unwrap();
             let root = document.root_element();

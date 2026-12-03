@@ -422,6 +422,147 @@ state Active {
     assert!(items(&draw).any(|item| matches!(item, DrawItem::Polygon { .. } | DrawItem::Path(_))));
 }
 
+#[cfg(all(feature = "diagram-state", feature = "layout-dagre"))]
+#[test]
+fn state_dagre_compact_arrow_follows_the_vertical_edge_in_resvg() {
+    let source = source("dagre", "classic", "stateDiagram-v2\nA --> B");
+    let output = Renderer::new()
+        .render_svg_with(&source, compact(), OperationControl::new())
+        .unwrap();
+    let svg = output.svg();
+    let xml = roxmltree::Document::parse(svg).unwrap();
+    let path = xml
+        .descendants()
+        .find(|node| node.has_tag_name("path") && node.attribute("marker-end").is_some())
+        .unwrap();
+    let data = path.attribute("d").unwrap();
+    let mut endpoints = data.rsplit(['A', 'C', 'L', 'M', 'Q']).map(|segment| {
+        let mut coordinates = segment.split_ascii_whitespace().rev();
+        let y = coordinates
+            .next()
+            .and_then(|value| value.parse::<f64>().ok());
+        let x = coordinates
+            .next()
+            .and_then(|value| value.parse::<f64>().ok());
+        x.zip(y)
+            .unwrap_or_else(|| panic!("invalid endpoint {segment:?} in {data}"))
+    });
+    let (tip_x, tip_y) = endpoints.next().unwrap();
+    let (previous_x, previous_y) = endpoints.next().unwrap();
+    assert_eq!(tip_x, previous_x, "{data}");
+    assert!(tip_y > previous_y, "{data}");
+    let marker_ref = path.attribute("marker-end").unwrap();
+    let marker = xml
+        .descendants()
+        .find(|node| {
+            node.has_tag_name("marker")
+                && node
+                    .attribute("id")
+                    .is_some_and(|id| marker_ref == format!("url(#{id})"))
+        })
+        .unwrap();
+    let marker = &svg[marker.range()];
+    let width = path.attribute("stroke-width").unwrap_or("1");
+    let (left, top) = (tip_x - 12.0, tip_y - 18.0);
+    let isolated = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="{left} {top} 24 24"><defs>{marker}</defs><path d="{data}" fill="none" stroke="black" stroke-width="{width}" marker-end="{marker_ref}"/></svg>"#
+    );
+    let tree = usvg::Tree::from_str(&isolated, &usvg::Options::default()).unwrap();
+    let mut pixels = resvg::tiny_skia::Pixmap::new(240, 240).unwrap();
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::identity(),
+        &mut pixels.as_mut(),
+    );
+    let wing_ink = |range: std::ops::Range<usize>| {
+        pixels
+            .pixels()
+            .as_chunks::<240>()
+            .0
+            .iter()
+            .flat_map(|row| &row[range.clone()])
+            .map(|pixel| u32::from(pixel.alpha()))
+            .sum::<u32>()
+    };
+    let left_wing = wing_ink(0..103);
+    let right_wing = wing_ink(137..240);
+    assert!(
+        left_wing.min(right_wing) > 10000,
+        "{left_wing}, {right_wing}"
+    );
+    assert!(
+        left_wing.abs_diff(right_wing) < left_wing / 20,
+        "{left_wing}, {right_wing}"
+    );
+    if let Some(path) = std::env::var_os("MERMAN_STATE_ARROW_PNG") {
+        pixels.fill(resvg::tiny_skia::Color::WHITE);
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::identity(),
+            &mut pixels.as_mut(),
+        );
+        pixels.save_png(path).unwrap();
+    }
+}
+
+#[test]
+fn compact_graph_families_report_the_theme_css_trust_boundary() {
+    let renderer =
+        Renderer::new().with_presentation_engine(merman::MermaidEngine::new().with_site_config(
+            merman::SourcePresentationConfig::from_value(serde_json::json!({
+                "themeCSS": ".node { stroke: red; }"
+            })),
+        ));
+    for (family, body, _) in FAMILIES {
+        let source = source(BACKENDS[0], "classic", body);
+        for trusted in [false, true] {
+            let mut request = DrawListRequest::from(compact());
+            request.environment = request.environment.with_trusted_theme_css(trusted);
+            let error = renderer
+                .render_draw_list_with(&source, request, OperationControl::new())
+                .unwrap_err();
+            if trusted {
+                assert!(
+                    matches!(
+                        error,
+                        RenderError::Svg(merman_render::Error::UnsupportedSvgOutputProfile { .. })
+                    ),
+                    "{family}: {error}"
+                );
+            } else {
+                assert!(
+                    matches!(
+                        error,
+                        RenderError::Svg(merman_render::Error::UntrustedThemeCss)
+                    ),
+                    "{family}: {error}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(feature = "diagram-er")]
+#[test]
+fn er_transparent_override_suppresses_preset_texture_and_preserves_ring_cutouts() {
+    let source = source(
+        BACKENDS[0],
+        "classic",
+        "erDiagram\nAlpha ||--o{ Beta : owns",
+    );
+    let request =
+        compact().with_native_theme(ThemeSelection::preset(BuiltinPreset::Blueprint, None));
+    let renderer = Renderer::new();
+    assert!(matches!(
+        renderer.render_svg_with(&source, request.clone(), OperationControl::new()),
+        Err(RenderError::Svg(
+            merman_render::Error::UnsupportedSvgOutputProfile { .. }
+        ))
+    ));
+    let draw = render_scene(&source, "er", request.with_background(Color::TRANSPARENT));
+    assert!(items(&draw).any(|item| matches!(item, DrawItem::WindowedPath { window, .. } if !window.circle_cutouts.is_empty())));
+}
+
 #[cfg(all(feature = "diagram-state", feature = "layout-shoal"))]
 #[test]
 fn state_shoal_keeps_composite_transition_layers_and_caption_holes() {

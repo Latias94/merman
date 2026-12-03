@@ -342,6 +342,135 @@ fn expansion_enforces_its_work_budget_and_cancellation() {
 }
 
 #[test]
+fn expansion_preflights_compound_markers_and_many_overlays_before_copying() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    with_compound_marker_scene(false, |scene, layers| {
+        let mut commands = vec![ScenePathCommand::LineTo([4.0, 5.0]); 2048];
+        commands[0] = ScenePathCommand::MoveTo([3.0, 5.0]);
+        let parts = [SceneMarkerPart {
+            commands: &commands,
+            paint: scene.markers[0].paint,
+        }; 8];
+        let markers = [
+            SceneMarker {
+                extra_parts: &parts,
+                ..scene.markers[0]
+            },
+            scene.markers[1],
+        ];
+        let row = vec![
+            SceneEdgeLayer {
+                end_marker: Some(SceneMarkerRef(0)),
+                ..layers.paths[0][0]
+            };
+            2000
+        ];
+        let scene = PaintScene {
+            markers: &markers,
+            ..*scene
+        };
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::default());
+        let initial = DrawList::from_paint_scene(
+            "test",
+            &scene,
+            SceneEdgeLayers {
+                paths: &[&row],
+                ..layers
+            },
+            &meter,
+        )
+        .unwrap();
+        let limit = RenderResourcePolicy::default()
+            .with_limit(ResourceLimitId::MaxLayoutJsonBytes, 4096)
+            .unwrap();
+        let meter = OperationWorkMeter::new(limit);
+        let mut bytes = Vec::new();
+        let result = initial
+            .clone()
+            .into_expanded_markers(&meter)
+            .and_then(|draw| draw.write_draw_list_json(&mut bytes, &meter));
+        assert!(
+            matches!(result, Err(Error::ResourceLimitExceeded(error)) if error.limit == "max_layout_json_bytes")
+        );
+        assert!(meter.used() < commands.len());
+        assert!(bytes.is_empty());
+
+        let tick = AtomicU64::new(0);
+        let start = Instant::now();
+        let control = OperationControl::with_test_clock(Arc::new(move || {
+            start + Duration::from_millis(tick.fetch_add(1, Ordering::Relaxed))
+        }))
+        .with_deadline(Duration::from_millis(20));
+        let meter = OperationWorkMeter::new_with_control(RenderResourcePolicy::default(), control);
+        let result = initial
+            .into_expanded_markers(&meter)
+            .and_then(|draw| draw.write_draw_list_json(&mut bytes, &meter));
+        assert!(
+            matches!(result, Err(Error::Cancelled(error)) if error.phase == OperationPhase::Emit)
+        );
+        assert!(meter.used() > 0);
+        assert!(bytes.is_empty());
+    });
+}
+
+#[test]
+fn fixed_marker_angles_round_trip_and_ignore_the_path_tangent() {
+    use super::draw_list::DrawMarkerOrient;
+
+    for (orient, json) in [
+        (DrawMarkerOrient::Auto, r#""auto""#),
+        (
+            DrawMarkerOrient::AutoStartReverse,
+            r#""auto-start-reverse""#,
+        ),
+        (DrawMarkerOrient::Angle(30.0), r#"{"angle":30.0}"#),
+    ] {
+        assert_eq!(serde_json::to_string(&orient).unwrap(), json);
+        assert_eq!(
+            serde_json::from_str::<DrawMarkerOrient>(json).unwrap(),
+            orient
+        );
+    }
+    for json in [r#"{"angle":1e309}"#, r#"{"angle":null}"#] {
+        assert!(serde_json::from_str::<DrawMarkerOrient>(json).is_err());
+    }
+    with_compound_marker_scene(false, |scene, layers| {
+        let angle = SceneMarkerOrient::Angle(30.0);
+        let markers = [
+            SceneMarker {
+                orient: angle,
+                ..scene.markers[0]
+            },
+            scene.markers[1],
+        ];
+        let scene = PaintScene {
+            markers: &markers,
+            ..*scene
+        };
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::default());
+        let svg = write_svg_with_edge_layers(&scene, scope(), &meter, layers).unwrap();
+        assert!(svg.contains(r#" orient="30""#));
+        let draw = DrawList::from_paint_scene("test", &scene, layers, &meter)
+            .unwrap()
+            .into_expanded_markers(&meter)
+            .unwrap();
+        for (index, y) in [(2, 10.0), (4, 50.0)] {
+            let DrawItem::WindowedPath { path, .. } = &draw.groups()[0].items[index] else {
+                panic!("marker wing path is missing");
+            };
+            let DrawPathCommand::LineTo { end } = path.commands[1] else {
+                panic!("marker wing endpoint is missing");
+            };
+            assert!((end[0] - (10.0 + 3.0 * 3.0_f64.sqrt())).abs() < 1e-9);
+            assert!((end[1] - (y + 3.0)).abs() < 1e-9);
+        }
+    });
+}
+
+#[test]
 fn owned_draw_list_retains_only_visible_text_and_validated_geometry() {
     let draw = with_sequence_paint(|scene| {
         DrawList::from_paint_scene(

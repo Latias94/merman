@@ -190,6 +190,7 @@ fn with_configured_fixture(
         native_theme: Some(&theme),
         canvas_background: None,
         math_backend: None,
+        compact_math: None,
         measurer: &measurer,
         work_meter: &work,
         grid: false,

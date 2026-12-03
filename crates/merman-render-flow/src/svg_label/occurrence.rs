@@ -553,7 +553,10 @@ impl PreparedFlowchartMathLabel {
         metrics_style: &TextStyle,
         foreground: &FlowchartTerminalForeground,
         has_source_typography: bool,
-        backend: Option<&ConfiguredMathBackend>,
+        (backend, compact_math): (
+            Option<&ConfiguredMathBackend>,
+            Option<merman_render_core::math::NativeMathFallbackPolicy>,
+        ),
         work_meter: Option<&Arc<OperationWorkMeter>>,
     ) -> Result<Option<Self>, OperationWorkError> {
         let Some(work_meter) = work_meter else {
@@ -580,6 +583,7 @@ impl PreparedFlowchartMathLabel {
                     request.wrap_mode,
                 )
                 .with_text_measurer(request.measurer)
+                .with_native_vectors(compact_math)
                 .with_occurrence_id(&occurrence_id)
                 .with_shared_source(&source)
                 .with_owner_retained_bytes(owner_retained_bytes),

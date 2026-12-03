@@ -173,46 +173,78 @@ impl SvgEndpointArc {
             .sin_cos();
         let dx = x0.midpoint(-x1);
         let dy = y0.midpoint(-y1);
-        let mut chord_x = (cos_phi * dx + sin_phi * dy) / rx;
-        let mut chord_y = (-sin_phi * dx + cos_phi * dy) / ry;
-        let half_chord = chord_x.hypot(chord_y);
-        if half_chord == 0.0 || !half_chord.is_finite() {
-            return None;
+        let dxp = cos_phi * dx + sin_phi * dy;
+        let dyp = -sin_phi * dx + cos_phi * dy;
+        let needs_correction = dxp.abs() > rx || dyp.abs() > ry;
+        if needs_correction {
+            (rx, ry) = (
+                dxp.hypot(scale_arc_component(dyp.abs(), rx, ry)),
+                dyp.hypot(scale_arc_component(dxp.abs(), ry, rx)),
+            );
+            if !rx.is_finite() || !ry.is_finite() {
+                return None;
+            }
         }
+        let mut chord_x = dxp / rx;
+        let mut chord_y = dyp / ry;
+        let half_chord = chord_x.hypot(chord_y);
 
         let sign = if self.large_arc == self.sweep {
             -1.0
         } else {
             1.0
         };
-        let (center_x, center_y) = if half_chord >= 1.0 {
-            rx *= half_chord;
-            ry *= half_chord;
+        let (center_x, center_y, minor_arc_angle) = if needs_correction || half_chord >= 1.0 {
+            if !needs_correction {
+                rx *= half_chord;
+                ry *= half_chord;
+            }
             chord_x /= half_chord;
             chord_y /= half_chord;
-            (0.0, 0.0)
+            (0.0, 0.0, std::f64::consts::PI)
         } else {
+            let [unit_x, unit_y] = if half_chord.is_normal() {
+                [chord_x / half_chord, chord_y / half_chord]
+            } else {
+                let (dxp, dyp) = if dx == 0.0 && dy == 0.0 {
+                    let dx = x0 - x1;
+                    let dy = y0 - y1;
+                    (cos_phi * dx + sin_phi * dy, -sin_phi * dx + cos_phi * dy)
+                } else {
+                    (dxp, dyp)
+                };
+                let log_x = dxp.abs().log2() - rx.log2();
+                let log_y = dyp.abs().log2() - ry.log2();
+                let scale = log_x.max(log_y);
+                let unit_x = (log_x - scale).exp2().copysign(dxp);
+                let unit_y = (log_y - scale).exp2().copysign(dyp);
+                let norm = unit_x.hypot(unit_y);
+                [unit_x / norm, unit_y / norm]
+            };
             let offset = sign * ((1.0 - half_chord) * (1.0 + half_chord)).sqrt();
-            (
-                offset * (chord_y / half_chord),
-                offset * (-chord_x / half_chord),
-            )
+            (offset * unit_y, -offset * unit_x, 2.0 * half_chord.asin())
         };
 
         let cxp = rx * center_x;
         let cyp = ry * center_y;
-        let minor_arc_angle = 2.0 * half_chord.min(1.0).asin();
         let extent = if self.large_arc {
             TAU - minor_arc_angle
         } else {
             minor_arc_angle
         };
 
+        let center = [
+            cos_phi * cxp - sin_phi * cyp + x0.midpoint(x1),
+            sin_phi * cxp + cos_phi * cyp + y0.midpoint(y1),
+        ];
+        if ![center[0], center[1], rx, ry]
+            .into_iter()
+            .all(f64::is_finite)
+        {
+            return None;
+        }
         Some(ArcCenter {
-            center: [
-                cos_phi * cxp - sin_phi * cyp + x0.midpoint(x1),
-                sin_phi * cxp + cos_phi * cyp + y0.midpoint(y1),
-            ],
+            center,
             radii: [rx, ry],
             rotation: [cos_phi, sin_phi],
             endpoint_angles: [1.0, -1.0]
@@ -220,6 +252,21 @@ impl SvgEndpointArc {
             delta: if self.sweep { extent } else { -extent },
         })
     }
+}
+
+fn scale_arc_component(component: f64, radius: f64, other_radius: f64) -> f64 {
+    if component == 0.0 {
+        return 0.0;
+    }
+    let radius_ratio = radius / other_radius;
+    if radius_ratio.is_normal() {
+        return component * radius_ratio;
+    }
+    let component_ratio = component / other_radius;
+    if component_ratio.is_normal() {
+        return radius * component_ratio;
+    }
+    (component * radius) / other_radius
 }
 
 impl ArcCenter {
@@ -743,6 +790,22 @@ pub fn svg_path_bounds_from_d(d: &str) -> Option<SvgPathBounds> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tiny_radii_are_corrected_before_forming_the_chord_ratio() {
+        let arc = SvgEndpointArc {
+            start: [0.0, 0.0],
+            end: [4.0, 0.0],
+            radii: [1e-310; 2],
+            x_axis_rotation_deg: 0.0,
+            large_arc: false,
+            sweep: true,
+        }
+        .to_center()
+        .unwrap();
+        assert_eq!(arc.radii, [2.0, 2.0]);
+        assert_eq!(arc.center, [2.0, 0.0]);
+    }
 
     #[test]
     fn close_path_requires_an_explicit_following_command() {

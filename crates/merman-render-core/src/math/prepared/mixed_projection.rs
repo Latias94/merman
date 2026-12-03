@@ -6,9 +6,8 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
 use super::{
-    ClassifiedMathLine, ClassifiedMathSegment, CompactMathPart, CompiledRatexFormula,
-    PrepareMathLabelRequest, effective_font_size, format_number, preflight_raw_math_output,
-    write_positioned_ratex_svg,
+    ClassifiedMathLine, ClassifiedMathSegment, CompiledRatexFormula, PrepareMathLabelRequest,
+    effective_font_size, format_number, preflight_raw_math_output, write_positioned_ratex_svg,
 };
 use crate::mermaid_style::{
     CssFontSizeContext, is_safe_css_font_family_value, is_supported_css_color_value,
@@ -36,11 +35,11 @@ pub(super) struct Line {
 }
 
 enum Part {
-    Prose(String, Vec<CompactMathPart>),
+    Prose(String),
+    #[cfg(feature = "paint-scene")]
+    CompactProse(super::compact::Prose),
     Formula {
         rendered: CompiledRatexFormula,
-        source: String,
-        font_size: f64,
         width: f64,
         height: f64,
         ascent: f64,
@@ -70,7 +69,6 @@ impl Line {
     pub(super) fn append_formula(
         &mut self,
         rendered: CompiledRatexFormula,
-        source: String,
         width: f64,
         height: f64,
         font_size: f64,
@@ -81,8 +79,6 @@ impl Line {
             self.width,
             Part::Formula {
                 rendered,
-                source,
-                font_size,
                 width,
                 height,
                 ascent,
@@ -93,28 +89,21 @@ impl Line {
         self.descent = self.descent.max(height - ascent);
     }
 
-    pub(super) fn paint(self, top: f64) -> Option<(f64, String, Vec<CompactMathPart>)> {
+    pub(super) fn paint(self, top: f64) -> Option<(f64, String)> {
         let baseline = top + self.ascent;
         let mut svg = String::new();
-        let mut compact = Vec::new();
         for (x, part) in self.parts {
             match part {
-                Part::Prose(spans, parts) => {
+                Part::Prose(spans) => {
                     write!(
                         svg,
                         r#"<text x="{}" y="{}" xml:space="preserve" style="text-anchor:start!important;dominant-baseline:alphabetic!important;white-space:pre!important;stroke:none!important">{spans}</text>"#,
                         format_number(x),
                         format_number(baseline),
                     ).ok()?;
-                    compact.extend(parts.into_iter().map(|mut part| {
-                        part.translate([x, baseline]);
-                        part
-                    }));
                 }
                 Part::Formula {
                     rendered,
-                    source,
-                    font_size,
                     width,
                     height,
                     ascent,
@@ -123,11 +112,28 @@ impl Line {
                     write_positioned_ratex_svg(
                         &mut svg, &rendered, origin[0], origin[1], width, height,
                     )?;
-                    compact.push(rendered.into_compact(source, origin, font_size));
                 }
+                #[cfg(feature = "paint-scene")]
+                Part::CompactProse(_) => return None,
             }
         }
-        Some((self.width, svg, compact))
+        Some((self.width, svg))
+    }
+
+    #[cfg(feature = "paint-scene")]
+    pub(super) fn into_compact(self) -> super::compact::Row {
+        super::compact::Row::with_parts(
+            self.width,
+            self.ascent,
+            self.descent,
+            self.parts
+                .into_iter()
+                .filter_map(|(x, part)| match part {
+                    Part::CompactProse(prose) => Some((x, super::compact::Part::Prose(prose))),
+                    _ => None,
+                })
+                .collect(),
+        )
     }
 }
 
@@ -207,7 +213,9 @@ pub(super) fn plan_prose(
         let mut ascent = 0.0_f64;
         let mut descent = 0.0_f64;
         let mut spans = String::new();
+        #[cfg(feature = "paint-scene")]
         let mut compact = Vec::new();
+        #[cfg(feature = "paint-scene")]
         let mut run_x = 0.0;
         let line_height = text.line_box_height(&line, resolved.typography.line_height);
         for run in text.line_runs(&line) {
@@ -227,31 +235,16 @@ pub(super) fn plan_prose(
             }
             ascent = ascent.max(above);
             descent = descent.max(below);
-            let color = (typography.fill.as_ref() != request.foreground.trim())
-                .then(|| merman_model::css_color::parse(&typography.fill))
-                .flatten()
-                .map(|color| {
-                    let color = color.rgba;
-                    super::super::PreparedMathColor::Rgba([
-                        color.red.round() as u8,
-                        color.green.round() as u8,
-                        color.blue.round() as u8,
-                        (color.alpha * 255.0).round() as u8,
-                    ])
-                });
-            compact.push(CompactMathPart::Prose {
-                position: [run_x, 0.0],
-                text: run.text.to_owned(),
-                size: typography.font_size,
-                weight: typography
-                    .font_weight
-                    .as_deref()
-                    .and_then(|weight| weight.parse().ok())
-                    .or_else(|| (typography.font_weight.as_deref() == Some("bold")).then_some(700)),
-                italic: typography.font_style.as_deref() == Some("italic"),
-                fill: color,
-            });
-            run_x += measurer.measure(run.text, &style).width;
+            #[cfg(feature = "paint-scene")]
+            if request.compact_math.is_some() {
+                let prose =
+                    super::compact::Prose::new(run.text.to_owned(), &style, Some(&typography.fill));
+                *planned_bytes = planned_bytes.saturating_add(prose.bytes());
+                preflight_raw_math_output(request, meter, *planned_bytes)?;
+                compact.push((run_x, Part::CompactProse(prose)));
+                run_x += measurer.measure(run.text, &style).width;
+                continue;
+            }
             let text = escape_xml_text_with_checkpoints(run.text, &mut checkpoint)?;
             let declarations = format!(
                 "font-family:{}!important;font-size:{}px!important;font-weight:{}!important;font-style:{}!important;fill:{}!important",
@@ -272,9 +265,15 @@ pub(super) fn plan_prose(
         // Keep the prose line box while aligning its alphabetic baseline with the math.
         let leading = (line_height - ascent - descent).max(0.0) / 2.0;
         let parts = (!spans.is_empty())
-            .then_some((0.0, Part::Prose(spans, compact)))
+            .then_some((0.0, Part::Prose(spans)))
             .into_iter()
             .collect();
+        #[cfg(feature = "paint-scene")]
+        let parts = if request.compact_math.is_some() {
+            compact
+        } else {
+            parts
+        };
         result.push(Line {
             width: crate::text::round_to_1_64_px(line.width),
             ascent: ascent + leading,

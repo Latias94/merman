@@ -122,14 +122,15 @@ fn with_er_svg_context<T>(
                 Paint::LinearGradient(_) => None,
             })
     });
-    let canvas_has_texture = session.native_theme().is_some_and(|theme| {
-        theme
-            .resolved()
-            .canvas()
-            .textures
-            .iter()
-            .any(|texture| !matches!(texture, Texture::None))
-    });
+    let canvas_has_texture = canvas_background.is_none_or(|color| color.channels()[3] != 0)
+        && session.native_theme().is_some_and(|theme| {
+            theme
+                .resolved()
+                .canvas()
+                .textures
+                .iter()
+                .any(|texture| !matches!(texture, Texture::None))
+        });
     let context = ErSvgContext {
         diagram_id,
         viewport: options.root_viewport(DiagramFamilyId::ER, diagram_id),

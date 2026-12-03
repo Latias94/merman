@@ -49,11 +49,14 @@ Introduce a lightweight, value-oriented, zero-DOM vector scene intermediate repr
   `native-compact` for **Flowchart**, **Sequence**, **Class**, **State**, and **ER**. A shared
   family scene builder supplies both Rust/JSON and compact SVG. DrawList v1 includes resolved paint,
   typed paths, stroke cap/join styles, compound marker and clip references (including circular
-  cutouts), optional SVG2 endpoint marker expansion (`expand_markers`), native RaTeX vector math
-  glyph projection for Flowchart and Sequence, positioned text, optional label reservations, and
+  `circleCutouts`), optional SVG2 endpoint marker expansion (`expand_markers`), native RaTeX vector
+  `path` and `rect` items for Flowchart and Sequence, positioned text, optional label reservations, and
   navigation metadata. The facade exposes `Renderer::render_draw_list`, `RenderTarget::DrawListJson`,
-  and bounded JSON helpers. JSON reuses `max_layout_json_bytes` and commits only after its Emit
-  checkpoint. See the
+  and bounded JSON helpers including `Renderer::render_prepared_draw_list_json`. Marker orientation
+  supports `auto`, `auto-start-reverse`, and finite angles in degrees. Expanded paths and their
+  `clips` stay in group-local coordinates, so hosts still apply group effects. Math uses a viewport
+  clip when its ink overflows the formula box. Expansion admits allocations against the layout
+  JSON ceiling up front, and JSON commits only after its Emit checkpoint. See the
   [DrawList replay and API guide](../rendering/SVG_OUTPUT_PIPELINE.md#native-drawlist-v1).
 - **Later phases**: Expose DrawList JSON across CLI and multi-language bindings, migrate additional
   families onto `PaintScene` incrementally, and qualify new direct paint targets.

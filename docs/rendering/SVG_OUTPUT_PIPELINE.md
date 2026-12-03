@@ -275,32 +275,38 @@ renderer.write_draw_list_json(
 
 Use `render_draw_list_with` or `render_draw_list_json_with` with a `DrawListRequest` to select
 layout options, Theme v2, a canvas override, marker expansion (`with_expand_markers(true)`), or
-render limits. `RenderTarget::DrawListJson` also enables DrawList JSON emission through
-`PreparedSource` and `Renderer::render_with`. The compact family renderer determines viewport bounds
-and padding. Pass the operation control to the `_with` methods or the writer. Scene coordinates and
-font sizes are in diagram units. Text runs carry positions and baseline offsets. When available,
+render limits. Use `Renderer::render` with `RenderTarget::DrawListJson`, or
+`Renderer::render_prepared_draw_list_json` to reuse a `PreparedSource`. The compact family renderer
+determines viewport bounds and padding. Pass the operation control to the `_with` methods or the
+writer. Scene coordinates and font sizes are in diagram units. Text runs carry positions and
+baseline offsets. When available,
 `reservedBounds` describes the space reserved by layout and can be shared across lines of one label.
 The host shapes text using its own fonts and can compare its measurements with that reservation.
 When `math` is enabled, Flowchart and Sequence delimited math expressions are projected into native
-vector `path` items in the same coordinate space, requiring no HTML or MathML engine on the host.
+vector `path` and `rect` items in the same coordinate space, with a group viewport clip when ink
+overflows the formula box. `NativeMathFallbackPolicy` selects how unavailable formulas are handled
+within each label. Set it through `DrawListRequest` or the pipeline on a NativeCompact `SvgRequest`.
+The compact renderer reads the policy before layout and emits the native scene directly.
 
 JSON uses `schemaVersion: 1`, canonical family names, and camel-case fields. `kind` identifies
 drawing items and `op` identifies path commands. Paint the optional canvas first, then walk
 `groups` and their `items` in array order. Marker references are zero-based indices into
-`markers`, and compound markers may carry `extraParts` and `overflowVisible`. Stroke styles may
-specify optional `lineCap` and `lineJoin` values. Hosts that do not implement SVG2 marker placement
-can request `expand_markers` (or call `DrawList::into_expanded_markers`) to bake marker references
-directly into transformed world-space `path` items with `markers` cleared and optional `localClip`
-bounds preserved. When `edgeLayers.paths` is populated, consume one row per item in each edge
-group. Replay each row immediately after its base path using the indexed surface clip, stroke color,
-and marker overrides. A windowed path intersects the frame and subtracts the union of its
-rectangular and circular (`circles`) cutouts. If `separateMarkers` is set, paint the endpoint
-markers without the shaft window.
+`markers`, and compound markers may carry `extraParts` and `overflowVisible`. `DrawMarkerOrient`
+accepts `"auto"`, `"auto-start-reverse"`, or `{"angle": 30.0}` with any finite angle in degrees. Stroke
+styles may specify optional `lineCap` and `lineJoin` values. Hosts can request `expand_markers` (or
+call `DrawList::into_expanded_markers`) to bake SVG2 endpoint marker placement
+into group-local `path` items with `markers` cleared and optional `clips` preserved. Apply the
+containing group's effects to expanded paths. When `edgeLayers.paths` is populated, consume one row
+per item in each edge group. Replay each row immediately after its base path using the indexed
+surface clip, stroke color, and marker overrides. A windowed path intersects the frame and subtracts
+the union of its rectangular (`cutouts`) and circular (`circleCutouts`) cutouts. If `separateMarkers`
+is set, paint the endpoint markers without the shaft window.
 
 The JSON helpers enforce `RenderResourcePolicy::max_layout_json_bytes` and check cancellation
 at Emit before publishing any bytes. Once publication starts, only a caller writer failure can
-interrupt it. The owned Rust value is independent of the JSON byte limit. The schema version is
-independent of the crate version. Stage 2A exposes this contract through Rust and JSON.
+interrupt it. Marker expansion also uses that ceiling to bound allocations before copying
+geometry. The schema version is independent of the crate version. Stage 2A exposes this contract
+through Rust and JSON.
 
 ## Artifact Evidence Lanes
 

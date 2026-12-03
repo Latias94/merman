@@ -267,7 +267,11 @@ enum Item<'a> {
         paint: ScenePaint,
         markers: [Option<SceneMarkerRef>; 2],
     },
-    MathText(SceneText<'a>, TextRole),
+    Math {
+        item: SceneItem<'a>,
+        commands: Range<usize>,
+        role: TextRole,
+    },
     Text {
         label: Label<'a>,
         role: TextRole,
@@ -314,17 +318,28 @@ impl Item<'_> {
                 start_marker: *start,
                 end_marker: *end,
             }),
-            Self::MathText(text, role) => {
-                let base = styles[*role as usize]
-                    .ok_or_else(|| invalid("Sequence compact math lacks a resolved font"))?;
-                SceneItem::Text(SceneText {
-                    style: SceneTextStyle {
-                        families: base.families,
-                        ..text.style
-                    },
-                    ..*text
-                })
-            }
+            Self::Math {
+                item,
+                commands,
+                role,
+            } => match *item {
+                SceneItem::Text(text) => {
+                    let base = styles[*role as usize]
+                        .ok_or_else(|| invalid("Sequence compact math lacks a resolved font"))?;
+                    SceneItem::Text(SceneText {
+                        style: SceneTextStyle {
+                            families: base.families,
+                            ..text.style
+                        },
+                        ..text
+                    })
+                }
+                item => item.with_path_commands(
+                    path_commands
+                        .get(commands.clone())
+                        .ok_or_else(|| invalid("Sequence compact math path lacks commands"))?,
+                ),
+            },
             Self::Text {
                 label,
                 role,
@@ -397,15 +412,10 @@ impl<'a> Projected<'a> {
                 &mut self.path_commands,
                 self.meter,
             )? {
-                self.item(match item {
-                    SceneItem::Rect(rect) => Item::Rect(rect),
-                    SceneItem::Path(path) => Item::StoredPath {
-                        commands,
-                        paint: path.paint,
-                        markers: [None; 2],
-                    },
-                    SceneItem::Text(text) => Item::MathText(text, role),
-                    _ => return Err(invalid("unexpected prepared Sequence math item")),
+                self.item(Item::Math {
+                    item,
+                    commands,
+                    role,
                 })?;
             }
             return Ok(true);

@@ -12,8 +12,8 @@ use super::invalid;
 use merman_render_core::{
     math::NativeMathFallbackPolicy,
     paint_scene::{
-        SceneBox, SceneItem, ScenePath, ScenePathCommand, SceneText, SceneTextAnchor,
-        SceneTextBaseline, SceneTextStyle,
+        SceneBox, SceneItem, ScenePathCommand, SceneText, SceneTextAnchor, SceneTextBaseline,
+        SceneTextStyle,
     },
     text::{line_break::split_mermaid_common_br_lines, svg_label::SVG_SOURCE_WORD_LINE_HEIGHT_EM},
 };
@@ -114,13 +114,7 @@ impl<'a> MathLabel<'a> {
 
     pub(super) fn item(&self, index: usize) -> SceneItem<'_> {
         if let Some((item, range)) = self.items.get(index) {
-            match item {
-                SceneItem::Path(path) => SceneItem::Path(ScenePath {
-                    commands: &self.commands[range.clone()],
-                    ..*path
-                }),
-                item => *item,
-            }
+            item.with_path_commands(&self.commands[range.clone()])
         } else {
             let (text, item) = &self.fallback[index - self.items.len()];
             SceneItem::Text(SceneText { text, ..*item })

@@ -37,6 +37,8 @@ use crate::resources::{
 use crate::text::trim_html_collapsible_ascii_whitespace;
 use crate::text::{TextMeasurer, TextMetrics, TextStyle, WrapMode};
 
+#[cfg(all(feature = "math", feature = "paint-scene"))]
+mod compact;
 #[cfg(all(feature = "math", feature = "styled-html-labels"))]
 mod mixed_projection;
 
@@ -54,7 +56,6 @@ struct RawPreparedMathLabel {
     max_line_height_px: f64,
     max_math_height_px: Option<f64>,
     native_projection: Option<Arc<PreparedMathNativeProjection>>,
-    compact_parts: Vec<CompactMathPart>,
 }
 
 #[cfg(any(test, feature = "math", feature = "test-support"))]
@@ -77,7 +78,6 @@ impl RawPreparedMathLabel {
             max_line_height_px,
             max_math_height_px,
             native_projection: None,
-            compact_parts: Vec::new(),
         }
     }
 
@@ -95,7 +95,6 @@ impl RawPreparedMathLabel {
             max_line_height_px,
             max_math_height_px: Some(max_math_height_px),
             native_projection: Some(Arc::new(native_projection)),
-            compact_parts: Vec::new(),
         }
     }
 }
@@ -111,7 +110,6 @@ pub struct PreparedMathNativeProjection {
     height_px: f64,
     fingerprint: super::PreparedMathProjectionFingerprint,
     vector: Option<Box<super::PreparedMathVectorProjection>>,
-    parts: Vec<CompactMathPart>,
 }
 
 impl PreparedMathNativeProjection {
@@ -119,7 +117,6 @@ impl PreparedMathNativeProjection {
     pub fn new(svg: String, width_px: f64, height_px: f64) -> Self {
         Self {
             vector: None,
-            parts: Vec::new(),
             fingerprint: super::PreparedMathProjectionFingerprint::from_projection(&svg),
             svg,
             width_px: format_number(width_px)
@@ -148,10 +145,7 @@ impl PreparedMathNativeProjection {
     }
 
     pub fn vector(&self) -> Option<&super::PreparedMathVectorProjection> {
-        self.vector.as_deref().or(match self.parts.as_slice() {
-            [CompactMathPart::Formula { vector, .. }] => vector.as_deref(),
-            _ => None,
-        })
+        self.vector.as_deref()
     }
 
     pub fn with_vector(mut self, vector: super::PreparedMathVectorProjection) -> Self {
@@ -167,48 +161,7 @@ impl PreparedMathNativeProjection {
                     .as_deref()
                     .map_or(0, super::PreparedMathVectorProjection::retained_bytes),
             )
-            .saturating_add(compact_parts_bytes(&self.parts))
     }
-}
-
-#[derive(Debug)]
-#[cfg_attr(not(all(feature = "math", feature = "paint-scene")), allow(dead_code))]
-enum CompactMathPart {
-    Formula {
-        origin: [f64; 2],
-        px_per_em: f64,
-        height: f64,
-        source: Option<String>,
-        vector: Option<Box<super::PreparedMathVectorProjection>>,
-    },
-    Prose {
-        position: [f64; 2],
-        text: String,
-        size: f64,
-        weight: Option<u16>,
-        italic: bool,
-        fill: Option<super::PreparedMathColor>,
-    },
-}
-
-fn compact_parts_bytes(parts: &Vec<CompactMathPart>) -> usize {
-    parts.iter().fold(
-        parts
-            .capacity()
-            .saturating_mul(size_of::<CompactMathPart>()),
-        |bytes, part| {
-            bytes.saturating_add(match part {
-                CompactMathPart::Formula { source, vector, .. } => {
-                    source.as_ref().map_or(0, String::capacity).saturating_add(
-                        vector
-                            .as_deref()
-                            .map_or(0, super::PreparedMathVectorProjection::retained_bytes),
-                    )
-                }
-                CompactMathPart::Prose { text, .. } => text.capacity(),
-            })
-        },
-    )
 }
 
 #[cfg(feature = "paint-scene")]
@@ -254,29 +207,6 @@ impl super::NativeMathFallbackPolicy {
     }
 }
 
-#[cfg(feature = "math")]
-impl CompactMathPart {
-    fn translate(&mut self, [dx, dy]: [f64; 2]) {
-        let point = match self {
-            Self::Formula { origin, .. } => origin,
-            Self::Prose { position, .. } => position,
-        };
-        point[0] += dx;
-        point[1] += dy;
-    }
-
-    fn prose(text: String, position: [f64; 2], size: f64) -> Self {
-        Self::Prose {
-            position,
-            text,
-            size,
-            weight: None,
-            italic: false,
-            fill: None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MathLabelShell {
     Flowchart,
@@ -301,6 +231,7 @@ pub struct PrepareMathLabelRequest<'a> {
     occurrence_id: Option<&'a super::PreparedMathOccurrenceId>,
     shared_source: Option<&'a Arc<str>>,
     owner_retained_bytes: usize,
+    compact_math: Option<super::NativeMathFallbackPolicy>,
 }
 
 impl<'a> PrepareMathLabelRequest<'a> {
@@ -325,11 +256,20 @@ impl<'a> PrepareMathLabelRequest<'a> {
             occurrence_id: None,
             shared_source: None,
             owner_retained_bytes: 0,
+            compact_math: None,
         }
     }
 
     pub const fn with_text_measurer(mut self, text_measurer: &'a dyn TextMeasurer) -> Self {
         self.text_measurer = Some(text_measurer);
+        self
+    }
+
+    pub const fn with_native_vectors(
+        mut self,
+        policy: Option<super::NativeMathFallbackPolicy>,
+    ) -> Self {
+        self.compact_math = policy;
         self
     }
 
@@ -372,6 +312,7 @@ impl<'a> PrepareMathLabelRequest<'a> {
             occurrence_id: None,
             shared_source: None,
             owner_retained_bytes: 0,
+            compact_math: None,
         }
     }
 }
@@ -384,7 +325,8 @@ pub struct PreparedMathLabel {
     browser_xhtml: Arc<str>,
     occurrence_id: Option<super::PreparedMathOccurrenceId>,
     native_projection: Option<Arc<PreparedMathNativeProjection>>,
-    compact_parts: Vec<CompactMathPart>,
+    #[cfg(all(feature = "math", feature = "paint-scene"))]
+    compact: Option<Box<compact::Label>>,
     fallback_source: Option<Arc<str>>,
     owns_fallback_source: bool,
 }
@@ -392,16 +334,10 @@ pub struct PreparedMathLabel {
 impl PreparedMathLabel {
     #[cfg(feature = "paint-scene")]
     pub fn has_compact_parts(&self) -> bool {
-        !self.compact_parts().is_empty()
-    }
-
-    #[cfg(feature = "paint-scene")]
-    fn compact_parts(&self) -> &[CompactMathPart] {
-        self.native_projection
-            .as_ref()
-            .map_or(self.compact_parts.as_slice(), |native| {
-                native.parts.as_slice()
-            })
+        #[cfg(feature = "math")]
+        return self.compact.is_some();
+        #[cfg(not(feature = "math"))]
+        false
     }
 
     #[cfg(feature = "paint-scene")]
@@ -416,85 +352,12 @@ impl PreparedMathLabel {
         commands: &mut Vec<crate::paint_scene::ScenePathCommand>,
         meter: &OperationWorkMeter,
     ) -> crate::Result<Vec<CompactMathSceneItem<'a>>> {
-        use crate::paint_scene::{
-            SceneItem, SceneText, SceneTextAnchor, SceneTextBaseline, SceneTextStyle,
-        };
-
-        let point = |local: [f64; 2]| [origin[0] + local[0], origin[1] + local[1]];
-        let text_item = |text, position, style| {
-            SceneItem::Text(SceneText {
-                text,
-                position,
-                dy: 0.0,
-                anchor: SceneTextAnchor::Start,
-                baseline: SceneTextBaseline::Alphabetic,
-                reserved_bounds: Some(reserved_bounds),
-                style,
-            })
-        };
-        let mut items = Vec::new();
-        for part in self.compact_parts() {
-            meter.charge_emit_work(1)?;
-            match part {
-                CompactMathPart::Formula {
-                    origin,
-                    px_per_em,
-                    height,
-                    source,
-                    vector,
-                } => {
-                    if let Some(vector) = vector {
-                        vector.append_scene(
-                            point(*origin),
-                            *px_per_em,
-                            style.fill,
-                            commands,
-                            &mut items,
-                            meter,
-                        )?;
-                    } else if let Some(source) = source {
-                        if policy == super::NativeMathFallbackPolicy::Drop {
-                            continue;
-                        }
-                        policy.unavailable_source(source, meter)?;
-                        meter.charge_emit_work(source.len().div_ceil(32))?;
-                        items.push((
-                            text_item(source, point([origin[0], origin[1] + height]), style),
-                            0..0,
-                        ));
-                    }
-                }
-                CompactMathPart::Prose {
-                    position,
-                    text,
-                    size,
-                    weight,
-                    italic,
-                    fill,
-                } => {
-                    meter.charge_emit_work(text.len().div_ceil(32))?;
-                    items.push((
-                        text_item(
-                            text,
-                            point(*position),
-                            SceneTextStyle {
-                                size: *size,
-                                weight: weight.or(style.weight),
-                                style: if *italic {
-                                    crate::text::FontStyle::Italic
-                                } else {
-                                    style.style
-                                },
-                                fill: fill.map_or(style.fill, |fill| fill.scene_color(style.fill)),
-                                ..style
-                            },
-                        ),
-                        0..0,
-                    ));
-                }
-            }
+        #[cfg(feature = "math")]
+        if let Some(label) = &self.compact {
+            return label.scene(origin, (style, reserved_bounds), policy, commands, meter);
         }
-        Ok(items)
+        let _ = (origin, style, reserved_bounds, policy, commands, meter);
+        Ok(Vec::new())
     }
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(metrics: TextMetrics) -> Self {
@@ -505,7 +368,8 @@ impl PreparedMathLabel {
             browser_xhtml: Arc::from("<span/>"),
             occurrence_id: None,
             native_projection: None,
-            compact_parts: Vec::new(),
+            #[cfg(all(feature = "math", feature = "paint-scene"))]
+            compact: None,
             fallback_source: None,
             owns_fallback_source: false,
         }
@@ -532,6 +396,10 @@ impl PreparedMathLabel {
     }
 
     pub fn expectation(&self, expected_emissions: usize) -> Option<super::PreparedMathExpectation> {
+        #[cfg(all(feature = "math", feature = "paint-scene"))]
+        if self.compact.is_some() {
+            return None;
+        }
         let occurrence_id = self.occurrence_id.clone()?;
         Some(match &self.native_projection {
             Some(projection) => super::PreparedMathExpectation::available(
@@ -559,7 +427,12 @@ impl PreparedMathLabel {
         };
         std::mem::size_of::<Self>()
             .checked_add(self.browser_xhtml.len())
-            .and_then(|bytes| bytes.checked_add(compact_parts_bytes(&self.compact_parts)))
+            .and_then(|bytes| {
+                #[cfg(all(feature = "math", feature = "paint-scene"))]
+                return bytes.checked_add(self.compact.as_deref().map_or(0, compact::Label::bytes));
+                #[cfg(not(all(feature = "math", feature = "paint-scene")))]
+                Some(bytes)
+            })
             .and_then(|bytes| bytes.checked_add(fallback_source_bytes))
             .and_then(|bytes| {
                 bytes.checked_add(
@@ -679,7 +552,11 @@ impl ConfiguredMathBackend {
                     work_meter.checkpoint(OperationPhase::Layout)?;
                     return Ok(MathPreparationOutcome::Unavailable(reason));
                 }
-                let classification = classify_math_label(request.text, Some(work_meter.as_ref()))?;
+                let classification = classify_math_label(
+                    request.text,
+                    cfg!(feature = "paint-scene") && request.compact_math.is_some(),
+                    Some(work_meter.as_ref()),
+                )?;
                 if matches!(classification, MathLabelClassification::NotMath) {
                     return Ok(MathPreparationOutcome::Unavailable(
                         MathPreparationUnavailable::NotMath,
@@ -752,13 +629,18 @@ enum ClassifiedMathSegment {
 #[cfg(feature = "math")]
 fn classify_math_label(
     text: &str,
+    compact: bool,
     work_meter: Option<&OperationWorkMeter>,
 ) -> Result<MathLabelClassification, OperationWorkError> {
     if let Some(work_meter) = work_meter {
         work_meter.checkpoint(OperationPhase::Layout)?;
         work_meter.charge(1)?;
     }
-    let normalized = super::normalized_math_text(text);
+    let normalized = if compact {
+        Cow::Borrowed(text)
+    } else {
+        super::normalized_math_text(text)
+    };
     let mut mixed_lines = Vec::new();
     let mut saw_math = false;
     let mut all_lines_are_pure = true;
@@ -908,7 +790,6 @@ fn finish_external_preparation(
         max_line_height_px,
         max_math_height_px,
         native_projection,
-        compact_parts,
     } = prepared;
     if !valid_metrics(&metrics)
         || !max_line_height_px.is_finite()
@@ -940,7 +821,8 @@ fn finish_external_preparation(
         browser_xhtml: Arc::from(browser_xhtml),
         occurrence_id: request.occurrence_id.cloned(),
         native_projection,
-        compact_parts,
+        #[cfg(all(feature = "math", feature = "paint-scene"))]
+        compact: None,
         fallback_source,
         owns_fallback_source,
     };
@@ -1222,23 +1104,12 @@ pub(super) struct CompiledRatexFormula {
     pub(super) svg: String,
     pub(super) width_em: f64,
     pub(super) height_em: f64,
-    #[cfg(feature = "styled-html-labels")]
+    #[cfg(any(feature = "styled-html-labels", feature = "paint-scene"))]
     baseline_em: f64,
+    #[cfg(feature = "paint-scene")]
     view_box: [f64; 4],
+    #[cfg(feature = "paint-scene")]
     vector: Option<super::PreparedMathVectorProjection>,
-}
-
-#[cfg(feature = "math")]
-impl CompiledRatexFormula {
-    fn into_compact(self, formula: String, origin: [f64; 2], px_per_em: f64) -> CompactMathPart {
-        CompactMathPart::Formula {
-            origin,
-            px_per_em,
-            height: self.height_em * px_per_em,
-            source: self.vector.is_none().then(|| format!("$${formula}$$")),
-            vector: self.vector.map(Box::new),
-        }
-    }
 }
 
 // RaTeX 0.1.15 admits up to 65,536 AST/layout work units after parsing. Apply
@@ -1279,7 +1150,7 @@ pub(super) fn render_compiled_ratex_formula(
     if let Some(budget) = legacy_budget {
         budget.charge_work(display.cost.work)?;
     }
-    display.render(None, &mut None)
+    display.render(None, None)
 }
 
 #[cfg(feature = "math")]
@@ -1313,8 +1184,9 @@ impl CompiledRatexDisplay {
     fn render(
         self,
         foreground_override: Option<ratex_types::Color>,
-        vector_source: &mut Option<String>,
+        vector_source: Option<&mut Option<String>>,
     ) -> Option<CompiledRatexFormula> {
+        let include_native_vectors = vector_source.is_some();
         let (rendered, raw) = run_ratex_stage(|| {
             let mut raw = None;
             let rendered = super::glyph_svg::render(
@@ -1322,11 +1194,13 @@ impl CompiledRatexDisplay {
                 self.root_width,
                 self.inherit_foreground,
                 foreground_override,
-                &mut raw,
+                include_native_vectors.then_some(&mut raw),
             )?;
             Some((rendered, raw))
         })?;
-        *vector_source = raw;
+        if let Some(vector_source) = vector_source {
+            *vector_source = raw;
+        }
         if !ratex_coordinates_fit([rendered.width_em, rendered.height_em]) {
             return None;
         }
@@ -1334,9 +1208,11 @@ impl CompiledRatexDisplay {
             svg: rendered.svg,
             width_em: rendered.width_em,
             height_em: rendered.height_em,
-            #[cfg(feature = "styled-html-labels")]
+            #[cfg(any(feature = "styled-html-labels", feature = "paint-scene"))]
             baseline_em: self.display_list.height - rendered.view_box[1],
+            #[cfg(feature = "paint-scene")]
             view_box: rendered.view_box,
+            #[cfg(feature = "paint-scene")]
             vector: None,
         })
     }
@@ -1452,7 +1328,6 @@ fn prepare_compiled_ratex_formula(
     request: PrepareMathLabelRequest<'_>,
     work_meter: &OperationWorkMeter,
     raw_browser_bytes: usize,
-    retained_vector_bytes: &mut usize,
 ) -> Result<Option<CompiledRatexFormula>, OperationWorkError> {
     work_meter.checkpoint(OperationPhase::Layout)?;
     work_meter.charge(ratex_source_work(formula))?;
@@ -1469,34 +1344,75 @@ fn prepare_compiled_ratex_formula(
         raw_browser_bytes.saturating_add(display.cost.minimum_svg_bytes),
     )?;
     let mut vector_source = None;
-    let Some(mut rendered) = display.render(Some(color), &mut vector_source) else {
+    let include_native_vectors = cfg!(feature = "paint-scene") && request.compact_math.is_some();
+    let Some(rendered) = display.render(
+        Some(color),
+        include_native_vectors.then_some(&mut vector_source),
+    ) else {
         return Ok(None);
     };
     let svg_bytes = raw_browser_bytes.saturating_add(rendered.svg.len());
-    preflight_raw_math_output(
-        request,
-        work_meter,
-        svg_bytes.saturating_add(*retained_vector_bytes),
-    )?;
+    preflight_raw_math_output(request, work_meter, svg_bytes)?;
+    #[cfg(feature = "paint-scene")]
+    let mut rendered = rendered;
+    #[cfg(feature = "paint-scene")]
     if let Some(raw) = vector_source {
         rendered.vector =
             super::glyph_svg::decode_vector(&raw, rendered.view_box, work_meter, |bytes| {
-                preflight_raw_math_output(
-                    request,
-                    work_meter,
-                    svg_bytes
-                        .saturating_add(*retained_vector_bytes)
-                        .saturating_add(bytes),
-                )
+                preflight_raw_math_output(request, work_meter, svg_bytes.saturating_add(bytes))
             })?;
-        *retained_vector_bytes = retained_vector_bytes.saturating_add(
-            rendered
-                .vector
-                .as_ref()
-                .map_or(0, super::PreparedMathVectorProjection::retained_bytes),
-        );
     }
     Ok(Some(rendered))
+}
+
+#[cfg(all(test, feature = "math", feature = "paint-scene"))]
+#[test]
+fn parity_formula_preparation_uses_only_the_browser_budget() {
+    use crate::resources::ResourceLimitId;
+
+    let config = PresentationConfig::default();
+    let style = TextStyle::default();
+    let source = r"\begin{pmatrix} a \\ b \\ c \\ d \end{pmatrix}";
+    let request = PrepareMathLabelRequest::flowchart(
+        source,
+        &config,
+        &style,
+        "#123456",
+        None,
+        WrapMode::HtmlLike,
+    );
+    let color = ratex_types::Color::new(0.0, 0.0, 0.0, 1.0);
+    let meter = OperationWorkMeter::new(RenderResourcePolicy::default());
+    let browser = prepare_compiled_ratex_formula(source, color, request, &meter, 0)
+        .unwrap()
+        .unwrap();
+    assert!(browser.vector.is_none());
+
+    for (id, ceiling) in [
+        (ResourceLimitId::MaxLayoutWorkUnits, meter.used()),
+        (
+            ResourceLimitId::MaxPreparedTextRetainedBytes,
+            prepared_math_retained_prefix(request) + browser.svg.len(),
+        ),
+    ] {
+        let policy = RenderResourcePolicy::default()
+            .with_limit(id, ceiling)
+            .unwrap();
+        let browser_meter = OperationWorkMeter::new(policy);
+        assert_eq!(
+            prepare_compiled_ratex_formula(source, color, request, &browser_meter, 0)
+                .unwrap()
+                .unwrap()
+                .svg,
+            browser.svg
+        );
+        let compact_meter = OperationWorkMeter::new(policy);
+        let compact = request.with_native_vectors(Some(super::NativeMathFallbackPolicy::Strict));
+        assert!(matches!(
+            prepare_compiled_ratex_formula(source, color, compact, &compact_meter, 0),
+            Err(OperationWorkError::ResourceLimitExceeded(_))
+        ));
+    }
 }
 
 #[cfg(feature = "math")]
@@ -1506,6 +1422,10 @@ fn prepare_compiled_ratex(
     color: ratex_types::Color,
     work_meter: &Arc<OperationWorkMeter>,
 ) -> Result<MathPreparationOutcome, OperationWorkError> {
+    #[cfg(feature = "paint-scene")]
+    if let Some(policy) = request.compact_math {
+        return compact::prepare(classification, request, color, policy, work_meter);
+    }
     let prepared = match classification {
         MathLabelClassification::Pure(formulas) => {
             prepare_compiled_ratex_pure_html_label(formulas, request, color, work_meter.as_ref())?
@@ -1589,7 +1509,6 @@ fn prepare_compiled_ratex_pure_html_label(
     let mut max_math_height_px = 0.0_f64;
     let line_count = lines.len();
     let mut native_lines = Vec::with_capacity(line_count);
-    let mut retained_vector_bytes = 0;
 
     for formulas in lines {
         if formulas.is_empty() {
@@ -1613,7 +1532,6 @@ fn prepare_compiled_ratex_pure_html_label(
                 request,
                 work_meter,
                 browser_html.len().saturating_add(row_browser_bytes),
-                &mut retained_vector_bytes,
             )?
             else {
                 return Ok(None);
@@ -1627,7 +1545,7 @@ fn prepare_compiled_ratex_pure_html_label(
                 work_meter,
                 browser_html.len().saturating_add(row_browser_bytes),
             )?;
-            positioned.push((rendered, formula, x, formula_width, formula_height));
+            positioned.push((rendered, x, formula_width, formula_height));
         }
 
         if !row.width.is_finite() || !(height_px + row.height).is_finite() {
@@ -1635,8 +1553,7 @@ fn prepare_compiled_ratex_pure_html_label(
         }
         browser_html.push_str(FORMULA_ROW_OPEN);
         let mut native_line = String::new();
-        let mut parts = Vec::with_capacity(positioned.len());
-        for (rendered, formula, x, formula_width, formula_height) in positioned {
+        for (rendered, x, formula_width, formula_height) in positioned {
             let y = height_px + (row.height - formula_height) / 2.0;
             if write_positioned_ratex_svg(
                 &mut native_line,
@@ -1651,10 +1568,9 @@ fn prepare_compiled_ratex_pure_html_label(
                 return Ok(None);
             }
             browser_html.push_str(&rendered.svg);
-            parts.push(rendered.into_compact(formula, [x, y], font_size_px));
         }
         browser_html.push_str("</div>");
-        native_lines.push((row.width, native_line, parts));
+        native_lines.push((row.width, native_line));
         width_px = width_px.max(row.width);
         height_px += row.height;
         max_line_height_px = max_line_height_px.max(row.height);
@@ -1717,20 +1633,15 @@ fn write_positioned_ratex_svg(
 fn native_math_projection(
     width_px: f64,
     height_px: f64,
-    native_lines: Vec<(f64, String, Vec<CompactMathPart>)>,
+    native_lines: Vec<(f64, String)>,
 ) -> PreparedMathNativeProjection {
     let mut projection = format!(
         r#"<g data-merman-prepared-math-width="{}" data-merman-prepared-math-height="{}">"#,
         format_number(width_px),
         format_number(height_px),
     );
-    let mut parts = Vec::new();
-    for (line_width_px, line_svg, line_parts) in native_lines {
+    for (line_width_px, line_svg) in native_lines {
         let x = ((width_px - line_width_px) / 2.0).max(0.0);
-        parts.extend(line_parts.into_iter().map(|mut part| {
-            part.translate([x, 0.0]);
-            part
-        }));
         let _ = write!(
             projection,
             r#"<g transform="translate({} 0)">{line_svg}</g>"#,
@@ -1738,9 +1649,7 @@ fn native_math_projection(
         );
     }
     projection.push_str("</g>");
-    let mut native = PreparedMathNativeProjection::new(projection, width_px, height_px);
-    native.parts = parts;
-    native
+    PreparedMathNativeProjection::new(projection, width_px, height_px)
 }
 
 #[cfg(feature = "math")]
@@ -1831,8 +1740,6 @@ fn prepare_compiled_ratex_mixed_html_label(
     let mut max_line_height_px = 0.0_f64;
     let mut max_math_height_px = 0.0_f64;
     let mut line_count = 0usize;
-    let mut retained_vector_bytes = 0;
-    let mut sequence_lines = Vec::new();
     // Sequence's prose uses its established SVG single-run measurement profile.
     #[cfg(feature = "styled-html-labels")]
     let mut native_lines = (request.shell == MathLabelShell::Flowchart
@@ -1886,16 +1793,6 @@ fn prepare_compiled_ratex_mixed_html_label(
                 return Ok(None);
             }
             let prose_row_height = metrics.height / metrics.line_count.max(1) as f64;
-            if request.shell == MathLabelShell::Sequence {
-                sequence_lines.push((
-                    metrics.width,
-                    vec![CompactMathPart::prose(
-                        crate::entities::decode_svg_text_content_entities(&text).into_owned(),
-                        [0.0, height_px + metrics.height / 2.0 + font_size_px * 0.3],
-                        font_size_px,
-                    )],
-                ));
-            }
             #[cfg(feature = "styled-html-labels")]
             let prose_row_height = match (native_lines.as_mut(), native_prose) {
                 (Some(lines), Some(prose)) => {
@@ -1932,7 +1829,6 @@ fn prepare_compiled_ratex_mixed_html_label(
 
         let mut line_width_px = 0.0_f64;
         let mut line_height_px = 0.0_f64;
-        let mut sequence_parts = Vec::new();
         #[cfg(feature = "styled-html-labels")]
         let mut native_row = native_lines
             .as_ref()
@@ -1966,17 +1862,6 @@ fn prepare_compiled_ratex_mixed_html_label(
                         if !valid_metrics(&metrics) {
                             return Ok(None);
                         }
-                        if request.shell == MathLabelShell::Sequence {
-                            sequence_parts.push((
-                                CompactMathPart::prose(
-                                    crate::entities::decode_svg_text_content_entities(&text)
-                                        .into_owned(),
-                                    [line_width_px, 0.0],
-                                    font_size_px,
-                                ),
-                                metrics.height,
-                            ));
-                        }
                         line_width_px += metrics.width;
                         line_height_px = line_height_px.max(metrics.height);
                         #[cfg(feature = "styled-html-labels")]
@@ -2003,7 +1888,6 @@ fn prepare_compiled_ratex_mixed_html_label(
                         request,
                         work_meter,
                         browser_html.len(),
-                        &mut retained_vector_bytes,
                     )?
                     else {
                         return Ok(None);
@@ -2019,17 +1903,6 @@ fn prepare_compiled_ratex_mixed_html_label(
                         browser_html.len().saturating_add(rendered.svg.len()),
                     )?;
                     browser_html.push_str(&rendered.svg);
-                    if request.shell == MathLabelShell::Sequence {
-                        sequence_parts.push((
-                            rendered.into_compact(
-                                formula,
-                                [line_width_px - math_width_px, 0.0],
-                                font_size_px,
-                            ),
-                            math_height_px,
-                        ));
-                        continue;
-                    }
                     #[cfg(feature = "styled-html-labels")]
                     if let Some(row) = &mut native_row {
                         if !math_height_px.is_finite()
@@ -2038,33 +1911,13 @@ fn prepare_compiled_ratex_mixed_html_label(
                         {
                             return Ok(None);
                         }
-                        row.append_formula(
-                            rendered,
-                            formula,
-                            math_width_px,
-                            math_height_px,
-                            font_size_px,
-                        );
+                        row.append_formula(rendered, math_width_px, math_height_px, font_size_px);
                     }
                 }
             }
         }
         preflight_raw_math_output(request, work_meter, browser_html.len().saturating_add(6))?;
         browser_html.push_str("</div>");
-        if request.shell == MathLabelShell::Sequence {
-            let parts = sequence_parts
-                .into_iter()
-                .map(|(mut part, height)| {
-                    let y = match part {
-                        CompactMathPart::Formula { .. } => (line_height_px - height) / 2.0,
-                        CompactMathPart::Prose { .. } => line_height_px / 2.0 + font_size_px * 0.3,
-                    };
-                    part.translate([0.0, height_px + y]);
-                    part
-                })
-                .collect();
-            sequence_lines.push((line_width_px, parts));
-        }
         #[cfg(feature = "styled-html-labels")]
         match (native_lines.as_mut(), native_row) {
             (Some(lines), Some(row)) => {
@@ -2094,12 +1947,12 @@ fn prepare_compiled_ratex_mixed_html_label(
         let mut raw_output_bytes = browser_html.len();
         for (top, row) in lines {
             work_meter.checkpoint(OperationPhase::Layout)?;
-            let Some((width, svg, parts)) = row.paint(top) else {
+            let Some((width, svg)) = row.paint(top) else {
                 return Ok(None);
             };
             raw_output_bytes = raw_output_bytes.saturating_add(svg.len());
             preflight_raw_math_output(request, work_meter, raw_output_bytes)?;
-            positioned.push((width, svg, parts));
+            positioned.push((width, svg));
         }
         let native = native_math_projection(width_px, height_px, positioned);
         preflight_raw_math_output(
@@ -2115,30 +1968,12 @@ fn prepare_compiled_ratex_mixed_html_label(
             native,
         )));
     }
-    let mut prepared = RawPreparedMathLabel::with_max_line_height(
+    Ok(Some(RawPreparedMathLabel::with_max_line_height(
         browser_html,
         metrics,
         max_line_height_px,
         Some(max_math_height_px),
-    );
-    prepared.compact_parts = sequence_lines
-        .into_iter()
-        .flat_map(|(width, parts)| {
-            parts.into_iter().map(move |mut part| {
-                part.translate([((width_px - width) / 2.0).max(0.0), 0.0]);
-                part
-            })
-        })
-        .collect();
-    preflight_raw_math_output(
-        request,
-        work_meter,
-        prepared
-            .html
-            .len()
-            .saturating_add(compact_parts_bytes(&prepared.compact_parts)),
-    )?;
-    Ok(Some(prepared))
+    )))
 }
 
 #[cfg(all(feature = "math", test))]
@@ -2313,7 +2148,7 @@ mod tests {
         assert_eq!(cost.work, 1);
         assert_eq!(
             cost.minimum_svg_bytes,
-            crate::math::glyph_svg::render(&display, 0.0, false, None, &mut None)
+            crate::math::glyph_svg::render(&display, 0.0, false, None, None)
                 .unwrap()
                 .svg
                 .len(),
@@ -2409,7 +2244,7 @@ mod tests {
         let display =
             CompiledRatexDisplay::compile("x^2", Some(ratex_types::Color::BLACK)).unwrap();
         let minimum_svg_bytes = display.cost.minimum_svg_bytes;
-        assert!(display.render(None, &mut None).unwrap().svg.len() > minimum_svg_bytes);
+        assert!(display.render(None, None).unwrap().svg.len() > minimum_svg_bytes);
 
         for (request, row_bytes) in [(pure, "</div>".len()), (mixed, "Value: ".len())] {
             let minimum_retained_bytes = prepared_math_retained_prefix(request)
@@ -3571,7 +3406,7 @@ mod tests {
         for br in ["<br>", "</BR >", "<br\u{feff}/>"] {
             assert!(
                 matches!(
-                    classify_math_label(&format!("$$x$${br}{br}$$y$$"), None).unwrap(),
+                    classify_math_label(&format!("$$x$${br}{br}$$y$$"), false, None).unwrap(),
                     MathLabelClassification::Pure(lines)
                         if lines == [vec!["x".to_string()], vec![], vec!["y".to_string()]]
                 ),
@@ -3579,14 +3414,14 @@ mod tests {
             );
             assert!(
                 matches!(
-                    classify_math_label(&format!("value: $$x$${br}$$y$$"), None).unwrap(),
+                    classify_math_label(&format!("value: $$x$${br}$$y$$"), false, None).unwrap(),
                     MathLabelClassification::Mixed(lines) if lines.len() == 2
                 ),
                 "mixed prose and math must retain both rows: {br:?}"
             );
             assert!(
                 matches!(
-                    classify_math_label(&format!("literal $${br}literal $$"), None).unwrap(),
+                    classify_math_label(&format!("literal $${br}literal $$"), false, None).unwrap(),
                     MathLabelClassification::NotMath
                 ),
                 "delimiters must not pair across common break rows: {br:?}"
@@ -3600,12 +3435,12 @@ mod tests {
             "$$x$$ $$",
         ] {
             assert!(matches!(
-                classify_math_label(text, None).unwrap(),
+                classify_math_label(text, false, None).unwrap(),
                 MathLabelClassification::Mixed(_)
             ));
         }
         assert!(matches!(
-            classify_math_label("literal $$", None).unwrap(),
+            classify_math_label("literal $$", false, None).unwrap(),
             MathLabelClassification::NotMath
         ));
     }

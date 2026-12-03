@@ -3,7 +3,7 @@ use super::render::{
 };
 use super::*;
 use crate::state::{StateNativeLabelGeometry, StateNodeStylePlan};
-use kurbo::{BezPath, PathEl, Point, Rect, Vec2};
+use kurbo::{BezPath, Rect, Vec2};
 use merman_model::OperationPhase;
 pub(super) use merman_render_core::paint_scene::SceneRole;
 use merman_render_core::{
@@ -36,6 +36,7 @@ pub fn with_native_compact_scene<T>(
     #[cfg(feature = "layout-shoal")] title_cutouts: &[Rect],
     canvas_override: Option<Color>,
     textured_canvas: bool,
+    trusted_theme_css: bool,
     include_interactions: bool,
     visit: impl FnOnce(&PaintScene<'_>, SceneEdgeLayers<'_>, SvgDiagramId<'_>) -> Result<T>,
 ) -> Result<T> {
@@ -51,7 +52,11 @@ pub fn with_native_compact_scene<T>(
         .and_then(serde_json::Value::as_str)
         .is_some_and(|css| !css.trim().is_empty())
     {
-        return Err(unsupported("state-authored-css"));
+        return Err(if trusted_theme_css {
+            unsupported("state-authored-css")
+        } else {
+            Error::UntrustedThemeCss
+        });
     }
     let canvas = match (canvas_override, options.native_theme) {
         (Some(color), _) => Some(color),
@@ -784,27 +789,7 @@ pub(super) fn path_commands(d: &str, meter: &OperationWorkMeter) -> Result<Vec<S
     let path = BezPath::from_svg(d).map_err(|_| Error::InvalidModel {
         message: "invalid prepared State path".to_owned(),
     })?;
-    Ok(path
-        .elements()
-        .iter()
-        .map(|element| {
-            let point = |point: Point| [point.x, point.y];
-            match *element {
-                PathEl::MoveTo(end) => ScenePathCommand::MoveTo(point(end)),
-                PathEl::LineTo(end) => ScenePathCommand::LineTo(point(end)),
-                PathEl::QuadTo(control, end) => ScenePathCommand::QuadTo {
-                    control: point(control),
-                    end: point(end),
-                },
-                PathEl::CurveTo(control1, control2, end) => ScenePathCommand::CubicTo {
-                    control1: point(control1),
-                    control2: point(control2),
-                    end: point(end),
-                },
-                PathEl::ClosePath => ScenePathCommand::Close,
-            }
-        })
-        .collect())
+    Ok(crate::compact_path_commands(&path, Vec2::ZERO))
 }
 
 pub(super) fn append_text(

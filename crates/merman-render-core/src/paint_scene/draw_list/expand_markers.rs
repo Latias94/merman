@@ -2,7 +2,27 @@ use std::f64::consts::{PI, TAU};
 use std::mem;
 
 use super::*;
+use crate::resources::ResourceLimitId;
 use crate::svg_bounds::SvgEndpointArc;
+
+#[cfg(test)]
+#[test]
+fn corrected_tiny_arc_supplies_marker_tangents() {
+    let commands = [
+        DrawPathCommand::MoveTo { end: [0.0, 0.0] },
+        DrawPathCommand::ArcTo {
+            radii: [1e-310; 2],
+            x_axis_rotation_deg: 0.0,
+            large_arc: false,
+            clockwise: true,
+            end: [4.0, 0.0],
+        },
+    ];
+    let meter = OperationWorkMeter::new(crate::resources::RenderResourcePolicy::default());
+    let [start, end] = endpoints(&commands, &meter).unwrap().map(Option::unwrap);
+    assert!((start.angle + PI / 2.0).abs() < 1e-12);
+    assert!((end.angle - PI / 2.0).abs() < 1e-12);
+}
 
 impl DrawList {
     /// Bakes endpoint markers and edge overlays into ordinary paths in group paint order.
@@ -10,9 +30,10 @@ impl DrawList {
         meter.checkpoint(OperationPhase::Emit)?;
         let DrawEdgeLayers { paths, clips } = mem::take(&mut self.0.edge_layers);
         let mut rows = (!paths.is_empty()).then(|| paths.into_iter());
-        let expansion = Expansion {
+        let mut expansion = Expansion {
             markers: &self.0.markers,
             meter,
+            budget: ExpansionBudget::default(),
         };
         for group in &mut self.0.groups {
             meter.checkpoint(OperationPhase::Emit)?;
@@ -34,7 +55,7 @@ impl DrawList {
             return Err(invalid("edge layers refer to absent paths"));
         }
         self.0.markers = Vec::new();
-        self.0.validate()?;
+        self.0.validate(Some(meter))?;
         meter.checkpoint(OperationPhase::Emit)?;
         Ok(self)
     }
@@ -43,11 +64,105 @@ impl DrawList {
 struct Expansion<'a> {
     markers: &'a [DrawMarker],
     meter: &'a OperationWorkMeter,
+    budget: ExpansionBudget,
+}
+
+#[derive(Default)]
+struct ExpansionBudget {
+    bytes: usize,
+    minimum_json_bytes: usize,
+}
+
+#[derive(Default)]
+struct PathSize {
+    commands: usize,
+    clips: usize,
+    cutouts: usize,
+    circle_cutouts: usize,
+}
+
+impl PathSize {
+    fn new(commands: usize, clips: usize, window: Option<&DrawClipWindow>) -> Self {
+        Self {
+            commands,
+            clips,
+            cutouts: window.map_or(0, |window| window.cutouts.len()),
+            circle_cutouts: window.map_or(0, |window| window.circle_cutouts.len()),
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        self.commands
+            .saturating_mul(size_of::<DrawPathCommand>())
+            .saturating_add(self.clips.saturating_mul(size_of::<DrawLocalClip>()))
+            .saturating_add(self.cutouts.saturating_mul(size_of::<DrawClipRect>()))
+            .saturating_add(
+                self.circle_cutouts
+                    .saturating_mul(size_of::<DrawClipCircle>()),
+            )
+    }
+
+    fn minimum_json_bytes(&self) -> usize {
+        self.commands
+            .saturating_mul(r#"{"op":"close"}"#.len())
+            .saturating_add(self.clips.saturating_mul(r#"{"kind":"rect"}"#.len()))
+            .saturating_add(self.cutouts.saturating_mul(r#"{"min":[],"max":[]}"#.len()))
+            .saturating_add(
+                self.circle_cutouts
+                    .saturating_mul(r#"{"center":[],"radius":0}"#.len()),
+            )
+    }
+}
+
+impl ExpansionBudget {
+    fn reserve_item(
+        &mut self,
+        meter: &OperationWorkMeter,
+        items: &mut Vec<DrawItem>,
+        geometry: &PathSize,
+        copy_geometry: bool,
+    ) -> Result<()> {
+        const MEMORY_BYTES_PER_JSON_BYTE: usize = 8;
+        const UNBOUNDED_POLICY_MEMORY_CEILING: usize = 128 * 1024 * 1024;
+        let additional_slots = if items.len() == items.capacity() {
+            items.len().max(1)
+        } else {
+            0
+        };
+        let slot_bytes = additional_slots.saturating_mul(size_of::<DrawItem>());
+        let geometry_bytes = if copy_geometry { geometry.bytes() } else { 0 };
+        let bytes = self
+            .bytes
+            .saturating_add(slot_bytes)
+            .saturating_add(geometry_bytes);
+        let json_bytes =
+            r#"{"kind":"path","commands":[],"paint":{},"startMarker":null,"endMarker":null}"#
+                .len()
+                .saturating_add(geometry.minimum_json_bytes());
+        meter.preflight_layout_json_bytes(self.minimum_json_bytes, json_bytes)?;
+        if meter
+            .policy()
+            .value(ResourceLimitId::MaxLayoutJsonBytes)
+            .is_some()
+        {
+            meter.preflight_layout_json_bytes(0, bytes.div_ceil(MEMORY_BYTES_PER_JSON_BYTE))?;
+        } else if bytes > UNBOUNDED_POLICY_MEMORY_CEILING {
+            return Err(invalid(
+                "expanded DrawList exceeds the standalone allocation ceiling",
+            ));
+        }
+        items
+            .try_reserve_exact(additional_slots)
+            .map_err(|_| invalid("expanded DrawList item capacity"))?;
+        self.bytes = bytes;
+        self.minimum_json_bytes += json_bytes;
+        Ok(())
+    }
 }
 
 impl Expansion<'_> {
     fn item(
-        &self,
+        &mut self,
         items: &mut Vec<DrawItem>,
         item: DrawItem,
         layers: &[DrawEdgeLayer],
@@ -58,6 +173,8 @@ impl Expansion<'_> {
             DrawItem::Path(path) => (path, None),
             DrawItem::WindowedPath { path, window } => (path, Some(window)),
             other if layers.is_empty() => {
+                self.budget
+                    .reserve_item(self.meter, items, &PathSize::default(), false)?;
                 items.push(other);
                 return Ok(());
             }
@@ -74,6 +191,12 @@ impl Expansion<'_> {
             [None, None]
         };
         let base = items.len();
+        self.budget.reserve_item(
+            self.meter,
+            items,
+            &PathSize::new(path.commands.len(), path.clips.len(), window.as_ref()),
+            false,
+        )?;
         self.append_shaft(items, path, window, endpoints)?;
         for layer in layers {
             let clip = clips
@@ -82,24 +205,38 @@ impl Expansion<'_> {
                 .flatten()
                 .ok_or_else(|| invalid("edge layer refers to an absent surface clip"))?;
             let (path, window) = shaft(&items[base]);
+            let size = PathSize::new(
+                path.commands.len(),
+                path.clips.len().saturating_add(1),
+                window,
+            );
+            self.budget.reserve_item(self.meter, items, &size, true)?;
+            let (path, window) = shaft(&items[base]);
             self.meter.charge_emit_work(
                 path.commands
                     .len()
                     .saturating_add(path.clips.len())
                     .saturating_add(1),
             )?;
-            let mut path = path.clone();
-            path.paint
+            let mut paint = path.paint;
+            paint
                 .stroke
                 .as_mut()
                 .ok_or_else(|| invalid("edge layers require a stroke"))?
                 .color = layer.color;
-            path.start_marker = layer.start_marker;
-            path.end_marker = layer.end_marker;
-            path.clips.push(DrawLocalClip::Rect {
-                bounds: clip.bounds,
-                radius: clip.radius,
-            });
+            let path = DrawPath {
+                commands: path.commands.clone(),
+                paint,
+                start_marker: layer.start_marker,
+                end_marker: layer.end_marker,
+                clips: extend_clips(
+                    &path.clips,
+                    Some(DrawLocalClip::Rect {
+                        bounds: clip.bounds,
+                        radius: clip.radius,
+                    }),
+                ),
+            };
             let window = self.copy_window(window)?;
             self.append_shaft(items, path, window, endpoints)?;
         }
@@ -107,7 +244,7 @@ impl Expansion<'_> {
     }
 
     fn append_shaft(
-        &self,
+        &mut self,
         items: &mut Vec<DrawItem>,
         mut path: DrawPath,
         window: Option<DrawClipWindow>,
@@ -134,10 +271,11 @@ impl Expansion<'_> {
             if units == 0.0 {
                 continue;
             }
-            let mut angle = endpoint.angle;
-            if index == 0 && marker.orient == DrawMarkerOrient::AutoStartReverse {
-                angle += PI;
-            }
+            let angle = match marker.orient {
+                DrawMarkerOrient::AutoStartReverse if index == 0 => endpoint.angle + PI,
+                DrawMarkerOrient::Auto | DrawMarkerOrient::AutoStartReverse => endpoint.angle,
+                DrawMarkerOrient::Angle(degrees) => degrees.rem_euclid(360.0).to_radians(),
+            };
             let placement = Placement::new(marker, endpoint.point, angle, units);
             for (commands, mut paint) in std::iter::once((marker.commands.as_slice(), marker.paint))
                 .chain(
@@ -147,6 +285,15 @@ impl Expansion<'_> {
                         .map(|part| (part.commands.as_slice(), part.paint)),
                 )
             {
+                let (path, window) = shaft(&items[shaft_index]);
+                let size = PathSize::new(
+                    commands.len(),
+                    path.clips
+                        .len()
+                        .saturating_add(usize::from(placement.clip.is_some())),
+                    window.filter(|window| !window.separate_markers),
+                );
+                self.budget.reserve_item(self.meter, items, &size, true)?;
                 let (path, window) = shaft(&items[shaft_index]);
                 self.meter.charge_emit_work(
                     commands
@@ -170,8 +317,7 @@ impl Expansion<'_> {
                         stroke.line_join = DrawLineJoin::Round;
                     }
                 }
-                let mut clips = path.clips.clone();
-                clips.extend(placement.clip);
+                let clips = extend_clips(&path.clips, placement.clip);
                 let window = self.copy_window(window.filter(|window| !window.separate_markers))?;
                 items.push(with_window(
                     DrawPath {
@@ -200,6 +346,13 @@ impl Expansion<'_> {
         }
         Ok(window.cloned())
     }
+}
+
+fn extend_clips(clips: &[DrawLocalClip], clip: Option<DrawLocalClip>) -> Vec<DrawLocalClip> {
+    let mut result = Vec::with_capacity(clips.len() + usize::from(clip.is_some()));
+    result.extend_from_slice(clips);
+    result.extend(clip);
+    result
 }
 
 fn shaft(item: &DrawItem) -> (&DrawPath, Option<&DrawClipWindow>) {

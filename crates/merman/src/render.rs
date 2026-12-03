@@ -2078,7 +2078,8 @@ fn render_draw_list_target<T>(
     let session = request
         .environment
         .begin_session_in_context(parsed.metadata(), operation.context, operation.control)?
-        .with_native_math_fallback(fallback);
+        .with_native_math_fallback(fallback)
+        .with_native_math_vectors();
     let meter = session.work_meter().clone();
     let artifact = merman_render::family::prepare(parsed.parsed(), &request.layout, session);
     #[cfg(feature = "native-fonts")]
@@ -2438,6 +2439,19 @@ fn prepare_rendered_family_svg(
         operation.context.clone(),
         operation.control.clone(),
     )?;
+    #[cfg(feature = "native-compact")]
+    let session = if request.output_profile == SvgOutputProfile::NativeCompact {
+        session
+            .with_native_math_fallback(
+                request
+                    .pipeline
+                    .as_ref()
+                    .map_or_else(Default::default, SvgPipeline::native_math_fallback_policy),
+            )
+            .with_native_math_vectors()
+    } else {
+        session
+    };
     let theme_outcome = match &request.environment.native_theme {
         Some(selection) if include_theme_outcome => {
             let resolved = session.native_theme().map(|theme| theme.resolved());

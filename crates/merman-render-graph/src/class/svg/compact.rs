@@ -1,6 +1,6 @@
 use std::{cell::RefCell, fmt, ops::Range};
 
-use kurbo::{BezPath, PathEl, Point, Rect, Vec2};
+use kurbo::{BezPath, Point, Rect, Vec2};
 use merman_model::{OperationPhase, presentation::PresentationConfig};
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::theme_svg::edge_label_background::EdgeLabelBackplate;
@@ -283,26 +283,7 @@ pub(super) fn commands(
 ) -> Result<Vec<ScenePathCommand>> {
     meter.charge_emit_work(data.len())?;
     let path = BezPath::from_svg(data).map_err(|_| invalid("invalid generated Class path"))?;
-    let at = |point: Point| [point.x + offset.x, point.y + offset.y];
-    Ok(path
-        .elements()
-        .iter()
-        .copied()
-        .map(|event| match event {
-            PathEl::MoveTo(point) => ScenePathCommand::MoveTo(at(point)),
-            PathEl::LineTo(point) => ScenePathCommand::LineTo(at(point)),
-            PathEl::QuadTo(control, end) => ScenePathCommand::QuadTo {
-                control: at(control),
-                end: at(end),
-            },
-            PathEl::CurveTo(first, second, end) => ScenePathCommand::CubicTo {
-                control1: at(first),
-                control2: at(second),
-                end: at(end),
-            },
-            PathEl::ClosePath => ScenePathCommand::Close,
-        })
-        .collect())
+    Ok(crate::compact_path_commands(&path, offset))
 }
 
 pub(super) fn plain(text: &str) -> Result<String> {

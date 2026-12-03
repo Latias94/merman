@@ -2056,6 +2056,12 @@ impl RenderedFamilySvg {
         let _stage = merman_model::benchmark_stages::enter(
             merman_model::benchmark_stages::Stage::Postprocess,
         );
+        if self.output_profile == SvgOutputProfile::NativeCompact {
+            if let Some(pipeline) = pipeline {
+                pipeline.validate_output_profile(self.output_profile, Some(self.family_id))?;
+            }
+            return self.finalize_exact_standalone(&SvgPipeline::parity(), false);
+        }
         match pipeline {
             Some(pipeline) if pipeline.preset() == SvgPipelinePreset::ResvgSafe => self
                 .finalize_resvg(pipeline)

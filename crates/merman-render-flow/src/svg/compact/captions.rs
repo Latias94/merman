@@ -309,6 +309,9 @@ impl<'a> Captions<'a> {
             return Err(unsupported(work, "flowchart-edge-label-text"));
         }
         let label = label.ok_or_else(|| unsupported(work, "flowchart-edge-label-placement"))?;
+        if math && self.policy == NativeMathFallbackPolicy::Drop && label.width == 0.0 {
+            return Ok(None);
+        }
         if ![label.x, label.y, label.width, label.height]
             .into_iter()
             .all(f64::is_finite)

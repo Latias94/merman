@@ -4,6 +4,7 @@ pub struct PreparedMathVectorProjection {
     pub view_box: [f64; 4],
     pub width_em: f64,
     pub height_em: f64,
+    pub clips_viewport: bool,
     pub primitives: Vec<PreparedMathVectorPrimitive>,
 }
 
@@ -101,7 +102,7 @@ impl PreparedMathVectorProjection {
     }
 }
 
-#[cfg(feature = "paint-scene")]
+#[cfg(all(feature = "math", feature = "paint-scene"))]
 impl PreparedMathColor {
     pub(super) fn scene_color(
         self,
@@ -119,7 +120,7 @@ impl PreparedMathColor {
     }
 }
 
-#[cfg(feature = "paint-scene")]
+#[cfg(all(feature = "math", feature = "paint-scene"))]
 impl PreparedMathVectorProjection {
     pub(super) fn append_scene<'a>(
         &self,
@@ -136,6 +137,12 @@ impl PreparedMathVectorProjection {
         };
 
         let snap = crate::number_format::stabilize_outline_coordinate;
+        let clip = self.clips_viewport.then(|| SceneBox {
+            x: snap(origin[0]),
+            y: snap(origin[1]),
+            width: snap(origin[0] + self.width_em * scale) - snap(origin[0]),
+            height: snap(origin[1] + self.height_em * scale) - snap(origin[1]),
+        });
         let position = |[x, y]: [f64; 2]| {
             [
                 origin[0] + scale * (x - self.view_box[0]),
@@ -263,6 +270,11 @@ impl PreparedMathVectorProjection {
                         end_marker: None,
                     })
                 }
+            };
+            let item = match (item, clip) {
+                (SceneItem::Path(path), Some(clip)) => SceneItem::ViewportPath { path, clip },
+                (SceneItem::Rect(rect), Some(clip)) => SceneItem::ViewportRect { rect, clip },
+                (item, _) => item,
             };
             items.push((item, start..commands.len()));
         }

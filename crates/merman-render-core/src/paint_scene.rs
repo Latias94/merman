@@ -29,7 +29,7 @@ pub struct PaintScene<'a> {
 }
 
 /// A box in diagram coordinates, including a possible negative origin.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SceneBox {
     pub x: f64,
     pub y: f64,
@@ -125,6 +125,110 @@ pub enum SceneItem<'a> {
     },
     Text(SceneText<'a>),
     TextRuns(SceneTextRuns<'a>),
+    #[cfg(feature = "text-layout")]
+    TextWithFontStack {
+        text: SceneText<'a>,
+        font_family: &'a str,
+    },
+    ViewportPath {
+        path: ScenePath<'a>,
+        clip: SceneBox,
+    },
+    ViewportRect {
+        rect: SceneRect,
+        clip: SceneBox,
+    },
+}
+
+impl<'a> SceneItem<'a> {
+    pub fn with_path_commands(self, commands: &'a [ScenePathCommand]) -> Self {
+        match self {
+            Self::Path(path) => Self::Path(ScenePath { commands, ..path }),
+            Self::ViewportPath { path, clip } => Self::ViewportPath {
+                path: ScenePath { commands, ..path },
+                clip,
+            },
+            item => item,
+        }
+    }
+
+    fn viewport_clip(&self) -> Option<SceneBox> {
+        match *self {
+            Self::ViewportPath { clip, .. } | Self::ViewportRect { clip, .. } => Some(clip),
+            _ => None,
+        }
+    }
+}
+
+fn for_each_paint_group(
+    scene: &PaintScene<'_>,
+    mut paint: impl FnMut(SceneGroup<'_>) -> Result<()>,
+) -> Result<()> {
+    for group in scene.groups {
+        if group.items.is_empty() {
+            paint(*group)?;
+            continue;
+        }
+        for (index, items) in group
+            .items
+            .chunk_by(|first, next| first.viewport_clip() == next.viewport_clip())
+            .enumerate()
+        {
+            let effects;
+            let effect_ref = if let Some(clip) = items[0].viewport_clip() {
+                validate_box(clip)?;
+                if matches!(group.role, SceneRole::Edge)
+                    || group
+                        .effects
+                        .is_some_and(|effects| effects.opacity.is_some() || effects.clip.is_some())
+                {
+                    return Err(invalid(
+                        "item viewports require a non-compositing label group",
+                    ));
+                }
+                effects = SceneGroupEffects {
+                    clip: Some(clip),
+                    ..group.effects.copied().unwrap_or_default()
+                };
+                Some(&effects)
+            } else {
+                group.effects
+            };
+            paint(SceneGroup {
+                id: if index == 0 { group.id } else { None },
+                interaction: if index == 0 { group.interaction } else { None },
+                effects: effect_ref,
+                items,
+                ..*group
+            })?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "text-layout")]
+fn with_scene_font_stack<T>(
+    text: SceneText<'_>,
+    font_family: &str,
+    meter: &OperationWorkMeter,
+    paint: impl FnOnce(SceneText<'_>) -> Result<T>,
+) -> Result<T> {
+    meter.charge_emit_work(1 + font_family.len().div_ceil(32))?;
+    let stack = crate::text::parse_css_font_stack(font_family)
+        .ok_or_else(|| invalid("invalid resolved font stack"))?;
+    let families: Vec<_> = stack
+        .resolved_families()
+        .map(|(name, generic)| {
+            generic.map_or(SceneFontFamily::Named(name), SceneFontFamily::Generic)
+        })
+        .collect();
+    paint(SceneText {
+        style: SceneTextStyle {
+            families: &families,
+            ..text.style
+        },
+        ..text
+    })
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -284,6 +388,7 @@ pub enum SceneMarkerUnits {
 pub enum SceneMarkerOrient {
     Auto,
     AutoStartReverse,
+    Angle(f64),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -501,14 +606,17 @@ impl SceneSvgWriter<'_, '_> {
             self.emit(format_args!("</defs>"))?;
         }
         let mut edge_layers = (!layers.paths.is_empty()).then(|| layers.paths.iter().copied());
-        for (index, group) in scene.groups.iter().enumerate() {
+        let mut index = 0;
+        for_each_paint_group(scene, |group| {
             let group_layers = if matches!(group.role, SceneRole::Edge) {
                 edge_layers.as_mut()
             } else {
                 None
             };
-            self.group(index, *group, layers.clips, group_layers)?;
-        }
+            self.group(index, group, layers.clips, group_layers)?;
+            index += 1;
+            Ok(())
+        })?;
         if edge_layers.is_some_and(|mut paths| paths.next().is_some()) {
             return Err(invalid("edge layers refer to absent paths"));
         }
@@ -564,11 +672,11 @@ impl SceneSvgWriter<'_, '_> {
                 &[]
             };
             match *item {
-                SceneItem::Rect(rect) => self.rect(rect)?,
+                SceneItem::Rect(rect) | SceneItem::ViewportRect { rect, .. } => self.rect(rect)?,
                 SceneItem::Circle(circle) => self.circle(circle)?,
                 SceneItem::Ellipse(ellipse) => self.ellipse(ellipse)?,
                 SceneItem::Polygon(polygon) => self.polygon(polygon)?,
-                SceneItem::Path(path) => {
+                SceneItem::Path(path) | SceneItem::ViewportPath { path, .. } => {
                     self.path(path, None, false)?;
                     self.edge_overlays(path, None, false, clips, layers)?;
                     continue;
@@ -584,6 +692,10 @@ impl SceneSvgWriter<'_, '_> {
                     continue;
                 }
                 SceneItem::Text(text) => self.text(text)?,
+                #[cfg(feature = "text-layout")]
+                SceneItem::TextWithFontStack { text, font_family } => {
+                    with_scene_font_stack(text, font_family, self.meter, |text| self.text(text))?;
+                }
                 SceneItem::TextRuns(text) => self.text_runs(text)?,
             }
             if !layers.is_empty() {
@@ -845,13 +957,19 @@ impl SceneSvgWriter<'_, '_> {
             SceneMarkerUnits::UserSpaceOnUse => "userSpaceOnUse",
             SceneMarkerUnits::StrokeWidth => "strokeWidth",
         };
-        let orient = match marker.orient {
-            SceneMarkerOrient::Auto => "auto",
-            SceneMarkerOrient::AutoStartReverse => "auto-start-reverse",
-        };
         self.emit(format_args!(
-            r#"<marker id="{scope}-scene-marker-{index}" markerWidth="{width}" markerHeight="{height}" refX="{reference_x}" refY="{reference_y}" markerUnits="{units}" orient="{orient}""#
+            r#"<marker id="{scope}-scene-marker-{index}" markerWidth="{width}" markerHeight="{height}" refX="{reference_x}" refY="{reference_y}" markerUnits="{units}""#
         ))?;
+        match marker.orient {
+            SceneMarkerOrient::Auto => self.emit(format_args!(r#" orient="auto""#))?,
+            SceneMarkerOrient::AutoStartReverse => {
+                self.emit(format_args!(r#" orient="auto-start-reverse""#))?;
+            }
+            SceneMarkerOrient::Angle(degrees) => {
+                let degrees = finite(degrees)?;
+                self.emit(format_args!(r#" orient="{degrees}""#))?;
+            }
+        }
         if let Some(view_box) = marker.view_box {
             let view_box = ViewBox::new(view_box)?;
             self.emit(format_args!(r#" viewBox="{view_box}""#))?;

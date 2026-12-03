@@ -552,6 +552,30 @@ pub fn prepare_sequence_diagram_typed_with_title_and_work_meter(
     math_backend: Option<&ConfiguredMathBackend>,
     work_meter: Arc<OperationWorkMeter>,
 ) -> Result<SequencePreparedArtifact> {
+    prepare_sequence_diagram_with_math_policy(
+        model,
+        diagram_title,
+        effective_config,
+        native,
+        measurer,
+        (math_backend, None),
+        work_meter,
+    )
+}
+
+#[doc(hidden)]
+pub fn prepare_sequence_diagram_with_math_policy(
+    model: &SequenceDiagramModel,
+    diagram_title: Option<&str>,
+    effective_config: &PresentationConfig,
+    native: Option<(&FamilyTheme, Option<Color>)>,
+    measurer: &dyn TextMeasurer,
+    (math_backend, compact_math): (
+        Option<&ConfiguredMathBackend>,
+        Option<merman_render_core::math::NativeMathFallbackPolicy>,
+    ),
+    work_meter: Arc<OperationWorkMeter>,
+) -> Result<SequencePreparedArtifact> {
     let checkpoints = SequenceLayoutCheckpoints::new(work_meter.as_ref());
     checkpoints.checkpoint()?;
     work_meter.preflight_sequence_complexity(model, OperationPhase::Layout)?;
@@ -600,6 +624,7 @@ pub fn prepare_sequence_diagram_typed_with_title_and_work_meter(
         measurer,
         Arc::clone(&work_meter),
     )
+    .with_compact_math(compact_math)
     .with_actor_terminal_emissions(if settings.mirror_actors { 2 } else { 1 });
     let block_label_box_metrics = SequenceBlockLabelBoxMetrics::resolve(
         model,

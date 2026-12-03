@@ -862,6 +862,13 @@ fn bounded_facade_json_rejects_before_writing_and_finishes_after_commit() {
     renderer
         .render_draw_list_with(source, request(1), OperationControl::new())
         .unwrap();
+    assert!(matches!(
+        renderer.write_draw_list_json(
+            source, request(1).with_expand_markers(true), OperationControl::new(), &mut bytes,
+        ),
+        Err(RenderError::ResourceLimitExceeded(details)) if details.id == "max_layout_json_bytes"
+    ));
+    assert!(bytes.is_empty());
 
     let control = OperationControl::new();
     let mut writer = CancellingWriter {

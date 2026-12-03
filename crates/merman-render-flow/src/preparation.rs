@@ -41,6 +41,7 @@ pub struct FlowchartPreparation<'a> {
     pub native_theme: Option<&'a FamilyTheme>,
     pub canvas_background: Option<Color>,
     pub math_backend: Option<&'a ConfiguredMathBackend>,
+    pub compact_math: Option<merman_render_core::math::NativeMathFallbackPolicy>,
     pub measurer: &'a dyn TextMeasurer,
     pub work_meter: &'a Arc<OperationWorkMeter>,
     pub grid: bool,
@@ -90,6 +91,7 @@ impl FlowchartPreparation<'_> {
             native_theme,
             canvas_background,
             math_backend,
+            compact_math,
             measurer,
             work_meter,
             grid,
@@ -135,6 +137,7 @@ impl FlowchartPreparation<'_> {
                     .with_base_typography(base_typography)
                     .with_native_density(native_theme.map(|theme| theme.form.density))
                     .with_prepared_math_backend(math_backend, &theme.compatibility)
+                    .with_compact_math(compact_math)
             });
             let layout = layout(
                 FlowchartLayoutInputs {
