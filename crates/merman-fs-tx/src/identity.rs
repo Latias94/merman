@@ -1,10 +1,32 @@
 //! Verified directory identities and race-checked directory creation.
 
+#[cfg(all(
+    feature = "journal",
+    any(
+        windows,
+        all(
+            unix,
+            not(any(target_os = "espidf", target_os = "horizon", target_os = "redox"))
+        )
+    )
+))]
+use std::ffi::OsStr;
 #[cfg(feature = "journal")]
 use std::ffi::OsString;
 #[cfg(any(unix, all(windows, feature = "journal")))]
 use std::fs::File;
 use std::io;
+#[cfg(all(
+    feature = "journal",
+    any(
+        windows,
+        all(
+            unix,
+            not(any(target_os = "espidf", target_os = "horizon", target_os = "redox"))
+        )
+    )
+))]
+use std::path::Component;
 use std::path::Path;
 #[cfg(feature = "journal")]
 use std::path::PathBuf;
@@ -24,7 +46,14 @@ pub struct DirectoryIdentity {
 
 #[cfg(feature = "journal")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FileSystemIdentity(u64);
+pub(crate) struct FileSystemIdentity(u64);
+
+#[cfg(all(test, feature = "journal", windows))]
+impl FileSystemIdentity {
+    pub(crate) const fn distinct_for_test(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
 
 #[cfg(feature = "journal")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -141,7 +170,15 @@ impl DirectoryIdentity {
 
         #[cfg(unix)]
         {
-            Self::from_unix_file(File::open(path)?)
+            use rustix::fs::{Mode, OFlags, open};
+
+            let fd = open(
+                path,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|source| io::Error::from_raw_os_error(source.raw_os_error()))?;
+            Self::from_unix_file(File::from(fd))
         }
 
         #[cfg(not(any(unix, windows)))]
@@ -188,6 +225,43 @@ impl DirectoryIdentity {
     pub fn directory_handle(&self) -> &File {
         &self.directory_handle
     }
+
+    #[cfg(feature = "journal")]
+    fn open_canonical_nofollow(path: &Path) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use rustix::fs::{Mode, OFlags, open};
+
+            let fd = open(
+                path,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|source| io::Error::from_raw_os_error(source.raw_os_error()))?;
+            Self::from_unix_file(File::from(fd))
+        }
+        #[cfg(not(unix))]
+        {
+            Self::open(path)
+        }
+    }
+}
+
+#[cfg(all(windows, feature = "journal"))]
+pub(crate) fn windows_path_filesystem_identity(path: &Path) -> io::Result<FileSystemIdentity> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+    const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    windows_filesystem_identity(&file)
 }
 
 #[cfg(all(windows, feature = "journal"))]
@@ -263,11 +337,12 @@ impl ApprovedTransactionRoot {
                 path: self.path.clone(),
             });
         }
-        let current =
-            DirectoryIdentity::open(&self.path).map_err(|source| RootVerificationError::Io {
+        let current = DirectoryIdentity::open_canonical_nofollow(&self.path).map_err(|source| {
+            RootVerificationError::Io {
                 path: self.path.clone(),
                 source,
-            })?;
+            }
+        })?;
         if !current.same_file(&self.identity) {
             return Err(RootVerificationError::IdentityChanged {
                 path: self.path.clone(),
@@ -277,11 +352,12 @@ impl ApprovedTransactionRoot {
     }
 
     pub fn verify_same_filesystem(&self, path: &Path) -> Result<(), RootVerificationError> {
-        let current =
-            DirectoryIdentity::open(path).map_err(|source| RootVerificationError::Io {
+        let current = DirectoryIdentity::open_canonical_nofollow(path).map_err(|source| {
+            RootVerificationError::Io {
                 path: path.to_path_buf(),
                 source,
-            })?;
+            }
+        })?;
         if !current.same_filesystem(&self.identity) {
             return Err(RootVerificationError::DifferentFilesystem {
                 path: path.to_path_buf(),
@@ -317,6 +393,114 @@ pub enum ProjectedDirectoryError {
 
 #[cfg(all(
     feature = "journal",
+    any(
+        windows,
+        all(
+            unix,
+            not(any(target_os = "espidf", target_os = "horizon", target_os = "redox"))
+        )
+    )
+))]
+fn validate_projected_components(
+    expected: &Path,
+    components: &[OsString],
+) -> Result<(), ProjectedDirectoryError> {
+    if components.is_empty() {
+        return Err(ProjectedDirectoryError::EmptyComponents {
+            path: expected.to_path_buf(),
+        });
+    }
+    for component in components {
+        validate_projected_component(expected, component)?;
+    }
+    Ok(())
+}
+
+#[cfg(all(
+    feature = "journal",
+    any(
+        windows,
+        all(
+            unix,
+            not(any(target_os = "espidf", target_os = "horizon", target_os = "redox"))
+        )
+    )
+))]
+fn validate_projected_component(
+    expected: &Path,
+    component: &OsStr,
+) -> Result<(), ProjectedDirectoryError> {
+    let invalid = |reason: String| ProjectedDirectoryError::Io {
+        path: expected.to_path_buf(),
+        source: io::Error::new(io::ErrorKind::InvalidInput, reason),
+    };
+
+    if component.is_empty() {
+        return Err(invalid(
+            "projected directory component must not be empty".to_owned(),
+        ));
+    }
+    let mut parsed = Path::new(component).components();
+    if !matches!(parsed.next(), Some(Component::Normal(name)) if name == component)
+        || parsed.next().is_some()
+    {
+        return Err(invalid(format!(
+            "projected directory component must be a single relative normal component: {component:?}"
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+
+        let bytes = component.as_bytes();
+        if bytes.contains(&0) || bytes.contains(&b'/') {
+            return Err(invalid(format!(
+                "projected directory component contains a NUL byte or path separator: {component:?}"
+            )));
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+
+        let units = component.encode_wide().collect::<Vec<_>>();
+        if units.contains(&0)
+            || units.iter().any(|unit| {
+                *unit < 0x20
+                    || matches!(
+                        *unit,
+                        value
+                            if value == b'/' as u16
+                                || value == b'\\' as u16
+                                || value == b':' as u16
+                                || value == b'<' as u16
+                                || value == b'>' as u16
+                                || value == b'"' as u16
+                                || value == b'|' as u16
+                                || value == b'?' as u16
+                                || value == b'*' as u16
+                    )
+            })
+            || units
+                .last()
+                .is_some_and(|unit| *unit == b'.' as u16 || *unit == b' ' as u16)
+        {
+            return Err(invalid(format!(
+                "projected directory component contains an unsafe Windows name: {component:?}"
+            )));
+        }
+        let component_text = component.to_string_lossy();
+        if crate::is_windows_reserved_device_name(&component_text) {
+            return Err(invalid(format!(
+                "projected directory component uses a reserved Windows device name: {component:?}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(
+    feature = "journal",
     unix,
     not(any(target_os = "espidf", target_os = "horizon", target_os = "redox"))
 ))]
@@ -328,11 +512,7 @@ pub fn create_projected_directory(
 ) -> Result<Arc<DirectoryIdentity>, ProjectedDirectoryError> {
     use rustix::fs::{Mode, OFlags, mkdirat, openat};
 
-    if components.is_empty() {
-        return Err(ProjectedDirectoryError::EmptyComponents {
-            path: expected.to_path_buf(),
-        });
-    }
+    validate_projected_components(expected, components)?;
     let mut current_path = anchor_path.to_path_buf();
     let mut current = anchor_identity
         .directory_handle()
@@ -382,11 +562,7 @@ pub fn create_projected_directory(
     expected: &Path,
     components: &[OsString],
 ) -> Result<Arc<DirectoryIdentity>, ProjectedDirectoryError> {
-    if components.is_empty() {
-        return Err(ProjectedDirectoryError::EmptyComponents {
-            path: expected.to_path_buf(),
-        });
-    }
+    validate_projected_components(expected, components)?;
 
     // Verify and pin the preflight anchor before creating any child directory so a swapped
     // anchor path cannot redirect `create_dir` into a different directory.
@@ -500,10 +676,197 @@ pub fn create_projected_directory(
     })
 }
 
-#[cfg(all(test, feature = "journal", windows))]
+#[cfg(all(
+    test,
+    feature = "journal",
+    any(
+        windows,
+        all(
+            unix,
+            not(any(target_os = "espidf", target_os = "horizon", target_os = "redox"))
+        )
+    )
+))]
 mod tests {
     use super::*;
 
+    #[test]
+    fn create_projected_directory_rejects_traversal_and_multi_segment_components_before_writing() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let anchor = temp.path().join("anchor");
+        std::fs::create_dir(&anchor).expect("create anchor");
+        let anchor = std::fs::canonicalize(&anchor).expect("canonicalize anchor");
+        let anchor_identity = DirectoryIdentity::open(&anchor).expect("open anchor");
+        let expected = anchor.join("expected");
+
+        let err = create_projected_directory(&anchor, &anchor_identity, &expected, &[])
+            .expect_err("empty components must fail");
+        assert!(
+            matches!(err, ProjectedDirectoryError::EmptyComponents { ref path } if path == &expected),
+            "expected EmptyComponents, got {err:?}"
+        );
+
+        let forbidden_single = ["", ".", "..", "/tmp/pwn", "a/b", "a/", "sub\0name"];
+        for bad in forbidden_single {
+            let components = [OsString::from("should-not-exist"), OsString::from(bad)];
+            let err = create_projected_directory(&anchor, &anchor_identity, &expected, &components)
+                .expect_err(&format!("component {bad:?} must be rejected"));
+            assert!(
+                matches!(
+                    err,
+                    ProjectedDirectoryError::Io { ref path, ref source }
+                        if path == &expected && source.kind() == io::ErrorKind::InvalidInput
+                ),
+                "expected InvalidInput Io error for {bad:?}, got {err:?}"
+            );
+            assert!(
+                !anchor.join("should-not-exist").exists(),
+                "prefix directory must not be created before validating component {bad:?}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn create_projected_directory_rejects_windows_separators_prefixes_and_reserved_names() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let anchor = temp.path().join("anchor");
+        std::fs::create_dir(&anchor).expect("create anchor");
+        let anchor = std::fs::canonicalize(&anchor).expect("canonicalize anchor");
+        let anchor_identity = DirectoryIdentity::open(&anchor).expect("open anchor");
+        let expected = anchor.join("expected");
+
+        let forbidden_windows = [
+            "C:\\pwn", "\\pwn", "a\\b", "a\\", "a:b", "a?b", "a*b", "foo.", "foo ", "CON",
+            "con.txt", "PRN", "AUX", "NUL", "CLOCK$", "CONIN$", "CONOUT$", "COM1", "LPT²",
+        ];
+        for bad in forbidden_windows {
+            let components = [OsString::from("should-not-exist"), OsString::from(bad)];
+            let err = create_projected_directory(&anchor, &anchor_identity, &expected, &components)
+                .expect_err(&format!("Windows component {bad:?} must be rejected"));
+            assert!(
+                matches!(
+                    err,
+                    ProjectedDirectoryError::Io { ref path, ref source }
+                        if path == &expected && source.kind() == io::ErrorKind::InvalidInput
+                ),
+                "expected InvalidInput Io error for {bad:?}, got {err:?}"
+            );
+            assert!(
+                !anchor.join("should-not-exist").exists(),
+                "prefix directory must not be created before validating Windows component {bad:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_projected_directory_rejects_symlink_traversal_on_unix() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let anchor = temp.path().join("anchor");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir(&anchor).expect("create anchor");
+        std::fs::create_dir(&outside).expect("create outside");
+        let anchor = std::fs::canonicalize(&anchor).expect("canonicalize anchor");
+        let outside = std::fs::canonicalize(&outside).expect("canonicalize outside");
+        let anchor_identity = DirectoryIdentity::open(&anchor).expect("open anchor");
+
+        symlink(&outside, anchor.join("link")).expect("create directory symlink");
+
+        // Multi-segment symlink path must be rejected before any mkdirat/openat call.
+        let escaped_multi = anchor.join("link").join("escaped");
+        let err = create_projected_directory(
+            &anchor,
+            &anchor_identity,
+            &escaped_multi,
+            &[OsString::from("link/escaped")],
+        )
+        .expect_err("multi-segment symlink component must be rejected");
+        assert!(
+            matches!(
+                err,
+                ProjectedDirectoryError::Io { ref source, .. }
+                    if source.kind() == io::ErrorKind::InvalidInput
+            ),
+            "expected InvalidInput for multi-segment symlink component, got {err:?}"
+        );
+        assert!(
+            !outside.join("escaped").exists(),
+            "outside directory must not receive escaped subdirectory"
+        );
+
+        // Single-segment symlink component must be rejected by openat(O_NOFOLLOW).
+        let err = create_projected_directory(
+            &anchor,
+            &anchor_identity,
+            &escaped_multi,
+            &[OsString::from("link"), OsString::from("escaped")],
+        )
+        .expect_err("symlink directory component must be rejected");
+        assert!(
+            matches!(err, ProjectedDirectoryError::Io { .. }),
+            "expected Io error when traversing symlink component, got {err:?}"
+        );
+        assert!(
+            !outside.join("escaped").exists(),
+            "outside directory must not receive escaped subdirectory via symlink"
+        );
+
+        // Valid components succeed and create the expected nested directory.
+        let expected = anchor.join("child").join("leaf");
+        let created = create_projected_directory(
+            &anchor,
+            &anchor_identity,
+            &expected,
+            &[OsString::from("child"), OsString::from("leaf")],
+        )
+        .expect("valid relative components should succeed");
+        let actual = DirectoryIdentity::open(&expected).expect("open created leaf");
+        assert!(created.same_file(&actual));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_identity_open_rejects_fifo_and_canonical_verification_rejects_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let real_dir = temp.path().join("real-dir");
+        std::fs::create_dir(&real_dir).expect("create real dir");
+        let canonical_dir = std::fs::canonicalize(&real_dir).expect("canonicalize real dir");
+
+        let fifo = temp.path().join("not-a-dir.fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("invoke mkfifo");
+        assert!(status.success(), "mkfifo failed with {status}");
+        assert!(
+            DirectoryIdentity::open(&fifo).is_err(),
+            "DirectoryIdentity::open must reject FIFOs with O_DIRECTORY without blocking"
+        );
+
+        let dir_link = temp.path().join("dir-link");
+        symlink(&canonical_dir, &dir_link).expect("create directory symlink");
+        let via_link = DirectoryIdentity::open(&dir_link)
+            .expect("DirectoryIdentity::open should allow user-supplied symlinked directories");
+        let direct = DirectoryIdentity::open(&canonical_dir).expect("open canonical dir");
+        assert!(via_link.same_file(&direct));
+
+        let approved = ApprovedTransactionRoot::open_for_test(&canonical_dir).expect("open root");
+        assert!(
+            approved.verify_same_filesystem(&dir_link).is_err(),
+            "canonical filesystem verification must reject symlink paths via O_NOFOLLOW"
+        );
+        assert!(
+            approved.verify_same_filesystem(&fifo).is_err(),
+            "canonical filesystem verification must reject FIFOs without blocking"
+        );
+    }
+
+    #[cfg(windows)]
     #[test]
     fn create_projected_directory_rejects_swapped_anchor_without_writing() {
         let temp = tempfile::tempdir().expect("tempdir");
