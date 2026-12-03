@@ -21,16 +21,17 @@ use crate::svg_xml::SvgStructureMetrics;
 use crate::svg_xml::inline_projection::InlineXml;
 use crate::text::TextMeasurer;
 use merman_model::OperationPhase;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::convert::Infallible;
 use std::fmt::{self, Write};
 
 use crate::text::styled_html::{
-    cascade::{CascadeIndex, MAX_SELECTOR_ANCESTRY_DEPTH, Namespace, SourceElement},
+    cascade::{CascadeIndex, MAX_SELECTOR_ANCESTRY_DEPTH},
     normalized_foreign_object_text,
 };
 use attr::is_self_closing;
-use context::{SourceFrame, attribute, source_class_attr_tokens};
+use context::{SourceAncestry, SourceFrame, attribute, source_class_attr_tokens};
 use foreign_objects::ForeignObjectSwitches;
 pub use foreign_objects::{drop_switch_native_fallbacks, strip_foreign_objects};
 use html::{foreign_object_html_wrapping, standalone_node_label_box};
@@ -157,8 +158,8 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
     let mut fallback_index = 0usize;
     let mut instance_bytes = 0usize;
     let mut generated_elements = 0usize;
-    let mut geometry_stack: Vec<SourceFrame> = Vec::new();
-    let mut source_stack: Vec<SourceElement> = Vec::new();
+    let mut geometry_stack: Vec<SourceFrame<'_>> = Vec::new();
+    let mut source_ancestry = SourceAncestry::default();
     let mut source_stack_overflow_depth = 0usize;
     let mut cascade_index = None;
     let ancestry_limit = MAX_SELECTOR_ANCESTRY_DEPTH;
@@ -185,11 +186,8 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
             geometry_stack.pop();
             if source_stack_overflow_depth > 0 {
                 source_stack_overflow_depth -= 1;
-            } else if source_stack
-                .last()
-                .is_some_and(|element| element.local_name().eq_ignore_ascii_case(name))
-            {
-                source_stack.pop();
+            } else {
+                source_ancestry.pop_matching(name);
             }
             out.push_str(tag);
             i = gt;
@@ -237,6 +235,7 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
                 };
 
                 checkpoint()?;
+                let source_stack = source_ancestry.materialize(checkpoint)?;
                 let cascade = match cascade_index.as_mut() {
                     Some(cascade) => cascade,
                     None => {
@@ -248,7 +247,7 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
                     }
                 };
                 let resolved = cascade.resolve_foreign_object(
-                    &source_stack,
+                    source_stack,
                     tag,
                     inner,
                     checkpoint,
@@ -263,9 +262,9 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
                     css_transform.filter(|value| !value.contains("px") && !value.contains('%'))
                 {
                     let escaped = escape_xml_attr_with_checkpoints(css_transform, checkpoint)?;
-                    format!(r#"<g transform="{escaped}"/>"#)
+                    Cow::Owned(format!(r#"<g transform="{escaped}"/>"#))
                 } else {
-                    tag.to_string()
+                    Cow::Borrowed(tag)
                 };
                 let matrix = match geometry_stack.last() {
                     Some(frame) => frame.foreign_object_transform(&effective_tag, checkpoint)?,
@@ -710,7 +709,7 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
                             .iter()
                             .any(|line| normalized.has_inline_styles(line, &typography))
                         && cascade.inline_text_css_residual(
-                            &source_stack,
+                            source_stack,
                             &overlays[overlay_start..],
                             checkpoint,
                             selector_limit,
@@ -732,21 +731,21 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
                         let permitted = source_stack_overflow_depth == 0
                             && (text_filter.is_none()
                                 || cascade.permits_html_text_filter(
-                                    &source_stack,
+                                    source_stack,
                                     tag,
                                     inner,
                                     checkpoint,
                                     selector_limit,
                                 )?)
                             && cascade.permits_source_projection(
-                                &source_stack,
+                                source_stack,
                                 tag,
                                 inner,
                                 checkpoint,
                                 selector_limit,
                             )?
                             && cascade.permits_in_place_fallback(
-                                &source_stack,
+                                source_stack,
                                 &overlays[overlay_start..],
                                 checkpoint,
                                 selector_limit,
@@ -780,18 +779,16 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
                         i = i_next;
                         continue;
                     }
-                    let inner_end = overlays.len();
                     let mut wrapper = overlays[overlay_start..inner_start].to_string();
-                    let inner = overlays[inner_start..inner_end].to_string();
-                    overlays.truncate(overlay_start);
-                    let isolated =
-                        format!(r#"<defs><g id="{identifier}"{source_attr}>{inner}</g></defs>"#);
+                    let definition_open = format!(r#"<defs><g id="{identifier}"{source_attr}>"#);
+                    overlays.replace_range(overlay_start..inner_start, &definition_open);
+                    overlays.push_str("</g></defs>");
                     if lines
                         .iter()
                         .any(|line| normalized.has_inline_styles(line, &typography))
                         && cascade.inline_text_css_residual(
                             &source_stack[..source_stack.len().min(1)],
-                            &isolated,
+                            &overlays[overlay_start..],
                             checkpoint,
                             selector_limit,
                         )?
@@ -801,14 +798,14 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
                             &format!(r#" {FALLBACK_CSS_RESIDUAL_DATA_ATTR}="true""#),
                         );
                     }
-                    push_generated_fmt(
-                        &mut overlays,
-                        format_args!("{isolated}"),
-                        2,
-                        svg.len().saturating_add(instance_bytes),
-                        &mut generated_elements,
-                        preflight_generated,
+                    let projected_elements = generated_elements.saturating_add(2);
+                    preflight_generated(
+                        svg.len()
+                            .saturating_add(instance_bytes)
+                            .saturating_add(overlays.len()),
+                        projected_elements,
                     )?;
+                    generated_elements = projected_elements;
                     let instance = format!(
                         r##"{wrapper}<use x="{x}" y="{y}" href="#{identifier}" style="opacity: 1; display: inline; visibility: inherit; clip-path: none; mask: none; filter: none; transform: none;"/></g>"##
                     );
@@ -847,15 +844,11 @@ fn foreign_object_label_fallback_svg_text_with_checkpoints<E>(
         {
             if source_stack_overflow_depth > 0 {
                 source_stack_overflow_depth = source_stack_overflow_depth.saturating_add(1);
-            } else if source_stack.len() >= ancestry_limit {
-                selector_limit(source_stack.len().saturating_add(1), ancestry_limit)?;
+            } else if source_ancestry.len() >= ancestry_limit {
+                selector_limit(source_ancestry.len().saturating_add(1), ancestry_limit)?;
                 source_stack_overflow_depth = 1;
             } else {
-                source_stack.push(CascadeIndex::source_element(
-                    tag,
-                    Namespace::Svg,
-                    checkpoint,
-                )?);
+                source_ancestry.push(name, tag);
             }
             geometry_stack.push(SourceFrame::from_tag(
                 tag,

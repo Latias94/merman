@@ -16,6 +16,8 @@ use crate::svg_scan::{
     SvgTagScanner, checkpoint_loop, decode_xml_style_text_with_checkpoints, find_with_checkpoints,
     start_tag_name,
 };
+#[cfg(feature = "svg-validation")]
+use crate::svg_validation::{CssReferenceScope, SvgResourceClosureBuilder};
 
 const CSS_NESTING_HARD_LIMIT: u8 = 64;
 
@@ -557,7 +559,7 @@ pub(super) fn sanitize_css_with_checkpoints<E>(
     css: &str,
     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
 ) -> std::result::Result<String, E> {
-    Ok(run_with_css_control(checkpoint, |control| {
+    Ok(run_with_css_control(checkpoint, None, |control| {
         process_stylesheet_with_control(css, CssProcessingMode::Sanitize, control)
     })?
     .unwrap_or_default())
@@ -581,7 +583,7 @@ pub(super) fn sanitize_css_value_with_checkpoints<E>(
     value: &str,
     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
 ) -> std::result::Result<Option<String>, E> {
-    Ok(run_with_css_control(checkpoint, |control| {
+    Ok(run_with_css_control(checkpoint, None, |control| {
         let mut parser = Parser::new(value);
         rewrite_component_values(
             &mut parser,
@@ -602,47 +604,70 @@ pub fn validate_resvg_css_stylesheet_with_checkpoints<E>(
     css: &str,
     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
 ) -> std::result::Result<(), CssValidationError<E>> {
-    run_with_css_control(checkpoint, |control| {
-        process_stylesheet_with_control(css, CssProcessingMode::Validate, control).map(|_| ())
-    })
-    .map_err(CssValidationError::Checkpoint)?
-    .map_err(CssValidationError::Invalid)
+    validate_css_with_checkpoints(css, checkpoint, None, validate_stylesheet)
 }
 
 #[cfg(test)]
 pub fn validate_resvg_css_declaration_list(css: &str) -> std::result::Result<(), String> {
-    let mut parser = Parser::new(css);
     let mut probe = || true;
     let mut control = CssParseControl::new(&mut probe);
-    rewrite_declaration_list(
-        &mut parser,
-        CssProcessingMode::Validate,
-        CssNestingDepth::default(),
-        &mut control,
-        false,
-    )
-    .map(|_| ())
-    .map_err(format_parse_error)
+    validate_declarations(css, &mut control)
 }
 
 pub fn validate_resvg_css_declaration_list_with_checkpoints<E>(
     css: &str,
     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
 ) -> std::result::Result<(), CssValidationError<E>> {
-    run_with_css_control(checkpoint, |control| {
-        let mut parser = Parser::new(css);
-        rewrite_declaration_list(
-            &mut parser,
-            CssProcessingMode::Validate,
-            CssNestingDepth::default(),
-            control,
-            false,
-        )
-        .map(|_| ())
-        .map_err(format_parse_error)
-    })
-    .map_err(CssValidationError::Checkpoint)?
-    .map_err(CssValidationError::Invalid)
+    validate_css_with_checkpoints(css, checkpoint, None, validate_declarations)
+}
+
+#[cfg(feature = "svg-validation")]
+impl SvgResourceClosureBuilder {
+    pub(crate) fn validate_css_urls<E>(
+        &mut self,
+        css: &str,
+        scope: CssReferenceScope,
+        checkpoint: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, CssValidationError<E>> {
+        let validate = match scope {
+            CssReferenceScope::Concrete => validate_declarations,
+            CssReferenceScope::ConditionalStylesheet => validate_stylesheet,
+        };
+        let mut saw_fragment = false;
+        let mut observe_url = |url: &str| {
+            saw_fragment |= self.observe_decoded_css_url(url, scope);
+        };
+        validate_css_with_checkpoints(css, checkpoint, Some(&mut observe_url), validate)?;
+        Ok(saw_fragment)
+    }
+}
+
+fn validate_stylesheet(css: &str, control: &mut CssParseControl<'_>) -> Result<(), String> {
+    process_stylesheet_with_control(css, CssProcessingMode::Validate, control).map(|_| ())
+}
+
+fn validate_declarations(css: &str, control: &mut CssParseControl<'_>) -> Result<(), String> {
+    let mut parser = Parser::new(css);
+    rewrite_declaration_list(
+        &mut parser,
+        CssProcessingMode::Validate,
+        CssNestingDepth::default(),
+        control,
+        false,
+    )
+    .map(|_| ())
+    .map_err(format_parse_error)
+}
+
+fn validate_css_with_checkpoints<E>(
+    css: &str,
+    checkpoint: &mut impl FnMut() -> Result<(), E>,
+    observe_url: Option<&mut dyn FnMut(&str)>,
+    validate: fn(&str, &mut CssParseControl<'_>) -> Result<(), String>,
+) -> Result<(), CssValidationError<E>> {
+    run_with_css_control(checkpoint, observe_url, |control| validate(css, control))
+        .map_err(CssValidationError::Checkpoint)?
+        .map_err(CssValidationError::Invalid)
 }
 
 pub enum CssValidationError<E> {
@@ -652,6 +677,7 @@ pub enum CssValidationError<E> {
 
 fn run_with_css_control<T, I, E>(
     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+    mut observe_url: Option<&mut dyn FnMut(&str)>,
     run: impl FnOnce(&mut CssParseControl<'_>) -> std::result::Result<T, I>,
 ) -> std::result::Result<std::result::Result<T, I>, E> {
     checkpoint()?;
@@ -665,6 +691,9 @@ fn run_with_css_control<T, I, E>(
             }
         };
         let mut control = CssParseControl::new(&mut probe);
+        if let Some(observe_url) = &mut observe_url {
+            control.observe_url = Some(observe_url);
+        }
         run(&mut control)
     };
     if let Some(error) = checkpoint_error {
@@ -682,6 +711,7 @@ enum CssProcessingMode {
 
 struct CssParseControl<'a> {
     checkpoint: &'a mut dyn FnMut() -> bool,
+    observe_url: Option<&'a mut dyn FnMut(&str)>,
     iterations: usize,
     cancelled: bool,
     terminal_error: Option<crate::Error>,
@@ -691,9 +721,16 @@ impl<'a> CssParseControl<'a> {
     fn new(checkpoint: &'a mut dyn FnMut() -> bool) -> Self {
         Self {
             checkpoint,
+            observe_url: None,
             iterations: 0,
             cancelled: false,
             terminal_error: None,
+        }
+    }
+
+    fn observe_url(&mut self, url: &str) {
+        if let Some(observe) = &mut self.observe_url {
+            observe(url);
         }
     }
 
@@ -867,7 +904,12 @@ impl<'i> AtRuleParser<'i> for ResvgCssRuleParser<'i, '_, '_, '_, '_> {
         name: CowRcStr<'i>,
         input: &mut Parser<'i>,
     ) -> std::result::Result<Self::Prelude, ParseError<Self::Error>> {
-        let prelude = rewrite_component_values(input, self.mode, self.depth, self.control)?;
+        let prelude = if self.mode == CssProcessingMode::Validate {
+            validate_component_values(input, self.depth, self.control)?;
+            String::new()
+        } else {
+            rewrite_component_values(input, self.mode, self.depth, self.control)?
+        };
         let normalized_name = name.to_ascii_lowercase();
         let body = match normalized_name.as_str() {
             "font-face" | "page" => Some(AtRuleBody::Declarations),
@@ -889,7 +931,11 @@ impl<'i> AtRuleParser<'i> for ResvgCssRuleParser<'i, '_, '_, '_, '_> {
         }
 
         Ok(AtRulePrelude::Keep {
-            name: name.to_string(),
+            name: if self.mode == CssProcessingMode::Sanitize {
+                name.to_string()
+            } else {
+                String::new()
+            },
             prelude,
             body: body.expect("checked above"),
         })
@@ -960,15 +1006,22 @@ impl<'i> QualifiedRuleParser<'i> for ResvgCssRuleParser<'i, '_, '_, '_, '_> {
         &mut self,
         input: &mut Parser<'i>,
     ) -> std::result::Result<Self::Prelude, ParseError<Self::Error>> {
-        let prelude = rewrite_component_values(input, self.mode, self.depth, self.control)?;
-        if selector_contains_root(&prelude, self.depth, self.control).map_err(ParseError::custom)? {
-            if self.mode == CssProcessingMode::Validate {
+        if self.mode == CssProcessingMode::Validate {
+            let start = input.position();
+            validate_component_values(input, self.depth, self.control)?;
+            if selector_contains_root(input.slice_from(start), self.depth, self.control)
+                .map_err(ParseError::custom)?
+            {
                 return Err(ParseError::custom(CssViolation::RootSelector));
             }
+            return Ok(Some(String::new()));
+        }
+
+        let prelude = rewrite_component_values(input, self.mode, self.depth, self.control)?;
+        if selector_contains_root(&prelude, self.depth, self.control).map_err(ParseError::custom)? {
             return Ok(None);
         }
-        if self.mode == CssProcessingMode::Sanitize
-            && self.depth.0 == 0
+        if self.depth.0 == 0
             && prelude.contains("$=")
             && let Some(lowerer) = self.id_suffix_lowerer
         {
@@ -1154,7 +1207,7 @@ fn rewrite_declaration_list(
         let declaration_start = input.position();
         if input.is_exhausted() {
             if mode == CssProcessingMode::Validate {
-                process_component_values(input, mode, depth, control, &mut String::new(), false)?;
+                validate_component_values(input, depth, control)?;
                 return Ok(String::new());
             }
             output.push((
@@ -1197,14 +1250,7 @@ fn rewrite_declaration_list(
             }
 
             if mode == CssProcessingMode::Validate {
-                process_component_values(
-                    declaration,
-                    mode,
-                    depth,
-                    control,
-                    &mut String::new(),
-                    false,
-                )?;
+                validate_component_values(declaration, depth, control)?;
                 // The only successful rewrite in Validate mode replaces a trailing escape
                 // with U+FFFD. Both are non-whitespace, so the source answers this check.
                 if declaration.slice_from(value_start).trim().is_empty() {
@@ -1264,6 +1310,21 @@ fn rewrite_component_values(
     let mut output = String::new();
     process_component_values(input, mode, depth, control, &mut output, true)?;
     Ok(output)
+}
+
+fn validate_component_values(
+    input: &mut Parser<'_>,
+    depth: CssNestingDepth,
+    control: &mut CssParseControl<'_>,
+) -> std::result::Result<(), ParseError<CssViolation>> {
+    process_component_values(
+        input,
+        CssProcessingMode::Validate,
+        depth,
+        control,
+        &mut String::new(),
+        false,
+    )
 }
 
 #[inline(never)]
@@ -1329,6 +1390,7 @@ fn process_component_values(
                 if is_unsafe_render_resource_url_value(&url) {
                     return Err(ParseError::custom(CssViolation::UnsafeUrl));
                 }
+                control.observe_url(&url);
                 if emit {
                     output.push_str(input.slice(token_start..token_end));
                 }
@@ -1446,7 +1508,9 @@ fn process_quoted_url(
 
     let raw = input.slice_from(url_start);
     let mut raw_parser = Parser::new(raw);
-    process_component_values(&mut raw_parser, mode, depth, control, output, emit)
+    process_component_values(&mut raw_parser, mode, depth, control, output, emit)?;
+    control.observe_url(&url);
+    Ok(())
 }
 
 fn consume_component_values(
@@ -1477,15 +1541,16 @@ fn consume_component_values(
 }
 
 fn is_animation_property(property: &str) -> bool {
-    let property = property.to_ascii_lowercase();
-    property == "animation" || property.starts_with("animation-")
+    property.eq_ignore_ascii_case("animation")
+        || property
+            .get(.."animation-".len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("animation-"))
 }
 
 fn is_marker_reference_property(property: &str) -> bool {
-    matches!(
-        property.to_ascii_lowercase().as_str(),
-        "marker" | "marker-start" | "marker-mid" | "marker-end"
-    )
+    ["marker", "marker-start", "marker-mid", "marker-end"]
+        .iter()
+        .any(|name| property.eq_ignore_ascii_case(name))
 }
 
 fn selector_contains_root(
@@ -2035,6 +2100,19 @@ mod tests {
         assert!(validate_resvg_css_stylesheet(".a{transform:rotate(45deg)}").is_err());
         assert!(validate_resvg_css_stylesheet(".a{fill:url(javascript:x)}").is_err());
         assert!(validate_resvg_css_stylesheet(".a{content:\"45deg\"}").is_ok());
+    }
+
+    #[test]
+    fn css_validation_checks_all_prelude_tokens_before_root_selectors() {
+        assert!(validate_resvg_css_stylesheet(r#".node\,x:is([title=":root"]){fill:red}"#).is_ok());
+        assert_eq!(
+            validate_resvg_css_stylesheet(r":is(:r\6f ot){fill:red}").unwrap_err(),
+            ":root rules are not part of the resvg-safe contract"
+        );
+        assert_eq!(
+            validate_resvg_css_stylesheet(r":is(:r\6f ot, 90deg){fill:red}").unwrap_err(),
+            "CSS angle units are not accepted by the resvg-safe contract"
+        );
     }
 
     #[test]
