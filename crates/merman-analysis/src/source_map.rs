@@ -950,11 +950,12 @@ fn line_metric_with_checkpoint<E>(
     let checkpoint_capacity = budget_bytes.saturating_sub(line_metric_cache_entry_overhead())
         / size_of::<ColumnCheckpoint>();
     let stride = LINE_COLUMN_CHECKPOINT_BYTES.max(line.len().div_ceil(checkpoint_capacity.max(1)));
-    let mut checkpoints = vec![ColumnCheckpoint {
+    let mut checkpoints = Vec::with_capacity(line.len().div_ceil(stride));
+    checkpoints.push(ColumnCheckpoint {
         byte_offset: 0,
         char_column: 0,
         utf16_column: 0,
-    }];
+    });
     let mut utf16_column = 0usize;
     let mut next_column_checkpoint = stride;
     let mut next_cancellation_checkpoint = 0usize;
@@ -1337,8 +1338,11 @@ mod tests {
 
     #[test]
     fn long_unicode_line_metric_adapts_its_stride_to_fit_the_cache() {
-        let repeats = 2 * 1024 * 1024;
         let unit = "é🤓界";
+        let checkpoints_at_full_budget =
+            SOURCE_MAP_LINE_METRIC_CACHE_BUDGET_BYTES / size_of::<ColumnCheckpoint>();
+        let fixed_stride_limit = checkpoints_at_full_budget * LINE_COLUMN_CHECKPOINT_BYTES;
+        let repeats = (fixed_stride_limit + fixed_stride_limit / 4).div_ceil(unit.len());
         let map = SourceMap::new(format!("x\n{}\r\n", unit.repeat(repeats)));
         let start = 2;
         let end = start + unit.len() * repeats;

@@ -289,6 +289,9 @@ fn parse_acc_descr(source: &str, offset: usize, token_start: usize) -> Option<La
     let (eol, diagnostic) = if let Some(eol) = consume_required_eol(source, raw_end) {
         (eol, None)
     } else {
+        if !source[token_start..close].contains('\n') {
+            return None;
+        }
         let trailing = raw_end + horizontal_whitespace_len(&source[raw_end..]);
         let end = source[trailing..]
             .find('\n')
@@ -951,12 +954,23 @@ mod tests {
     }
 
     #[test]
+    fn same_line_block_with_trailing_text_allows_tree_view_bare_node_fallback() {
+        let header = "treeView-beta\n";
+        for source in [
+            "treeView-beta\naccDescr {x} notes\n",
+            "treeView-beta\naccDescr {x} notes",
+        ] {
+            assert!(parse_langium_common(source, header.len()).is_none());
+        }
+    }
+
+    #[test]
     fn malformed_block_description_consumes_through_its_closing_line() {
         let next = "accDescr { valid { payload } %% comment\r\n";
         for (prefix, suffix) in [
-            ("accDescr { value ".to_string(), "\n"),
+            ("accDescr\n{ value ".to_string(), "\n"),
             ("accDescr {\n".repeat(50_000), "\r\n"),
-            ("accDescr { value ".to_string(), ""),
+            ("accDescr {\nvalue ".to_string(), ""),
         ] {
             let malformed = format!("{prefix}}} x{suffix}");
             let source = if suffix.is_empty() {

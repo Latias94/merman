@@ -372,7 +372,10 @@ fn svg_emitted_bounds_from_svg_inner(
         }
 
         fn finish(self) -> Option<Bounds> {
-            self.bounds
+            self.bounds.filter(|bounds| {
+                (bounds.max_x - bounds.min_x).is_finite()
+                    && (bounds.max_y - bounds.min_y).is_finite()
+            })
         }
     }
 
@@ -672,6 +675,17 @@ fn svg_emitted_bounds_from_svg_inner(
 #[cfg(test)]
 mod svg_bbox_tests {
     use super::*;
+
+    #[test]
+    fn svg_emitted_bounds_rejects_overflowing_spans_between_finite_endpoints() {
+        for svg in [
+            r#"<svg><line x1="-1e308" x2="1e308"/></svg>"#,
+            r#"<svg><line y1="-1e308" y2="-1e308" x2="1"/><line y1="1e308" y2="1e308" x2="1"/></svg>"#,
+        ] {
+            assert!(svg_emitted_bounds_from_svg(svg).is_none());
+            assert!(debug_svg_emitted_bounds(svg).is_none());
+        }
+    }
 
     #[test]
     fn svg_emitted_bounds_ignores_nonfinite_numbers_and_overflowing_geometry() {

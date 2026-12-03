@@ -498,7 +498,7 @@ pub fn next_svg_quoted_attr(tag: &str, from: usize) -> Option<SvgQuotedAttr> {
     let mut cursor = from;
     while cursor < tag.len() {
         let ch = tag.get(cursor..)?.chars().next()?;
-        if ch.is_whitespace() {
+        if is_svg_attr_whitespace(ch) {
             let full_start = cursor;
             let name_start = skip_svg_attr_whitespace(tag, cursor);
             cursor = name_start;
@@ -547,7 +547,7 @@ fn next_svg_quoted_attr_with_checkpoints_dyn(
         let Some(ch) = tag.get(cursor..).and_then(|tail| tail.chars().next()) else {
             return Ok(None);
         };
-        if ch.is_whitespace() {
+        if is_svg_attr_whitespace(ch) {
             let full_start = cursor;
             let name_start =
                 skip_svg_attr_whitespace_with_checkpoints_dyn(tag, cursor, checkpoint)?;
@@ -679,7 +679,7 @@ fn svg_quoted_attr_at_with_checkpoints_dyn(
 
 fn skip_svg_attr_whitespace(tag: &str, mut cursor: usize) -> usize {
     while let Some(ch) = tag.get(cursor..).and_then(|tail| tail.chars().next()) {
-        if !ch.is_whitespace() {
+        if !is_svg_attr_whitespace(ch) {
             break;
         }
         cursor += ch.len_utf8();
@@ -696,7 +696,7 @@ fn skip_svg_attr_whitespace_with_checkpoints_dyn(
     while let Some(ch) = tag.get(cursor..).and_then(|tail| tail.chars().next()) {
         checkpoint_loop(iteration, checkpoint)?;
         iteration = iteration.saturating_add(1);
-        if !ch.is_whitespace() {
+        if !is_svg_attr_whitespace(ch) {
             break;
         }
         cursor += ch.len_utf8();
@@ -725,11 +725,16 @@ fn consume_svg_attr_name_with_checkpoints_dyn(
     Ok(tag.len())
 }
 
+/// U+1680 is the only Unicode whitespace character that is also an XML 1.0 NameChar.
+fn is_svg_attr_whitespace(ch: char) -> bool {
+    ch.is_whitespace() && ch != '\u{1680}'
+}
+
 fn is_svg_attr_name_continue(ch: char) -> bool {
     if ch.is_ascii() {
         is_svg_attr_name_continue_byte(ch as u8)
     } else {
-        !ch.is_whitespace()
+        !is_svg_attr_whitespace(ch)
     }
 }
 
@@ -1296,6 +1301,26 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(&unicode[attribute.name_start..attribute.name_end], "属性");
+    }
+
+    #[test]
+    fn quoted_attr_scanners_keep_ogham_space_marks_inside_xml_names() {
+        let tag = "<svg a\u{1680}id=\"other\" id=\"real\">";
+        let mut checkpoint = || Ok::<(), std::convert::Infallible>(());
+
+        assert_eq!(extract_exact_quoted_attr(tag, "id"), Some("real"));
+        assert_eq!(extract_exact_quoted_attr(tag, "a\u{1680}id"), Some("other"));
+        assert_eq!(
+            extract_quoted_attr_with_checkpoints(tag, "id", &mut checkpoint).unwrap(),
+            Some("real")
+        );
+
+        let tag = "<svg \u{1680}id='other'\u{00a0}id='real'>";
+        assert_eq!(extract_exact_quoted_attr(tag, "id"), Some("real"));
+        assert_eq!(
+            extract_quoted_attr_with_checkpoints(tag, "\u{1680}id", &mut checkpoint).unwrap(),
+            Some("other")
+        );
     }
 
     #[test]
