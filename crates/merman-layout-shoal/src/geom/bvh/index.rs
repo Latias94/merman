@@ -11,7 +11,54 @@ pub struct BoundsIndex {
     tail: Vec<Bounds>,
 }
 
+struct AppendLog {
+    levels: Vec<(usize, Option<Bvh<Bounds>>)>,
+    tail: Option<Vec<Bounds>>,
+}
+
+pub(crate) struct BoundsAppend<'a> {
+    index: &'a mut BoundsIndex,
+    log: AppendLog,
+    original: Option<[usize; 2]>,
+}
+
+impl BoundsAppend<'_> {
+    pub(crate) fn insert(&mut self, bounds: Bounds, work: &mut Work<'_>) -> LayoutResult<()> {
+        self.index.insert_logged(bounds, Some(&mut self.log), work)
+    }
+
+    pub(crate) fn commit(mut self) {
+        self.original = None;
+    }
+}
+
+impl Drop for BoundsAppend<'_> {
+    fn drop(&mut self) {
+        if let Some([levels, tail]) = self.original {
+            while let Some((level, previous)) = self.log.levels.pop() {
+                self.index.levels[level] = previous;
+            }
+            self.index.levels.truncate(levels);
+            if let Some(previous) = self.log.tail.take() {
+                self.index.tail = previous;
+            }
+            self.index.tail.truncate(tail);
+        }
+    }
+}
+
 impl BoundsIndex {
+    pub(crate) fn append(&mut self) -> BoundsAppend<'_> {
+        BoundsAppend {
+            original: Some([self.levels.len(), self.tail.len()]),
+            index: self,
+            log: AppendLog {
+                levels: Vec::new(),
+                tail: None,
+            },
+        }
+    }
+
     pub fn insert(
         &mut self,
         bounds: Bounds,
@@ -62,6 +109,15 @@ impl BoundsIndex {
         bounds: Bounds,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
+        self.insert_logged(bounds, None, work)
+    }
+
+    fn insert_logged(
+        &mut self,
+        bounds: Bounds,
+        log: Option<&mut AppendLog>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
         if !bounds.finite() || bounds.x[0] > bounds.x[1] || bounds.y[0] > bounds.y[1] {
             return Err(LayoutError::InvalidInput("invalid occupied bounds"));
         }
@@ -88,12 +144,27 @@ impl BoundsIndex {
         let tree = Bvh::from_bounds(items, work)?;
         // Keep the old index usable if building or admitting the merged tree fails.
         work.charge(level + 1)?;
-        if let Some(slot) = self.levels.get_mut(level) {
-            *slot = Some(tree);
+        if let Some(log) = log {
+            work.charge(level + 1)?;
+            log.levels
+                .try_reserve(level + 1)
+                .map_err(|_| LayoutError::AllocationLimit)?;
+            if level == self.levels.len() {
+                push(&mut self.levels, None)?;
+            }
+            for (index, slot) in self.levels[..=level].iter_mut().enumerate() {
+                log.levels.push((index, slot.take()));
+            }
+            if log.tail.is_none() {
+                log.tail = Some(std::mem::take(&mut self.tail));
+            }
         } else {
-            push(&mut self.levels, Some(tree))?;
+            if level == self.levels.len() {
+                push(&mut self.levels, None)?;
+            }
+            self.levels[..level].fill_with(|| None);
         }
-        self.levels[..level].fill_with(|| None);
+        self.levels[level] = Some(tree);
         self.tail.clear();
         Ok(())
     }
@@ -198,6 +269,36 @@ mod tests {
         index.insert(square(5.0, 1.0), &mut control).unwrap();
         assert_eq!(index.overlap_area(square(1.0, 1.0), &mut control), Ok(18.0));
         assert_eq!(index.overlap_area(square(0.0, 9.0), &mut control), Ok(0.0));
+    }
+
+    #[test]
+    fn abandoned_append_restores_the_tail_and_preexisting_trees_after_multiple_merges() {
+        let mut index = BoundsIndex::default();
+        let mut control = NoopWorkControl;
+        let existing = 2 * LEAF_SIZE - 1;
+        let total = 9 * LEAF_SIZE + 2;
+        let bounds = |ordinal| square(10.0 * ordinal as f64, 0.0);
+        for ordinal in 0..existing {
+            index.insert(bounds(ordinal), &mut control).unwrap();
+        }
+        {
+            let mut work = Work::new(&mut control);
+            let mut append = index.append();
+            for ordinal in existing..total {
+                append.insert(bounds(ordinal), &mut work).unwrap();
+            }
+        }
+        for ordinal in 0..total {
+            assert_eq!(
+                index.any_overlap(bounds(ordinal), &mut control),
+                Ok(ordinal < existing)
+            );
+        }
+        let mut work = Work::new(&mut control);
+        let mut append = index.append();
+        append.insert(bounds(existing), &mut work).unwrap();
+        append.commit();
+        assert_eq!(index.any_overlap(bounds(existing), &mut control), Ok(true));
     }
 
     #[test]
