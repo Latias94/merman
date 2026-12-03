@@ -69,7 +69,7 @@ impl fmt::Debug for SourcePresentationConfig {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_tuple("SourcePresentationConfig")
-            .field(self.as_value())
+            .field(&self.inputs)
             .finish()
     }
 }
@@ -494,6 +494,19 @@ mod tests {
     use super::*;
     use merman_model::resources::InputResourceLimitId;
     use serde_json::json;
+
+    #[test]
+    fn debug_formats_deep_source_presentation_config_iteratively() {
+        let value = (0..5_000).fold(Value::Null, |value, _| Value::Array(vec![value]));
+        let mut config = SourcePresentationConfig::empty_object();
+        config.set_value("layout", value);
+        let expected = format!(
+            "SourcePresentationConfig(MermaidConfig({{\"layout\":{}null{}}}))",
+            "[".repeat(5_000),
+            "]".repeat(5_000),
+        );
+        assert_eq!(format!("{config:?}"), expected);
+    }
 
     #[test]
     fn frozen_site_appearance_rechecks_ownership_and_host_limits() {

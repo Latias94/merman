@@ -1,5 +1,6 @@
 pub(super) use merman_model::text::is_ecmascript_whitespace;
 
+use merman_core_preprocess::scan::controlled::CONTROLLED_SCAN_CHECKPOINT_BYTES;
 use merman_model::families::sequence::{
     LINETYPE_BIDIRECTIONAL_DOTTED, LINETYPE_BIDIRECTIONAL_SOLID, LINETYPE_DOTTED,
     LINETYPE_DOTTED_CROSS, LINETYPE_DOTTED_OPEN, LINETYPE_DOTTED_POINT, LINETYPE_SOLID,
@@ -12,6 +13,7 @@ use merman_model::families::sequence::{
     LINETYPE_STICK_BOTTOM, LINETYPE_STICK_BOTTOM_DOTTED, LINETYPE_STICK_TOP,
     LINETYPE_STICK_TOP_DOTTED,
 };
+use merman_model::{OperationControl, OperationControlResult};
 
 pub(super) const HALF_ARROW_TYPES: [(&str, i32); 16] = [
     ("--|\\", LINETYPE_SOLID_TOP_DOTTED),
@@ -46,28 +48,10 @@ pub(super) struct ActorScan<'input> {
     pub config_allowed: bool,
 }
 
-pub(super) fn scan_actor(
-    input: &str,
-    start: usize,
-    boundary: ActorBoundary,
-) -> Option<ActorScan<'_>> {
-    let uses_id_rules = matches!(
-        boundary,
-        ActorBoundary::Declaration | ActorBoundary::StatementEnd
-    );
+pub(super) fn scan_actor(input: &str, start: usize, uses_id_rules: bool) -> Option<ActorScan<'_>> {
     let end = if uses_id_rules {
-        let mut end = start;
-        for ch in input[start..].chars() {
-            if matches!(ch, '\n' | ';' | ',' | ':' | '<' | '>' | '@')
-                || (boundary == ActorBoundary::Declaration
-                    && is_ecmascript_whitespace(ch)
-                    && declaration_alias_starts_at(input, start, end))
-            {
-                break;
-            }
-            end += ch.len_utf8();
-        }
-        end
+        let rest = &input[start..];
+        start + rest.find(is_actor_id_delimiter).unwrap_or(rest.len())
     } else {
         scan_initial_actor_end(input, start)?
     };
@@ -89,9 +73,50 @@ pub(super) fn scan_actor(
         text,
         scan_end: end,
         token_end,
-        config_allowed: boundary == ActorBoundary::Declaration
-            && declaration_id_allows_config(text),
+        config_allowed: false,
     })
+}
+
+pub(super) fn scan_declaration_actor<'input>(
+    input: &'input str,
+    start: usize,
+    control: &OperationControl,
+) -> OperationControlResult<Option<ActorScan<'input>>> {
+    let mut scan_end = start;
+    let mut token_end = start;
+    let mut first_whitespace = None;
+    let mut next_checkpoint = start.saturating_add(CONTROLLED_SCAN_CHECKPOINT_BYTES);
+    for ch in input[start..].chars() {
+        if is_actor_id_delimiter(ch) {
+            break;
+        }
+        if is_ecmascript_whitespace(ch) {
+            first_whitespace.get_or_insert(scan_end);
+        } else {
+            if first_whitespace == Some(token_end)
+                && starts_with_ci_at(input, scan_end, "as")
+                && char_at_is_ecmascript_whitespace(input, scan_end + "as".len())
+            {
+                break;
+            }
+            token_end = scan_end + ch.len_utf8();
+        }
+        scan_end += ch.len_utf8();
+        if scan_end >= next_checkpoint {
+            control.checkpoint()?;
+            next_checkpoint = scan_end.saturating_add(CONTROLLED_SCAN_CHECKPOINT_BYTES);
+        }
+    }
+    Ok((token_end > start).then(|| ActorScan {
+        text: &input[start..token_end],
+        scan_end,
+        token_end,
+        config_allowed: first_whitespace.is_none_or(|offset| offset == token_end),
+    }))
+}
+
+fn is_actor_id_delimiter(ch: char) -> bool {
+    matches!(ch, '\n' | ';' | ',' | ':' | '<' | '>' | '@')
 }
 
 fn scan_initial_actor_end(input: &str, start: usize) -> Option<usize> {
@@ -189,13 +214,6 @@ fn half_arrow_type(rest: &str) -> Option<(usize, i32)> {
         .find_map(|(arrow, ty)| rest.starts_with(arrow).then_some((arrow.len(), *ty)))
 }
 
-fn declaration_id_allows_config(actor_id: &str) -> bool {
-    !actor_id.is_empty()
-        && actor_id.chars().all(|ch| {
-            !is_ecmascript_whitespace(ch) && !matches!(ch, '<' | '>' | ':' | ',' | ';' | '@')
-        })
-}
-
 pub(super) fn central_suffix_precedes_signal(input: &str, position: usize) -> bool {
     if !input[position..].starts_with("()") {
         return false;
@@ -208,25 +226,6 @@ pub(super) fn central_suffix_precedes_signal(input: &str, position: usize) -> bo
         signal_start += ch.len_utf8();
     }
     signal_type_at(input, signal_start).is_some()
-}
-
-fn declaration_alias_starts_at(input: &str, actor_start: usize, whitespace_start: usize) -> bool {
-    if input[actor_start..whitespace_start]
-        .chars()
-        .any(is_ecmascript_whitespace)
-    {
-        return false;
-    }
-
-    let mut alias_start = whitespace_start;
-    while let Some(ch) = input[alias_start..].chars().next() {
-        if !is_ecmascript_whitespace(ch) || ch == '\n' {
-            break;
-        }
-        alias_start += ch.len_utf8();
-    }
-    starts_with_ci_at(input, alias_start, "as")
-        && char_at_is_ecmascript_whitespace(input, alias_start + 2)
 }
 
 fn char_at_is_ecmascript_whitespace(input: &str, position: usize) -> bool {

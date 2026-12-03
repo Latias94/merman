@@ -231,6 +231,7 @@ impl ZenumlComplexity {
                         participant.emoji.as_deref(),
                         participant.width_source.as_deref(),
                         participant.color.as_deref(),
+                        participant.comment.as_deref(),
                         participant.group_id.as_deref(),
                     ]
                     .into_iter()
@@ -262,6 +263,7 @@ impl ZenumlComplexity {
                 complexity.statements = complexity.statements.saturating_add(1);
                 complexity.label_bytes = complexity
                     .label_bytes
+                    .saturating_add(statement.id.len())
                     .saturating_add(statement.comment.as_deref().map_or(0, str::len));
                 match &statement.kind {
                     ZenumlStatementKind::Message {
@@ -270,8 +272,9 @@ impl ZenumlComplexity {
                         resolved_to,
                         label,
                         assignment,
+                        style: _,
                         body,
-                        ..
+                        body_comment,
                     } => {
                         complexity.label_bytes = complexity
                             .label_bytes
@@ -279,7 +282,8 @@ impl ZenumlComplexity {
                             .saturating_add(resolved_from.as_deref().map_or(0, str::len))
                             .saturating_add(resolved_to.as_deref().map_or(0, str::len))
                             .saturating_add(label.len())
-                            .saturating_add(assignment.as_deref().map_or(0, str::len));
+                            .saturating_add(assignment.as_deref().map_or(0, str::len))
+                            .saturating_add(body_comment.as_deref().map_or(0, str::len));
                         pending.push((body, nesting_depth.saturating_add(1)));
                     }
                     ZenumlStatementKind::Creation {
@@ -290,7 +294,7 @@ impl ZenumlComplexity {
                         assignment,
                         label,
                         body,
-                        ..
+                        body_comment,
                     } => {
                         complexity.label_bytes = complexity
                             .label_bytes
@@ -299,7 +303,8 @@ impl ZenumlComplexity {
                             .saturating_add(constructor.len())
                             .saturating_add(parameters.len())
                             .saturating_add(assignment.as_deref().map_or(0, str::len))
-                            .saturating_add(label.len());
+                            .saturating_add(label.len())
+                            .saturating_add(body_comment.as_deref().map_or(0, str::len));
                         pending.push((body, nesting_depth.saturating_add(1)));
                     }
                     ZenumlStatementKind::Return {
@@ -318,7 +323,9 @@ impl ZenumlComplexity {
                             .saturating_add(label.len());
                     }
                     ZenumlStatementKind::Fragment {
-                        label, sections, ..
+                        fragment_kind: _,
+                        label,
+                        sections,
                     } => {
                         complexity.fragments = complexity.fragments.saturating_add(1);
                         complexity.label_bytes = complexity
@@ -327,7 +334,10 @@ impl ZenumlComplexity {
                         for section in sections {
                             complexity.label_bytes = complexity
                                 .label_bytes
-                                .saturating_add(section.label.as_deref().map_or(0, str::len));
+                                .saturating_add(section.label.as_deref().map_or(0, str::len))
+                                .saturating_add(
+                                    section.body_comment.as_deref().map_or(0, str::len),
+                                );
                             pending.push((&section.statements, nesting_depth.saturating_add(1)));
                         }
                     }
@@ -357,6 +367,81 @@ impl ZenumlComplexity {
             self.label_bytes,
             self.nesting_depth,
         )
+    }
+}
+
+#[cfg(all(test, feature = "diagram-zenuml"))]
+mod zenuml_tests {
+    use super::*;
+    use crate::resources::{
+        InputResourceLimitId, InputResourcePolicy, ResourceProfile,
+        model_complexity_from_semantic_model,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn retained_ids_and_comments_count_utf8_bytes_toward_model_text_limit() {
+        let wire = json!({
+            "participants": [{"name": "A", "explicit": true, "isStarter": false, "occurrences": []}],
+            "groups": [],
+            "statements": [
+                {"id": "1", "span": {"start": 0, "end": 1}, "kind": "message",
+                    "label": "call", "style": "synchronous", "body": []},
+                {"id": "2", "span": {"start": 0, "end": 1}, "kind": "creation",
+                    "resolved_to": "A", "constructor": "A", "parameters": "", "label": "new", "body": []},
+                {"id": "3", "span": {"start": 0, "end": 1}, "kind": "fragment",
+                    "fragment_kind": "optional", "sections": [{"span": {"start": 0, "end": 1},
+                        "statements": [{"id": "4", "span": {"start": 0, "end": 1},
+                            "kind": "divider", "label": "done"}]}]}
+            ]
+        });
+        let baseline = serde_json::from_value(wire.clone()).unwrap();
+        let baseline = ZenumlComplexity::from_model(&baseline).as_model_complexity();
+        let text = "注釈".repeat(4096);
+        let limit = InputResourceLimitId::MaxModelTextBytes;
+        let policy = InputResourcePolicy::for_profile(ResourceProfile::UnboundedForTrustedInput);
+
+        for (path, field) in [
+            ("/participants/0", "comment"),
+            ("/statements/0", "body_comment"),
+            ("/statements/1", "body_comment"),
+            ("/statements/2/sections/0", "bodyComment"),
+            ("/statements/2/sections/0/statements/0", "id"),
+        ] {
+            let mut wire = wire.clone();
+            let previous = wire
+                .pointer_mut(path)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert(field.into(), json!(text));
+            let previous_bytes = previous
+                .as_ref()
+                .and_then(serde_json::Value::as_str)
+                .map_or(0, str::len);
+            let expected = baseline.text_bytes + text.len() - previous_bytes;
+            let model: ZenumlDiagramModel = serde_json::from_value(wire).unwrap();
+            let complexity = model_complexity_from_semantic_model(
+                &crate::SemanticDiagramModel::Zenuml(model.clone()),
+            );
+            #[cfg(feature = "presentation-data")]
+            assert_eq!(
+                complexity,
+                crate::resources::model_complexity_from_render_model(
+                    &crate::presentation::RenderSemanticModel::Zenuml(model)
+                ),
+            );
+            assert_eq!(complexity.text_bytes, expected, "{path}/{field}");
+            let exact = policy.with_limit(limit, expected).unwrap();
+            assert!(exact.check_model_complexity(complexity).is_ok());
+            let below = policy.with_limit(limit, expected - 1).unwrap();
+            assert!(below.check_model_complexity(baseline).is_ok());
+            let error = below.check_model_complexity(complexity).unwrap_err();
+            assert_eq!(
+                (error.limit, error.actual, error.max),
+                (limit.as_str(), expected, expected - 1)
+            );
+        }
     }
 }
 

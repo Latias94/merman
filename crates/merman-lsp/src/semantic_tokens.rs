@@ -1,5 +1,5 @@
 use crate::client_profile::{ClientProtocolProfile, SemanticTokenProjection};
-use crate::line_index::{LineIndex, LineIndexBudget};
+use crate::line_index::{LineIndex, LineIndexBudget, byte_offset_for_lsp_column};
 #[cfg(test)]
 use crate::syntax_highlighting::SyntaxTokenKind;
 use crate::syntax_highlighting::{SyntaxCapture, SyntaxDocumentState, SyntaxHighlightError};
@@ -467,34 +467,12 @@ impl<'a> SourceIndex<'a> {
             )));
         }
         let line = self.line(line_index);
-        let source = self.source_line(line);
-        let target = position.character as usize;
-        let mut utf16 = 0usize;
-        for (relative_byte, character) in source.char_indices() {
-            if utf16 == target {
-                return Ok(line.start + relative_byte);
-            }
-            let next = utf16 + character.len_utf16();
-            if target < next {
-                return Err(SemanticTokenError::InvalidRange(format!(
-                    "semantic token range {endpoint} character {} splits a UTF-16 surrogate pair on line {}",
-                    position.character, position.line
-                )));
-            }
-            utf16 = next;
-        }
-        if utf16 == target {
-            Ok(line.content_end)
-        } else {
-            Err(SemanticTokenError::InvalidRange(format!(
-                "semantic token range {endpoint} character {} is outside line {} with UTF-16 length {utf16}",
+        byte_offset_for_lsp_column(&self.source[line.start..line.content_end], position.character)
+            .map(|relative_byte| line.start + relative_byte)
+            .ok_or_else(|| SemanticTokenError::InvalidRange(format!(
+                "semantic token range {endpoint} character {} splits a UTF-16 surrogate pair on line {}",
                 position.character, position.line
             )))
-        }
-    }
-
-    fn source_line(&self, line: SourceLine) -> &str {
-        &self.source[line.start..line.content_end]
     }
 
     fn line_for_byte(&self, byte: usize) -> usize {
@@ -665,7 +643,12 @@ mod tests {
                     .unwrap(),
                     expected_full
                 );
-                for (range, expected) in ranges.iter().zip(&expected_ranges) {
+                let past_empty_line = Range::new(Position::new(2, 1), Position::new(2, 100));
+                for (range, expected) in ranges
+                    .iter()
+                    .zip(&expected_ranges)
+                    .chain(std::iter::once((&past_empty_line, &expected_ranges[2])))
+                {
                     assert_eq!(
                         semantic_token_plan_for_document_range_with_profile(
                             &snapshot,
@@ -689,10 +672,6 @@ mod tests {
                         "semantic token range start character 4 splits a UTF-16 surrogate pair on line 1",
                     ),
                     (
-                        Range::new(Position::new(2, 1), Position::new(2, 1)),
-                        "semantic token range start character 1 is outside line 2 with UTF-16 length 0",
-                    ),
-                    (
                         Range::new(Position::new(2, 0), Position::new(1, 0)),
                         "semantic token range start 2:0 is after end 1:0",
                     ),
@@ -712,6 +691,42 @@ mod tests {
             assert_eq!(budget.used_bytes() > 0, limit > 0);
             drop(snapshot);
             assert_eq!(budget.used_bytes(), 0);
+        }
+    }
+
+    #[test]
+    fn range_requests_clamp_past_eol_and_reject_split_surrogates() {
+        let profile = ClientProtocolProfile::permissive();
+        let budget = LineIndexBudget::new(0);
+        for newline in ["\n", "\r\n"] {
+            let source = format!("flowchart TD{newline}A[ascii]{newline}B[😀]{newline}");
+            let snapshot = document(1, &source);
+            let request = |line, start, end| {
+                semantic_token_plan_for_document_range_with_profile(
+                    &snapshot,
+                    Range::new(Position::new(line, start), Position::new(line, end)),
+                    &cancellation(),
+                    &profile,
+                    &budget,
+                )
+            };
+            for (line, content_end) in [(1, 8), (2, 5)] {
+                let exact = request(line, 0, content_end).unwrap().unwrap();
+                assert!(!exact.packed().is_empty());
+                assert_eq!(request(line, 0, 100).unwrap().unwrap(), exact);
+                assert_eq!(
+                    request(line, 100, 200),
+                    request(line, content_end, content_end)
+                );
+            }
+            for (start, end, endpoint) in [(3, 100, "start"), (0, 3, "end")] {
+                assert_eq!(
+                    request(2, start, end),
+                    Err(SemanticTokenError::InvalidRange(format!(
+                        "semantic token range {endpoint} character 3 splits a UTF-16 surrogate pair on line 2"
+                    )))
+                );
+            }
         }
     }
 
@@ -967,6 +982,8 @@ mod tests {
         }
         assert_eq!(index.byte_offset(Position::new(1, 1), "end").unwrap(), 10);
         assert_eq!(index.byte_offset(Position::new(2, 0), "end").unwrap(), 12);
+        assert_eq!(index.byte_offset(Position::new(0, 5), "end").unwrap(), 7);
+        assert_eq!(index.byte_offset(Position::new(2, 1), "end").unwrap(), 12);
 
         for (position, endpoint, message) in [
             (
@@ -978,16 +995,6 @@ mod tests {
                 Position::new(0, 1),
                 "end",
                 "semantic token range end character 1 splits a UTF-16 surrogate pair on line 0",
-            ),
-            (
-                Position::new(0, 5),
-                "end",
-                "semantic token range end character 5 is outside line 0 with UTF-16 length 4",
-            ),
-            (
-                Position::new(2, 1),
-                "end",
-                "semantic token range end character 1 is outside line 2 with UTF-16 length 0",
             ),
             (
                 Position::new(3, 0),

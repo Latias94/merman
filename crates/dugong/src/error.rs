@@ -15,6 +15,9 @@ pub enum LayoutError {
         edge: EdgeKey,
         node: String,
     },
+    NonFiniteGeometry {
+        field: &'static str,
+    },
     InvalidNetworkSimplexTree,
     /// The longest-path traversal followed an edge to a node already on its active path.
     RankTraversalCycle,
@@ -38,6 +41,7 @@ impl std::fmt::Display for LayoutError {
             Self::InvalidNetworkSimplexTree => {
                 f.write_str("network simplex encountered an invalid mutable tree state")
             }
+            Self::NonFiniteGeometry { field } => write!(f, "non-finite layout geometry: {field}"),
             Self::RankTraversalCycle => {
                 f.write_str("longest-path rank traversal encountered a cycle")
             }
@@ -51,6 +55,7 @@ impl std::error::Error for LayoutError {
         match self {
             Self::Work(error) => Some(error),
             Self::DegenerateEdgeGeometry { .. }
+            | Self::NonFiniteGeometry { .. }
             | Self::InvalidNetworkSimplexTree
             | Self::RankTraversalCycle => None,
         }

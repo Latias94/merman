@@ -55,10 +55,15 @@ export interface RuleCatalogResponse {
 
 export type ConfigSchemaResponse = AnalysisConfigSchemaProjection;
 
+export interface LanguageClientWithLogger {
+  client: LanguageClient;
+  stateLogger: vscode.Disposable;
+}
+
 export async function createLanguageClient(
   context: vscode.ExtensionContext,
   outputChannel: vscode.LogOutputChannel,
-): Promise<LanguageClient> {
+): Promise<LanguageClientWithLogger> {
   const serverOptions = await resolveServerOptions(context, outputChannel);
   const clientOptions: LanguageClientOptions = {
     documentSelector: [
@@ -113,12 +118,12 @@ export async function createLanguageClient(
     clientOptions,
   );
   await applyLanguageClientTrace(client);
-  client.onDidChangeState((event: StateChangeEvent) => {
+  const stateLogger = client.onDidChangeState((event: StateChangeEvent) => {
     outputChannel.appendLine(
       `[state] ${event.oldState.toString()} -> ${event.newState.toString()}`,
     );
   });
-  return client;
+  return { client, stateLogger };
 }
 
 export async function pushConfiguration(

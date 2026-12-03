@@ -47,7 +47,7 @@ describe("language client startup cleanup", () => {
         events.push("assign");
         assigned = activeClient;
       },
-      clearClientIfCurrent: () => {},
+      stopClient: (activeClient) => activeClient.stop(),
       showStartError: () => {},
     });
 
@@ -57,10 +57,9 @@ describe("language client startup cleanup", () => {
     assert.deepEqual(events, ["validate", "push", "assign"]);
   });
 
-  it("clears and stops a client whose start rejects", async () => {
+  it("stops a client whose start rejects without assigning it", async () => {
     const client = new FakeLanguageClient(new Error("server start exploded"));
-    let assigned: FakeLanguageClient | undefined = client;
-    let clearCalls = 0;
+    let assigned = false;
     const errors: string[] = [];
 
     await assert.rejects(
@@ -75,15 +74,10 @@ describe("language client startup cleanup", () => {
           validateClient: () => {},
           updateStatus: () => {},
           pushConfiguration: async () => {},
-          assignClient: (activeClient) => {
-            assigned = activeClient;
+          assignClient: () => {
+            assigned = true;
           },
-          clearClientIfCurrent: (activeClient) => {
-            if (assigned === activeClient) {
-              assigned = undefined;
-            }
-            clearCalls += 1;
-          },
+          stopClient: (activeClient) => activeClient.stop(),
           showStartError: (message) => {
             errors.push(message);
           },
@@ -93,17 +87,15 @@ describe("language client startup cleanup", () => {
 
     assert.equal(client.startCalls, 1);
     assert.equal(client.stopCalls, 1);
-    assert.equal(clearCalls, 1);
-    assert.equal(assigned, undefined);
+    assert.equal(assigned, false);
     assert.deepEqual(errors, [
       "Merman language server failed to start: server start exploded",
     ]);
   });
 
-  it("clears and stops a client whose configuration push rejects", async () => {
+  it("stops a client whose configuration push rejects without assigning it", async () => {
     const client = new FakeLanguageClient();
-    let assigned: FakeLanguageClient | undefined = client;
-    let clearCalls = 0;
+    let assigned = false;
     const errors: string[] = [];
 
     await assert.rejects(
@@ -120,15 +112,10 @@ describe("language client startup cleanup", () => {
           pushConfiguration: async () => {
             throw new Error("configuration push exploded");
           },
-          assignClient: (activeClient) => {
-            assigned = activeClient;
+          assignClient: () => {
+            assigned = true;
           },
-          clearClientIfCurrent: (activeClient) => {
-            if (assigned === activeClient) {
-              assigned = undefined;
-            }
-            clearCalls += 1;
-          },
+          stopClient: (activeClient) => activeClient.stop(),
           showStartError: (message) => {
             errors.push(message);
           },
@@ -138,8 +125,7 @@ describe("language client startup cleanup", () => {
 
     assert.equal(client.startCalls, 1);
     assert.equal(client.stopCalls, 1);
-    assert.equal(clearCalls, 1);
-    assert.equal(assigned, undefined);
+    assert.equal(assigned, false);
     assert.deepEqual(errors, [
       "Merman language server failed to start: configuration push exploded",
     ]);
@@ -167,7 +153,7 @@ describe("language client startup cleanup", () => {
             pushCalls += 1;
           },
           assignClient: () => {},
-          clearClientIfCurrent: () => {},
+          stopClient: (activeClient) => activeClient.stop(),
           showStartError: (message) => errors.push(message),
         }),
       /incompatible analysis contract/,
@@ -200,7 +186,7 @@ describe("language client startup cleanup", () => {
       assignClient: () => {
         assigned = true;
       },
-      clearClientIfCurrent: () => {},
+      stopClient: (activeClient) => activeClient.stop(),
       showStartError: () => {},
     });
 
@@ -230,7 +216,7 @@ describe("language client startup cleanup", () => {
       assignClient: () => {
         assigned = true;
       },
-      clearClientIfCurrent: () => {},
+      stopClient: (activeClient) => activeClient.stop(),
       showStartError: () => {},
       onStaleStartup: () => {
         staleStartups += 1;
@@ -241,5 +227,33 @@ describe("language client startup cleanup", () => {
     assert.equal(client.stopCalls, 1);
     assert.equal(assigned, false);
     assert.equal(staleStartups, 1);
+  });
+
+  it("does not report a failed startup if its generation changes during cleanup", async () => {
+    const client = new FakeLanguageClient();
+    const failure = new Error("configuration push failed");
+    let current = true;
+    const statuses: string[] = [];
+    const errors: string[] = [];
+    await assert.rejects(startLanguageClientWithCleanup({
+      client,
+      generation: 1,
+      startingTooltip: "Starting language server",
+      failedTooltip: "Merman language server failed to start.",
+      isCurrentGeneration: () => current,
+      wireClient: () => {},
+      validateClient: () => {},
+      updateStatus: (status) => statuses.push(status),
+      pushConfiguration: async () => { throw failure; },
+      assignClient: () => assert.fail("Must not assign a failed client"),
+      stopClient: async (activeClient) => {
+        current = false;
+        await activeClient.stop();
+      },
+      showStartError: (message) => errors.push(message),
+    }), failure);
+    assert.equal(client.stopCalls, 1);
+    assert.deepEqual(statuses, ["Starting"]);
+    assert.deepEqual(errors, []);
   });
 });
