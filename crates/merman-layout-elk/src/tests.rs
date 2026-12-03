@@ -231,6 +231,64 @@ fn repeated_cross_scope_graph(edge_count: usize) -> Graph {
     )
 }
 
+#[test]
+fn public_layout_validates_center_label_dimensions_before_provider_dispatch() {
+    for algorithm in [Algorithm::Box, Algorithm::Layered] {
+        for cross_scope in [false, true] {
+            let mut graph = if cross_scope {
+                repeated_cross_scope_graph(1)
+            } else {
+                flat_graph(vec![leaf("a"), leaf("b")], vec![edge("ab", "a", "b")])
+            };
+            graph.options.algorithm = algorithm;
+            for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
+                for (width, height) in [(invalid, 4.0), (4.0, invalid)] {
+                    graph.edges[0].label = Some(Label { width, height });
+                    let error = layout(&graph).unwrap_err();
+                    assert!(
+                        matches!(
+                            &error,
+                            Error::InvalidEdgeLabelSize { edge_id, terminal: None }
+                                if *edge_id == graph.edges[0].id
+                        ),
+                        "{algorithm:?}, cross_scope={cross_scope}: {error}"
+                    );
+                    assert!(error.to_string().contains(&graph.edges[0].id));
+                }
+            }
+            for (width, height) in [(0.0, 0.0), (0.0, 8.0), (12.0, 0.0), (12.0, 8.0)] {
+                graph.edges[0].label = Some(Label { width, height });
+                let result = layout(&graph).unwrap();
+                let [label] = result.edges[0].labels.as_slice() else {
+                    panic!(
+                        "expected one center label for {algorithm:?}, cross_scope={cross_scope}"
+                    );
+                };
+                assert_eq!(label.terminal, None);
+                assert_eq!((label.width, label.height), (width, height));
+                assert!(label.x.is_finite() && label.y.is_finite());
+            }
+        }
+    }
+}
+
+#[test]
+fn public_layout_identifies_invalid_terminal_label_on_a_cross_scope_edge() {
+    let mut graph = repeated_cross_scope_graph(1);
+    graph.edges[0].terminal_labels.push(TerminalLabel {
+        key: TerminalLabelKey::EndRight,
+        label: Label {
+            width: 4.0,
+            height: f64::NAN,
+        },
+    });
+    assert!(matches!(
+        layout(&graph),
+        Err(Error::InvalidEdgeLabelSize { edge_id, terminal: Some(TerminalLabelKey::EndRight) })
+            if edge_id == "cross-0"
+    ));
+}
+
 fn deep_cross_scope_graph(depth: usize, edge_count: usize) -> Graph {
     let mut graph = deep_separate_graph(depth);
     graph.options.layered.hierarchy_handling = HierarchyHandling::SeparateChildren;
