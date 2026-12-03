@@ -389,6 +389,7 @@ fn render_chart(
     let gutter = if horizontal && side.show_label {
         horizontal_label_gutter(
             &plan.horizontal_axis_labels,
+            &plan.category_labels,
             options.terminal_width_profile,
             resources,
         )?
@@ -748,14 +749,14 @@ fn overlay_horizontal_value_ticks(
 
 fn push_bands(
     out: &mut ChartDocument<'_>,
-    labels: &[String],
+    labels: &[impl AsRef<str>],
     prefix_width: usize,
     area: XyChartPlotArea,
     resources: &mut ResourceContext,
     checkpoints: &mut XyChartCheckpointCursor<'_>,
 ) -> Result<()> {
     for label in labels {
-        charge_text_layout(resources, label)?;
+        charge_text_layout(resources, label.as_ref())?;
     }
     let bands = area.band_labels(labels, resources, checkpoints)?;
     let mut line = out.line();
@@ -894,13 +895,14 @@ fn allocation_failed(phase: AsciiResourceLimitPhase) -> AsciiError {
 
 fn horizontal_label_gutter(
     labels: &[HorizontalAxisLabelPlan<'_>],
+    categories: &[std::borrow::Cow<'_, str>],
     width_profile: TerminalWidthProfile,
     resources: &ResourceContext,
 ) -> Result<usize> {
     let mut gutter = 0;
     for label in labels {
         let mut width = 0;
-        label.try_visit_fragments(|fragment| {
+        label.try_visit_fragments(categories, |fragment| {
             if let Some(plan) = try_plan_normalized_label_lines_with_policy(
                 fragment,
                 width_profile,
@@ -948,6 +950,59 @@ mod tests {
         options: &AsciiRenderOptions,
     ) -> Result<String> {
         render_xychart_diagram_with_resources(model, options, AsciiResourcePolicy::default())
+    }
+
+    #[test]
+    fn hidden_axes_with_implicit_band_labels_fit_the_plain_output_budget() {
+        let hidden_axis = XyChartAxisDisplayPolicy {
+            show_label: false,
+            show_title: false,
+            show_tick: false,
+            show_axis_line: false,
+        };
+        let model = XyChartDiagramRenderModel {
+            semantic: XyChartDiagramModel {
+                orientation: "vertical".into(),
+                title: None,
+                acc_title: None,
+                acc_descr: None,
+                x_axis: XyChartAxisModel::Band {
+                    title: String::new(),
+                    categories: Vec::new(),
+                },
+                y_axis: XyChartAxisModel::Linear {
+                    title: String::new(),
+                    min: Some(0.0),
+                    max: Some(1.0),
+                },
+                plots: vec![XyChartPlotModel {
+                    plot_type: XyChartPlotType::Bar,
+                    title: None,
+                    values: vec![0.0; 64],
+                    data: Vec::new(),
+                    point_labels: Vec::new(),
+                }],
+            },
+            display: XyChartDisplayPolicy {
+                show_data_label: false,
+                x_axis: hidden_axis,
+                y_axis: hidden_axis,
+                ..Default::default()
+            },
+        };
+        let options = AsciiRenderOptions::ascii()
+            .with_color_mode(AsciiColorMode::Plain)
+            .with_xychart_vertical_plot_height(2)
+            .with_xychart_category_band_width(2);
+        let unrestricted = render_xychart_diagram(&model, &options).unwrap();
+        let capped = render_xychart_diagram_with_resources(
+            &model,
+            &options,
+            resources_with_limit(AsciiResourceLimitId::MaxOutputBytes, 200),
+        )
+        .unwrap();
+        assert_eq!(capped, unrestricted);
+        assert_eq!(capped.len(), 76, "{capped:?}");
     }
 
     #[test]

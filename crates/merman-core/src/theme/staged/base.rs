@@ -6,7 +6,7 @@
 use super::*;
 use crate::theme::mk_border;
 
-fn inherit(stage: &mut ThemeState, key: &str, source: &str) -> Result<(), ColorError> {
+fn inherit(stage: &mut ThemeState, key: &str, source: &str) -> ThemeResult<()> {
     // The first stateLabelColor fallback may reference an absent stateBkg. JavaScript leaves
     // it undefined until the following fallback; no value exists to copy yet.
     if stage.variables.contains_key(source) {
@@ -15,7 +15,7 @@ fn inherit(stage: &mut ThemeState, key: &str, source: &str) -> Result<(), ColorE
     Ok(())
 }
 
-fn inherit_many(stage: &mut ThemeState, pairs: &[(&str, &str)]) -> Result<(), ColorError> {
+fn inherit_many(stage: &mut ThemeState, pairs: &[(&str, &str)]) -> ThemeResult<()> {
     for (key, source) in pairs {
         inherit(stage, key, source)?;
     }
@@ -27,10 +27,8 @@ fn transform(
     key: &str,
     source: &str,
     operation: impl FnOnce(&str) -> Result<String, ColorError>,
-) -> Result<(), ColorError> {
-    stage.assign_if_falsy(key, |stage| {
-        transform_color(copy(stage, source)?, operation)
-    })
+) -> ThemeResult<()> {
+    stage.assign_if_falsy(key, |stage| transform_from(stage, source, operation))
 }
 
 fn adjust(
@@ -40,7 +38,7 @@ fn adjust(
     hue: f64,
     saturation: f64,
     lightness: f64,
-) -> Result<(), ColorError> {
+) -> ThemeResult<()> {
     stage.assign_if_falsy(key, |stage| {
         adjusted(
             stage,
@@ -50,11 +48,11 @@ fn adjust(
     })
 }
 
-fn set_string_if_missing(stage: &mut ThemeState, key: &str, value: &str) -> Result<(), ColorError> {
+fn set_string_if_missing(stage: &mut ThemeState, key: &str, value: &str) -> ThemeResult<()> {
     stage.assign_if_falsy(key, |_| Ok(Value::String(value.to_string())))
 }
 
-pub(super) fn update(stage: &mut ThemeState) -> Result<(), ColorError> {
+pub(super) fn update(stage: &mut ThemeState) -> ThemeResult<()> {
     let dark_mode = stage.variables.get("darkMode").is_some_and(is_js_truthy);
 
     stage.assign_if_falsy("primaryTextColor", |_| {
@@ -71,7 +69,7 @@ pub(super) fn update(stage: &mut ThemeState) -> Result<(), ColorError> {
         ("noteBorderColor", "noteBkgColor"),
     ] {
         stage.assign_if_falsy(key, |stage| {
-            transform_color(copy(stage, source)?, |color| mk_border(color, dark_mode))
+            transform_from(stage, source, |color| mk_border(color, dark_mode))
         })?;
     }
     set_string_if_missing(stage, "noteBkgColor", "#fff5ad")?;

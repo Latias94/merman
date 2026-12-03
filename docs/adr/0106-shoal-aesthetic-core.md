@@ -145,6 +145,10 @@ Keep one public Shoal IR, `WorkControl`, geometry verifier, and `route_paint` co
   of the caption envelopes it crosses. Classic Shoal relation markers use the resolved shaft ink,
   including per-relation overrides. Dark Mermaid palettes supply the default relation and
   boundary-title ink.
+- Native curved card-grid routes first try routing with extra clearance at boundary titles. The
+  quarter-circle's diagonal inset, `radius * (1 - 1/√2)`, leaves room to round an elbow beside the
+  title corner. If the extra clearance prevents routing, the router retries with ordinary shaft
+  clearance. The painter checks the resulting arcs against the title obstacle.
 - Card-grid recovery reuses the scope's wall index. It checks candidate middle segments against
   other relations' marker runways while preserving terminal leads. On a transparent canvas, native
   C4 themes give automatic relationship labels the shared translucent backing and use two tones within the

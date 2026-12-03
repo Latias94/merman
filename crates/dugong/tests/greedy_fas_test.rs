@@ -147,6 +147,46 @@ fn greedy_fas_large_weights_do_not_allocate_weight_sized_buckets() {
 }
 
 #[test]
+fn greedy_fas_expands_a_bidirectional_star_in_pair_and_edge_order() {
+    let mut graph: Graph<(), i64, ()> = Graph::new(GraphOptions {
+        multigraph: true,
+        ..Default::default()
+    });
+    let leaves: Vec<_> = (0..4_000).map(|index| format!("leaf-{index}")).collect();
+    for leaf in &leaves {
+        graph.set_edge_named("hub", leaf, Some("first"), Some(1));
+        graph.set_edge_with_label(leaf, "hub", 3);
+    }
+    for leaf in leaves.iter().rev() {
+        graph.set_edge_named("hub", leaf, Some("second"), Some(1));
+    }
+
+    let feedback = greedy_fas::greedy_fas_with_weight(&graph, |weight| *weight);
+
+    assert_eq!(feedback.len(), 2 * leaves.len());
+    let (pairs, remainder) = feedback.as_chunks::<2>();
+    assert!(remainder.is_empty());
+    for (leaf, edges) in leaves.iter().zip(pairs) {
+        assert_eq!(
+            (
+                edges[0].v.as_str(),
+                edges[0].w.as_str(),
+                edges[0].name.as_deref()
+            ),
+            ("hub", leaf.as_str(), Some("first"))
+        );
+        assert_eq!(
+            (
+                edges[1].v.as_str(),
+                edges[1].w.as_str(),
+                edges[1].name.as_deref()
+            ),
+            ("hub", leaf.as_str(), Some("second"))
+        );
+    }
+}
+
+#[test]
 fn greedy_fas_works_for_multigraphs() {
     let mut g: Graph<(), i64, ()> = Graph::new(GraphOptions {
         multigraph: true,

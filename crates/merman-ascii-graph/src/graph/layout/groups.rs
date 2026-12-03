@@ -8,6 +8,7 @@ use crate::resource::{AsciiResourceLimitId, ResourceContext};
 
 mod bounds;
 mod direction;
+mod external;
 mod members;
 mod placement;
 mod side_constraints;
@@ -15,6 +16,7 @@ mod spacing;
 mod transit;
 
 use self::bounds::RawBounds;
+use self::external::separate_external_nodes_from_groups;
 use self::members::{
     group_member_indices, member_grid_bounds, shift_member_indices_x, shift_member_indices_y,
 };
@@ -118,73 +120,6 @@ pub(super) fn empty_group_minimum_size(
     resources: &ResourceContext,
 ) -> Result<(usize, usize)> {
     bounds::empty_group_minimum_size(group, policy, resources)
-}
-
-fn separate_external_nodes_from_groups(
-    graph: &AsciiGraph,
-    placements: &mut [GridCoord],
-    topology: &GraphGroupTopology<'_>,
-    resources: &mut ResourceContext,
-) -> Result<()> {
-    if graph.groups.is_empty() || placements.is_empty() {
-        return Ok(());
-    }
-    let max_passes = graph
-        .groups
-        .len()
-        .checked_mul(placements.len())
-        .ok_or_else(|| {
-            resources
-                .policy()
-                .overflow(AsciiResourceLimitId::MaxLayoutWorkUnits)
-        })?
-        .max(1);
-    for _ in 0..max_passes {
-        resources.charge_layout_work(1)?;
-        let mut changed = false;
-        for group_index in 0..graph.groups.len() {
-            resources.charge_layout_work(1)?;
-            if graph.groups[group_index].kind != GraphGroupKind::Container {
-                continue;
-            }
-            resources.charge_layout_work(graph.nodes.len())?;
-            let member_indices = group_member_indices(topology, group_index, resources)?;
-            if member_indices.is_empty() {
-                continue;
-            }
-            // Axis projection owns physical frame clearance, but it requires one separator
-            // band outside both member envelopes. Abutting node bands have no such host.
-            let Some(group_bounds) = member_grid_bounds(&member_indices, placements, resources)?
-            else {
-                continue;
-            };
-            let group_bounds = RawBounds {
-                x: group_bounds.x.saturating_sub(1),
-                y: group_bounds.y.saturating_sub(1),
-                right: group_bounds
-                    .right
-                    .checked_add(1)
-                    .ok_or_else(|| resources.grid_overflow())?,
-                bottom: group_bounds
-                    .bottom
-                    .checked_add(1)
-                    .ok_or_else(|| resources.grid_overflow())?,
-            };
-            changed |= shift_external_nodes_away_from_group(
-                graph,
-                topology,
-                group_index,
-                &member_indices,
-                group_bounds,
-                placements,
-                resources,
-            )?;
-        }
-        if !changed {
-            break;
-        }
-    }
-    Ok(())
 }
 
 fn stack_divider_sections(
@@ -435,92 +370,6 @@ pub(super) fn node_padding_y(
     }
 
     resources.checked_grid_add(policy.rank_gap_y, SUBGRAPH_EXTERNAL_INCOMING_OVERHEAD)
-}
-
-fn shift_external_nodes_away_from_group(
-    graph: &AsciiGraph,
-    topology: &GraphGroupTopology<'_>,
-    group_index: usize,
-    member_indices: &[usize],
-    group_bounds: RawBounds,
-    placements: &mut [GridCoord],
-    resources: &mut ResourceContext,
-) -> Result<bool> {
-    let graph_direction = graph.direction.canonical();
-    let mut changed = false;
-    let ancestors =
-        topology.groups_containing_endpoint(&graph.groups[group_index].id, resources)?;
-
-    for index in 0..placements.len() {
-        if member_indices.binary_search(&index).is_ok() {
-            continue;
-        }
-        if !raw_bounds_intersects(group_bounds, node_bounds(placements[index], resources)?) {
-            continue;
-        }
-
-        let mut candidate = topology.direct_node_group_index(&graph.nodes[index].id);
-        let mut external_group = None;
-        for _ in 0..graph.groups.len() {
-            resources.checkpoint()?;
-            resources.charge_layout_work(1)?;
-            let Some(group) = candidate else { break };
-            if group == group_index || ancestors.contains(&group) {
-                break;
-            }
-            external_group = Some(group);
-            candidate = topology.parent_group_index(group);
-        }
-        // Move the complete external branch below the common scope. Shifting only the
-        // collided member would split a sibling group or move part of a nested subtree.
-        let block = external_group
-            .map(|group| topology.group_member_node_indices(group, resources))
-            .transpose()?;
-        let block = block.as_deref().unwrap_or(std::slice::from_ref(&index));
-        while block_overlaps_group_or_nodes(block, group_bounds, placements, resources)? {
-            resources.charge_layout_work(1)?;
-            changed = true;
-            match graph_direction {
-                GraphDirection::LeftRight => {
-                    shift_member_indices_y(placements, block, 4, resources)?;
-                }
-                GraphDirection::TopDown => {
-                    shift_member_indices_x(placements, block, 4, resources)?;
-                }
-                GraphDirection::RightLeft | GraphDirection::BottomTop => unreachable!(),
-            }
-        }
-    }
-
-    Ok(changed)
-}
-
-fn block_overlaps_group_or_nodes(
-    members: &[usize],
-    group_bounds: RawBounds,
-    placements: &[GridCoord],
-    resources: &ResourceContext,
-) -> Result<bool> {
-    // Charge the target-bound calculation and each actual comparison before doing the geometry
-    // work. This keeps the O(N) scan visible to the render-wide layout-work budget and makes a
-    // rejected comparison side-effect free for callers that may mutate placements afterwards.
-    resources.charge_layout_work(members.len())?;
-    let Some(bounds) = member_grid_bounds(members, placements, resources)? else {
-        return Ok(false);
-    };
-    if raw_bounds_intersects(group_bounds, bounds) {
-        return Ok(true);
-    }
-    for (other_index, other_coord) in placements.iter().enumerate() {
-        if members.binary_search(&other_index).is_ok() {
-            continue;
-        }
-        resources.charge_layout_work(1)?;
-        if raw_bounds_intersects(bounds, node_bounds(*other_coord, resources)?) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 fn node_bounds(coord: GridCoord, resources: &ResourceContext) -> Result<RawBounds> {
@@ -824,6 +673,69 @@ mod tests {
     }
 
     #[test]
+    fn external_group_separation_jumps_to_the_first_clear_legacy_step() {
+        for direction in [GraphDirection::LeftRight, GraphDirection::TopDown] {
+            let mut graph = AsciiGraph::new(direction);
+            for id in ["first", "last", "external", "obstacle", "after_gap"] {
+                graph.add_node(id, id);
+            }
+            graph.add_group_with_style(
+                "G",
+                "G",
+                None,
+                vec!["first".into(), "last".into()],
+                GraphGroupStyle::default(),
+            );
+            let mut resources = unbounded_resources();
+            let topology = GraphGroupTopology::try_new(&graph, &mut resources).unwrap();
+            let coord = |root, cross| {
+                if direction == GraphDirection::LeftRight {
+                    GridCoord { x: root, y: cross }
+                } else {
+                    GridCoord { x: cross, y: root }
+                }
+            };
+            let mut placements = [
+                coord(0, 0),
+                coord(0, 4_000),
+                coord(1, 3),
+                coord(3, 4_008),
+                coord(3, 4_020),
+            ];
+            let mut expected = placements;
+            let mut steps = 0;
+            loop {
+                let block = node_bounds(expected[2], &resources).unwrap();
+                let group = node_bounds(expected[1], &resources).unwrap();
+                let mut envelope = node_bounds(expected[0], &resources).unwrap();
+                envelope.include(group);
+                envelope.x -= 1;
+                envelope.y -= 1;
+                envelope.right += 1;
+                envelope.bottom += 1;
+                if !raw_bounds_intersects(envelope, block)
+                    && ![3, 4].iter().any(|&index| {
+                        raw_bounds_intersects(
+                            block,
+                            node_bounds(expected[index], &resources).unwrap(),
+                        )
+                    })
+                {
+                    break;
+                }
+                steps += 1;
+                expected[2] = coord(1, 3 + 4 * steps);
+            }
+            assert_eq!(expected[2], coord(1, 4_011));
+            let before = resources.layout_work_used();
+            separate_external_nodes_from_groups(&graph, &mut placements, &topology, &mut resources)
+                .unwrap();
+            assert_eq!(placements, expected);
+            assert!(resources.layout_work_used() - before < steps);
+        }
+    }
+
+    #[test]
     fn opposing_cross_group_edges_fallback_to_a_safe_root_layout() {
         let mut graph = AsciiGraph::new(GraphDirection::TopDown);
         for node in ["g0", "g1", "h0", "h1"] {
@@ -887,53 +799,46 @@ mod tests {
     }
 
     #[test]
-    fn block_overlap_scan_accepts_exact_work_and_rejects_max_minus_one() {
-        let placements = [
-            GridCoord { x: 0, y: 0 },
-            GridCoord { x: 10, y: 0 },
-            GridCoord { x: 20, y: 0 },
-        ];
-        let group_bounds = RawBounds {
-            x: 30,
-            y: 30,
-            right: 32,
-            bottom: 32,
-        };
-        let unbounded = AsciiResourcePolicy::for_profile(ResourceProfile::UnboundedForTrustedInput);
+    #[cfg(feature = "diagram-flowchart")]
+    fn large_disjoint_flowchart_groups_fit_the_interactive_budget() {
+        use merman_core::{ParseOptions, presentation::MermaidEngine};
+        use merman_model::presentation::RenderSemanticModel;
+        use std::fmt::Write as _;
 
-        let measured_resources = ResourceContext::new(unbounded);
-        assert!(
-            !block_overlaps_group_or_nodes(&[0], group_bounds, &placements, &measured_resources)
-                .expect("unbounded overlap scan should succeed")
-        );
-        let exact_work = measured_resources.layout_work_used();
-        assert_eq!(
-            exact_work, 3,
-            "target plus two comparisons should be charged"
-        );
-
-        let exact_policy = unbounded
-            .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, exact_work)
-            .expect("exact overlap-scan budget should be valid");
-        let exact_resources = ResourceContext::new(exact_policy);
-        assert!(
-            !block_overlaps_group_or_nodes(&[0], group_bounds, &placements, &exact_resources)
-                .expect("exact overlap-scan budget should pass")
-        );
-        assert_eq!(exact_resources.layout_work_used(), exact_work);
-
-        let below_policy = unbounded
-            .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, exact_work - 1)
-            .expect("max-minus-one overlap-scan budget should be valid");
-        let below_resources = ResourceContext::new(below_policy);
-        let error =
-            block_overlaps_group_or_nodes(&[0], group_bounds, &placements, &below_resources)
-                .expect_err("max-minus-one overlap-scan budget should reject");
-        let crate::AsciiError::ResourceLimitExceeded(details) = error else {
-            panic!("expected a layout-work resource error, got {error:?}");
-        };
-        assert_eq!(details.limit, AsciiResourceLimitId::MaxLayoutWorkUnits);
-        assert_eq!(details.actual, exact_work);
-        assert_eq!(details.max, exact_work - 1);
+        for (top_level, group_count) in [(1_500, 1), (0, 500)] {
+            let mut source = String::from("flowchart TD\n");
+            for index in 0..top_level {
+                writeln!(source, "top{index}[X]").unwrap();
+            }
+            for index in 0..group_count {
+                writeln!(
+                    source,
+                    "subgraph group{index}[G]\ngroup{index}a[A]\ngroup{index}b[B]\nend"
+                )
+                .unwrap();
+            }
+            let parsed = MermaidEngine::new()
+                .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+                .unwrap()
+                .unwrap();
+            let RenderSemanticModel::Flowchart(model) = parsed.model() else {
+                panic!("expected flowchart");
+            };
+            let policy = AsciiResourcePolicy::for_profile(ResourceProfile::Interactive);
+            let options = AsciiRenderOptions::ascii();
+            let rendered = crate::render_flowchart_model(
+                model,
+                &options,
+                options.flowchart_layout(),
+                &AsciiExecution::for_test(&policy),
+            )
+            .unwrap_or_else(|error| {
+                panic!("{top_level} top-level nodes and {group_count} groups: {error:?}")
+            });
+            assert_eq!(rendered.matches('X').count(), top_level);
+            assert_eq!(rendered.matches('A').count(), group_count);
+            assert_eq!(rendered.matches('B').count(), group_count);
+            assert_eq!(rendered.matches('G').count(), group_count);
+        }
     }
 }
