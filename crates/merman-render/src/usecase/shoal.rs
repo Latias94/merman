@@ -15,7 +15,7 @@ use merman_model::families::usecase::{UsecaseDiagramModel, UsecaseNodeKind};
 use merman_render_graph::usecase::{
     UsecaseLabelPlan, UsecaseMeasured, configured_usecase_spacing,
     layout::{edge as layout_edge, node as layout_node},
-    package_tab_geometry, package_tab_size,
+    package_tab_geometry, package_tab_size, usecase_diagram_padding,
 };
 use rustc_hash::FxHashMap;
 use serde_json::Value;
@@ -198,6 +198,12 @@ pub(super) fn layout(
     }
     let mut profiles = work.try_vec_with_capacity(plans.len())?;
     let mut node_ids = work.try_vec_with_capacity(plans.len())?;
+    let fit_width = execution.is_some_and(|e| e.adaptation == crate::LayoutAdaptation::FitWidth);
+    let mut node_outsets = if fit_width {
+        work.try_vec_with_capacity(plans.len())?
+    } else {
+        Vec::new()
+    };
     let mut boundary_plans = work.try_vec_with_capacity(model.boundaries.len())?;
     let index = |len: usize, work: &OperationLayoutWorkControl| {
         u32::try_from(len).map_err(|_| Error::from(work.record_arithmetic_overflow()))
@@ -282,6 +288,9 @@ pub(super) fn layout(
             });
             node_ids.push(plan.id.as_str());
             profiles.push(profile);
+            if fit_width {
+                node_outsets.push([plan.stroke_outset(); 2]);
+            }
             node
         };
         endpoints.insert(plan.id.as_str(), endpoint);
@@ -353,6 +362,9 @@ pub(super) fn layout(
             edge_shaft_widths: &edge_shaft_widths,
             allow_turn: true,
             flush_top_left_titles: true,
+            viewport_x_outset: usecase_diagram_padding(config)
+                + execution.map_or(0.0, LayoutExecution::canvas_padding),
+            fit_width_node_outsets: &node_outsets,
             ..Default::default()
         },
         work,

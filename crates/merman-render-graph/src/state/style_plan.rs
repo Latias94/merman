@@ -616,6 +616,23 @@ impl StateStylePlan {
     pub fn node(&self, id: &str) -> Option<&StateNodeStylePlan> {
         self.nodes.get(id).map(Arc::as_ref)
     }
+
+    #[doc(hidden)]
+    #[cfg(feature = "layout-shoal")]
+    pub fn node_stroke_outset(&self, node: &StateDiagramRenderNode) -> f64 {
+        let compatibility = self.compatibility();
+        let width = self
+            .node(&node.id)
+            .and_then(StateNodeStylePlan::stroke_width_override)
+            .unwrap_or_else(|| {
+                compatibility
+                    .node_shape_surface(node, StateNodeKind::from_node(node))
+                    .map_or(0.0, |surface| {
+                        compatibility.terminal_stroke_width_value(surface)
+                    })
+            });
+        width / 2.0
+    }
     #[doc(hidden)]
     pub fn containment(&self) -> Option<&StateContainment> {
         self.containment.as_deref()

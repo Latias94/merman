@@ -25,6 +25,85 @@ use merman_model::presentation::PresentationConfig;
 use merman_model::presentation::{CustomJsonProvenance, CustomJsonRenderModel};
 use serde_json::{Value, json};
 
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_fit_width_matches_the_svg_with_node_strokes_and_viewport_padding() {
+    use crate::LayoutAdaptation;
+    use crate::environment::RenderEnvironment;
+    use crate::theme::NativeTheme;
+    use merman_theme_contract::v2::ThemeCompiler;
+
+    let theme = NativeTheme::new(
+        ThemeCompiler::new()
+            .compile_json(
+                br#"{
+                    "schema_version":2,"extends":"studio",
+                    "form":{"elevation":"flat"},
+                    "appearances":{"light":{"canvas":{"padding_px":14}}}
+                }"#,
+                None,
+            )
+            .unwrap(),
+    );
+    for body in [
+        "classDiagram\nclass A",
+        "erDiagram\nA",
+        "usecase-beta\nA[Alpha]",
+        "stateDiagram-v2\nA : Alpha",
+    ] {
+        let svg_options = SvgRenderOptions {
+            viewbox_padding: 26.0,
+            ..Default::default()
+        };
+        let render = |stroke, width| {
+            let source = format!(
+                "---\nconfig: {{layout: shoal, look: classic, htmlLabels: false, usecase: {{diagramPadding: 29}}}}\n---\n{body}\nstyle A stroke-width:{stroke}px"
+            );
+            let parsed = MermaidEngine::new()
+                .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+                .unwrap()
+                .unwrap();
+            let session = RenderEnvironment::deterministic()
+                .begin_session_with_native_theme(theme.clone())
+                .unwrap();
+            let options = LayoutOptions::headless_svg_defaults()
+                .with_adaptation(LayoutAdaptation::FitWidth)
+                .with_container_size(width, 600.0)
+                .with_svg_viewbox_padding(svg_options.viewbox_padding);
+            let prepared = prepare(parsed.presentation(), &options, session).unwrap();
+            let predicted = prepared.layout_adaptation().unwrap();
+            let svg = prepared
+                .render_svg(&svg_options, &Default::default())
+                .unwrap()
+                .into_completion();
+            let observed = svg.layout_adaptation().unwrap();
+            let doc = roxmltree::Document::parse(svg.output()).unwrap();
+            let viewbox_width: f64 = doc
+                .root_element()
+                .attribute("viewBox")
+                .unwrap()
+                .split_whitespace()
+                .nth(2)
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert_eq!(observed.actual_width(), viewbox_width, "{body}");
+            assert_eq!(observed.overflowed(), viewbox_width > width, "{body}");
+            (predicted, observed)
+        };
+        let (baseline, svg) = render(0, 400.0);
+        assert!(!svg.overflowed(), "{body}");
+        let host_width = svg.actual_width() + 10.0;
+        let (with_stroke, svg) = render(30, host_width);
+        assert!(
+            with_stroke.actual_width() - baseline.actual_width() >= 28.0,
+            "{body}: {baseline:?}, {with_stroke:?}"
+        );
+        assert!(svg.overflowed(), "{body}: {svg:?}");
+        assert!(!render(30, 400.0).1.overflowed(), "{body}");
+    }
+}
+
 fn custom_semantic_parser(
     _code: &str,
     meta: &merman_core::SourcePresentationMetadata,
@@ -929,7 +1008,7 @@ A self-loop-edge@-->|self loop semantic owner keeps wrapped label rows through t
         drop(plan);
 
         let hits_before_render = flowchart.svg_label_sidecar().prepared_hit_count(owner);
-        let (svg, _) = render_family_artifact_svg(
+        let (svg, ..) = render_family_artifact_svg(
             &artifact,
             &SvgRenderOptions::default(),
             &SvgDebugOptions::default(),
@@ -1060,7 +1139,7 @@ linkStyle 0 font-size:12px,font-style:italic
         drop(plan);
 
         let hits_before_render = swimlane.svg_label_sidecar().prepared_hit_count(owner);
-        let (svg, _) = render_family_artifact_svg(
+        let (svg, ..) = render_family_artifact_svg(
             &artifact,
             &SvgRenderOptions::default(),
             &SvgDebugOptions::default(),
@@ -1505,7 +1584,7 @@ A labeled@-->|edge semantic owner wraps alpha beta gamma delta epsilon| B[Second
         )
     };
 
-    let (svg, _) = render_family_artifact_svg(
+    let (svg, ..) = render_family_artifact_svg(
         &artifact,
         &SvgRenderOptions::default(),
         &SvgDebugOptions::default(),
@@ -1611,7 +1690,7 @@ end
         "preparation must invoke the math backend"
     );
 
-    let (svg, _) = render_family_artifact_svg(
+    let (svg, ..) = render_family_artifact_svg(
         &artifact,
         &SvgRenderOptions::default(),
         &SvgDebugOptions::default(),
@@ -1706,7 +1785,7 @@ D --> P
         (owners, owners.map(|owner| sidecar.source_plan_count(owner)))
     };
 
-    let (svg, _) = render_family_artifact_svg(
+    let (svg, ..) = render_family_artifact_svg(
         &artifact,
         &SvgRenderOptions::default(),
         &SvgDebugOptions::default(),
@@ -1803,7 +1882,7 @@ A styled@-->|swimlane semantic owner wraps alpha beta gamma delta epsilon| B
         )
     };
 
-    let (svg, _) = render_family_artifact_svg(
+    let (svg, ..) = render_family_artifact_svg(
         &artifact,
         &SvgRenderOptions::default(),
         &SvgDebugOptions::default(),

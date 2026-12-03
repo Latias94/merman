@@ -8,10 +8,10 @@ use crate::{
 };
 use merman_layout_shoal::{Axis, FitWidthOptions, LayoutScratch, RankConstraint};
 use merman_model::presentation::PresentationConfig;
-use merman_render_core::config::{config_f64, json_f64, json_value_is_truthy};
+use merman_render_core::config::{config_f64, json_f64};
 use merman_render_core::graph_layout::ResolvedMetric;
 use merman_render_core::graph_layout::shoal::{
-    Constraints as BridgeConstraints, Placement, WidthPolicy, project_input, project_output,
+    Constraints as BridgeConstraints, GroupPackingHint, Placement, WidthPolicy,
 };
 use std::sync::{Arc, Mutex};
 
@@ -33,6 +33,7 @@ pub(crate) struct Constraints<'a> {
     pub(crate) allow_turn: bool,
     pub(crate) viewport_x_outset: f64,
     pub(crate) fit_width_node_outsets: &'a [[f64; 2]],
+    pub(crate) group_packing: &'a [GroupPackingHint],
     /// Family default when the candidate flows vertically and rank spacing is implicit.
     pub(crate) default_vertical_rank_spacing: Option<f64>,
     /// Family-owned compatibility resolution of authored node and rank spacing.
@@ -50,84 +51,49 @@ pub(crate) struct Constraints<'a> {
     pub(crate) locked_direction: Option<Direction>,
 }
 
-fn apply_locked_direction(
-    projected: &mut merman_layout_shoal::Graph,
-    options: &mut merman_layout_shoal::Options,
-    direction: Direction,
-    work: &mut OperationLayoutWorkControl,
-) -> Result<()> {
-    merman_layout_shoal::turn_graph_to_direction(projected, options, direction, work)
-        .map_err(|error| work.map_shoal_error(error))
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScratchMode {
+    Independent,
+    Lanes,
+    Refine,
 }
 
-fn solve_with_optional_lock(
-    graph: &MeasuredGraph,
-    placement: Placement<'_>,
-    scope_hints: shoal_bridge::ScopeHints<'_>,
-    locked_direction: Option<Direction>,
-    scratch: &mut LayoutScratch,
-    work: &mut OperationLayoutWorkControl,
-) -> Result<SolvedGraph> {
-    let Some(direction) = locked_direction else {
-        return shoal_bridge::solve(graph, placement, scope_hints, scratch, work);
+/// Keeps one workspace through all trials and hands it to the accepted preview frame.
+pub(crate) fn with_scratch<T>(
+    execution: Option<&LayoutExecution<'_>>,
+    group_count: usize,
+    mode: ScratchMode,
+    solve: impl FnOnce(&mut LayoutScratch) -> Result<(T, GraphPlacement)>,
+) -> Result<(T, GraphPlacement)> {
+    let Some(execution) = execution else {
+        return solve(&mut LayoutScratch::with_max_retained_bytes(0));
     };
-    let edge_ports = placement.constraints.edge_ports;
-    if !edge_ports.is_empty() && edge_ports.len() != graph.edges.len() {
-        return Err(Error::InvalidModel {
-            message: "Shoal port hints do not match measured edge occurrences".into(),
-        });
+    let session = execution.family.session();
+    if !execution.capture_shoal_frame
+        && execution.previous_shoal_frame.is_none()
+        && mode != ScratchMode::Lanes
+        && let Some(pool) = session.shoal_scratch()
+    {
+        return pool.solve(solve);
     }
-    let mut options = placement.options_for(graph);
-    scope_hints.configure(&mut options);
-    // Project with Auto edge ports first so `turn_graph_to_direction` does not double-rotate
-    // caller-supplied `edge_ports` that are already expressed in `direction`.
-    let mut placement_without_ports = placement;
-    placement_without_ports.constraints.edge_ports = &[];
-    let mut projected = project_input(graph, &placement_without_ports, work)?;
-    if !scope_hints.split_incoming_ports.is_empty() {
-        work.charge_adapter(scope_hints.split_incoming_ports.len())?;
-        for &index in scope_hints.split_incoming_ports {
-            work.charge_adapter(0)?;
-            let node = projected
-                .nodes
-                .get_mut(index)
-                .ok_or_else(|| Error::InvalidModel {
-                    message: "Shoal split port hint does not match a measured node occurrence"
-                        .into(),
-                })?;
-            node.split_incoming_ports = true;
-        }
+    let preview = execution.adaptation == LayoutAdaptation::None
+        && group_count == 0
+        && (execution.capture_shoal_frame || execution.previous_shoal_frame.is_some());
+    let mut scratch = if preview {
+        execution.shoal_preview_scratch(previous_frame(execution))
+    } else if mode == ScratchMode::Refine && session.allows_shoal_scratch_retention() {
+        LayoutScratch::default()
+    } else {
+        LayoutScratch::with_max_retained_bytes(0)
+    };
+    let (solved, mut placement) = solve(&mut scratch)?;
+    if preview
+        && scratch.retained_bytes() != 0
+        && let Some(frame) = placement.frame.as_mut().and_then(Arc::get_mut)
+    {
+        frame.scratch = Some(Arc::new(Mutex::new(Some(scratch))));
     }
-    if !scope_hints.width_turn_groups.is_empty() {
-        work.charge_adapter(scope_hints.width_turn_groups.len())?;
-        for hint in scope_hints.width_turn_groups {
-            work.charge_adapter(0)?;
-            let group = projected
-                .groups
-                .get_mut(hint.ordinal as usize)
-                .ok_or_else(|| Error::InvalidModel {
-                    message:
-                        "Shoal width-turn direction does not match a measured group occurrence"
-                            .into(),
-                })?;
-            group.width_turn_direction = Some(hint.width_turn_direction);
-            group.flow_relative_children_follow_parent = hint.flow_relative_children_follow_parent;
-        }
-    }
-    apply_locked_direction(&mut projected, &mut options, direction, work)?;
-    if !edge_ports.is_empty() {
-        work.charge_adapter(edge_ports.len())?;
-        for (edge, &(source, target)) in projected.edges.iter_mut().zip(edge_ports) {
-            work.charge_adapter(0)?;
-            edge.source_port = source;
-            edge.target_port = target;
-        }
-    }
-    let solved = crate::layout_work::measure_layout_solve!(
-        merman_layout_shoal::layout_geometry_with_control(&projected, &options, scratch, work)
-    )
-    .map_err(|error| work.map_shoal_error(error))?;
-    project_output(graph, solved, work)
+    Ok((solved, placement))
 }
 
 /// IDs are supplied in measured node and group order so persisted hints survive reindexing.
@@ -139,37 +105,63 @@ pub(crate) fn solve<'id>(
     constraints: Constraints<'_>,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<(SolvedGraph, GraphPlacement)> {
-    let locked_direction = constraints.locked_direction;
+    let mode = if constraints.lane_order.is_empty() {
+        ScratchMode::Independent
+    } else {
+        ScratchMode::Lanes
+    };
+    with_scratch(execution, graph.groups.len(), mode, |scratch| {
+        solve_with_scratch(
+            graph,
+            node_ids,
+            group_ids,
+            execution,
+            constraints,
+            scratch,
+            work,
+        )
+    })
+}
+
+pub(crate) fn solve_with_scratch<'id>(
+    graph: &MeasuredGraph,
+    node_ids: impl ExactSizeIterator<Item = &'id str> + Clone,
+    group_ids: impl ExactSizeIterator<Item = &'id str> + Clone,
+    execution: Option<&LayoutExecution<'_>>,
+    constraints: Constraints<'_>,
+    scratch: &mut LayoutScratch,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<(SolvedGraph, GraphPlacement)> {
     let projected = BridgeConstraints {
         flow_relative_nodes: constraints.flow_relative_nodes,
         edge_ports: constraints.edge_ports,
         edge_shaft_widths: constraints.edge_shaft_widths,
         fit_width_node_outsets: constraints.fit_width_node_outsets,
         rank_constraints: constraints.rank_constraints,
+        group_packing: constraints.group_packing,
         fixed_group_padding: constraints.fixed_group_padding,
         lane_order: constraints.lane_order,
         lane_boundaries: constraints.lane_boundaries,
         capture_ranks: constraints.capture_ranks,
         flush_top_left_titles: constraints.flush_top_left_titles,
-        ..Default::default()
     };
     let scope_hints = shoal_bridge::ScopeHints {
         split_incoming_ports: constraints.split_incoming_ports,
         width_turn_groups: constraints.width_turn_groups,
         adaptive_centered_titles: constraints.adaptive_centered_titles,
+        locked_direction: constraints.locked_direction,
         strict_lane_routing: execution.is_some_and(|e| e.native_family_theme().is_some())
             && !constraints.lane_order.is_empty(),
     };
     let Some(execution) = execution else {
-        let solved = solve_with_optional_lock(
+        let solved = shoal_bridge::solve(
             graph,
             Placement {
                 constraints: projected,
                 ..Placement::default()
             },
             scope_hints,
-            locked_direction,
-            &mut LayoutScratch::with_max_retained_bytes(0),
+            scratch,
             work,
         )?;
         return Ok((solved, GraphPlacement::default()));
@@ -209,7 +201,7 @@ pub(crate) fn solve<'id>(
         let mut fit = FitWidthOptions::new(content_budget)
             .with_host_width(host_width)
             .with_rank_folding(execution.fold_wide_ranks);
-        if locked_direction.is_none() && constraints.allow_turn {
+        if constraints.locked_direction.is_none() && constraints.allow_turn {
             fit = fit.with_turn_breakpoint(640.0);
         }
         if let Some(spacing) = spacing {
@@ -269,48 +261,13 @@ pub(crate) fn solve<'id>(
             .map_or(&[], anchors::Components::signatures),
         constraints: projected,
     };
-    if !capture
-        && execution.previous_shoal_frame.is_none()
-        && placement.constraints.lane_order.is_empty()
-        && let Some(pool) = execution.family.session().shoal_scratch()
-    {
-        let solved = pool.solve(|scratch| {
-            solve_with_optional_lock(
-                graph,
-                placement,
-                scope_hints,
-                locked_direction,
-                scratch,
-                work,
-            )
-        })?;
-        let placement = GraphPlacement {
-            adaptation: observe(&solved, work)?,
-            frame: None,
-        };
-        return Ok((solved, placement));
-    }
-    let mut scratch = if reuse_components {
-        execution.shoal_preview_scratch(previous)
-    } else {
-        LayoutScratch::with_max_retained_bytes(0)
-    };
-    let solved = solve_with_optional_lock(
-        graph,
-        placement,
-        scope_hints,
-        locked_direction,
-        &mut scratch,
-        work,
-    )?;
+    let solved = shoal_bridge::solve(graph, placement, scope_hints, scratch, work)?;
     let placement = GraphPlacement {
         adaptation: observe(&solved, work)?,
         frame: if capture {
-            let mut frame = frame(graph, &solved, node_ids, group_ids, family, anchors, work)?;
-            if scratch.retained_bytes() != 0 {
-                frame.scratch = Some(Arc::new(Mutex::new(Some(scratch))));
-            }
-            Some(Arc::new(frame))
+            Some(Arc::new(frame(
+                graph, &solved, node_ids, group_ids, family, anchors, work,
+            )?))
         } else {
             None
         },
@@ -332,93 +289,65 @@ fn spacing_for(
     execution: &LayoutExecution<'_>,
     constraints: &Constraints<'_>,
 ) -> Option<LayoutSpacing> {
-    let config = execution.presentation_config?;
     let family = execution.family_id();
-    if let Some([node, rank]) = constraints.resolved_spacing {
-        let component = match family {
-            DiagramFamilyId::FLOWCHART | DiagramFamilyId::AGENTFLOW => node.value,
-            DiagramFamilyId::SWIMLANE => graph.component_spacing,
-            _ => node.value.max(rank.value),
-        };
-        return Some(LayoutSpacing {
-            gaps: (node.value, rank.value, component),
-            preserve_node_spacing: node.explicit,
-            preserve_rank_spacing: rank.explicit,
-            preserve_group_padding: owns_group_padding(config, family),
-            turned_vertical_rank_spacing: None,
-        });
-    }
-    let sections: &[&str] = match family {
-        DiagramFamilyId::FLOWCHART | DiagramFamilyId::AGENTFLOW => &["flowchart"],
-        DiagramFamilyId::CLASS | DiagramFamilyId::STATE | DiagramFamilyId::REQUIREMENT => {
-            &["", "state", "flowchart"]
-        }
-        DiagramFamilyId::ER => &["er"],
-        DiagramFamilyId::USECASE => &["", "usecase"],
-        _ => return None,
-    };
-    let spacing = merman_layout_shoal::Spacing::default();
+    let config = execution.presentation_config;
     let native = execution.native_family_theme();
-    let scale = native.map_or(1.0, |theme| {
-        use merman_theme_contract::v2::Density;
-        match theme.form.density {
-            Density::Compact => 0.85,
-            Density::Balanced => 1.0,
-            Density::Airy => 1.2,
-        }
-    });
-    let keys = ["nodeSpacing", "rankSpacing"];
-    let [node, rank] = if let Some(authored) = constraints.authored_spacing {
-        authored
-    } else if native.is_none() && execution.adaptation == LayoutAdaptation::None {
-        // Keep the measured compatibility values for the exact Classic path.
-        std::array::from_fn(|i| {
-            let owned = if family == DiagramFamilyId::AGENTFLOW {
-                authored_gap(config, family, keys[i]).is_some()
-            } else {
+    let scale = native.map_or(1.0, |theme| theme.form.density.scales().1);
+    let [node, rank] = if let Some(resolved) = constraints.resolved_spacing {
+        resolved
+    } else {
+        let config = config?;
+        let sections: &[&str] = match family {
+            DiagramFamilyId::CLASS | DiagramFamilyId::REQUIREMENT => &["", "state", "flowchart"],
+            DiagramFamilyId::ER => &["er"],
+            DiagramFamilyId::USECASE => &["", "usecase"],
+            _ => return None,
+        };
+        let keys = ["nodeSpacing", "rankSpacing"];
+        let authored = if let Some(authored) = constraints.authored_spacing {
+            authored
+        } else if native.is_none() && execution.adaptation == LayoutAdaptation::None {
+            // Keep the measured compatibility values for the exact Classic path.
+            std::array::from_fn(|i| {
                 sections
                     .iter()
                     .any(|section| owns_gap(config, section, keys[i]))
-            };
-            owned.then_some([graph.node_spacing, graph.rank_spacing][i])
+                    .then_some([graph.node_spacing, graph.rank_spacing][i])
+            })
+        } else {
+            keys.map(|key| authored_gap(config, family, sections, key))
+        };
+        let spacing = merman_layout_shoal::Spacing::default();
+        std::array::from_fn(|i| {
+            ResolvedMetric::new(
+                authored[i].unwrap_or([spacing.node, spacing.rank][i] * scale),
+                authored[i].is_some(),
+            )
         })
-    } else {
-        keys.map(|key| authored_gap(config, family, key))
     };
     let vertical_default = constraints
         .default_vertical_rank_spacing
-        .filter(|_| rank.is_none())
+        .filter(|_| !rank.explicit)
         .map(|gap| gap * scale);
     let vertical = matches!(
         constraints.locked_direction.unwrap_or(graph.direction),
         Direction::Down | Direction::Up
     );
-    let (vertical_rank, turned_vertical_rank_spacing) = if vertical {
-        (vertical_default, None)
+    let (rank_gap, turned_vertical_rank_spacing) = if vertical {
+        (vertical_default.unwrap_or(rank.value), None)
     } else {
-        (None, vertical_default)
+        (rank.value, vertical_default)
     };
-    let preserve_node_spacing = node.is_some();
-    let preserve_rank_spacing = rank.is_some() || vertical_rank.is_some();
-    let node = node.unwrap_or(spacing.node * scale);
-    let rank = rank.or(vertical_rank).unwrap_or(spacing.rank * scale);
-    let component_is_node_gap = matches!(
-        family,
-        DiagramFamilyId::FLOWCHART | DiagramFamilyId::AGENTFLOW
-    );
+    let component = match family {
+        DiagramFamilyId::FLOWCHART | DiagramFamilyId::AGENTFLOW => node.value,
+        DiagramFamilyId::SWIMLANE => graph.component_spacing,
+        _ => node.value.max(rank_gap),
+    };
     Some(LayoutSpacing {
-        gaps: (
-            node,
-            rank,
-            if component_is_node_gap {
-                node
-            } else {
-                node.max(rank)
-            },
-        ),
-        preserve_node_spacing,
-        preserve_rank_spacing,
-        preserve_group_padding: owns_group_padding(config, family),
+        gaps: (node.value, rank_gap, component),
+        preserve_node_spacing: node.explicit,
+        preserve_rank_spacing: rank.explicit,
+        preserve_group_padding: config.is_some_and(|config| owns_group_padding(config, family)),
         turned_vertical_rank_spacing,
     })
 }
@@ -431,41 +360,28 @@ fn owns_gap(config: &PresentationConfig, section: &str, key: &str) -> bool {
     }
 }
 
-fn authored_gap(config: &PresentationConfig, family: DiagramFamilyId, key: &str) -> Option<f64> {
-    let raw = |section: &str| {
-        if section.is_empty() {
+fn authored_gap(
+    config: &PresentationConfig,
+    family: DiagramFamilyId,
+    sections: &[&str],
+    key: &str,
+) -> Option<f64> {
+    sections.iter().find_map(|section| {
+        if !owns_gap(config, section, key) {
+            return None;
+        }
+        let raw = if section.is_empty() {
             config.get(key)
         } else {
             config.get(section)?.get(key)
+        }?;
+        let value = json_f64(raw)?;
+        if family == DiagramFamilyId::USECASE {
+            (value >= 0.0).then_some(value)
+        } else {
+            (value != 0.0).then_some(value)
         }
-    };
-    let compat_gap = |section| {
-        let value = raw(section)?;
-        (value.as_f64() != Some(0.0)).then_some((section, json_f64(value)?))
-    };
-    let (section, value) = match family {
-        DiagramFamilyId::FLOWCHART => compat_gap("flowchart"),
-        DiagramFamilyId::ER => compat_gap("er"),
-        DiagramFamilyId::AGENTFLOW => ["", "agentflow"]
-            .into_iter()
-            .find_map(|section| {
-                let value = raw(section)?;
-                json_value_is_truthy(value).then_some((section, value))
-            })
-            .and_then(|(section, value)| Some((section, json_f64(value)?))),
-        DiagramFamilyId::CLASS | DiagramFamilyId::STATE => {
-            ["", "state"].into_iter().find_map(|section| {
-                let value = json_f64(raw(section)?)?;
-                (value != 0.0).then_some((section, value))
-            })
-        }
-        DiagramFamilyId::USECASE => ["", "usecase"].into_iter().find_map(|section| {
-            let value = raw(section)?.as_f64()?;
-            (value.is_finite() && value >= 0.0).then_some((section, value))
-        }),
-        _ => None,
-    }?;
-    owns_gap(config, section, key).then_some(value)
+    })
 }
 
 fn owns_group_padding(config: &PresentationConfig, family: DiagramFamilyId) -> bool {
@@ -506,63 +422,14 @@ mod tests {
     use crate::{LayoutAdaptation, LayoutOptions};
     use merman_layout_shoal::{GroupId, Insets, PortSideHint, ShapeContourHint, Side};
 
-    #[test]
-    fn classic_shoal_preserves_owned_agentflow_spacing() {
-        let graph = MeasuredGraph {
-            direction: Direction::Down,
-            routing: RoutingStyle::Orthogonal,
-            node_spacing: 112.0,
-            rank_spacing: 136.0,
-            component_spacing: 50.0,
-            inherit_crossed_group_direction: true,
-            nodes: Vec::new(),
-            groups: Vec::new(),
-            edges: Vec::new(),
-        };
-        let session = RenderEnvironment::deterministic().begin_session().unwrap();
-        let options =
-            LayoutOptions::headless_svg_defaults().with_adaptation(LayoutAdaptation::None);
-        let family = FamilyExecutionView::for_test(
-            &session,
-            DiagramFamilyId::AGENTFLOW,
-            GraphLayoutBackend::Shoal,
-        );
-        let defaults = merman_layout_shoal::Spacing::default();
-        for (raw, expected) in [
-            (
-                serde_json::json!({"agentflow": {"nodeSpacing": 112, "rankSpacing": 136}}),
-                (true, true),
-            ),
-            (
-                serde_json::json!({"nodeSpacing": 112, "agentflow": {"rankSpacing": 136}}),
-                (true, true),
-            ),
-            (
-                serde_json::json!({"flowchart": {"rankSpacing": 136}, "agentflow": {"nodeSpacing": 112}}),
-                (true, false),
-            ),
-            (serde_json::json!({}), (false, false)),
-        ] {
-            let config = crate::test_support::presentation_config(raw);
-            let execution = LayoutExecution::new(&options, family, Some(&config));
-            let spacing = spacing_for(&graph, &execution, &Constraints::default()).unwrap();
-            let (node_owned, rank_owned) = expected;
-            let node = if node_owned {
-                graph.node_spacing
-            } else {
-                defaults.node
-            };
-            let rank = if rank_owned {
-                graph.rank_spacing
-            } else {
-                defaults.rank
-            };
-            assert_eq!(spacing.gaps, (node, rank, node));
-            assert_eq!(
-                (spacing.preserve_node_spacing, spacing.preserve_rank_spacing),
-                expected
-            );
-        }
+    fn turn_direction(
+        graph: &mut merman_layout_shoal::Graph,
+        options: &mut merman_layout_shoal::Options,
+        direction: Direction,
+        work: &mut OperationLayoutWorkControl,
+    ) -> Result<()> {
+        merman_layout_shoal::turn_graph_to_direction(graph, options, direction, work)
+            .map_err(|error| work.map_shoal_error(error))
     }
 
     #[test]
@@ -601,7 +468,7 @@ mod tests {
             let mut options = merman_layout_shoal::Options::default();
             options.group_policy.inherit_crossed_direction = true;
 
-            apply_locked_direction(&mut flat, &mut options, Direction::Down, work)?;
+            turn_direction(&mut flat, &mut options, Direction::Down, work)?;
             assert_eq!(flat.direction, Direction::Down);
             assert!(!options.group_policy.inherit_crossed_direction);
             assert_eq!(flat.nodes[0].port_span, Some(120.0));
@@ -638,7 +505,7 @@ mod tests {
             compound.nodes = vec![upright];
             compound.groups = vec![same_h, opp_h, vertical, overridden];
             let mut options = merman_layout_shoal::Options::default();
-            apply_locked_direction(&mut compound, &mut options, Direction::Down, work)?;
+            turn_direction(&mut compound, &mut options, Direction::Down, work)?;
             assert_eq!(compound.groups[0].direction, Some(Direction::Down));
             assert_eq!(compound.groups[1].direction, Some(Direction::Up));
             assert_eq!(compound.groups[2].direction, Some(Direction::Up));
@@ -678,7 +545,7 @@ mod tests {
             graph.lane_order = vec![GroupId(0)];
             let mut options = merman_layout_shoal::Options::default();
 
-            apply_locked_direction(&mut graph, &mut options, Direction::Right, work)?;
+            turn_direction(&mut graph, &mut options, Direction::Right, work)?;
             assert_eq!(graph.direction, Direction::Right);
             assert_eq!(graph.groups[0].direction, Some(Direction::Right));
             assert_eq!(
@@ -853,7 +720,7 @@ mod tests {
                 RenderResourcePolicy::unbounded_for_trusted_input(),
             ));
             OperationLayoutWorkControl::scope(Arc::clone(&meter), |work| {
-                apply_locked_direction(&mut graph, &mut options, Direction::Down, work)
+                turn_direction(&mut graph, &mut options, Direction::Down, work)
             })
             .unwrap();
             assert_eq!(graph.direction, Direction::Down);
@@ -883,7 +750,7 @@ mod tests {
                 .unwrap(),
         ));
         let err = OperationLayoutWorkControl::scope(meter, |work| {
-            apply_locked_direction(&mut graph, &mut options, Direction::Down, work)
+            turn_direction(&mut graph, &mut options, Direction::Down, work)
         })
         .unwrap_err();
         assert!(

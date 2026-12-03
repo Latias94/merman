@@ -1245,6 +1245,16 @@ pub struct ErEntityMeasure {
 }
 
 impl ErEntityMeasure {
+    #[doc(hidden)]
+    #[cfg(feature = "layout-shoal")]
+    pub fn stroke_width(&self, default_width: f64) -> f64 {
+        self.source_style
+            .rect_value("stroke-width")
+            .and_then(merman_render_core::mermaid_style::parse_css_absolute_length_px)
+            .filter(|width| width.is_finite() && *width >= 0.0)
+            .unwrap_or(default_width)
+    }
+
     fn retained_bytes(&self) -> usize {
         let mut bytes = std::mem::size_of::<Self>()
             .saturating_add(self.label.retained_buffer_bytes())

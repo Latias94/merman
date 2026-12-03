@@ -609,15 +609,13 @@ fn a_projection_can_be_declined_before_or_during_optional_work() {
 }
 
 #[test]
-fn absent_stale_and_invalid_position_frames_use_the_order_only_geometry_and_work() {
+fn absent_and_stale_position_frames_use_the_order_only_geometry_and_work() {
     let (_, positioned, options) = relabelled_graph();
     let mut scratch = LayoutScratch::default();
     for invalidate in [
         |node: &mut NodeSpec| node.order_hint_direction = None,
         |node: &mut NodeSpec| node.order_hint_direction = Some(Direction::Right),
         |node: &mut NodeSpec| node.order_hint.as_mut().unwrap().rank += 1000,
-        |node: &mut NodeSpec| node.position_hint.as_mut().unwrap().center.x = f64::NAN,
-        |node: &mut NodeSpec| node.position_hint.as_mut().unwrap().size.height = -1.,
     ] {
         let mut graph = positioned.clone();
         for node in &mut graph.nodes {

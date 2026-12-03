@@ -40,6 +40,7 @@ pub struct SvgOutput {
 #[derive(Debug, PartialEq)]
 pub struct RenderedDocument {
     layout_adaptation: Option<merman_render::LayoutAdaptationObservation>,
+    shoal_layout_frame: Option<Arc<merman_render::ShoalLayoutFrame>>,
     svg: merman_render::svg::ResvgCompatibleSvg,
     #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
     theme_matte: Option<crate::theme::Color>,
@@ -172,6 +173,11 @@ impl RenderedDocument {
         self.layout_adaptation
     }
 
+    /// Borrows the placement hints requested for the next Shoal preview of this diagram.
+    pub fn shoal_layout_frame(&self) -> Option<&merman_render::ShoalLayoutFrame> {
+        self.shoal_layout_frame.as_deref()
+    }
+
     pub(super) fn new(
         completion: merman_render::family::FamilyRenderCompletion<
             merman_render::svg::ResvgCompatibleSvg,
@@ -190,6 +196,7 @@ impl RenderedDocument {
         selected_native_fonts: Option<merman_export::NativeFontContext>,
     ) -> Self {
         let layout_adaptation = completion.layout_adaptation();
+        let shoal_layout_frame = completion.shoal_layout_frame();
         let (svg, family) = completion.into_output_and_report();
         let evidence = RenderEvidence::from_family(family, required_capabilities);
         #[cfg(feature = "native-fonts")]
@@ -199,6 +206,7 @@ impl RenderedDocument {
         let portability = document_portability_report(&svg, &evidence);
         Self {
             layout_adaptation,
+            shoal_layout_frame,
             svg,
             #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
             theme_matte: theme_matte

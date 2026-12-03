@@ -121,6 +121,56 @@ fn natural_width_rejects_invalid_paint_outsets() {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn invalid_editor_position_hints_are_rejected() {
+    use crate::{Point, PositionHint, layout};
+
+    let mut graph = Graph::default();
+    let size = Size {
+        width: 24.0,
+        height: 16.0,
+    };
+    let mut node = NodeSpec::new(size, 0);
+    node.position_hint = Some(PositionHint {
+        center: Point { x: -2.0, y: 2.0 },
+        size,
+        incident_signature: None,
+    });
+    graph.nodes.push(node);
+    assert!(layout(&graph, &Options::default()).is_ok());
+    let valid = graph.nodes[0].position_hint.unwrap();
+    for hint in [
+        PositionHint {
+            size: Size {
+                width: -1.0,
+                ..size
+            },
+            ..valid
+        },
+        PositionHint {
+            size: Size {
+                height: f64::INFINITY,
+                ..size
+            },
+            ..valid
+        },
+        PositionHint {
+            center: Point {
+                x: f64::NAN,
+                ..valid.center
+            },
+            ..valid
+        },
+    ] {
+        graph.nodes[0].position_hint = Some(hint);
+        assert!(matches!(
+            layout(&graph, &Options::default()),
+            Err(LayoutError::InvalidInput(_))
+        ));
+    }
+}
+
 pub(crate) fn node(node: &NodeSpec) -> LayoutResult<()> {
     if !measured(node.size)
         || matches!(node.contour, crate::ShapeContourHint::Rounded { rx, ry } if !length(rx) || !length(ry))
@@ -139,10 +189,13 @@ pub(crate) fn node(node: &NodeSpec) -> LayoutResult<()> {
             .is_some_and(|v| !length(v) || v > node.size.height)
         || (node.flow_relative_axis.is_some() && node.anchor_y.is_some())
         || node.order_hint.is_some_and(|h| !h.cross_key.is_finite())
+        || node.position_hint.is_some_and(|hint| {
+            !hint.center.x.is_finite() || !hint.center.y.is_finite() || !measured(hint.size)
+        })
         || !(-1..=1).contains(&node.solver.pin)
     {
         return Err(LayoutError::InvalidInput(
-            "invalid node geometry, parent or order hint",
+            "invalid node geometry, parent or editor hint",
         ));
     }
     Ok(())

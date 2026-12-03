@@ -152,7 +152,7 @@
       "id": "layout-shoal",
       "kind": "engine",
       "description": "Select the experimental Shoal layout for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid.",
-      "targets": ["native", "web"],
+      "targets": ["native", "typst", "web"],
       "implications": ["svg"],
       "absence": {
         "error_id": "missing-capability",

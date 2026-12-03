@@ -328,6 +328,12 @@ impl ClassRenderConfig {
         self.relation_stroke_width
     }
 
+    #[doc(hidden)]
+    #[cfg(feature = "layout-shoal")]
+    pub const fn viewport_padding(&self) -> f64 {
+        self.viewport_padding
+    }
+
     pub const fn layout_settings(&self) -> &ClassLayoutSettings {
         &self.layout
     }

@@ -4,7 +4,7 @@
   "capability_authority": {
     "path": "capabilities/feature-surface-v1.json",
     "schema_version": 1,
-    "digest": "sha256:a8890daa18e827266f3c6608004c0b2fabdbb78cda285e82af5366bb6ed08429"
+    "digest": "sha256:d87c24bf5465d03f8e11464dec009b29a0755d9e49b3e429040c70434e873f9a"
   },
   "profiles": [
     {
@@ -1111,7 +1111,7 @@
         "manifest": "crates/merman-typst-plugin/Cargo.toml",
         "profile": "wasm-size",
         "default_features": false,
-        "features": ["all-diagrams", "analysis", "layout-cytoscape", "layout-dagre", "layout-elk", "svg"],
+        "features": ["all-diagrams", "analysis", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "svg"],
         "target": {
           "name": "merman_typst_plugin",
           "kinds": ["cdylib", "rlib"],
@@ -1125,9 +1125,9 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["analysis", "layout-cytoscape", "layout-dagre", "layout-elk", "svg"],
+        "capabilities": ["analysis", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "svg"],
         "runtime_ids": [
-          "analysis", "layout-cytoscape", "layout-dagre", "layout-elk", "svg"
+          "analysis", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "svg"
         ],
         "outputs": ["svg"]
       }

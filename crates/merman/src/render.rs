@@ -1890,10 +1890,10 @@ fn render_svg_target(
     let (rendered, operation, theme_outcome) =
         prepare_rendered_family_svg(semantic, &request, crate::svg::SvgGeneration::Full, true)?;
     let required_capabilities = rendered.required_capabilities().to_vec();
-    let shoal_layout_frame = rendered.shoal_layout_frame();
     let finalized = rendered.finalize_standalone(request.pipeline.as_ref())?;
     let completion = finalized.into_completion();
     let layout_adaptation = completion.layout_adaptation();
+    let shoal_layout_frame = completion.shoal_layout_frame();
     let (svg, family) = completion.into_output_and_report();
     let output = finish_standalone_svg_target(
         svg,
@@ -1918,8 +1918,9 @@ fn render_svg_target(
 #[cfg(feature = "svg")]
 fn render_svg_data_target(
     semantic: PresentationArtifact,
-    request: SvgRequest,
+    mut request: SvgRequest,
 ) -> Result<String, RenderError> {
+    request.layout = request.layout.with_shoal_frame_capture(false);
     #[cfg(feature = "native-fonts")]
     request.environment.check_native_fonts()?;
     let (rendered, operation, _) =
@@ -2000,8 +2001,8 @@ fn with_prepared_layout_json<T>(
         operation.context,
         operation.control,
     )?;
-    let artifact =
-        merman_render::__private::prepare_layout(parsed.parsed(), &request.layout, session)?;
+    let layout = request.layout.clone().with_shoal_frame_capture(false);
+    let artifact = merman_render::__private::prepare_layout(parsed.parsed(), &layout, session)?;
     project(&artifact)
 }
 
@@ -2030,7 +2031,8 @@ fn render_edge_geometry_json_target(
         operation.context,
         operation.control,
     )?;
-    let artifact = merman_render::family::prepare(parsed.parsed(), &request.layout, session)
+    let layout = request.layout.with_shoal_frame_capture(false);
+    let artifact = merman_render::family::prepare(parsed.parsed(), &layout, session)
         .map_err(RenderError::from)?;
     let diagram_type = artifact.metadata().diagram_type.clone();
     let geometry = artifact.edge_geometry_json().map_err(RenderError::from)?;
@@ -2168,7 +2170,11 @@ fn prepare_rendered_family_svg(
         }
         _ => ThemeOutcome::default(),
     };
-    let artifact = merman_render::family::prepare(parsed.parsed(), &request.layout, session)
+    let layout = request
+        .layout
+        .clone()
+        .with_svg_viewbox_padding(request.options.viewbox_padding);
+    let artifact = merman_render::family::prepare(parsed.parsed(), &layout, session)
         .map_err(RenderError::from);
     #[cfg(feature = "native-fonts")]
     request.environment.check_native_font_discovery()?;
@@ -2301,6 +2307,7 @@ fn render_png_target(
     semantic: PresentationArtifact,
     mut request: PngRequest,
 ) -> Result<Option<RasterOutput>, RenderError> {
+    request.svg.layout = request.svg.layout.with_shoal_frame_capture(false);
     request
         .svg
         .environment
@@ -2317,6 +2324,7 @@ fn render_jpeg_target(
     semantic: PresentationArtifact,
     mut request: JpegRequest,
 ) -> Result<Option<RasterOutput>, RenderError> {
+    request.svg.layout = request.svg.layout.with_shoal_frame_capture(false);
     request.svg.environment.set_export_backdrop(
         request.options.matte.as_deref(),
         Some(merman_export::RasterOptions::DEFAULT_JPEG_MATTE),
@@ -2333,6 +2341,7 @@ fn render_pdf_target(
     semantic: PresentationArtifact,
     mut request: PdfRequest,
 ) -> Result<Option<PdfOutput>, RenderError> {
+    request.svg.layout = request.svg.layout.with_shoal_frame_capture(false);
     request
         .svg
         .environment

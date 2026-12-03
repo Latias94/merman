@@ -1,3 +1,5 @@
+#[cfg(feature = "layout-shoal")]
+use super::bounds::include_xywh;
 use super::context::{ClassEmitCheckpoint, ClassRenderDetails};
 use super::groups::{
     ClassSplitEdgeGroupsRenderContext, ClassSplitEdgeGroupsRenderState,
@@ -70,6 +72,8 @@ pub(super) struct ClassNodesRenderContext<'a> {
     pub(super) content_tx: f64,
     pub(super) content_ty: f64,
     pub(super) uses_canonical_routes: bool,
+    #[cfg(feature = "layout-shoal")]
+    pub(super) fit_width: bool,
     pub(super) rough_backing: bool,
     pub(super) timing: RenderTiming,
     pub(super) emit: ClassEmitCheckpoint<'a>,
@@ -740,6 +744,22 @@ fn render_class_node_id<O: SvgOutput>(
         node_bounds_tx,
         node_bounds_ty,
     };
+
+    #[cfg(feature = "layout-shoal")]
+    if ctx.fit_width {
+        let default_width = settings
+            .native_style
+            .as_ref()
+            .map_or(1.3, |style| style.width.parse().unwrap_or(1.3));
+        let outset = ctx.node_visual_plan.node_stroke_outset(id, default_width);
+        include_xywh(
+            content_bounds,
+            node_bounds_tx - n.width / 2.0 - outset,
+            node_bounds_ty - n.height / 2.0 - outset,
+            n.width + 2.0 * outset,
+            n.height + 2.0 * outset,
+        );
+    }
 
     if let Some(note) = ctx.note_by_id.get(n.id.as_str()).copied() {
         let use_html_labels = settings.diagram_use_html_labels

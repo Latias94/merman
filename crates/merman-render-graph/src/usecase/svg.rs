@@ -6,7 +6,7 @@ use super::{
     UsecaseCssBinding, UsecaseEdgePlan, UsecaseLabelPlan, UsecaseNodePlan, UsecasePrepared,
     accessible_html_text, create_text_source,
     marker::{RELATIONSHIP_DASH, ThemedArrow},
-    package_tab_geometry, sanitize_source_label, shoal_html_labels,
+    package_tab_geometry, sanitize_source_label, shoal_html_labels, usecase_diagram_padding,
 };
 use base64::Engine as _;
 use kurbo::{BezPath, Ellipse, ParamCurve, PathSeg, Rect, Shape, Vec2};
@@ -869,7 +869,7 @@ pub fn render_usecase_diagram_svg_model(
             Ok((id, label))
         })
         .collect::<Result<_>>()?;
-    let padding = config_f64(cfg, &["usecase", "diagramPadding"]).unwrap_or(20.0);
+    let padding = usecase_diagram_padding(cfg);
     let bounds = layout.bounds.clone().unwrap_or(Bounds {
         min_x: 0.0,
         min_y: 0.0,
@@ -2001,6 +2001,14 @@ pub fn render_usecase_diagram_svg_model(
         if plan.dagre_helper {
             shapes::write_dagre_helper(&mut out, node, config);
             continue;
+        }
+        #[cfg(feature = "layout-shoal")]
+        if uses_canonical
+            && options.viewport.fit_ink_width(0.0).is_some()
+            && let Some(solver) = &mut scene_viewport
+        {
+            let bounds = Rect::from_center_size((node.x, node.y), node_shape_size(node, plan));
+            include_rect(solver, bounds, plan.stroke_outset())?;
         }
         let source = source_nodes.get(plan.id.as_str()).copied();
         let note = notes.get(plan.id.as_str()).copied();

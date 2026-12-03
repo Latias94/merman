@@ -752,7 +752,8 @@ impl Bindings {
             let rect = solved.nodes[index];
             profiles[index] = flow_contour::fork_join(rect.width, rect.height);
         }
-        let mut obstacles = Vec::new();
+        work.charge_adapter(node_slots.len())?;
+        let mut obstacles = work.try_vec_with_capacity(node_slots.len())?;
         for (id, (&slot, bounds)) in node_slots.iter().zip(&solved.nodes).enumerate() {
             work.charge_adapter(1)?;
             let center = bounds.center();
@@ -807,8 +808,11 @@ impl Bindings {
             node.requested_dir = Some(swimlane_direction(group.direction).as_str().to_owned());
             if let Some(label) = &group.title {
                 if group.title_struck {
-                    work.charge_adapter(node.id.len())?;
-                    struck_group_titles.insert(node.id.clone());
+                    work.charge_adapter(work.checked_add(node.id.len(), 1)?)?;
+                    struck_group_titles.try_reserve(1).map_err(|_| {
+                        work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit)
+                    })?;
+                    struck_group_titles.insert(work.try_string(&node.id)?);
                 }
                 let size = if turned && is_lane_shell(node) {
                     (label.height, label.width)
@@ -822,6 +826,8 @@ impl Bindings {
                     top: rect.y0,
                     bottom: rect.y1,
                 });
+                work.charge_adapter(1)?;
+                work.try_reserve_vec(&mut obstacles, 1)?;
                 obstacles.push((rect, ObstacleOwner::GroupTitle(id as u32)));
             }
         }
@@ -891,9 +897,13 @@ impl Bindings {
                             )
                         }
                     };
-                    obstacles.extend(swimlane_marker_obstacle(
-                        edge, endpoint, port, contact, lead, marker,
-                    ));
+                    if let Some(obstacle) =
+                        swimlane_marker_obstacle(edge, endpoint, port, contact, lead, marker)
+                    {
+                        work.charge_adapter(1)?;
+                        work.try_reserve_vec(&mut obstacles, 1)?;
+                        obstacles.push(obstacle);
+                    }
                 }
             }
             let (points, knots) = route
@@ -915,6 +925,8 @@ impl Bindings {
                 let node = &mut working.nodes[id];
                 node.x = label.x;
                 node.y = label.y;
+                work.charge_adapter(1)?;
+                work.try_reserve_vec(&mut obstacles, 1)?;
                 obstacles.push((
                     metrics
                         .label_backing

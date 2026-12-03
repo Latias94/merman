@@ -68,7 +68,7 @@ impl ClassPreparation<'_> {
         backend: GraphLayoutBackend,
         providers: RootlessLayoutProviders<'_>,
     ) -> Result<PreparedClass<ClassRoutePlan>> {
-        self.prepare(backend, |render, work| {
+        self.prepare(backend, |render, _, work| {
             match (backend, providers, render, work) {
                 #[cfg(feature = "layout-dagre")]
                 (GraphLayoutBackend::Dagre, providers, render, work) if providers.dagre => self
@@ -115,6 +115,7 @@ impl ClassPreparation<'_> {
         self,
         solve: impl FnOnce(
             &ClassRenderConfig,
+            &ClassNodeVisualPlan,
             &mut OperationLayoutWorkControl,
         ) -> Result<(ClassDiagramLayout, ClassPreparedLabels, Routes)>,
     ) -> Result<PreparedClass<Routes>> {
@@ -126,6 +127,7 @@ impl ClassPreparation<'_> {
         backend: GraphLayoutBackend,
         solve: impl FnOnce(
             &ClassRenderConfig,
+            &ClassNodeVisualPlan,
             &mut OperationLayoutWorkControl,
         ) -> Result<(ClassDiagramLayout, ClassPreparedLabels, Routes)>,
     ) -> Result<PreparedClass<Routes>> {
@@ -145,18 +147,21 @@ impl ClassPreparation<'_> {
 
         self.work_meter
             .preflight_class_complexity(self.model, OperationPhase::Layout)?;
-        let (layout, labels, routes) =
+        let (layout, labels, routes, node_visual_plan) =
             OperationLayoutWorkControl::scope(Arc::clone(self.work_meter), |work| {
                 let preparation_work = class_layout_work_units(self.model, work)?;
                 work.charge_adapter(preparation_work)?;
                 backend.validate_rootless_graph()?;
-                solve(&render_config, work)
+                let node_visual_plan = work.with_direct_meter(|meter| {
+                    ClassNodeVisualPlan::resolve_with_css_cascade(
+                        self.model,
+                        meter,
+                        render_config.uses_native_rendering,
+                    )
+                })?;
+                let (layout, labels, routes) = solve(&render_config, &node_visual_plan, work)?;
+                Ok((layout, labels, routes, node_visual_plan))
             })?;
-        let node_visual_plan = ClassNodeVisualPlan::resolve_with_css_cascade(
-            self.model,
-            self.work_meter,
-            render_config.uses_native_rendering,
-        )?;
         let math_evidence = labels.prepared_math_evidence(&layout, self.work_meter)?;
         Ok((
             layout,

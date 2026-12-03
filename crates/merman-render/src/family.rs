@@ -1899,6 +1899,7 @@ pub struct RenderedFamilySvg {
 #[must_use = "completed render output and its frozen report should be consumed together"]
 pub struct FamilyRenderCompletion<T> {
     layout_adaptation: Option<crate::LayoutAdaptationObservation>,
+    shoal_layout_frame: Option<Arc<crate::ShoalLayoutFrame>>,
     output: T,
     report: FamilyRenderReport,
 }
@@ -1907,6 +1908,11 @@ impl<T> FamilyRenderCompletion<T> {
     /// Placement observations retained independently of theme and admission reports.
     pub const fn layout_adaptation(&self) -> Option<crate::LayoutAdaptationObservation> {
         self.layout_adaptation
+    }
+
+    /// Returns the requested placement hints from the completed Shoal render.
+    pub fn shoal_layout_frame(&self) -> Option<Arc<crate::ShoalLayoutFrame>> {
+        self.shoal_layout_frame.clone()
     }
 
     pub const fn output(&self) -> &T {
@@ -2023,6 +2029,7 @@ impl RenderedFamilySvg {
         self.session.checkpoint(OperationPhase::Export)?;
         Ok(RenderedResvgCompatibleSvg {
             layout_adaptation: self.layout_adaptation,
+            shoal_layout_frame: self.shoal_layout_frame,
             svg,
             family_id: self.family_id,
             output_mutated,
@@ -2056,6 +2063,7 @@ impl RenderedFamilySvg {
         self.session.checkpoint(OperationPhase::Postprocess)?;
         Ok(RenderedStandaloneSvg {
             layout_adaptation: self.layout_adaptation,
+            shoal_layout_frame: self.shoal_layout_frame,
             artifact,
             family_id: self.family_id,
             output_mutated: self.output_mutated,
@@ -2077,6 +2085,7 @@ impl RenderedFamilySvg {
     pub fn into_completion(self) -> FamilyRenderCompletion<String> {
         FamilyRenderCompletion {
             layout_adaptation: self.layout_adaptation,
+            shoal_layout_frame: self.shoal_layout_frame,
             output: self.svg,
             report: FamilyRenderReport::freeze(self.family_id, self.session, self.output_mutated),
         }
@@ -2086,6 +2095,7 @@ impl RenderedFamilySvg {
 /// Renderer-owned family output after the terminal resvg compatibility finalizer.
 pub struct RenderedResvgCompatibleSvg {
     layout_adaptation: Option<crate::LayoutAdaptationObservation>,
+    shoal_layout_frame: Option<Arc<crate::ShoalLayoutFrame>>,
     svg: ResvgCompatibleSvg,
     family_id: DiagramFamilyId,
     output_mutated: bool,
@@ -2108,6 +2118,7 @@ impl RenderedResvgCompatibleSvg {
     pub fn into_completion(self) -> FamilyRenderCompletion<ResvgCompatibleSvg> {
         FamilyRenderCompletion {
             layout_adaptation: self.layout_adaptation,
+            shoal_layout_frame: self.shoal_layout_frame,
             output: self.svg,
             report: FamilyRenderReport::freeze(self.family_id, self.session, self.output_mutated),
         }
@@ -2116,6 +2127,7 @@ impl RenderedResvgCompatibleSvg {
     fn into_standalone(self) -> RenderedStandaloneSvg {
         RenderedStandaloneSvg {
             layout_adaptation: self.layout_adaptation,
+            shoal_layout_frame: self.shoal_layout_frame,
             artifact: StandaloneSvgArtifact::from_resvg_compatible(self.svg),
             family_id: self.family_id,
             output_mutated: self.output_mutated,
@@ -2127,6 +2139,7 @@ impl RenderedResvgCompatibleSvg {
 /// Renderer-owned family output paired with the exact standalone SVG terminal artifact.
 pub struct RenderedStandaloneSvg {
     layout_adaptation: Option<crate::LayoutAdaptationObservation>,
+    shoal_layout_frame: Option<Arc<crate::ShoalLayoutFrame>>,
     artifact: StandaloneSvgArtifact,
     family_id: DiagramFamilyId,
     output_mutated: bool,
@@ -2159,6 +2172,7 @@ impl RenderedStandaloneSvg {
     pub fn into_completion(self) -> FamilyRenderCompletion<StandaloneSvgArtifact> {
         FamilyRenderCompletion {
             layout_adaptation: self.layout_adaptation,
+            shoal_layout_frame: self.shoal_layout_frame,
             output: self.artifact,
             report: FamilyRenderReport::freeze(self.family_id, self.session, self.output_mutated),
         }
@@ -2508,10 +2522,25 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
                 message,
             });
         }
-        let (svg, output_mutated) =
+        let (svg, output_mutated, _viewport_width) =
             render_family_artifact_svg(&self, options, render_debug, generation, output_profile)?;
         admit_rendered_svg_output(self.context.session(), &svg)?;
         let layout_adaptation = self.layout_adaptation();
+        #[cfg(feature = "layout-shoal")]
+        let layout_adaptation = match (self.family_id(), layout_adaptation, _viewport_width) {
+            (
+                DiagramFamilyId::CLASS
+                | DiagramFamilyId::ER
+                | DiagramFamilyId::USECASE
+                | DiagramFamilyId::STATE,
+                Some(observation),
+                Some(width),
+            ) => Some(crate::LayoutAdaptationObservation::fit_width(
+                observation.requested_width(),
+                width,
+            )),
+            _ => layout_adaptation,
+        };
         let shoal_layout_frame = self
             .graph_placement()
             .and_then(|layout| layout.frame.clone());
@@ -2559,7 +2588,7 @@ fn render_family_artifact_svg(
     debug: &SvgDebugOptions,
     generation: crate::svg::SvgGeneration,
     output_profile: SvgOutputProfile,
-) -> Result<(String, bool)> {
+) -> Result<(String, bool, Option<f64>)> {
     let options = crate::svg::normalize_svg_render_options(request, artifact.context.session())?;
     let execution = artifact.context.execution();
     let metadata = artifact.paint_metadata();
@@ -2572,7 +2601,7 @@ fn render_family_artifact_svg(
             &options,
             debug,
         )
-        .map(|svg| (svg, false));
+        .map(|svg| (svg, false, None));
         #[cfg(not(feature = "native-compact"))]
         return Err(compact_family_unavailable());
     }

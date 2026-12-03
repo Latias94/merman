@@ -8,6 +8,7 @@ use crate::{
 };
 use merman::{OperationControl, OperationPhase};
 use serde::Serialize;
+use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 #[cfg(test)]
 use std::cell::Cell;
@@ -424,7 +425,7 @@ struct BindingOperationDetails {
     output_plan: Option<BindingOutputPlan>,
     layout_adaptation: Option<BindingLayoutAdaptationObservation>,
     theme_outcome: Option<Value>,
-    shoal_layout_frame: Option<Value>,
+    shoal_layout_frame: Option<Box<RawValue>>,
 }
 
 #[derive(Debug)]
@@ -519,6 +520,15 @@ pub(crate) fn finish_semantic_json(
     use merman::model::operation::OperationLedgerError;
 
     if let Err(terminal) = control.terminal_checkpoint_at(OperationPhase::Semantic) {
+        let profile = |terminal_profile: Option<merman::model::resources::ResourceProfile>| {
+            terminal_profile
+                .or_else(|| {
+                    control
+                        .input_resource_policy()
+                        .map(|policy| policy.profile())
+                })
+                .map_or("unknown", merman::model::resources::ResourceProfile::id)
+        };
         return Err(match terminal {
             OperationLedgerError::Cancelled(cancelled) => BindingError::cancelled(cancelled),
             OperationLedgerError::ResourceLimitExceeded(limit) => {
@@ -528,10 +538,7 @@ pub(crate) fn finish_semantic_json(
                     limit.id,
                     actual,
                     limit.limit,
-                    limit
-                        .provenance
-                        .profile
-                        .map_or("unknown", |profile| profile.id()),
+                    profile(limit.provenance.profile),
                     format!(
                         "resource limit exceeded during {}: {} actual={actual} max={}",
                         limit.resource_phase, limit.id, limit.limit
@@ -551,7 +558,7 @@ pub(crate) fn finish_semantic_json(
                 id,
                 actual,
                 maximum,
-                provenance.profile.map_or("unknown", |profile| profile.id()),
+                profile(provenance.profile),
                 overflow.to_string(),
             ),
         });
@@ -744,11 +751,16 @@ impl BindingOperationMetadata {
             theme_outcome: theme_outcome.as_ref(),
             #[cfg(feature = "svg")]
             svg_viewport,
-            shoal_layout_frame: shoal_layout_frame.as_ref(),
+            shoal_layout_frame: shoal_layout_frame.as_deref(),
         })
         .map_err(|error| {
             BindingError::internal(format!("failed to serialize operation metadata: {error}"))
         })?;
+        let shoal_layout_frame = shoal_layout_frame
+            .as_deref()
+            .map(|frame| serde_json::from_str(frame.get()))
+            .transpose()
+            .map_err(crate::common::internal_json_error)?;
 
         Ok(Self {
             version: BINDING_OPERATION_SCHEMA_VERSION,
@@ -839,7 +851,7 @@ impl BindingOperationOutput {
     }
 
     #[cfg(feature = "layout-shoal")]
-    pub(crate) fn with_shoal_layout_frame(mut self, frame: Option<Value>) -> Self {
+    pub(crate) fn with_shoal_layout_frame(mut self, frame: Option<Box<RawValue>>) -> Self {
         self.details.shoal_layout_frame = frame;
         self
     }
@@ -953,7 +965,7 @@ struct BindingOperationMetadataWire<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     svg_viewport: Option<crate::BindingSvgViewport>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    shoal_layout_frame: Option<&'a Value>,
+    shoal_layout_frame: Option<&'a RawValue>,
 }
 
 fn required_value<'a>(

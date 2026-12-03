@@ -428,6 +428,8 @@ pub fn render_class_diagram_svg_with_title_cutouts(
         content_tx,
         content_ty,
         uses_canonical_routes,
+        #[cfg(feature = "layout-shoal")]
+        fit_width: uses_canonical_routes && options.viewport.fit_ink_width(0.0).is_some(),
         rough_backing: uses_canonical_routes || relation_theme.rough_backing,
         timing,
         emit,

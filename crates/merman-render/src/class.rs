@@ -71,7 +71,9 @@ pub(crate) fn prepare_class_diagram(
     #[cfg(feature = "layout-shoal")]
     if backend == GraphLayoutBackend::Shoal {
         return preparation
-            .prepare_canonical(|render, work| shoal::layout(model, config, execution, render, work))
+            .prepare_canonical(|render, visual, work| {
+                shoal::layout(model, config, execution, render, visual, work)
+            })
             .map(|(layout, routes, plan)| {
                 (layout, ClassRoutes::Canonical(Box::new(routes)), plan)
             });

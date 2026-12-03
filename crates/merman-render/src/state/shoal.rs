@@ -1,4 +1,3 @@
-mod bridge;
 #[cfg(test)]
 mod native_tests;
 mod regions;
@@ -18,6 +17,7 @@ use crate::graph_layout::ir::{
     Axis, Direction, Endpoint, MeasuredEdge, MeasuredGraph, MeasuredGroup, MeasuredNode, Rect,
     RoutePoint, Side, Size, SolvedGraph, TitlePosition, direction_from_rank,
 };
+use crate::graph_layout::placement::layered;
 use crate::graph_layout::shoal_bridge::GroupDirectionHint;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{
@@ -32,7 +32,6 @@ use merman_model::presentation::PresentationConfig;
 use merman_render_core::graph_layout::ResolvedMetric;
 use merman_render_core::graph_layout::shoal::GroupPackingHint;
 use merman_render_graph::state::STATE_VIEWPORT_PADDING;
-use merman_theme_contract::v2::Density;
 use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 
@@ -67,11 +66,6 @@ pub(super) fn layout_state_diagram_shoal(
     work: &mut OperationLayoutWorkControl,
 ) -> Result<(StateDiagramLayout, CanonicalRoutes)> {
     let fit_width = execution.adaptation == LayoutAdaptation::FitWidth;
-    let canvas_padding = execution
-        .family
-        .session()
-        .native_theme()
-        .map_or(0.0, |theme| theme.resolved().canvas().padding_px);
     let mut input = measure(
         model,
         effective_config,
@@ -82,18 +76,35 @@ pub(super) fn layout_state_diagram_shoal(
             fit_width,
             execution
                 .native_family_theme()
-                .map_or(1.0, |theme| match theme.form.density {
-                    Density::Compact => 0.85,
-                    Density::Balanced => 1.0,
-                    Density::Airy => 1.2,
-                }),
+                .map_or(1.0, |theme| theme.form.density.scales().1),
         ),
         work,
     )?;
-    let (mut solved, placement) = bridge::solve(
-        &input,
-        execution,
-        STATE_VIEWPORT_PADDING + canvas_padding,
+    let mut node_outsets = Vec::new();
+    if fit_width {
+        node_outsets = work.try_vec_with_capacity(input.leaves.len())?;
+        for &(_, node) in &input.leaves {
+            work.charge_adapter(node.id.len())?;
+            node_outsets.push([style_plan.node_stroke_outset(node); 2]);
+        }
+    }
+    let (mut solved, placement) = layered::solve(
+        &input.graph,
+        input.leaves.iter().map(|(_, node)| node.id.as_str()),
+        input.groups.iter().map(|group| group.node.id.as_str()),
+        Some(execution),
+        layered::Constraints {
+            split_incoming_ports: &input.terminal_nodes,
+            flow_relative_nodes: &input.flow_relative_nodes,
+            width_turn_groups: &input.width_turn_groups,
+            fixed_group_padding: &input.fixed_group_padding,
+            group_packing: &input.group_packing,
+            resolved_spacing: Some(input.spacing),
+            allow_turn: true,
+            viewport_x_outset: STATE_VIEWPORT_PADDING + execution.canvas_padding(),
+            fit_width_node_outsets: &node_outsets,
+            ..Default::default()
+        },
         work,
     )?;
     work.charge_adapter(input.flow_relative_nodes.len())?;

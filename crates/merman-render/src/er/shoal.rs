@@ -48,8 +48,10 @@ pub(super) fn layout(
     let edge_style = native.map(|theme| theme.form.edge_style);
     // Straight and Sketch share a polyline layout. Both reserve the marker room needed by
     // Sketch so changing only the shaft paint keeps the same terminals and label seats.
-    let sketch_room = matches!(edge_style, Some(EdgeStyle::Straight | EdgeStyle::Sketch))
-        || config.is_some_and(|config| crate::config::config_diagram_look(config).is_hand_drawn());
+    let hand_drawn =
+        config.is_some_and(|config| crate::config::config_diagram_look(config).is_hand_drawn());
+    let sketch_room =
+        matches!(edge_style, Some(EdgeStyle::Straight | EdgeStyle::Sketch)) || hand_drawn;
     let marker = |card: &str, start| {
         let mut marker = crate::svg::er_canonical_marker(card, start, neo);
         if sketch_room && marker.width > 0.0 {
@@ -90,33 +92,58 @@ pub(super) fn layout(
         radius,
         work,
     )?;
-    let (mut solved, placement) = loop {
-        let (solved, placement) = placement::solve(
-            &input.graph,
-            input.entity_ids.iter().copied(),
-            input.groups.iter().map(|group| group.id.as_str()),
-            execution,
-            placement::Constraints {
-                edge_ports: &loop_ports,
-                allow_turn: true,
-                ..Default::default()
-            },
-            work,
-        )?;
-        // Ranking can reverse an edge, and compound routing can dock on another face.
-        // Only a growing reservation can trigger another solve on the same work budget.
-        if !reserve_marker_faces(
-            &mut input,
-            &levels,
-            &loop_ports,
-            Some(&solved),
-            &mut reservations,
-            radius,
-            work,
-        )? {
-            break (solved, placement);
+    let mut node_outsets = Vec::new();
+    let mut viewport_x_outset = 0.0;
+    if let Some(execution) = execution.filter(|e| e.adaptation == LayoutAdaptation::FitWidth) {
+        viewport_x_outset = execution.svg_viewbox_padding + execution.canvas_padding();
+        node_outsets = work.try_vec_with_capacity(input.entity_ids.len())?;
+        let scale = if hand_drawn {
+            std::f64::consts::FRAC_1_SQRT_2
+        } else {
+            0.5
+        };
+        for &id in &input.entity_ids {
+            work.charge_adapter(id.len())?;
+            let measure = prepared_labels.entity(id).expect("measured ER entity");
+            let default_width = native.map_or(1.3, |theme| theme.form.stroke_width);
+            node_outsets.push([measure.stroke_width(default_width) * scale; 2]);
         }
-    };
+    }
+    let (mut solved, placement) = placement::with_scratch(
+        execution,
+        input.graph.groups.len(),
+        placement::ScratchMode::Refine,
+        |scratch| loop {
+            let (solved, placement) = placement::solve_with_scratch(
+                &input.graph,
+                input.entity_ids.iter().copied(),
+                input.groups.iter().map(|group| group.id.as_str()),
+                execution,
+                placement::Constraints {
+                    edge_ports: &loop_ports,
+                    allow_turn: true,
+                    viewport_x_outset,
+                    fit_width_node_outsets: &node_outsets,
+                    ..Default::default()
+                },
+                scratch,
+                work,
+            )?;
+            // Ranking can reverse an edge, and compound routing can dock on another face.
+            // Only a growing reservation can trigger another solve on the same work budget.
+            if !reserve_marker_faces(
+                &mut input,
+                &levels,
+                &loop_ports,
+                Some(&solved),
+                &mut reservations,
+                radius,
+                work,
+            )? {
+                break Ok((solved, placement));
+            }
+        },
+    )?;
     let shaft_width = native.map_or_else(
         || {
             execution

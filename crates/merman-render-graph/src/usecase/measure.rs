@@ -137,11 +137,19 @@ fn number(config: &Value, key: &str, fallback: f64) -> f64 {
 
 #[cfg(any(feature = "layout-elk", feature = "layout-shoal"))]
 pub fn spacing(config: &Value, key: &str) -> f64 {
+    use merman_render_core::config::json_f64;
+
     config
         .get(key)
-        .and_then(Value::as_f64)
-        .filter(|value| value.is_finite() && *value >= 0.0)
-        .or_else(|| configured_number(config, key))
+        .and_then(json_f64)
+        .filter(|value| *value >= 0.0)
+        .or_else(|| {
+            config
+                .get("usecase")?
+                .get(key)
+                .and_then(json_f64)
+                .filter(|value| *value >= 0.0)
+        })
         .unwrap_or(50.0)
 }
 
@@ -1047,11 +1055,17 @@ fn measure_pass(
             } else {
                 width
             };
+            #[cfg(feature = "layout-shoal")]
+            let stroke_width = shape_css
+                .as_ref()
+                .map_or(2.0, |style| style.stroke_width_or(2.0));
             let source_style = shape_style_for(shape_css, &css, work)?;
             nodes.push(UsecaseNodePlan {
                 id: node.id.clone(),
                 source_style: source_style.css,
                 _source_style_retained: source_style.retained,
+                #[cfg(feature = "layout-shoal")]
+                stroke_width,
                 parent: node.parent_id.clone(),
                 source_label,
                 label: main,
@@ -1102,6 +1116,8 @@ fn measure_pass(
             id: note.id.clone(),
             source_style: source_style.css,
             _source_style_retained: source_style.retained,
+            #[cfg(feature = "layout-shoal")]
+            stroke_width: 1.3,
             parent: None,
             width: main.metrics.width + 20.0,
             height: main.metrics.height + 20.0,
@@ -1201,6 +1217,8 @@ fn measure_pass(
             id: node.id.clone(),
             source_style: source_style.css,
             _source_style_retained: source_style.retained,
+            #[cfg(feature = "layout-shoal")]
+            stroke_width: border_width,
             parent: None,
             source_label: main.text.clone(),
             label: main,
@@ -1263,11 +1281,17 @@ fn measure_pass(
             &label_context,
             work,
         )?;
+        #[cfg(feature = "layout-shoal")]
+        let stroke_width = shape_css
+            .as_ref()
+            .map_or(1.0, OrderedShapeStyle::stroke_width);
         let source_style = shape_style_for(shape_css, &css, work)?;
         nodes.push(UsecaseNodePlan {
             id: boundary.id.clone(),
             source_style: source_style.css,
             _source_style_retained: source_style.retained,
+            #[cfg(feature = "layout-shoal")]
+            stroke_width,
             parent: None,
             width: main.metrics.width + 20.0,
             height: main.metrics.height + if boundary.package { 50.0 } else { 40.0 },

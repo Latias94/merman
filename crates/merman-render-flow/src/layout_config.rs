@@ -351,25 +351,33 @@ impl FlowchartConfigView<'_, PresentationConfig> {
             };
             #[cfg(feature = "diagram-agentflow")]
             if agentflow {
-                let (root, raw) = agentflow::agentflow_spacing_source(config.as_value(), key)?;
-                return config
-                    .explicit_config_owns_path(if root { key } else { agent_path })
-                    .then(|| config::json_f64(raw))
-                    .flatten();
+                let raw = config.as_value();
+                let (path, value) = [
+                    (key, raw.get(key)),
+                    (
+                        agent_path,
+                        raw.get("agentflow").and_then(|value| value.get(key)),
+                    ),
+                ]
+                .into_iter()
+                .find_map(|(path, value)| {
+                    config::json_f64(value?)
+                        .filter(|value| *value != 0.0)
+                        .map(|value| (path, value))
+                })?;
+                return config.explicit_config_owns_path(path).then_some(value);
             }
             #[cfg(not(feature = "diagram-agentflow"))]
             let _ = (agentflow, agent_path);
             if !config.explicit_config_owns_path(flow_path) {
                 return None;
             }
-            if exact_classic {
-                Some(self.dagre_spacing_or_default(key, default))
-            } else {
-                self.flowchart_config
-                    .get(key)
-                    .filter(|raw| raw.as_f64() != Some(0.0))
-                    .and_then(config::json_f64)
-            }
+            let authored = self
+                .flowchart_config
+                .get(key)
+                .and_then(config::json_f64)
+                .filter(|value| *value != 0.0);
+            authored.or(exact_classic.then_some(default))
         })
     }
 }
@@ -424,11 +432,7 @@ impl FlowchartLayoutSettings {
 }
 
 pub fn density_scales(density: Density) -> (f64, f64) {
-    match density {
-        Density::Compact => (0.85, 0.85),
-        Density::Balanced => (1.0, 1.0),
-        Density::Airy => (1.25, 1.2),
-    }
+    density.scales()
 }
 
 pub(crate) fn scale_resolved_node_padding(padding: ResolvedMetric, density: Density) -> f64 {
@@ -680,6 +684,42 @@ mod tests {
         assert_eq!(settings.nodesep, 60.0);
         assert_eq!(settings.ranksep, 60.0);
         assert_eq!(settings.node_padding, 18.75);
+    }
+
+    #[cfg(all(feature = "diagram-agentflow", feature = "layout-shoal"))]
+    #[test]
+    fn classic_shoal_preserves_owned_agentflow_spacing() {
+        for (raw, expected) in [
+            (
+                json!({"agentflow": {"nodeSpacing": 112, "rankSpacing": 136}}),
+                [Some(112.0), Some(136.0)],
+            ),
+            (
+                json!({"nodeSpacing": 112, "agentflow": {"nodeSpacing": 50, "rankSpacing": 136}}),
+                [Some(112.0), Some(136.0)],
+            ),
+            (
+                json!({"flowchart": {"rankSpacing": 136}, "agentflow": {"nodeSpacing": 112}}),
+                [Some(112.0), None],
+            ),
+            (
+                json!({"nodeSpacing": "0", "rankSpacing": 0, "agentflow": {"nodeSpacing": 112, "rankSpacing": 136}}),
+                [Some(112.0), Some(136.0)],
+            ),
+            (json!({}), [None, None]),
+        ] {
+            let config = PresentationConfig::from_config_controlled(
+                merman_model::MermaidConfig::from_value(raw),
+                &merman_model::resources::InputResourcePolicy::default(),
+                &merman_model::OperationControl::default(),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                FlowchartConfigView::new(&config).shoal_authored_spacing(true, true),
+                expected
+            );
+        }
     }
 
     #[test]

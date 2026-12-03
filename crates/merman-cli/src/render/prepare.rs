@@ -664,8 +664,13 @@ pub(crate) fn prepare_graphical_output(
                 .as_deref()
                 .map(|path| super::preview_frame::read(path, control))
                 .transpose()?;
-            if previous.is_some() || common.render.preview_frame_out.is_some() {
-                renderer.svg.layout = renderer.svg.layout.with_shoal_layout_frame(previous);
+            let capture = common.render.preview_frame_out.is_some();
+            if previous.is_some() || capture {
+                renderer.svg.layout = renderer
+                    .svg
+                    .layout
+                    .with_shoal_layout_frame(previous)
+                    .with_shoal_frame_capture(capture);
             }
             renderer
         };

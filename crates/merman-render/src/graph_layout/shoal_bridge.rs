@@ -29,13 +29,7 @@ pub(crate) struct ScopeHints<'a> {
     pub(crate) width_turn_groups: &'a [GroupDirectionHint],
     pub(crate) adaptive_centered_titles: bool,
     pub(crate) strict_lane_routing: bool,
-}
-
-impl ScopeHints<'_> {
-    pub(crate) fn configure(self, options: &mut shoal::Options) {
-        options.group_policy.adaptive_centered_titles = self.adaptive_centered_titles;
-        options.strict_lane_routing = self.strict_lane_routing;
-    }
+    pub(crate) locked_direction: Option<shoal::Direction>,
 }
 
 #[derive(Clone, Copy)]
@@ -51,20 +45,26 @@ pub(crate) struct GroupDirectionHint {
 )]
 pub(crate) fn solve(
     measured: &MeasuredGraph,
-    placement: Placement<'_>,
+    mut placement: Placement<'_>,
     hints: ScopeHints<'_>,
     scratch: &mut shoal::LayoutScratch,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<super::ir::SolvedGraph> {
     let mut options = placement.options_for(measured);
-    hints.configure(&mut options);
-    #[cfg(all(
-        test,
-        feature = "diagram-flowchart",
-        feature = "layout-dagre",
-        feature = "layout-elk"
-    ))]
-    kernel_bench::capture(measured, options);
+    options.group_policy.adaptive_centered_titles = hints.adaptive_centered_titles;
+    options.strict_lane_routing = hints.strict_lane_routing;
+    let locked_ports = if hints.locked_direction.is_some() {
+        // Explicit ports supplied by a retry already belong to the locked direction.
+        let ports = std::mem::take(&mut placement.constraints.edge_ports);
+        if !ports.is_empty() && ports.len() != measured.edges.len() {
+            return Err(crate::Error::InvalidModel {
+                message: "Shoal port hints do not match measured edge occurrences".into(),
+            });
+        }
+        ports
+    } else {
+        &[]
+    };
     let mut graph = project_input(measured, &placement, work)?;
     if !hints.split_incoming_ports.is_empty() {
         work.charge_adapter(hints.split_incoming_ports.len())?;
@@ -95,6 +95,23 @@ pub(crate) fn solve(
             group.flow_relative_children_follow_parent = hint.flow_relative_children_follow_parent;
         }
     }
+    if let Some(direction) = hints.locked_direction {
+        shoal::turn_graph_to_direction(&mut graph, &mut options, direction, work)
+            .map_err(|error| work.map_shoal_error(error))?;
+        work.charge_adapter(locked_ports.len())?;
+        for (edge, &(source, target)) in graph.edges.iter_mut().zip(locked_ports) {
+            work.charge_adapter(0)?;
+            edge.source_port = source;
+            edge.target_port = target;
+        }
+    }
+    #[cfg(all(
+        test,
+        feature = "diagram-flowchart",
+        feature = "layout-dagre",
+        feature = "layout-elk"
+    ))]
+    kernel_bench::capture(measured, options);
     let solved = crate::layout_work::measure_layout_solve!(shoal::layout_geometry_with_control(
         &graph, &options, scratch, work
     ))

@@ -53,6 +53,18 @@ fn svg_results_round_trip_opaque_shoal_frames_without_embedding_them() {
         .unwrap();
     assert!(redrawn.metadata().shoal_layout_frame().unwrap().is_object());
     assert_ne!(redrawn.metadata().shoal_layout_frame(), Some(frame));
+
+    let replay_without_capture = serde_json::to_vec(&json!({
+        "layout": {"previous_shoal_frame": frame, "capture_shoal_frame": false}
+    }))
+    .unwrap();
+    let replayed = engine
+        .execute(
+            BindingOperationRequest::new("svg", &next).with_options_json(&replay_without_capture),
+        )
+        .unwrap();
+    assert_eq!(replayed.data(), redrawn.data());
+    assert!(replayed.metadata().shoal_layout_frame().is_none());
 }
 
 #[cfg(feature = "layout-shoal")]
@@ -156,6 +168,7 @@ fn explicit_shoal_preview_options_report_the_missing_capability() {
     let source = b"flowchart TD\nA --> B";
     for options in [
         CAPTURE,
+        br#"{"layout":{"previous_shoal_frame":{},"capture_shoal_frame":false}}"#.as_slice(),
         br#"{"layout":{"fold_wide_ranks":true}}"#.as_slice(),
     ] {
         let error = engine

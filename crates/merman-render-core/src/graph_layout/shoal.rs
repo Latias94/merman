@@ -38,7 +38,6 @@ pub struct Constraints<'a> {
     pub lane_order: &'a [u32],
     pub lane_boundaries: &'a [u32],
     pub capture_ranks: bool,
-    pub allow_turn: bool,
     pub flush_top_left_titles: bool,
 }
 

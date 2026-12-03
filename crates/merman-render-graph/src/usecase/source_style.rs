@@ -195,8 +195,11 @@ impl<'a> OrderedShapeStyle<'a> {
     }
 
     pub(super) fn stroke_width(&self) -> f64 {
-        self.stroke_width
-            .map_or(DEFAULT_STROKE_WIDTH, |(_, width)| width)
+        self.stroke_width_or(DEFAULT_STROKE_WIDTH)
+    }
+
+    pub(super) fn stroke_width_or(&self, default: f64) -> f64 {
+        self.stroke_width.map_or(default, |(_, width)| width)
     }
 
     pub(super) fn finish(

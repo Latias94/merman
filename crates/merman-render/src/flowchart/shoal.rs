@@ -1000,10 +1000,14 @@ impl FlowchartBindings {
         }
         let mut dom_node_order_by_root = HashMap::new();
         if !model.subgraphs.is_empty() {
-            dom_node_order_by_root.insert(
-                String::new(),
-                self.nodes.iter().map(|node| node.id.clone()).collect(),
-            );
+            work.charge_adapter(work.checked_add(self.nodes.len(), 1)?)?;
+            let mut order = work.try_vec_with_capacity(self.nodes.len())?;
+            for node in &self.nodes {
+                work.charge_adapter(node.id.len())?;
+                order.push(work.try_string(&node.id)?);
+            }
+            dom_node_order_by_root = work.try_hash_map(1)?;
+            dom_node_order_by_root.insert(String::new(), order);
         }
         Ok(FlowchartLayout {
             nodes: self.nodes,

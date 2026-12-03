@@ -1046,6 +1046,7 @@ mod tests {
                 "layout-cytoscape",
                 "layout-dagre",
                 "layout-elk",
+                "layout-shoal",
                 "svg"
             ]
         );

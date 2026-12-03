@@ -1969,14 +1969,16 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
         #[cfg(not(feature = "layout-shoal"))]
         let has_rough_outline = false;
         #[cfg(feature = "layout-shoal")]
-        if let Some(outline) = &outline {
-            let stroke_width = source_style
-                .rect_value("stroke-width")
-                .and_then(|value| value.trim().trim_end_matches("px").trim().parse().ok())
-                .filter(|width: &f64| width.is_finite())
-                .unwrap_or_else(|| native.map_or(1.3, |style| style.border_width));
-            let stroke_outset = stroke_width.max(0.0) * std::f64::consts::FRAC_1_SQRT_2;
-            let bounds = outline.bounds.inflate(stroke_outset, stroke_outset);
+        if has_rough_outline
+            || (uses_canonical_routes && root_viewport.fit_ink_width(0.0).is_some())
+        {
+            let default_width = native.map_or(1.3, |style| style.border_width);
+            let stroke_width = measure.stroke_width(default_width);
+            let (rect, factor) = outline.as_ref().map_or((node_rect, 0.5), |outline| {
+                (outline.bounds, std::f64::consts::FRAC_1_SQRT_2)
+            });
+            let outset = stroke_width * factor;
+            let bounds = rect.inflate(outset, outset);
             content_bounds.min_x = content_bounds.min_x.min(cx + bounds.x0);
             content_bounds.min_y = content_bounds.min_y.min(cy + bounds.y0);
             content_bounds.max_x = content_bounds.max_x.max(cx + bounds.x1);
