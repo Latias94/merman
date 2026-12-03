@@ -186,8 +186,19 @@ class DiagramMount implements MountedDiagram {
     return this.target.clientWidth - parseFloat(style?.paddingLeft || "0") - parseFloat(style?.paddingRight || "0");
   }
 
+  private recoverFromDocumentAdoption(): void {
+    const nextVersion = this.invalidate();
+    this.state = "pending";
+    this.bindDocument();
+    this.schedule(nextVersion);
+  }
+
   private render(version: number): void {
-    if (!this.current(version) || this.target.ownerDocument !== this.document) return;
+    if (!this.current(version)) return;
+    if (this.target.ownerDocument !== this.document) {
+      this.recoverFromDocumentAdoption();
+      return;
+    }
     if (this.settingsError) { this.fail(this.settingsError.error, version); return; }
     const width = this.availableWidth();
     this.observedWidth = width;
@@ -198,34 +209,46 @@ class DiagramMount implements MountedDiagram {
     this.rendering = true;
     this.state = "rendering";
     let result: SvgRenderResult | null = null;
+    let adopted = false;
     try {
-      const source = this.retainedSource();
-      const output: PreparedSourceOutputOptions = {
-        ...this.options.output, svg: { ...this.options.output.svg, diagram_id: this.diagramId },
-      };
-      if (this.options.adaptation === "fit-width") output.layout = { ...output.layout, container_width: width };
-      const measurement = this.options.measurement;
-      if (measurement === "browser") this.probes ??= createBrowserTextMeasurementSession(this.document!);
-      const measurer = measurement === "browser" ? this.probes!.measure : typeof measurement === "function" ? measurement : null;
-      result = measurer
-        ? source.prepared.renderSvgResultWithTextMeasurer(measurer, output)
-        : source.prepared.renderSvgResult(output);
-      if (!this.current(version) || this.target.ownerDocument !== this.document) return;
-      const candidate = prepareSvgDomCandidate(this.document!, result.svg);
-      if (!this.current(version) || this.target.ownerDocument !== this.document) return;
-      publishSvgDomCandidate(this.target, candidate);
-      if (!this.current(version)) return;
-      const previous = this.lastGood;
-      this.lastGood = source;
-      if (previous !== source) previous?.prepared.dispose();
-      this.publishedResult = result;
-      this.lastError = null;
-      this.state = "ready";
+      renderAttempt: {
+        const source = this.retainedSource();
+        const output: PreparedSourceOutputOptions = {
+          ...this.options.output, svg: { ...this.options.output.svg, diagram_id: this.diagramId },
+        };
+        if (this.options.adaptation === "fit-width") output.layout = { ...output.layout, container_width: width };
+        const measurement = this.options.measurement;
+        if (measurement === "browser") this.probes ??= createBrowserTextMeasurementSession(this.document!);
+        const measurer = measurement === "browser" ? this.probes!.measure : typeof measurement === "function" ? measurement : null;
+        result = measurer
+          ? source.prepared.renderSvgResultWithTextMeasurer(measurer, output)
+          : source.prepared.renderSvgResult(output);
+        if (!this.current(version)) break renderAttempt;
+        if (this.target.ownerDocument !== this.document) { adopted = true; break renderAttempt; }
+        const candidate = prepareSvgDomCandidate(this.document!, result.svg);
+        if (!this.current(version)) break renderAttempt;
+        if (this.target.ownerDocument !== this.document) { adopted = true; break renderAttempt; }
+        publishSvgDomCandidate(this.target, candidate);
+        if (!this.current(version)) break renderAttempt;
+        if (this.target.ownerDocument !== this.document) { adopted = true; break renderAttempt; }
+        const previous = this.lastGood;
+        this.lastGood = source;
+        if (previous !== source) previous?.prepared.dispose();
+        this.publishedResult = result;
+        this.lastError = null;
+        this.state = "ready";
+      }
     } catch (error) {
+      if (this.current(version) && this.target.ownerDocument !== this.document) this.bindDocument();
       this.fail(error, version);
       return;
     } finally {
       this.rendering = false;
+      if (this.state === "rendering") this.state = "pending";
+    }
+    if (adopted) {
+      if (this.current(version)) this.recoverFromDocumentAdoption();
+      return;
     }
     if (result && this.current(version)) {
       try { this.options.onRender?.(result, this); }
