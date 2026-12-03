@@ -193,3 +193,113 @@ test("rejected option capture cannot later render with superseded settings", asy
   assert.equal(instances.length, 1); assert.match(target.children[0].outerHTML, /good/);
   mounted.update("recovered", {}); assert.match(mounted.result.svg, /recovered/); mounted.destroy();
 });
+
+test("mid-render document adoption recovers out of rendering, rebinds listeners, and schedules redraw in the new document", async () => {
+  const { api, instances } = await runtime();
+  const oldRealm = documentFixture("loaded");
+  const newRealm = documentFixture("loaded");
+  const target = oldRealm.target();
+  const rendered = [];
+  let adoptOnMeasure = true;
+  const mounted = api.mountDiagram(target, "adopted", {
+    textMeasurement: () => {
+      if (adoptOnMeasure) {
+        adoptOnMeasure = false;
+        target.ownerDocument = newRealm.document;
+      }
+      return undefined;
+    },
+    onRender: result => rendered.push(result.svg),
+  });
+
+  // Must not remain stuck in "rendering", must not publish stale old-document DOM,
+  // and must release old realm listeners while binding the new document.
+  assert.equal(mounted.status, "pending");
+  assert.equal(target.children.length, 0);
+  assert.equal(rendered.length, 0);
+  assert.equal(oldRealm.observers[0].disconnected, true);
+  assert.equal(oldRealm.listeners.get("loadingdone").size, 0);
+  assert.equal(newRealm.observers.length, 1);
+  assert.equal(newRealm.observers[0].disconnected, undefined);
+
+  // Flushing the old realm does nothing; flushing the new realm publishes cleanly.
+  const rendersAfterAdopt = instances[0].renders;
+  oldRealm.fonts(); oldRealm.flush();
+  assert.equal(instances[0].renders, rendersAfterAdopt);
+  assert.equal(mounted.status, "pending");
+
+  newRealm.flush();
+  assert.equal(mounted.status, "ready");
+  assert.equal(rendered.length, 1);
+  assert.equal(target.children[0].ownerDocument, newRealm.document);
+  assert.match(target.children[0].outerHTML, /adopted/);
+
+  // Mid-render adoption into a document without a defaultView still exits "rendering".
+  const detachedDoc = { URL: "https://example.com/detached", baseURI: "https://example.com/detached", defaultView: null };
+  mounted.update("detached", {
+    textMeasurement: () => { target.ownerDocument = detachedDoc; return undefined; },
+    onRender: () => assert.fail("stale render into detached document must not fire onRender"),
+  });
+  assert.equal(mounted.status, "pending");
+  assert.equal(newRealm.observers[0].disconnected, true);
+
+  // Returning the target to a live document and refreshing renders cleanly.
+  target.ownerDocument = newRealm.document;
+  mounted.update("recovered", { textMeasurement: () => undefined });
+  assert.equal(mounted.status, "ready");
+  assert.match(target.children[0].outerHTML, /recovered/);
+
+  // Mid-render adoption during DOM candidate preparation also recovers cleanly.
+  const thirdRealm = documentFixture("loaded");
+  const originalImportNode = newRealm.document.importNode;
+  let adoptOnImport = true;
+  newRealm.document.importNode = function (root, deep) {
+    if (adoptOnImport) {
+      adoptOnImport = false;
+      target.ownerDocument = thirdRealm.document;
+    }
+    return originalImportNode.call(this, root, deep);
+  };
+  mounted.update("adopted-on-import", {});
+  assert.equal(mounted.status, "pending");
+  thirdRealm.flush();
+  assert.equal(mounted.status, "ready");
+  assert.equal(target.children[0].ownerDocument, thirdRealm.document);
+  assert.match(target.children[0].outerHTML, /adopted-on-import/);
+
+  // Reentrant update during measurement when defaultView is absent must not stick in "rendering".
+  const savedView = thirdRealm.document.defaultView;
+  mounted.update("reentrant-no-view", {
+    textMeasurement: () => {
+      thirdRealm.document.defaultView = null;
+      mounted.update("queued-no-view", {});
+      return undefined;
+    },
+  });
+  assert.equal(mounted.status, "pending");
+  thirdRealm.document.defaultView = savedView;
+  mounted.refresh();
+  assert.equal(mounted.status, "ready");
+  assert.match(target.children[0].outerHTML, /queued-no-view/);
+
+  // Mid-render adoption during target publication also rebinds and recovers cleanly.
+  const fourthRealm = documentFixture("loaded");
+  const originalReplaceChildren = target.replaceChildren;
+  let adoptOnPublish = true;
+  target.replaceChildren = function (...children) {
+    originalReplaceChildren.apply(this, children);
+    if (adoptOnPublish) {
+      adoptOnPublish = false;
+      target.ownerDocument = fourthRealm.document;
+    }
+  };
+  mounted.update("adopted-on-publish", {});
+  assert.equal(mounted.status, "pending");
+  assert.equal(thirdRealm.observers[0].disconnected, true);
+  fourthRealm.flush();
+  assert.equal(mounted.status, "ready");
+  assert.equal(target.children[0].ownerDocument, fourthRealm.document);
+  assert.match(target.children[0].outerHTML, /adopted-on-publish/);
+
+  mounted.destroy();
+});

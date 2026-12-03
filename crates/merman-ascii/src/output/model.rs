@@ -28,7 +28,25 @@ pub(crate) fn prepare_model<'a>(
             // Admit the authored graph before deriving topology maps and copied ids. The
             // later full preflight also accounts for the derived view, but cannot protect
             // this allocation boundary retroactively.
-            let authored = ModelComplexity::from_serializable(model);
+            for node in model.classes.values() {
+                resources.checkpoint()?;
+                if let Some(callback) = &node.callback {
+                    const CALLBACK_VALUE_DEPTH: usize = 4;
+                    resources.check_nesting_depth(CALLBACK_VALUE_DEPTH - 1)?;
+                    for value in callback.values() {
+                        let complexity = merman_model::resources::try_json_value_complexity(
+                            value,
+                            CALLBACK_VALUE_DEPTH,
+                            |progress| resources.check_nesting_depth(progress.container_depth),
+                        )?;
+                        resources.check_nesting_depth(complexity.container_depth)?;
+                    }
+                }
+            }
+            let authored =
+                ModelComplexity::try_from_serializable_with_checkpoint(model, |progress| {
+                    resources.check_nesting_depth(progress.nesting_depth)
+                })?;
             resources.check_nesting_depth(authored.nesting_depth)?;
             resources.check(
                 crate::resource::AsciiResourceLimitId::MaxOutputBytes,
@@ -229,4 +247,71 @@ pub(super) fn complexity(
         AsciiDiagram::Zenuml(model) => return super::zenuml::complexity(model, resources),
         _ => ModelComplexity::default(),
     })
+}
+
+#[cfg(all(test, feature = "diagram-class"))]
+mod tests {
+    use super::*;
+    use crate::{AsciiError, AsciiResourcePolicy};
+    use merman_model::{CancelReason, OperationControl, OperationPhase};
+    use std::fmt::Write as _;
+
+    #[test]
+    fn class_complexity_scan_checkpoints_before_the_authored_byte_check() {
+        let mut source = String::from("classDiagram\n");
+        for index in 0..128 {
+            writeln!(source, "class Node{index}").unwrap();
+        }
+        let parsed = merman_core::SemanticParser::new()
+            .parse_diagram_sync(&source)
+            .unwrap();
+        let config = AsciiSourceContext::from(&parsed.metadata);
+        let policy = AsciiResourcePolicy::default()
+            .with_limit(AsciiResourceLimitId::MaxOutputBytes, 1)
+            .unwrap();
+        let control = OperationControl::new();
+        let execution = AsciiExecution::new(&control, &policy);
+        assert!(matches!(prepare_model(&parsed.model, config, execution),
+            Err(AsciiError::ResourceLimitExceeded(details)) if details.limit == AsciiResourceLimitId::MaxOutputBytes));
+
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(128 + 3);
+        let execution = AsciiExecution::new(&control, &policy);
+        assert!(matches!(prepare_model(&parsed.model, config, execution),
+            Err(AsciiError::Cancelled(cancelled))
+            if cancelled.phase == OperationPhase::Semantic && cancelled.reason == CancelReason::Requested));
+    }
+
+    #[test]
+    fn class_callback_depth_is_checked_before_the_full_tree_is_traversed() {
+        use serde_json::{Map, Value};
+
+        let mut parsed = merman_core::SemanticParser::new()
+            .parse_diagram_sync("classDiagram\nclass Node\n")
+            .unwrap();
+        let SemanticDiagramModel::Class(model) = &mut parsed.model else {
+            unreachable!();
+        };
+        let mut nested = Value::Null;
+        for _ in 0..512 {
+            nested = Value::Array(vec![nested]);
+        }
+        let mut callback = Map::new();
+        callback.insert("nested".into(), nested);
+        model.classes.get_mut("Node").unwrap().callback = Some(callback);
+
+        let policy = AsciiResourcePolicy::default()
+            .with_limit(AsciiResourceLimitId::MaxNestingDepth, 8)
+            .unwrap();
+        let control = OperationControl::new();
+        let error = prepare_model(
+            &parsed.model,
+            AsciiSourceContext::from(&parsed.metadata),
+            AsciiExecution::new(&control, &policy),
+        )
+        .unwrap_err();
+        assert!(matches!(error, AsciiError::ResourceLimitExceeded(details)
+            if details.limit == AsciiResourceLimitId::MaxNestingDepth
+                && details.max == 8 && (9..72).contains(&details.actual)));
+    }
 }

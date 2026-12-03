@@ -4041,3 +4041,275 @@ fn ordinary_mode(path: impl AsRef<Path>) -> u32 {
         .mode()
         & 0o777
 }
+
+#[test]
+fn copy_content_pinned_and_reader_matches_content_retry_interrupted_reads() {
+    struct InterruptedReader<'a> {
+        data: &'a [u8],
+        offset: usize,
+        chunk_size: usize,
+        next_interrupted: bool,
+        interrupt_count: usize,
+    }
+
+    impl<'a> InterruptedReader<'a> {
+        fn new(data: &'a [u8], chunk_size: usize) -> Self {
+            Self {
+                data,
+                offset: 0,
+                chunk_size,
+                next_interrupted: true,
+                interrupt_count: 0,
+            }
+        }
+    }
+
+    impl Read for InterruptedReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.next_interrupted {
+                self.next_interrupted = false;
+                self.interrupt_count += 1;
+                return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+            }
+            self.next_interrupted = true;
+            let remaining = &self.data[self.offset..];
+            if remaining.is_empty() {
+                return Ok(0);
+            }
+            let count = remaining.len().min(self.chunk_size).min(buf.len());
+            buf[..count].copy_from_slice(&remaining[..count]);
+            self.offset += count;
+            Ok(count)
+        }
+    }
+
+    let payload = b"interrupt-resilient transaction payload";
+    let sha256: [u8; 32] = Sha256::digest(payload).into();
+    let expected = TargetContentGeneration {
+        length: payload.len() as u64,
+        sha256,
+    };
+
+    let mut source = InterruptedReader::new(payload, 7);
+    let mut destination = Vec::new();
+    copy_content_pinned(
+        &mut source,
+        &mut destination,
+        expected,
+        Path::new(".merman.transaction"),
+        Path::new("source.svg"),
+        Path::new("backup.svg"),
+        &mut || Ok::<(), TransactionError>(()),
+    )
+    .expect("copy_content_pinned must retry EINTR on both data reads and EOF probe");
+    assert_eq!(destination, payload);
+    assert!(
+        source.interrupt_count >= 2,
+        "expected EINTR retries on body reads and EOF probe, got {}",
+        source.interrupt_count
+    );
+
+    let mut longer = payload.to_vec();
+    longer.push(b'!');
+    let mut longer_source = InterruptedReader::new(&longer, 11);
+    let mut longer_dest = Vec::new();
+    let err = copy_content_pinned(
+        &mut longer_source,
+        &mut longer_dest,
+        expected,
+        Path::new(".merman.transaction"),
+        Path::new("source.svg"),
+        Path::new("backup.svg"),
+        &mut || Ok::<(), TransactionError>(()),
+    )
+    .expect_err("extra byte after interrupted EOF probe must still fail");
+    assert!(
+        matches!(err, TransactionError::InvalidState { ref reason, .. }
+            if reason.contains("longer than its approved generation")),
+        "expected length-mismatch InvalidState, got {err:?}"
+    );
+
+    let mut matching_reader = InterruptedReader::new(payload, 9);
+    let matched = reader_matches_content_pinned(
+        &mut matching_reader,
+        expected,
+        Path::new("target.svg"),
+        &mut || Ok::<(), TransactionError>(()),
+    )
+    .expect("reader_matches_content_pinned must retry EINTR");
+    assert!(matched);
+    assert!(
+        matching_reader.interrupt_count >= 2,
+        "expected EINTR retries on body reads and EOF probe, got {}",
+        matching_reader.interrupt_count
+    );
+
+    let mut longer_reader = InterruptedReader::new(&longer, 9);
+    let matched = reader_matches_content_pinned(
+        &mut longer_reader,
+        expected,
+        Path::new("target.svg"),
+        &mut || Ok::<(), TransactionError>(()),
+    )
+    .expect("reader_matches_content_pinned must retry EINTR before extra-byte check");
+    assert!(!matched);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_verify_target_ancestors_enforces_same_volume_and_rejects_mismatch() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let nested = root.join("nested").join("sub");
+    std::fs::create_dir_all(&nested).unwrap();
+
+    let artifact = relative(root, Path::new("nested").join("sub").join("diagram.svg"));
+    let manifest = relative(root, ".merman-manifest.json");
+    let plan = test_plan([
+        TransactionEntryPlan::write(TransactionRole::Artifact, artifact.clone()),
+        TransactionEntryPlan::write(TransactionRole::Manifest, manifest.clone()),
+    ])
+    .unwrap();
+
+    // Same-volume nested ancestors succeed end-to-end.
+    let mut staging = LockedRecoveredRoot::acquire(root)
+        .unwrap()
+        .begin(plan.clone())
+        .unwrap();
+    staging.stage_bytes(&artifact, b"nested-v1").unwrap();
+    staging.stage_bytes(&manifest, b"manifest-v1").unwrap();
+    staging.ready().unwrap().commit().unwrap();
+    assert_eq!(read(nested.join("diagram.svg")), b"nested-v1");
+
+    // Simulate a cross-volume nested ancestor by shifting the pinned root volume identity.
+    let mut staging = LockedRecoveredRoot::acquire(root)
+        .unwrap()
+        .begin(plan)
+        .unwrap();
+    let target_path = staging.working.target_path(0).unwrap();
+    staging
+        .working
+        .verify_target_ancestors(&target_path)
+        .expect("same-volume ancestor should pass");
+
+    let original_fs = staging.working.context.root_filesystem;
+    staging.working.context.root_filesystem = original_fs.distinct_for_test();
+
+    let err = staging
+        .working
+        .verify_target_ancestors(&target_path)
+        .expect_err("cross-volume target ancestor must be rejected on Windows");
+    assert!(
+        matches!(err, TransactionError::InvalidState { ref reason, .. }
+            if reason.contains("crosses a nested filesystem")),
+        "expected cross-volume InvalidState for target ancestor, got {err:?}"
+    );
+
+    let tx_metadata = std::fs::symlink_metadata(&staging.working.transaction_dir).unwrap();
+    let err = staging
+        .working
+        .context
+        .verify_transaction_filesystem(&staging.working.transaction_dir, &tx_metadata)
+        .expect_err("cross-volume transaction directory must be rejected on Windows");
+    assert!(
+        matches!(err, TransactionError::InvalidState { ref reason, .. }
+            if reason.contains("crosses a nested filesystem")),
+        "expected cross-volume InvalidState for transaction dir, got {err:?}"
+    );
+
+    staging.working.context.root_filesystem = original_fs;
+    drop(staging.abort().unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_lock_and_journal_reject_fifos_without_blocking() {
+    fn make_fifo(path: &Path) {
+        let status = std::process::Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .expect("invoke mkfifo");
+        assert!(status.success(), "mkfifo failed with {status}");
+    }
+
+    // 1. FIFO at .merman.lock
+    {
+        let temp = tempfile::tempdir().unwrap();
+        make_fifo(&temp.path().join(LOCK_FILE_NAME));
+        let err = LockedRecoveredRoot::acquire(temp.path())
+            .expect_err("FIFO lock file must be rejected without blocking");
+        assert!(
+            matches!(err, TransactionError::InvalidState { .. }),
+            "expected InvalidState for FIFO lock, got {err:?}"
+        );
+    }
+
+    // 2. FIFO at .merman.transaction/state-a.json
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let tx = make_private_transaction_dir(temp.path());
+        make_fifo(&tx.join(STATE_A_NAME));
+        let err = LockedRecoveredRoot::acquire(temp.path())
+            .expect_err("FIFO state-a.json must be rejected without blocking");
+        assert!(
+            matches!(err, TransactionError::InvalidState { .. }),
+            "expected InvalidState for FIFO state-a.json, got {err:?}"
+        );
+    }
+
+    // 3. FIFO at .merman.transaction/state-pending.json
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let tx = make_private_transaction_dir(temp.path());
+        make_fifo(&tx.join(STATE_PENDING_NAME));
+        let err = LockedRecoveredRoot::acquire(temp.path())
+            .expect_err("FIFO state-pending.json must be rejected without blocking");
+        assert!(
+            matches!(err, TransactionError::InvalidState { .. }),
+            "expected InvalidState for FIFO state-pending.json, got {err:?}"
+        );
+    }
+
+    // 4. Empty transaction directory removed safely via remove_directory_within_root
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let tx = make_private_transaction_dir(temp.path());
+        drop(LockedRecoveredRoot::acquire(temp.path()).unwrap());
+        assert!(!tx.exists(), "empty transaction dir should be removed");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_open_relative_parent_rejects_symlink_and_non_directory_ancestors_as_invalid_state() {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let outside = tempfile::tempdir().unwrap();
+    let locked = LockedRecoveredRoot::acquire(root).unwrap();
+
+    // Symlink intermediate directory -> InvalidState
+    symlink(outside.path(), locked.context.root.join("sym-dir")).unwrap();
+    let sym_child = locked.context.root.join("sym-dir").join("leaf.svg");
+    let err = locked
+        .context
+        .open_relative_parent(&sym_child)
+        .expect_err("symlinked intermediate ancestor must be rejected");
+    assert!(
+        matches!(err, TransactionError::InvalidState { .. }),
+        "expected InvalidState for symlink ancestor, got {err:?}"
+    );
+
+    // Regular file as intermediate component -> InvalidState (ENOTDIR)
+    std::fs::write(locked.context.root.join("not-a-dir"), b"file").unwrap();
+    let file_child = locked.context.root.join("not-a-dir").join("leaf.svg");
+    let err = locked
+        .context
+        .open_relative_parent(&file_child)
+        .expect_err("non-directory intermediate ancestor must be rejected");
+    assert!(
+        matches!(err, TransactionError::InvalidState { .. }),
+        "expected InvalidState for non-directory ancestor, got {err:?}"
+    );
+}

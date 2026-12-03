@@ -173,6 +173,7 @@ export class PreviewSession {
     }
     this.locked = locked;
     if (locked) {
+      this.preferredEditorUri = undefined;
       this.lockCurrentSnapshotSource();
     } else if (this.lockedSourceSelection && sameSelection(this.selectedSource, this.lockedSourceSelection)) {
       this.selectedSource = undefined;

@@ -1,8 +1,12 @@
 use super::cross_count::cross_count_ix_controlled;
+use super::init_order::try_init_order;
 use super::workspace::OrderWorkspace;
-use super::{EMPTY_LAYER_SLOT, OrderEdgeWeight, OrderNodeLabel, Relationship, init_order};
+use super::{EMPTY_LAYER_SLOT, OrderEdgeWeight, OrderNodeLabel, Relationship};
 use crate::graphlib::Graph;
-use crate::work::{checked_add, checked_mul, checked_n_log_n};
+use crate::work::{
+    MAX_LAYER_COUNT, checked_add, checked_layer_count, checked_mul, checked_n_log_n,
+    try_vec_with_capacity,
+};
 use crate::{NoopWorkControl, WorkControl, WorkError};
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -17,8 +21,10 @@ where
     G: Default,
 {
     let mut work_control = NoopWorkControl;
-    order_controlled(g, opts, &mut work_control)
-        .expect("the checked no-op Dugong work control cannot reject ordering work");
+    match order_controlled(g, opts, &mut work_control) {
+        Ok(()) | Err(WorkError::AllocationLimit) => (),
+        Err(error) => panic!("ordering work failed: {error}"),
+    }
 }
 
 pub(crate) fn order_controlled<N, E, G>(
@@ -66,6 +72,7 @@ where
     work_control.charge(checked_mul(g.node_order_slot_count(), 2)?)?;
     let setup_plan = order_setup_plan(g)?;
     work_control.charge(setup_plan.work_units)?;
+    let rank_slots = checked_layer_count(setup_plan.rank_slots as i64)?;
     if setup_plan.prepare_adjacency_cache {
         // Adjacency queries rebuild through interior mutability. Force that rebuild only after its
         // complete slot-backed work has been admitted, so later cardinality queries stay O(1).
@@ -73,7 +80,7 @@ where
     }
     work_control.charge(checked_mul(setup_plan.node_slots, 3)?)?;
     let mut max_rank: i32 = i32::MIN;
-    let mut nodes_by_rank: Vec<Vec<usize>> = Vec::new();
+    let mut nodes_by_rank: Vec<Vec<usize>> = try_vec_with_capacity(rank_slots)?;
     let mut sweep_nodes = vec![false; setup_plan.node_slots];
 
     g.for_each_node_ix(|v_ix, _id, node| {
@@ -95,7 +102,7 @@ where
             push_rank(rank);
         }
         if let (Some(min_rank), Some(max_rank_node)) = (node.min_rank(), node.max_rank()) {
-            for r in min_rank..=max_rank_node {
+            for r in min_rank.max(0)..=max_rank_node {
                 if node.rank() == Some(r) {
                     continue;
                 }
@@ -109,7 +116,7 @@ where
     if max_rank == i32::MIN {
         return Ok(capture_layering.then(IndexedLayerMatrix::default));
     }
-    let layering = init_order(g);
+    let layering = try_init_order(g)?;
     assign_order(g, &layering);
     let mut initial_layering_nodes = vec![false; setup_plan.node_slots];
     for id in layering.iter().flatten() {
@@ -249,6 +256,7 @@ where
 struct OrderSetupPlan {
     work_units: usize,
     node_slots: usize,
+    rank_slots: usize,
     prepare_adjacency_cache: bool,
 }
 
@@ -312,11 +320,21 @@ where
         };
         work = span.and_then(|span| checked_add(current, span));
     });
-    let work = checked_add(work?, checked_mul(rank_slots, 4)?)?;
-    let work_units = checked_add(work, checked_n_log_n(simple_nodes?)?)?;
+    let simple_work = checked_n_log_n(simple_nodes?)?;
+    let work_units = if rank_slots > MAX_LAYER_COUNT {
+        // Avoid premature 32-bit `usize` overflow before `work_control.charge` and
+        // `checked_layer_count` can report `Interrupted` or `AllocationLimit`.
+        work?
+            .saturating_add(rank_slots.saturating_mul(4))
+            .saturating_add(simple_work)
+    } else {
+        let work = checked_add(work?, checked_mul(rank_slots, 4)?)?;
+        checked_add(work, simple_work)?
+    };
     Ok(OrderSetupPlan {
         work_units,
         node_slots,
+        rank_slots,
         prepare_adjacency_cache,
     })
 }
@@ -478,16 +496,16 @@ where
     E: Default + 'static,
     G: Default,
 {
-    let rank_slots = usize::try_from((i64::from(max_rank) + 1).max(0))
-        .map_err(|_| WorkError::ArithmeticOverflow)?;
+    let rank_slots = checked_layer_count((i64::from(max_rank) + 1).max(0))?;
     let planning_work = checked_add(
         checked_mul(rank_slots, 2)?,
         checked_add(g.node_count(), g.node_order_slot_count())?,
     )?;
     work_control.charge(planning_work)?;
 
-    let mut layer_slots = vec![0usize; rank_slots];
-    let mut entries = Vec::with_capacity(g.node_count());
+    let mut layer_slots = try_vec_with_capacity(rank_slots)?;
+    layer_slots.resize(rank_slots, 0usize);
+    let mut entries = try_vec_with_capacity(g.node_count())?;
     let mut error = None;
     let mut has_unique_rank_orders = true;
     g.for_each_node_ix(|v_ix, _id, node| {
@@ -530,9 +548,11 @@ where
         checked_add(total_slots, entries.len())?,
     )?)?;
 
-    let mut layers = Vec::with_capacity(rank_slots);
+    let mut layers = try_vec_with_capacity(rank_slots)?;
     for slots in layer_slots {
-        layers.push(vec![EMPTY_LAYER_SLOT; slots]);
+        let mut layer = try_vec_with_capacity(slots)?;
+        layer.resize(slots, EMPTY_LAYER_SLOT);
+        layers.push(layer);
     }
     let mut occupied_entries = 0usize;
     for (rank, order, v_ix) in entries {
@@ -1141,6 +1161,15 @@ mod tests {
             order_controlled(&mut graph, OrderOptions::default(), &mut work_control),
             Err(WorkError::Interrupted)
         );
+        assert_eq!(graph.node("n").and_then(|node| node.order), None);
+        assert!(matches!(
+            order_controlled(&mut graph, OrderOptions::default(), &mut NoopWorkControl),
+            Err(WorkError::AllocationLimit)
+        ));
+        assert!(matches!(
+            build_current_layer_matrix_ix_controlled(&graph, &mut NoopWorkControl),
+            Err(WorkError::AllocationLimit)
+        ));
         assert_eq!(graph.node("n").and_then(|node| node.order), None);
     }
 

@@ -95,6 +95,19 @@ pub(super) fn rank_levels(
             leaf_groups: Vec::new(),
             reversed_edge_indices: Vec::new(),
         }
+    } else if graph.groups.is_empty() && graph.edges.is_empty() {
+        // Dagre's synthetic root gives every leaf the same rank when the flat graph has no
+        // edges. Side constraints are applied to the projected ranks below in either case.
+        checkpoint_layout(execution, 0)?;
+        resources.charge_layout_work(graph.nodes.len())?;
+        let mut nodes = Vec::new();
+        try_reserve_vec(&mut nodes, graph.nodes.len())?;
+        nodes.resize(graph.nodes.len(), 0);
+        DagreRankLevels {
+            nodes,
+            leaf_groups: Vec::new(),
+            reversed_edge_indices: Vec::new(),
+        }
     } else {
         dagre_rank_levels(graph, topology, direction, resources, execution)?
     };
@@ -1395,6 +1408,31 @@ mod tests {
         )
         .unwrap();
         assert!(levels.leaf_groups[0].unwrap() < levels.nodes[0]);
+    }
+
+    #[test]
+    fn edgeless_flat_ranks_match_dagre_projection() {
+        let mut graph = AsciiGraph::new(GraphDirection::TopDown);
+        for id in ["12", "2", "a", "Z"] {
+            graph.add_node(id, id);
+        }
+        let mut resources = unbounded_resources();
+        let policy = resources.policy();
+        let execution = AsciiExecution::for_test(&policy);
+        let baseline =
+            dagre_rank_levels(&graph, None, graph.direction, &mut resources, execution).unwrap();
+        let actual = rank_levels(
+            &graph,
+            None,
+            graph.direction,
+            None,
+            &mut resources,
+            execution,
+        )
+        .unwrap();
+        assert_eq!(actual.nodes, baseline.nodes);
+        assert_eq!(actual.leaf_groups, baseline.leaf_groups);
+        assert_eq!(actual.reversed_edge_indices, baseline.reversed_edge_indices);
     }
 
     #[test]
