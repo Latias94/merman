@@ -334,6 +334,61 @@ fn edge_geometry_json_is_a_descriptor_owned_operation() {
     assert!(!operation.requires_uri());
 }
 
+#[test]
+fn draw_list_json_exposes_the_compact_render_resource_scope() {
+    let operation = BindingOperationKind::from_id("draw-list-json").unwrap();
+    assert_eq!(operation.availability_capability_id(), Some("draw-list"));
+    assert_eq!(
+        operation.key().spec().output,
+        Some(crate::OutputKey::DrawListJson)
+    );
+    assert_eq!(operation.media_type(), "application/json");
+    assert!(!operation.requires_uri());
+    let scope = operation.resource_scope();
+    for limit in [
+        "max_source_bytes",
+        "max_model_items",
+        "max_layout_work_units",
+        "max_prepared_text_retained_bytes",
+        "max_layout_json_bytes",
+        "max_svg_elements",
+    ] {
+        assert!(scope.accepts(limit), "{limit}");
+    }
+    for limit in [
+        "max_geometry_json_bytes",
+        "max_svg_bytes",
+        "svg_backend_tree_depth",
+    ] {
+        assert!(!scope.accepts(limit), "{limit}");
+    }
+}
+
+#[cfg(not(feature = "draw-list"))]
+#[test]
+fn draw_list_json_reports_the_missing_capability() {
+    let source = b"flowchart LR\nA --> B";
+    let error = crate::draw_list_json(source, b"").unwrap_err();
+    assert_eq!(error.status(), BindingStatus::UnsupportedOperation);
+    assert_eq!(error.kind(), crate::BindingErrorKind::MissingCapability);
+    assert_eq!(error.capability_id(), Some("draw-list"));
+    #[cfg(all(feature = "svg", feature = "diagram-flowchart"))]
+    {
+        let prepared = crate::BindingEngine::new(b"")
+            .unwrap()
+            .prepare_source(source, crate::OperationControl::new())
+            .unwrap();
+        let error = prepared
+            .draw_list_json(
+                b"",
+                crate::OperationControl::new(),
+                &crate::BindingEngineServices::new(),
+            )
+            .unwrap_err();
+        assert_eq!(error.capability_id(), Some("draw-list"));
+    }
+}
+
 #[cfg(feature = "svg")]
 #[test]
 fn layout_json_admits_only_its_own_output_budget() {
@@ -1033,6 +1088,9 @@ fn every_compiled_operation_shares_one_shot_and_reusable_result_contracts() {
 
     for operation in BindingOperationKind::all().filter(|operation| operation.is_compiled()) {
         let input = match operation.input_kind() {
+            "mermaid-source" if operation.key() == OperationKey::DrawListJson => {
+                include_bytes!("../../../../fixtures/bindings/draw-list-flowchart.mmd").as_slice()
+            }
             "mermaid-source" => b"flowchart TD\nA --> B".as_slice(),
             "theme-resolve-request-json" => {
                 br#"{"document":{"schema_version":2,"extends":"studio"},"appearance":"dark"}"#

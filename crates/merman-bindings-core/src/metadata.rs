@@ -501,7 +501,7 @@ fn runtime_output_contract(
     output: &capability_descriptor::OutputDescriptor,
 ) -> RuntimeOutputContract {
     match output.id {
-        "ascii" | "svg" => RuntimeOutputContract {
+        "ascii" | "draw-list-json" | "svg" => RuntimeOutputContract {
             id: output.id,
             media_type: output.media_type,
             system_fonts: None,
@@ -990,6 +990,18 @@ mod tests {
         assert_eq!(capabilities.has_output("jpeg"), cfg!(feature = "jpeg"));
         assert_eq!(capabilities.has_output("pdf"), cfg!(feature = "pdf"));
         assert_eq!(capabilities.has_output("ascii"), cfg!(feature = "ascii"));
+        assert_eq!(
+            capabilities.has_capability("draw-list"),
+            cfg!(feature = "draw-list")
+        );
+        assert_eq!(
+            capabilities.has_output("draw-list-json"),
+            cfg!(feature = "draw-list")
+        );
+        assert_eq!(
+            capabilities.has_operation("draw-list-json"),
+            cfg!(feature = "draw-list")
+        );
         assert!(capabilities.has_operation("semantic-json"));
         assert_eq!(
             capabilities.has_operation("layout-json"),
@@ -1099,7 +1111,7 @@ mod tests {
         );
         for output in &catalog.output_contracts {
             match output.id {
-                "ascii" | "svg" => {
+                "ascii" | "draw-list-json" | "svg" => {
                     assert!(output.system_fonts.is_none());
                     assert!(output.embedded_images.is_none());
                 }
@@ -1248,6 +1260,7 @@ mod tests {
         #[cfg(feature = "svg")]
         {
             let expected_operation_ids = [
+                "draw-list-json",
                 "edge-geometry-json",
                 "jpeg",
                 "layout-json",
@@ -1410,7 +1423,10 @@ mod tests {
     fn every_descriptor_output_has_an_explicit_runtime_contract_owner() {
         for output in capability_descriptor::OUTPUTS {
             assert!(
-                matches!(output.id, "ascii" | "jpeg" | "pdf" | "png" | "svg"),
+                matches!(
+                    output.id,
+                    "ascii" | "draw-list-json" | "jpeg" | "pdf" | "png" | "svg"
+                ),
                 "descriptor output `{}` needs an explicit runtime output-contract owner",
                 output.id
             );

@@ -105,6 +105,7 @@ bundled-fonts = ["native-fonts", "dep:merman-export", "merman-export/bundled-fon
 analysis = ["merman-bindings-core/analysis"]
 ascii = ["merman-bindings-core/ascii"]
 svg = ["merman-bindings-core/svg"]
+draw-list = ["svg", "merman-bindings-core/draw-list"]
 png = ["svg", "merman-bindings-core/png"]
 system-fonts = ["native-fonts", "merman-bindings-core/system-fonts"]
 jpeg = ["svg", "merman-bindings-core/jpeg"]

@@ -86,6 +86,7 @@ internal object MermanBindingOperationId {
     internal const val ASCII: String = "ascii"
     internal const val DOCUMENT_ANALYSIS_FACTS_JSON: String = "document-analysis-facts-json"
     internal const val DOCUMENT_ANALYSIS_JSON: String = "document-analysis-json"
+    internal const val DRAW_LIST_JSON: String = "draw-list-json"
     internal const val EDGE_GEOMETRY_JSON: String = "edge-geometry-json"
     internal const val EXPORT_THEME_PRESET: String = "export-theme-preset"
     internal const val JPEG: String = "jpeg"
@@ -111,6 +112,7 @@ internal object MermanBindingMetadataId {
 internal val MERMAN_BINDING_CAPABILITY_SPECS: Map<String, MermanBindingCapabilitySpec> = listOf(
     MermanBindingCapabilitySpec("analysis", listOf()),
     MermanBindingCapabilitySpec("ascii", listOf()),
+    MermanBindingCapabilitySpec("draw-list", listOf("svg")),
     MermanBindingCapabilitySpec("editor", listOf()),
     MermanBindingCapabilitySpec("fixes", listOf("analysis")),
     MermanBindingCapabilitySpec("icons", listOf()),
@@ -155,6 +157,7 @@ internal val MERMAN_REQUIRED_PAYLOAD_SCHEMA_VERSIONS: Map<String, Int> = mapOf(
 internal val MERMAN_BINDING_OPTION_GROUP_SPECS: Map<String, MermanBindingOptionGroupSpec> = listOf(
     MermanBindingOptionGroupSpec("ascii", false, setOf("ascii"), false),
     MermanBindingOptionGroupSpec("background", false, setOf(), true),
+    MermanBindingOptionGroupSpec("draw_list", false, setOf("draw-list"), false),
     MermanBindingOptionGroupSpec("environment", false, setOf(), true),
     MermanBindingOptionGroupSpec("export_matte", false, setOf("jpeg", "pdf", "png"), false),
     MermanBindingOptionGroupSpec("fixed_local_offset_minutes", true, setOf(), false),
@@ -197,6 +200,7 @@ internal val MERMAN_BINDING_OPERATION_EXPECTATIONS: List<MermanBindingOperationE
     MermanBindingOperationExpectation("ascii", "stable", "ascii", "text/plain; charset=utf-8", 1, false, "ascii", setOf()),
     MermanBindingOperationExpectation("document-analysis-facts-json", "stable", null, "application/json", 1, true, "analysis", setOf()),
     MermanBindingOperationExpectation("document-analysis-json", "stable", null, "application/json", 1, true, "analysis", setOf()),
+    MermanBindingOperationExpectation("draw-list-json", "stable", "draw-list-json", "application/json", 1, false, "draw-list", setOf("svg")),
     MermanBindingOperationExpectation("edge-geometry-json", "stable", null, "application/json", 1, false, "svg", setOf()),
     MermanBindingOperationExpectation("export-theme-preset", "stable", null, "application/json", 1, false, "svg", setOf()),
     MermanBindingOperationExpectation("jpeg", "stable", "jpeg", "image/jpeg", 1, false, "jpeg", setOf("svg")),
@@ -211,16 +215,17 @@ internal val MERMAN_BINDING_OPERATION_EXPECTATIONS: List<MermanBindingOperationE
 )
 
 internal val MERMAN_ANDROID_ARTIFACT_EXPECTATION = MermanBindingArtifactExpectation(
-    capabilityIds = listOf("analysis", "ascii", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"),
-    outputIds = listOf("ascii", "svg"),
+    capabilityIds = listOf("analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"),
+    outputIds = listOf("ascii", "draw-list-json", "svg"),
     systemAdapterIds = listOf(),
-    operationIds = listOf("analysis-facts-json", "analysis-json", "ascii", "document-analysis-facts-json", "document-analysis-json", "edge-geometry-json", "export-theme-preset", "layout-json", "resolve-theme", "semantic-json", "svg", "svg-plan-json", "validation-json"),
+    operationIds = listOf("analysis-facts-json", "analysis-json", "ascii", "document-analysis-facts-json", "document-analysis-json", "draw-list-json", "edge-geometry-json", "export-theme-preset", "layout-json", "resolve-theme", "semantic-json", "svg", "svg-plan-json", "validation-json"),
     metadataIds = listOf("ascii-capabilities", "diagram-family-capabilities", "lint-rule-catalog", "supported-diagrams", "supported-themes", "theme-catalog"),
     textMeasurementProviderIds = listOf("deterministic", "host-callback"),
 )
 
 internal val MERMAN_ANDROID_OUTPUT_CONTRACT_JSON_BY_ID: Map<String, String> = mapOf(
     "ascii" to "{\"id\":\"ascii\",\"media_type\":\"text/plain; charset=utf-8\",\"system_fonts\":null,\"embedded_images\":null}",
+    "draw-list-json" to "{\"id\":\"draw-list-json\",\"media_type\":\"application/json\",\"system_fonts\":null,\"embedded_images\":null}",
     "svg" to "{\"id\":\"svg\",\"media_type\":\"image/svg+xml\",\"system_fonts\":null,\"embedded_images\":null}",
 )
 

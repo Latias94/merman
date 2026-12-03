@@ -173,7 +173,8 @@ __attribute__((visibility("default")))
 #endif
 int merman_c_consumer_smoke(
     MermanGetNativeApiFn get_native_api,
-    int require_complete_artifact
+    int require_complete_artifact,
+    int require_draw_list
 ) {
     static const uint8_t source[] = "flowchart TD\nA --> B";
     static const uint8_t icon_source[] =
@@ -382,6 +383,29 @@ int merman_c_consumer_smoke(
     request.source = borrowed_slice(source, sizeof(source) - 1);
     request.uri = borrowed_slice(NULL, 0);
     request.options_json = borrowed_slice(NULL, 0);
+
+    if (require_draw_list) {
+        static const uint8_t draw_source[] =
+            "---\nconfig:\n  look: classic\n  theme: default\n---\n"
+            "sequenceDiagram\nAlpha->>Beta: Ready";
+        static const uint8_t draw_options[] = "{\"draw_list\":{\"expand_markers\":true}}";
+        request.operation = MERMAN_NATIVE_OPERATION_DRAW_LIST_JSON;
+        request.source = borrowed_slice(draw_source, sizeof(draw_source) - 1);
+        request.options_json = borrowed_slice(draw_options, sizeof(draw_options) - 1);
+        result = empty_result();
+        status = api.execute_collect(engine, &request, &result);
+        if (status != MERMAN_NATIVE_STATUS_OK || result.status != status ||
+            result.operation != request.operation ||
+            !bytes_contain(result.data.data, result.data.len, "\"schemaVersion\":1") ||
+            !bytes_contain(result.data.data, result.data.len, "\"markers\":[]")) {
+            api.result_free(&result);
+            api.engine_try_close(engine);
+            return 37;
+        }
+        api.result_free(&result);
+        request.source = borrowed_slice(source, sizeof(source) - 1);
+        request.options_json = borrowed_slice(NULL, 0);
+    }
 
     if (require_complete_artifact) {
         static const uint8_t resolve[] =

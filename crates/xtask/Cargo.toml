@@ -14,6 +14,7 @@ contracts = []
 render-parity = [
     "dep:merman-render",
     "merman/svg",
+    "merman-bindings-core/draw-list",
     "merman-bindings-core/export-resource-metadata",
     "merman-bindings-core/layout-cytoscape",
     "merman-bindings-core/layout-dagre",

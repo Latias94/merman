@@ -3,10 +3,10 @@
 use std::sync::{LazyLock, OnceLock};
 
 use merman_bindings_core::{
-    ArtifactContractSpec, BindingError, BindingPayloadSchemaKey, BindingTransportKey,
-    CAPABILITY_DESCRIPTOR_DIGEST, CapabilityKey, ConstructorServiceKey, NODE_TRANSPORT_API_VERSION,
-    OperationKey, RUNTIME_CATALOG_SCHEMA_VERSION, RuntimePolicyExposure, TargetKey,
-    ValidatedArtifactContract,
+    ArtifactContractSpec, BindingError, BindingOptionGroupKey, BindingPayloadSchemaKey,
+    BindingTransportKey, CAPABILITY_DESCRIPTOR_DIGEST, CapabilityKey, ConstructorServiceKey,
+    NODE_TRANSPORT_API_VERSION, OperationKey, OutputKey, RUNTIME_CATALOG_SCHEMA_VERSION,
+    RuntimePolicyExposure, TargetKey, ValidatedArtifactContract,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,6 +24,8 @@ const NODE_TARGET: TargetKey = if cfg!(target_arch = "wasm32") {
     TargetKey::Native
 };
 const NODE_OPERATIONS: &[OperationKey] = &[
+    #[cfg(feature = "draw-list")]
+    OperationKey::DrawListJson,
     #[cfg(feature = "svg")]
     OperationKey::ExportThemePreset,
     #[cfg(feature = "svg")]
@@ -67,6 +69,24 @@ static ARTIFACT_CONTRACT: ValidatedArtifactContract =
 static NODE_WIRE_CONTRACT: LazyLock<NodeWireContract> = LazyLock::new(|| {
     let mut contract = serde_json::from_str::<NodeWireContract>(NODE_WIRE_CONTRACT_JSON)
         .expect("the embedded Node wire contract must be valid JSON");
+    if !cfg!(feature = "draw-list") {
+        let artifact = &mut contract.artifact;
+        artifact
+            .capability_ids
+            .retain(|id| id != CapabilityKey::DrawList.id());
+        artifact
+            .operation_ids
+            .retain(|id| id != OperationKey::DrawListJson.id());
+        artifact
+            .output_ids
+            .retain(|id| id != OutputKey::DrawListJson.id());
+        artifact
+            .output_contracts
+            .retain(|output| output.id != OutputKey::DrawListJson.id());
+        artifact
+            .option_group_ids
+            .retain(|id| id != BindingOptionGroupKey::DrawList.id());
+    }
     let ids = &mut contract.artifact.capability_ids;
     let canonical_len = ids.len();
     ids.extend(
@@ -604,6 +624,13 @@ mod tests {
         assert_eq!(
             expected.capability_ids.iter().any(|id| id == "math"),
             cfg!(feature = "math")
+        );
+        assert_eq!(
+            expected
+                .operation_ids
+                .iter()
+                .any(|id| id == "draw-list-json"),
+            cfg!(feature = "draw-list")
         );
         assert_eq!(
             expected

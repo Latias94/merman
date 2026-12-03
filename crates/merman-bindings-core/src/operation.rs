@@ -137,6 +137,7 @@ impl BindingOperationKind {
             OperationKey::SvgPlanJson => BindingResourceScope::SvgPlan,
             OperationKey::Ascii => BindingResourceScope::Ascii,
             OperationKey::LayoutJson => BindingResourceScope::Layout,
+            OperationKey::DrawListJson => BindingResourceScope::DrawList,
             OperationKey::EdgeGeometryJson => BindingResourceScope::EdgeGeometry,
             OperationKey::Svg => BindingResourceScope::Svg,
             OperationKey::Png => BindingResourceScope::Png,
@@ -1538,6 +1539,9 @@ impl BindingEngine {
             }
             OperationKey::LayoutJson => self
                 .layout_json_data(source, control.clone())
+                .map(BindingOperationOutput::plain),
+            OperationKey::DrawListJson => self
+                .draw_list_json_data(source, control.clone())
                 .map(BindingOperationOutput::plain),
             OperationKey::EdgeGeometryJson => self
                 .edge_geometry_json_data(source, control.clone())

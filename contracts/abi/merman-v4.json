@@ -183,7 +183,8 @@
     { "id": "svg_plan_json", "c_name": "MERMAN_NATIVE_OPERATION_SVG_PLAN_JSON", "code": 13, "executable": true },
     { "id": "edge_geometry_json", "c_name": "MERMAN_NATIVE_OPERATION_EDGE_GEOMETRY_JSON", "code": 14, "executable": true },
     { "id": "resolve_theme", "c_name": "MERMAN_NATIVE_OPERATION_RESOLVE_THEME", "code": 18, "executable": true },
-    { "id": "export_theme_preset", "c_name": "MERMAN_NATIVE_OPERATION_EXPORT_THEME_PRESET", "code": 19, "executable": true }
+    { "id": "export_theme_preset", "c_name": "MERMAN_NATIVE_OPERATION_EXPORT_THEME_PRESET", "code": 19, "executable": true },
+    { "id": "draw_list_json", "c_name": "MERMAN_NATIVE_OPERATION_DRAW_LIST_JSON", "code": 20, "executable": true }
   ],
   "callbacks": [
     {

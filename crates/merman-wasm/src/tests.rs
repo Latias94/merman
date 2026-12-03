@@ -437,6 +437,55 @@ fn svg_plan_reports_the_owner_capability_payload() {
     assert_eq!(plan["ready"], true);
 }
 
+#[cfg(all(
+    feature = "draw-list",
+    feature = "diagram-flowchart",
+    feature = "layout-dagre"
+))]
+#[test]
+fn wasm_draw_list_exports_match_across_entry_points() {
+    let source = include_str!("../../../fixtures/bindings/draw-list-flowchart.mmd");
+    let options = r#"{"draw_list":{"expand_markers":true}}"#;
+    let catalog = wasm_runtime_catalog();
+    assert!(catalog.capabilities.has_operation("draw-list-json"));
+    assert!(catalog.capabilities.has_output("draw-list-json"));
+    let once = draw_list_json(source, Some(options.to_owned())).unwrap();
+    assert_eq!(
+        WasmRenderSession::new(None)
+            .unwrap()
+            .draw_list_json(source, Some(options.to_owned()))
+            .unwrap(),
+        once
+    );
+    assert_eq!(
+        WasmPreparedSource::new(source, None)
+            .unwrap()
+            .draw_list_json(Some(options.to_owned()))
+            .unwrap(),
+        once
+    );
+    let data: serde_json::Value = serde_json::from_str(&once).unwrap();
+    assert_eq!(data["schemaVersion"], 1);
+    assert_eq!(data["markers"], serde_json::json!([]));
+}
+
+#[cfg(not(feature = "draw-list"))]
+#[test]
+fn wasm_dispatch_reports_missing_draw_list_capability() {
+    assert!(
+        !wasm_runtime_catalog()
+            .capabilities
+            .has_operation("draw-list-json")
+    );
+    let error =
+        execute_wasm_operation("draw-list-json", b"flowchart LR\nA --> B", b"", None).unwrap_err();
+    assert_eq!(
+        error.status(),
+        merman_bindings_core::BindingStatus::UnsupportedOperation
+    );
+    assert_eq!(error.capability_id(), Some("draw-list"));
+}
+
 #[test]
 fn wasm_theme_catalog_and_operations_follow_the_artifact_capabilities() {
     let capabilities = wasm_runtime_catalog().capabilities;

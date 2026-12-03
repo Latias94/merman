@@ -93,6 +93,7 @@ native-runtime = ["merman-bindings-core/native-runtime"]
 analysis = ["merman-bindings-core/analysis"]
 ascii = ["merman-bindings-core/ascii"]
 svg = ["merman-bindings-core/svg"]
+draw-list = ["svg", "merman-bindings-core/draw-list"]
 png = ["svg", "merman-bindings-core/png"]
 system-fonts = ["svg", "merman-bindings-core/system-fonts"]
 jpeg = ["svg", "merman-bindings-core/jpeg"]
@@ -112,3 +113,7 @@ simd_cesu8 = "1.2.0"
 
 [dev-dependencies]
 merman-bindings-core.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dev-dependencies]
+jni = { version = "0.22.4", default-features = false }
+simd_cesu8 = "1.2.0"

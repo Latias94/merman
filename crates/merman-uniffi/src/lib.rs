@@ -859,6 +859,18 @@ impl Merman {
         )))
     }
 
+    pub fn draw_list_json(
+        &self,
+        source: String,
+        options_json: Option<String>,
+    ) -> Result<String, MermanError> {
+        string_operation_output(self.execute_data(operation_request(
+            OperationKey::DrawListJson,
+            source,
+            options_json,
+        )))
+    }
+
     pub fn edge_geometry_json(
         &self,
         source: String,
@@ -1260,6 +1272,18 @@ impl MermanEngine {
     ) -> Result<String, MermanError> {
         string_operation_output(self.execute_data(operation_request(
             OperationKey::LayoutJson,
+            source,
+            options_json,
+        )))
+    }
+
+    pub fn draw_list_json(
+        &self,
+        source: String,
+        options_json: Option<String>,
+    ) -> Result<String, MermanError> {
+        string_operation_output(self.execute_data(operation_request(
+            OperationKey::DrawListJson,
             source,
             options_json,
         )))

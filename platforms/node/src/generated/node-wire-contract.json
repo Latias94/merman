@@ -6,6 +6,7 @@
   "binding_result_payload_version": 1,
   "artifact": {
     "capability_ids": [
+      "draw-list",
       "layout-cytoscape",
       "layout-dagre",
       "layout-elk",
@@ -13,9 +14,16 @@
       "svg"
     ],
     "output_ids": [
+      "draw-list-json",
       "svg"
     ],
     "output_contracts": [
+      {
+        "id": "draw-list-json",
+        "media_type": "application/json",
+        "system_fonts": null,
+        "embedded_images": null
+      },
       {
         "id": "svg",
         "media_type": "image/svg+xml",
@@ -25,6 +33,7 @@
     ],
     "system_adapter_ids": [],
     "operation_ids": [
+      "draw-list-json",
       "export-theme-preset",
       "layout-json",
       "resolve-theme",
@@ -40,6 +49,7 @@
     ],
     "option_group_ids": [
       "background",
+      "draw_list",
       "environment",
       "fixed_local_offset_minutes",
       "fixed_today",

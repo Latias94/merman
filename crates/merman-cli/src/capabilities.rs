@@ -426,7 +426,7 @@ fn ascii_capability_document() -> AsciiCapabilityDocument {
 
 fn output_view(output: &descriptor::OutputDescriptor) -> OutputView<'_> {
     match output.id {
-        "ascii" | "svg" => OutputView {
+        "ascii" | "draw-list-json" | "svg" => OutputView {
             id: output.id,
             description: output.description,
             media_type: output.media_type,
@@ -557,6 +557,7 @@ fn compiled_capability_ids() -> Vec<&'static str> {
 
     include_capability!("analysis", "analysis");
     include_capability!("ascii", "ascii");
+    include_capability!("draw-list", "draw-list");
     include_capability!("fixes", "fixes");
     include_capability!("icons", "icons");
     include_capability!("jpeg", "jpeg");

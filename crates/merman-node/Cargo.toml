@@ -106,6 +106,7 @@ diagram-zenuml = ["merman-bindings-core/diagram-zenuml", "merman-core/diagram-ze
 default = []
 outlined-svg = ["svg", "merman-bindings-core/outlined-svg", "merman-bindings-core/system-fonts"]
 svg = ["merman-bindings-core/svg"]
+draw-list = ["svg", "merman-bindings-core/draw-list"]
 math = ["svg", "merman-bindings-core/math"]
 layout-cytoscape = ["svg", "merman-bindings-core/layout-cytoscape"]
 layout-dagre = ["svg", "merman-bindings-core/layout-dagre"]

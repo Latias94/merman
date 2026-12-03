@@ -567,6 +567,44 @@ fn static_svg_transport_preserves_missing_and_unknown_operation_errors() {
     assert!(unknown["error"]["capability_id"].is_null());
 }
 
+#[cfg(any(
+    not(feature = "draw-list"),
+    all(feature = "diagram-flowchart", feature = "layout-dagre")
+))]
+#[test]
+fn draw_list_wire_follows_the_node_artifact() {
+    let engine = create_engine("").unwrap();
+    let options_json = if cfg!(feature = "draw-list") {
+        r#"{"draw_list":{"expand_markers":true}}"#
+    } else {
+        "{}"
+    };
+    let request = serde_json::json!({
+        "operation_id": "draw-list-json",
+        "source": include_str!("../../../../fixtures/bindings/draw-list-flowchart.mmd"),
+        "options_json": options_json,
+    });
+    let response: serde_json::Value =
+        serde_json::from_str(&execute_wire(&engine, &request.to_string())).unwrap();
+    if cfg!(feature = "draw-list") {
+        assert_eq!(response["ok"], true, "{response}");
+        assert_eq!(response["result"]["operation_id"], "draw-list-json");
+        assert_eq!(response["result"]["media_type"], "application/json");
+        let data: serde_json::Value =
+            serde_json::from_str(response["result"]["data"].as_str().unwrap()).unwrap();
+        assert_eq!(data["schemaVersion"], 1);
+        assert_eq!(data["markers"], serde_json::json!([]));
+    } else {
+        assert_eq!(response["ok"], false, "{response}");
+        assert_eq!(
+            response["error"]["code_name"], "MERMAN_UNSUPPORTED_OPERATION",
+            "{response}"
+        );
+        assert_eq!(response["error"]["kind"], "missing-capability");
+        assert_eq!(response["error"]["capability_id"], "draw-list");
+    }
+}
+
 #[test]
 fn error_wire_preserves_structured_resource_details() {
     let error = merman_bindings_core::BindingError::resource_limit(

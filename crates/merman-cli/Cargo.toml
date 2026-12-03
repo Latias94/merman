@@ -30,6 +30,7 @@ features = [
     "all-diagrams",
     "analysis",
     "ascii",
+    "draw-list",
     "fixes",
     "icons",
     "jpeg",
@@ -247,6 +248,7 @@ default = [
     "all-diagrams",
     "analysis",
     "ascii",
+    "draw-list",
     "fixes",
     "icons",
     "jpeg",
@@ -279,6 +281,7 @@ svg = [
     "merman-fs-tx/atomic",
     "merman/svg",
 ]
+draw-list = ["svg", "merman/native-compact"]
 native-fonts = ["svg", "merman/native-fonts"]
 bundled-fonts = ["native-fonts", "merman/bundled-fonts"]
 system-fonts = ["native-fonts", "merman/system-fonts"]

@@ -111,6 +111,11 @@ const COMPILED_OUTLINED_SVG_BIT: u64 = 0;
 
 const COMPILED_CAPABILITY_BITS: u64 = COMPILED_SVG_CAPABILITY_BITS
     | COMPILED_OUTLINED_SVG_BIT
+    | if cfg!(feature = "draw-list") {
+        CapabilityKey::DrawList.compact_bit()
+    } else {
+        0
+    }
     | if cfg!(feature = "native-fonts") {
         CapabilityKey::NativeFonts.compact_bit()
     } else {

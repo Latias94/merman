@@ -141,6 +141,12 @@ const Map<String, MermanBindingCapabilitySpec> mermanBindingCapabilitySpecs =
     id: "ascii",
     implicationIds: <String>{},
   ),
+  "draw-list": MermanBindingCapabilitySpec(
+    id: "draw-list",
+    implicationIds: <String>{
+      "svg",
+    },
+  ),
   "editor": MermanBindingCapabilitySpec(
     id: "editor",
     implicationIds: <String>{},
@@ -510,6 +516,14 @@ const Map<String, MermanBindingOptionGroupSpec> mermanBindingOptionGroupSpecs =
     anyCapabilityIds: <String>{},
     requiresSvgPipeline: true,
   ),
+  "draw_list": MermanBindingOptionGroupSpec(
+    id: "draw_list",
+    alwaysAvailable: false,
+    anyCapabilityIds: <String>{
+      "draw-list",
+    },
+    requiresSvgPipeline: false,
+  ),
   "environment": MermanBindingOptionGroupSpec(
     id: "environment",
     alwaysAvailable: false,
@@ -766,6 +780,18 @@ const List<MermanBindingOperationExpectation>
     requiresUri: true,
     availabilityCapabilityId: "analysis",
     compiledPrerequisiteIds: <String>{},
+  ),
+  MermanBindingOperationExpectation(
+    operationId: "draw-list-json",
+    maturity: "stable",
+    outputId: "draw-list-json",
+    mediaType: "application/json",
+    metadataSchemaVersion: 1,
+    requiresUri: false,
+    availabilityCapabilityId: "draw-list",
+    compiledPrerequisiteIds: <String>{
+      "svg",
+    },
   ),
   MermanBindingOperationExpectation(
     operationId: "edge-geometry-json",

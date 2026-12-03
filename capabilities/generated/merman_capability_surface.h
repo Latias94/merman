@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define MERMAN_CAPABILITY_DESCRIPTOR_SCHEMA_VERSION 1
-#define MERMAN_CAPABILITY_DESCRIPTOR_DIGEST "sha256:f7034da68430e811d341a5548728977c037b017b923689b92fbaed070387097a"
+#define MERMAN_CAPABILITY_DESCRIPTOR_DIGEST "sha256:af956e7eb107a5e80af473453c10dcc16725404551f199ced92f3c066f6fec4f"
 
 #define MERMAN_TARGET_NATIVE "native"
 #define MERMAN_TARGET_TYPST "typst"
@@ -15,6 +15,7 @@
 
 #define MERMAN_CAPABILITY_ANALYSIS "analysis"
 #define MERMAN_CAPABILITY_ASCII "ascii"
+#define MERMAN_CAPABILITY_DRAW_LIST "draw-list"
 #define MERMAN_CAPABILITY_EDITOR "editor"
 #define MERMAN_CAPABILITY_FIXES "fixes"
 #define MERMAN_CAPABILITY_ICONS "icons"
@@ -42,6 +43,7 @@
 #define MERMAN_CAPABILITY_SYSTEM_TIMING "system-timing"
 
 #define MERMAN_OUTPUT_ASCII "ascii"
+#define MERMAN_OUTPUT_DRAW_LIST_JSON "draw-list-json"
 #define MERMAN_OUTPUT_JPEG "jpeg"
 #define MERMAN_OUTPUT_PDF "pdf"
 #define MERMAN_OUTPUT_PNG "png"
@@ -52,6 +54,7 @@
 #define MERMAN_BINDING_OPERATION_ASCII "ascii"
 #define MERMAN_BINDING_OPERATION_DOCUMENT_ANALYSIS_FACTS_JSON "document-analysis-facts-json"
 #define MERMAN_BINDING_OPERATION_DOCUMENT_ANALYSIS_JSON "document-analysis-json"
+#define MERMAN_BINDING_OPERATION_DRAW_LIST_JSON "draw-list-json"
 #define MERMAN_BINDING_OPERATION_EDGE_GEOMETRY_JSON "edge-geometry-json"
 #define MERMAN_BINDING_OPERATION_EXPORT_THEME_PRESET "export-theme-preset"
 #define MERMAN_BINDING_OPERATION_JPEG "jpeg"
@@ -107,6 +110,15 @@ static const char *const MERMAN_CAPABILITY_ANALYSIS_TARGETS[] = {
 static const char *const MERMAN_CAPABILITY_ASCII_TARGETS[] = {
     "native",
     "web",
+};
+
+static const char *const MERMAN_CAPABILITY_DRAW_LIST_TARGETS[] = {
+    "native",
+    "web",
+};
+
+static const char *const MERMAN_CAPABILITY_DRAW_LIST_IMPLICATIONS[] = {
+    "svg",
 };
 
 static const char *const MERMAN_CAPABILITY_EDITOR_TARGETS[] = {
@@ -268,6 +280,7 @@ static const char *const MERMAN_CAPABILITY_SYSTEM_TIMING_TARGETS[] = {
 static const MermanCapabilityDescriptor MERMAN_CAPABILITIES[] = {
     { "analysis", "api", "Expose diagnostics and semantic analysis APIs.", MERMAN_CAPABILITY_ANALYSIS_TARGETS, 3, NULL, 0 },
     { "ascii", "output", "Render supported Mermaid semantics as terminal text.", MERMAN_CAPABILITY_ASCII_TARGETS, 2, NULL, 0 },
+    { "draw-list", "output", "Render supported Mermaid diagrams as a native draw list.", MERMAN_CAPABILITY_DRAW_LIST_TARGETS, 2, MERMAN_CAPABILITY_DRAW_LIST_IMPLICATIONS, 1 },
     { "editor", "api", "Expose parser-backed editor intelligence APIs.", MERMAN_CAPABILITY_EDITOR_TARGETS, 2, NULL, 0 },
     { "fixes", "api", "Generate diagnostic replacement edits when explicitly requested.", MERMAN_CAPABILITY_FIXES_TARGETS, 2, MERMAN_CAPABILITY_FIXES_IMPLICATIONS, 1 },
     { "icons", "tool", "Compile CLI local Iconify pack loading.", MERMAN_CAPABILITY_ICONS_TARGETS, 1, NULL, 0 },
@@ -294,9 +307,14 @@ static const MermanCapabilityDescriptor MERMAN_CAPABILITIES[] = {
     { "system-timezone", "adapter", "Compile the native system time-zone adapter.", MERMAN_CAPABILITY_SYSTEM_TIMEZONE_TARGETS, 1, NULL, 0 },
     { "system-timing", "adapter", "Compile the native monotonic timing adapter.", MERMAN_CAPABILITY_SYSTEM_TIMING_TARGETS, 1, NULL, 0 },
 };
-#define MERMAN_CAPABILITY_COUNT 27u
+#define MERMAN_CAPABILITY_COUNT 28u
 
 static const char *const MERMAN_OUTPUT_ASCII_TARGETS[] = {
+    "native",
+    "web",
+};
+
+static const char *const MERMAN_OUTPUT_DRAW_LIST_JSON_TARGETS[] = {
     "native",
     "web",
 };
@@ -321,12 +339,13 @@ static const char *const MERMAN_OUTPUT_SVG_TARGETS[] = {
 
 static const MermanOutputDescriptor MERMAN_OUTPUTS[] = {
     { "ascii", "ascii", "Plain terminal text output.", "text/plain; charset=utf-8", MERMAN_OUTPUT_ASCII_TARGETS, 2 },
+    { "draw-list-json", "draw-list", "Versioned native draw list JSON.", "application/json", MERMAN_OUTPUT_DRAW_LIST_JSON_TARGETS, 2 },
     { "jpeg", "jpeg", "JPEG image output.", "image/jpeg", MERMAN_OUTPUT_JPEG_TARGETS, 1 },
     { "pdf", "pdf", "Portable Document Format output.", "application/pdf", MERMAN_OUTPUT_PDF_TARGETS, 1 },
     { "png", "png", "Portable Network Graphics output.", "image/png", MERMAN_OUTPUT_PNG_TARGETS, 1 },
     { "svg", "svg", "Scalable Vector Graphics output.", "image/svg+xml", MERMAN_OUTPUT_SVG_TARGETS, 3 },
 };
-#define MERMAN_OUTPUT_COUNT 5u
+#define MERMAN_OUTPUT_COUNT 6u
 
 static const char *const MERMAN_BINDING_OPERATION_ANALYSIS_FACTS_JSON_TARGETS[] = {
     "native",
@@ -352,6 +371,15 @@ static const char *const MERMAN_BINDING_OPERATION_DOCUMENT_ANALYSIS_FACTS_JSON_T
 static const char *const MERMAN_BINDING_OPERATION_DOCUMENT_ANALYSIS_JSON_TARGETS[] = {
     "native",
     "web",
+};
+
+static const char *const MERMAN_BINDING_OPERATION_DRAW_LIST_JSON_TARGETS[] = {
+    "native",
+    "web",
+};
+
+static const char *const MERMAN_BINDING_OPERATION_DRAW_LIST_JSON_COMPILED_PREREQUISITES[] = {
+    "svg",
 };
 
 static const char *const MERMAN_BINDING_OPERATION_EDGE_GEOMETRY_JSON_TARGETS[] = {
@@ -427,6 +455,7 @@ static const MermanBindingOperationDescriptor MERMAN_BINDING_OPERATIONS[] = {
     { "ascii", "stable", "ascii", "Render Mermaid input as terminal text.", "mermaid-source", "text/plain; charset=utf-8", 0, MERMAN_BINDING_OPERATION_ASCII_TARGETS, 2, "ascii", NULL, 0 },
     { "document-analysis-facts-json", "stable", "analysis", "Analyze a URI-backed Mermaid document and return semantic facts JSON.", "mermaid-source", "application/json", 1, MERMAN_BINDING_OPERATION_DOCUMENT_ANALYSIS_FACTS_JSON_TARGETS, 2, NULL, NULL, 0 },
     { "document-analysis-json", "stable", "analysis", "Analyze a URI-backed Mermaid document and return diagnostics JSON.", "mermaid-source", "application/json", 1, MERMAN_BINDING_OPERATION_DOCUMENT_ANALYSIS_JSON_TARGETS, 2, NULL, NULL, 0 },
+    { "draw-list-json", "stable", "draw-list", "Render Mermaid input into a versioned native draw list as JSON.", "mermaid-source", "application/json", 0, MERMAN_BINDING_OPERATION_DRAW_LIST_JSON_TARGETS, 2, "draw-list-json", MERMAN_BINDING_OPERATION_DRAW_LIST_JSON_COMPILED_PREREQUISITES, 1 },
     { "edge-geometry-json", "stable", "svg", "Compute Mermaid edge paint geometry as JSON without serializing SVG.", "mermaid-source", "application/json", 0, MERMAN_BINDING_OPERATION_EDGE_GEOMETRY_JSON_TARGETS, 2, NULL, NULL, 0 },
     { "export-theme-preset", "stable", "svg", "Export a built-in native preset as an editable v2 theme document.", "theme-preset-id", "application/json", 0, MERMAN_BINDING_OPERATION_EXPORT_THEME_PRESET_TARGETS, 3, NULL, NULL, 0 },
     { "jpeg", "stable", "jpeg", "Render Mermaid input as JPEG.", "mermaid-source", "image/jpeg", 0, MERMAN_BINDING_OPERATION_JPEG_TARGETS, 1, "jpeg", MERMAN_BINDING_OPERATION_JPEG_COMPILED_PREREQUISITES, 1 },
@@ -439,7 +468,7 @@ static const MermanBindingOperationDescriptor MERMAN_BINDING_OPERATIONS[] = {
     { "svg-plan-json", "stable", "svg", "Plan the capabilities required to render Mermaid input as SVG.", "mermaid-source", "application/json", 0, MERMAN_BINDING_OPERATION_SVG_PLAN_JSON_TARGETS, 2, NULL, NULL, 0 },
     { "validation-json", "stable", "analysis", "Validate Mermaid input and return validation JSON.", "mermaid-source", "application/json", 0, MERMAN_BINDING_OPERATION_VALIDATION_JSON_TARGETS, 2, NULL, NULL, 0 },
 };
-#define MERMAN_BINDING_OPERATION_COUNT 16u
+#define MERMAN_BINDING_OPERATION_COUNT 17u
 
 
 #endif /* MERMAN_CAPABILITY_SURFACE_H */

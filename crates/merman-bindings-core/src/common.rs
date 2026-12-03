@@ -73,6 +73,15 @@ pub const BINDING_OPTIONS_SCHEMA_VERSION: u32 = 4;
 pub const BINDING_RESULT_PAYLOAD_VERSION: u32 = 1;
 const BINDING_JSON_SAFE_INTEGER_MAX: u64 = crate::RUNTIME_CATALOG_MAX_SAFE_INTEGER;
 
+#[cfg(feature = "draw-list")]
+impl BindingOptions {
+    pub(crate) fn expand_draw_list_markers(&self) -> bool {
+        self.draw_list
+            .as_ref()
+            .is_some_and(|options| options.expand_markers)
+    }
+}
+
 /// Runtime policy selected explicitly for one binding engine or one-shot operation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]

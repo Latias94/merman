@@ -416,6 +416,7 @@ impl BindingEngine {
             | crate::OperationKey::Jpeg
             | crate::OperationKey::Pdf
             | crate::OperationKey::LayoutJson
+            | crate::OperationKey::DrawListJson
             | crate::OperationKey::EdgeGeometryJson => {
                 #[cfg(feature = "svg")]
                 {
@@ -437,6 +438,9 @@ impl BindingEngine {
                             .map(BindingOperationOutput::plain),
                         crate::OperationKey::LayoutJson => render
                             .layout_json(source, control.clone())
+                            .map(BindingOperationOutput::plain),
+                        crate::OperationKey::DrawListJson => render
+                            .draw_list_json(source, control.clone())
                             .map(BindingOperationOutput::plain),
                         crate::OperationKey::EdgeGeometryJson => render
                             .edge_geometry_json(source, control.clone())
@@ -495,6 +499,10 @@ impl BindingEngine {
                         crate::OperationKey::LayoutJson => {
                             Err(common::feature_required_error("layout_json", "svg"))
                         }
+                        crate::OperationKey::DrawListJson => Err(common::feature_required_error(
+                            "draw_list_json",
+                            "draw-list",
+                        )),
                         crate::OperationKey::EdgeGeometryJson => {
                             Err(common::feature_required_error("edge_geometry_json", "svg"))
                         }
@@ -732,6 +740,13 @@ impl BindingEngine {
         self.execute_data(crate::BindingOperationRequest::new("layout-json", source))
     }
 
+    pub fn draw_list_json(&self, source: &[u8]) -> Result<Vec<u8>, BindingError> {
+        self.execute_data(crate::BindingOperationRequest::new(
+            "draw-list-json",
+            source,
+        ))
+    }
+
     pub fn edge_geometry_json(&self, source: &[u8]) -> Result<Vec<u8>, BindingError> {
         self.execute_data(crate::BindingOperationRequest::new(
             "edge-geometry-json",
@@ -753,6 +768,26 @@ impl BindingEngine {
         {
             let _ = (source, control);
             Err(common::feature_required_error("layout_json", "svg"))
+        }
+    }
+
+    pub(crate) fn draw_list_json_data(
+        &self,
+        source: &[u8],
+        control: OperationControl,
+    ) -> Result<Vec<u8>, BindingError> {
+        #[cfg(feature = "svg")]
+        {
+            self.render_engine().draw_list_json(source, control)
+        }
+
+        #[cfg(not(feature = "svg"))]
+        {
+            let _ = (source, control);
+            Err(common::feature_required_error(
+                "draw_list_json",
+                "draw-list",
+            ))
         }
     }
 
