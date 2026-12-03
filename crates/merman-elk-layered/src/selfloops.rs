@@ -1957,16 +1957,8 @@ fn assign_raw_routing_slots_to_segments(graph: &mut HyperEdgeGraph) {
     let mut sinks = VecDeque::new();
 
     for segment in 0..graph.segments.len() {
-        graph.segments[segment].in_dep_weight = graph.segments[segment]
-            .incoming_segment_dependencies
-            .iter()
-            .filter(|dependency| graph.dependencies[**dependency].source.is_some())
-            .count() as i32;
-        graph.segments[segment].out_dep_weight = graph.segments[segment]
-            .outgoing_segment_dependencies
-            .iter()
-            .filter(|dependency| graph.dependencies[**dependency].target.is_some())
-            .count() as i32;
+        graph.segments[segment].in_dep_weight = graph.incoming_degree(segment) as i32;
+        graph.segments[segment].out_dep_weight = graph.outgoing_degree(segment) as i32;
 
         if graph.segments[segment].out_dep_weight == 0 {
             graph.segments[segment].routing_slot = 0;
@@ -1976,11 +1968,8 @@ fn assign_raw_routing_slots_to_segments(graph: &mut HyperEdgeGraph) {
 
     while let Some(segment) = sinks.pop_front() {
         let next_routing_slot = graph.segments[segment].routing_slot + 1;
-        for dependency in graph.segments[segment]
-            .incoming_segment_dependencies
-            .clone()
-        {
-            let Some(source) = graph.dependencies[dependency].source else {
+        for slot in 0..graph.incoming_slots(segment) {
+            let Some(source) = graph.incoming_source(segment, slot) else {
                 continue;
             };
             graph.segments[source].routing_slot =

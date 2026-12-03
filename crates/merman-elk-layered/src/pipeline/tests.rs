@@ -1443,12 +1443,12 @@ fn long_edge_splitter_work_accounts_for_repeated_head_label_moves() {
 
     let base = local_graph_work_units(&graph).unwrap();
     // Two splits: 16 structural units, four target-list rewrite units, and two complete
-    // clone/scan/move passes over the downstream head label.
-    assert_eq!(long_edge_splitter_work_units(&graph).unwrap() - base, 28);
+    // read/write passes over the downstream head label.
+    assert_eq!(long_edge_splitter_work_units(&graph).unwrap() - base, 24);
 }
 
 #[test]
-fn long_edge_splitter_work_accounts_for_quadratic_head_label_removals() {
+fn long_edge_splitter_work_accounts_for_linear_head_label_partitioning() {
     let mut head = ElkInputLabel::center("head-0", 20.0, 10.0);
     head.placement = crate::graph::EdgeLabelPlacement::Head;
     let mut labelled = edge("long", "A", "E");
@@ -1470,12 +1470,16 @@ fn long_edge_splitter_work_accounts_for_quadratic_head_label_removals() {
         graph.set_node_layer(node_index, node_index);
     }
 
-    assert_eq!(split_edge_payload_work_units(&graph.edges[0], 3), Ok(66));
+    graph.edges[0]
+        .bend_points
+        .push(crate::LPoint { x: 3.0, y: 5.0 });
+    let retained = crate::graph::LLabel::new("center", 20.0, 10.0);
+    graph.edges[0].labels.push(retained);
+    assert_eq!(split_edge_payload_work_units(&graph.edges[0], 3), Ok(26));
     let base = local_graph_work_units(&graph).unwrap();
-    // Three splits add 24 structural units and six target-list rewrite units. Four head labels
-    // add 22 units on the first split and on each later split: clone + scan + moves + 3+2+1
-    // shifted tail elements from repeated `Vec::remove(0)`.
-    assert_eq!(long_edge_splitter_work_units(&graph).unwrap() - base, 96);
+    // Three splits add 24 structural units and six target-list rewrite units. The first split
+    // reads and writes all five labels. The remaining two splits touch only the head labels.
+    assert_eq!(long_edge_splitter_work_units(&graph).unwrap() - base, 56);
 }
 
 #[test]

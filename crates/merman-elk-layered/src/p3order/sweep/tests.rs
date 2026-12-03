@@ -401,8 +401,8 @@ fn hierarchical_sweep_saves_currently_best_snapshot_not_current_order() {
         sweep.infos[0]
             .best_node_and_port_order
             .as_ref()
-            .map(|copy| copy.node_order.as_slice()),
-        Some([vec![0, 1]].as_slice())
+            .map(|copy| copy.layer_nodes(0)),
+        Some([0, 1].as_slice())
     );
 }
 
@@ -437,15 +437,15 @@ fn single_graph_sweep_moves_successive_winners_and_preserves_best_on_loss() {
             .currently_best_node_and_port_order
             .as_ref()
             .unwrap();
-        let storage = captured.node_order[0].as_ptr();
+        let storage = captured.layer_nodes(0).as_ptr();
 
         sweep.save_all_node_orders_of_changed_graphs(&computed);
 
         let info = &sweep.infos[0];
         let best = info.get_best_sweep(CrossMinType::Barycenter).unwrap();
         assert!(info.currently_best_node_and_port_order.is_none());
-        assert_eq!(best.node_order[0], order);
-        assert_eq!(best.node_order[0].as_ptr(), storage);
+        assert_eq!(best.layer_nodes(0), order);
+        assert_eq!(best.layer_nodes(0).as_ptr(), storage);
     }
 
     // A losing attempt captures another order without promoting it.
@@ -456,13 +456,13 @@ fn single_graph_sweep_moves_successive_winners_and_preserves_best_on_loss() {
         info.currently_best_node_and_port_order
             .as_ref()
             .unwrap()
-            .node_order[0],
+            .layer_nodes(0),
         [0, 1]
     );
     assert_eq!(
         info.get_best_sweep(CrossMinType::Barycenter)
             .unwrap()
-            .node_order[0],
+            .layer_nodes(0),
         [1, 0]
     );
 }

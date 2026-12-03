@@ -33,6 +33,22 @@ impl OwnedLGraph {
     pub fn new(graph: LGraph) -> Self {
         Self(graph)
     }
+
+    /// Runs an owned layout and projection that reads segment IDs via `LGraph::edge_original_ids`.
+    #[doc(hidden)]
+    pub fn project_with_shared_edge_ids<T>(mut self, project: impl FnOnce(&mut LGraph) -> T) -> T {
+        let mut pending = vec![&mut self.0];
+        while let Some(graph) = pending.pop() {
+            graph.segment_origins.get_or_insert_with(Vec::new);
+            pending.extend(
+                graph
+                    .layerless_nodes
+                    .iter_mut()
+                    .filter_map(|node| node.nested_graph.as_deref_mut()),
+            );
+        }
+        project(&mut self.0)
+    }
 }
 
 impl Deref for OwnedLGraph {
@@ -163,6 +179,7 @@ impl LGraph {
             layerless_nodes: Vec::new(),
             layers: self.layers.clone(),
             edges: self.edges.clone(),
+            segment_origins: self.segment_origins.clone(),
             graph_properties: self.graph_properties.clone(),
             cyclic: self.cyclic,
             max_model_order_nodes: self.max_model_order_nodes,

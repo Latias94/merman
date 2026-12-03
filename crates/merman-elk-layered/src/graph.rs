@@ -6,7 +6,7 @@
 //! - https://github.com/eclipse-elk/elk/blob/62d5909f96fad541bc101ad52dabaece6b7eab7e/plugins/org.eclipse.elk.alg.layered/src/org/eclipse/elk/alg/layered/graph/LEdge.java
 //! - https://github.com/eclipse-elk/elk/blob/62d5909f96fad541bc101ad52dabaece6b7eab7e/plugins/org.eclipse.elk.alg.layered/src/org/eclipse/elk/alg/layered/graph/LPort.java
 
-use std::{fmt, sync::Arc};
+use std::{fmt, num::NonZeroUsize, sync::Arc};
 
 use super::options::{
     Alignment, ElkDirection, LayerConstraint, LayeredOptions, NodeLabelPlacement, PortAlignment,
@@ -181,6 +181,7 @@ pub struct LGraph {
     pub layerless_nodes: Vec<LNode>,
     pub layers: Vec<Layer>,
     pub edges: Vec<LayeredEdge>,
+    pub(crate) segment_origins: Option<Vec<Option<NonZeroUsize>>>,
     pub graph_properties: GraphProperties,
     pub cyclic: bool,
     pub max_model_order_nodes: usize,
@@ -313,6 +314,7 @@ impl LGraph {
             layerless_nodes: Vec::new(),
             layers: Vec::new(),
             edges: Vec::new(),
+            segment_origins: None,
             graph_properties: GraphProperties::default(),
             cyclic: false,
             max_model_order_nodes: 0,
@@ -1330,20 +1332,96 @@ impl LGraph {
         Some(edge_index)
     }
 
+    pub(crate) fn add_edge_segment(
+        &mut self,
+        edge_index: usize,
+        source: PortRef,
+        target: PortRef,
+    ) -> Option<usize> {
+        let edge = self.edges.get(edge_index)?;
+        let origin = self.segment_origin(edge_index);
+        let (id, source_node_id, target_node_id) = if self.segment_origins.is_some() {
+            (String::new(), String::new(), String::new())
+        } else {
+            (
+                edge.id.clone(),
+                edge.source_node_id.clone(),
+                edge.target_node_id.clone(),
+            )
+        };
+        let segment = LayeredEdge {
+            id,
+            source,
+            target,
+            source_node_id,
+            target_node_id,
+            labels: Vec::new(),
+            minlen: edge.minlen,
+            reversed: edge.reversed,
+            bend_points: Vec::new(),
+            model_order: edge.model_order,
+            priority_direction: edge.priority_direction,
+            priority_shortness: edge.priority_shortness,
+            priority_straightness: edge.priority_straightness,
+            thickness: edge.thickness,
+            original_opposite_port: edge.original_opposite_port,
+            compound_segment: edge.compound_segment,
+        };
+        let segment_index = self.add_edge(segment)?;
+        self.set_segment_origin(segment_index, origin);
+        Some(segment_index)
+    }
+
+    pub(crate) fn segment_origin(&self, edge_index: usize) -> usize {
+        self.segment_origins
+            .as_ref()
+            .and_then(|origins| origins.get(edge_index).copied().flatten())
+            .map_or(edge_index, |origin| origin.get() - 1)
+    }
+
+    pub(crate) fn set_segment_origin(&mut self, edge_index: usize, origin: usize) {
+        if let Some(origins) = &mut self.segment_origins
+            && edge_index != origin
+        {
+            if origins.len() <= edge_index {
+                origins.resize(edge_index + 1, None);
+            }
+            origins[edge_index] = NonZeroUsize::new(origin + 1);
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn edge_original_ids(&self, edge_index: usize) -> (&str, &str, &str) {
+        let edge = &self.edges[self.segment_origin(edge_index)];
+        (&edge.id, &edge.source_node_id, &edge.target_node_id)
+    }
+
     pub fn node_incoming_edges(&self, node_index: usize) -> Vec<usize> {
+        self.iter_node_incoming_edges(node_index).collect()
+    }
+
+    pub(crate) fn iter_node_incoming_edges(
+        &self,
+        node_index: usize,
+    ) -> impl Iterator<Item = usize> + '_ {
         self.layerless_nodes[node_index]
             .ports
             .iter()
             .flat_map(|port| port.incoming_edges.iter().copied())
-            .collect()
     }
 
     pub fn node_outgoing_edges(&self, node_index: usize) -> Vec<usize> {
+        self.iter_node_outgoing_edges(node_index).collect()
+    }
+
+    pub(crate) fn iter_node_outgoing_edges(
+        &self,
+        node_index: usize,
+    ) -> impl Iterator<Item = usize> + '_ {
         self.layerless_nodes[node_index]
             .ports
             .iter()
             .flat_map(|port| port.outgoing_edges.iter().copied())
-            .collect()
     }
 
     pub fn node_connected_edges(&self, node_index: usize) -> Vec<usize> {

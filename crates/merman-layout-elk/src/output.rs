@@ -622,29 +622,31 @@ fn append_source_graph_edges(
     }
 
     for (edge_index, edge) in graph.edges.iter().enumerate() {
+        if !graph.edge_source_attached(edge_index) || !graph.edge_target_attached(edge_index) {
+            continue;
+        }
+        let (id, source_node_id, target_node_id) = graph.edge_original_ids(edge_index);
         let compound_segments = compound_segments_by_edge
             .remove(&edge_index)
             .or_else(|| {
                 edge.compound_segment.map(|segment| {
                     vec![CompoundLayoutSegment {
-                        original_edge_id: edge.id.clone(),
+                        original_edge_id: id.to_owned(),
                         model_order: edge.model_order,
                         segment,
                     }]
                 })
             })
             .unwrap_or_default();
-        if compound_segments.is_empty() {
-            if !edge_has_layout_endpoints(graph, result, edge_index, edge) {
-                continue;
-            }
-        } else if !graph.edge_source_attached(edge_index) || !graph.edge_target_attached(edge_index)
+        if compound_segments.is_empty()
+            && (!endpoint_has_layout(graph, result, edge.source, source_node_id)
+                || !endpoint_has_layout(graph, result, edge.target, target_node_id))
         {
             continue;
         }
 
         let edge_layout = EdgeLayout {
-            id: edge.id.clone(),
+            id: id.to_owned(),
             points: edge_points(graph, edge)
                 .into_iter()
                 .map(|point| Point {
@@ -820,20 +822,6 @@ fn push_distinct_point(points: &mut Vec<Point>, point: Point) {
         return;
     }
     points.push(point);
-}
-
-fn edge_has_layout_endpoints(
-    graph: &LGraph,
-    result: &SourceLayoutAccumulator,
-    edge_index: usize,
-    edge: &source_port::LayeredEdge,
-) -> bool {
-    if !graph.edge_source_attached(edge_index) || !graph.edge_target_attached(edge_index) {
-        return false;
-    }
-
-    endpoint_has_layout(graph, result, edge.source, edge.source_node_id.as_str())
-        && endpoint_has_layout(graph, result, edge.target, edge.target_node_id.as_str())
 }
 
 fn endpoint_has_layout(

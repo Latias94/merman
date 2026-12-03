@@ -121,14 +121,78 @@ struct Neighbor {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+struct NeighborSlices {
+    entries: Vec<Neighbor>,
+    offsets: Vec<usize>,
+}
+
+impl NeighborSlices {
+    fn build(
+        graph: &LGraph,
+        nodes: &[usize],
+        node_id: &[usize],
+        node_index: &[usize],
+        incoming: bool,
+    ) -> Self {
+        let mut entries = Vec::with_capacity(graph.edges.len());
+        let mut offsets = Vec::with_capacity(nodes.len() + 1);
+        offsets.push(0);
+        for (id, &node) in nodes.iter().enumerate() {
+            let start = entries.len();
+            if node_id[node] == id {
+                let mut max_priority = 0;
+                for edge in graph.layerless_nodes[node]
+                    .ports
+                    .iter()
+                    .flat_map(|port| {
+                        if incoming {
+                            &port.incoming_edges
+                        } else {
+                            &port.outgoing_edges
+                        }
+                    })
+                    .copied()
+                {
+                    if is_self_loop_or_in_layer_edge(graph, edge) {
+                        continue;
+                    }
+                    let data = &graph.edges[edge];
+                    if data.priority_straightness > max_priority {
+                        max_priority = data.priority_straightness;
+                        entries.truncate(start);
+                    }
+                    if data.priority_straightness == max_priority {
+                        entries.push(Neighbor {
+                            node: if incoming {
+                                data.source.node
+                            } else {
+                                data.target.node
+                            },
+                            edge,
+                        });
+                    }
+                }
+                entries[start..].sort_by_key(|neighbor| node_index[node_id[neighbor.node]]);
+            }
+            offsets.push(entries.len());
+        }
+        Self { entries, offsets }
+    }
+
+    fn get(&self, id: usize) -> &[Neighbor] {
+        &self.entries[self.offsets[id]..self.offsets[id + 1]]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct NeighborhoodInformation {
     node_count: usize,
     node_id: Vec<usize>,
     id_to_node: Vec<usize>,
     layer_index: Vec<usize>,
     node_index: Vec<usize>,
-    left_neighbors: Vec<Vec<Neighbor>>,
-    right_neighbors: Vec<Vec<Neighbor>>,
+    left_neighbors: NeighborSlices,
+    right_neighbors: NeighborSlices,
 }
 
 impl NeighborhoodInformation {
@@ -150,80 +214,22 @@ impl NeighborhoodInformation {
             }
         }
 
-        let mut ni = Self {
+        let left_neighbors = NeighborSlices::build(graph, &id_to_node, &node_id, &node_index, true);
+        let right_neighbors =
+            NeighborSlices::build(graph, &id_to_node, &node_id, &node_index, false);
+        Self {
             node_count,
             node_id,
             id_to_node,
             layer_index,
             node_index,
-            left_neighbors: vec![Vec::new(); node_count],
-            right_neighbors: vec![Vec::new(); node_count],
-        };
-        ni.determine_all_left_neighbors(graph);
-        ni.determine_all_right_neighbors(graph);
-        ni
+            left_neighbors,
+            right_neighbors,
+        }
     }
 
     fn iter_nodes(&self) -> impl Iterator<Item = usize> + '_ {
         self.id_to_node.iter().copied()
-    }
-
-    fn determine_all_left_neighbors(&mut self, graph: &LGraph) {
-        let nodes = self.id_to_node.clone();
-        for node in nodes {
-            let id = self.node_id[node];
-            let mut result = Vec::new();
-            let mut max_priority = 0;
-
-            for edge in graph.node_incoming_edges(node) {
-                if is_self_loop_or_in_layer_edge(graph, edge) {
-                    continue;
-                }
-                let edge_priority = graph.edges[edge].priority_straightness;
-                if edge_priority > max_priority {
-                    max_priority = edge_priority;
-                    result.clear();
-                }
-                if edge_priority == max_priority {
-                    result.push(Neighbor {
-                        node: graph.edges[edge].source.node,
-                        edge,
-                    });
-                }
-            }
-
-            result.sort_by_key(|neighbor| self.node_index[self.node_id[neighbor.node]]);
-            self.left_neighbors[id] = result;
-        }
-    }
-
-    fn determine_all_right_neighbors(&mut self, graph: &LGraph) {
-        let nodes = self.id_to_node.clone();
-        for node in nodes {
-            let id = self.node_id[node];
-            let mut result = Vec::new();
-            let mut max_priority = 0;
-
-            for edge in graph.node_outgoing_edges(node) {
-                if is_self_loop_or_in_layer_edge(graph, edge) {
-                    continue;
-                }
-                let edge_priority = graph.edges[edge].priority_straightness;
-                if edge_priority > max_priority {
-                    max_priority = edge_priority;
-                    result.clear();
-                }
-                if edge_priority == max_priority {
-                    result.push(Neighbor {
-                        node: graph.edges[edge].target.node,
-                        edge,
-                    });
-                }
-            }
-
-            result.sort_by_key(|neighbor| self.node_index[self.node_id[neighbor.node]]);
-            self.right_neighbors[id] = result;
-        }
     }
 }
 
@@ -286,7 +292,7 @@ fn mark_conflicts(graph: &LGraph, ni: &NeighborhoodInformation) -> HashSet<usize
             {
                 let mut k_1 = layer_sizes[i].saturating_sub(1);
                 if incident_to_inner_segment(graph, ni, v_l_i, i + 1, i)
-                    && let Some(left) = ni.left_neighbors[ni.node_id[v_l_i]].first()
+                    && let Some(left) = ni.left_neighbors.get(ni.node_id[v_l_i]).first()
                 {
                     k_1 = ni.node_index[ni.node_id[left.node]];
                 }
@@ -294,7 +300,7 @@ fn mark_conflicts(graph: &LGraph, ni: &NeighborhoodInformation) -> HashSet<usize
                 while l <= l_1 {
                     let v_l = current_layer.nodes[l];
                     if !incident_to_inner_segment(graph, ni, v_l, i + 1, i) {
-                        for upper_neighbor in &ni.left_neighbors[ni.node_id[v_l]] {
+                        for upper_neighbor in ni.left_neighbors.get(ni.node_id[v_l]) {
                             let k = ni.node_index[ni.node_id[upper_neighbor.node]];
                             if k < k_0 || k > k_1 {
                                 marked_edges.insert(upper_neighbor.edge);
@@ -371,8 +377,8 @@ fn vertical_alignment(
         for v_i_k in node_iter {
             let v_id = ni.node_id[v_i_k];
             let neighbors = match layout.hdir {
-                HDirection::Left => &ni.right_neighbors[v_id],
-                HDirection::Right => &ni.left_neighbors[v_id],
+                HDirection::Left => ni.right_neighbors.get(v_id),
+                HDirection::Right => ni.left_neighbors.get(v_id),
             };
             if neighbors.is_empty() {
                 continue;

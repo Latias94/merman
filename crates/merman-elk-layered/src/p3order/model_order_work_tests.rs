@@ -195,16 +195,16 @@ fn node_scoring_accounts_each_comparison_and_relation_update() {
 fn port_scoring_accounts_current_relation_sets_in_source_pair_order() {
     let graph = fan_in_graph(3);
     let before = graph.clone();
-    let mut work = ScoringWork::new(26);
+    let mut work = ScoringWork::new(30);
 
     assert_eq!(count_changes(ScoringOwner::Ports, &graph, &mut work), Ok(3));
-    assert_eq!(work.charges, vec![3, 1, 9, 1, 10, 1, 1]);
+    assert_eq!(work.charges, vec![3, 2, 1, 9, 2, 10, 2, 1]);
     assert_eq!(work.remaining, 0);
     assert_eq!(graph, before);
 }
 
 #[test]
-fn port_scoring_charges_each_shared_source_scan_without_comparable_node_orders() {
+fn port_scoring_indexes_the_shared_source_prefix_once() {
     let reference_width = 129;
     let sink_count = 8;
     let graph = shared_port_fan_out_graph(reference_width, sink_count);
@@ -223,19 +223,16 @@ fn port_scoring_charges_each_shared_source_scan_without_comparable_node_orders()
     );
     assert_eq!(relation_only.remaining, 0);
 
-    let per_sink = 3 + reference_width - 1;
-    let required = sink_count * per_sink;
+    let required = sink_count * 5 + reference_width - 1;
     let mut exact = ScoringWork::new(required);
     assert_eq!(
         count_changes(ScoringOwner::Ports, &graph, &mut exact),
         Ok(sink_count)
     );
     assert_eq!(exact.remaining, 0);
-    let mut expected = Vec::new();
-    for _ in 0..sink_count {
-        expected.push(3);
-        expected.extend(vec![1; reference_width - 1]);
-    }
+    let mut expected = vec![3, 2];
+    expected.extend(vec![1; reference_width - 1]);
+    expected.extend([3, 2].repeat(sink_count - 1));
     assert_eq!(exact.charges, expected);
 
     let mut limited = ScoringWork::new(required - 1);
@@ -253,15 +250,18 @@ fn port_scoring_and_sorting_only_charge_the_visited_reference_prefix() {
     let mut graph = shared_port_fan_out_graph(reference_width, sink_count);
     graph.layers[0].nodes.rotate_right(2);
     let before = graph.clone();
-    let mut exact = ScoringWork::new(4 * sink_count);
+    let mut exact = ScoringWork::new(5 * sink_count + 1);
     assert_eq!(
         count_changes(ScoringOwner::Ports, &graph, &mut exact),
         Ok(sink_count)
     );
     assert_eq!(exact.remaining, 0);
-    assert_eq!(exact.charges, [3, 1].repeat(sink_count));
+    assert_eq!(
+        exact.charges,
+        [[3, 2, 1].to_vec(), [3, 2].repeat(sink_count - 1)].concat()
+    );
 
-    let mut sorting = ScoringWork::new(4);
+    let mut sorting = ScoringWork::new(6);
     assert_eq!(
         sorted_ports_by_model_order(
             &graph,
@@ -269,12 +269,13 @@ fn port_scoring_and_sorting_only_charge_the_visited_reference_prefix() {
             &graph.layers[0].nodes,
             &HashMap::new(),
             PortRanks::default(),
+            &mut PortReferenceOrders::default(),
             &mut sorting,
         ),
         Ok(vec![1, 0])
     );
     assert_eq!(sorting.remaining, 0);
-    assert_eq!(sorting.charges, vec![3, 1]);
+    assert_eq!(sorting.charges, vec![3, 2, 1]);
     assert_eq!(graph, before);
 }
 
@@ -292,14 +293,14 @@ fn port_comparison_rejects_before_resolving_an_unadmitted_reference() {
             &orders,
             false,
         );
-        let mut work = ScoringWork::new(3 + admitted_prefix);
+        let mut work = ScoringWork::new(5 + admitted_prefix);
         assert_eq!(
-            comparator.compare_with_work(0, 1, &mut work),
+            comparator.compare_with_work(0, 1, &mut PortReferenceOrders::default(), &mut work),
             Err(WorkError::Interrupted)
         );
         assert_eq!(work.remaining, 0);
-        assert_eq!(work.charges[0], 3);
-        assert_eq!(work.charges[1..], vec![1; admitted_prefix]);
+        assert_eq!(work.charges[..2], [3, 2]);
+        assert_eq!(work.charges[2..], vec![1; admitted_prefix]);
         assert!(comparator.relations.is_clear());
     }
 }
@@ -317,15 +318,16 @@ fn cached_port_comparison_does_not_charge_a_second_reference_scan() {
         &orders,
         false,
     );
-    let mut first = ScoringWork::new(3 + reference_width - 1);
+    let mut references = PortReferenceOrders::default();
+    let mut first = ScoringWork::new(5 + reference_width - 1);
     assert_eq!(
-        comparator.compare_with_work(0, 1, &mut first),
+        comparator.compare_with_work(0, 1, &mut references, &mut first),
         Ok(Ordering::Greater)
     );
     assert_eq!(first.remaining, 0);
     let mut cached = ScoringWork::new(1);
     assert_eq!(
-        comparator.compare_with_work(1, 0, &mut cached),
+        comparator.compare_with_work(1, 0, &mut references, &mut cached),
         Ok(Ordering::Less)
     );
     assert_eq!(cached.remaining, 0);
@@ -361,6 +363,7 @@ fn port_comparison_precharges_both_directions_at_the_exact_limit_then_uses_cache
                 &HashMap::from([(0, HashSet::from([4, 5, 6]))]),
             );
             let before = comparator.relations.facts();
+            let mut references = PortReferenceOrders::default();
             assert_eq!(
                 comparator.relations.update_work(0, 1, &mut NoopWorkControl),
                 Ok(16)
@@ -378,7 +381,7 @@ fn port_comparison_precharges_both_directions_at_the_exact_limit_then_uses_cache
 
             let mut limited = ScoringWork::new(16);
             assert_eq!(
-                comparator.compare_with_work(first, second, &mut limited),
+                comparator.compare_with_work(first, second, &mut references, &mut limited),
                 Err(WorkError::Interrupted),
             );
             assert!(limited.charges.is_empty());
@@ -388,7 +391,7 @@ fn port_comparison_precharges_both_directions_at_the_exact_limit_then_uses_cache
             let expected = port_orders[first].cmp(&port_orders[second]);
             let mut exact = ScoringWork::new(17);
             assert_eq!(
-                comparator.compare_with_work(first, second, &mut exact),
+                comparator.compare_with_work(first, second, &mut references, &mut exact),
                 Ok(expected),
             );
             assert_eq!(exact.charges, [17]);
@@ -397,13 +400,13 @@ fn port_comparison_precharges_both_directions_at_the_exact_limit_then_uses_cache
 
             let mut cached_limited = ScoringWork::new(0);
             assert_eq!(
-                comparator.compare_with_work(second, first, &mut cached_limited),
+                comparator.compare_with_work(second, first, &mut references, &mut cached_limited),
                 Err(WorkError::Interrupted),
             );
             assert!(cached_limited.charges.is_empty());
             let mut cached = ScoringWork::new(1);
             assert_eq!(
-                comparator.compare_with_work(second, first, &mut cached),
+                comparator.compare_with_work(second, first, &mut references, &mut cached),
                 Ok(expected.reverse()),
             );
             assert_eq!(cached.charges, [1]);
@@ -438,17 +441,101 @@ fn port_scoring_admits_the_actual_same_layer_long_edge_reference_prefix() {
         count_changes(ScoringOwner::Ports, &graph, &mut previous_layer_bound),
         Err(WorkError::Interrupted)
     );
-    let mut exact = ScoringWork::new(3 + reference_width - 1);
+    let mut exact = ScoringWork::new(5 + reference_width - 1);
     assert_eq!(
         count_changes(ScoringOwner::Ports, &graph, &mut exact),
         Ok(1)
     );
     assert_eq!(exact.remaining, 0);
-    assert_eq!(exact.charges[0], 3);
-    assert_eq!(exact.charges[1..], vec![1; reference_width - 1]);
+    assert_eq!(exact.charges[..2], [3, 2]);
+    assert_eq!(exact.charges[2..], vec![1; reference_width - 1]);
     assert_eq!(graph, before);
 }
 
+#[test]
+fn indexed_reference_order_matches_the_first_hit_scan() {
+    for layer in [vec![], vec![2, 1, 2, 4], vec![4, 4, 3, 1, 3, 2]] {
+        let mut index = LayerPositionIndex::default();
+        let mut work = ScoringWork::new(usize::MAX);
+        for first in 0..=5 {
+            for second in (0..=5).rev() {
+                let expected = layer.iter().find_map(|&node| {
+                    if node == first {
+                        Some(Ordering::Less)
+                    } else if node == second {
+                        Some(Ordering::Greater)
+                    } else {
+                        None
+                    }
+                });
+                assert_eq!(index.order(&layer, first, second, &mut work), Ok(expected));
+            }
+        }
+        assert_eq!(
+            work.charges.iter().filter(|&&units| units == 1).count(),
+            layer.len()
+        );
+        assert_eq!(
+            work.charges.iter().filter(|&&units| units == 2).count(),
+            if layer.is_empty() { 0 } else { 36 }
+        );
+    }
+}
+
+#[test]
+fn same_layer_port_order_uses_graph_membership_not_the_sweep_snapshot() {
+    let mut graph = shared_port_fan_out_graph(2, 1);
+    for source in 0..2 {
+        graph.set_node_layer(source, 1);
+        graph.layerless_nodes[source].kind = LNodeKind::LongEdge;
+    }
+    graph.layers[1].nodes = vec![0, 1, 2];
+    let previous_snapshot = vec![1, 0];
+    let targets = HashMap::new();
+    for (side, expected) in [
+        (PortSide::East, Ordering::Greater),
+        (PortSide::West, Ordering::Greater),
+    ] {
+        for port in &mut graph.layerless_nodes[2].ports {
+            port.side = side;
+        }
+        let mut comparator = ModelOrderPortComparator::new(
+            &graph,
+            2,
+            &previous_snapshot,
+            OrderingStrategy::NodesAndEdges,
+            &targets,
+            false,
+        );
+        assert_eq!(
+            comparator.compare_with_work(
+                0,
+                1,
+                &mut PortReferenceOrders::default(),
+                &mut NoopWorkControl
+            ),
+            Ok(expected)
+        );
+    }
+    graph.layers[1].nodes = vec![2];
+    let mut comparator = ModelOrderPortComparator::new(
+        &graph,
+        2,
+        &previous_snapshot,
+        OrderingStrategy::NodesAndEdges,
+        &targets,
+        false,
+    );
+    assert_eq!(
+        comparator.compare_with_work(
+            0,
+            1,
+            &mut PortReferenceOrders::default(),
+            &mut NoopWorkControl
+        ),
+        Ok(Ordering::Less)
+    );
+}
 #[test]
 fn node_scoring_excludes_unordered_nodes_before_pair_enumeration() {
     let mut graph = fan_in_graph(256);

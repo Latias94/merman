@@ -311,17 +311,16 @@ fn flat_attempt_keeps_a_nonzero_weighted_score_after_geometry_reaches_zero() {
     let (score, info, _) = first_attempt(&mut graph, &mut control);
     assert_eq!(score, 10.0);
     let best = info.currently_best_node_and_port_order.unwrap();
-    assert_eq!(best.node_order, vec![vec![0, 1], vec![3, 2]]);
+    let best_order = (0..best.layer_count())
+        .map(|layer| best.layer_nodes(layer).to_vec())
+        .collect::<Vec<_>>();
+    assert_eq!(best_order, vec![vec![0, 1], vec![3, 2]]);
     assert_eq!(
-        CrossingsCounter::new().count_all_crossings_in_order(&graph, &best.node_order),
+        CrossingsCounter::new().count_all_crossings_in_order(&graph, &best_order),
         0
     );
     assert_eq!(
-        count_barycenter_crossing_score(
-            &graph,
-            &best.node_order,
-            &mut ScoringControl::new(usize::MAX)
-        ),
+        count_barycenter_crossing_score(&graph, &best_order, &mut ScoringControl::new(usize::MAX)),
         Ok(10.0)
     );
 }

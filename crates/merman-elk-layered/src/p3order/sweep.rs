@@ -1047,11 +1047,11 @@ impl HierarchySweep {
         sweep: &SweepCopy,
         on_right_most_layer: bool,
     ) {
-        if sweep.node_order.is_empty() {
+        if sweep.layer_count() == 0 {
             return;
         }
-        let end_index = first_index(!on_right_most_layer, sweep.node_order.len());
-        let last_layer = sweep.node_order[end_index].clone();
+        let end_index = first_index(!on_right_most_layer, sweep.layer_count());
+        let last_layer = sweep.layer_nodes(end_index);
         if last_layer.is_empty() {
             return;
         }
@@ -1074,7 +1074,7 @@ impl HierarchySweep {
         let parent_order = parent_port_order_by_dummy_layer(
             child_graph,
             parent_graph,
-            &last_layer,
+            last_layer,
             parent_node_index,
             on_right_most_layer,
         );
@@ -1802,15 +1802,13 @@ pub(crate) fn minimize_single_graph_hierarchical_barycenter_with_work_control(
     let transfer = sweep.infos[0].best_sweep_with_port_remap(sweep.cross_min_type);
     let mut transfer_work = snapshot;
     if let Some((best, remap)) = transfer {
-        for (nodes, port_orders) in best.node_order.iter().zip(&best.port_orders) {
-            for (&node, keys) in nodes.iter().zip(port_orders) {
-                let lookup_work = super::port_order_lookup_work_units(graph, node, keys)?;
-                let reorder_work = match remap {
-                    Some(remap) => remap.node_work(graph, node, &reorder),
-                    None => reorder.node_work(graph, node),
-                }?;
-                transfer_work = checked_sum([transfer_work, lookup_work, reorder_work])?;
-            }
+        for (node, keys) in best.node_port_orders() {
+            let lookup_work = super::port_order_lookup_work_units(graph, node, keys)?;
+            let reorder_work = match remap {
+                Some(remap) => remap.node_work(graph, node, &reorder),
+                None => reorder.node_work(graph, node),
+            }?;
+            transfer_work = checked_sum([transfer_work, lookup_work, reorder_work])?;
         }
     }
     work.charge(transfer_work)?;
@@ -1991,14 +1989,12 @@ fn minimize_barycenter(
         return Ok(false);
     };
     let mut transfer_work = scan_work;
-    for (nodes, port_orders) in best_sweep.node_order.iter().zip(&best_sweep.port_orders) {
-        for (&node, keys) in nodes.iter().zip(port_orders) {
-            transfer_work = checked_sum([
-                transfer_work,
-                super::port_order_lookup_work_units(graph, node, keys)?,
-                reorder_work.node_work(graph, node)?,
-            ])?;
-        }
+    for (node, keys) in best_sweep.node_port_orders() {
+        transfer_work = checked_sum([
+            transfer_work,
+            super::port_order_lookup_work_units(graph, node, keys)?,
+            reorder_work.node_work(graph, node)?,
+        ])?;
     }
     charge_barycenter_work(work_control, transfer_work)?;
     Ok(best_sweep.transfer_node_and_port_orders_to_graph(graph, true))

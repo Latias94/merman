@@ -14,8 +14,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::graph::{
-    EdgeLabelPlacement, LGraph, LNode, LNodeKind, LPoint, LayeredEdge, PortRef, PortSide, PortType,
-    reverse_edge,
+    EdgeLabelPlacement, LGraph, LNode, LNodeKind, LPoint, PortRef, PortSide, PortType, reverse_edge,
 };
 use crate::options::{LayerConstraint, PortConstraints};
 
@@ -798,7 +797,7 @@ fn ensure_no_unacceptable_separate_edges(graph: &LGraph, node: usize) -> Interme
                 if !is_acceptable_separate_incident_edge(graph, edge) {
                     return Err(IntermediateError::FirstSeparateIncomingEdge {
                         node_id: graph.layerless_nodes[node].id.clone(),
-                        edge_id: graph.edges[edge].id.clone(),
+                        edge_id: graph.edge_original_ids(edge).0.to_owned(),
                     });
                 }
             }
@@ -808,7 +807,7 @@ fn ensure_no_unacceptable_separate_edges(graph: &LGraph, node: usize) -> Interme
                 if !is_acceptable_separate_incident_edge(graph, edge) {
                     return Err(IntermediateError::LastSeparateOutgoingEdge {
                         node_id: graph.layerless_nodes[node].id.clone(),
-                        edge_id: graph.edges[edge].id.clone(),
+                        edge_id: graph.edge_original_ids(edge).0.to_owned(),
                     });
                 }
             }
@@ -928,8 +927,8 @@ fn create_east_port_side_dummy(
         return;
     }
 
-    let dummy_edge = clone_inverted_dummy_edge(graph, edge_index, dummy_output, original_target);
-    let Some(dummy_edge_index) = graph.add_edge(dummy_edge) else {
+    let Some(dummy_edge_index) = graph.add_edge_segment(edge_index, dummy_output, original_target)
+    else {
         return;
     };
 
@@ -957,8 +956,8 @@ fn create_west_port_side_dummy(
         return;
     }
 
-    let dummy_edge = clone_inverted_dummy_edge(graph, edge_index, dummy_output, original_target);
-    let Some(dummy_edge_index) = graph.add_edge(dummy_edge) else {
+    let Some(dummy_edge_index) = graph.add_edge_segment(edge_index, dummy_output, original_target)
+    else {
         return;
     };
 
@@ -990,33 +989,6 @@ fn add_inverted_dummy_port(
     graph
         .add_port(dummy, port_type, side, LPoint::default())
         .expect("inverted-port dummy was just inserted")
-}
-
-fn clone_inverted_dummy_edge(
-    graph: &LGraph,
-    edge_index: usize,
-    source: PortRef,
-    target: PortRef,
-) -> LayeredEdge {
-    let old_edge = &graph.edges[edge_index];
-    LayeredEdge {
-        id: old_edge.id.clone(),
-        source,
-        target,
-        source_node_id: old_edge.source_node_id.clone(),
-        target_node_id: old_edge.target_node_id.clone(),
-        labels: Vec::new(),
-        minlen: old_edge.minlen,
-        reversed: old_edge.reversed,
-        bend_points: Vec::new(),
-        model_order: old_edge.model_order,
-        priority_direction: old_edge.priority_direction,
-        priority_shortness: old_edge.priority_shortness,
-        priority_straightness: old_edge.priority_straightness,
-        thickness: old_edge.thickness,
-        original_opposite_port: old_edge.original_opposite_port,
-        compound_segment: old_edge.compound_segment,
-    }
 }
 
 fn assign_nodes_to_layer(graph: &mut LGraph, nodes: &mut Vec<usize>, layer_index: usize) {
@@ -1150,7 +1122,7 @@ fn ensure_no_incoming_except_label_dummies(graph: &LGraph, node: usize) -> Inter
         if graph.layerless_nodes[graph.edges[edge].source.node].kind != LNodeKind::Label {
             return Err(IntermediateError::FirstIncomingEdge {
                 node_id: graph.layerless_nodes[node].id.clone(),
-                edge_id: graph.edges[edge].id.clone(),
+                edge_id: graph.edge_original_ids(edge).0.to_owned(),
             });
         }
     }
@@ -1162,7 +1134,7 @@ fn ensure_no_outgoing_except_label_dummies(graph: &LGraph, node: usize) -> Inter
         if graph.layerless_nodes[graph.edges[edge].target.node].kind != LNodeKind::Label {
             return Err(IntermediateError::LastOutgoingEdge {
                 node_id: graph.layerless_nodes[node].id.clone(),
-                edge_id: graph.edges[edge].id.clone(),
+                edge_id: graph.edge_original_ids(edge).0.to_owned(),
             });
         }
     }
@@ -1175,15 +1147,17 @@ pub fn split_long_edges(graph: &mut LGraph) {
     }
 
     let mut layer_index = 0usize;
+    let mut outgoing_edges = Vec::new();
     while layer_index + 1 < graph.layers.len() {
         let next_layer_index = layer_index + 1;
         let mut node_position = 0usize;
 
         while node_position < graph.layers[layer_index].nodes.len() {
             let node_index = graph.layers[layer_index].nodes[node_position];
-            let outgoing_edges = graph.node_outgoing_edges(node_index);
+            outgoing_edges.clear();
+            outgoing_edges.extend(graph.iter_node_outgoing_edges(node_index));
 
-            for edge_index in outgoing_edges {
+            for &edge_index in &outgoing_edges {
                 let target_node = graph.edges[edge_index].target.node;
                 let Some(target_layer_index) = graph.layerless_nodes[target_node].layer_index
                 else {
@@ -1916,26 +1890,7 @@ pub fn split_edge(graph: &mut LGraph, edge_index: usize, dummy_node: usize) -> O
         return None;
     }
 
-    let old_segment = graph.edges[edge_index].clone();
-    let dummy_edge = LayeredEdge {
-        id: old_segment.id.clone(),
-        source: dummy_output,
-        target: old_edge_target,
-        source_node_id: old_segment.source_node_id.clone(),
-        target_node_id: old_segment.target_node_id.clone(),
-        labels: Vec::new(),
-        minlen: old_segment.minlen,
-        reversed: old_segment.reversed,
-        bend_points: Vec::new(),
-        model_order: old_segment.model_order,
-        priority_direction: old_segment.priority_direction,
-        priority_shortness: old_segment.priority_shortness,
-        priority_straightness: old_segment.priority_straightness,
-        thickness,
-        original_opposite_port: old_segment.original_opposite_port,
-        compound_segment: old_segment.compound_segment,
-    };
-    let dummy_edge_index = graph.add_edge(dummy_edge)?;
+    let dummy_edge_index = graph.add_edge_segment(edge_index, dummy_output, old_edge_target)?;
 
     set_dummy_node_properties(graph, dummy_node, edge_index, dummy_edge_index);
     move_head_labels(graph, edge_index, dummy_edge_index);
@@ -1992,7 +1947,7 @@ fn move_head_labels(graph: &mut LGraph, old_edge: usize, new_edge: usize) {
         }
     }
     graph.edges[old_edge].labels = retained;
-    graph.edges[new_edge].labels.extend(moved);
+    graph.edges[new_edge].labels = moved;
 }
 
 #[cfg(test)]
