@@ -135,11 +135,26 @@ struct SectionOverrides {
     flattened: OnceLock<ManagedJson>,
 }
 
-#[derive(Clone)]
-pub(crate) struct SectionOverride {
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct SectionOverride {
     value: ManagedJson,
     #[cfg(feature = "presentation-data")]
     construction_complexity: OnceLock<ModelComplexity>,
+}
+
+impl SectionOverride {
+    pub fn from_value(value: Value) -> Self {
+        Self {
+            value: ManagedJson::from_value(value),
+            #[cfg(feature = "presentation-data")]
+            construction_complexity: OnceLock::new(),
+        }
+    }
+
+    pub fn as_value(&self) -> &Value {
+        self.value.as_value()
+    }
 }
 
 impl Clone for SectionOverrides {
@@ -171,12 +186,11 @@ impl SectionOverrides {
     }
 
     fn insert(&mut self, key: &str, value: Value) {
+        self.insert_shared(key, Arc::new(SectionOverride::from_value(value)));
+    }
+
+    fn insert_shared(&mut self, key: &str, value: Arc<SectionOverride>) {
         self.flattened.take();
-        let value = Arc::new(SectionOverride {
-            value: ManagedJson::from_value(value),
-            #[cfg(feature = "presentation-data")]
-            construction_complexity: OnceLock::new(),
-        });
         if let Some(slot) = self.changed.get_mut(key) {
             *slot = value;
         } else {
@@ -716,6 +730,34 @@ impl MermaidConfig {
 
     pub fn set_value(&mut self, dotted_path: &str, value: Value) {
         self.set_value_raw(dotted_path, value);
+    }
+
+    /// Replaces a root section without copying its values when section sharing is enabled.
+    #[doc(hidden)]
+    pub fn set_shared_section(&mut self, key: &str, section: Arc<SectionOverride>) {
+        if self.get(key).is_some_and(|current| {
+            std::ptr::eq(current, section.as_value())
+                || values_equal_controlled(current, section.as_value(), None)
+                    .expect("comparison without operation control cannot cancel")
+        }) {
+            return;
+        }
+        if let Some(sections) = self.sections_mut() {
+            sections.insert_shared(key, section);
+        } else {
+            let root = self.value_mut();
+            if !root.is_object() {
+                replace_value_nonrecursive(root, Value::Object(Map::new()));
+            }
+            let value = clone_value_nonrecursive(section.as_value());
+            if let Some(old) = root
+                .as_object_mut()
+                .expect("config object")
+                .insert(key.to_owned(), value)
+            {
+                drop_value_nonrecursive(old);
+            }
+        }
     }
 
     fn set_value_raw(&mut self, dotted_path: &str, value: Value) {

@@ -2,7 +2,7 @@
 
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
-    config::{HandDrawnSeedConfig, HandDrawnSeedPolicy, config_string},
+    config::{ConfigLookup, HandDrawnSeedConfig, HandDrawnSeedPolicy, config_string},
     svg_css::{PreparedCommonNeoCss, PreparedLookDefs},
     text::TextStyle,
 };
@@ -16,7 +16,11 @@ pub(crate) struct UsecaseCssPaint {
 }
 
 impl UsecaseCssPaint {
-    fn resolve(config: &Value, keys: &[&'static str], fallback: &str) -> Self {
+    fn resolve(
+        config: &(impl ConfigLookup + ?Sized),
+        keys: &[&'static str],
+        fallback: &str,
+    ) -> Self {
         keys.iter()
             .find_map(|&key| {
                 config_string(config, &["themeVariables", key]).map(|color| Self {
@@ -127,7 +131,7 @@ impl UsecaseCssBinding {
         Some(self.backgrounds[background].as_str())
     }
 
-    pub(crate) fn new(config: &Value) -> Self {
+    pub(crate) fn new(config: &(impl ConfigLookup + ?Sized)) -> Self {
         let token = |keys: &[&'static str], fallback: &str| {
             UsecaseCssPaint::resolve(config, keys, fallback)
         };
@@ -210,8 +214,7 @@ impl UsecaseCssBinding {
             backgrounds,
             look,
             edge_look: config_string(config, &["look"]).unwrap_or_else(|| "neo".into()),
-            rotate: config
-                .pointer("/usecase/colorScheme")
+            rotate: merman_render_core::config::value_at(config, &["usecase", "colorScheme"])
                 .and_then(Value::as_str)
                 == Some("rotate"),
             hand_drawn_seed: HandDrawnSeedConfig::from_value(config.get("handDrawnSeed"))
@@ -327,7 +330,7 @@ impl UsecaseCssBinding {
     }
 }
 
-fn raw_palette(config: &Value, key: &str) -> Vec<String> {
+fn raw_palette(config: &(impl ConfigLookup + ?Sized), key: &str) -> Vec<String> {
     config
         .get("themeVariables")
         .and_then(|values| values.get(key))

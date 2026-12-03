@@ -144,12 +144,19 @@ impl UsecasePreparedSvgLabel {
     }
 }
 
-fn number(config: &Value, key: &str, fallback: f64) -> f64 {
+fn number(
+    config: &(impl merman_render_core::config::ConfigLookup + ?Sized),
+    key: &str,
+    fallback: f64,
+) -> f64 {
     configured_number(config, key).unwrap_or(fallback)
 }
 
 #[cfg(any(feature = "layout-elk", feature = "layout-shoal"))]
-pub fn spacing(config: &Value, key: &str) -> f64 {
+pub fn spacing(
+    config: &(impl merman_render_core::config::ConfigLookup + ?Sized),
+    key: &str,
+) -> f64 {
     use merman_render_core::config::json_f64;
 
     config
@@ -166,7 +173,10 @@ pub fn spacing(config: &Value, key: &str) -> f64 {
         .unwrap_or(50.0)
 }
 
-fn configured_number(config: &Value, key: &str) -> Option<f64> {
+fn configured_number(
+    config: &(impl merman_render_core::config::ConfigLookup + ?Sized),
+    key: &str,
+) -> Option<f64> {
     config
         .get("usecase")
         .and_then(|value| value.get(key))
@@ -174,19 +184,26 @@ fn configured_number(config: &Value, key: &str) -> Option<f64> {
         .filter(|value| value.is_finite() && *value >= 0.0)
 }
 
-fn configured_generic_font_size(config: &Value) -> Option<f64> {
+fn configured_generic_font_size(
+    config: &(impl merman_render_core::config::ConfigLookup + ?Sized),
+) -> Option<f64> {
     merman_render_core::config::config_f64_css_absolute_px(config, &["themeVariables", "fontSize"])
         .filter(|size| size.is_finite() && *size >= 0.0)
 }
 
-pub(super) fn text_style(config: &Value, actor: Option<bool>) -> TextStyle {
+pub(super) fn text_style(
+    config: &(impl merman_render_core::config::ConfigLookup + ?Sized),
+    actor: Option<bool>,
+) -> TextStyle {
     let Some(actor) = actor else {
         return TextStyle {
-            font_family: config
-                .pointer("/themeVariables/fontFamily")
-                .or_else(|| config.get("fontFamily"))
-                .and_then(Value::as_str)
-                .map(str::to_owned),
+            font_family: merman_render_core::config::value_at(
+                config,
+                &["themeVariables", "fontFamily"],
+            )
+            .or_else(|| config.get("fontFamily"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
             font_size: configured_generic_font_size(config).unwrap_or(16.0),
             ..Default::default()
         };
@@ -467,7 +484,6 @@ fn label(
 ) -> Result<UsecaseLabelPlan> {
     let html = context
         .config
-        .as_value()
         .get("htmlLabels")
         .and_then(Value::as_bool)
         .unwrap_or(true);
@@ -497,7 +513,7 @@ fn label(
     // structural XHTML and is still measured as separate rows with no width constraint.
     let measurement_width = if html
         && label_type == UsecaseLabelType::Markdown
-        && merman_render_core::config::config_bool(context.config.as_value(), &["markdownAutoWrap"])
+        && merman_render_core::config::config_bool(context.config, &["markdownAutoWrap"])
             == Some(false)
     {
         None
@@ -548,11 +564,8 @@ fn label(
             (None, UsecaseLabelType::Markdown) => {
                 merman_render_core::text::mermaid_markdown_to_xhtml_label_fragment(
                     text,
-                    merman_render_core::config::config_bool(
-                        context.config.as_value(),
-                        &["markdownAutoWrap"],
-                    )
-                    .unwrap_or(true),
+                    merman_render_core::config::config_bool(context.config, &["markdownAutoWrap"])
+                        .unwrap_or(true),
                 )
             }
         }))
@@ -915,7 +928,7 @@ fn measure_pass(
         measurer,
         math_renderer,
     } = inputs;
-    let config = full_config.as_value();
+    let config = full_config;
     let formula_counter = Cell::new(0);
     let formula_occurrences = ("label", &formula_counter);
     let sanitize =
@@ -1502,11 +1515,7 @@ fn measure_pass(
                         &label_context,
                         work,
                     )?;
-                    if full_config
-                        .as_value()
-                        .get("htmlLabels")
-                        .and_then(Value::as_bool)
-                        == Some(false)
+                    if full_config.get("htmlLabels").and_then(Value::as_bool) == Some(false)
                         && !plan.text.is_empty()
                     {
                         // insertEdgeLabel passes createText's padded background bbox to both

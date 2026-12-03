@@ -1,7 +1,9 @@
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-use merman_render_core::config::{config_css_number_or_string, config_string, config_string_vec};
+use merman_render_core::config::{
+    ConfigLookup, config_css_number_or_string, config_string, config_string_vec, value_at,
+};
 use merman_render_core::svg_css::PreparedCommonCss;
 
 use super::config::{RequirementConfigView, RequirementLayoutSettings};
@@ -44,19 +46,18 @@ impl RequirementCssBinding {
             .map_or(0.0, |visual| visual.native_stroke_outset)
     }
 
-    fn node_text_color_source(config: &Value) -> Option<&str> {
-        config
-            .pointer("/themeVariables/nodeTextColor")
+    fn node_text_color_source(config: &(impl ConfigLookup + ?Sized)) -> Option<&str> {
+        value_at(config, &["themeVariables", "nodeTextColor"])
             .and_then(Value::as_str)
             .filter(|color| !color.is_empty())
-            .or_else(|| {
-                config
-                    .pointer("/themeVariables/textColor")
-                    .and_then(Value::as_str)
-            })
+            .or_else(|| value_at(config, &["themeVariables", "textColor"]).and_then(Value::as_str))
     }
 
-    pub fn resolve(config: &Value, font_family: Option<&str>, font_size_css: Option<&str>) -> Self {
+    pub fn resolve(
+        config: &(impl ConfigLookup + ?Sized),
+        font_family: Option<&str>,
+        font_size_css: Option<&str>,
+    ) -> Self {
         let common = match font_size_css {
             Some(size) => PreparedCommonCss::with_resolved_typography(
                 config,
@@ -126,8 +127,7 @@ impl RequirementCssBinding {
             } else {
                 "1px".to_owned()
             },
-            marker_stroke_width: config
-                .pointer("/themeVariables/strokeWidth")
+            marker_stroke_width: value_at(config, &["themeVariables", "strokeWidth"])
                 .map(|value| {
                     value
                         .as_str()

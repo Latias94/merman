@@ -93,13 +93,6 @@ struct StyleClass {
 }
 
 #[derive(Debug, Clone)]
-struct RelationEdge {
-    id1: String,
-    id2: String,
-    relation_title: Option<String>,
-}
-
-#[derive(Debug, Clone)]
 struct StateDbRecord {
     id: String,
     ty: String,
@@ -116,7 +109,6 @@ struct StateDb {
     document: StateDocumentScratch,
     states: HashMap<String, StateDbRecord>,
     state_order: Vec<String>,
-    relations: Vec<RelationEdge>,
     style_classes: IndexMap<String, StyleClass>,
     direction: Option<String>,
     acc_title: Option<String>,
@@ -269,7 +261,6 @@ impl StateDb {
     ) -> OperationControlResult<()> {
         self.states.clear();
         self.state_order.clear();
-        self.relations.clear();
         self.style_classes.clear();
         self.direction = None;
         self.acc_title = None;
@@ -283,11 +274,10 @@ impl StateDb {
             }
             match stmt {
                 StateStatement::State(s) => self.add_state(s),
-                StateStatement::Relation(relation) => self.add_relation(
-                    &relation.state1,
-                    &relation.state2,
-                    relation.description.as_deref(),
-                ),
+                StateStatement::Relation(relation) => {
+                    self.add_state(&relation.state1);
+                    self.add_state(&relation.state2);
+                }
                 StateStatement::ClassDef { id, classes } => self.add_style_class(id, classes),
                 StateStatement::ApplyClass { ids, class_name } => {
                     self.set_css_class(ids, class_name)
@@ -378,42 +368,6 @@ impl StateDb {
         for ts in &state.text_styles {
             self.set_text_style(id, ts);
         }
-    }
-
-    fn add_relation(
-        &mut self,
-        s1: &StateStatementState,
-        s2: &StateStatementState,
-        title: Option<&str>,
-    ) {
-        let id1 = s1.id.trim_matches(is_ecmascript_whitespace);
-        let id2 = s2.id.trim_matches(is_ecmascript_whitespace);
-
-        self.add_state(s1);
-        self.add_state(s2);
-
-        let relation_title = title
-            .map(|t| t.trim_matches(is_ecmascript_whitespace).to_string())
-            .filter(|s| !s.is_empty());
-
-        // Mermaid `@11.12.2` self-loops are special-cased during rendering/layout (fixed
-        // `*-cyclic-special-*` ids). Multiple self-loop statements on the same node effectively
-        // overwrite; keep the latest label/title.
-        if id1 == id2
-            && let Some(existing) = self
-                .relations
-                .iter_mut()
-                .find(|r| r.id1 == id1 && r.id2 == id2)
-        {
-            existing.relation_title = relation_title;
-            return;
-        }
-
-        self.relations.push(RelationEdge {
-            id1: id1.to_string(),
-            id2: id2.to_string(),
-            relation_title,
-        });
     }
 
     fn add_style_class(&mut self, id: &str, style_attributes: &str) {
@@ -526,7 +480,6 @@ impl StateDb {
             document,
             states: mut state_records,
             state_order,
-            relations: relation_records,
             style_classes: class_records,
             direction,
             acc_title,
@@ -536,6 +489,8 @@ impl StateDb {
         } = self;
         let compact = |values: Vec<String>| values.into_boxed_slice().into_vec();
         let mut doc_by_state_id = HashMap::new();
+        let mut relation_inputs = Vec::new();
+        let mut self_loops = HashMap::new();
         for (index, stmt) in document.root_statements().iter().enumerate() {
             if index.is_multiple_of(128) {
                 control.checkpoint()?;
@@ -544,8 +499,25 @@ impl StateDb {
                 && let Some(doc) = state.doc
             {
                 doc_by_state_id.entry(state.id.as_str()).or_insert(doc);
+            } else if let StateStatement::Relation(relation) = stmt {
+                let from = relation.state1.id.trim_matches(is_ecmascript_whitespace);
+                let to = relation.state2.id.trim_matches(is_ecmascript_whitespace);
+                let title = relation.description.as_deref();
+                if from == to {
+                    match self_loops.entry(from) {
+                        Entry::Occupied(entry) => {
+                            relation_inputs[*entry.get()] = (from, to, title);
+                            continue;
+                        }
+                        Entry::Vacant(entry) => {
+                            entry.insert(relation_inputs.len());
+                        }
+                    }
+                }
+                relation_inputs.push((from, to, title));
             }
         }
+        drop(self_loops);
         let mut states = HashMap::with_capacity(state_records.len());
         for (index, key) in state_order.into_iter().enumerate() {
             if index.is_multiple_of(128) {
@@ -575,15 +547,18 @@ impl StateDb {
             );
         }
         drop(doc_by_state_id);
-        let mut relations = Vec::with_capacity(relation_records.len());
-        for (index, relation) in relation_records.into_iter().enumerate() {
+        let mut relations = Vec::with_capacity(relation_inputs.len());
+        for (index, (from, to, title)) in relation_inputs.into_iter().enumerate() {
             if index.is_multiple_of(128) {
                 control.checkpoint()?;
             }
             relations.push(StateRelation {
-                id1: relation.id1,
-                id2: relation.id2,
-                relation_title: relation.relation_title,
+                id1: from.to_owned(),
+                id2: to.to_owned(),
+                relation_title: title
+                    .map(|title| title.trim_matches(is_ecmascript_whitespace))
+                    .filter(|title| !title.is_empty())
+                    .map(str::to_owned),
             });
         }
         let mut style_classes = IndexMap::with_capacity(class_records.len());
@@ -1163,12 +1138,7 @@ fn build_state_graph(
 
     #[cfg(feature = "presentation")]
     fn config_state_number(config: &MermaidConfig, key: &str) -> Option<f64> {
-        config
-            .as_value()
-            .get("state")
-            .and_then(Value::as_object)
-            .and_then(|state| state.get(key))
-            .and_then(value_as_f64)
+        config.get_path(&["state", key]).and_then(value_as_f64)
     }
 
     #[cfg(feature = "presentation")]
@@ -1385,11 +1355,7 @@ fn build_state_graph(
                 .collect_presentation
                 .then(|| {
                     config
-                        .as_value()
-                        .as_object()
-                        .and_then(|o| o.get("flowchart"))
-                        .and_then(|v| v.as_object())
-                        .and_then(|o| o.get("padding"))
+                        .get_path(&["flowchart", "padding"])
                         .and_then(value_as_f64)
                 })
                 .flatten();

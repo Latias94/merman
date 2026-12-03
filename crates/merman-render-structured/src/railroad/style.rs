@@ -1,6 +1,6 @@
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
-    config::{config_bool, value_at},
+    config::{ConfigLookup, config_bool, value_at},
     text::{
         is_ecmascript_whitespace, trim_ecmascript_whitespace, trim_start_ecmascript_whitespace,
     },
@@ -67,14 +67,14 @@ impl RailroadStyle {
 }
 
 fn railroad_config_value<'a>(
-    effective_config: &'a serde_json::Value,
+    effective_config: &'a (impl ConfigLookup + ?Sized),
     key: &str,
 ) -> Option<&'a serde_json::Value> {
     value_at(effective_config, &["railroad", key])
 }
 
 fn theme_config_value<'a>(
-    effective_config: &'a serde_json::Value,
+    effective_config: &'a (impl ConfigLookup + ?Sized),
     primary_key: &str,
     secondary_key: Option<&str>,
 ) -> Option<&'a serde_json::Value> {
@@ -208,14 +208,14 @@ pub(super) fn resolve_railroad_style(
     config: &PresentationConfig,
     native: Option<&FamilyTheme>,
 ) -> RailroadStyle {
-    let mut style = railroad_style(config.as_value());
+    let mut style = railroad_style(config);
     if let Some(theme) = native {
         native_theme::apply(&mut style, theme, config);
     }
     style
 }
 
-pub(super) fn railroad_style(effective_config: &serde_json::Value) -> RailroadStyle {
+pub(super) fn railroad_style(effective_config: &(impl ConfigLookup + ?Sized)) -> RailroadStyle {
     let theme_font_family = sanitize_font_family_value(
         theme_config_value(effective_config, "fontFamily", None),
         "monospace",

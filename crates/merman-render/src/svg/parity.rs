@@ -1011,7 +1011,11 @@ fn render_builtin_family_artifact_raw(
         BuiltinFamilyArtifact::Zenuml(artifact) => zenuml::render_zenuml_diagram_svg_model(
             artifact.pair().layout(),
             artifact.pair().semantic(),
-            effective_config.as_value(),
+            &if effective_config.get_bool("sequence.useMaxWidth") == Some(false) {
+                serde_json::json!({"sequence": {"useMaxWidth": false}})
+            } else {
+                serde_json::Value::Null
+            },
             title,
             artifact.style(),
             options,
@@ -1116,7 +1120,11 @@ fn render_builtin_family_artifact_raw(
                 artifact.pair().layout(),
                 artifact.pair().semantic(),
                 artifact.style(),
-                effective_config.as_value(),
+                &if effective_config.get_bool("radar.useMaxWidth") == Some(false) {
+                    serde_json::json!({"radar": {"useMaxWidth": false}})
+                } else {
+                    serde_json::Value::Null
+                },
                 title,
                 &crate::radar::RadarSvgContext {
                     diagram_id,
@@ -1193,7 +1201,15 @@ fn render_builtin_family_artifact_raw(
                 artifact.pair().layout(),
                 artifact.pair().semantic(),
                 artifact.point_theme(),
-                effective_config.as_value(),
+                &if effective_config
+                    .get_path(&["quadrantChart", "$ref"])
+                    .is_none()
+                    && effective_config.get_bool("quadrantChart.useMaxWidth") == Some(false)
+                {
+                    serde_json::json!({"quadrantChart": {"useMaxWidth": false}})
+                } else {
+                    serde_json::Value::Null
+                },
                 options,
             )
         }
@@ -1293,7 +1309,32 @@ fn render_builtin_family_artifact_raw(
         }
         #[cfg(feature = "diagram-c4")]
         BuiltinFamilyArtifact::C4(artifact) => {
-            c4::render(artifact, effective_config.as_value(), title, options)
+            use merman_render_core::config::json_bool;
+            use serde_json::Value;
+
+            let margin = |key| {
+                effective_config
+                    .get_path(&["c4", key])
+                    .filter(|value| value.is_number() || value.is_string())
+            };
+            let svg_config = serde_json::json!({
+                "look": effective_config.get_str("look"),
+                "theme": effective_config.get_str("theme"),
+                "handDrawnSeed": effective_config.get("handDrawnSeed").and_then(Value::as_number),
+                "c4": {
+                    "diagramMarginX": margin("diagramMarginX"),
+                    "diagramMarginY": margin("diagramMarginY"),
+                },
+                "themeVariables": {
+                    "background": effective_config.get_str("themeVariables.background"),
+                    "useGradient": effective_config.get_path(&["themeVariables", "useGradient"]).and_then(json_bool),
+                    "gradientStart": effective_config.get_str("themeVariables.gradientStart"),
+                    "gradientStop": effective_config.get_str("themeVariables.gradientStop"),
+                    "primaryBorderColor": effective_config.get_str("themeVariables.primaryBorderColor"),
+                    "secondaryBorderColor": effective_config.get_str("themeVariables.secondaryBorderColor"),
+                },
+            });
+            c4::render(artifact, &svg_config, title, options)
         }
     }
 }

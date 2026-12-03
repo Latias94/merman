@@ -59,7 +59,7 @@ impl C4TextPaintPlan {
         config: &PresentationConfig,
         uses_shoal: bool,
     ) -> merman_render_core::Result<Self> {
-        let view = super::C4ConfigView::new(config.as_value());
+        let view = super::C4ConfigView::new(config);
         let native_style = typography.native_style();
         let native = native_style.is_some();
         let node_palette = native_style.and_then(|style| style.node_palette.clone());

@@ -4,10 +4,10 @@ pub(super) use crate::swimlane::direction::geometry::{
     EPSILON, NodeBoundsInfo, OrthogonalSegment, RectBounds, RectEntry, RectSide,
     build_orthogonal_port_path, build_same_side_track_path, collect_node_rect_entries,
     collect_real_node_bounds, count_orthogonal_bends, dedupe_consecutive_points,
-    is_horizontal_segment, is_vertical_segment, orthogonal_segments_for_points,
-    orthogonal_segments_strictly_cross, overlap_length, port_for_rect_side, rect_of_node_bounds,
-    same_axis_segment_overlap_length, same_point, same_x, same_y, segment_hits_any_rect,
-    simplify_polyline,
+    is_horizontal_segment, is_vertical_segment, orthogonal_bend_points,
+    orthogonal_segments_for_points, orthogonal_segments_strictly_cross, overlap_length,
+    port_for_rect_side, rect_of_node_bounds, same_axis_segment_overlap_length, same_point, same_x,
+    same_y, segment_hits_any_rect, simplify_polyline,
 };
 use crate::swimlane::direction::{LayoutWorkBudget, unordered_pair_count};
 pub(super) use crate::swimlane::working::{WorkingEdge, WorkingLayout, WorkingNode};
@@ -56,17 +56,21 @@ pub(super) fn crossing_count_between_segments(
         .sum()
 }
 
-pub(super) fn crossing_count_between_paths(first: &[LayoutPoint], second: &[LayoutPoint]) -> usize {
-    crossing_count_between_segments(&segments_for(first), &segments_for(second))
+pub(super) fn segments_by_edge(
+    edges: &[WorkingEdge],
+    replacements: &ReplacementMap,
+) -> Vec<Vec<OrthogonalSegment>> {
+    (0..edges.len())
+        .map(|edge_index| segments_for(&points_for(edges, edge_index, replacements)))
+        .collect()
 }
 
 pub(super) fn strict_crossing_count(edges: &[WorkingEdge], replacements: &ReplacementMap) -> usize {
+    let segments = segments_by_edge(edges, replacements);
     let mut count = 0;
-    for first_index in 0..edges.len() {
-        let first = segments_for(&points_for(edges, first_index, replacements));
-        for second_index in first_index + 1..edges.len() {
-            let second = segments_for(&points_for(edges, second_index, replacements));
-            count += crossing_count_between_segments(&first, &second);
+    for (first_index, first) in segments.iter().enumerate() {
+        for second in &segments[first_index + 1..] {
+            count += crossing_count_between_segments(first, second);
         }
     }
     count
@@ -139,6 +143,21 @@ pub(super) fn shared_track_conflicts(
             same_axis_segment_overlap_length(candidate, other, 0.5) >= MINIMUM_SHARED_LENGTH
         })
     })
+}
+
+pub(super) fn segments_touch_at_bend(
+    first: &[OrthogonalSegment],
+    second: &[OrthogonalSegment],
+    tolerance: f64,
+) -> bool {
+    let touches = |bends: &[OrthogonalSegment], segments: &[OrthogonalSegment]| {
+        orthogonal_bend_points(bends).any(|bend| {
+            segments
+                .iter()
+                .any(|segment| segment.distance_to_point(bend) < tolerance)
+        })
+    };
+    touches(first, second) || touches(second, first)
 }
 
 pub(super) fn apply_replacements(edges: &mut [WorkingEdge], replacements: ReplacementMap) {

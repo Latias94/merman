@@ -7,6 +7,7 @@ use merman_render_core::{
     graph_layout::elk_terminal_jogs,
     layout_work::OperationLayoutWorkControl,
 };
+#[cfg(test)]
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -77,7 +78,7 @@ pub(super) fn prepare_edge_paths(
     layout: &mut UsecaseDiagramLayout,
     plans: &[UsecaseNodePlan],
     edge_plans: &[UsecaseEdgePlan],
-    config: &Value,
+    config: &(impl merman_render_core::config::ConfigLookup + ?Sized),
     elk: bool,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<HashMap<String, Vec<LayoutPoint>>> {
@@ -212,9 +213,7 @@ pub(super) fn prepare_edge_paths(
     }
     drop(edge_indexes);
     if elk
-        && config
-            .pointer("/elk/straightenEdges")
-            .and_then(Value::as_bool)
+        && merman_render_core::config::config_bool(config, &["elk", "straightenEdges"])
             != Some(false)
     {
         work.charge_adapter(work.checked_add(layout.edges.len(), routes.len())?)?;

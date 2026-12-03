@@ -2,6 +2,7 @@ use euclid::default::Size2D;
 use merman_model::{families::c4::C4DiagramModel, presentation::PresentationConfig};
 use merman_render_core::{Result, resources::OperationWorkMeter, text::TextMeasurer};
 use merman_theme_contract::v2::FamilyTheme;
+#[cfg(feature = "layout-shoal")]
 use serde_json::Value;
 
 use super::{
@@ -37,7 +38,7 @@ pub struct C4Preparation<'a> {
 
 impl C4Preparation<'_> {
     pub fn prepare_grid(self) -> Result<C4PreparedArtifact> {
-        let (artifact, ()) = self.prepare(false, |_, typography_theme, cluster| {
+        let (artifact, ()) = self.prepare(false, |typography_theme, cluster| {
             let layout = layout_c4_diagram_typed(&self, typography_theme, cluster.tree())?;
             Ok((layout, ()))
         })?;
@@ -53,8 +54,8 @@ impl C4Preparation<'_> {
             &C4ClusterThemePlan,
         ) -> Result<(C4DiagramLayout, Routes)>,
     ) -> Result<(C4PreparedArtifact, Routes)> {
-        self.prepare(true, |config, typography, cluster| {
-            let (layout, routes) = solve(config, typography, cluster)?;
+        self.prepare(true, |typography, cluster| {
+            let (layout, routes) = solve(self.config.as_value(), typography, cluster)?;
             self.validate_canonical_layout(&layout, typography)?;
             Ok((layout, routes))
         })
@@ -102,9 +103,7 @@ impl C4Preparation<'_> {
             }
             Ok(())
         };
-        let wrap = super::C4ConfigView::new(self.config.as_value())
-            .layout_settings()
-            .wrap;
+        let wrap = super::C4ConfigView::new(self.config).layout_settings().wrap;
         for (index, (source, placed)) in self
             .model
             .boundaries
@@ -177,7 +176,6 @@ impl C4Preparation<'_> {
         &self,
         uses_shoal: bool,
         solve: impl FnOnce(
-            &Value,
             &C4TypographyThemePlan,
             &C4ClusterThemePlan,
         ) -> Result<(C4DiagramLayout, Routes)>,
@@ -191,8 +189,7 @@ impl C4Preparation<'_> {
             uses_shoal,
             self.work_meter,
         )?;
-        let config = self.config.as_value();
-        let (layout, routes) = solve(config, &typography_theme, &cluster_theme)?;
+        let (layout, routes) = solve(&typography_theme, &cluster_theme)?;
         let text_paint = C4TextPaintPlan::prepare(
             self.model,
             &layout,

@@ -74,14 +74,20 @@ impl RequirementCssBinding {
         })
     }
 
-    pub(crate) fn canonical_stroke_width(&self, config: &RequirementConfigView<'_>) -> f64 {
+    pub(crate) fn canonical_stroke_width(
+        &self,
+        config: &RequirementConfigView<'_, impl merman_render_core::config::ConfigLookup + ?Sized>,
+    ) -> f64 {
         self.native.as_ref().map_or_else(
             || config.canonical_stroke_width(),
             |style| style.connector_width,
         )
     }
 
-    pub fn relation_markers(&self, config: &RequirementConfigView<'_>) -> (Marker, Marker) {
+    pub fn relation_markers(
+        &self,
+        config: &RequirementConfigView<'_, impl merman_render_core::config::ConfigLookup + ?Sized>,
+    ) -> (Marker, Marker) {
         let half_stroke = self.canonical_stroke_width(config) / 2.0;
         let contains_radius = (9.0 + half_stroke).min(10.0);
         let contains = Marker {
@@ -126,7 +132,7 @@ impl RequirementCssBinding {
     #[cfg(feature = "layout-shoal")]
     pub fn canonical_relation_markers(
         &self,
-        config: &RequirementConfigView<'_>,
+        config: &RequirementConfigView<'_, impl merman_render_core::config::ConfigLookup + ?Sized>,
     ) -> (Marker, Marker) {
         let (contains, arrow) = self.relation_markers(config);
         let [start, end] = self.native_relation_markers();
@@ -148,11 +154,7 @@ impl RequirementCssBinding {
             .then(|| font_family_css(typography.stack(typography.body_family)));
         let native_size = (!owns("fontSize")).then_some(typography.base_size_px);
         let size_css = native_size.map(|size| format!("{size}px"));
-        let mut binding = Self::resolve(
-            config.as_value(),
-            native_font.as_deref(),
-            size_css.as_deref(),
-        );
+        let mut binding = Self::resolve(config, native_font.as_deref(), size_css.as_deref());
         if let Some(size) = native_size {
             binding.layout.calculation_font_size = size;
         }

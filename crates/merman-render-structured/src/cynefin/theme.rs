@@ -65,8 +65,7 @@ pub struct CynefinStyle {
 
 impl CynefinStyle {
     pub(crate) fn resolve(config: &PresentationConfig, native: Option<&FamilyTheme>) -> Self {
-        let values = config.as_value();
-        let mut colors = super::cynefin_theme(values);
+        let mut colors = super::cynefin_theme(config);
         let dark_ink = native
             .is_none()
             .then(|| CynefinBaseDarkInk::resolve(&colors, config))
@@ -74,9 +73,9 @@ impl CynefinStyle {
         let common_css = match native {
             Some(theme) => Self::apply_native(&mut colors, theme, config),
             None => {
-                let font_family = merman_render_core::config::config_font_family_css(values);
+                let font_family = merman_render_core::config::config_font_family_css(config);
                 // Match layout measurement and both stylesheet font declarations.
-                PreparedCommonCss::new(values, Some(&font_family))
+                PreparedCommonCss::new(config, Some(&font_family))
             }
         };
         Self {
@@ -91,17 +90,19 @@ impl CynefinStyle {
         theme: &FamilyTheme,
         config: &PresentationConfig,
     ) -> PreparedCommonCss {
-        let values = config.as_value();
-        let variables = &values["themeVariables"];
         let owns = |path: &str| config.explicit_config_owns_path(path);
         let authored_local = |key: &str| {
             owns(&format!("themeVariables.cynefin.{key}"))
-                .then(|| variables["cynefin"][key].as_str())
+                .then(|| {
+                    config
+                        .get_path(&["themeVariables", "cynefin", key])?
+                        .as_str()
+                })
                 .flatten()
         };
         let authored_root = |key: &str| {
             owns(&format!("themeVariables.{key}"))
-                .then(|| variables[key].as_str())
+                .then(|| config.get_path(&["themeVariables", key])?.as_str())
                 .flatten()
         };
         let paint = |key, root: Option<&str>, color: Color| {
@@ -147,19 +148,19 @@ impl CynefinStyle {
         let family = if native_family {
             font_family_css(typography.stack(typography.body_family))
         } else {
-            merman_render_core::config::config_font_family_css(values)
+            merman_render_core::config::config_font_family_css(config)
         };
         let base_size = [
             (
                 "themeVariables.fontSize",
                 merman_render_core::config::config_f64_css_absolute_px(
-                    values,
+                    config,
                     &["themeVariables", "fontSize"],
                 ),
             ),
             (
                 "fontSize",
-                merman_render_core::config::config_f64(values, &["fontSize"]),
+                merman_render_core::config::config_f64(config, &["fontSize"]),
             ),
         ]
         .into_iter()
@@ -177,7 +178,7 @@ impl CynefinStyle {
             label_weight: typography.label_weight,
         }));
         PreparedCommonCss::with_resolved_typography(
-            values,
+            config,
             family,
             format!(
                 "{}px",
@@ -249,10 +250,9 @@ struct CynefinBaseDarkInk {
 
 impl CynefinBaseDarkInk {
     fn resolve(colors: &CynefinTheme, config: &PresentationConfig) -> Option<Self> {
-        let values = config.as_value();
-        let variables = &values["themeVariables"];
         // The generated base dark-mode variables lighten the ink while retaining the pastel fills.
-        if values["theme"].as_str() != Some("base") || variables["darkMode"].as_bool() != Some(true)
+        if config.get_str("theme") != Some("base")
+            || config.get_bool("themeVariables.darkMode") != Some(true)
         {
             return None;
         }
@@ -276,8 +276,8 @@ impl CynefinBaseDarkInk {
         if label.is_none() && text.is_none() {
             return None;
         }
-        let canvas = variables["background"]
-            .as_str()
+        let canvas = config
+            .get_str("themeVariables.background")
             .and_then(parse_color)
             .filter(|color| color.channels()[3] == u8::MAX)?;
         let [Some(complex), Some(complicated), Some(chaotic), Some(clear)] =

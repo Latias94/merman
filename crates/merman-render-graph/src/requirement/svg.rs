@@ -268,7 +268,7 @@ pub fn render_requirement_diagram_svg_model(
     options: &RequirementSvgContext<'_>,
 ) -> Result<root_svg::RootedSvg> {
     let (layout, prepared_nodes, prepared_edges) = prepared.render_parts();
-    let effective_config = sanitize_config.as_value();
+    let effective_config = sanitize_config;
     let label_measurements =
         prepared.label_measurements_for_render_with_typography(measurer, paint_theme.css());
 
@@ -636,7 +636,7 @@ pub fn render_requirement_diagram_svg_model(
     let hop_paths = if prepared.uses_elk()
         && !matches!(edge_style, Some(EdgeStyle::Curved | EdgeStyle::Sketch))
         && effective_config
-            .pointer("/elk/lineHops")
+            .get_path(&["elk", "lineHops"])
             .and_then(serde_json::Value::as_bool)
             != Some(false)
     {
@@ -690,7 +690,7 @@ pub fn render_requirement_diagram_svg_model(
                 // Both axis and rough writers emit only M/L and these three curve commands.
                 Ok(d.contains(['A', 'C', 'Q']).then_some(Curve::Curved))
             },
-            effective_config.pointer("/layered/lineHops"),
+            effective_config.get_path(&["layered", "lineHops"]),
             options.work_meter,
         )?
     } else {

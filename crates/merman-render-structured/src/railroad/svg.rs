@@ -734,7 +734,7 @@ mod tests {
         .unwrap();
         let id = SvgId::new("finite").unwrap();
         let viewport = RootViewportContext::new(DiagramFamilyId::RAILROAD, id);
-        let oversized_style = railroad_style(config.as_value());
+        let oversized_style = railroad_style(&config);
         assert!(matches!(
             render_railroad_svg(
                 &layout,

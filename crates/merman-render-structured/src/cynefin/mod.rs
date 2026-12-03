@@ -81,7 +81,7 @@ pub(crate) struct CynefinTheme {
 }
 
 pub(crate) fn cynefin_layout_settings(
-    effective_config: &serde_json::Value,
+    effective_config: &(impl merman_render_core::config::ConfigLookup + ?Sized),
 ) -> CynefinLayoutSettings {
     // Mermaid only accepts a JavaScript `number` here. Do not reuse the general
     // config-number helper: it intentionally accepts YAML string numbers, while
@@ -114,7 +114,9 @@ pub(crate) fn cynefin_layout_settings(
     }
 }
 
-fn cynefin_theme(effective_config: &serde_json::Value) -> CynefinTheme {
+fn cynefin_theme(
+    effective_config: &(impl merman_render_core::config::ConfigLookup + ?Sized),
+) -> CynefinTheme {
     let color = |key, fallback: &str| {
         config_string(effective_config, &["themeVariables", "cynefin", key])
             .unwrap_or_else(|| fallback.to_owned())
@@ -174,7 +176,7 @@ pub fn prepare_cynefin_diagram(
     let style = CynefinStyle::resolve(config, native);
     let layout = layout_cynefin_diagram_with_font_family(
         model,
-        config.as_value(),
+        config,
         style.font_family_css(),
         style.colors(),
         measurer,
@@ -184,7 +186,7 @@ pub fn prepare_cynefin_diagram(
 
 fn layout_cynefin_diagram_with_font_family(
     model: &CynefinDiagramModel,
-    effective_config: &serde_json::Value,
+    effective_config: &(impl merman_render_core::config::ConfigLookup + ?Sized),
     font_family_css: &str,
     theme: &CynefinTheme,
     measurer: &dyn TextMeasurer,

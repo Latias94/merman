@@ -21,7 +21,7 @@ impl RequirementPaintThemePlan {
         work: &OperationWorkMeter,
     ) -> merman_render_core::Result<Self> {
         let css = native.map_or_else(
-            || super::RequirementCssBinding::resolve(config.as_value(), None, None),
+            || super::RequirementCssBinding::resolve(config, None, None),
             |(theme, canvas)| super::RequirementCssBinding::resolve_native(theme, config, canvas),
         );
         Self { css }.prepare_node_visuals(model, config, work)

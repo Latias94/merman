@@ -1,6 +1,6 @@
 use merman_render_core::config::{
-    DiagramLook, config_bool, config_css_number_or_string, config_diagram_look, config_f64,
-    config_f64_css_px, config_string,
+    ConfigLookup, DiagramLook, config_bool, config_css_number_or_string, config_diagram_look,
+    config_f64, config_f64_css_px, config_string,
 };
 use merman_render_core::mermaid_style::is_safe_css_interpolation_value;
 use merman_render_core::text::TextStyle;
@@ -101,20 +101,20 @@ impl C4Look {
 }
 
 pub struct C4ConfigView<'a> {
-    effective_config: &'a Value,
+    look: C4Look,
     c4_config: &'a Value,
 }
 
 impl<'a> C4ConfigView<'a> {
-    pub fn new(effective_config: &'a Value) -> Self {
+    pub fn new(effective_config: &'a (impl ConfigLookup + ?Sized)) -> Self {
         Self {
-            effective_config,
+            look: C4Look::from_diagram_look(config_diagram_look(effective_config)),
             c4_config: effective_config.get("c4").unwrap_or(&Value::Null),
         }
     }
 
     pub(crate) fn look(&self) -> C4Look {
-        C4Look::from_diagram_look(config_diagram_look(self.effective_config))
+        self.look
     }
 
     pub(crate) fn shape_padding(&self) -> f64 {

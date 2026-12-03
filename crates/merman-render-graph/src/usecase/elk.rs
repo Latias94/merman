@@ -24,7 +24,7 @@ use std::collections::HashMap;
 
 pub fn prepare(
     model: &UsecaseDiagramModel,
-    config: &Value,
+    config: &(impl merman_render_core::config::ConfigLookup + ?Sized),
     measured: UsecaseMeasured,
     work: &mut OperationLayoutWorkControl,
     algorithm: elk::Algorithm,
@@ -52,7 +52,7 @@ pub fn prepare(
 
 fn layout(
     model: &UsecaseDiagramModel,
-    config: &Value,
+    config: &(impl merman_render_core::config::ConfigLookup + ?Sized),
     plans: &[UsecaseNodePlan],
     edge_plans: &[UsecaseEdgePlan],
     work: &mut OperationLayoutWorkControl,
@@ -120,7 +120,8 @@ fn layout(
         options: layout_options(config, algorithm),
     };
     if config
-        .pointer("/elk/keepEntryNodeOnTop")
+        .get("elk")
+        .and_then(|section| section.get("keepEntryNodeOnTop"))
         .and_then(Value::as_bool)
         .unwrap_or(false)
     {

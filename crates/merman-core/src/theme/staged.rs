@@ -12,9 +12,10 @@ use super::{
 use crate::json_value::{clone_value_nonrecursive_with_control, number_value};
 use crate::theme_color::{self, ColorAdjustment, ColorError};
 use crate::{OperationControl, OperationControlResult};
+use merman_model::config::SectionOverride;
 use merman_model::presentation::ThemeEvaluationLimitExceeded;
 use serde_json::{Map, Value};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 mod base;
 mod default;
@@ -35,6 +36,11 @@ enum StagedProgram {
 pub(super) struct ThemeProgram {
     id: MermaidThemeId,
     staged: StagedProgram,
+}
+
+pub(super) enum ResolvedThemeVariables {
+    Shared(&'static Arc<SectionOverride>),
+    Owned(ManagedThemeMap),
 }
 
 const DEFAULT_COLOR_INPUTS: &[&str] = &[
@@ -76,37 +82,44 @@ impl ThemeProgram {
         let raw = ManagedThemeMap(raw);
         self.resolve_variables_controlled(Some(&raw), &OperationControl::new())
             .expect("a private operation control cannot be cancelled")
-            .map(ManagedThemeMap::into_map)
+            .map(|resolved| match resolved {
+                ResolvedThemeVariables::Shared(section) => {
+                    clone_theme_map(super::theme_section_map(section))
+                }
+                ResolvedThemeVariables::Owned(map) => map.into_map(),
+            })
     }
 
     pub(super) fn resolve_variables_controlled(
         self,
         raw: Option<&Map<String, Value>>,
         control: &OperationControl,
-    ) -> OperationControlResult<Result<ManagedThemeMap, ThemeResolutionError>> {
+    ) -> OperationControlResult<Result<ResolvedThemeVariables, ThemeResolutionError>> {
         control.checkpoint()?;
         let explicit = Self::normalize_overrides_controlled(raw, control)?;
         if explicit.is_empty() {
             return Ok(self
                 .resolve_without_overrides()
-                .map(|map| ManagedThemeMap(clone_theme_map(map))));
+                .map(ResolvedThemeVariables::Shared));
         }
         Ok(Resolution::execute_controlled(self, &explicit, control)?
-            .map(|resolution| resolution.variables))
+            .map(|resolution| ResolvedThemeVariables::Owned(resolution.variables)))
     }
 
     fn resolve_without_overrides(
         self,
-    ) -> Result<&'static Map<String, Value>, ThemeResolutionError> {
-        static BASE: OnceLock<Result<Map<String, Value>, ThemeResolutionError>> = OnceLock::new();
-        static DARK: OnceLock<Result<Map<String, Value>, ThemeResolutionError>> = OnceLock::new();
-        static FOREST: OnceLock<Result<Map<String, Value>, ThemeResolutionError>> = OnceLock::new();
-        static NEUTRAL: OnceLock<Result<Map<String, Value>, ThemeResolutionError>> =
-            OnceLock::new();
+    ) -> Result<&'static Arc<SectionOverride>, ThemeResolutionError> {
+        type Cached = OnceLock<Result<Arc<SectionOverride>, ThemeResolutionError>>;
+        static BASE: Cached = OnceLock::new();
+        static DARK: Cached = OnceLock::new();
+        static FOREST: Cached = OnceLock::new();
+        static NEUTRAL: Cached = OnceLock::new();
 
         let resolved = match self.staged {
             StagedProgram::Default | StagedProgram::Extended(_) => {
-                return Ok(self.generated_snapshot());
+                let runtime = generated_theme_runtime();
+                return Ok(runtime.themes[self.id.as_str()]
+                    .resolved_section(&runtime.key_table, &runtime.value_table));
             }
             StagedProgram::Base => &BASE,
             StagedProgram::Dark => &DARK,
@@ -118,7 +131,11 @@ impl ThemeProgram {
                 // Cache the staged executor's resolved values for an unmodified theme.
                 Resolution::execute_controlled(self, &Map::new(), &OperationControl::new())
                     .expect("a private operation control cannot be cancelled")
-                    .map(|resolution| resolution.variables.into_map())
+                    .map(|resolution| {
+                        Arc::new(SectionOverride::from_value(Value::Object(
+                            resolution.variables.into_map(),
+                        )))
+                    })
             })
             .as_ref()
             .map_err(Clone::clone)
@@ -1786,22 +1803,42 @@ mod tests {
             let prepared = program.resolve_without_overrides().unwrap();
             let expected_bytes = serde_json::to_vec(&*expected.variables).unwrap();
             assert_eq!(
-                serde_json::to_vec(prepared).unwrap(),
+                serde_json::to_vec(prepared.as_value()).unwrap(),
                 expected_bytes,
                 "{theme}: serialization includes nested object key order"
             );
 
-            let mut materialized = prepared.clone();
-            materialized
-                .get_mut("xyChart")
-                .unwrap()
-                .as_object_mut()
-                .unwrap()
-                .insert("titleColor".to_string(), json!("#123456"));
-            materialized.insert("hostOnly".to_string(), json!(true));
+            let base = crate::presentation::SourcePresentationConfig::from_value(
+                json!({"theme": theme.as_str()}),
+            );
+            let mut materialized = base.clone().with_shared_sections();
+            let mut second = base.clone().with_shared_sections();
+            second.set_computed_value("themeVariables", json!({"fontSize": null}));
+            super::super::apply_theme_defaults(&mut materialized).unwrap();
+            super::super::apply_theme_defaults(&mut second).unwrap();
+            assert!(std::ptr::eq(
+                materialized.get("themeVariables").unwrap(),
+                prepared.as_value()
+            ));
+            assert!(std::ptr::eq(
+                second.get("themeVariables").unwrap(),
+                prepared.as_value()
+            ));
+            materialized.set_value("themeVariables.xyChart.titleColor", json!("#123456"));
+            assert_eq!(
+                materialized.get_str("themeVariables.xyChart.titleColor"),
+                Some("#123456")
+            );
+            assert!(std::ptr::eq(
+                second.get("themeVariables").unwrap(),
+                prepared.as_value()
+            ));
             let reused = program.resolve_without_overrides().unwrap();
-            assert!(std::ptr::eq(prepared, reused));
-            assert_eq!(serde_json::to_vec(reused).unwrap(), expected_bytes);
+            assert!(Arc::ptr_eq(prepared, reused));
+            assert_eq!(
+                serde_json::to_vec(reused.as_value()).unwrap(),
+                expected_bytes
+            );
         }
     }
 
@@ -1857,7 +1894,11 @@ mod tests {
             assert_eq!(metadata.diagram_type, "flowchart-v2");
             assert_eq!(
                 metadata.effective_config.as_value()["themeVariables"].as_object(),
-                Some(program.resolve_without_overrides().unwrap()),
+                program
+                    .resolve_without_overrides()
+                    .unwrap()
+                    .as_value()
+                    .as_object(),
                 "{theme}: metadata retains the resolved variables"
             );
         }

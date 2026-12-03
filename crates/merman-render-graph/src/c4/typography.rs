@@ -163,7 +163,7 @@ impl C4TypographyThemePlan {
         use super::native_theme as v2;
 
         let configured_font_size =
-            configured_theme_font_size_css_or_root_number_px(effective_config.as_value());
+            configured_theme_font_size_css_or_root_number_px(effective_config);
         let configured_css = effective_config
             .get_str("themeVariables.fontSize")
             .filter(|raw| {
@@ -197,8 +197,7 @@ impl C4TypographyThemePlan {
                 .to_owned()
         };
 
-        let config = effective_config.as_value();
-        let view = super::C4ConfigView::new(config);
+        let view = super::C4ConfigView::new(effective_config);
         let root_family = match native {
             Some(theme) => v2::authored_font_family(effective_config)
                 .unwrap_or_else(|| v2::font_stack(theme, theme.typography.body_family)),
@@ -279,7 +278,7 @@ impl C4TypographyThemePlan {
             custom_element_styles.insert(name.to_owned(), resolve_element(name, &role));
         }
         let common_css = merman_render_core::svg_css::PreparedCommonCss::with_resolved_typography(
-            config,
+            effective_config,
             root_family.to_owned(),
             font_size_css,
         );
@@ -332,12 +331,12 @@ impl C4TypographyThemePlan {
         Self {
             common_css,
             person_border: merman_render_core::config::config_string(
-                config,
+                effective_config,
                 &["themeVariables", "personBorder"],
             )
             .unwrap_or_else(|| "hsl(240, 60%, 86.2745098039%)".to_owned()),
             person_background: merman_render_core::config::config_string(
-                config,
+                effective_config,
                 &["themeVariables", "personBkg"],
             )
             .unwrap_or_else(|| "#ECECFF".to_owned()),
@@ -511,7 +510,7 @@ mod tests {
         );
         assert_eq!(plan.boundary_fonts().ty.measurement_style.font_size, 21.0);
         assert_eq!(plan.message_font().measurement_style.font_size, 17.0);
-        let view = super::super::C4ConfigView::new(config.as_value());
+        let view = super::super::C4ConfigView::new(&config);
         let colors = plan
             .prepare_element_colors("custom_type", &view)
             .expect("actual type colors");

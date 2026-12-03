@@ -325,7 +325,7 @@ mod tests {
         .unwrap();
         let config = super::super::test_config(json!({}));
         let typography = C4TypographyThemePlan::resolve(None, &config, &model);
-        let settings = super::super::C4ConfigView::new(config.as_value()).layout_settings();
+        let settings = super::super::C4ConfigView::new(&config).layout_settings();
         let work = OperationWorkMeter::new(RenderResourcePolicy::constrained());
         let ctx = C4Measurement {
             typography: &typography,

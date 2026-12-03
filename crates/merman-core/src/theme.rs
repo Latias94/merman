@@ -5,17 +5,17 @@ use crate::json_value::{
 use crate::presentation::SourcePresentationConfig;
 use crate::theme_color::{self, ColorAdjustment, ColorError};
 use crate::{OperationCancelled, OperationControl, OperationControlResult};
-use merman_model::config::MermaidThemeId;
+use merman_model::config::{MermaidThemeId, SectionOverride};
 use merman_model::presentation::ThemeEvaluationLimitExceeded;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 mod staged;
-use staged::{ThemeProgram, ThemeState};
+use staged::{ResolvedThemeVariables, ThemeProgram, ThemeState};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ThemeResolutionError {
@@ -129,7 +129,7 @@ struct CompactThemeMap<'a> {
     #[serde(borrow)]
     encoded: &'a RawValue,
     #[serde(skip)]
-    decoded: OnceLock<Map<String, Value>>,
+    decoded: OnceLock<Arc<SectionOverride>>,
 }
 
 #[derive(Deserialize)]
@@ -175,10 +175,16 @@ fn decode_compact_entries(
 
 impl CompactThemeMap<'_> {
     fn resolved(&self, keys: &[Box<str>], values: &[Value]) -> &Map<String, Value> {
+        theme_section_map(self.resolved_section(keys, values))
+    }
+
+    fn resolved_section(&self, keys: &[Box<str>], values: &[Value]) -> &Arc<SectionOverride> {
         self.decoded.get_or_init(|| {
             let entries: Vec<CompactToken> = serde_json::from_str(self.encoded.get())
                 .expect("generated compact theme snapshot has an encoded array");
-            decode_compact_entries(&entries, keys, values)
+            Arc::new(SectionOverride::from_value(Value::Object(
+                decode_compact_entries(&entries, keys, values),
+            )))
         })
     }
 
@@ -188,7 +194,7 @@ impl CompactThemeMap<'_> {
         values: &[Value],
         base: impl FnOnce() -> &'base Map<String, Value>,
     ) -> &Map<String, Value> {
-        self.decoded.get_or_init(|| {
+        theme_section_map(self.decoded.get_or_init(|| {
             let changes: CompactOverride = serde_json::from_str(self.encoded.get())
                 .expect("generated compact dark mode delta is valid");
             let mut restored = clone_theme_map(base());
@@ -200,9 +206,16 @@ impl CompactThemeMap<'_> {
                 );
             }
             restored.extend(decode_compact_entries(&changes.set, keys, values));
-            restored
-        })
+            Arc::new(SectionOverride::from_value(Value::Object(restored)))
+        }))
     }
+}
+
+fn theme_section_map(section: &SectionOverride) -> &Map<String, Value> {
+    section
+        .as_value()
+        .as_object()
+        .expect("theme variables are an object")
 }
 
 #[cfg(test)]
@@ -756,8 +769,13 @@ pub(crate) fn apply_theme_defaults_controlled(
     let theme = MermaidThemeId::parse(requested).unwrap_or_default();
     let raw = config.get("themeVariables").and_then(Value::as_object);
     let resolved = ThemeProgram::resolve(theme).resolve_variables_controlled(raw, control)?;
-    Ok(resolved.map(|resolved| {
-        config.set_computed_value("themeVariables", Value::Object(resolved.into_map()));
+    Ok(resolved.map(|resolved| match resolved {
+        ResolvedThemeVariables::Shared(section) => {
+            config.set_computed_shared_section("themeVariables", section);
+        }
+        ResolvedThemeVariables::Owned(resolved) => {
+            config.set_computed_value("themeVariables", Value::Object(resolved.into_map()));
+        }
     }))
 }
 

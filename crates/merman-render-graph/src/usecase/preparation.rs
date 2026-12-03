@@ -92,8 +92,7 @@ impl UsecasePreparation<'_> {
             match (backend, providers, measured) {
                 #[cfg(feature = "layout-dagre")]
                 (GraphLayoutBackend::Dagre, providers, measured) if providers.dagre => {
-                    let prepared =
-                        super::prepare_dagre(self.model, self.config.as_value(), measured, work)?;
+                    let prepared = super::prepare_dagre(self.model, self.config, measured, work)?;
                     #[cfg(feature = "layout-layered")]
                     let prepared = {
                         let mut prepared = prepared;
@@ -108,7 +107,7 @@ impl UsecasePreparation<'_> {
                 (GraphLayoutBackend::Elk(algorithm), providers, measured) if providers.elk => {
                     super::elk::prepare(
                         self.model,
-                        self.config.as_value(),
+                        self.config,
                         measured,
                         work,
                         algorithm.algorithm(),

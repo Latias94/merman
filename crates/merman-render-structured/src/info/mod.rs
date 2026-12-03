@@ -79,12 +79,10 @@ pub fn prepare_info_diagram(
     }
 
     let font_family = config_font_family_css(config);
-    let effective_config = config.as_value();
-    let font_size_css = config_theme_font_size_css_or_root_number_px_opt(effective_config)
+    let font_size_css = config_theme_font_size_css_or_root_number_px_opt(config)
         .map(|font_size| format!("{}px", canonical_number(font_size)))
         .unwrap_or_else(|| "16px".to_string());
-    let css =
-        PreparedCommonCss::with_resolved_typography(effective_config, font_family, font_size_css);
+    let css = PreparedCommonCss::with_resolved_typography(config, font_family, font_size_css);
     let (layout, version) =
         InfoVersionGeometry::prepare(css.font_family(), INFO_VERSION_FONT_SIZE_PX, measurer);
     (

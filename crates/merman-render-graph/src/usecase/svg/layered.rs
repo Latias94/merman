@@ -30,7 +30,7 @@ pub(super) struct PaintedEdge {
 pub(super) fn paint_edges(
     prepared: &UsecasePrepared,
     routes: &Routes,
-    config: &serde_json::Value,
+    config: &merman_model::presentation::PresentationConfig,
     nodes: &HashMap<&str, &LayoutNode>,
     plans: &HashMap<&str, &UsecaseNodePlan>,
     bounds: &mut Bounds,
@@ -115,7 +115,8 @@ pub(super) fn paint_edges(
 
     if !sketch
         && (!hand_drawn || routes.curve != Curve::Curved)
-        && let Some(style) = layered_route::line_hop_style(config.pointer("/layered/lineHops"))
+        && let Some(style) =
+            layered_route::line_hop_style(config.get_path(&["layered", "lineHops"]))
     {
         work.charge_emit_work(edges.len())?;
         let replacements =
