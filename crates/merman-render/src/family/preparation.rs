@@ -939,6 +939,7 @@ fn prepare_zenuml_family<'parsed>(
         execution.native_family_theme(),
         execution.family.session().canvas_background(),
         execution.text_measurer(),
+        execution.work_meter_ref(),
     )?;
     Ok(BuiltinFamilyArtifact::Zenuml(Box::new(
         ZenumlFamilyArtifact {
