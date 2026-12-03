@@ -130,8 +130,12 @@ pub(super) fn write_labels<'a>(
     mut occupied: GridOccupiedIds<'a>,
 ) -> Result<()> {
     let work = ctx.work_meter;
-    work.charge_emit_work(nodes.len())?;
     work.charge_emit_work(ctx.edges.len())?;
+    #[cfg(feature = "native-compact")]
+    if !ctx.emit.writes_svg() {
+        return paint_compact_labels(bounds, ctx);
+    }
+    work.charge_emit_work(nodes.len())?;
     let diagram_id = ctx.diagram_id.semantic_str();
     work.charge_emit_work(diagram_id.len())?;
     occupied
@@ -181,10 +185,7 @@ pub(super) fn write_labels<'a>(
             let _ = write!(id, "-{suffix}");
         }
         occupied.try_reserve(1).map_err(|_| allocation_error())?;
-        let x = label.x + ctx.content_tx;
-        let y = label.y + ctx.content_ty;
-        let left = -label.width / 2.0;
-        let top = -label.height / 2.0;
+        let ([x, y], [left, top]) = label_placement(label, ctx);
         include_xywh(bounds, x + left, y + top, label.width, label.height);
         let _ = write!(
             out,
@@ -258,6 +259,86 @@ pub(super) fn write_labels<'a>(
         out.push_str("</g></g>");
         out.checkpoint()?;
         occupied.insert(Cow::Owned(id));
+    }
+    Ok(())
+}
+
+fn label_placement(
+    label: &merman_render_core::LayoutLabel,
+    ctx: &ClassEdgeGroupsRenderContext<'_>,
+) -> ([f64; 2], [f64; 2]) {
+    (
+        [label.x + ctx.content_tx, label.y + ctx.content_ty],
+        [-label.width / 2.0, -label.height / 2.0],
+    )
+}
+
+#[cfg(feature = "native-compact")]
+fn paint_compact_labels(
+    bounds: &mut Option<Bounds>,
+    ctx: &ClassEdgeGroupsRenderContext<'_>,
+) -> Result<()> {
+    use super::compact::{plain, solid, unsupported};
+    use merman_render_core::paint_scene::{
+        ScenePaint, SceneRole,
+        SceneTextAnchor::{Middle, Start},
+    };
+    let mut scene = ctx.emit.scene().expect("Class compact Grid labels");
+    let style = scene.text_style.clone();
+    let ink = scene.class_text;
+    for edge in ctx.edges {
+        ctx.emit.checkpoint()?;
+        let Some(label) = &edge.label else { continue };
+        let prepared = ctx
+            .prepared_labels
+            .grid_by_id
+            .get(&edge.id)
+            .ok_or_else(|| Error::InvalidModel {
+                message: format!(
+                    "missing prepared Class Grid relationship label for `{}`",
+                    edge.id
+                ),
+            })?;
+        let source = ctx
+            .relations_by_id
+            .get(edge.id.as_str())
+            .map(|relation| relation.source.title.as_str())
+            .unwrap_or_default();
+        if ctx.prepared_labels.edge_math.contains_key(&edge.id) {
+            return Err(unsupported("class-math-label"));
+        }
+        plain(source)?;
+        let ([x, y], [left, top]) = label_placement(label, ctx);
+        let rect = kurbo::Rect::from_origin_size((x + left, y + top), (label.width, label.height));
+        include_xywh(bounds, rect.x0, rect.y0, rect.width(), rect.height());
+        scene.begin(SceneRole::EdgeLabel, Some(&edge.id));
+        if let Some(fill) = ctx
+            .edge_label_fill((x, y))
+            .filter(|fill| fill.channels()[3] != 0)
+        {
+            scene.rect(
+                rect,
+                0.0,
+                ScenePaint {
+                    fill: Some(solid(fill)),
+                    stroke: None,
+                },
+            );
+        }
+        match &prepared.body {
+            ClassGridLabelBody::Svg { rows, bbox_top } => {
+                scene.svg_words(
+                    rows,
+                    rect.origin() - kurbo::Vec2::new(0.0, *bbox_top),
+                    Start,
+                    &style,
+                    ink,
+                )?;
+            }
+            ClassGridLabelBody::Html { .. } => {
+                scene.html_text(source, rect, Middle, &style, ink)?
+            }
+        }
     }
     Ok(())
 }

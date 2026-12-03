@@ -111,6 +111,16 @@ the measured label and render as self-contained SVG.
 while using the same theme and environment. If you copy that SVG request into an explicit
 PNG, JPEG, or PDF request, set its profile to `SvgOutputProfile::MermaidV12Parity`.
 
+For canvas rendering, `DrawListRequest::with_expand_markers(true)` replaces endpoint marker
+references and edge layer tables with paths in painter order. Replay each path's local clips
+in group coordinates and intersect them with the group clip and any shaft window. A shaft
+window subtracts the union of its rectangular and circular cutouts. The default retains the
+marker table and edge layer references in DrawList v1.
+
+Use `Renderer::render_draw_list_json_with` for a source string or
+`Renderer::render_prepared_draw_list_json` for a `PreparedSource`. Both use the request's
+`max_layout_json_bytes` limit. The typed render API also accepts `RenderTarget::DrawListJson`.
+
 For a defaults-off build that previously depended on Dagre, add `layout-dagre`. With a host allowlist,
 include `RenderCapabilityPolicy::deny_all().with_allowed(RenderCapability::LayoutDagre)` in the
 policy installed through `SvgEnvironment::with_capability_policy`, along with any other capabilities

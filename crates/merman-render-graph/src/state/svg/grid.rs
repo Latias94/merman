@@ -21,7 +21,6 @@ use merman_render_core::{
         edge_path::maybe_fix_corners,
         line_hops::LineHopEdge,
     },
-    theme_svg::edge_label_background::{adaptive_text_ink, literal_fill, write_backplate},
 };
 use rustc_hash::FxHashSet;
 use std::borrow::Cow;
@@ -283,19 +282,19 @@ pub(super) fn write_labels(out: &mut impl SvgOutput, ctx: &StateRenderCtx<'_>) -
                 .ok_or_else(|| work.arithmetic_overflow())?;
         }
         work.charge_emit_work(id.len().max(1))?;
-        if let Some(paint) = compatibility.native_edge_label_paint {
+        if compatibility.native_edge_label_paint.is_some() {
             let center = Point::new(label.x, label.y);
-            let fill = state_edge_label_fill(ctx, paint, center)?;
-            let ink = literal_fill(&compatibility.transition_label_color)
-                .and_then(|ink| adaptive_text_ink(fill, ink))
-                .unwrap_or(&compatibility.transition_label_color);
+            let bounds = Rect::from_center_size(center, (label.width, label.height));
+            let caption = state_transition_caption(ctx, bounds, center)?;
+            let ink = caption.ink.unwrap_or(&compatibility.transition_label_color);
             let _ = write!(
                 out,
                 r#"<g class="merman-state-grid-transition-label" color="{}">"#,
                 escape_attr_display(ink),
             );
-            let bounds = Rect::from_center_size(center, (label.width, label.height));
-            let _ = write_backplate(out, bounds, paint.mode, fill, paint.border);
+            if let Some(plate) = caption.plate {
+                let _ = plate.write(out);
+            }
             out.checkpoint()?;
         }
         let scoped_id = format!("{}-{id}", ctx.diagram_id);

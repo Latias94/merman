@@ -509,7 +509,8 @@ impl SvgPipeline {
         family: Option<crate::DiagramFamilyId>,
     ) -> Result<()> {
         if profile == SvgOutputProfile::NativeCompact
-            && (self.preset != SvgPipelinePreset::Parity
+            && ((self.preset != SvgPipelinePreset::Parity
+                && self.native_math_fallback == NativeMathFallbackPolicy::Strict)
                 || self.inline_contract.is_some()
                 || self.isolate_ids
                 || self.has_custom_postprocessors(family))

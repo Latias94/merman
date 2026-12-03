@@ -300,27 +300,12 @@ pub fn write_definition(
     holes: &[Rect],
     work_meter: &OperationWorkMeter,
 ) -> Result<()> {
-    let invalid_frame = || Error::InvalidModel {
-        message: "invalid SVG shaft cutout frame".into(),
-    };
-    if !paint_bounds.is_finite() || !outset.is_finite() || outset < 0.0 {
-        return Err(invalid_frame());
-    }
     if holes.len() > 1 {
         work_meter
             .charge_emit_work(holes.len().saturating_mul(holes.len().ilog2() as usize + 1))?;
     }
+    let frame = clip_frame(paint_bounds, outset, holes)?;
     let gaps = holes.iter().copied().filter(valid_hole);
-    let frame = gaps
-        .clone()
-        .fold(paint_bounds.abs(), |bounds, gap| bounds.union(gap))
-        .inflate(outset, outset);
-    if !frame.is_finite()
-        || canonicalize_number(frame.x0) >= canonicalize_number(frame.x1)
-        || canonicalize_number(frame.y0) >= canonicalize_number(frame.y1)
-    {
-        return Err(invalid_frame());
-    }
     let _ = write!(
         out,
         r#"<clipPath id="{}"><path clip-rule="evenodd" d=""#,
@@ -336,6 +321,28 @@ pub fn write_definition(
     }
     out.push_str(r#""/></clipPath>"#);
     out.checkpoint()
+}
+
+pub(crate) fn clip_frame(paint_bounds: Rect, outset: f64, holes: &[Rect]) -> Result<Rect> {
+    let invalid_frame = || Error::InvalidModel {
+        message: "invalid SVG shaft cutout frame".into(),
+    };
+    if !paint_bounds.is_finite() || !outset.is_finite() || outset < 0.0 {
+        return Err(invalid_frame());
+    }
+    let frame = holes
+        .iter()
+        .copied()
+        .filter(valid_hole)
+        .fold(paint_bounds.abs(), |bounds, gap| bounds.union(gap))
+        .inflate(outset, outset);
+    if !frame.is_finite()
+        || canonicalize_number(frame.x0) >= canonicalize_number(frame.x1)
+        || canonicalize_number(frame.y0) >= canonicalize_number(frame.y1)
+    {
+        return Err(invalid_frame());
+    }
+    Ok(frame)
 }
 
 /// Writes a clip path in its own definitions element.

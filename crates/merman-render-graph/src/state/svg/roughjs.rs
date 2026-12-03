@@ -309,13 +309,16 @@ fn mermaid_rounded_rect_path_data(w: f64, h: f64, radius: f64) -> String {
 }
 
 fn mermaid_choice_diamond_path_data(w: f64, h: f64) -> String {
-    let points: Vec<(f64, f64)> = vec![
+    closed_path_d_from_points(&state_choice_points(w, h))
+}
+
+pub(super) fn state_choice_points(w: f64, h: f64) -> [(f64, f64); 4] {
+    [
         (0.0, h / 2.0),
         (w / 2.0, 0.0),
         (0.0, -h / 2.0),
         (-w / 2.0, 0.0),
-    ];
-    closed_path_d_from_points(&points)
+    ]
 }
 
 fn mermaid_rough_operations_for_svg_path(

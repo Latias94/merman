@@ -66,8 +66,9 @@ pub(super) fn state_node_class(node: &StateSvgNode) -> String {
 pub(super) struct StateRectBody<'a> {
     pub(super) width: f64,
     pub(super) height: f64,
-    radius: f64,
-    style: std::borrow::Cow<'a, str>,
+    pub(super) radius: f64,
+    style: &'a str,
+    radius_override: Option<f64>,
 }
 
 impl<'a> StateRectBody<'a> {
@@ -81,12 +82,10 @@ impl<'a> StateRectBody<'a> {
             width: layout.width.max(1.0),
             height: layout.height.max(1.0),
             radius: radius.unwrap_or(compatibility.rect_radius).max(0.0),
-            style: state_rect_style(
-                style
-                    .map(crate::state::StateNodeStylePlan::shape_style_attr)
-                    .unwrap_or_default(),
-                radius,
-            ),
+            style: style
+                .map(crate::state::StateNodeStylePlan::shape_style_attr)
+                .unwrap_or_default(),
+            radius_override: radius,
         }
     }
 
@@ -94,7 +93,7 @@ impl<'a> StateRectBody<'a> {
         let _ = write!(
             out,
             r#"<rect class="basic label-container" style="{}""#,
-            escape_attr_display(&self.style),
+            escape_attr_display(&state_rect_style(self.style, self.radius_override)),
         );
         if let Some(filter) = filter {
             let _ = write!(out, r#" filter="{}""#, escape_attr_display(filter));
@@ -142,7 +141,12 @@ pub(super) fn render_state_node_svg(
     let w = ln.width.max(1.0);
     let h = ln.height.max(1.0);
 
-    let node_class = state_node_class(node);
+    let emits_svg = viewport.emits_svg();
+    let node_class = if emits_svg {
+        state_node_class(node)
+    } else {
+        String::new()
+    };
     let node_dom_id = state_scoped_dom_id(ctx, &node.dom_id);
     let data_look = state_data_look(ctx);
     let effective_look = state_effective_look(ctx);
@@ -175,7 +179,11 @@ pub(super) fn render_state_node_svg(
         &compatibility.text_color
     };
     let adaptive_ink = composite_paint::authored_label_ink(ctx, node_style, default_ink);
-    let adapted_style = text_ink_style(text_style_attr, adaptive_ink, ctx.html_labels);
+    let adapted_style = if emits_svg {
+        text_ink_style(text_style_attr, adaptive_ink, ctx.html_labels)
+    } else {
+        std::borrow::Cow::Borrowed("")
+    };
     let text_style_attr = adapted_style.as_ref();
     let div_style_prefix = node_style
         .map(crate::state::StateNodeStylePlan::div_style_prefix)
@@ -197,7 +205,8 @@ pub(super) fn render_state_node_svg(
         ]
     };
 
-    let small_shadow_attr = if matches!(node.shape.as_str(), "stateStart" | "stateEnd")
+    let small_shadow_attr = if emits_svg
+        && matches!(node.shape.as_str(), "stateStart" | "stateEnd")
         && w < 25.0
         && compatibility.node_shadow
         && data_look != "handDrawn"
@@ -213,7 +222,7 @@ pub(super) fn render_state_node_svg(
     let mut link_open = String::new();
     let mut link_close = String::new();
     let mut node_attrs = String::new();
-    if let Some(links) = ctx.links.get(node_id) {
+    if emits_svg && let Some(links) = ctx.links.get(node_id) {
         let mut push_link = |link: &StateSvgLink| {
             let title_attr = if link.tooltip.is_empty() {
                 String::new()
@@ -260,7 +269,7 @@ pub(super) fn render_state_node_svg(
         }
     }
     out.push_str(&link_open);
-    if ctx.uses_canonical_routes() {
+    if emits_svg && ctx.uses_canonical_routes() {
         let _ = write!(
             node_attrs,
             r#" data-et="node" data-id="{}""#,
@@ -338,6 +347,23 @@ pub(super) fn render_state_node_svg(
                 state_svg_rect(-7.0, -7.0, 14.0, 14.0) + offset,
                 stroke_width_override.unwrap_or(1.0) / 2.0,
             )?;
+            #[cfg(feature = "native-compact")]
+            if let Some((scene, origin)) = viewport.scene_origin() {
+                use super::compact;
+                use crate::state::{StateNodeKind, StateTerminalSurface};
+                let surface = compatibility
+                    .node_shape_surface(node, StateNodeKind::Special)
+                    .unwrap_or(StateTerminalSurface::SpecialStartClassic);
+                let paint = compact::surface_paint(ctx, surface, node_style)?;
+                return scene.push(
+                    ctx,
+                    Some(node_id),
+                    compact::SceneRole::Node,
+                    origin + offset,
+                    vec![compact::circle(7.0, paint)],
+                    None,
+                );
+            }
             let mut semantic_style = String::new();
             if !small_shadow_attr.is_empty() {
                 let _ = write!(
@@ -360,6 +386,34 @@ pub(super) fn render_state_node_svg(
             drop(_g_emit);
         }
         "stateEnd" => {
+            #[cfg(feature = "native-compact")]
+            if viewport.scene.is_some() {
+                use super::compact;
+                use crate::state::{StateNodeKind, StateTerminalSurface};
+                let surface = compatibility
+                    .node_shape_surface(node, StateNodeKind::Special)
+                    .unwrap_or(StateTerminalSurface::SpecialEndOuterClassic);
+                let outer = compact::surface_paint(ctx, surface, node_style)?;
+                let inner = compact::surface_paint(
+                    ctx,
+                    StateTerminalSurface::SpecialEndInnerClassic,
+                    None,
+                )?;
+                viewport.include_rect(
+                    state_svg_rect(-7.0, -7.0, 14.0, 14.0) + offset,
+                    outer.stroke.map_or(0.0, |stroke| stroke.width / 2.0),
+                )?;
+                if let Some((scene, origin)) = viewport.scene_origin() {
+                    return scene.push(
+                        ctx,
+                        Some(node_id),
+                        compact::SceneRole::Node,
+                        origin + offset,
+                        vec![compact::circle(7.0, outer), compact::circle(2.5, inner)],
+                        None,
+                    );
+                }
+            }
             let rough_start = timing.start();
             let outer_key = StateRoughCacheKey {
                 // Shoal start and end share the same closed outer contour.
@@ -477,6 +531,30 @@ pub(super) fn render_state_node_svg(
             drop(_g_emit);
         }
         "fork" | "join" => {
+            #[cfg(feature = "native-compact")]
+            if viewport.scene.is_some() {
+                use super::compact;
+                use crate::state::{StateNodeKind, StateTerminalSurface};
+                let surface = compatibility
+                    .node_shape_surface(node, StateNodeKind::Special)
+                    .unwrap_or(StateTerminalSurface::SpecialForkJoinClassic);
+                let paint = compact::surface_paint(ctx, surface, node_style)?;
+                let bounds = state_svg_rect(-w / 2.0, -h / 2.0, w, h);
+                viewport.include_rect(
+                    bounds + offset,
+                    paint.stroke.map_or(0.0, |stroke| stroke.width / 2.0),
+                )?;
+                if let Some((scene, origin)) = viewport.scene_origin() {
+                    return scene.push(
+                        ctx,
+                        Some(node_id),
+                        compact::SceneRole::Node,
+                        origin + offset,
+                        vec![compact::rect(bounds, radius_override.unwrap_or(0.0), paint)],
+                        None,
+                    );
+                }
+            }
             let rough_start = timing.start();
             let key = StateRoughCacheKey {
                 tag: 3,
@@ -542,6 +620,40 @@ pub(super) fn render_state_node_svg(
             drop(_g_emit);
         }
         "choice" => {
+            #[cfg(feature = "native-compact")]
+            if viewport.scene.is_some() {
+                use super::compact;
+                use crate::state::{StateNodeKind, StateTerminalSurface};
+                use merman_render_core::paint_scene::ScenePathCommand;
+                let surface = compatibility
+                    .node_shape_surface(node, StateNodeKind::Special)
+                    .unwrap_or(StateTerminalSurface::SpecialChoiceClassic);
+                let paint = compact::surface_paint(ctx, surface, node_style)?;
+                let bounds = state_svg_rect(-w / 2.0, -h / 2.0, w, h);
+                viewport.include_rect(
+                    bounds + offset,
+                    paint.stroke.map_or(0.0, |stroke| stroke.width),
+                )?;
+                let [bottom, right, top, left] =
+                    super::roughjs::state_choice_points(w, h).map(|(x, y)| [x, y]);
+                let commands = vec![
+                    ScenePathCommand::MoveTo(bottom),
+                    ScenePathCommand::LineTo(right),
+                    ScenePathCommand::LineTo(top),
+                    ScenePathCommand::LineTo(left),
+                    ScenePathCommand::Close,
+                ];
+                if let Some((scene, origin)) = viewport.scene_origin() {
+                    return scene.push(
+                        ctx,
+                        Some(node_id),
+                        compact::SceneRole::Node,
+                        origin + offset,
+                        vec![compact::path(commands, paint, None, None)],
+                        None,
+                    );
+                }
+            }
             let rough_start = timing.start();
             let key = StateRoughCacheKey {
                 tag: 4,
@@ -638,12 +750,50 @@ pub(super) fn render_state_node_svg(
             }
             let lw = state_leaf_label_width(node, &label, metrics.width, ctx.label_min_width);
             let lh = metrics.height.max(0.0);
-            let rough_start = timing.start();
             let note_radius = super::roughjs::normalized_rounded_rect_radius(
                 w,
                 h,
                 radius_override.unwrap_or(0.0),
             );
+            let surface = crate::state::StateTerminalSurface::NoteClassic;
+            viewport.include_rect(state_svg_rect(-lw / 2.0, -lh / 2.0, lw, lh) + offset, 0.0)?;
+            #[cfg(feature = "native-compact")]
+            if viewport.scene.is_some() {
+                use super::compact;
+                let surface = compatibility
+                    .node_shape_surface(node, crate::state::StateNodeKind::Note)
+                    .unwrap_or(surface);
+                let paint = compact::surface_paint(ctx, surface, node_style)?;
+                let bounds = state_svg_rect(-w / 2.0, -h / 2.0, w, h);
+                viewport.include_rect(
+                    bounds + offset,
+                    paint.stroke.map_or(0.0, |stroke| stroke.width / 2.0),
+                )?;
+                let mut items = vec![compact::rect(bounds, note_radius, paint)];
+                compact::Label {
+                    text: &label,
+                    measured: measured_label,
+                    position: [-lw / 2.0, -lh / 2.0],
+                    centered: false,
+                    style: node_text_style,
+                    ink: compact::label_ink(
+                        node_style,
+                        adaptive_ink.unwrap_or(&compatibility.note_text),
+                    ),
+                }
+                .append(&mut items, ctx)?;
+                if let Some((scene, origin)) = viewport.scene_origin() {
+                    return scene.push(
+                        ctx,
+                        Some(node_id),
+                        compact::SceneRole::Note,
+                        origin + offset,
+                        items,
+                        None,
+                    );
+                }
+            }
+            let rough_start = timing.start();
             let key = note_rough_cache_key(w, h, note_radius, rough.randomness.seed());
             if timing.is_enabled() {
                 details.leaf_roughjs_calls += 1;
@@ -660,21 +810,6 @@ pub(super) fn render_state_node_svg(
             if let Some(s) = rough_start {
                 details.leaf_nodes_roughjs += s.elapsed();
             }
-            let label_html_start = timing.start();
-            let label_span_style = (!text_style_attr.is_empty()).then_some(text_style_attr);
-            let label_dom = if ctx.html_labels {
-                state_node_label_html_with_style(
-                    &label,
-                    label_span_style,
-                    node_text_style.font_size,
-                )
-            } else {
-                state_native_svg_text_label(&label, measured_label, false, label_span_style)
-            };
-            if let Some(s) = label_html_start {
-                details.leaf_nodes_label_html += s.elapsed();
-            }
-            let surface = crate::state::StateTerminalSurface::NoteClassic;
             let compatibility_fill = compatibility.terminal_paint_css(
                 surface,
                 crate::state::StateTerminalPaintProperty::Fill,
@@ -696,7 +831,20 @@ pub(super) fn render_state_node_svg(
                 offset,
                 rough_widths(stroke_width_attr),
             )?;
-            viewport.include_rect(state_svg_rect(-lw / 2.0, -lh / 2.0, lw, lh) + offset, 0.0)?;
+            let label_html_start = timing.start();
+            let label_span_style = (!text_style_attr.is_empty()).then_some(text_style_attr);
+            let label_dom = if ctx.html_labels {
+                state_node_label_html_with_style(
+                    &label,
+                    label_span_style,
+                    node_text_style.font_size,
+                )
+            } else {
+                state_native_svg_text_label(&label, measured_label, false, label_span_style)
+            };
+            if let Some(s) = label_html_start {
+                details.leaf_nodes_label_html += s.elapsed();
+            }
             let fill_path_style_escaped = escape_attr_display(fill_path_style_attr);
             let stroke_path_style_escaped = escape_attr_display(stroke_path_style_attr);
             let label_style_escaped = escape_attr_display(text_style_attr);
@@ -866,6 +1014,59 @@ pub(super) fn render_state_node_svg(
                         + state_svg_offset(geometry.description_x, geometry.description_y),
                     0.0,
                 )?;
+            }
+            #[cfg(feature = "native-compact")]
+            if let Some((scene, origin)) = viewport.scene_origin() {
+                use super::compact;
+                use merman_render_core::paint_scene::{ScenePaint, ScenePathCommand};
+                let Some(surface) =
+                    compatibility.node_shape_surface(node, crate::state::StateNodeKind::Ordinary)
+                else {
+                    return Err(compact::unsupported("state-titled-node"));
+                };
+                let paint = compact::surface_paint(ctx, surface, node_style)?;
+                let bounds = state_svg_rect(-w / 2.0, -h / 2.0, w, h);
+                let mut items = vec![compact::rect(bounds, radius_override.unwrap_or(5.0), paint)];
+                let divider = compact::paint("none", &compatibility.state_border, 1.0, node_style)?;
+                items.push(compact::path(
+                    vec![
+                        ScenePathCommand::MoveTo([-w / 2.0, geometry.divider_y]),
+                        ScenePathCommand::LineTo([w / 2.0, geometry.divider_y]),
+                    ],
+                    ScenePaint {
+                        fill: None,
+                        stroke: divider.stroke,
+                    },
+                    None,
+                    None,
+                ));
+                let ink = compact::label_ink(node_style, adaptive_ink.unwrap_or(default_ink));
+                for (text, measured, [x, y]) in [
+                    (title.as_str(), measured_title, [geometry.title_x, 0.0]),
+                    (
+                        desc.as_str(),
+                        measured_description,
+                        [geometry.description_x, geometry.description_y],
+                    ),
+                ] {
+                    compact::Label {
+                        text,
+                        measured,
+                        position: [geometry.label_x + x, geometry.label_y + y],
+                        centered: false,
+                        style: node_text_style,
+                        ink,
+                    }
+                    .append(&mut items, ctx)?;
+                }
+                return scene.push(
+                    ctx,
+                    Some(node_id),
+                    compact::SceneRole::Node,
+                    origin + offset,
+                    items,
+                    None,
+                );
             }
             let label_html_start = timing.start();
             let label_span_style = (!text_style_attr.is_empty()).then_some(text_style_attr);
@@ -1044,6 +1245,40 @@ pub(super) fn render_state_node_svg(
             let center_svg_text = !ctx.html_labels && ctx.uses_canonical_routes();
             let label_x = if center_svg_text { 0.0 } else { -lw / 2.0 };
             viewport.include_rect(state_svg_rect(-lw / 2.0, -lh / 2.0, lw, lh) + offset, 0.0)?;
+            #[cfg(feature = "native-compact")]
+            if viewport.scene.is_some() {
+                use super::compact;
+                let body = StateRectBody::new(ln, node_style, compatibility);
+                let bounds = state_svg_rect(
+                    -body.width / 2.0,
+                    -body.height / 2.0,
+                    body.width,
+                    body.height,
+                );
+                viewport.include_rect(bounds + offset, stroke_width_attr / 2.0)?;
+                let Some((scene, origin)) = viewport.scene_origin() else {
+                    return Ok(());
+                };
+                let paint = compact::paint(fill_attr, stroke_attr, stroke_width_attr, node_style)?;
+                let mut items = vec![compact::rect(bounds, body.radius, paint)];
+                compact::Label {
+                    text: &label,
+                    measured: measured_label,
+                    position: [label_x, -lh / 2.0],
+                    centered: center_svg_text,
+                    style: node_text_style,
+                    ink: compact::label_ink(node_style, adaptive_ink.unwrap_or(default_ink)),
+                }
+                .append(&mut items, ctx)?;
+                return scene.push(
+                    ctx,
+                    Some(node_id),
+                    compact::SceneRole::Node,
+                    origin + offset,
+                    items,
+                    None,
+                );
+            }
             let label_html_start = timing.start();
             let label_dom = if ctx.html_labels {
                 state_node_label_html_with_style(

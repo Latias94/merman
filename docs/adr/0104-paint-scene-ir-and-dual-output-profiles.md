@@ -45,15 +45,21 @@ Introduce a lightweight, value-oriented, zero-DOM vector scene intermediate repr
 ### 3. Incremental Adoption Strategy (No Big-Bang Rewrite of 34 Families)
 
 - **Phase 1 (v0.11)**: Define and stabilize the internal `PaintScene` data types and `SvgOutputProfile` contract in `merman-render-core` / `merman-render`, and complete end-to-end `PaintScene` + `NativeCompact` SVG emission for **Flowchart** and **Sequence** (the two highest-traffic families across editors, AI agents, and benchmarks), verified with geometry, visual, security, and benchmark comparisons.
-- **Phase 2A (Issue #114)**: Export an owned, versioned `DrawList` from `PaintScene` for Flowchart
-  and Sequence under `native-compact`. A shared family scene builder supplies both Rust/JSON and
-  compact SVG. DrawList v1 includes resolved paint, typed paths, marker and clip references,
-  positioned text, optional label reservations, and Flowchart navigation metadata. The facade
-  exposes `Renderer::render_draw_list` and bounded JSON helpers. JSON reuses
-  `max_layout_json_bytes` and commits only after its Emit checkpoint. See the
+- **Phase 2A (Issue #114)**: Export an owned, versioned `DrawList` from `PaintScene` under
+  `native-compact` for **Flowchart**, **Sequence**, **Class**, **State**, and **ER**. A shared
+  family scene builder supplies both Rust/JSON and compact SVG. DrawList v1 includes resolved paint,
+  typed paths, stroke cap/join styles, compound marker and clip references (including circular
+  `circleCutouts`), optional SVG2 endpoint marker expansion (`expand_markers`), native RaTeX vector
+  `path` and `rect` items for Flowchart and Sequence, positioned text, optional label reservations, and
+  navigation metadata. The facade exposes `Renderer::render_draw_list`, `RenderTarget::DrawListJson`,
+  and bounded JSON helpers including `Renderer::render_prepared_draw_list_json`. Marker orientation
+  supports `auto`, `auto-start-reverse`, and finite angles in degrees. Expanded paths and their
+  `clips` stay in group-local coordinates, so hosts still apply group effects. Math uses a viewport
+  clip when its ink overflows the formula box. Expansion admits allocations against the layout
+  JSON ceiling up front, and JSON commits only after its Emit checkpoint. See the
   [DrawList replay and API guide](../rendering/SVG_OUTPUT_PIPELINE.md#native-drawlist-v1).
-- **Later phases**: Migrate additional families onto `PaintScene` incrementally and qualify
-  new direct paint targets and host bindings.
+- **Later phases**: Expose DrawList JSON across CLI and multi-language bindings, migrate additional
+  families onto `PaintScene` incrementally, and qualify new direct paint targets.
 
 ```mermaid
 flowchart LR

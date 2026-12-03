@@ -64,6 +64,21 @@ impl ErEntitySourceStyle {
         &self.visual
     }
 
+    #[cfg(feature = "native-compact")]
+    pub(super) fn has_unsupported_scene_style(&self) -> bool {
+        self.rect_declarations.iter().any(|declaration| {
+            !matches!(
+                declaration.property(),
+                "fill" | "stroke" | "stroke-width" | "fill-opacity" | "stroke-opacity" | "opacity"
+            )
+        }) || self.text_declarations.iter().any(|declaration| {
+            !matches!(
+                declaration.property(),
+                "color" | "fill" | "font-family" | "font-size" | "font-weight" | "font-style"
+            )
+        })
+    }
+
     pub fn retained_declaration_bytes(&self) -> usize {
         let mut bytes = 0usize;
         for declarations in [&self.rect_declarations, &self.text_declarations] {

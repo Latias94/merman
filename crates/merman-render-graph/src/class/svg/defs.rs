@@ -119,6 +119,107 @@ impl ClassMarkerPaintSpec {
         marker_bit(self.ty, usize::from(!self.start), self.margin)
     }
 
+    fn viewport_size(self) -> [u16; 2] {
+        if self.ty == 4 || (self.start && self.ty != 1) {
+            [190, 240]
+        } else {
+            [20, 28]
+        }
+    }
+
+    #[cfg(feature = "native-compact")]
+    pub(super) fn compact(
+        self,
+        paint: ClassRelationPaint<'_>,
+        lollipop_fill: &str,
+        adapted: bool,
+        work: &merman_render_core::resources::OperationWorkMeter,
+    ) -> Result<super::compact::OwnedMarker> {
+        use super::compact::{OwnedMarker, color, commands, fill, solid};
+        use merman_render_core::paint_scene::{
+            SceneBox, SceneLineJoin, ScenePaint, ScenePathCommand as Command, SceneStroke,
+        };
+        let (view_box, commands) = match self.glyph {
+            MarkerGlyph::Path(data, _) => (None, commands(data, kurbo::Vec2::ZERO, work)?),
+            MarkerGlyph::Polygon(points) => {
+                let mut commands = Vec::new();
+                for point in points.split_whitespace() {
+                    let point = point
+                        .split_once(',')
+                        .and_then(|(x, y)| Some([x.parse().ok()?, y.parse().ok()?]))
+                        .ok_or_else(|| merman_render_core::Error::InvalidModel {
+                            message: "invalid Class marker polygon".to_owned(),
+                        })?;
+                    commands.push(if commands.is_empty() {
+                        Command::MoveTo(point)
+                    } else {
+                        Command::LineTo(point)
+                    });
+                }
+                commands.push(Command::Close);
+                (
+                    Some(SceneBox {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 20.0,
+                        height: 14.0,
+                    }),
+                    commands,
+                )
+            }
+            MarkerGlyph::Circle => (
+                None,
+                vec![
+                    Command::MoveTo([13.0, 7.0]),
+                    Command::ArcTo {
+                        radii: [6.0; 2],
+                        x_axis_rotation_deg: 0.0,
+                        large_arc: false,
+                        clockwise: true,
+                        end: [1.0, 7.0],
+                    },
+                    Command::ArcTo {
+                        radii: [6.0; 2],
+                        x_axis_rotation_deg: 0.0,
+                        large_arc: false,
+                        clockwise: true,
+                        end: [13.0, 7.0],
+                    },
+                    Command::Close,
+                ],
+            ),
+        };
+        let marker_ink = color(paint.0)?;
+        let ink = ScenePaint {
+            fill: match self.ty {
+                2 | 3 => Some(marker_ink),
+                4 if !adapted => fill(lollipop_fill)?,
+                _ => None,
+            },
+            stroke: (self.stroke_width > 0)
+                .then(|| SceneStroke::new(marker_ink, f64::from(self.stroke_width))),
+        };
+        let casing = paint.1.map(|color| ScenePaint {
+            fill: None,
+            stroke: Some(SceneStroke {
+                line_join: SceneLineJoin::Round,
+                ..SceneStroke::new(
+                    solid(color),
+                    f64::from(self.stroke_width) + 2.0 * CLASS_RELATION_CASING_OUTSET,
+                )
+            }),
+        });
+        let (x, y) = self.reference_point();
+        Ok(OwnedMarker {
+            view_box,
+            reference: [x, y],
+            size: self.viewport_size().map(f64::from),
+            commands,
+            paint: casing.unwrap_or(ink),
+            ink_over_casing: casing.map(|_| ink),
+        })
+    }
+
     pub(super) fn write_definition(
         self,
         out: &mut impl SvgOutput,
@@ -131,11 +232,7 @@ impl ClassMarkerPaintSpec {
             out.push_str("<defs>");
             out.checkpoint()?;
         }
-        let [width, height] = if self.ty == 4 || (self.start && self.ty != 1) {
-            [190, 240]
-        } else {
-            [20, 28]
-        };
+        let [width, height] = self.viewport_size();
         let (ref_x, ref_y) = self.reference_point();
         let kind = RELATIONS[self.ty].0;
         let class = escape_attr_display(class);

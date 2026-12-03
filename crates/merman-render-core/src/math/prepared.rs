@@ -5,7 +5,7 @@
 //! browser/Parity writer; native geometry stays in a separate private payload transported by the
 //! evidence lease to the ResvgSafe pipeline.
 
-#[cfg(feature = "math")]
+#[cfg(any(feature = "math", feature = "paint-scene"))]
 use std::borrow::Cow;
 #[cfg(any(test, feature = "math", feature = "test-support"))]
 use std::cell::Cell;
@@ -16,7 +16,12 @@ use std::sync::Arc;
 
 #[cfg(any(test, feature = "math", feature = "test-support"))]
 use merman_markup::sanitize::{SanitizeFailure, SanitizeOutputSink};
-#[cfg(any(test, feature = "math", feature = "test-support"))]
+#[cfg(any(
+    test,
+    feature = "math",
+    feature = "test-support",
+    feature = "paint-scene"
+))]
 use merman_model::OperationPhase;
 use merman_model::presentation::PresentationConfig;
 
@@ -32,6 +37,8 @@ use crate::resources::{
 use crate::text::trim_html_collapsible_ascii_whitespace;
 use crate::text::{TextMeasurer, TextMetrics, TextStyle, WrapMode};
 
+#[cfg(all(feature = "math", feature = "paint-scene"))]
+mod compact;
 #[cfg(all(feature = "math", feature = "styled-html-labels"))]
 mod mixed_projection;
 
@@ -102,12 +109,14 @@ pub struct PreparedMathNativeProjection {
     width_px: f64,
     height_px: f64,
     fingerprint: super::PreparedMathProjectionFingerprint,
+    vector: Option<Box<super::PreparedMathVectorProjection>>,
 }
 
 impl PreparedMathNativeProjection {
     #[cfg(any(test, feature = "test-support", feature = "math"))]
     pub fn new(svg: String, width_px: f64, height_px: f64) -> Self {
         Self {
+            vector: None,
             fingerprint: super::PreparedMathProjectionFingerprint::from_projection(&svg),
             svg,
             width_px: format_number(width_px)
@@ -135,8 +144,66 @@ impl PreparedMathNativeProjection {
         self.fingerprint
     }
 
+    pub fn vector(&self) -> Option<&super::PreparedMathVectorProjection> {
+        self.vector.as_deref()
+    }
+
+    pub fn with_vector(mut self, vector: super::PreparedMathVectorProjection) -> Self {
+        self.vector = Some(Box::new(vector));
+        self
+    }
+
     pub(crate) fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>().saturating_add(self.svg.len())
+        std::mem::size_of::<Self>()
+            .saturating_add(self.svg.len())
+            .saturating_add(
+                self.vector
+                    .as_deref()
+                    .map_or(0, super::PreparedMathVectorProjection::retained_bytes),
+            )
+    }
+}
+
+#[cfg(feature = "paint-scene")]
+pub(super) type CompactMathSceneItem<'a> =
+    (crate::paint_scene::SceneItem<'a>, std::ops::Range<usize>);
+
+#[cfg(feature = "paint-scene")]
+impl super::NativeMathFallbackPolicy {
+    pub fn unavailable_source<'a>(
+        self,
+        source: &'a str,
+        work: &OperationWorkMeter,
+    ) -> crate::Result<Cow<'a, str>> {
+        match self {
+            Self::Strict => {
+                work.checkpoint(OperationPhase::Emit)?;
+                Err(crate::Error::UnsupportedSvgOutputProfile {
+                    profile: crate::svg_output::SvgOutputProfile::NativeCompact,
+                    reason: "math-label",
+                })
+            }
+            Self::FallbackToSourceText => Ok(Cow::Borrowed(source)),
+            Self::Drop => {
+                work.charge_emit_work(1 + source.len().div_ceil(32))?;
+                let mut prose = String::new();
+                for (index, mut line) in crate::text::split_mermaid_common_br_lines(source)
+                    .into_iter()
+                    .enumerate()
+                {
+                    work.checkpoint(OperationPhase::Emit)?;
+                    if index != 0 {
+                        prose.push_str("<br>");
+                    }
+                    while let Some(formula) = super::take_delimited_math_fragment(&mut line) {
+                        work.checkpoint(OperationPhase::Emit)?;
+                        prose.push_str(formula.leading_text);
+                    }
+                    prose.push_str(line);
+                }
+                Ok(Cow::Owned(prose))
+            }
+        }
     }
 }
 
@@ -164,6 +231,7 @@ pub struct PrepareMathLabelRequest<'a> {
     occurrence_id: Option<&'a super::PreparedMathOccurrenceId>,
     shared_source: Option<&'a Arc<str>>,
     owner_retained_bytes: usize,
+    compact_math: Option<super::NativeMathFallbackPolicy>,
 }
 
 impl<'a> PrepareMathLabelRequest<'a> {
@@ -188,11 +256,20 @@ impl<'a> PrepareMathLabelRequest<'a> {
             occurrence_id: None,
             shared_source: None,
             owner_retained_bytes: 0,
+            compact_math: None,
         }
     }
 
     pub const fn with_text_measurer(mut self, text_measurer: &'a dyn TextMeasurer) -> Self {
         self.text_measurer = Some(text_measurer);
+        self
+    }
+
+    pub const fn with_native_vectors(
+        mut self,
+        policy: Option<super::NativeMathFallbackPolicy>,
+    ) -> Self {
+        self.compact_math = policy;
         self
     }
 
@@ -235,6 +312,7 @@ impl<'a> PrepareMathLabelRequest<'a> {
             occurrence_id: None,
             shared_source: None,
             owner_retained_bytes: 0,
+            compact_math: None,
         }
     }
 }
@@ -247,11 +325,40 @@ pub struct PreparedMathLabel {
     browser_xhtml: Arc<str>,
     occurrence_id: Option<super::PreparedMathOccurrenceId>,
     native_projection: Option<Arc<PreparedMathNativeProjection>>,
+    #[cfg(all(feature = "math", feature = "paint-scene"))]
+    compact: Option<Box<compact::Label>>,
     fallback_source: Option<Arc<str>>,
     owns_fallback_source: bool,
 }
 
 impl PreparedMathLabel {
+    #[cfg(feature = "paint-scene")]
+    pub fn has_compact_parts(&self) -> bool {
+        #[cfg(feature = "math")]
+        return self.compact.is_some();
+        #[cfg(not(feature = "math"))]
+        false
+    }
+
+    #[cfg(feature = "paint-scene")]
+    pub fn compact_scene<'a>(
+        &'a self,
+        origin: [f64; 2],
+        (style, reserved_bounds): (
+            crate::paint_scene::SceneTextStyle<'a>,
+            crate::paint_scene::SceneBox,
+        ),
+        policy: super::NativeMathFallbackPolicy,
+        commands: &mut Vec<crate::paint_scene::ScenePathCommand>,
+        meter: &OperationWorkMeter,
+    ) -> crate::Result<Vec<CompactMathSceneItem<'a>>> {
+        #[cfg(feature = "math")]
+        if let Some(label) = &self.compact {
+            return label.scene(origin, (style, reserved_bounds), policy, commands, meter);
+        }
+        let _ = (origin, style, reserved_bounds, policy, commands, meter);
+        Ok(Vec::new())
+    }
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(metrics: TextMetrics) -> Self {
         Self {
@@ -261,6 +368,8 @@ impl PreparedMathLabel {
             browser_xhtml: Arc::from("<span/>"),
             occurrence_id: None,
             native_projection: None,
+            #[cfg(all(feature = "math", feature = "paint-scene"))]
+            compact: None,
             fallback_source: None,
             owns_fallback_source: false,
         }
@@ -287,6 +396,10 @@ impl PreparedMathLabel {
     }
 
     pub fn expectation(&self, expected_emissions: usize) -> Option<super::PreparedMathExpectation> {
+        #[cfg(all(feature = "math", feature = "paint-scene"))]
+        if self.compact.is_some() {
+            return None;
+        }
         let occurrence_id = self.occurrence_id.clone()?;
         Some(match &self.native_projection {
             Some(projection) => super::PreparedMathExpectation::available(
@@ -314,6 +427,12 @@ impl PreparedMathLabel {
         };
         std::mem::size_of::<Self>()
             .checked_add(self.browser_xhtml.len())
+            .and_then(|bytes| {
+                #[cfg(all(feature = "math", feature = "paint-scene"))]
+                return bytes.checked_add(self.compact.as_deref().map_or(0, compact::Label::bytes));
+                #[cfg(not(all(feature = "math", feature = "paint-scene")))]
+                Some(bytes)
+            })
             .and_then(|bytes| bytes.checked_add(fallback_source_bytes))
             .and_then(|bytes| {
                 bytes.checked_add(
@@ -374,6 +493,15 @@ pub enum ConfiguredMathBackend {
 }
 
 impl ConfiguredMathBackend {
+    pub const fn is_compiled_ratex(&self) -> bool {
+        match *self {
+            #[cfg(feature = "math")]
+            Self::CompiledRatex => true,
+            #[cfg(any(test, feature = "test-support"))]
+            Self::External(_) => false,
+        }
+    }
+
     #[cfg(feature = "math")]
     pub const fn compiled_ratex() -> Self {
         Self::CompiledRatex
@@ -424,7 +552,11 @@ impl ConfiguredMathBackend {
                     work_meter.checkpoint(OperationPhase::Layout)?;
                     return Ok(MathPreparationOutcome::Unavailable(reason));
                 }
-                let classification = classify_math_label(request.text, Some(work_meter.as_ref()))?;
+                let classification = classify_math_label(
+                    request.text,
+                    cfg!(feature = "paint-scene") && request.compact_math.is_some(),
+                    Some(work_meter.as_ref()),
+                )?;
                 if matches!(classification, MathLabelClassification::NotMath) {
                     return Ok(MathPreparationOutcome::Unavailable(
                         MathPreparationUnavailable::NotMath,
@@ -497,13 +629,18 @@ enum ClassifiedMathSegment {
 #[cfg(feature = "math")]
 fn classify_math_label(
     text: &str,
+    compact: bool,
     work_meter: Option<&OperationWorkMeter>,
 ) -> Result<MathLabelClassification, OperationWorkError> {
     if let Some(work_meter) = work_meter {
         work_meter.checkpoint(OperationPhase::Layout)?;
         work_meter.charge(1)?;
     }
-    let normalized = super::normalized_math_text(text);
+    let normalized = if compact {
+        Cow::Borrowed(text)
+    } else {
+        super::normalized_math_text(text)
+    };
     let mut mixed_lines = Vec::new();
     let mut saw_math = false;
     let mut all_lines_are_pure = true;
@@ -684,6 +821,8 @@ fn finish_external_preparation(
         browser_xhtml: Arc::from(browser_xhtml),
         occurrence_id: request.occurrence_id.cloned(),
         native_projection,
+        #[cfg(all(feature = "math", feature = "paint-scene"))]
+        compact: None,
         fallback_source,
         owns_fallback_source,
     };
@@ -965,8 +1104,12 @@ pub(super) struct CompiledRatexFormula {
     pub(super) svg: String,
     pub(super) width_em: f64,
     pub(super) height_em: f64,
-    #[cfg(feature = "styled-html-labels")]
+    #[cfg(any(feature = "styled-html-labels", feature = "paint-scene"))]
     baseline_em: f64,
+    #[cfg(feature = "paint-scene")]
+    view_box: [f64; 4],
+    #[cfg(feature = "paint-scene")]
+    vector: Option<super::PreparedMathVectorProjection>,
 }
 
 // RaTeX 0.1.15 admits up to 65,536 AST/layout work units after parsing. Apply
@@ -1007,7 +1150,7 @@ pub(super) fn render_compiled_ratex_formula(
     if let Some(budget) = legacy_budget {
         budget.charge_work(display.cost.work)?;
     }
-    display.render()
+    display.render(None, None)
 }
 
 #[cfg(feature = "math")]
@@ -1038,10 +1181,26 @@ impl CompiledRatexDisplay {
         })
     }
 
-    fn render(self) -> Option<CompiledRatexFormula> {
-        let rendered = run_ratex_stage(|| {
-            super::glyph_svg::render(&self.display_list, self.root_width, self.inherit_foreground)
+    fn render(
+        self,
+        foreground_override: Option<ratex_types::Color>,
+        vector_source: Option<&mut Option<String>>,
+    ) -> Option<CompiledRatexFormula> {
+        let include_native_vectors = vector_source.is_some();
+        let (rendered, raw) = run_ratex_stage(|| {
+            let mut raw = None;
+            let rendered = super::glyph_svg::render(
+                &self.display_list,
+                self.root_width,
+                self.inherit_foreground,
+                foreground_override,
+                include_native_vectors.then_some(&mut raw),
+            )?;
+            Some((rendered, raw))
         })?;
+        if let Some(vector_source) = vector_source {
+            *vector_source = raw;
+        }
         if !ratex_coordinates_fit([rendered.width_em, rendered.height_em]) {
             return None;
         }
@@ -1049,8 +1208,12 @@ impl CompiledRatexDisplay {
             svg: rendered.svg,
             width_em: rendered.width_em,
             height_em: rendered.height_em,
-            #[cfg(feature = "styled-html-labels")]
-            baseline_em: self.display_list.height - rendered.viewport_top_em,
+            #[cfg(any(feature = "styled-html-labels", feature = "paint-scene"))]
+            baseline_em: self.display_list.height - rendered.view_box[1],
+            #[cfg(feature = "paint-scene")]
+            view_box: rendered.view_box,
+            #[cfg(feature = "paint-scene")]
+            vector: None,
         })
     }
 }
@@ -1171,7 +1334,7 @@ fn prepare_compiled_ratex_formula(
     if !ratex_formula_source_fits(formula.len()) {
         return Ok(None);
     }
-    let Some(display) = CompiledRatexDisplay::compile(formula, Some(color)) else {
+    let Some(display) = CompiledRatexDisplay::compile(formula, None) else {
         return Ok(None);
     };
     work_meter.charge(display.cost.work)?;
@@ -1180,7 +1343,76 @@ fn prepare_compiled_ratex_formula(
         work_meter,
         raw_browser_bytes.saturating_add(display.cost.minimum_svg_bytes),
     )?;
-    Ok(display.render())
+    let mut vector_source = None;
+    let include_native_vectors = cfg!(feature = "paint-scene") && request.compact_math.is_some();
+    let Some(rendered) = display.render(
+        Some(color),
+        include_native_vectors.then_some(&mut vector_source),
+    ) else {
+        return Ok(None);
+    };
+    let svg_bytes = raw_browser_bytes.saturating_add(rendered.svg.len());
+    preflight_raw_math_output(request, work_meter, svg_bytes)?;
+    #[cfg(feature = "paint-scene")]
+    let mut rendered = rendered;
+    #[cfg(feature = "paint-scene")]
+    if let Some(raw) = vector_source {
+        rendered.vector =
+            super::glyph_svg::decode_vector(&raw, rendered.view_box, work_meter, |bytes| {
+                preflight_raw_math_output(request, work_meter, svg_bytes.saturating_add(bytes))
+            })?;
+    }
+    Ok(Some(rendered))
+}
+
+#[cfg(all(test, feature = "math", feature = "paint-scene"))]
+#[test]
+fn parity_formula_preparation_uses_only_the_browser_budget() {
+    use crate::resources::ResourceLimitId;
+
+    let config = PresentationConfig::default();
+    let style = TextStyle::default();
+    let source = r"\begin{pmatrix} a \\ b \\ c \\ d \end{pmatrix}";
+    let request = PrepareMathLabelRequest::flowchart(
+        source,
+        &config,
+        &style,
+        "#123456",
+        None,
+        WrapMode::HtmlLike,
+    );
+    let color = ratex_types::Color::new(0.0, 0.0, 0.0, 1.0);
+    let meter = OperationWorkMeter::new(RenderResourcePolicy::default());
+    let browser = prepare_compiled_ratex_formula(source, color, request, &meter, 0)
+        .unwrap()
+        .unwrap();
+    assert!(browser.vector.is_none());
+
+    for (id, ceiling) in [
+        (ResourceLimitId::MaxLayoutWorkUnits, meter.used()),
+        (
+            ResourceLimitId::MaxPreparedTextRetainedBytes,
+            prepared_math_retained_prefix(request) + browser.svg.len(),
+        ),
+    ] {
+        let policy = RenderResourcePolicy::default()
+            .with_limit(id, ceiling)
+            .unwrap();
+        let browser_meter = OperationWorkMeter::new(policy);
+        assert_eq!(
+            prepare_compiled_ratex_formula(source, color, request, &browser_meter, 0)
+                .unwrap()
+                .unwrap()
+                .svg,
+            browser.svg
+        );
+        let compact_meter = OperationWorkMeter::new(policy);
+        let compact = request.with_native_vectors(Some(super::NativeMathFallbackPolicy::Strict));
+        assert!(matches!(
+            prepare_compiled_ratex_formula(source, color, compact, &compact_meter, 0),
+            Err(OperationWorkError::ResourceLimitExceeded(_))
+        ));
+    }
 }
 
 #[cfg(feature = "math")]
@@ -1190,6 +1422,10 @@ fn prepare_compiled_ratex(
     color: ratex_types::Color,
     work_meter: &Arc<OperationWorkMeter>,
 ) -> Result<MathPreparationOutcome, OperationWorkError> {
+    #[cfg(feature = "paint-scene")]
+    if let Some(policy) = request.compact_math {
+        return compact::prepare(classification, request, color, policy, work_meter);
+    }
     let prepared = match classification {
         MathLabelClassification::Pure(formulas) => {
             prepare_compiled_ratex_pure_html_label(formulas, request, color, work_meter.as_ref())?
@@ -1912,7 +2148,7 @@ mod tests {
         assert_eq!(cost.work, 1);
         assert_eq!(
             cost.minimum_svg_bytes,
-            crate::math::glyph_svg::render(&display, 0.0, false)
+            crate::math::glyph_svg::render(&display, 0.0, false, None, None)
                 .unwrap()
                 .svg
                 .len(),
@@ -2008,7 +2244,7 @@ mod tests {
         let display =
             CompiledRatexDisplay::compile("x^2", Some(ratex_types::Color::BLACK)).unwrap();
         let minimum_svg_bytes = display.cost.minimum_svg_bytes;
-        assert!(display.render().unwrap().svg.len() > minimum_svg_bytes);
+        assert!(display.render(None, None).unwrap().svg.len() > minimum_svg_bytes);
 
         for (request, row_bytes) in [(pure, "</div>".len()), (mixed, "Value: ".len())] {
             let minimum_retained_bytes = prepared_math_retained_prefix(request)
@@ -2206,9 +2442,9 @@ mod tests {
         let limited = Arc::new(OperationWorkMeter::new(policy));
         let error = backend.prepare(request, &limited).unwrap_err();
         let OperationWorkError::ResourceLimitExceeded(error) = error else {
-            panic!("expected the second formula to exceed the layout work limit");
+            panic!("expected vector decoding to exceed the layout work limit");
         };
-        assert_eq!(error.actual, 7);
+        assert!(error.actual > 6);
         assert_eq!(limited.used(), 6);
     }
 
@@ -3170,7 +3406,7 @@ mod tests {
         for br in ["<br>", "</BR >", "<br\u{feff}/>"] {
             assert!(
                 matches!(
-                    classify_math_label(&format!("$$x$${br}{br}$$y$$"), None).unwrap(),
+                    classify_math_label(&format!("$$x$${br}{br}$$y$$"), false, None).unwrap(),
                     MathLabelClassification::Pure(lines)
                         if lines == [vec!["x".to_string()], vec![], vec!["y".to_string()]]
                 ),
@@ -3178,14 +3414,14 @@ mod tests {
             );
             assert!(
                 matches!(
-                    classify_math_label(&format!("value: $$x$${br}$$y$$"), None).unwrap(),
+                    classify_math_label(&format!("value: $$x$${br}$$y$$"), false, None).unwrap(),
                     MathLabelClassification::Mixed(lines) if lines.len() == 2
                 ),
                 "mixed prose and math must retain both rows: {br:?}"
             );
             assert!(
                 matches!(
-                    classify_math_label(&format!("literal $${br}literal $$"), None).unwrap(),
+                    classify_math_label(&format!("literal $${br}literal $$"), false, None).unwrap(),
                     MathLabelClassification::NotMath
                 ),
                 "delimiters must not pair across common break rows: {br:?}"
@@ -3199,12 +3435,12 @@ mod tests {
             "$$x$$ $$",
         ] {
             assert!(matches!(
-                classify_math_label(text, None).unwrap(),
+                classify_math_label(text, false, None).unwrap(),
                 MathLabelClassification::Mixed(_)
             ));
         }
         assert!(matches!(
-            classify_math_label("literal $$", None).unwrap(),
+            classify_math_label("literal $$", false, None).unwrap(),
             MathLabelClassification::NotMath
         ));
     }

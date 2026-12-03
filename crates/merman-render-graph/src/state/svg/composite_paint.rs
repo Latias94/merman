@@ -311,7 +311,7 @@ pub(super) fn prepare_transition_surfaces<'a>(
 }
 
 impl StateCompositePaint {
-    fn header_stops_at_body(&self) -> bool {
+    pub(super) fn header_stops_at_body(&self) -> bool {
         self.body.is_some_and(|body| !body.is_opaque()) && self.header.is_some()
     }
 

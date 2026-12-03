@@ -29,18 +29,18 @@ impl Cardinality {
     }
 }
 
-struct MarkerGlyph {
-    ref_x: u8,
-    ref_y: u8,
-    width: u8,
-    height: u8,
+pub(super) struct MarkerGlyph {
+    pub(super) ref_x: u8,
+    pub(super) ref_y: u8,
+    pub(super) width: u8,
+    pub(super) height: u8,
     path: &'static str,
     inset_path: Option<&'static str>,
     circle_x: Option<(f64, f64)>,
     outline: std::sync::OnceLock<Rect>,
 }
 
-const CIRCLE_RADIUS: u8 = 6;
+pub(super) const CIRCLE_RADIUS: u8 = 6;
 
 impl MarkerGlyph {
     const fn new(
@@ -80,8 +80,8 @@ impl MarkerGlyph {
         let stroke_attr = stroke.map_or_else(String::new, |color| {
             format!(r#" stroke="{}""#, escape_attr(color))
         });
-        if let Some((classic_x, neo_x)) = self.circle_x {
-            let x = fmt(if neo { neo_x } else { classic_x });
+        if let Some(x) = self.circle_center(neo) {
+            let x = fmt(x);
             if let Some(stroke_width) = stroke_width {
                 let _ = write!(
                     out,
@@ -96,17 +96,26 @@ impl MarkerGlyph {
                 );
             }
         }
-        let path = if inset_prongs {
-            self.inset_path.unwrap_or(self.path)
-        } else {
-            self.path
-        };
+        let path = self.path(inset_prongs);
         let _ = write!(out, r#"<path d="{path}""#);
         if let Some(stroke_width) = stroke_width {
             let _ = write!(out, r#" stroke-width="{stroke_width}""#);
         }
         out.push_str(&stroke_attr);
         out.push_str("/>");
+    }
+
+    pub(super) fn path(&self, inset_prongs: bool) -> &'static str {
+        if inset_prongs {
+            self.inset_path.unwrap_or(self.path)
+        } else {
+            self.path
+        }
+    }
+
+    pub(super) fn circle_center(&self, neo: bool) -> Option<f64> {
+        self.circle_x
+            .map(|(classic, modern)| if neo { modern } else { classic })
     }
 
     fn footprint(&self, neo: bool) -> Rect {
@@ -310,11 +319,14 @@ pub(super) fn er_zero_marker_circle(
     canonical: bool,
     neo: bool,
 ) -> Option<(f64, f64)> {
-    let (card, start) = marker_suffix(upstream_marker.trim())?;
-    let glyph = cardinality(card)?.glyph(start, canonical);
-    let (classic_x, neo_x) = glyph.circle_x?;
-    let x = if neo { neo_x } else { classic_x };
+    let glyph = cardinality_glyph(upstream_marker, canonical)?;
+    let x = glyph.circle_center(neo)?;
     Some((x - f64::from(glyph.ref_x), f64::from(CIRCLE_RADIUS)))
+}
+
+pub(super) fn cardinality_glyph(marker: &str, canonical: bool) -> Option<&'static MarkerGlyph> {
+    let (card, start) = marker_suffix(marker.trim())?;
+    Some(cardinality(card)?.glyph(start, canonical))
 }
 
 #[cfg(feature = "layout-shoal")]

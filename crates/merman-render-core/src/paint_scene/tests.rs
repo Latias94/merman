@@ -28,6 +28,448 @@ fn scope() -> SvgId<'static> {
     SvgId::new("seq-main").unwrap()
 }
 
+fn with_compound_marker_scene<T>(
+    separate_markers: bool,
+    run: impl FnOnce(&PaintScene<'_>, SceneEdgeLayers<'_>) -> T,
+) -> T {
+    use ScenePathCommand::*;
+    let arc = [
+        MoveTo([3.0, 5.0]),
+        ArcTo {
+            radii: [1.0, 2.0],
+            x_axis_rotation_deg: -30.0,
+            large_arc: false,
+            clockwise: true,
+            end: [4.0, 5.0],
+        },
+    ];
+    let cap = [MoveTo([3.0, 5.0]), LineTo([4.0, 5.0])];
+    let stroke = SceneStroke {
+        dash: Some([1.0, 2.0]),
+        line_cap: SceneLineCap::Square,
+        line_join: SceneLineJoin::Bevel,
+        ..SceneStroke::new(INK, 0.5)
+    };
+    let paint = ScenePaint {
+        fill: None,
+        stroke: Some(stroke),
+    };
+    let extra_parts = [SceneMarkerPart {
+        commands: &cap,
+        paint,
+    }];
+    let primary = SceneMarker {
+        view_box: Some(SceneBox {
+            x: 1.0,
+            y: 2.0,
+            width: 4.0,
+            height: 8.0,
+        }),
+        reference: [3.0, 5.0],
+        width: 20.0,
+        height: 16.0,
+        units: SceneMarkerUnits::StrokeWidth,
+        orient: SceneMarkerOrient::AutoStartReverse,
+        round_stroke: true,
+        commands: &arc,
+        paint,
+        extra_parts: &extra_parts,
+        overflow_visible: Some(false),
+    };
+    let markers = [
+        primary,
+        SceneMarker {
+            units: SceneMarkerUnits::UserSpaceOnUse,
+            orient: SceneMarkerOrient::Auto,
+            round_stroke: false,
+            overflow_visible: Some(true),
+            extra_parts: &[],
+            ..primary
+        },
+    ];
+    let items = [SceneItem::WindowedPath {
+        path: ScenePath {
+            commands: &[MoveTo([10.0, 10.0]), LineTo([10.0, 50.0])],
+            paint: ScenePaint {
+                stroke: Some(SceneStroke::new(INK, 3.0)),
+                ..paint
+            },
+            start_marker: Some(SceneMarkerRef(0)),
+            end_marker: Some(SceneMarkerRef(0)),
+        },
+        window: SceneClipWindow {
+            frame: kurbo::Rect::new(0.0, 0.0, 60.0, 60.0),
+            cutouts: &[kurbo::Rect::new(5.0, 20.0, 15.0, 28.0)],
+            circle_cutouts: &[
+                SceneClipCircle {
+                    center: [11.0, 29.0],
+                    radius: 4.0,
+                },
+                SceneClipCircle {
+                    center: [10.0, 33.0],
+                    radius: 3.0,
+                },
+            ],
+            separate_markers,
+        },
+    }];
+    let effects = SceneGroupEffects {
+        opacity: Some(0.75),
+        transform: Some(SceneGroupTransform {
+            columns: [[1.0, 0.0], [0.0, 1.0]],
+            translation: [12.0, 0.0],
+        }),
+        clip: None,
+    };
+    let groups = [SceneGroup {
+        id: None,
+        role: SceneRole::Edge,
+        effects: Some(&effects),
+        items: &items,
+        interaction: None,
+    }];
+    let clips = [Some(SceneSurfaceClip {
+        bounds: SceneBox {
+            x: 3.0,
+            y: 4.0,
+            width: 25.0,
+            height: 58.0,
+        },
+        radius: 5.0,
+    })];
+    let row = [SceneEdgeLayer {
+        clip: 0,
+        color: CANVAS,
+        start_marker: Some(SceneMarkerRef(1)),
+        end_marker: None,
+    }];
+    run(
+        &scene(&markers, &groups),
+        SceneEdgeLayers {
+            clips: &clips,
+            paths: &[&row],
+        },
+    )
+}
+
+#[test]
+fn compound_marker_expansion_preserves_windows_clips_paint_order_and_group_effects() {
+    use super::draw_list::{DrawListOptions, DrawLocalClip};
+
+    for separate_markers in [false, true] {
+        with_compound_marker_scene(separate_markers, |scene, layers| {
+            let meter = OperationWorkMeter::new(RenderResourcePolicy::default());
+            let original = DrawList::from_paint_scene("test", scene, layers, &meter).unwrap();
+            let expanded = DrawList::from_paint_scene_with_options(
+                "test",
+                scene,
+                layers,
+                &DrawListOptions {
+                    expand_markers: true,
+                },
+                &meter,
+            )
+            .unwrap();
+            assert!(expanded.markers().is_empty());
+            assert_eq!(expanded.edge_layers(), &Default::default());
+            assert_eq!(expanded.groups()[0].effects, original.groups()[0].effects);
+            let items = &expanded.groups()[0].items;
+            assert_eq!(items.len(), 7);
+            let paths: Vec<_> = items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    let is_shaft = matches!(index, 0 | 5);
+                    let path = match item {
+                        DrawItem::WindowedPath { path, window }
+                            if is_shaft || !separate_markers =>
+                        {
+                            assert_eq!(window.cutouts.len(), 1);
+                            assert_eq!(window.circle_cutouts.len(), 2);
+                            path
+                        }
+                        DrawItem::Path(path) if !is_shaft && separate_markers => path,
+                        _ => panic!("unexpected item {item:?}"),
+                    };
+                    assert_eq!((path.start_marker, path.end_marker), (None, None));
+                    path
+                })
+                .collect();
+            assert_eq!(paths[0].paint.stroke.unwrap().color.red, INK.red);
+            assert_eq!(paths[5].paint.stroke.unwrap().color.red, CANVAS.red);
+            assert_eq!(paths[5].clips, paths[6].clips);
+            assert!(matches!(
+                paths[6].clips.as_slice(),
+                [DrawLocalClip::Rect { radius: 5.0, .. }]
+            ));
+
+            let approx = |actual: [f64; 2], expected: [f64; 2]| {
+                assert!(
+                    actual
+                        .into_iter()
+                        .zip(expected)
+                        .all(|(lhs, rhs)| (lhs - rhs).abs() < 1e-10),
+                    "{actual:?} != {expected:?}"
+                );
+            };
+            for (index, expected_end, angle, clip_origin) in [
+                (1, [10.0, 4.0], 240.0, [-8.0, 40.0]),
+                (3, [10.0, 56.0], 60.0, [28.0, 20.0]),
+            ] {
+                let path = paths[index];
+                let DrawPathCommand::ArcTo {
+                    radii,
+                    x_axis_rotation_deg,
+                    clockwise,
+                    end,
+                    ..
+                } = path.commands[1]
+                else {
+                    panic!("missing transformed arc")
+                };
+                assert_eq!(radii, [6.0, 12.0]);
+                assert_eq!(x_axis_rotation_deg, angle);
+                assert!(clockwise);
+                approx(end, expected_end);
+                let DrawPathCommand::LineTo { end } = paths[index + 1].commands[1] else {
+                    panic!("missing extra part")
+                };
+                approx(end, expected_end);
+                let [DrawLocalClip::TransformedRect { bounds, transform }] = path.clips.as_slice()
+                else {
+                    panic!("missing viewport clip")
+                };
+                assert_eq!([bounds.width, bounds.height], [20.0, 16.0]);
+                approx(transform.translation, clip_origin);
+                approx(
+                    transform.columns[0],
+                    [0.0, if index == 1 { -3.0 } else { 3.0 }],
+                );
+                let stroke = path.paint.stroke.unwrap();
+                assert_eq!(
+                    (stroke.width, stroke.dash, stroke.line_cap, stroke.line_join),
+                    (
+                        3.0,
+                        Some([6.0, 12.0]),
+                        SceneLineCap::Round,
+                        SceneLineJoin::Round
+                    )
+                );
+            }
+            let stroke = paths[6].paint.stroke.unwrap();
+            assert_eq!(
+                (stroke.width, stroke.line_cap, stroke.line_join),
+                (1.0, SceneLineCap::Square, SceneLineJoin::Bevel)
+            );
+            let DrawPathCommand::ArcTo { end, .. } = paths[6].commands[1] else {
+                panic!("missing overlay marker")
+            };
+            approx(end, [10.0, 12.0]);
+            let json = expanded.to_json_bounded(&meter).unwrap();
+            assert_eq!(DrawList::from_json(&json).unwrap(), expanded);
+        });
+    }
+}
+
+#[test]
+fn compound_marker_svg_separates_overflow_and_masks_circular_cutouts() {
+    with_compound_marker_scene(false, |scene, layers| {
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::default());
+        let svg = write_svg_with_edge_layers(scene, scope(), &meter, layers).unwrap();
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let markers: Vec<_> = document
+            .descendants()
+            .filter(|node| node.has_tag_name("marker"))
+            .collect();
+        assert_eq!(markers[0].attribute("overflow"), None);
+        assert_eq!(markers[0].children().count(), 2);
+        for child in markers[0].children() {
+            assert_eq!(child.attribute("stroke-linecap"), Some("round"));
+            assert_eq!(child.attribute("stroke-linejoin"), Some("round"));
+        }
+        assert_eq!(markers[1].attribute("overflow"), Some("visible"));
+        let path = markers[1].first_element_child().unwrap();
+        assert_eq!(path.attribute("stroke-linecap"), Some("square"));
+        assert_eq!(path.attribute("stroke-linejoin"), Some("bevel"));
+        let mask = document
+            .descendants()
+            .find(|node| node.has_tag_name("mask"))
+            .unwrap();
+        assert_eq!(
+            mask.children()
+                .filter(
+                    |node| node.has_tag_name("circle") && node.attribute("fill") == Some("black")
+                )
+                .count(),
+            2
+        );
+        assert_eq!(
+            document
+                .descendants()
+                .filter(|node| node.has_tag_name("path")
+                    && node.attribute("mask").is_some()
+                    && node.attribute("clip-path").is_some())
+                .count(),
+            2
+        );
+    });
+}
+
+#[test]
+fn expansion_enforces_its_work_budget_and_cancellation() {
+    with_compound_marker_scene(false, |scene, layers| {
+        let policy = RenderResourcePolicy::default();
+        let initial =
+            DrawList::from_paint_scene("test", scene, layers, &OperationWorkMeter::new(policy))
+                .unwrap();
+        let meter = OperationWorkMeter::new(policy);
+        initial.clone().into_expanded_markers(&meter).unwrap();
+        let capped = OperationWorkMeter::new(
+            policy
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, meter.used() - 1)
+                .unwrap(),
+        );
+        assert!(
+            matches!(initial.clone().into_expanded_markers(&capped), Err(Error::ResourceLimitExceeded(error)) if error.limit == "max_layout_work_units")
+        );
+        let control = OperationControl::new();
+        let cancelled = OperationWorkMeter::new_with_control(policy, control.clone());
+        control.cancel();
+        assert!(
+            matches!(initial.into_expanded_markers(&cancelled), Err(Error::Cancelled(error)) if error.phase == OperationPhase::Emit)
+        );
+    });
+}
+
+#[test]
+fn expansion_preflights_compound_markers_and_many_overlays_before_copying() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    with_compound_marker_scene(false, |scene, layers| {
+        let mut commands = vec![ScenePathCommand::LineTo([4.0, 5.0]); 2048];
+        commands[0] = ScenePathCommand::MoveTo([3.0, 5.0]);
+        let parts = [SceneMarkerPart {
+            commands: &commands,
+            paint: scene.markers[0].paint,
+        }; 8];
+        let markers = [
+            SceneMarker {
+                extra_parts: &parts,
+                ..scene.markers[0]
+            },
+            scene.markers[1],
+        ];
+        let row = vec![
+            SceneEdgeLayer {
+                end_marker: Some(SceneMarkerRef(0)),
+                ..layers.paths[0][0]
+            };
+            2000
+        ];
+        let scene = PaintScene {
+            markers: &markers,
+            ..*scene
+        };
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::default());
+        let initial = DrawList::from_paint_scene(
+            "test",
+            &scene,
+            SceneEdgeLayers {
+                paths: &[&row],
+                ..layers
+            },
+            &meter,
+        )
+        .unwrap();
+        let limit = RenderResourcePolicy::default()
+            .with_limit(ResourceLimitId::MaxLayoutJsonBytes, 4096)
+            .unwrap();
+        let meter = OperationWorkMeter::new(limit);
+        let mut bytes = Vec::new();
+        let result = initial
+            .clone()
+            .into_expanded_markers(&meter)
+            .and_then(|draw| draw.write_draw_list_json(&mut bytes, &meter));
+        assert!(
+            matches!(result, Err(Error::ResourceLimitExceeded(error)) if error.limit == "max_layout_json_bytes")
+        );
+        assert!(meter.used() < commands.len());
+        assert!(bytes.is_empty());
+
+        let tick = AtomicU64::new(0);
+        let start = Instant::now();
+        let control = OperationControl::with_test_clock(Arc::new(move || {
+            start + Duration::from_millis(tick.fetch_add(1, Ordering::Relaxed))
+        }))
+        .with_deadline(Duration::from_millis(20));
+        let meter = OperationWorkMeter::new_with_control(RenderResourcePolicy::default(), control);
+        let result = initial
+            .into_expanded_markers(&meter)
+            .and_then(|draw| draw.write_draw_list_json(&mut bytes, &meter));
+        assert!(
+            matches!(result, Err(Error::Cancelled(error)) if error.phase == OperationPhase::Emit)
+        );
+        assert!(meter.used() > 0);
+        assert!(bytes.is_empty());
+    });
+}
+
+#[test]
+fn fixed_marker_angles_round_trip_and_ignore_the_path_tangent() {
+    use super::draw_list::DrawMarkerOrient;
+
+    for (orient, json) in [
+        (DrawMarkerOrient::Auto, r#""auto""#),
+        (
+            DrawMarkerOrient::AutoStartReverse,
+            r#""auto-start-reverse""#,
+        ),
+        (DrawMarkerOrient::Angle(30.0), r#"{"angle":30.0}"#),
+    ] {
+        assert_eq!(serde_json::to_string(&orient).unwrap(), json);
+        assert_eq!(
+            serde_json::from_str::<DrawMarkerOrient>(json).unwrap(),
+            orient
+        );
+    }
+    for json in [r#"{"angle":1e309}"#, r#"{"angle":null}"#] {
+        assert!(serde_json::from_str::<DrawMarkerOrient>(json).is_err());
+    }
+    with_compound_marker_scene(false, |scene, layers| {
+        let angle = SceneMarkerOrient::Angle(30.0);
+        let markers = [
+            SceneMarker {
+                orient: angle,
+                ..scene.markers[0]
+            },
+            scene.markers[1],
+        ];
+        let scene = PaintScene {
+            markers: &markers,
+            ..*scene
+        };
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::default());
+        let svg = write_svg_with_edge_layers(&scene, scope(), &meter, layers).unwrap();
+        assert!(svg.contains(r#" orient="30""#));
+        let draw = DrawList::from_paint_scene("test", &scene, layers, &meter)
+            .unwrap()
+            .into_expanded_markers(&meter)
+            .unwrap();
+        for (index, y) in [(2, 10.0), (4, 50.0)] {
+            let DrawItem::WindowedPath { path, .. } = &draw.groups()[0].items[index] else {
+                panic!("marker wing path is missing");
+            };
+            let DrawPathCommand::LineTo { end } = path.commands[1] else {
+                panic!("marker wing endpoint is missing");
+            };
+            assert!((end[0] - (10.0 + 3.0 * 3.0_f64.sqrt())).abs() < 1e-9);
+            assert!((end[1] - (y + 3.0)).abs() < 1e-9);
+        }
+    });
+}
+
 #[test]
 fn owned_draw_list_retains_only_visible_text_and_validated_geometry() {
     let draw = with_sequence_paint(|scene| {
@@ -276,6 +718,8 @@ fn with_sequence_paint<T>(run: impl FnOnce(&PaintScene<'_>) -> T) -> T {
         units: SceneMarkerUnits::UserSpaceOnUse,
         orient: SceneMarkerOrient::AutoStartReverse,
         round_stroke: false,
+        extra_parts: &[],
+        overflow_visible: None,
         commands: &arrow,
         paint: ScenePaint {
             fill: Some(INK),
@@ -325,9 +769,8 @@ fn with_sequence_paint<T>(run: impl FnOnce(&PaintScene<'_>) -> T) -> T {
         paint: ScenePaint {
             fill: None,
             stroke: Some(SceneStroke {
-                color: INK,
-                width: 1.5,
                 dash: Some([3.0, 3.0]),
+                ..SceneStroke::new(INK, 1.5)
             }),
         },
         start_marker: None,
@@ -608,11 +1051,7 @@ fn surface_overlays_reuse_the_shaft_window_and_preserve_both_marker_passes() {
             commands: &commands,
             paint: ScenePaint {
                 fill: None,
-                stroke: Some(SceneStroke {
-                    color: INK,
-                    width: 4.0,
-                    dash: None,
-                }),
+                stroke: Some(SceneStroke::new(INK, 4.0)),
             },
             start_marker: None,
             end_marker: Some(SceneMarkerRef(0)),
@@ -622,6 +1061,7 @@ fn surface_overlays_reuse_the_shaft_window_and_preserve_both_marker_passes() {
             window: SceneClipWindow {
                 frame: kurbo::Rect::new(-5.0, -10.0, 95.0, 60.0),
                 cutouts: &[kurbo::Rect::new(10.0, 5.0, 30.0, 25.0)],
+                circle_cutouts: &[],
                 separate_markers: true,
             },
         }];
@@ -721,6 +1161,7 @@ fn compact_scene_escapes_text_runs_and_subtracts_overlapping_windows_once() {
             kurbo::Rect::new(20.0, 5.0, 35.0, 25.0),
         ],
         separate_markers: true,
+        circle_cutouts: &[],
     };
     let runs = [
         SceneTextRun {
@@ -740,11 +1181,7 @@ fn compact_scene_escapes_text_runs_and_subtracts_overlapping_windows_once() {
                 commands: &commands,
                 paint: ScenePaint {
                     fill: None,
-                    stroke: Some(SceneStroke {
-                        color: INK,
-                        width: 4.0,
-                        dash: None,
-                    }),
+                    stroke: Some(SceneStroke::new(INK, 4.0)),
                 },
                 start_marker: None,
                 end_marker: Some(SceneMarkerRef(0)),

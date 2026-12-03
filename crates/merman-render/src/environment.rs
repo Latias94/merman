@@ -329,6 +329,10 @@ impl RenderEnvironment {
             portability_requirement: self.theme_portability,
             native_theme: None,
             canvas_background: None,
+            #[cfg(feature = "native-compact")]
+            native_math_fallback: crate::math::NativeMathFallbackPolicy::default(),
+            #[cfg(feature = "native-compact")]
+            include_native_math_vectors: false,
         })
     }
 }
@@ -361,9 +365,49 @@ pub struct RenderSession {
     portability_requirement: ThemePortabilityRequirement,
     native_theme: Option<crate::theme::NativeTheme>,
     canvas_background: Option<crate::theme::Color>,
+    #[cfg(feature = "native-compact")]
+    native_math_fallback: crate::math::NativeMathFallbackPolicy,
+    #[cfg(feature = "native-compact")]
+    include_native_math_vectors: bool,
 }
 
 impl RenderSession {
+    /// Prepares vector math and measures its layout for NativeCompact or DrawList.
+    #[cfg(feature = "native-compact")]
+    pub fn with_native_math_vectors(mut self) -> Self {
+        self.include_native_math_vectors = true;
+        self
+    }
+
+    #[cfg(any(
+        feature = "diagram-flowchart",
+        feature = "diagram-sequence",
+        feature = "diagram-swimlane",
+        feature = "diagram-agentflow"
+    ))]
+    pub(crate) fn compact_math_policy(&self) -> Option<crate::math::NativeMathFallbackPolicy> {
+        #[cfg(feature = "native-compact")]
+        if self.include_native_math_vectors {
+            return Some(self.native_math_fallback);
+        }
+        None
+    }
+
+    /// Selects the math fallback policy for compact native projections.
+    #[cfg(feature = "native-compact")]
+    pub fn with_native_math_fallback(
+        mut self,
+        policy: crate::math::NativeMathFallbackPolicy,
+    ) -> Self {
+        self.native_math_fallback = policy;
+        self
+    }
+
+    #[cfg(feature = "native-compact")]
+    pub const fn native_math_fallback(&self) -> crate::math::NativeMathFallbackPolicy {
+        self.native_math_fallback
+    }
+
     #[cfg(feature = "layout-shoal")]
     pub(crate) fn use_shoal_text_widths(&mut self) {
         self.text_measurement.use_shoal_text_widths();
@@ -525,7 +569,8 @@ impl RenderSession {
         }
     }
 
-    pub(crate) fn work_meter(&self) -> &Arc<OperationWorkMeter> {
+    #[doc(hidden)]
+    pub fn work_meter(&self) -> &Arc<OperationWorkMeter> {
         &self.work_meter
     }
 

@@ -6,9 +6,23 @@ use std::time::Duration;
 #[derive(Clone, Copy)]
 pub(super) struct ClassEmitCheckpoint<'a> {
     pub(super) work_meter: &'a merman_render_core::resources::OperationWorkMeter,
+    #[cfg(feature = "native-compact")]
+    pub(super) scene: Option<&'a std::cell::RefCell<super::compact::ClassScene>>,
 }
 
 impl<'a> ClassEmitCheckpoint<'a> {
+    #[cfg(feature = "native-compact")]
+    pub(super) fn scene(self) -> Option<std::cell::RefMut<'a, super::compact::ClassScene>> {
+        self.scene.map(std::cell::RefCell::borrow_mut)
+    }
+
+    pub(super) fn writes_svg(self) -> bool {
+        #[cfg(feature = "native-compact")]
+        return self.scene.is_none();
+        #[cfg(not(feature = "native-compact"))]
+        true
+    }
+
     pub(super) fn checkpoint(self) -> merman_render_core::Result<()> {
         self.work_meter
             .checkpoint(merman_model::OperationPhase::Emit)

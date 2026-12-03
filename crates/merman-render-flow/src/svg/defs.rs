@@ -99,14 +99,12 @@ pub(super) fn compact_point_marker(
         units: SceneMarkerUnits::UserSpaceOnUse,
         orient: SceneMarkerOrient::Auto,
         round_stroke: open,
+        extra_parts: &[],
+        overflow_visible: None,
         commands: native_commands.unwrap_or(classic_commands),
         paint: ScenePaint {
             fill: (!open).then_some(color),
-            stroke: Some(SceneStroke {
-                color,
-                width: 1.0,
-                dash: None,
-            }),
+            stroke: Some(SceneStroke::new(color, 1.0)),
         },
     }
 }

@@ -7,7 +7,16 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use super::*;
 use crate::json_output::{buffer_layout_json, write_bounded_layout_json};
 
+mod expand_markers;
+
+pub use super::{SceneLineCap as DrawLineCap, SceneLineJoin as DrawLineJoin};
+
 pub const DRAW_LIST_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DrawListOptions {
+    pub expand_markers: bool,
+}
 
 /// A complete drawing in diagram coordinates, independent of the source and render session.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -67,11 +76,20 @@ pub enum DrawMarkerUnits {
     StrokeWidth,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DrawMarkerOrient {
     Auto,
     AutoStartReverse,
+    Angle(#[serde(deserialize_with = "deserialize_finite_angle")] f64),
+}
+
+fn deserialize_finite_angle<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<f64, D::Error> {
+    let degrees = f64::deserialize(deserializer)?;
+    finite(degrees).map_err(de::Error::custom)?;
+    Ok(degrees)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83,8 +101,18 @@ pub struct DrawMarker {
     pub height: f64,
     pub units: DrawMarkerUnits,
     pub orient: DrawMarkerOrient,
-    /// Use round stroke caps and joins and allow paint outside the viewport.
+    /// Use round stroke caps and joins, and allow overflow by default.
     pub round_stroke: bool,
+    pub commands: Vec<DrawPathCommand>,
+    pub paint: DrawPaint,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_parts: Vec<DrawMarkerPart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overflow_visible: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DrawMarkerPart {
     pub commands: Vec<DrawPathCommand>,
     pub paint: DrawPaint,
 }
@@ -173,10 +201,23 @@ pub struct DrawPaint {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DrawStroke {
     pub color: DrawColor,
     pub width: f64,
     pub dash: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "is_butt")]
+    pub line_cap: DrawLineCap,
+    #[serde(default, skip_serializing_if = "is_miter")]
+    pub line_join: DrawLineJoin,
+}
+
+fn is_butt(cap: &DrawLineCap) -> bool {
+    *cap == DrawLineCap::Butt
+}
+
+fn is_miter(join: &DrawLineJoin) -> bool {
+    *join == DrawLineJoin::Miter
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -187,6 +228,22 @@ pub struct DrawPath {
     /// Zero-based indices into the DrawList marker table.
     pub start_marker: Option<usize>,
     pub end_marker: Option<usize>,
+    /// Intersect these clips in group-local coordinates before applying group effects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clips: Vec<DrawLocalClip>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DrawLocalClip {
+    Rect {
+        bounds: DrawBox,
+        radius: f64,
+    },
+    TransformedRect {
+        bounds: DrawBox,
+        transform: DrawGroupTransform,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -226,6 +283,14 @@ pub struct DrawClipWindow {
     pub cutouts: Vec<DrawClipRect>,
     /// Paint endpoint markers without the shaft window when this is true.
     pub separate_markers: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub circle_cutouts: Vec<DrawClipCircle>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DrawClipCircle {
+    pub center: [f64; 2],
+    pub radius: f64,
 }
 
 /// Clip contour coordinates, in endpoint form to preserve the emitted edges of the rectangle.
@@ -319,7 +384,7 @@ pub enum DrawFontStyle {
     Oblique,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DrawEdgeLayers {
     /// Reusable surface clips, indexed by layer references. Empty slots are not referenceable.
     pub clips: Vec<Option<DrawSurfaceClip>>,
@@ -358,7 +423,7 @@ fn deserialize_schema_version<'de, D: Deserializer<'de>>(
 impl<'de> Deserialize<'de> for DrawList {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         let data = DrawListData::deserialize(deserializer)?;
-        data.validate().map_err(de::Error::custom)?;
+        data.validate(None).map_err(de::Error::custom)?;
         Ok(Self(data))
     }
 }
@@ -375,6 +440,22 @@ impl DrawList {
         layers: SceneEdgeLayers<'_>,
         meter: &OperationWorkMeter,
     ) -> Result<Self> {
+        Self::from_paint_scene_with_options(
+            family,
+            scene,
+            layers,
+            &DrawListOptions::default(),
+            meter,
+        )
+    }
+
+    pub fn from_paint_scene_with_options(
+        family: &str,
+        scene: &PaintScene<'_>,
+        layers: SceneEdgeLayers<'_>,
+        options: &DrawListOptions,
+        meter: &OperationWorkMeter,
+    ) -> Result<Self> {
         meter.checkpoint(OperationPhase::Emit)?;
         let project = Projection {
             meter,
@@ -384,11 +465,11 @@ impl DrawList {
         let mut paths = (!layers.paths.is_empty()).then(|| layers.paths.iter().copied());
         let mut groups = Vec::new();
         let mut edge_paths = Vec::new();
-        for group in scene.groups {
+        for_each_paint_group(scene, |group| {
             meter.charge_emit_work(1)?;
             let effects = group.effects.copied().map(effects).transpose()?;
             if group.items.is_empty() {
-                continue;
+                return Ok(());
             }
             let id = group
                 .interaction
@@ -416,7 +497,8 @@ impl DrawList {
                     .transpose()?,
                 items,
             });
-        }
+            Ok(())
+        })?;
         if paths.is_some_and(|mut rows| rows.next().is_some()) {
             return Err(invalid("edge layers refer to absent paths"));
         }
@@ -457,7 +539,11 @@ impl DrawList {
             },
         });
         meter.checkpoint(OperationPhase::Emit)?;
-        Ok(draw_list)
+        if options.expand_markers {
+            draw_list.into_expanded_markers(meter)
+        } else {
+            Ok(draw_list)
+        }
     }
 
     pub const fn schema_version(&self) -> u32 {
@@ -506,27 +592,40 @@ impl DrawList {
 }
 
 impl DrawListData {
-    fn validate(&self) -> Result<()> {
+    fn validate(&self, meter: Option<&OperationWorkMeter>) -> Result<()> {
+        validation_checkpoint(meter, 0)?;
         self.viewport.view_box.validate_view_box()?;
         positive_size(self.viewport.width, self.viewport.height)?;
         self.viewport.canvas.map(DrawColor::validate).transpose()?;
-        for marker in &self.markers {
+        for (index, marker) in self.markers.iter().enumerate() {
+            validation_checkpoint(meter, index)?;
             marker
                 .view_box
                 .map(DrawBox::validate_view_box)
                 .transpose()?;
             point(marker.reference)?;
             positive_size(marker.width, marker.height)?;
-            validate_draw_commands(&marker.commands)?;
+            if let DrawMarkerOrient::Angle(degrees) = marker.orient {
+                finite(degrees)?;
+            }
+            validate_draw_commands(&marker.commands, meter)?;
             marker.paint.validate()?;
+            for part in &marker.extra_parts {
+                validate_draw_commands(&part.commands, meter)?;
+                part.paint.validate()?;
+            }
         }
-        for clip in self.edge_layers.clips.iter().flatten() {
-            clip.bounds.validate()?;
-            nonnegative(clip.radius)?;
+        for (index, clip) in self.edge_layers.clips.iter().enumerate() {
+            validation_checkpoint(meter, index)?;
+            if let Some(clip) = clip {
+                clip.bounds.validate()?;
+                nonnegative(clip.radius)?;
+            }
         }
 
         let mut rows = (!self.edge_layers.paths.is_empty()).then(|| self.edge_layers.paths.iter());
-        for group in &self.groups {
+        for (index, group) in self.groups.iter().enumerate() {
+            validation_checkpoint(meter, index)?;
             if let Some(effects) = group.effects {
                 if let Some(transform) = effects.transform {
                     group_transform_values(SceneGroupTransform {
@@ -537,8 +636,9 @@ impl DrawListData {
                 effects.opacity.map(validate_group_opacity).transpose()?;
                 effects.clip.map(DrawBox::validate).transpose()?;
             }
-            for item in &group.items {
-                item.validate(self.markers.len())?;
+            for (index, item) in group.items.iter().enumerate() {
+                validation_checkpoint(meter, index)?;
+                item.validate(self.markers.len(), meter)?;
                 if group.role == DrawRole::Edge
                     && let Some(rows) = &mut rows
                 {
@@ -553,7 +653,8 @@ impl DrawListData {
                             _ => return Err(invalid("edge layers require a path")),
                         }
                     }
-                    for layer in row {
+                    for (index, layer) in row.iter().enumerate() {
+                        validation_checkpoint(meter, index)?;
                         validate_clip_index(layer.clip, &self.edge_layers.clips)?;
                         layer.color.validate()?;
                         marker_index(layer.start_marker, self.markers.len())?;
@@ -567,6 +668,15 @@ impl DrawListData {
         }
         Ok(())
     }
+}
+
+fn validation_checkpoint(meter: Option<&OperationWorkMeter>, index: usize) -> Result<()> {
+    if index.is_multiple_of(64)
+        && let Some(meter) = meter
+    {
+        meter.checkpoint(OperationPhase::Emit)?;
+    }
+    Ok(())
 }
 
 impl DrawBox {
@@ -612,7 +722,7 @@ impl DrawPaint {
 }
 
 impl DrawItem {
-    fn validate(&self, marker_count: usize) -> Result<()> {
+    fn validate(&self, marker_count: usize, meter: Option<&OperationWorkMeter>) -> Result<()> {
         match self {
             Self::Rect {
                 bounds,
@@ -643,17 +753,24 @@ impl DrawItem {
             }
             Self::Polygon { points, paint } => {
                 validate_polygon_size(points.len())?;
-                for coordinates in points {
+                for (index, coordinates) in points.iter().enumerate() {
+                    validation_checkpoint(meter, index)?;
                     point(*coordinates)?;
                 }
                 paint.validate()?;
             }
-            Self::Path(path) => path.validate(marker_count)?,
+            Self::Path(path) => path.validate(marker_count, meter)?,
             Self::WindowedPath { path, window } => {
-                path.validate(marker_count)?;
+                path.validate(marker_count, meter)?;
                 validate_clip_rect(window.frame)?;
-                for &cutout in &window.cutouts {
+                for (index, &cutout) in window.cutouts.iter().enumerate() {
+                    validation_checkpoint(meter, index)?;
                     validate_clip_rect(cutout)?;
+                }
+                for (index, cutout) in window.circle_cutouts.iter().enumerate() {
+                    validation_checkpoint(meter, index)?;
+                    point(cutout.center)?;
+                    positive(cutout.radius)?;
                 }
             }
             Self::Text(text) => {
@@ -664,7 +781,8 @@ impl DrawItem {
             }
             Self::TextRuns(text) => {
                 validate_text_run_count(text.runs.len())?;
-                for run in &text.runs {
+                for (index, run) in text.runs.iter().enumerate() {
+                    validation_checkpoint(meter, index)?;
                     point(run.position)?;
                     finite(run.dy)?;
                 }
@@ -686,21 +804,41 @@ impl DrawTextStyle {
 }
 
 impl DrawPath {
-    fn validate(&self, marker_count: usize) -> Result<()> {
-        validate_draw_commands(&self.commands)?;
+    fn validate(&self, marker_count: usize, meter: Option<&OperationWorkMeter>) -> Result<()> {
+        validate_draw_commands(&self.commands, meter)?;
         self.paint.validate()?;
         marker_index(self.start_marker, marker_count)?;
         marker_index(self.end_marker, marker_count)?;
+        for (index, clip) in self.clips.iter().enumerate() {
+            validation_checkpoint(meter, index)?;
+            match *clip {
+                DrawLocalClip::Rect { bounds, radius } => {
+                    bounds.validate()?;
+                    nonnegative(radius)?;
+                }
+                DrawLocalClip::TransformedRect { bounds, transform } => {
+                    bounds.validate()?;
+                    group_transform_values(SceneGroupTransform {
+                        columns: transform.columns,
+                        translation: transform.translation,
+                    })?;
+                }
+            }
+        }
         Ok(())
     }
 }
 
-fn validate_draw_commands(commands: &[DrawPathCommand]) -> Result<()> {
+fn validate_draw_commands(
+    commands: &[DrawPathCommand],
+    meter: Option<&OperationWorkMeter>,
+) -> Result<()> {
     validate_path_start(matches!(
         commands.first(),
         Some(DrawPathCommand::MoveTo { .. })
     ))?;
-    for &command in commands {
+    for (index, &command) in commands.iter().enumerate() {
+        validation_checkpoint(meter, index)?;
         match command {
             DrawPathCommand::MoveTo { end } | DrawPathCommand::LineTo { end } => {
                 point(end)?;
@@ -855,10 +993,26 @@ impl Projection<'_> {
             orient: match marker.orient {
                 SceneMarkerOrient::Auto => DrawMarkerOrient::Auto,
                 SceneMarkerOrient::AutoStartReverse => DrawMarkerOrient::AutoStartReverse,
+                SceneMarkerOrient::Angle(degrees) => {
+                    finite(degrees)?;
+                    DrawMarkerOrient::Angle(degrees)
+                }
             },
             round_stroke: marker.round_stroke,
             commands: self.commands(marker.commands)?,
             paint: paint(marker.paint)?,
+            extra_parts: marker
+                .extra_parts
+                .iter()
+                .map(|part| {
+                    self.meter.charge_emit_work(1)?;
+                    Ok(DrawMarkerPart {
+                        commands: self.commands(part.commands)?,
+                        paint: paint(part.paint)?,
+                    })
+                })
+                .collect::<Result<_>>()?,
+            overflow_visible: marker.overflow_visible,
         })
     }
 
@@ -923,13 +1077,14 @@ impl Projection<'_> {
             paint: paint(path.paint)?,
             start_marker: self.marker_ref(path.start_marker)?,
             end_marker: self.marker_ref(path.end_marker)?,
+            clips: Vec::new(),
         })
     }
 
     fn item(&self, item: SceneItem<'_>) -> Result<DrawItem> {
         self.meter.charge_emit_work(1)?;
         Ok(match item {
-            SceneItem::Rect(rect) => DrawItem::Rect {
+            SceneItem::Rect(rect) | SceneItem::ViewportRect { rect, .. } => DrawItem::Rect {
                 bounds: bounds(rect.bounds)?,
                 radius: length(rect.radius)?,
                 paint: paint(rect.paint)?,
@@ -967,21 +1122,20 @@ impl Projection<'_> {
                     paint: paint(polygon.paint)?,
                 }
             }
-            SceneItem::Path(path) => DrawItem::Path(self.path(path)?),
-            #[cfg(any(feature = "route-paint", feature = "svg-edge-parity"))]
+            SceneItem::Path(path) | SceneItem::ViewportPath { path, .. } => {
+                DrawItem::Path(self.path(path)?)
+            }
             SceneItem::WindowedPath { path, window } => DrawItem::WindowedPath {
                 path: self.path(path)?,
                 window: self.window(window)?,
             },
-            SceneItem::Text(text) => DrawItem::Text(DrawText {
-                text: self.text(text.text)?,
-                position: coordinates(text.position)?,
-                dy: number(text.dy)?,
-                anchor: anchor(text.anchor),
-                baseline: baseline(text.baseline),
-                style: self.style(text.style)?,
-                reserved_bounds: text.reserved_bounds.map(bounds).transpose()?,
-            }),
+            SceneItem::Text(text) => DrawItem::Text(self.positioned_text(text)?),
+            #[cfg(feature = "text-layout")]
+            SceneItem::TextWithFontStack { text, font_family } => DrawItem::Text(
+                with_scene_font_stack(text, font_family, self.meter, |text| {
+                    self.positioned_text(text)
+                })?,
+            ),
             SceneItem::TextRuns(text) => {
                 validate_text_run_count(text.runs.len())?;
                 self.meter.charge_emit_work(text.runs.len())?;
@@ -1007,7 +1161,6 @@ impl Projection<'_> {
         })
     }
 
-    #[cfg(any(feature = "route-paint", feature = "svg-edge-parity"))]
     fn window(&self, window: SceneClipWindow<'_>) -> Result<DrawClipWindow> {
         let rect = |rect: kurbo::Rect| -> Result<DrawClipRect> {
             Ok(DrawClipRect {
@@ -1032,6 +1185,17 @@ impl Projection<'_> {
             frame,
             cutouts,
             separate_markers: window.separate_markers,
+            circle_cutouts: window
+                .circle_cutouts
+                .iter()
+                .map(|circle| {
+                    self.meter.charge_emit_work(1)?;
+                    Ok(DrawClipCircle {
+                        center: coordinates(circle.center)?,
+                        radius: positive_number(circle.radius)?,
+                    })
+                })
+                .collect::<Result<_>>()?,
         })
     }
 
@@ -1055,7 +1219,6 @@ impl Projection<'_> {
         if !row.is_empty() {
             let path = match item {
                 SceneItem::Path(path) => path,
-                #[cfg(any(feature = "route-paint", feature = "svg-edge-parity"))]
                 SceneItem::WindowedPath { path, .. } => path,
                 _ => return Err(invalid("edge layers require a path")),
             };
@@ -1106,6 +1269,18 @@ impl Projection<'_> {
                 FontStyle::Oblique => DrawFontStyle::Oblique,
             },
             fill: color(style.fill)?,
+        })
+    }
+
+    fn positioned_text(&self, text: SceneText<'_>) -> Result<DrawText> {
+        Ok(DrawText {
+            text: self.text(text.text)?,
+            position: coordinates(text.position)?,
+            dy: number(text.dy)?,
+            anchor: anchor(text.anchor),
+            baseline: baseline(text.baseline),
+            style: self.style(text.style)?,
+            reserved_bounds: text.reserved_bounds.map(bounds).transpose()?,
         })
     }
 }
@@ -1239,6 +1414,8 @@ fn paint(value: ScenePaint) -> Result<DrawPaint> {
                         .dash
                         .map(|[on, off]| -> Result<_> { Ok([length(on)?, length(off)?]) })
                         .transpose()?,
+                    line_cap: stroke.line_cap,
+                    line_join: stroke.line_join,
                 })
             })
             .transpose()?,

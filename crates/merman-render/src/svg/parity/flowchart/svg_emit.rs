@@ -65,6 +65,7 @@ pub(in crate::svg::parity) fn with_native_compact_flowchart_scene<T>(
         standard_debug,
         trusted_theme_css,
         include_interactions,
+        execution.family.session().native_math_fallback(),
         visit,
     )
 }

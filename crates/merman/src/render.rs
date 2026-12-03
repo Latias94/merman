@@ -526,6 +526,8 @@ pub enum RenderTarget {
     Presentation,
     #[cfg(feature = "svg")]
     Svg(SvgRequest),
+    #[cfg(feature = "native-compact")]
+    DrawListJson(DrawListRequest),
     #[cfg(feature = "svg")]
     Document(SvgRequest),
     #[cfg(feature = "svg")]
@@ -721,6 +723,10 @@ impl RenderTarget {
             | Self::LayoutSnapshot(request)
             | Self::EdgeGeometryJson(request)
             | Self::SvgPlan(request) => Some(input_policy(request)),
+            #[cfg(feature = "native-compact")]
+            Self::DrawListJson(request) => {
+                Some(*request.environment.resource_policy().input_policy())
+            }
             #[cfg(feature = "png")]
             Self::Png(request) => Some(input_policy(&request.svg)),
             #[cfg(feature = "jpeg")]
@@ -874,6 +880,35 @@ impl From<SvgRequest> for DrawListRequest {
 
 #[cfg(feature = "native-compact")]
 impl DrawListRequest {
+    /// Selects the DrawList projection options.
+    pub fn with_options(mut self, options: crate::draw_list::DrawListOptions) -> Self {
+        self.environment.draw_list_options = options;
+        self
+    }
+
+    /// Bakes endpoint markers and edge overlays into ordinary paths when enabled.
+    pub fn with_expand_markers(mut self, expand_markers: bool) -> Self {
+        self.environment.draw_list_options.expand_markers = expand_markers;
+        self
+    }
+
+    pub const fn expand_markers(&self) -> bool {
+        self.environment.draw_list_options.expand_markers
+    }
+
+    /// Selects the fallback policy for native math projection.
+    pub fn with_native_math_fallback(
+        mut self,
+        policy: crate::svg::NativeMathFallbackPolicy,
+    ) -> Self {
+        self.environment.draw_list_math_fallback = policy;
+        self
+    }
+
+    pub const fn native_math_fallback(&self) -> crate::svg::NativeMathFallbackPolicy {
+        self.environment.draw_list_math_fallback
+    }
+
     /// Selects a native theme for the drawing.
     pub fn with_native_theme(mut self, theme: crate::theme::ThemeSelection) -> Self {
         self.environment.native_theme = Some(theme);
@@ -1095,6 +1130,16 @@ impl<'a> RenderRequest<'a> {
         Self::new(source, RenderTarget::Svg(request), control)
     }
 
+    /// Requests bounded DrawList JSON for an admitted compact diagram.
+    #[cfg(feature = "native-compact")]
+    pub fn draw_list_json(
+        source: &'a str,
+        control: OperationControl,
+        request: DrawListRequest,
+    ) -> Self {
+        Self::new(source, RenderTarget::DrawListJson(request), control)
+    }
+
     /// Requests one completed graphical document that can project every enabled native target.
     #[cfg(feature = "svg")]
     pub fn document(source: &'a str, control: OperationControl, request: SvgRequest) -> Self {
@@ -1175,6 +1220,11 @@ impl<'a> RenderRequest<'a> {
     /// Selects a native theme for the graphical or terminal target.
     #[cfg(any(feature = "svg", feature = "ascii"))]
     pub fn with_native_theme(mut self, theme: crate::theme::ThemeSelection) -> Self {
+        #[cfg(feature = "native-compact")]
+        if let RenderTarget::DrawListJson(request) = &mut self.target {
+            request.environment.native_theme = Some(theme);
+            return self;
+        }
         #[cfg(feature = "svg")]
         if let Some(request) = self.target.svg_request_mut() {
             request.environment.native_theme = Some(theme);
@@ -1201,6 +1251,8 @@ pub enum RenderOutput {
     Presentation(Option<PresentationArtifact>),
     #[cfg(feature = "svg")]
     Svg(Option<SvgOutput>),
+    #[cfg(feature = "native-compact")]
+    DrawListJson(Option<String>),
     #[cfg(feature = "svg")]
     Document(Option<RenderedDocument>),
     #[cfg(feature = "svg")]
@@ -1458,9 +1510,7 @@ impl Renderer {
         request: DrawListRequest,
         control: OperationControl,
     ) -> Result<String, RenderError> {
-        self.with_draw_list(source, request, control, |draw_list, meter| {
-            Ok(draw_list.to_json_bounded(meter)?)
-        })
+        self.with_draw_list(source, request, control, project_draw_list_json)
     }
 
     /// Writes compact JSON after byte admission and cancellation checks. Once writing starts,
@@ -1489,48 +1539,14 @@ impl Renderer {
             &merman_render::resources::OperationWorkMeter,
         ) -> Result<T, RenderError>,
     ) -> Result<T, RenderError> {
-        let request = self.with_ergonomic_input_defaults(RenderRequest::svg(
-            source,
-            control,
-            request.into_compact_request(),
-        ));
+        let request = self
+            .with_ergonomic_input_defaults(RenderRequest::draw_list_json(source, control, request));
         let (semantic, target) = self.parse_presentation_request(request)?;
         let semantic = semantic.ok_or(RenderError::NoDiagram)?;
-        let RenderTarget::Svg(request) = semantic.admit_target(target)? else {
-            unreachable!("a DrawList request retains its compact preparation options");
+        let RenderTarget::DrawListJson(request) = target else {
+            unreachable!("parsing retains the DrawList request");
         };
-        crate::operation_runner::checkpoint(semantic.control(), OperationPhase::Layout)?;
-        if request.environment.theme_portability_requirement()
-            == ThemePortabilityRequirement::RequirePortable
-        {
-            return Err(RenderError::PortabilityUnavailableForTarget {
-                target: "draw-list",
-            });
-        }
-        #[cfg(feature = "native-fonts")]
-        request.environment.check_native_fonts()?;
-        let (parsed, operation) = semantic.into_parts();
-        let session = request.environment.begin_session_in_context(
-            parsed.metadata(),
-            operation.context,
-            operation.control.clone(),
-        )?;
-        let resources = session.resource_policy();
-        let artifact = merman_render::family::prepare(parsed.parsed(), &request.layout, session);
-        #[cfg(feature = "native-fonts")]
-        request.environment.check_native_font_discovery()?;
-        let draw_list = artifact?.render_draw_list(&request.options);
-        #[cfg(feature = "native-fonts")]
-        request.environment.check_native_fonts()?;
-        let meter = merman_render::resources::OperationWorkMeter::new_with_control(
-            resources,
-            operation.control,
-        );
-        let draw_list = draw_list?;
-        meter
-            .checkpoint(OperationPhase::Emit)
-            .map_err(merman_render::Error::from)?;
-        project(draw_list, &meter)
+        render_draw_list_target(semantic, request, project)
     }
 
     /// Writes one [`RenderTarget::LayoutJson`] request as compact or pretty JSON.
@@ -1980,6 +1996,11 @@ impl PresentationArtifact {
             }
             #[cfg(feature = "svg")]
             RenderTarget::Svg(request) => render_svg_target(self, request).map(RenderOutput::Svg),
+            #[cfg(feature = "native-compact")]
+            RenderTarget::DrawListJson(request) => {
+                render_draw_list_target(self, request, project_draw_list_json)
+                    .map(|json| RenderOutput::DrawListJson(Some(json)))
+            }
             #[cfg(feature = "svg")]
             RenderTarget::Document(request) => {
                 render_document_target(self, request).map(RenderOutput::Document)
@@ -2020,6 +2041,59 @@ impl PresentationArtifact {
     }
 }
 
+#[cfg(feature = "native-compact")]
+fn project_draw_list_json(
+    draw_list: DrawList,
+    meter: &merman_render::resources::OperationWorkMeter,
+) -> Result<String, RenderError> {
+    Ok(draw_list.to_json_bounded(meter)?)
+}
+
+#[cfg(feature = "native-compact")]
+fn render_draw_list_target<T>(
+    semantic: PresentationArtifact,
+    request: DrawListRequest,
+    project: impl FnOnce(
+        DrawList,
+        &merman_render::resources::OperationWorkMeter,
+    ) -> Result<T, RenderError>,
+) -> Result<T, RenderError> {
+    let draw_list_options = request.environment.draw_list_options;
+    let fallback = request.native_math_fallback();
+    let target = RenderTarget::Svg(request.into_compact_request());
+    let RenderTarget::Svg(request) = semantic.admit_target(target)? else {
+        unreachable!("admission retains the compact preparation options");
+    };
+    crate::operation_runner::checkpoint(semantic.control(), OperationPhase::Layout)?;
+    if request.environment.theme_portability_requirement()
+        == ThemePortabilityRequirement::RequirePortable
+    {
+        return Err(RenderError::PortabilityUnavailableForTarget {
+            target: "draw-list",
+        });
+    }
+    #[cfg(feature = "native-fonts")]
+    request.environment.check_native_fonts()?;
+    let (parsed, operation) = semantic.into_parts();
+    let session = request
+        .environment
+        .begin_session_in_context(parsed.metadata(), operation.context, operation.control)?
+        .with_native_math_fallback(fallback)
+        .with_native_math_vectors();
+    let meter = session.work_meter().clone();
+    let artifact = merman_render::family::prepare(parsed.parsed(), &request.layout, session);
+    #[cfg(feature = "native-fonts")]
+    request.environment.check_native_font_discovery()?;
+    let draw_list = artifact?.render_draw_list_with_options(&request.options, &draw_list_options);
+    #[cfg(feature = "native-fonts")]
+    request.environment.check_native_fonts()?;
+    let draw_list = draw_list?;
+    meter
+        .checkpoint(OperationPhase::Emit)
+        .map_err(merman_render::Error::from)?;
+    project(draw_list, &meter)
+}
+
 impl RenderOutput {
     fn empty(target: RenderTarget) -> Self {
         match target {
@@ -2028,6 +2102,8 @@ impl RenderOutput {
             RenderTarget::Presentation => Self::Presentation(None),
             #[cfg(feature = "svg")]
             RenderTarget::Svg(_) => Self::Svg(None),
+            #[cfg(feature = "native-compact")]
+            RenderTarget::DrawListJson(_) => Self::DrawListJson(None),
             #[cfg(feature = "svg")]
             RenderTarget::Document(_) => Self::Document(None),
             #[cfg(feature = "svg")]
@@ -2363,6 +2439,19 @@ fn prepare_rendered_family_svg(
         operation.context.clone(),
         operation.control.clone(),
     )?;
+    #[cfg(feature = "native-compact")]
+    let session = if request.output_profile == SvgOutputProfile::NativeCompact {
+        session
+            .with_native_math_fallback(
+                request
+                    .pipeline
+                    .as_ref()
+                    .map_or_else(Default::default, SvgPipeline::native_math_fallback_policy),
+            )
+            .with_native_math_vectors()
+    } else {
+        session
+    };
     let theme_outcome = match &request.environment.native_theme {
         Some(selection) if include_theme_outcome => {
             let resolved = session.native_theme().map(|theme| theme.resolved());

@@ -90,41 +90,9 @@ pub(super) fn open_cutout<'a>(
     paint: CardinalityPaint,
     work_meter: &OperationWorkMeter,
 ) -> Result<MarkerCutout<'a>> {
-    let markers = [&edge.start_marker, &edge.end_marker].map(|marker| {
-        marker
-            .as_deref()
-            .and_then(|marker| er_zero_marker_circle(marker, paint.canonical, paint.neo))
-    });
-    if markers.iter().all(Option::is_none) {
+    let Some((outer, terminals)) = prepare_cutout(d, geometry, edge, paint, work_meter)? else {
         return Ok(MarkerCutout::None);
-    }
-    let (bounds, axes) = if let Some(geometry) = geometry {
-        geometry
-    } else {
-        work_meter.charge(d.len())?;
-        let Ok(path) = BezPath::from_svg(d) else {
-            return Ok(MarkerCutout::None);
-        };
-        (
-            path.bounding_box(),
-            marker_axes(shaft_contacts(path.segments())),
-        )
     };
-    let scale = paint.scale();
-    let stroke_width = paint.marker_stroke_width();
-    let terminals = [0, 1].map(|index| {
-        let (reference, forward) = axes[index]?;
-        let (offset, radius) = markers[index]?;
-        let radius = (radius - stroke_width / 2.0) * scale;
-        (radius > 0.0).then(|| Circle::new(reference + forward * (offset * scale), radius))
-    });
-    if terminals.iter().all(Option::is_none) {
-        return Ok(MarkerCutout::None);
-    }
-    // The cutout applies to the shaft and its attached markers. Keep the entire glyph viewport
-    // inside the frame, then subtract the union of the circle interiors.
-    let outer_margin = 57.0 * scale + stroke_width;
-    let outer = bounds.inflate(outer_margin, outer_margin);
     if paint.canonical {
         let count = open_clips(out, id, outer, terminals);
         out.checkpoint()?;
@@ -155,6 +123,53 @@ pub(super) fn open_cutout<'a>(
     out.push_str("</mask></defs>");
     out.checkpoint()?;
     Ok(MarkerCutout::Mask(id))
+}
+
+pub(super) fn prepare_cutout(
+    d: &str,
+    geometry: Option<(Rect, MarkerAxes)>,
+    edge: &LayoutEdge,
+    paint: CardinalityPaint,
+    work_meter: &OperationWorkMeter,
+) -> Result<Option<(Rect, [Option<Circle>; 2])>> {
+    let markers = [&edge.start_marker, &edge.end_marker].map(|marker| {
+        marker
+            .as_deref()
+            .and_then(|marker| er_zero_marker_circle(marker, paint.canonical, paint.neo))
+    });
+    if markers.iter().all(Option::is_none) {
+        return Ok(None);
+    }
+    let (bounds, axes) = if let Some(geometry) = geometry {
+        geometry
+    } else {
+        work_meter.charge(d.len())?;
+        let Ok(path) = BezPath::from_svg(d) else {
+            return Ok(None);
+        };
+        (
+            path.bounding_box(),
+            marker_axes(shaft_contacts(path.segments())),
+        )
+    };
+    let scale = paint.scale();
+    let stroke_width = paint.marker_stroke_width();
+    let terminals = [0, 1].map(|index| {
+        let (reference, forward) = axes[index]?;
+        let (offset, radius) = markers[index]?;
+        let radius = (radius - stroke_width / 2.0) * scale;
+        (radius > 0.0).then(|| Circle::new(reference + forward * (offset * scale), radius))
+    });
+    if terminals.iter().all(Option::is_none) {
+        return Ok(None);
+    }
+    // The cutout applies to the shaft and its attached markers. Keep the entire glyph viewport
+    // inside the frame, then subtract the union of the circle interiors.
+    let outer_margin = 57.0 * scale + stroke_width;
+    Ok(Some((
+        bounds.inflate(outer_margin, outer_margin),
+        terminals,
+    )))
 }
 
 fn open_clips(out: &mut impl SvgOutput, id: &str, frame: Rect, circles: [Option<Circle>; 2]) -> u8 {

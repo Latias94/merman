@@ -74,6 +74,7 @@ pub(super) mod compact {
                 canvas: native.map(|theme| &theme.family("sequence").roles.canvas),
                 textures: native.map_or(&[], |theme| theme.canvas().textures.as_slice()),
                 allows_trusted_theme_css: session.allows_trusted_theme_css(),
+                math_fallback: session.native_math_fallback(),
             },
             visit,
         )

@@ -61,13 +61,41 @@ pub(crate) fn render_er_diagram_svg_model(
     measurer: &dyn TextMeasurer,
     options: &SvgExecution<'_>,
 ) -> Result<RootedSvg> {
+    with_er_svg_context(entity_theme, routes, options, |context, _title_cutouts| {
+        write_er_svg(
+            layout.svg_layout(),
+            model,
+            entity_theme,
+            effective_config,
+            diagram_title,
+            measurer,
+            context,
+            #[cfg(feature = "layout-shoal")]
+            _title_cutouts,
+        )
+    })
+}
+
+#[cfg(feature = "layout-shoal")]
+type ErTitleCutouts<'a> = &'a [kurbo::Rect];
+#[cfg(not(feature = "layout-shoal"))]
+type ErTitleCutouts<'a> = ();
+
+fn with_er_svg_context<T>(
+    entity_theme: &ErEntityThemePlan,
+    routes: &ErRoutes,
+    options: &SvgExecution<'_>,
+    visit: impl FnOnce(&ErSvgContext<'_>, ErTitleCutouts<'_>) -> Result<T>,
+) -> Result<T> {
     let diagram_id = options.diagram_id_or("merman");
     let binding = entity_theme.css_binding();
     let work_meter = options.work_meter();
     #[cfg(feature = "layout-shoal")]
     let canonical_painter;
     #[cfg(feature = "layout-shoal")]
-    let title_cutouts: &[kurbo::Rect];
+    let title_cutouts: ErTitleCutouts<'_>;
+    #[cfg(not(feature = "layout-shoal"))]
+    let title_cutouts: ErTitleCutouts<'_> = ();
     let route = match routes {
         ErRoutes::Prepared(plan) => {
             #[cfg(feature = "layout-shoal")]
@@ -94,14 +122,15 @@ pub(crate) fn render_er_diagram_svg_model(
                 Paint::LinearGradient(_) => None,
             })
     });
-    let canvas_has_texture = session.native_theme().is_some_and(|theme| {
-        theme
-            .resolved()
-            .canvas()
-            .textures
-            .iter()
-            .any(|texture| !matches!(texture, Texture::None))
-    });
+    let canvas_has_texture = canvas_background.is_none_or(|color| color.channels()[3] != 0)
+        && session.native_theme().is_some_and(|theme| {
+            theme
+                .resolved()
+                .canvas()
+                .textures
+                .iter()
+                .any(|texture| !matches!(texture, Texture::None))
+        });
     let context = ErSvgContext {
         diagram_id,
         viewport: options.root_viewport(DiagramFamilyId::ER, diagram_id),
@@ -113,15 +142,54 @@ pub(crate) fn render_er_diagram_svg_model(
         include_edges: options.debug.include_edges,
         viewbox_padding: options.viewbox_padding,
     };
-    write_er_svg(
-        layout.svg_layout(),
-        model,
-        entity_theme,
-        effective_config,
-        diagram_title,
-        measurer,
-        &context,
-        #[cfg(feature = "layout-shoal")]
-        title_cutouts,
+    visit(&context, title_cutouts)
+}
+
+#[cfg(feature = "native-compact")]
+pub(in crate::svg::parity) fn with_native_compact_scene<T>(
+    artifact: &crate::family::ErFamilyArtifact<'_>,
+    metadata: &merman_model::presentation::PresentationMetadata,
+    execution: &SvgExecution<'_>,
+    _include_interactions: bool,
+    visit: impl FnOnce(
+        &merman_render_core::paint_scene::PaintScene<'_>,
+        merman_render_core::paint_scene::SceneEdgeLayers<'_>,
+        merman_render_core::svg_css::SvgId<'_>,
+    ) -> Result<T>,
+) -> Result<T> {
+    use merman_render_graph::er::{ErCompactRequest, with_native_compact_scene};
+
+    let theme = artifact.entity_theme();
+    let debug = execution.debug;
+    let standard_debug = debug.include_edges
+        && debug.include_nodes
+        && debug.include_clusters
+        && !debug.include_cluster_debug_markers
+        && !debug.include_edge_id_labels
+        && !debug.include_timing_diagnostics
+        && debug.flowchart_edge_trace.is_none();
+    with_er_svg_context(
+        theme,
+        artifact.routes(),
+        execution,
+        |context, _title_cutouts| {
+            with_native_compact_scene(
+                ErCompactRequest {
+                    layout: artifact.pair().layout().svg_layout(),
+                    model: artifact.render_model(),
+                    entity_theme: theme,
+                    config: &metadata.effective_config,
+                    diagram_title: metadata.title.as_deref(),
+                    native_theme: execution.native_family_theme(),
+                    standard_debug,
+                    trusted_theme_css: execution.family.session().allows_trusted_theme_css(),
+                    #[cfg(feature = "layout-shoal")]
+                    title_cutouts: _title_cutouts,
+                },
+                execution.text_measurer(),
+                context,
+                visit,
+            )
+        },
     )
 }

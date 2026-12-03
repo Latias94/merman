@@ -441,14 +441,14 @@ impl CanonicalMarkerSpec {
             units: SceneMarkerUnits::UserSpaceOnUse,
             orient: SceneMarkerOrient::AutoStartReverse,
             round_stroke: self.stroke_radius.is_some(),
+            extra_parts: &[],
+            overflow_visible: None,
             commands: self.glyph.commands(),
             paint: ScenePaint {
                 fill: self.stroke_radius.is_none().then_some(color),
-                stroke: self.stroke_radius.map(|_| SceneStroke {
-                    color,
-                    width: self.svg_stroke_width(),
-                    dash: None,
-                }),
+                stroke: self
+                    .stroke_radius
+                    .map(|_| SceneStroke::new(color, self.svg_stroke_width())),
             },
         }
     }

@@ -169,13 +169,15 @@ pub(super) fn render_class_render_tree<O: SvgOutput>(
                 let in_namespace_root = namespace_id.is_some();
 
                 if let Some(namespace_id) = namespace_id {
-                    let _ = write!(
-                        out,
-                        r#"<g class="root" transform="translate({}, {})">"#,
-                        fmt(origin.0 - parent_origin.0),
-                        fmt(origin.1 - parent_origin.1)
-                    );
-                    out.checkpoint()?;
+                    if ctx.emit.writes_svg() {
+                        let _ = write!(
+                            out,
+                            r#"<g class="root" transform="translate({}, {})">"#,
+                            fmt(origin.0 - parent_origin.0),
+                            fmt(origin.1 - parent_origin.1)
+                        );
+                        out.checkpoint()?;
+                    }
                     render_class_namespace_clusters_in_root(
                         out,
                         content_bounds,
@@ -186,6 +188,8 @@ pub(super) fn render_class_render_tree<O: SvgOutput>(
                             .map(String::as_str)
                             .collect::<Vec<_>>(),
                         ClassNamespaceClusterGroupContext {
+                            #[cfg(feature = "native-compact")]
+                            scene_text: (ctx.settings.text_style(), ctx.relation_theme),
                             prepared_labels: ctx.prepared_labels,
                             diagram_id: ctx.diagram_id,
                             namespace_ids: ctx.namespace_ids,
@@ -223,6 +227,8 @@ pub(super) fn render_class_render_tree<O: SvgOutput>(
                         content_bounds,
                         &clusters,
                         ClassNamespaceClusterGroupContext {
+                            #[cfg(feature = "native-compact")]
+                            scene_text: (ctx.settings.text_style(), ctx.relation_theme),
                             prepared_labels: ctx.prepared_labels,
                             diagram_id: ctx.diagram_id,
                             namespace_ids: ctx.namespace_ids,
@@ -264,7 +270,9 @@ pub(super) fn render_class_render_tree<O: SvgOutput>(
                     in_namespace_root,
                     relation_ink.as_mut(),
                 )?;
-                out.push_str(r#"<g class="nodes">"#);
+                if ctx.emit.writes_svg() {
+                    out.push_str(r#"<g class="nodes">"#);
+                }
 
                 stack.push(RenderFrame::Close { in_namespace_root });
                 for item in root.items.iter().rev() {
@@ -303,9 +311,11 @@ pub(super) fn render_class_render_tree<O: SvgOutput>(
                 )?;
             }
             RenderFrame::Close { in_namespace_root } => {
-                out.push_str("</g>");
-                if in_namespace_root {
+                if ctx.emit.writes_svg() {
                     out.push_str("</g>");
+                    if in_namespace_root {
+                        out.push_str("</g>");
+                    }
                 }
             }
         }
@@ -376,6 +386,8 @@ pub(super) fn render_class_flat_adapter_dom<O: SvgOutput>(
         content_bounds,
         paint_clusters,
         ClassNamespaceClusterGroupContext {
+            #[cfg(feature = "native-compact")]
+            scene_text: (ctx.settings.text_style(), ctx.relation_theme),
             prepared_labels: ctx.prepared_labels,
             diagram_id: ctx.diagram_id,
             namespace_ids: ctx.namespace_ids,
@@ -413,7 +425,9 @@ pub(super) fn render_class_flat_adapter_dom<O: SvgOutput>(
         &path_emission,
     )?;
 
-    out.push_str(r#"<g class="nodes">"#);
+    if ctx.emit.writes_svg() {
+        out.push_str(r#"<g class="nodes">"#);
+    }
     out.checkpoint()?;
     for item in &root.items {
         let ClassRenderItem::Node(id) = item else {
@@ -446,7 +460,9 @@ pub(super) fn render_class_flat_adapter_dom<O: SvgOutput>(
             path_emission.grid_occupied_ids,
         )?;
     }
-    out.push_str("</g>");
+    if ctx.emit.writes_svg() {
+        out.push_str("</g>");
+    }
     out.checkpoint()?;
     Ok(())
 }
@@ -783,6 +799,8 @@ fn render_class_node_id<O: SvgOutput>(
                 rough_backing: ctx.rough_backing,
                 mermaid_config: ctx.mermaid_config,
                 relation_theme: ctx.relation_theme,
+                #[cfg(feature = "native-compact")]
+                note_ink: &ctx.typography_theme.css_binding().note_text,
                 math_renderer: ctx.math_renderer,
                 prepared_math: ctx
                     .prepared_labels
@@ -894,21 +912,73 @@ fn render_class_node_id<O: SvgOutput>(
         && (ctx.uses_canonical_routes || !defaults.look_defs.uses_gradient());
     let node_stroke_dasharray = binding.stroke_dasharray();
 
-    let node_link_open = render_class_node_shell_open(
-        out,
-        node,
-        position,
-        &ClassNodeShellContext {
-            diagram_id: ctx.diagram_id,
-            dom_id: ctx.element_dom_id(node.dom_id),
-            emit: ctx.emit,
-            look: settings.look.as_str(),
-            security_level_loose: settings.security_level_loose,
-            color_index: ctx.class_color_indices.get(n.id.as_str()).copied(),
-            palette_size: ctx.typography_theme.css_binding().palette.len(),
-            opacity_style: &binding.opacity_style,
-        },
-    )?;
+    #[cfg(feature = "native-compact")]
+    if let Some(mut scene) = ctx.emit.scene() {
+        use super::compact::{Interaction, plain, unsupported};
+        use merman_render_core::paint_scene::SceneRole;
+        if !node_style.is_empty() || !binding.opacity_style.is_empty() {
+            return Err(unsupported("class-authored-node-style"));
+        }
+        if crate::class::class_node_requires_math(node.node) {
+            return Err(unsupported("class-math-label"));
+        }
+        plain(&node.text)?;
+        if let Some(annotation) = node.annotations.first() {
+            plain(annotation)?;
+        }
+        for member in node.members.iter().chain(&node.methods) {
+            for text in [&member.id, &member.parameters, &member.return_type] {
+                plain(text)?;
+            }
+        }
+        scene.begin(SceneRole::Node, Some(&n.id));
+        if scene.include_interactions {
+            use merman_render_core::svg_security::{
+                MermaidNavigationSecurity, resolve_mermaid_navigation_href,
+            };
+            let href = node
+                .link
+                .as_deref()
+                .filter(|href| !href.is_empty())
+                .and_then(|href| {
+                    resolve_mermaid_navigation_href(href, MermaidNavigationSecurity::Sanitized)
+                });
+            let target = href
+                .as_ref()
+                .and(node.link_target.as_deref())
+                .map(str::trim)
+                .filter(|target| !target.is_empty());
+            let tooltip = node
+                .tooltip
+                .as_deref()
+                .map(str::trim)
+                .filter(|tooltip| !tooltip.is_empty());
+            if href.is_some() || tooltip.is_some() || node.have_callback {
+                scene.interaction(Interaction {
+                    owner: n.id.clone(),
+                    href: href.map(|href| href.as_str().to_owned()),
+                    target: target.map(str::to_owned),
+                    tooltip: tooltip.map(str::to_owned),
+                });
+            }
+        }
+    }
+    let node_link_open = ctx.emit.writes_svg()
+        && render_class_node_shell_open(
+            out,
+            node,
+            position,
+            &ClassNodeShellContext {
+                diagram_id: ctx.diagram_id,
+                dom_id: ctx.element_dom_id(node.dom_id),
+                emit: ctx.emit,
+                look: settings.look.as_str(),
+                security_level_loose: settings.security_level_loose,
+                color_index: ctx.class_color_indices.get(n.id.as_str()).copied(),
+                palette_size: ctx.typography_theme.css_binding().palette.len(),
+                opacity_style: &binding.opacity_style,
+            },
+        )?;
     let hand_drawn_seed = if ctx.uses_canonical_routes && settings.look == "handDrawn" {
         ctx.emit.work_meter.charge_emit_work(node.id.len())?;
         merman_render_core::rough_svg::element_randomness(
@@ -943,7 +1013,8 @@ fn render_class_node_id<O: SvgOutput>(
             hand_drawn_seed,
             timing: ctx.timing,
         },
-    );
+        ctx.emit,
+    )?;
     detail.path_bounds += basic_container.stats.path_bounds;
     detail.path_bounds_calls += basic_container.stats.path_bounds_calls;
 
@@ -989,6 +1060,8 @@ fn render_class_node_id<O: SvgOutput>(
                 timing: ctx.timing,
                 native,
                 paint_heading,
+                #[cfg(feature = "native-compact")]
+                scene: ctx.emit.scene,
             },
         )?;
         detail.path_bounds += html_stats.path_bounds;
@@ -1030,15 +1103,19 @@ fn render_class_node_id<O: SvgOutput>(
                 timing: ctx.timing,
                 native,
                 paint_heading,
+                #[cfg(feature = "native-compact")]
+                scene: ctx.emit.scene,
             },
         )?;
         detail.path_bounds += svg_stats.path_bounds;
         detail.path_bounds_calls += svg_stats.path_bounds_calls;
     }
 
-    out.push_str("</g>");
-    if node_link_open {
-        out.push_str("</a>");
+    if ctx.emit.writes_svg() {
+        out.push_str("</g>");
+        if node_link_open {
+            out.push_str("</a>");
+        }
     }
     Ok(())
 }

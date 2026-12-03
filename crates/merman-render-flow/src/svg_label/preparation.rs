@@ -54,6 +54,7 @@ pub struct FlowchartSvgLabelSidecarBuilder {
     base_typography: Option<FlowchartBaseTypographyPlan>,
     native_density: Option<merman_theme_contract::v2::Density>,
     math_backend: Option<ConfiguredMathBackend>,
+    compact_math: Option<merman_render_core::math::NativeMathFallbackPolicy>,
     work_meter: Option<Arc<OperationWorkMeter>>,
     prepared_resource_error: RefCell<Option<ResourceLimitExceeded>>,
     prepared_work_error: RefCell<Option<OperationWorkError>>,
@@ -130,6 +131,14 @@ fn render_id_retained_bytes(render_id: &str) -> usize {
 }
 
 impl FlowchartSvgLabelSidecarBuilder {
+    pub(crate) fn with_compact_math(
+        mut self,
+        policy: Option<merman_render_core::math::NativeMathFallbackPolicy>,
+    ) -> Self {
+        self.compact_math = policy;
+        self
+    }
+
     #[cfg(any(
         feature = "layout-grid",
         feature = "layout-layered",
@@ -671,9 +680,18 @@ impl FlowchartSvgLabelSidecarBuilder {
         metrics_style: &TextStyle,
         terminal_foreground: Option<&FlowchartTerminalForeground>,
     ) -> PreparedMathMeasurement {
-        if request.wrap_mode != WrapMode::HtmlLike || !request.raw_label.contains("$$") {
+        let browser_math = request.wrap_mode == WrapMode::HtmlLike;
+        if !browser_math && self.compact_math.is_none() {
             return PreparedMathMeasurement::NotApplicable;
         }
+        if !request.raw_label.contains("$$") {
+            return PreparedMathMeasurement::NotApplicable;
+        }
+        let measurement = |prepared: Option<&PreparedMathLabel>| match prepared {
+            Some(artifact) => PreparedMathMeasurement::Prepared(artifact.metrics()),
+            None if browser_math => PreparedMathMeasurement::Unavailable,
+            None => PreparedMathMeasurement::NotApplicable,
+        };
         let foreground =
             terminal_foreground.unwrap_or_else(|| self.math_terminal_style.for_owner(owner));
         {
@@ -690,10 +708,7 @@ impl FlowchartSvgLabelSidecarBuilder {
                 #[cfg(any(test, feature = "test-support"))]
                 self.prepared_hits
                     .set(self.prepared_hits.get().saturating_add(1));
-                return match prepared.outcome().prepared() {
-                    Some(artifact) => PreparedMathMeasurement::Prepared(artifact.metrics()),
-                    None => PreparedMathMeasurement::Unavailable,
-                };
+                return measurement(prepared.outcome().prepared());
             }
         }
 
@@ -710,27 +725,21 @@ impl FlowchartSvgLabelSidecarBuilder {
             metrics_style,
             foreground,
             has_source_typography,
-            self.math_backend.as_ref(),
+            (self.math_backend.as_ref(), self.compact_math),
             self.work_meter.as_ref(),
         ) {
             Ok(Some(prepared)) => prepared,
-            Ok(None) => return PreparedMathMeasurement::Unavailable,
+            Ok(None) => return measurement(None),
             Err(error) => {
                 self.record_prepared_work_error(error);
-                return PreparedMathMeasurement::Unavailable;
+                return measurement(None);
             }
         };
-        let metrics = prepared
-            .outcome()
-            .prepared()
-            .map(PreparedMathLabel::metrics);
+        let measurement = measurement(prepared.outcome().prepared());
         let mut pending = self.pending.borrow_mut();
         pending.render_ids.insert(owner, render_id.into());
         pending.math.insert(owner, prepared);
-        match metrics {
-            Some(metrics) => PreparedMathMeasurement::Prepared(metrics),
-            None => PreparedMathMeasurement::Unavailable,
-        }
+        measurement
     }
 
     pub fn record_node_geometry(
@@ -1539,38 +1548,48 @@ mod tests {
         });
         let backend = ConfiguredMathBackend::external(renderer.clone());
         let config = PresentationConfig::default();
-        let builder =
-            FlowchartSvgLabelSidecarBuilder::default().with_math_backend(Some(&backend), &config);
         let style = TextStyle::default();
         let measurer = DeterministicTextMeasurer::default();
         let owner = FlowchartSvgLabelOwner::Node(0);
 
-        let metrics = builder.measure_for_layout(
-            owner,
-            "node-a",
-            FlowchartLabelMetricsRequest {
-                measurer: &measurer,
-                raw_label: "$$x^2$$",
-                label_type: "text",
-                style: &style,
-                max_width_px: Some(200.0),
-                wrap_mode: WrapMode::SvgLike,
-                config: &config,
-                math_renderer: Some(renderer.as_ref()),
-            },
-            true,
-            FlowchartSvgWidthMode::Bbox,
-        );
+        let measure = |backend, math_renderer| {
+            let work = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::interactive()));
+            let builder = FlowchartSvgLabelSidecarBuilder::new_with_work_meter(Arc::clone(&work))
+                .with_math_backend(backend, &config);
+            let metrics = builder.measure_for_layout(
+                owner,
+                "node-a",
+                FlowchartLabelMetricsRequest {
+                    measurer: &measurer,
+                    raw_label: "$$x^2$$",
+                    label_type: "text",
+                    style: &style,
+                    max_width_px: Some(200.0),
+                    wrap_mode: WrapMode::SvgLike,
+                    config: &config,
+                    math_renderer,
+                },
+                true,
+                FlowchartSvgWidthMode::Bbox,
+            );
+            assert_eq!(builder.pending.borrow().math.entry_count(), 0);
+            assert!(matches!(
+                builder.finish().prepared_math(owner, "$$x^2$$"),
+                FlowchartPreparedLabelResolution::NotPrepared
+            ));
+            (
+                metrics.width,
+                metrics.height,
+                work.used(),
+                work.prepared_text_retained_bytes_peak(),
+            )
+        };
 
-        assert!(metrics.width > 0.0);
+        let with_backend = measure(Some(&backend), Some(renderer.as_ref()));
+        assert_eq!(with_backend, measure(None, None));
+        assert!(with_backend.0 > 0.0);
         assert_eq!(render_calls.load(Ordering::SeqCst), 0);
         assert_eq!(measure_calls.load(Ordering::SeqCst), 0);
-        assert_eq!(builder.pending.borrow().math.entry_count(), 0);
-        let sidecar = builder.finish();
-        assert!(matches!(
-            sidecar.prepared_math(owner, "$$x^2$$"),
-            FlowchartPreparedLabelResolution::NotPrepared
-        ));
     }
 
     #[test]

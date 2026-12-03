@@ -18,10 +18,18 @@ use merman_render_core::{
 use roughr::core::{RoughJsSeed, RoughMathRandom, RoughRandomness};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum StateRenderPass {
+pub(super) enum StateRenderPass {
     Complete,
     Depth,
     Foreground,
+}
+
+pub(super) fn state_render_passes(ctx: &StateRenderCtx<'_>) -> &'static [StateRenderPass] {
+    if ctx.has_node_shadows {
+        &[StateRenderPass::Depth, StateRenderPass::Foreground]
+    } else {
+        &[StateRenderPass::Complete]
+    }
 }
 
 #[cfg(feature = "layout-shoal")]
@@ -437,31 +445,27 @@ pub fn render_state_diagram_svg_model(
     )
 }
 
-#[doc(hidden)]
+pub(super) fn state_diagram_title(title: Option<&str>) -> Option<&str> {
+    title.map(str::trim).filter(|title| !title.is_empty())
+}
+
 #[allow(clippy::too_many_arguments)]
-pub fn render_state_diagram_svg_model_with_title_cutouts(
-    layout: &StateDiagramLayout,
-    model: &StateSvgModel,
-    label_sidecar: &crate::state::StateLabelSidecar,
-    style_plan: &crate::state::StateStylePlan,
+pub(super) fn prepare_state_paint<'a>(
+    layout: &'a StateDiagramLayout,
+    model: &'a StateSvgModel,
+    label_sidecar: &'a crate::state::StateLabelSidecar,
+    svg_style_plan: &'a crate::state::StateStylePlan,
     effective_config: &dyn ConfigLookup,
-    diagram_title: Option<&str>,
-    measurer: &dyn TextMeasurer,
-    options: &StateSvgContext<'_>,
+    measurer: &'a dyn TextMeasurer,
+    options: &StateSvgContext<'a>,
     #[cfg(feature = "layout-shoal")] title_cutouts: &[kurbo::Rect],
-) -> Result<root_svg::RootedSvg> {
+) -> Result<(StateRenderCtx<'a>, StateRootBuckets<'a>)> {
     options.work_meter.checkpoint(OperationPhase::Emit)?;
-    let svg_style_plan = style_plan.for_svg();
+    let style_plan = svg_style_plan;
     let elk_parity = options.route.elk_parity();
     #[cfg(feature = "layout-shoal")]
     let canonical_routes = options.route.canonical_routes();
-    let timing = options.timing;
-    let mut timings = super::timing::RenderTimings::default();
-    let total_timer = timing.start();
     let diagram_id = options.diagram_id;
-
-    let _g_build_ctx = timing.section(&mut timings.build_ctx);
-
     let fallback;
     let containment = if let Some(containment) = style_plan.containment() {
         containment.validate_svg_model(model, options.work_meter)?;
@@ -476,19 +480,9 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
         &fallback
     };
 
-    // Keep the top-level origin at (0,0). Mermaid applies its viewport padding without
-    // translating the rendered graph to the origin.
-    let origin_x = 0.0;
-    let origin_y = 0.0;
-
-    let diagram_title = diagram_title
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string());
     let state_render_settings = crate::state::StateConfigView::new(effective_config)
         .render_settings(style_plan.compatibility());
     let serialized_diagram_look = style_plan.compatibility().serialized_look.clone();
-    let title_top_margin = state_render_settings.title_top_margin;
     let resolved_seed = if state_render_settings.hand_drawn_seed == 0.0 {
         options.render_seed as f64
     } else {
@@ -499,9 +493,6 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
         RoughMathRandom::new(options.operation.derive_u64("render.state.roughjs", 0)),
     );
     let rough_cache = StateRoughCache::default();
-
-    let has_acc_title = model.acc_title.as_deref().is_some_and(|s| !s.is_empty());
-    let has_acc_descr = model.acc_descr.as_deref().is_some_and(|s| !s.is_empty());
 
     fn map<K: Eq + std::hash::Hash, V>(capacity: usize) -> Result<FxHashMap<K, V>> {
         let mut rows = FxHashMap::default();
@@ -628,7 +619,7 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
         native_elevation,
         measurer,
         label_sidecar,
-        style_plan: &svg_style_plan,
+        style_plan: svg_style_plan,
         rough_cache,
     };
 
@@ -659,10 +650,50 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
         ctx.transition_surfaces = composite_paint::prepare_transition_surfaces(&ctx)?;
     }
 
+    Ok((ctx, roots))
+}
+
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn render_state_diagram_svg_model_with_title_cutouts(
+    layout: &StateDiagramLayout,
+    model: &StateSvgModel,
+    label_sidecar: &crate::state::StateLabelSidecar,
+    style_plan: &crate::state::StateStylePlan,
+    effective_config: &dyn ConfigLookup,
+    diagram_title: Option<&str>,
+    measurer: &dyn TextMeasurer,
+    options: &StateSvgContext<'_>,
+    #[cfg(feature = "layout-shoal")] title_cutouts: &[kurbo::Rect],
+) -> Result<root_svg::RootedSvg> {
+    let timing = options.timing;
+    let mut timings = super::timing::RenderTimings::default();
+    let total_timer = timing.start();
+    let diagram_id = options.diagram_id;
+    let _g_build_ctx = timing.section(&mut timings.build_ctx);
+    let svg_style_plan = style_plan.for_svg();
+    let (ctx, roots) = prepare_state_paint(
+        layout,
+        model,
+        label_sidecar,
+        &svg_style_plan,
+        effective_config,
+        measurer,
+        options,
+        #[cfg(feature = "layout-shoal")]
+        title_cutouts,
+    )?;
     drop(_g_build_ctx);
+    let state_render_settings = crate::state::StateConfigView::new(effective_config)
+        .render_settings(style_plan.compatibility());
+    let title_top_margin = state_render_settings.title_top_margin;
+    let diagram_title = state_diagram_title(diagram_title);
+    let has_acc_title = model.acc_title.as_deref().is_some_and(|s| !s.is_empty());
+    let has_acc_descr = model.acc_descr.as_deref().is_some_and(|s| !s.is_empty());
+    #[cfg(feature = "layout-layered")]
+    let layered_paint = options.route.layered();
 
     let _g_render_svg = timing.section(&mut timings.render_svg);
-
     let mut out = BoundedSvgOutput::new(ctx.work_meter);
     let aria_labelledby = has_acc_title.then(|| format!("chart-title-{diagram_id}"));
     let aria_describedby = has_acc_descr.then(|| format!("chart-desc-{diagram_id}"));
@@ -737,24 +768,16 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
     // in our SVG bounds approximation.
     let bounds_scan_start = out.len();
     let mut detail = StateRenderDetails::default();
-    let mut viewport = StateViewport::new(
-        ctx.work_meter,
-        native.is_some() || ctx.uses_canonical_routes(),
-    );
+    let mut viewport = StateViewport::new(ctx.work_meter, ctx.uses_native_paint());
     let mut edge_scratch = StateEdgePathScratch::default();
     // Unthemed/Clear output keeps Mermaid's single hierarchy. Body effects split the entire
     // hierarchy, rather than just each local root, to keep nested depth behind outer labels.
-    let passes: &[_] = if ctx.has_node_shadows {
-        &[StateRenderPass::Depth, StateRenderPass::Foreground]
-    } else {
-        &[StateRenderPass::Complete]
-    };
-    for &pass in passes {
+    for &pass in state_render_passes(&ctx) {
         render_state_roots(
             &mut out,
             &ctx,
             &roots,
-            (origin_x, origin_y),
+            (0.0, 0.0),
             timing,
             &mut detail,
             &mut viewport,
@@ -780,7 +803,6 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
         viewport.classic_geometry_bounds(&out.as_str()[bounds_scan_start..bounds_scan_end])?
     };
     let measured_title = diagram_title
-        .as_deref()
         .filter(|_| viewport.is_painted())
         .map(|title| {
             let max_width = root_context.fit_ink_width(crate::state::STATE_VIEWPORT_PADDING);
@@ -797,7 +819,7 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
         .as_ref()
         .map(MeasuredTitle::extents)
         .or_else(|| {
-            diagram_title.as_deref().map(|title| {
+            diagram_title.map(|title| {
                 let title_style = style_plan.title_text_style();
                 let (left, right) = measurer.measure_svg_title_bbox_x(title, title_style);
                 let (ascent, descent) = svg_text_vertical_extents_px(
@@ -842,7 +864,7 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
             at,
             style_plan.title_style_attr(),
         )?;
-    } else if let Some((title, [title_x, title_y])) = diagram_title.as_deref().zip(title_position) {
+    } else if let Some((title, [title_x, title_y])) = diagram_title.zip(title_position) {
         let _ = write!(
             &mut out,
             r#"<text text-anchor="middle" x="{}" y="{}" class="statediagramTitleText""#,
@@ -981,7 +1003,7 @@ fn prepare_state_line_hop_paths(
     clippy::too_many_arguments,
     reason = "The SVG writer takes geometry, resolved styles, and terminal evidence separately."
 )]
-fn render_state_roots(
+pub(super) fn render_state_roots(
     out: &mut impl SvgOutput,
     ctx: &StateRenderCtx<'_>,
     roots: &StateRootBuckets<'_>,
@@ -1071,7 +1093,7 @@ fn open_state_root<'bucket, 'model>(
     // margin so nested roots start at (8,8), matching Mermaid's SVG structure more closely.
     const GRAPH_MARGIN_PX: f64 = 8.0;
 
-    let (origin_x, origin_y, transform_attr, translation) = if let Some(root_id) = root {
+    let (origin_x, origin_y, translation, root_translation) = if let Some(root_id) = root {
         if let Some(c) = ctx.layout_clusters_by_id.get(root_id).copied() {
             let left = c.x - c.width / 2.0;
             let top = c.y - c.height / 2.0;
@@ -1087,40 +1109,38 @@ fn open_state_root<'bucket, 'model>(
             } else {
                 (origin_x, origin_y)
             };
-            (
-                origin_x,
-                origin_y,
-                format!(r#" transform="translate({}, {})""#, fmt(tx), fmt(ty)),
-                state_svg_offset(tx, ty),
-            )
+            (origin_x, origin_y, state_svg_offset(tx, ty), Some((tx, ty)))
         } else {
             (
                 parent_origin_x,
                 parent_origin_y,
-                r#" transform="translate(0, 0)""#.to_string(),
                 kurbo::Vec2::ZERO,
+                Some((0.0, 0.0)),
             )
         }
     } else {
-        (
-            parent_origin_x,
-            parent_origin_y,
-            String::new(),
-            kurbo::Vec2::ZERO,
-        )
+        (parent_origin_x, parent_origin_y, kurbo::Vec2::ZERO, None)
     };
     let parent_paint_origin = viewport.enter_root(translation);
     let root_start = out.len();
 
-    let _ = write!(out, r#"<g class="root"{}"#, transform_attr);
-    if pass == StateRenderPass::Depth {
-        out.push_str(r#" data-state-depth="true""#);
+    let emits_svg = viewport.emits_svg();
+    if emits_svg {
+        out.push_str(r#"<g class="root""#);
+        if let Some((tx, ty)) = root_translation {
+            let _ = write!(out, r#" transform="translate({}, {})""#, fmt(tx), fmt(ty));
+        }
+        if pass == StateRenderPass::Depth {
+            out.push_str(r#" data-state-depth="true""#);
+        }
+        out.push('>');
     }
-    out.push('>');
 
     // clusters
     let _g_clusters = detail_guard(timing, &mut details.clusters);
-    out.push_str(r#"<g class="clusters">"#);
+    if emits_svg {
+        out.push_str(r#"<g class="clusters">"#);
+    }
     if let Some(root_id) = root {
         render_state_cluster(out, ctx, root_id, origin_x, origin_y, pass, viewport)?;
         out.checkpoint()?;
@@ -1144,17 +1164,21 @@ fn open_state_root<'bucket, 'model>(
             render_state_note_cluster(out, ctx, cluster_id, (origin_x, origin_y), viewport)?;
         }
     }
-    out.push_str("</g>");
+    if emits_svg {
+        out.push_str("</g>");
+    }
     drop(_g_clusters);
 
     if pass != StateRenderPass::Depth {
         // edge paths
         let _g_edge_paths = detail_guard(timing, &mut details.edge_paths);
-        out.push_str(if ctx.uses_elk_adapter_dom || ctx.uses_flat_routes() {
-            r#"<g class="edges edgePaths">"#
-        } else {
-            r#"<g class="edgePaths">"#
-        });
+        if emits_svg {
+            out.push_str(if ctx.uses_elk_adapter_dom || ctx.uses_flat_routes() {
+                r#"<g class="edges edgePaths">"#
+            } else {
+                r#"<g class="edgePaths">"#
+            });
+        }
         for &ordinal in &contents.edges {
             let edge = &ctx.edges[ordinal];
             if !ctx.uses_flat_routes()
@@ -1178,12 +1202,16 @@ fn open_state_root<'bucket, 'model>(
             )?;
             ctx.work_meter.checkpoint(OperationPhase::Emit)?;
         }
-        out.push_str("</g>");
+        if emits_svg {
+            out.push_str("</g>");
+        }
         drop(_g_edge_paths);
 
         // edge labels
         let _g_edge_labels = detail_guard(timing, &mut details.edge_labels);
-        out.push_str(r#"<g class="edgeLabels">"#);
+        if emits_svg {
+            out.push_str(r#"<g class="edgeLabels">"#);
+        }
         if !ctx.uses_grid() {
             for &ordinal in &contents.edges {
                 let edge = &ctx.edges[ordinal];
@@ -1201,12 +1229,16 @@ fn open_state_root<'bucket, 'model>(
                 out.checkpoint()?;
             }
         }
-        out.push_str("</g>");
+        if emits_svg {
+            out.push_str("</g>");
+        }
         drop(_g_edge_labels);
     }
 
     // Keep the same structural CSS ancestry in both passes, including nested .nodes owners.
-    out.push_str(r#"<g class="nodes">"#);
+    if emits_svg {
+        out.push_str(r#"<g class="nodes">"#);
+    }
     if pass == StateRenderPass::Depth {
         render_state_node_shadows(out, ctx, &contents.leaves, (origin_x, origin_y), viewport)?;
     } else {
@@ -1222,9 +1254,26 @@ fn open_state_root<'bucket, 'model>(
 
     #[cfg(feature = "layout-grid")]
     if ctx.uses_grid() && ctx.include_edges && pass != StateRenderPass::Depth {
-        grid::write_labels(out, ctx)?;
-        if viewport.is_painted() {
-            viewport.include_grid_labels(ctx)?;
+        #[cfg(feature = "native-compact")]
+        let use_scene = viewport.scene.is_some();
+        #[cfg(not(feature = "native-compact"))]
+        let use_scene = false;
+        if use_scene {
+            for &ordinal in &contents.edges {
+                render_state_edge_label(
+                    out,
+                    ctx,
+                    &ctx.edges[ordinal],
+                    origin_x,
+                    origin_y,
+                    viewport,
+                )?;
+            }
+        } else {
+            grid::write_labels(out, ctx)?;
+            if viewport.is_painted() {
+                viewport.include_grid_labels(ctx)?;
+            }
         }
     }
 
@@ -1281,6 +1330,10 @@ fn close_state_root(
                     })
                     .unwrap_or((0.0, 0.0));
                 viewport.include_rect(state_svg_rect(cx, cy, 0.1, 0.1), 0.0)?;
+                #[cfg(feature = "native-compact")]
+                if viewport.scene.is_some() {
+                    continue;
+                }
                 if ctx.html_labels {
                     let _ = write!(
                         out,
@@ -1304,8 +1357,10 @@ fn close_state_root(
         drop(_g_placeholders);
     }
 
-    out.push_str("</g>");
-    out.push_str("</g>");
+    if viewport.emits_svg() {
+        out.push_str("</g>");
+        out.push_str("</g>");
+    }
     viewport.leave_root(
         frame.parent_paint_origin,
         out.len() - frame.root_start - children_len,
@@ -1359,6 +1414,10 @@ fn render_state_note_cluster(
         state_svg_rect(x, y, cluster.width.max(1.0), cluster.height.max(1.0)),
         0.0,
     )?;
+    #[cfg(feature = "native-compact")]
+    if viewport.scene.is_some() {
+        return Ok(());
+    }
     let dom_id = state_node_scoped_dom_id(ctx, id);
     let _ = write!(out, r#"<g id="{}" class="note-cluster""#, dom_id);
     if ctx.uses_canonical_routes() {
@@ -1446,11 +1505,12 @@ fn render_state_cluster(
     let body_stroke_path_style = node_style
         .map(crate::state::StateNodeStylePlan::stroke_path_style_attr)
         .unwrap_or_default();
+    let emits_svg = viewport.emits_svg();
     let opacity_style = node_style
         .map(crate::state::StateNodeStylePlan::composite_opacity_style_attr)
         .filter(|style| !style.is_empty());
     let group_opacity_attr = opacity_style
-        .filter(|_| ctx.html_labels)
+        .filter(|_| emits_svg && ctx.html_labels)
         .map(|style| format!(r#" style="{}""#, escape_attr(style)))
         .unwrap_or_default();
     let shape_opacity_style = opacity_style
@@ -1463,15 +1523,18 @@ fn render_state_cluster(
         .map(crate::state::StateNodeStylePlan::div_style_prefix)
         .unwrap_or_default();
     let adaptive_title_ink = composite_paint.and_then(|(_, _, paint)| paint.adaptive_title_ink);
-    let adapted_title_style = merman_render_core::theme_svg::edge_label_background::text_ink_style(
-        label_style,
-        adaptive_title_ink,
-        ctx.html_labels,
-    );
+    let adapted_title_style = if emits_svg {
+        merman_render_core::theme_svg::edge_label_background::text_ink_style(
+            label_style,
+            adaptive_title_ink,
+            ctx.html_labels,
+        )
+    } else {
+        std::borrow::Cow::Borrowed("")
+    };
     let title_style = adapted_title_style.as_ref();
     let title_div_prefix = label_div_prefix;
     let radius_override = node_style.and_then(crate::state::StateNodeStylePlan::radius_override);
-    let body_rect_style = state_rect_style(body_style, radius_override);
     let outer_radius_override =
         node_style.and_then(crate::state::StateNodeStylePlan::composite_outer_radius_override);
     let radius_attributes = |radius: Option<f64>| {
@@ -1485,41 +1548,51 @@ fn render_state_cluster(
             })
             .unwrap_or_default()
     };
-    let radius_attrs = radius_attributes(radius_override);
-    let outer_radius_attrs = radius_attributes(outer_radius_override);
-
-    let _ = write!(out, r#"<g class="{}""#, escape_attr(class));
-    let is_cluster_depth = pass == StateRenderPass::Depth && shape != "divider";
-    if is_cluster_depth {
-        out.push_str(r#" data-state-depth="cluster""#);
+    let radius_attrs = if emits_svg {
+        radius_attributes(radius_override)
     } else {
-        let _ = write!(out, r#" id="{}""#, dom_id);
-        if uses_canonical_routes {
-            let element = if shape == "divider" {
-                "divider"
-            } else {
-                "cluster"
-            };
-            let _ = write!(out, r#" data-et="{element}""#);
+        String::new()
+    };
+    let outer_radius_attrs = if emits_svg {
+        radius_attributes(outer_radius_override)
+    } else {
+        String::new()
+    };
+
+    if emits_svg {
+        let _ = write!(out, r#"<g class="{}""#, escape_attr(class));
+        let is_cluster_depth = pass == StateRenderPass::Depth && shape != "divider";
+        if is_cluster_depth {
+            out.push_str(r#" data-state-depth="cluster""#);
+        } else {
+            let _ = write!(out, r#" id="{}""#, dom_id);
+            if uses_canonical_routes {
+                let element = if shape == "divider" {
+                    "divider"
+                } else {
+                    "cluster"
+                };
+                let _ = write!(out, r#" data-et="{element}""#);
+            }
         }
+        if uses_canonical_routes || (!is_cluster_depth && shape != "divider") {
+            let _ = write!(out, r#" data-id="{}""#, escape_attr(cluster_id));
+        }
+        let _ = write!(out, r#" data-look="{}""#, escape_attr(data_look));
+        if ctx.palette_size > 0
+            && let Some(color_index) = ctx
+                .nodes_by_id
+                .get(cluster_id)
+                .and_then(|node| node.color_index)
+        {
+            let _ = write!(
+                out,
+                r#" data-color-id="color-{}""#,
+                color_index % ctx.palette_size
+            );
+        }
+        out.push('>');
     }
-    if uses_canonical_routes || (!is_cluster_depth && shape != "divider") {
-        let _ = write!(out, r#" data-id="{}""#, escape_attr(cluster_id));
-    }
-    let _ = write!(out, r#" data-look="{}""#, escape_attr(data_look));
-    if ctx.palette_size > 0
-        && let Some(color_index) = ctx
-            .nodes_by_id
-            .get(cluster_id)
-            .and_then(|node| node.color_index)
-    {
-        let _ = write!(
-            out,
-            r#" data-color-id="color-{}""#,
-            color_index % ctx.palette_size
-        );
-    }
-    out.push('>');
 
     if shape == "divider" {
         if effective_look == "handDrawn" {
@@ -1565,6 +1638,28 @@ fn render_state_cluster(
             let stroke_width = body_surface().map_or(0.0, viewport_stroke_width);
             viewport.include_rect(state_svg_rect(x, y, width, height), stroke_width / 2.0)?;
         }
+        #[cfg(feature = "native-compact")]
+        if let Some((scene, origin)) = viewport.scene_origin() {
+            use super::compact;
+            let surface = body_surface()
+                .unwrap_or(crate::state::StateTerminalSurface::CompositeDividerClassic);
+            let mut paint = compact::surface_paint(ctx, surface, node_style)?;
+            if let Some(stroke) = &mut paint.stroke {
+                stroke.dash = Some([10.0, 10.0]);
+            }
+            return scene.push(
+                ctx,
+                Some(cluster_id),
+                compact::SceneRole::Cluster,
+                origin,
+                vec![compact::rect(
+                    state_svg_rect(x, y, width, height),
+                    radius_override.unwrap_or(0.0),
+                    paint,
+                )],
+                None,
+            );
+        }
         let _ = write!(
             out,
             r#"<g><rect class="divider" style="{}"{} x="{}" y="{}" width="{}" height="{}" data-look="{}"/></g></g>"#,
@@ -1606,6 +1701,103 @@ fn render_state_cluster(
     };
     let (inner_y, inner_height) =
         composite_paint::composite_body_geometry(cluster, y, origin_y, uses_canonical_routes);
+    #[cfg(feature = "native-compact")]
+    if viewport.scene.is_some() {
+        use super::compact;
+        use merman_render_core::paint_scene::ScenePaint;
+        let header = state_svg_rect(x, y, width, height);
+        let body = state_svg_rect(x, inner_y, width, inner_height);
+        let title_bounds = state_svg_rect(title_x, title_y, title_width, title_height);
+        let header_surface = compatibility.composite_header_surface();
+        let body_surface =
+            body_surface().unwrap_or(crate::state::StateTerminalSurface::CompositeBodyClassic);
+        if pass != StateRenderPass::Foreground {
+            viewport.include_rect(header, viewport_stroke_width(header_surface) / 2.0)?;
+            viewport.include_rect(body, viewport_stroke_width(body_surface) / 2.0)?;
+        }
+        if pass != StateRenderPass::Depth {
+            viewport.include_rect(title_bounds, 0.0)?;
+        }
+        let Some((scene, origin)) = viewport.scene_origin() else {
+            return Ok(());
+        };
+        let role = compact::SceneRole::Cluster;
+        let radius = radius_override.unwrap_or(0.0);
+        let outer_radius = outer_radius_override
+            .unwrap_or(crate::state::StateCompatibilityPlan::CLASSIC_COMPOSITE_OUTER_RADIUS);
+        if pass != StateRenderPass::Foreground {
+            let mut paint = compact::surface_paint(ctx, header_surface, node_style)?;
+            if !ctx.uses_native_paint() && ctx.html_labels {
+                paint = compact::surface_paint(ctx, header_surface, None)?;
+            }
+            if composite_paint.is_some_and(|(_, _, paint)| paint.header_stops_at_body()) {
+                let clip =
+                    kurbo::Rect::new(header.x0, header.y0, header.x1, inner_y.min(header.y1));
+                if clip.area() > 0.0 {
+                    scene.push(
+                        ctx,
+                        Some(cluster_id),
+                        role,
+                        origin,
+                        vec![compact::rect(
+                            header,
+                            outer_radius,
+                            ScenePaint {
+                                fill: paint.fill,
+                                stroke: None,
+                            },
+                        )],
+                        Some(clip),
+                    )?;
+                }
+                paint.fill = None;
+            }
+            scene.push(
+                ctx,
+                Some(cluster_id),
+                role,
+                origin,
+                vec![compact::rect(header, outer_radius, paint)],
+                None,
+            )?;
+        }
+        if pass != StateRenderPass::Depth {
+            let text_style = node_style
+                .map(crate::state::StateNodeStylePlan::text_style)
+                .unwrap_or_else(|| ctx.style_plan.base_text_style());
+            let default_ink = compatibility
+                .composite_title_foreground
+                .as_deref()
+                .unwrap_or(if ctx.html_labels {
+                    &compatibility.state_label_color
+                } else {
+                    &compatibility.text_color
+                });
+            let mut items = Vec::new();
+            compact::Label {
+                text: &title,
+                measured: measured_title,
+                position: [title_x, title_y],
+                centered: false,
+                style: text_style,
+                ink: compact::label_ink(node_style, adaptive_title_ink.unwrap_or(default_ink)),
+            }
+            .append(&mut items, ctx)?;
+            scene.push(ctx, Some(cluster_id), role, origin, items, None)?;
+        }
+        if pass != StateRenderPass::Foreground {
+            let paint = compact::surface_paint(ctx, body_surface, node_style)?;
+            scene.push(
+                ctx,
+                Some(cluster_id),
+                role,
+                origin,
+                vec![compact::rect(body, radius, paint)],
+                None,
+            )?;
+        }
+        return Ok(());
+    }
     let header_fill = if pass == StateRenderPass::Foreground {
         None
     } else {
@@ -1762,7 +1954,7 @@ fn render_state_cluster(
             ),
             format!(
                 r#"<rect class="inner" style="{}"{} x="{}" y="{}" width="{}" height="{}"/>"#,
-                escape_attr(&body_rect_style),
+                escape_attr(&state_rect_style(body_style, radius_override)),
                 radius_attrs,
                 fmt(x),
                 fmt(inner_y),

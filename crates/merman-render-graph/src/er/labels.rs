@@ -44,6 +44,8 @@ pub struct ErBoxLabel {
     xhtml_fragment: String,
     generic_workaround: bool,
     svg_markup: Option<String>,
+    #[cfg(feature = "native-compact")]
+    pub(super) svg_rows: Option<Vec<String>>,
     html_layout: Option<ErHtmlLabelLayout>,
 }
 
@@ -89,6 +91,8 @@ impl ErBoxLabel {
             xhtml_fragment,
             generic_workaround,
             svg_markup: None,
+            #[cfg(feature = "native-compact")]
+            svg_rows: None,
             html_layout: None,
         }
     }
@@ -128,11 +132,23 @@ impl ErBoxLabel {
     }
 
     fn retained_buffer_bytes(&self) -> usize {
-        self.markdown_input
+        let bytes = self
+            .markdown_input
             .capacity()
             .saturating_add(self.rendered_text.capacity())
             .saturating_add(self.xhtml_fragment.capacity())
-            .saturating_add(self.svg_markup.as_ref().map_or(0, String::capacity))
+            .saturating_add(self.svg_markup.as_ref().map_or(0, String::capacity));
+        #[cfg(feature = "native-compact")]
+        let bytes = self.svg_rows.as_ref().map_or(bytes, |rows| {
+            rows.iter().fold(
+                bytes.saturating_add(
+                    rows.capacity()
+                        .saturating_mul(std::mem::size_of::<String>()),
+                ),
+                |bytes, row| bytes.saturating_add(row.capacity()),
+            )
+        });
+        bytes
     }
 
     #[allow(
@@ -248,6 +264,27 @@ impl ErBoxLabel {
             &source_style.label_style_css(false),
             work_meter,
         )?);
+        #[cfg(feature = "native-compact")]
+        {
+            self.svg_rows = Some(
+                lines
+                    .iter()
+                    .enumerate()
+                    .map(|(index, words)| {
+                        if index == 0
+                            && let Some(first) = &flattened_first_row
+                        {
+                            return first.clone();
+                        }
+                        words
+                            .iter()
+                            .map(|(word, _)| SvgTextEntityMode::CreateTextSource.visible_word(word))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .collect(),
+            );
+        }
         work_meter.checkpoint(OperationPhase::Layout)?;
         Ok(metrics)
     }
@@ -1239,7 +1276,6 @@ pub struct ErEntityMeasure {
     pub(super) type_col_w: f64,
     pub(super) name_col_w: f64,
     pub(super) key_col_w: f64,
-    pub(super) comment_col_w: f64,
     pub(super) rows: Vec<ErEntityMeasureRow>,
     _retained: Option<PreparedTextRetainedReservation>,
 }
@@ -1418,7 +1454,6 @@ fn measure_entity_box_with_source(
             type_col_w: 0.0,
             name_col_w: 0.0,
             key_col_w: 0.0,
-            comment_col_w: 0.0,
             rows: Vec::new(),
             _retained: None,
         });
@@ -1592,7 +1627,6 @@ fn measure_entity_box_with_source(
         type_col_w: max_type_col_w.max(0.0),
         name_col_w: max_name_col_w.max(0.0),
         key_col_w: max_keys_col_w.max(0.0),
-        comment_col_w: max_comment_col_w.max(0.0),
         rows,
         _retained: None,
     })
