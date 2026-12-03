@@ -275,13 +275,6 @@ impl FixCatalog {
             }
         }
 
-        for candidate in candidates.values_mut() {
-            candidate.origins.sort_by(|left, right| {
-                (left.diagnostic_index, left.rule_id.as_str())
-                    .cmp(&(right.diagnostic_index, right.rule_id.as_str()))
-            });
-        }
-
         Ok(Self {
             candidates,
             diagnostics: choices,
@@ -640,8 +633,8 @@ fn merge_origin(
 ) {
     if let Some(origin) = candidate
         .origins
-        .iter_mut()
-        .find(|origin| origin.diagnostic_index == diagnostic_index)
+        .last_mut()
+        .filter(|origin| origin.diagnostic_index == diagnostic_index)
     {
         origin.preferred |= preferred;
         if !origin.titles.iter().any(|existing| existing == title) {
@@ -950,10 +943,15 @@ mod tests {
     fn stable_id_depends_only_on_the_canonical_edit_set() {
         let first = diagnostic(
             "first-rule",
-            [DiagnosticFix::new(
-                "first title",
-                vec![edit(2, 3, "z"), edit(0, 1, "x"), edit(0, 1, "x")],
-            )],
+            [
+                DiagnosticFix::new(
+                    "first title",
+                    vec![edit(2, 3, "z"), edit(0, 1, "x"), edit(0, 1, "x")],
+                ),
+                DiagnosticFix::new("alternate title", vec![edit(0, 1, "x"), edit(2, 3, "z")])
+                    .preferred(),
+                DiagnosticFix::new("first title", vec![edit(0, 1, "x"), edit(2, 3, "z")]),
+            ],
         );
         let second = diagnostic(
             "second-rule",
@@ -968,8 +966,11 @@ mod tests {
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].origins().len(), 2);
         assert_eq!(candidates[0].origins()[0].rule_id(), "first-rule");
-        assert_eq!(candidates[0].origins()[0].titles(), ["first title"]);
-        assert!(!candidates[0].origins()[0].preferred());
+        assert_eq!(
+            candidates[0].origins()[0].titles(),
+            ["alternate title", "first title"]
+        );
+        assert!(candidates[0].origins()[0].preferred());
         assert_eq!(candidates[0].origins()[1].rule_id(), "second-rule");
         assert_eq!(candidates[0].origins()[1].titles(), ["second title"]);
         assert_eq!(

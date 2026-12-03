@@ -164,6 +164,22 @@ pub(super) fn orthogonal_bend_points(
         .map(|pair| &pair[1].a)
 }
 
+pub(super) fn segments_touch_at_bend(
+    first: &[OrthogonalSegment],
+    second: &[OrthogonalSegment],
+    tolerance: f64,
+) -> bool {
+    let touches = |bends: &[OrthogonalSegment], segments: &[OrthogonalSegment]| {
+        orthogonal_bend_points(bends).any(|bend| {
+            segments
+                .iter()
+                .any(|segment| segment.distance_to_point(bend) < tolerance)
+        })
+    };
+    touches(first, second) || touches(second, first)
+}
+
+#[cfg(test)]
 pub(in crate::swimlane) fn routes_touch_at_bend(
     first: &[LayoutPoint],
     second: &[LayoutPoint],
@@ -172,14 +188,7 @@ pub(in crate::swimlane) fn routes_touch_at_bend(
     let first = orthogonal_segments_for_points(&dedupe_consecutive_points(first, EPSILON), EPSILON);
     let second =
         orthogonal_segments_for_points(&dedupe_consecutive_points(second, EPSILON), EPSILON);
-    let touches = |bends: &[OrthogonalSegment], segments: &[OrthogonalSegment]| {
-        orthogonal_bend_points(bends).any(|bend| {
-            segments
-                .iter()
-                .any(|segment| segment.distance_to_point(bend) < tolerance)
-        })
-    };
-    touches(&first, &second) || touches(&second, &first)
+    segments_touch_at_bend(&first, &second, tolerance)
 }
 
 pub(super) fn dedupe_consecutive_points(points: &[LayoutPoint], epsilon: f64) -> Vec<LayoutPoint> {

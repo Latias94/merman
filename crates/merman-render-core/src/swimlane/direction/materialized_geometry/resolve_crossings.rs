@@ -1,7 +1,6 @@
 use super::common::*;
 use crate::Result;
 use crate::swimlane::config::ROUTE_TOUCH_TOLERANCE;
-use crate::swimlane::direction::geometry::routes_touch_at_bend;
 use crate::swimlane::direction::{LayoutWorkBudget, unordered_pair_count};
 use indexmap::{IndexMap, IndexSet};
 
@@ -39,7 +38,6 @@ impl OutsideTracks {
 struct CrossingPair {
     first: usize,
     second: usize,
-    count: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -49,12 +47,14 @@ struct CrossingSnapshot {
     edge_set: IndexSet<usize>,
     edges: Vec<usize>,
     base_segments: Vec<Vec<OrthogonalSegment>>,
+    crossings_by_edge: Vec<usize>,
 }
 
 #[derive(Debug, Clone)]
 struct PairCandidate {
     path: Vec<LayoutPoint>,
     segments: Vec<OrthogonalSegment>,
+    deduped_segments: Vec<OrthogonalSegment>,
     shared_track_conflicts: IndexSet<usize>,
     total_bends: usize,
     length: f64,
@@ -77,7 +77,6 @@ struct PairReplacementScore {
 struct PairCandidateSearch<'a> {
     edges: &'a [WorkingEdge],
     current: &'a CrossingSnapshot,
-    crossing_count_by_edge: &'a IndexMap<usize, usize>,
     node_info_by_id: &'a IndexMap<String, NodeBoundsInfo>,
     real_node_rects: &'a [RectEntry],
     outside: OutsideTracks,
@@ -129,11 +128,12 @@ fn outward_tracks_for_side(side: RectSide, outside: OutsideTracks) -> Vec<f64> {
 }
 
 fn crossing_snapshot(edges: &[WorkingEdge]) -> CrossingSnapshot {
-    let base_segments = segments_by_edge(edges, &ReplacementMap::new());
+    let base_segments = segments_by_edge(edges);
     let mut count = 0;
     let mut pairs = Vec::new();
     let mut edge_set = IndexSet::new();
     let mut edge_order = Vec::new();
+    let mut crossings_by_edge = vec![0; edges.len()];
     for (first, first_segments) in base_segments.iter().enumerate() {
         for (offset, second_segments) in base_segments[first + 1..].iter().enumerate() {
             let second = first + 1 + offset;
@@ -142,11 +142,9 @@ fn crossing_snapshot(edges: &[WorkingEdge]) -> CrossingSnapshot {
                 continue;
             }
             count += pair_count;
-            pairs.push(CrossingPair {
-                first,
-                second,
-                count: pair_count,
-            });
+            crossings_by_edge[first] += pair_count;
+            crossings_by_edge[second] += pair_count;
+            pairs.push(CrossingPair { first, second });
             if edge_set.insert(first) {
                 edge_order.push(first);
             }
@@ -162,6 +160,7 @@ fn crossing_snapshot(edges: &[WorkingEdge]) -> CrossingSnapshot {
         edge_set,
         edges: edge_order,
         base_segments,
+        crossings_by_edge,
     }
 }
 
@@ -170,12 +169,7 @@ fn crossing_count_with_replaced_edge(
     edge_index: usize,
     candidate_segments: &[OrthogonalSegment],
 ) -> usize {
-    let current_affected: usize = current
-        .pairs
-        .iter()
-        .filter(|pair| pair.first == edge_index || pair.second == edge_index)
-        .map(|pair| pair.count)
-        .sum();
+    let current_affected = current.crossings_by_edge[edge_index];
     let mut replacement_affected = 0;
     for (other_index, other_segments) in current.base_segments.iter().enumerate() {
         if other_index == edge_index {
@@ -256,15 +250,6 @@ fn pair_search_groups(
         groups.push(group);
     }
     Ok(groups)
-}
-
-fn current_crossings_by_edge(snapshot: &CrossingSnapshot) -> IndexMap<usize, usize> {
-    let mut result = IndexMap::new();
-    for pair in &snapshot.pairs {
-        *result.entry(pair.first).or_default() += pair.count;
-        *result.entry(pair.second).or_default() += pair.count;
-    }
-    result
 }
 
 fn path_has_segment_conflict(
@@ -771,14 +756,12 @@ fn candidate_paths_for(
 
 fn shared_track_conflicts_for(
     edge_index: usize,
-    candidate_path: &[LayoutPoint],
     candidate_segments: &[OrthogonalSegment],
+    deduped_candidate_segments: &[OrthogonalSegment],
     base_segments: &[Vec<OrthogonalSegment>],
     work_budget: &mut LayoutWorkBudget,
 ) -> Result<IndexSet<usize>> {
     work_budget.charge(base_segments.len().saturating_sub(1))?;
-    let deduped_candidate_segments =
-        segments_for(&dedupe_consecutive_points(candidate_path, EPSILON));
     let mut conflicts = IndexSet::new();
     for (other_index, other_segments) in base_segments.iter().enumerate() {
         if other_index == edge_index {
@@ -786,7 +769,7 @@ fn shared_track_conflicts_for(
         }
         if shared_track_conflicts(candidate_segments, other_segments)
             || segments_touch_at_bend(
-                &deduped_candidate_segments,
+                deduped_candidate_segments,
                 other_segments,
                 ROUTE_TOUCH_TOLERANCE,
             )
@@ -807,7 +790,6 @@ fn pair_candidates_for(
         segments: Vec<OrthogonalSegment>,
         crossings: usize,
         bends: usize,
-        total_bends: usize,
         length: f64,
     }
 
@@ -840,21 +822,17 @@ fn pair_candidates_for(
                 )
             })
             .sum();
-        let crossings = search.current.count
-            - search
-                .crossing_count_by_edge
-                .get(&edge_index)
-                .copied()
-                .unwrap_or(0)
+        let crossings = search.current.count - search.current.crossings_by_edge[edge_index]
             + replacement_affected;
         if crossings <= search.current.count {
+            let bends = count_orthogonal_bends(&candidate, EPSILON);
+            let length = manhattan_path_length(&candidate);
             candidates.push(ScoredCandidate {
-                path: candidate.clone(),
+                path: candidate,
                 segments: candidate_segments,
                 crossings,
-                bends: count_orthogonal_bends(&candidate, EPSILON),
-                total_bends: count_orthogonal_bends(&candidate, EPSILON),
-                length: manhattan_path_length(&candidate),
+                bends,
+                length,
             });
         }
     }
@@ -867,17 +845,19 @@ fn pair_candidates_for(
     });
     let mut retained = Vec::new();
     for candidate in candidates.into_iter().take(MAX_PAIR_CANDIDATES_PER_EDGE) {
+        let deduped_segments = deduped_segments_for(&candidate.path);
         retained.push(PairCandidate {
             shared_track_conflicts: shared_track_conflicts_for(
                 edge_index,
-                &candidate.path,
                 &candidate.segments,
+                &deduped_segments,
                 &search.current.base_segments,
                 work_budget,
             )?,
             path: candidate.path,
             segments: candidate.segments,
-            total_bends: candidate.total_bends,
+            deduped_segments,
+            total_bends: candidate.bends,
             length: candidate.length,
         });
     }
@@ -893,18 +873,13 @@ fn pair_crossing_count(
     work_budget: &mut LayoutWorkBudget,
 ) -> Result<usize> {
     work_budget.charge(context.current.pairs.len())?;
-    let current_affected: usize = context
-        .current
-        .pairs
-        .iter()
-        .filter(|pair| {
-            pair.first == first_edge
-                || pair.second == first_edge
-                || pair.first == second_edge
-                || pair.second == second_edge
-        })
-        .map(|pair| pair.count)
-        .sum();
+    let base = &context.current.base_segments;
+    let between = crossing_count_between_segments(
+        &base[first_edge.min(second_edge)],
+        &base[first_edge.max(second_edge)],
+    );
+    let current_affected = context.current.crossings_by_edge[first_edge] - between
+        + context.current.crossings_by_edge[second_edge];
     work_budget
         .charge(1usize.saturating_add(context.edges.len().saturating_sub(2).saturating_mul(2)))?;
     let mut replacement_affected =
@@ -929,7 +904,11 @@ fn conflicts_only_with(candidate: &PairCandidate, edge_index: usize) -> bool {
 
 fn candidates_share_track(first: &PairCandidate, second: &PairCandidate) -> bool {
     shared_track_conflicts(&first.segments, &second.segments)
-        || routes_touch_at_bend(&first.path, &second.path, ROUTE_TOUCH_TOLERANCE)
+        || segments_touch_at_bend(
+            &first.deduped_segments,
+            &second.deduped_segments,
+            ROUTE_TOUCH_TOLERANCE,
+        )
 }
 
 fn pair_candidates_are_compatible(
@@ -1036,7 +1015,6 @@ fn best_paired_replacement(
         .sum();
     work_budget.charge(edges.len())?;
     work_budget.charge(current.pairs.len())?;
-    let crossing_count_by_edge = current_crossings_by_edge(current);
     work_budget.charge(edges.len())?;
     let base_bends: IndexMap<_, _> = (0..edges.len())
         .map(|edge_index| {
@@ -1058,7 +1036,6 @@ fn best_paired_replacement(
     let candidate_search = PairCandidateSearch {
         edges,
         current,
-        crossing_count_by_edge: &crossing_count_by_edge,
         node_info_by_id,
         real_node_rects,
         outside,
@@ -1283,6 +1260,7 @@ mod budget_tests {
         let path = vec![LayoutPoint { x: 0.0, y }, LayoutPoint { x: 20.0, y }];
         PairCandidate {
             segments: segments_for(&path),
+            deduped_segments: deduped_segments_for(&path),
             path,
             shared_track_conflicts: IndexSet::new(),
             total_bends: 0,

@@ -1,4 +1,4 @@
-use merman_render_core::config::{config_bool, config_f64, config_string};
+use merman_render_core::config::{ConfigLookup, config_bool, config_f64, config_string};
 use serde_json::Value;
 
 const DEFAULT_USE_MAX_WIDTH: bool = true;
@@ -14,7 +14,7 @@ pub(super) struct TreemapConfigView<'a> {
 }
 
 impl<'a> TreemapConfigView<'a> {
-    pub(super) fn new(effective_config: &'a Value) -> Self {
+    pub(super) fn new(effective_config: &'a (impl ConfigLookup + ?Sized)) -> Self {
         Self {
             treemap_config: effective_config.get("treemap").unwrap_or(&Value::Null),
         }

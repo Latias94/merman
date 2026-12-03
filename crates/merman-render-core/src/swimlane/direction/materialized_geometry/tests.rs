@@ -2,7 +2,8 @@ use super::*;
 use crate::resources::{RenderResourcePolicy, ResourceLimitId};
 use crate::swimlane::direction::LayoutWorkBudget;
 use crate::swimlane::direction::materialized_geometry::common::{
-    ReplacementMap, strict_crossing_count,
+    CrossingBaseline, EPSILON, ReplacementMap, candidate_key, deduped_segments_for,
+    strict_crossing_count,
 };
 use crate::swimlane::working::{WorkingEdge, WorkingLayout, WorkingNode, WorkingNodeKind};
 use crate::{LayoutPoint, SwimlaneDirection, SwimlaneTitleRect};
@@ -87,6 +88,119 @@ fn assert_points(actual: &[LayoutPoint], expected: &[(f64, f64)]) {
 
 fn crossings(layout: &WorkingLayout) -> usize {
     strict_crossing_count(&layout.original_edges, &ReplacementMap::new())
+}
+
+#[test]
+fn crossing_delta_counts_pairs_once_and_keeps_the_original_charge() {
+    let horizontal = |y| vec![point(0.0, y), point(20.0, y)];
+    let vertical = |x| vec![point(x, -5.0), point(x, -5.0), point(x, 15.0)];
+    let edges = [
+        edge("top", "a", "b", horizontal(0.0)),
+        edge("middle", "c", "d", vertical(5.0)),
+        edge("bottom", "e", "f", horizontal(10.0)),
+        edge("outside", "g", "h", vertical(20.0)),
+    ];
+    let mut budget = unbounded_work_budget();
+    let baseline = CrossingBaseline::checked(&edges, &mut budget).unwrap();
+    assert_eq!(baseline.count, 2);
+    let cases = [
+        ReplacementMap::new(),
+        ReplacementMap::from_iter([(1, vertical(15.0))]),
+        ReplacementMap::from_iter([
+            (3, vertical(10.0)),
+            (2, Vec::new()),
+            (0, horizontal(-5.0 + EPSILON)),
+        ]),
+        ReplacementMap::from_iter([
+            (1, horizontal(2.0)),
+            (0, vertical(2.0)),
+            (2, vertical(12.0)),
+            (3, horizontal(0.0)),
+        ]),
+    ];
+    for (replacements, expected) in cases.iter().zip([2, 2, 0, 4]) {
+        let changed = replacements
+            .iter()
+            .map(|(&edge, points)| (edge, deduped_segments_for(points)))
+            .collect();
+        let used = budget.used();
+        let full = strict_crossing_count(&edges, replacements);
+        assert_eq!(full, expected);
+        assert_eq!(
+            baseline.checked_count_after(&changed, &mut budget).unwrap(),
+            full
+        );
+        assert_eq!(budget.used() - used, 6);
+        if let Some((edge, points)) = replacements.first().filter(|_| replacements.len() == 1) {
+            assert_eq!(
+                baseline
+                    .checked_count_with_edge(*edge, points, &mut budget)
+                    .unwrap(),
+                full
+            );
+            assert_eq!(budget.used() - used, 12);
+        }
+    }
+
+    let mut budget = bounded_work_budget(11);
+    let baseline = CrossingBaseline::checked(&edges, &mut budget).unwrap();
+    let error = baseline
+        .checked_count_after(&Default::default(), &mut budget)
+        .unwrap_err();
+    assert!(
+        matches!(error, crate::Error::ResourceLimitExceeded(limit) if limit.actual == 12 && limit.max == 11)
+    );
+    assert_eq!(budget.used(), 6);
+}
+
+#[test]
+fn candidate_keys_match_fixed_decimal_equivalence() {
+    let large = (1_u64 << 43) as f64;
+    let rounded_to_half = 0.0005_f64;
+    let exact_tie = 0.0625_f64;
+    let special = [
+        0.0,
+        f64::from_bits(1),
+        0.00049,
+        rounded_to_half.next_down(),
+        rounded_to_half,
+        rounded_to_half.next_up(),
+        0.001,
+        0.00149,
+        0.0015,
+        exact_tie.next_down(),
+        exact_tie,
+        exact_tie.next_up(),
+        0.063,
+        0.187,
+        0.1875,
+        0.188,
+        large.next_down(),
+        large,
+        large.next_up(),
+        f64::MAX,
+        f64::INFINITY,
+        f64::NAN,
+        f64::from_bits(f64::NAN.to_bits() + 1),
+    ];
+    let mut key_to_format = std::collections::HashMap::new();
+    let mut format_to_key = std::collections::HashMap::new();
+    for magnitude in special.into_iter().chain((0..8192).flat_map(|index| {
+        let midpoint = (f64::from(index) + 0.5) / 1000.0;
+        [midpoint.next_down(), midpoint, midpoint.next_up()]
+    })) {
+        for value in [magnitude, -magnitude] {
+            let key = candidate_key(&[point(value, 0.0)])[0][0];
+            let formatted = format!("{value:.3}");
+            assert_eq!(
+                key_to_format
+                    .entry(key)
+                    .or_insert_with(|| formatted.clone()),
+                &formatted
+            );
+            assert_eq!(*format_to_key.entry(formatted).or_insert(key), key);
+        }
+    }
 }
 
 fn edge_point_snapshot(layout: &WorkingLayout) -> Vec<Vec<(f64, f64)>> {

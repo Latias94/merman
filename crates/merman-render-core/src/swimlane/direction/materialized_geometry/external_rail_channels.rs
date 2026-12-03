@@ -287,13 +287,14 @@ fn replacements_for_assignment(
     Ok(Some(replacements))
 }
 
-fn candidate_is_safe(
+fn safe_replacement_segments(
     layout: &WorkingLayout,
+    baseline: &CrossingBaseline,
     replacements: &ReplacementMap,
     real_node_rects: &[RectEntry],
     label_rects: &[RectEntry],
     work_budget: &mut LayoutWorkBudget,
-) -> Result<bool> {
+) -> Result<Option<ReplacementSegments>> {
     for (edge_index, points) in replacements {
         work_budget.charge(
             points
@@ -308,32 +309,21 @@ fn candidate_is_safe(
             label_rects,
             BUFFER,
         ) {
-            return Ok(false);
+            return Ok(None);
         }
     }
     work_budget.charge(unordered_pair_count(layout.original_edges.len()))?;
-    for first_index in 0..layout.original_edges.len() {
-        let first_changed = replacements.contains_key(&first_index);
-        let first_segments = segments_for(&points_for(
-            &layout.original_edges,
-            first_index,
-            replacements,
-        ));
-        for second_index in first_index + 1..layout.original_edges.len() {
-            if !first_changed && !replacements.contains_key(&second_index) {
-                continue;
-            }
-            let second_segments = segments_for(&points_for(
-                &layout.original_edges,
-                second_index,
-                replacements,
-            ));
-            if shared_track_conflicts(&first_segments, &second_segments) {
-                return Ok(false);
-            }
-        }
-    }
-    Ok(true)
+    let changed = replacements
+        .iter()
+        .map(|(&edge, points)| (edge, deduped_segments_for(points)))
+        .collect();
+    let has_conflicts = baseline.affected_pairs(&changed).any(|(first, second)| {
+        shared_track_conflicts(
+            baseline.segments_after(first, &changed),
+            baseline.segments_after(second, &changed),
+        )
+    });
+    Ok((!has_conflicts).then_some(changed))
 }
 
 pub(in crate::swimlane::direction) fn reassign_crossing_external_rail_channels(
@@ -343,15 +333,15 @@ pub(in crate::swimlane::direction) fn reassign_crossing_external_rail_channels(
     work_budget.charge(layout.nodes.len())?;
     let (real_node_rects, label_rects) = collect_node_rect_entries(layout);
     for _ in 0..MAX_ITERATIONS {
-        let empty = ReplacementMap::new();
-        let current_crossings =
-            checked_strict_crossing_count(&layout.original_edges, &empty, work_budget)?;
+        let baseline = CrossingBaseline::checked(&layout.original_edges, work_budget)?;
+        let current_crossings = baseline.count;
         if current_crossings == 0 {
             return Ok(());
         }
         let mut best_replacements = None;
         let mut best_crossings = current_crossings;
-        let mut best_bends = checked_total_bends(&layout.original_edges, &empty, work_budget)?;
+        let current_bends = baseline.checked_bend_count(work_budget)?;
+        let mut best_bends = current_bends;
         let mut best_displacement = f64::INFINITY;
 
         work_budget.charge(layout.original_edges.len())?;
@@ -368,25 +358,23 @@ pub(in crate::swimlane::direction) fn reassign_crossing_external_rail_channels(
                 else {
                     continue;
                 };
-                if !candidate_is_safe(
+                let Some(changed) = safe_replacement_segments(
                     layout,
+                    &baseline,
                     &replacements,
                     &real_node_rects,
                     &label_rects,
                     work_budget,
-                )? {
+                )?
+                else {
                     continue;
-                }
-                let candidate_crossings = checked_strict_crossing_count(
-                    &layout.original_edges,
-                    &replacements,
-                    work_budget,
-                )?;
+                };
+                let candidate_crossings = baseline.checked_count_after(&changed, work_budget)?;
                 if candidate_crossings >= current_crossings {
                     continue;
                 }
                 let candidate_bends =
-                    checked_total_bends(&layout.original_edges, &replacements, work_budget)?;
+                    baseline.checked_bends_after(current_bends, &changed, work_budget)?;
                 work_budget.charge(component.len())?;
                 let candidate_displacement: f64 = component
                     .iter()

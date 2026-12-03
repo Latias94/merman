@@ -340,6 +340,32 @@ fn cursor_lookup_distinguishes_prose_from_mermaid_fences() {
 }
 
 #[test]
+fn cursor_lookup_preserves_adjacent_fence_boundaries_and_utf16_positions() {
+    let harness = SnapshotHarness::new();
+    let source = "```mermaid\r\nflowchart TD\r\nA[😀]\r\n```\r\n~~~mermaid\r\nflowchart TD\r\nB\r\n~~~\r\nprose";
+    let snapshot = harness
+        .analyze(
+            "file:///tmp/adjacent.md",
+            1,
+            source.to_owned(),
+            DocumentKind::Markdown,
+        )
+        .expect("source is within the analysis limit");
+    for (position, index) in [
+        (Position::new(2, 4), 0),
+        (Position::new(3, 0), 0),
+        (Position::new(4, 0), 1),
+    ] {
+        assert_eq!(
+            snapshot.fence_at_position(position).unwrap().source_id(),
+            snapshot.fences()[index].source_id()
+        );
+    }
+    assert!(snapshot.fence_at_position(Position::new(2, 3)).is_none());
+    assert!(snapshot.fence_at_position(Position::new(8, 0)).is_none());
+}
+
+#[test]
 fn cursor_lookup_includes_unclosed_markdown_fence_at_eof() {
     let harness = SnapshotHarness::new();
     for (source, position) in [

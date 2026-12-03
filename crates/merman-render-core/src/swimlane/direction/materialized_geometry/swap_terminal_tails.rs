@@ -79,17 +79,17 @@ fn path_has_node_hit(
 }
 
 fn path_has_shared_track(
-    edges: &[WorkingEdge],
+    baseline: &CrossingBaseline,
     edge_index: usize,
     path: &[LayoutPoint],
-    replacements: &ReplacementMap,
+    changed: &ReplacementSegments,
 ) -> bool {
     let candidate_segments = segments_for(path);
-    (0..edges.len()).any(|other_index| {
+    (0..baseline.segments.len()).any(|other_index| {
         other_index != edge_index
             && shared_track_conflicts(
                 &candidate_segments,
-                &segments_for(&points_for(edges, other_index, replacements)),
+                baseline.segments_after(other_index, changed),
             )
     })
 }
@@ -114,15 +114,14 @@ pub(in crate::swimlane::direction) fn swap_destination_terminal_tails_to_reduce_
     work_budget.charge(layout.nodes.len())?;
     let (real_node_rects, _) = collect_node_rect_entries(layout);
     for _ in 0..MAX_ITERATIONS {
-        let empty = ReplacementMap::new();
-        let current_crossings =
-            checked_strict_crossing_count(&layout.original_edges, &empty, work_budget)?;
+        let baseline = CrossingBaseline::checked(&layout.original_edges, work_budget)?;
+        let current_crossings = baseline.count;
         if current_crossings == 0 {
             return Ok(());
         }
         work_budget.charge(layout.original_edges.len())?;
         let edges_by_destination = edges_by_destination(layout);
-        let current_bends = checked_total_bends(&layout.original_edges, &empty, work_budget)?;
+        let current_bends = baseline.checked_bend_count(work_budget)?;
         let mut best_replacements = None;
         let mut best_crossings = current_crossings;
         let mut best_bends = current_bends;
@@ -159,10 +158,6 @@ pub(in crate::swimlane::direction) fn swap_destination_terminal_tails_to_reduce_
                     ) else {
                         continue;
                     };
-                    let replacements = ReplacementMap::from_iter([
-                        (first_index, first_candidate.clone()),
-                        (second_index, second_candidate.clone()),
-                    ]);
                     if path_has_node_hit(
                         &layout.original_edges[first_index],
                         &first_candidate,
@@ -172,12 +167,11 @@ pub(in crate::swimlane::direction) fn swap_destination_terminal_tails_to_reduce_
                         continue;
                     }
                     work_budget.charge(layout.original_edges.len().saturating_sub(1))?;
-                    if path_has_shared_track(
-                        &layout.original_edges,
-                        first_index,
-                        &first_candidate,
-                        &replacements,
-                    ) {
+                    let changed = ReplacementSegments::from_iter([
+                        (first_index, deduped_segments_for(&first_candidate)),
+                        (second_index, deduped_segments_for(&second_candidate)),
+                    ]);
+                    if path_has_shared_track(&baseline, first_index, &first_candidate, &changed) {
                         continue;
                     }
                     if path_has_node_hit(
@@ -189,28 +183,23 @@ pub(in crate::swimlane::direction) fn swap_destination_terminal_tails_to_reduce_
                         continue;
                     }
                     work_budget.charge(layout.original_edges.len().saturating_sub(1))?;
-                    if path_has_shared_track(
-                        &layout.original_edges,
-                        second_index,
-                        &second_candidate,
-                        &replacements,
-                    ) {
+                    if path_has_shared_track(&baseline, second_index, &second_candidate, &changed) {
                         continue;
                     }
-                    let candidate_crossings = checked_strict_crossing_count(
-                        &layout.original_edges,
-                        &replacements,
-                        work_budget,
-                    )?;
+                    let candidate_crossings =
+                        baseline.checked_count_after(&changed, work_budget)?;
                     let candidate_bends =
-                        checked_total_bends(&layout.original_edges, &replacements, work_budget)?;
+                        baseline.checked_bends_after(current_bends, &changed, work_budget)?;
                     if candidate_crossings >= current_crossings
                         || candidate_crossings > best_crossings
                         || (candidate_crossings == best_crossings && candidate_bends >= best_bends)
                     {
                         continue;
                     }
-                    best_replacements = Some(replacements);
+                    best_replacements = Some(ReplacementMap::from_iter([
+                        (first_index, first_candidate),
+                        (second_index, second_candidate),
+                    ]));
                     best_crossings = candidate_crossings;
                     best_bends = candidate_bends;
                 }

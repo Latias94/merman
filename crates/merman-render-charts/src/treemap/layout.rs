@@ -1,6 +1,9 @@
 use merman_model::families::treemap::TreemapDiagramRenderModel;
-use merman_render_core::{Error, Result, config::json_f64, resources::OperationWorkMeter};
-use serde_json::Value;
+use merman_render_core::{
+    Error, Result,
+    config::{ConfigLookup, json_f64},
+    resources::OperationWorkMeter,
+};
 
 use super::config::TreemapConfigView;
 use super::model::{TreemapDiagramLayout, TreemapLeafLayout, TreemapSectionLayout};
@@ -551,7 +554,7 @@ fn position_node(
 pub fn layout_treemap_diagram_typed_with_work_meter(
     model: &TreemapDiagramRenderModel,
     diagram_title: Option<&str>,
-    effective_config: &Value,
+    effective_config: &(impl ConfigLookup + ?Sized),
     work_meter: &OperationWorkMeter,
 ) -> Result<TreemapDiagramLayout> {
     work_meter.charge(1)?;

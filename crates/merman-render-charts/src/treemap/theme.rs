@@ -153,7 +153,7 @@ impl TreemapStyle {
         work: &Arc<OperationWorkMeter>,
     ) -> Result<Self> {
         let font = config::config_font_family_css(config);
-        let mut css = TreemapCssBinding::new(config.as_value(), &font, fallback_c_scale)?;
+        let mut css = TreemapCssBinding::new(config, &font, fallback_c_scale)?;
         let root_font_size_px = css.root_font_size_px();
         let mut title_font_size_px = 14.0;
         if layout
@@ -182,12 +182,9 @@ impl TreemapStyle {
             let typography = &theme.typography;
             let size = typography.base_size_px;
             let font = mermaid_style::font_family_css(typography.stack(typography.body_family));
-            css.common = PreparedCommonCss::with_resolved_typography(
-                config.as_value(),
-                font,
-                format!("{size}px"),
-            )
-            .with_text_color(&theme.roles.text_primary.to_string());
+            css.common =
+                PreparedCommonCss::with_resolved_typography(config, font, format!("{size}px"))
+                    .with_text_color(&theme.roles.text_primary.to_string());
             css.set_root_font_size_px(size);
             title_font_size_px = size * 1.35;
             css.title_font_size = format!("{title_font_size_px}px");

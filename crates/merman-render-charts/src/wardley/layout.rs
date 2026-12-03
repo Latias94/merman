@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use merman_model::families::wardley::{
     WardleyAnnotation, WardleyDiagramModel, WardleyFlowDirection, WardleySourceStrategy,
 };
-use merman_render_core::config::{config_bool, config_f64_or};
+use merman_render_core::config::{ConfigLookup, config_bool, config_f64_or};
 use merman_render_core::{Error, Result};
 use serde_json::Value;
 
@@ -116,7 +116,7 @@ struct WardleySettings {
 }
 
 impl WardleySettings {
-    fn from_config(effective_config: &Value) -> Self {
+    fn from_config(effective_config: &(impl ConfigLookup + ?Sized)) -> Self {
         let wardley = effective_config.get("wardley-beta").unwrap_or(&Value::Null);
         Self {
             width: config_f64_or(wardley, &["width"], DEFAULT_WIDTH),
@@ -603,7 +603,7 @@ pub(super) fn build_annotations_box(
 pub fn layout_wardley_diagram_typed(
     model: &WardleyDiagramModel,
     diagram_title: Option<&str>,
-    effective_config: &Value,
+    effective_config: &(impl ConfigLookup + ?Sized),
     overrides: WardleyLayoutOverrides,
     mut measure_annotation: impl FnMut(&str, f64, WardleyAnnotationMeasurement) -> f64,
 ) -> Result<WardleyDiagramLayout> {

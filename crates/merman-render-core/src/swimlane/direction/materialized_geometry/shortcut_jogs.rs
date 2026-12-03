@@ -1,6 +1,6 @@
 use super::common::*;
 use crate::Result;
-use crate::swimlane::direction::LayoutWorkBudget;
+use crate::swimlane::direction::{LayoutWorkBudget, unordered_pair_count};
 use indexmap::IndexSet;
 
 const BUFFER: f64 = 2.0;
@@ -89,15 +89,15 @@ fn shortcut_candidates_at(points: &[LayoutPoint], index: usize) -> Vec<Vec<Layou
         .collect()
 }
 
-fn candidate_is_safe(
+fn safe_crossing_count(
     layout: &WorkingLayout,
     edge_index: usize,
     candidate: &[LayoutPoint],
-    current_crossings: usize,
+    baseline: &CrossingBaseline,
     real_node_rects: &[RectEntry],
     label_rects: &[RectEntry],
     work_budget: &mut LayoutWorkBudget,
-) -> Result<bool> {
+) -> Result<Option<usize>> {
     let edge = &layout.original_edges[edge_index];
     let endpoint_rects = endpoint_rects_for(layout, edge);
     let candidate_segments = segments_for(candidate);
@@ -117,24 +117,20 @@ fn candidate_is_safe(
                 .iter()
                 .any(|rect| segment_runs_along_rect_border(segment, *rect))
         {
-            return Ok(false);
+            return Ok(None);
         }
     }
     work_budget.charge(layout.original_edges.len().saturating_sub(1))?;
-    for (other_index, other) in layout.original_edges.iter().enumerate() {
+    for (other_index, other_segments) in baseline.segments.iter().enumerate() {
         if other_index == edge_index {
             continue;
         }
-        let other_segments = segments_for(&dedupe_consecutive_points(&other.points, EPSILON));
-        if shared_track_conflicts(&candidate_segments, &other_segments) {
-            return Ok(false);
+        if shared_track_conflicts(&candidate_segments, other_segments) {
+            return Ok(None);
         }
     }
-    let replacements = ReplacementMap::from_iter([(edge_index, candidate.to_vec())]);
-    Ok(
-        checked_strict_crossing_count(&layout.original_edges, &replacements, work_budget)?
-            <= current_crossings,
-    )
+    let crossings = baseline.checked_count_with_edge(edge_index, candidate, work_budget)?;
+    Ok((crossings <= baseline.count).then_some(crossings))
 }
 
 pub(in crate::swimlane::direction) fn shortcut_redundant_orthogonal_jogs(
@@ -144,14 +140,10 @@ pub(in crate::swimlane::direction) fn shortcut_redundant_orthogonal_jogs(
     work_budget.charge(layout.nodes.len())?;
     let (real_node_rects, label_rects) = collect_node_rect_entries(layout);
     for _ in 0..MAX_ITERATIONS {
-        let current_crossings = checked_strict_crossing_count(
-            &layout.original_edges,
-            &ReplacementMap::new(),
-            work_budget,
-        )?;
+        let baseline = CrossingBaseline::checked(&layout.original_edges, work_budget)?;
         let mut best_edge = None;
         let mut best_path = None;
-        let mut best_crossings = current_crossings;
+        let mut best_crossings = baseline.count;
         let mut best_bends = usize::MAX;
         let mut best_length = f64::INFINITY;
 
@@ -174,23 +166,19 @@ pub(in crate::swimlane::direction) fn shortcut_redundant_orthogonal_jogs(
                     if !improves_shape {
                         continue;
                     }
-                    if !candidate_is_safe(
+                    let Some(candidate_crossings) = safe_crossing_count(
                         layout,
                         edge_index,
                         &candidate,
-                        current_crossings,
+                        &baseline,
                         &real_node_rects,
                         &label_rects,
                         work_budget,
-                    )? {
+                    )?
+                    else {
                         continue;
-                    }
-                    let replacements = ReplacementMap::from_iter([(edge_index, candidate.clone())]);
-                    let candidate_crossings = checked_strict_crossing_count(
-                        &layout.original_edges,
-                        &replacements,
-                        work_budget,
-                    )?;
+                    };
+                    work_budget.charge(unordered_pair_count(layout.original_edges.len()))?;
                     if candidate_crossings > best_crossings
                         || (candidate_crossings == best_crossings
                             && (candidate_bends > best_bends

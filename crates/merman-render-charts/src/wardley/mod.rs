@@ -68,7 +68,7 @@ pub fn prepare_wardley_diagram(
     let mut layout = layout_wardley_diagram_typed(
         model,
         diagram_title,
-        config.as_value(),
+        config,
         style.layout_overrides(),
         &mut measure_annotation,
     )?;
