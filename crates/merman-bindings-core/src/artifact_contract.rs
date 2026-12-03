@@ -35,6 +35,7 @@ pub struct ArtifactContractSpec {
     transport: BindingTransportKey,
     constructor_services: &'static [ConstructorServiceKey],
     native_runtime: bool,
+    outlined_svg_system_fonts: bool,
     runtime_policy: RuntimePolicyExposure,
     transport_extensions: &'static [TransportCompiledExtensionKey],
     configured_fields: u8,
@@ -163,6 +164,10 @@ macro_rules! native_sdk_artifact_contract {
             $crate::BindingTransportKey::Wasi => spec,
             _ => spec.with_native_runtime(),
         };
+        #[allow(unexpected_cfgs)]
+        let spec = spec.with_outlined_svg_system_fonts(cfg!(all(
+            feature = "outlined-svg", feature = "system-fonts", not(target_arch = "wasm32")
+        )));
         spec.materialize()
     }};
 }
@@ -181,6 +186,7 @@ impl ArtifactContractSpec {
             transport,
             constructor_services: &[],
             native_runtime: false,
+            outlined_svg_system_fonts: false,
             runtime_policy: RuntimePolicyExposure::DeterministicOnly,
             transport_extensions: &[],
             configured_fields: 0,
@@ -237,6 +243,14 @@ impl ArtifactContractSpec {
     pub const fn with_native_runtime(mut self) -> Self {
         self.configure_once(NATIVE_RUNTIME_CONFIGURED);
         self.native_runtime = true;
+        self
+    }
+
+    /// Authorizes on-demand host font discovery for outlined SVG in this artifact.
+    /// Callers should select this policy using features in the artifact owner crate.
+    #[must_use]
+    pub const fn with_outlined_svg_system_fonts(mut self, enabled: bool) -> Self {
+        self.outlined_svg_system_fonts = enabled;
         self
     }
 
@@ -372,8 +386,20 @@ impl ArtifactContractSpec {
             validate_capability_bits(capabilities, self.target, compiled_capabilities);
         }
 
+        if self.outlined_svg_system_fonts
+            && (!cfg!(all(
+                feature = "outlined-svg",
+                feature = "system-fonts",
+                not(target_family = "wasm")
+            )) || capabilities & CapabilityKey::OutlinedSvg.compact_bit() == 0)
+        {
+            panic!(
+                "outlined SVG system font discovery requires the native outlined SVG capability"
+            );
+        }
         ValidatedArtifactContract {
             target: self.target,
+            outlined_svg_system_fonts: self.outlined_svg_system_fonts,
             capabilities: KeySet::from_bits(capabilities),
             outputs: KeySet::from_bits(outputs),
             operations: KeySet::from_bits(operations),
@@ -768,6 +794,7 @@ const fn target_bit(target: TargetKey) -> u8 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ValidatedArtifactContract {
     target: TargetKey,
+    outlined_svg_system_fonts: bool,
     capabilities: KeySet<CapabilityKey>,
     outputs: KeySet<OutputKey>,
     operations: KeySet<OperationKey>,
@@ -878,6 +905,15 @@ impl ValidatedArtifactContract {
         policy
     }
 
+    #[cfg(all(
+        feature = "outlined-svg",
+        feature = "system-fonts",
+        not(target_family = "wasm")
+    ))]
+    pub(crate) fn allows_outlined_svg_system_fonts(&self) -> bool {
+        self.outlined_svg_system_fonts
+    }
+
     pub(crate) fn exposes_option_group(&self, key: BindingOptionGroupKey) -> bool {
         self.option_groups.contains(key)
     }
@@ -895,8 +931,13 @@ impl ValidatedArtifactContract {
             }
             crate::resource_contract::BindingResourceOwner::Outputs(output_ids) => {
                 output_ids.iter().any(|output_id| {
-                    OutputKey::from_id(output_id)
-                        .is_some_and(|output| self.outputs.contains(output))
+                    if *output_id == "outlined-svg" {
+                        self.exposes_operation(OperationKey::Svg)
+                            && self.exposes_capability(CapabilityKey::OutlinedSvg)
+                    } else {
+                        OutputKey::from_id(output_id)
+                            .is_some_and(|output| self.outputs.contains(output))
+                    }
                 })
             }
         }

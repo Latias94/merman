@@ -180,10 +180,8 @@ pub(super) fn parse_root_svg_metadata(
                 "height" if height.is_none() => {
                     height = Some(has_explicit_svg_length(value.as_ref()));
                 }
-                "id" if is_unbound_attribute && metadata.root_id.is_none() => {
-                    if !value.is_empty() {
-                        metadata.root_id = Some(value.into_owned());
-                    }
+                "id" if is_unbound_attribute && metadata.root_id.is_none() && !value.is_empty() => {
+                    metadata.root_id = Some(value.into_owned());
                 }
                 // usvg projects namespaced presentation attributes by local name, but parses the
                 // `style` declaration list only from the unbound XML attribute.
@@ -608,31 +606,13 @@ fn requested_raster_dim_px(value: f64) -> Result<f64> {
     Ok(value.ceil().max(1.0))
 }
 
-pub(super) fn svg_usvg_options(
-    metadata: &RootSvgMetadata,
-    embedded_image_limit: crate::EmbeddedImageLimit,
-) -> usvg::Options<'static> {
-    let per_image = embedded_image_limit
-        .max_bytes_per_image
-        .map(|limit| usize::try_from(limit).unwrap_or(usize::MAX));
-    let total = embedded_image_limit
-        .max_total_bytes
-        .map(|limit| usize::try_from(limit).unwrap_or(usize::MAX));
-    let max_svgz_bytes = match (per_image, total) {
-        (Some(a), Some(b)) => a.min(b),
-        (Some(a), None) => a,
-        (None, Some(b)) => b,
-        (None, None) => usvg::DEFAULT_MAX_SVGZ_BYTES,
-    };
+pub(super) fn svg_usvg_options(metadata: &RootSvgMetadata) -> usvg::Options<'static> {
     let mut opt = usvg::Options {
         resources_dir: None,
         image_href_resolver: usvg::ImageHrefResolver {
             resolve_string: Box::new(|_, _| None),
             ..Default::default()
         },
-        max_embedded_image_bytes: per_image,
-        max_total_embedded_image_bytes: total,
-        max_svgz_bytes,
         ..Default::default()
     };
     if !metadata.has_view_box
@@ -645,6 +625,28 @@ pub(super) fn svg_usvg_options(
     }
 
     opt
+}
+
+pub(super) fn svg_usvg_limits(
+    embedded_image_limit: crate::EmbeddedImageLimit,
+) -> usvg::ParseLimits {
+    let per_image = embedded_image_limit
+        .max_bytes_per_image
+        .map(|limit| usize::try_from(limit).unwrap_or(usize::MAX));
+    let total = embedded_image_limit
+        .max_total_bytes
+        .map(|limit| usize::try_from(limit).unwrap_or(usize::MAX));
+    let max_svgz_bytes = match (per_image, total) {
+        (Some(a), Some(b)) => a.min(b),
+        (Some(a), None) => a,
+        (None, Some(b)) => b,
+        (None, None) => usvg::DEFAULT_MAX_SVGZ_BYTES,
+    };
+    let mut limits = usvg::ParseLimits::default();
+    limits.max_embedded_image_bytes = per_image;
+    limits.max_total_embedded_image_bytes = total;
+    limits.max_svgz_bytes = max_svgz_bytes;
+    limits
 }
 
 #[cfg(test)]

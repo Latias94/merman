@@ -3,13 +3,12 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use svgtypes::{AspectRatio, Length};
 
 use super::svgtree::{AId, SvgNode};
-use super::{Error, OptionLog, Options, converter};
+use super::{Error, OptionLog, Options, ParseBudget, converter};
 use crate::tree::GroupBoundingBoxes;
 use crate::{
     ClipPath, Group, Image, ImageKind, ImageRendering, Node, NonZeroRect, Path, Size, Transform,
@@ -84,11 +83,11 @@ impl ImageHrefResolver<'_> {
                 let Some(context) = context else {
                     return load_sub_svg(data, opts);
                 };
-                let tree = load_nested(data, opts, Some(&context.budget), |text, options| {
+                let tree = load_nested(data, opts, &context.budget, true, |text, options| {
                     Tree::from_str_with_budget(
                         text,
                         options,
-                        Arc::clone(&context.budget),
+                        Rc::clone(&context.budget),
                         #[cfg(feature = "text")]
                         false,
                     )
@@ -117,7 +116,7 @@ impl ImageHrefResolver<'_> {
 // state to the callback and its original payload so the built-in resolver can also be forwarded.
 struct DataResolverContext {
     payload: Arc<Vec<u8>>,
-    budget: Arc<AtomicUsize>,
+    budget: Rc<ParseBudget>,
     limit_exceeded: Cell<bool>,
 }
 
@@ -386,20 +385,21 @@ pub(crate) fn get_href_data(
         .filter(|(_, policy)| *policy != ImageHrefPolicy::Configured);
     #[cfg(feature = "text")]
     let resolve_nested = |data: &[u8], embedded: bool, cache: &mut converter::Cache| {
-        let budget = &cache.embedded_image_bytes;
+        let budget = &cache.budget;
         let tree = load_nested(
             data,
             state.opt,
-            embedded.then_some(budget.as_ref()),
+            budget,
+            embedded,
             |text, options| match built_in {
                 Some((session, _)) => Tree::from_str_with_session(
                     text,
                     options,
                     session,
                     ImageHrefPolicy::DataOnly,
-                    Arc::clone(budget),
+                    Rc::clone(budget),
                 ),
-                None => Tree::from_str_with_budget(text, options, Arc::clone(budget), true),
+                None => Tree::from_str_with_budget(text, options, Rc::clone(budget), true),
             },
         );
         if tree.as_ref().is_err_and(Error::is_limit_exceeded) {
@@ -411,13 +411,13 @@ pub(crate) fn get_href_data(
         let mut data = Vec::new();
         let mut limit_exceeded = false;
         let decode_result = url.decode(|chunk| {
-            if let Some(max_per_image) = state.opt.max_embedded_image_bytes
+            if let Some(max_per_image) = cache.budget.limits.max_embedded_image_bytes
                 && data.len().saturating_add(chunk.len()) > max_per_image
             {
                 limit_exceeded = true;
                 return Err(());
             }
-            if !cache.charge_embedded_image_bytes(chunk.len(), state.opt) {
+            if !cache.budget.charge_image_bytes(chunk.len()) {
                 limit_exceeded = true;
                 return Err(());
             }
@@ -443,7 +443,7 @@ pub(crate) fn get_href_data(
         }
         let context = Rc::new(DataResolverContext {
             payload: Arc::clone(&data),
-            budget: Arc::clone(&cache.embedded_image_bytes),
+            budget: Rc::clone(&cache.budget),
             limit_exceeded: Cell::new(false),
         });
         let _restore = RestoreDataResolverContext(
@@ -473,27 +473,24 @@ pub(crate) fn get_href_data(
 fn load_nested(
     data: &[u8],
     opt: &Options,
-    embedded_budget: Option<&AtomicUsize>,
+    budget: &ParseBudget,
+    embedded: bool,
     parse: impl FnOnce(&str, &Options) -> Result<Tree, Error>,
 ) -> Result<Tree, Error> {
     if opt.max_depth == 0 {
         return Err(Error::ElementsLimitReached);
     }
-    let mut cap = opt.max_svgz_bytes;
-    if let Some(budget) = embedded_budget.filter(|_| data.starts_with(&[0x1f, 0x8b])) {
-        cap = cap.min(opt.max_embedded_image_bytes.unwrap_or(usize::MAX));
-        if let Some(max) = opt.max_total_embedded_image_bytes {
-            let remaining = max.saturating_sub(budget.load(Ordering::Relaxed));
+    let mut cap = budget.limits.max_svgz_bytes;
+    if embedded && data.starts_with(&[0x1f, 0x8b]) {
+        cap = cap.min(budget.limits.max_embedded_image_bytes.unwrap_or(usize::MAX));
+        if let Some(remaining) = budget.remaining_image_bytes() {
             // The data URL decoder already charged the compressed bytes.
             cap = cap.min(data.len().saturating_add(remaining));
         }
     }
     let decoded = super::decode_svg_data(data, cap)?;
-    if let Some(budget) = embedded_budget {
-        let extra = decoded.len().saturating_sub(data.len());
-        if !converter::charge_embedded_image_budget(budget, extra, opt) {
-            return Err(Error::ElementsLimitReached);
-        }
+    if embedded && !budget.charge_image_bytes(decoded.len().saturating_sub(data.len())) {
+        return Err(Error::ElementsLimitReached);
     }
     let text = std::str::from_utf8(&decoded).map_err(|_| Error::NotAnUtf8Str)?;
     parse(text, &Tree::nested_options(opt))
@@ -552,6 +549,7 @@ fn fit_view_box(size: Size, rect: NonZeroRect, aspect: AspectRatio) -> Size {
 #[cfg(all(test, feature = "svgz", feature = "writer"))]
 mod tests {
     use std::io::Write as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use base64::Engine as _;
 
@@ -584,14 +582,18 @@ mod tests {
         );
         let compressed = svgz(raw.as_bytes());
         let source = svg_with_images(&compressed, 2);
-        check_svgz_image_limits(|options| Tree::from_str(&source, options), raw.len());
+        check_svgz_image_limits(
+            |limits| Tree::from_str_with_limits(&source, &Options::default(), limits),
+            raw.len(),
+        );
         #[cfg(feature = "text")]
         check_svgz_image_limits(
-            |options| {
-                Tree::try_from_str_with_text_fonts(
+            |limits| {
+                Tree::try_from_str_with_text_fonts_and_limits(
                     &source,
-                    options,
+                    &Options::default(),
                     ImageHrefPolicy::DataOnly,
+                    limits,
                     |_| true,
                 )
                 .map(Option::unwrap)
@@ -601,13 +603,13 @@ mod tests {
     }
 
     fn check_svgz_image_limits(
-        parse: impl Fn(&Options) -> Result<Tree, Error>,
+        parse: impl Fn(&crate::ParseLimits) -> Result<Tree, Error>,
         decoded_len: usize,
     ) {
-        let mut options = Options {
+        let mut options = crate::ParseLimits {
             max_embedded_image_bytes: Some(decoded_len),
             max_total_embedded_image_bytes: Some(2 * decoded_len),
-            ..Options::default()
+            ..Default::default()
         };
         let tree = parse(&options).unwrap();
         assert_eq!(tree.root().children().len(), 2);
@@ -636,7 +638,7 @@ mod tests {
         let source = svg_with_images(intermediate.as_bytes(), 1);
         let calls = AtomicUsize::new(0);
         let default_resolver = ImageHrefResolver::default_data_resolver();
-        let mut options = Options {
+        let options = Options {
             image_href_resolver: ImageHrefResolver {
                 resolve_data: Box::new(|mime, data, opt| {
                     calls.fetch_add(1, Ordering::Relaxed);
@@ -644,17 +646,20 @@ mod tests {
                 }),
                 resolve_string: Box::new(|_, _| None),
             },
-            max_total_embedded_image_bytes: Some(intermediate.len() + nested.len() - 1),
             ..Options::default()
         };
+        let mut limits = crate::ParseLimits {
+            max_total_embedded_image_bytes: Some(intermediate.len() + nested.len() - 1),
+            ..Default::default()
+        };
         assert!(matches!(
-            Tree::from_str(&source, &options),
+            Tree::from_str_with_limits(&source, &options, &limits),
             Err(Error::ElementsLimitReached)
         ));
         assert_eq!(calls.load(Ordering::Relaxed), 1);
 
-        options.max_total_embedded_image_bytes = Some(intermediate.len() + nested.len());
-        let tree = Tree::from_str(&source, &options).unwrap();
+        limits.max_total_embedded_image_bytes = Some(intermediate.len() + nested.len());
+        let tree = Tree::from_str_with_limits(&source, &options, &limits).unwrap();
         assert!(!tree.root().children().is_empty());
         assert_eq!(calls.load(Ordering::Relaxed), 3);
     }
@@ -664,14 +669,18 @@ mod tests {
         let invalid = vec![0xff; 4096];
         let compressed = svgz(&invalid);
         let source = svg_with_images(&compressed, 2);
-        check_invalid_svgz_limit(|options| Tree::from_str(&source, options), invalid.len());
+        check_invalid_svgz_limit(
+            |limits| Tree::from_str_with_limits(&source, &Options::default(), limits),
+            invalid.len(),
+        );
         #[cfg(feature = "text")]
         check_invalid_svgz_limit(
-            |options| {
-                Tree::try_from_str_with_text_fonts(
+            |limits| {
+                Tree::try_from_str_with_text_fonts_and_limits(
                     &source,
-                    options,
+                    &Options::default(),
                     ImageHrefPolicy::DataOnly,
+                    limits,
                     |_| true,
                 )
                 .map(Option::unwrap)
@@ -681,13 +690,13 @@ mod tests {
     }
 
     fn check_invalid_svgz_limit(
-        parse: impl Fn(&Options) -> Result<Tree, Error>,
+        parse: impl Fn(&crate::ParseLimits) -> Result<Tree, Error>,
         decoded_len: usize,
     ) {
-        let mut options = Options {
+        let mut options = crate::ParseLimits {
             max_embedded_image_bytes: Some(decoded_len),
             max_total_embedded_image_bytes: Some(2 * decoded_len),
-            ..Options::default()
+            ..Default::default()
         };
         assert!(parse(&options).unwrap().root().children().is_empty());
         options.max_total_embedded_image_bytes = Some(2 * decoded_len - 1);

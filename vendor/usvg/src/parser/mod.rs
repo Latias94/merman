@@ -1,6 +1,9 @@
 // Copyright 2018 the Resvg Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 mod clippath;
 pub(crate) mod converter;
 mod filter;
@@ -23,7 +26,7 @@ pub use image::ImageHrefPolicy;
 pub use image::{ImageHrefDataResolverFn, ImageHrefResolver, ImageHrefStringResolverFn};
 pub use options::{
     DEFAULT_MAX_DEPTH, DEFAULT_MAX_EMBEDDED_IMAGE_BYTES, DEFAULT_MAX_SVGZ_BYTES,
-    DEFAULT_MAX_TOTAL_EMBEDDED_IMAGE_BYTES, Options,
+    DEFAULT_MAX_TOTAL_EMBEDDED_IMAGE_BYTES, Options, ParseLimits,
 };
 #[cfg(feature = "writer")]
 pub(crate) use svgtree::{AId, EId};
@@ -40,7 +43,7 @@ pub enum Error {
     /// Compressed SVG must use the GZip algorithm.
     MalformedGZip,
 
-    /// We do not allow SVG with more than 1_000_000 elements for security reasons.
+    /// SVG conversion reached a resource ceiling or was stopped by a progress hook.
     ElementsLimitReached,
 
     /// SVG doesn't have a valid size.
@@ -110,14 +113,97 @@ impl<T> OptionLog for Option<T> {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct ParseBudget {
+    pub(crate) limits: ParseLimits,
+    embedded_image_bytes: Cell<usize>,
+    #[cfg(feature = "text")]
+    glyph_outline_units: Cell<usize>,
+}
+
+impl ParseBudget {
+    pub(crate) fn new(limits: &ParseLimits) -> Rc<Self> {
+        Rc::new(Self {
+            limits: limits.clone(),
+            ..Self::default()
+        })
+    }
+
+    pub(crate) fn should_continue(&self) -> bool {
+        self.limits
+            .should_continue
+            .as_ref()
+            .is_none_or(|check| check())
+    }
+
+    pub(crate) fn remaining_image_bytes(&self) -> Option<usize> {
+        self.limits
+            .max_total_embedded_image_bytes
+            .map(|max| max.saturating_sub(self.embedded_image_bytes.get()))
+    }
+
+    pub(crate) fn charge_image_bytes(&self, additional: usize) -> bool {
+        Self::charge(
+            &self.embedded_image_bytes,
+            self.limits.max_total_embedded_image_bytes,
+            additional,
+        )
+    }
+
+    #[cfg(feature = "text")]
+    pub(crate) fn glyph_outline_units(&self) -> usize {
+        self.glyph_outline_units.get()
+    }
+
+    #[cfg(feature = "text")]
+    pub(crate) fn remaining_glyph_outline_units(&self) -> Option<usize> {
+        self.limits
+            .max_glyph_outline_units
+            .map(|max| max.saturating_sub(self.glyph_outline_units.get()))
+    }
+
+    #[cfg(feature = "text")]
+    pub(crate) fn charge_glyph_outline(&self, additional: usize) -> bool {
+        Self::charge(
+            &self.glyph_outline_units,
+            self.limits.max_glyph_outline_units,
+            additional,
+        )
+    }
+
+    fn charge(used: &Cell<usize>, max: Option<usize>, additional: usize) -> bool {
+        let Some(max) = max else {
+            return true;
+        };
+        let Some(next) = used
+            .get()
+            .checked_add(additional)
+            .filter(|&next| next <= max)
+        else {
+            return false;
+        };
+        used.set(next);
+        true
+    }
+}
+
 impl crate::Tree {
     /// Parses `Tree` from an SVG data.
     ///
     /// Can contain an SVG string or a gzip compressed data.
     pub fn from_data(data: &[u8], opt: &Options) -> Result<Self, Error> {
-        let decoded = decode_svg_data(data, opt.max_svgz_bytes)?;
+        Self::from_data_with_limits(data, opt, &ParseLimits::default())
+    }
+
+    /// Parses SVG or SVGZ with explicit conversion limits.
+    pub fn from_data_with_limits(
+        data: &[u8],
+        opt: &Options,
+        limits: &ParseLimits,
+    ) -> Result<Self, Error> {
+        let decoded = decode_svg_data(data, limits.max_svgz_bytes)?;
         let text = std::str::from_utf8(&decoded).map_err(|_| Error::NotAnUtf8Str)?;
-        Self::from_str(text, opt)
+        Self::from_str_with_limits(text, opt, limits)
     }
 
     /// Similar to the `from_data` method, except that it ignores all `image` elements linking to
@@ -133,16 +219,19 @@ impl crate::Tree {
     pub(crate) fn from_str_with_budget(
         text: &str,
         opt: &Options,
-        embedded_image_bytes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        budget: Rc<ParseBudget>,
         #[cfg(feature = "text")] builtin_data_only_images: bool,
     ) -> Result<Self, Error> {
+        if !budget.should_continue() {
+            return Err(Error::ElementsLimitReached);
+        }
         let doc = parse_document(text, opt)?;
         let mut cache = converter::Cache::new(
             &doc,
+            budget,
             #[cfg(feature = "text")]
             opt.fontdb.clone(),
         );
-        cache.embedded_image_bytes = embedded_image_bytes;
         #[cfg(feature = "text")]
         {
             cache.builtin_data_only_images = builtin_data_only_images;
@@ -198,17 +287,28 @@ impl crate::Tree {
                     .map(|select| Box::new(select) as crate::FontInstanceFallbackFn<'_>),
             },
             max_depth: opt.max_depth.saturating_sub(1),
-            max_svgz_bytes: opt.max_svgz_bytes,
-            max_embedded_image_bytes: opt.max_embedded_image_bytes,
-            max_total_embedded_image_bytes: opt.max_total_embedded_image_bytes,
-            ..Options::default()
+            style_sheet: None,
         }
     }
 
     /// Parses `Tree` from an SVG string.
     pub fn from_str(text: &str, opt: &Options) -> Result<Self, Error> {
-        let doc = parse_document(text, opt)?;
-        self::converter::convert_doc(&doc, opt)
+        Self::from_str_with_limits(text, opt, &ParseLimits::default())
+    }
+
+    /// Parses SVG text with explicit conversion limits.
+    pub fn from_str_with_limits(
+        text: &str,
+        opt: &Options,
+        limits: &ParseLimits,
+    ) -> Result<Self, Error> {
+        Self::from_str_with_budget(
+            text,
+            opt,
+            ParseBudget::new(limits),
+            #[cfg(feature = "text")]
+            false,
+        )
     }
 
     /// Parses an SVG once and configures fonts at the first nonempty text span selected
@@ -226,19 +326,32 @@ impl crate::Tree {
         images: ImageHrefPolicy,
         configure: impl FnOnce(&mut Options<'static>) -> bool,
     ) -> Result<Option<Self>, Error> {
+        Self::try_from_str_with_text_fonts_and_limits(
+            text,
+            opt,
+            images,
+            &ParseLimits::default(),
+            configure,
+        )
+    }
+
+    /// Configures fonts on demand and applies explicit limits across conversion and built-in images.
+    #[cfg(feature = "text")]
+    pub fn try_from_str_with_text_fonts_and_limits(
+        text: &str,
+        opt: &Options,
+        images: ImageHrefPolicy,
+        limits: &ParseLimits,
+        configure: impl FnOnce(&mut Options<'static>) -> bool,
+    ) -> Result<Option<Self>, Error> {
         let configure = std::cell::Cell::new(Some(configure));
         let initialize = || {
             let mut options = Options::default();
             configure.take()?(&mut options).then_some(options)
         };
         let session = converter::TextFontSession::new(&initialize);
-        let tree = Self::from_str_with_session(
-            text,
-            opt,
-            &session,
-            images,
-            std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-        )?;
+        let tree =
+            Self::from_str_with_session(text, opt, &session, images, ParseBudget::new(limits))?;
         Ok((!session.declined()).then_some(tree))
     }
 
@@ -248,12 +361,14 @@ impl crate::Tree {
         opt: &Options,
         session: &converter::TextFontSession,
         images: ImageHrefPolicy,
-        embedded_image_bytes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        budget: Rc<ParseBudget>,
     ) -> Result<Self, Error> {
+        if !budget.should_continue() {
+            return Err(Error::ElementsLimitReached);
+        }
         let doc = parse_document(text, opt)?;
-        let mut cache = converter::Cache::new(&doc, opt.fontdb.clone());
+        let mut cache = converter::Cache::new(&doc, budget, opt.fontdb.clone());
         cache.text_font_session = Some((session, images));
-        cache.embedded_image_bytes = embedded_image_bytes;
         converter::convert_doc_with_cache(&mut cache, opt)
     }
 
@@ -270,7 +385,7 @@ impl crate::Tree {
     ) -> Result<Option<(Self, Option<f32>)>, Error> {
         let source = source();
         let doc = parse_document(&source, opt)?;
-        let mut cache = converter::Cache::new(&doc, opt.fontdb.clone());
+        let mut cache = converter::Cache::new(&doc, Rc::default(), opt.fontdb.clone());
         cache.text_anchor_probe = Some(converter::TextAnchorProbe {
             id: id.into(),
             supported: true,

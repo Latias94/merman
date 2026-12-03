@@ -830,13 +830,14 @@ explicitly instead of treating the default SVG as export-safe input.
 Use `{"svg":{"outlines":true}}` on the `svg` operation to embed an SVG as an image without
 requiring fonts in the viewer. Outlined text is no longer selectable. Layout and outlining
 share the engine's native font context. Supply font bytes through the native font constructor
-service, or use a build with system font discovery and at least one installed font. Omit
+service, or use an artifact that permits system font discovery and has access to an installed font. Omit
 `environment.text_measurement` and any host text measurer for this operation.
 
 If you specify `svg.pipeline`, select `resvg-safe`. Other pipelines and operations return
 `invalid_argument` when outlining is enabled. SVG-capable artifacts that omit `outlined-svg`,
 including lightweight WASM builds, return `missing_capability` with ID `outlined-svg`.
-The operation remains `svg` and returns SVG viewport and render metadata as usual.
+The operation remains `svg` and returns SVG viewport and render metadata as usual. Outlined SVG
+accepts the same `resources.limits` overrides for embedded image bytes and pixels as PNG and PDF.
 
 General bindings reject `svg.scoped_css`, `svg.scopedCss`, `svg.css_override_policy`, and
 `svg.cssOverridePolicy`. CSS acceptance and changes to existing cascade priority are host trust

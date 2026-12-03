@@ -941,14 +941,12 @@ function validateKnownArtifactIdentity({
   outputIds,
   systemAdapterIds,
 }) {
-  const expected = nodeWireContract(localLayout).artifact;
-  // Custom native builds can opt in to outlines without changing the SVG operation contract.
-  const expectedCapabilities = candidate !== "node-wasm" && capabilityIds.includes("outlined-svg")
-    ? [...expected.capability_ids, "outlined-svg"].sort()
-    : expected.capability_ids;
+  const expected = nodeWireContract(
+    localLayout, candidate === "node-wasm" ? "wasm" : "napi", capabilityIds,
+  ).artifact;
   validateKnownIds(
     capabilityIds,
-    expectedCapabilities,
+    expected.capability_ids,
     (id) => CAPABILITY_SPEC_BY_ID.has(id),
     "capabilities",
   );

@@ -231,14 +231,28 @@ impl BindingEngine {
 
     #[cfg(feature = "svg")]
     fn render_engine(&self) -> &crate::render::CachedRenderEngine {
-        self.render
-            .get_or_init(|| self.render_config.clone().materialize(&self.services))
+        self.render.get_or_init(|| {
+            self.render_config
+                .clone()
+                .materialize(&self.services, &self.artifact_contract)
+        })
     }
 
     #[cfg(feature = "ascii")]
     fn ascii_engine(&self) -> &crate::ascii::CachedAsciiEngine {
         self.ascii
             .get_or_init(|| self.ascii_config.clone().materialize())
+    }
+
+    fn base_svg_outlines(&self) -> bool {
+        #[cfg(feature = "svg")]
+        {
+            self.render_config.outlines()
+        }
+        #[cfg(not(feature = "svg"))]
+        {
+            false
+        }
     }
 
     pub(crate) fn prepare_request_overlay(
@@ -250,6 +264,7 @@ impl BindingEngine {
             options,
             operation.resource_scope(),
             &self.artifact_contract,
+            operation.key() == crate::OperationKey::Svg && self.base_svg_outlines(),
         )?;
         #[cfg(feature = "svg")]
         let mut overlay = overlay;
@@ -407,7 +422,9 @@ impl BindingEngine {
                     control
                         .checkpoint_at(OperationPhase::Layout)
                         .map_err(BindingError::cancelled)?;
-                    let render = configs.render.materialize(&self.services);
+                    let render = configs
+                        .render
+                        .materialize(&self.services, &self.artifact_contract);
                     let output = match operation.key() {
                         crate::OperationKey::Svg => render.render_svg_output(
                             source,

@@ -68,8 +68,46 @@ impl Tree {
     where
         F: FnMut() -> Result<(), E>,
     {
-        convert(self, opt, root_prefix_xml, max_bytes, &mut on_progress)
+        self.try_to_string_with_root(
+            opt,
+            &SvgRootOptions::default(),
+            root_prefix_xml,
+            max_bytes,
+            &mut on_progress,
+        )
     }
+
+    /// Writes SVG with additional root attributes, optional root child markup and a byte ceiling.
+    pub fn try_to_string_with_root<E, F>(
+        &self,
+        opt: &WriteOptions,
+        root: &SvgRootOptions,
+        root_prefix_xml: &str,
+        max_bytes: Option<u64>,
+        mut on_progress: F,
+    ) -> Result<String, WriteError<E>>
+    where
+        F: FnMut() -> Result<(), E>,
+    {
+        convert(
+            self,
+            opt,
+            root,
+            root_prefix_xml,
+            max_bytes,
+            &mut on_progress,
+        )
+    }
+}
+
+/// Optional attributes on the outermost SVG element.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct SvgRootOptions {
+    /// Optional `id` attribute on the root element.
+    pub id: Option<String>,
+    /// Write the viewport dimensions as a zero-origin `viewBox`.
+    pub write_view_box: bool,
 }
 
 /// Checks that type has a default value.
@@ -88,9 +126,6 @@ impl<T: Default + PartialEq + Copy> IsDefault for T {
 /// XML writing options.
 #[derive(Clone, Debug)]
 pub struct WriteOptions {
-    /// Optional `id` attribute written on the root `<svg>` element.
-    pub root_id: Option<String>,
-
     /// Used to add a custom prefix to each element ID during writing.
     pub id_prefix: Option<String>,
 
@@ -98,9 +133,6 @@ pub struct WriteOptions {
     ///
     /// Default: false
     pub preserve_text: bool,
-
-    /// Write the viewport dimensions as a zero-origin root `viewBox`.
-    pub write_view_box: bool,
 
     /// Set the coordinates numeric precision.
     ///
@@ -188,10 +220,8 @@ pub struct WriteOptions {
 impl Default for WriteOptions {
     fn default() -> Self {
         Self {
-            root_id: None,
             id_prefix: Default::default(),
             preserve_text: false,
-            write_view_box: false,
             coordinates_precision: 8,
             transforms_precision: 8,
             use_single_quote: false,
@@ -656,10 +686,15 @@ impl<'a, E> BoundedXmlWriter<'a, E> {
             ImageKind::GIF(data) => ("gif", data.as_slice()),
             ImageKind::WEBP(data) => ("webp", data.as_slice()),
             ImageKind::SVG(tree) => {
-                let mut nested_opt = opt.clone();
-                nested_opt.root_id = None;
                 let nested_max = self.remaining_bytes().map(|rem| (rem / 4) * 3 + 3);
-                svg_string = match convert(tree, &nested_opt, "", nested_max, self.on_progress) {
+                svg_string = match convert(
+                    tree,
+                    opt,
+                    &SvgRootOptions::default(),
+                    "",
+                    nested_max,
+                    self.on_progress,
+                ) {
                     Err(WriteError::OutputLimitExceeded { actual, .. }) => {
                         let max = self.max_bytes.unwrap_or(actual);
                         let actual = (self.buf.len() as u64)
@@ -824,6 +859,7 @@ impl<E> Write for BoundedIoSink<'_, '_, E> {
 fn convert<E>(
     tree: &Tree,
     opt: &WriteOptions,
+    root: &SvgRootOptions,
     root_prefix_xml: &str,
     max_bytes: Option<u64>,
     on_progress: &mut dyn FnMut() -> Result<(), E>,
@@ -831,12 +867,12 @@ fn convert<E>(
     let mut xml = BoundedXmlWriter::new(opt, max_bytes, on_progress);
 
     xml.start_svg_element(EId::Svg)?;
-    if let Some(root_id) = opt.root_id.as_deref().filter(|id| !id.is_empty()) {
+    if let Some(root_id) = root.id.as_deref().filter(|id| !id.is_empty()) {
         xml.write_attribute_str("id", root_id)?;
     }
     xml.write_svg_attribute(AId::Width, &tree.size.width())?;
     xml.write_svg_attribute(AId::Height, &tree.size.height())?;
-    if opt.write_view_box {
+    if root.write_view_box {
         xml.write_attribute_fmt(
             AId::ViewBox.to_str(),
             format_args!("0 0 {} {}", tree.size.width(), tree.size.height()),
@@ -2298,12 +2334,21 @@ mod tests {
             </g>
         </svg>"#;
         let tree = Tree::from_str(input, &Options::default()).unwrap();
-        let output = tree.to_string(&WriteOptions {
-            root_id: Some("root&<id>".to_owned()),
-            write_view_box: true,
-            indent: Indent::None,
-            ..Default::default()
-        });
+        let output = tree
+            .try_to_string_with_root(
+                &WriteOptions {
+                    indent: Indent::None,
+                    ..Default::default()
+                },
+                &SvgRootOptions {
+                    id: Some("root&<id>".to_owned()),
+                    write_view_box: true,
+                },
+                "",
+                None,
+                || Ok::<(), std::convert::Infallible>(()),
+            )
+            .unwrap();
         let doc = roxmltree::Document::parse(&output).expect("serialized SVG must be valid XML");
         assert_eq!(doc.root_element().attribute("id"), Some("root&<id>"));
         assert!(
@@ -2342,7 +2387,6 @@ mod tests {
         </svg>"#;
         let tree = Tree::from_str(input, &Options::default()).unwrap();
         let output = tree.to_string(&WriteOptions {
-            write_view_box: true,
             transforms_precision: 4,
             indent: Indent::None,
             ..Default::default()

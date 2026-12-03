@@ -163,7 +163,7 @@ pub(crate) fn convert(
         &mut text,
         cache.text_font_options.unwrap_or(state.opt),
         state.opt,
-        &cache.embedded_image_bytes,
+        &cache.budget,
         &mut cache.limit_exceeded,
         &mut cache.fonts,
         probe_end_anchor,

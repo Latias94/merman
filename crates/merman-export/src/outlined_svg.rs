@@ -12,7 +12,7 @@ use crate::operation::{
     MAX_ENCODED_OUTPUT_BYTES_RESOURCE_LIMIT_ID, check_encoded_output_len, export_checkpoint,
     run_recursive_svg_backend,
 };
-use crate::viewport::{parse_root_svg_metadata, svg_usvg_options};
+use crate::viewport::{parse_root_svg_metadata, svg_usvg_limits, svg_usvg_options};
 use crate::{
     EmbeddedImageLimit, EmbeddedImagePlan, ExportError, ExportFontPlan, ExportRgbaColor,
     ParsedExportSvg, Result, SvgConversionLimits, SvgConversionPlan, SvgExportFonts,
@@ -69,6 +69,7 @@ pub struct OutlinedSvgExportReport {
 pub struct PreparedOutlinedSvg {
     tree: usvg::Tree,
     write_options: usvg::WriteOptions,
+    root_options: usvg::SvgRootOptions,
     matte: Option<ExportRgbaColor>,
     title: Option<String>,
     desc: Option<String>,
@@ -80,9 +81,9 @@ pub struct PreparedOutlinedSvg {
 }
 
 impl PreparedOutlinedSvg {
-    /// Rejects an encoded SVG exceeding the given byte ceiling after serialization.
+    /// Tightens the byte ceiling used during serialization.
     pub fn with_encoded_output_limit(mut self, max_bytes: Option<u64>) -> Self {
-        self.encoded_output_limit = max_bytes;
+        self.encoded_output_limit = self.encoded_output_limit.into_iter().chain(max_bytes).min();
         self
     }
 
@@ -131,8 +132,9 @@ impl PreparedOutlinedSvg {
 
             let svg = self
                 .tree
-                .try_to_string_with_root_prefix(
+                .try_to_string_with_root(
                     &self.write_options,
+                    &self.root_options,
                     &root_children,
                     self.encoded_output_limit,
                     || export_checkpoint(control),
@@ -165,12 +167,22 @@ pub fn prepare_outlined_svg_controlled(
     options: &OutlinedSvgOptions,
     control: OperationControl,
 ) -> Result<PreparedOutlinedSvg> {
+    prepare_outlined_svg_with_output_limit_controlled(svg, options, None, control)
+}
+
+/// Prepares outlined SVG with a byte ceiling available before glyph expansion starts.
+pub fn prepare_outlined_svg_with_output_limit_controlled(
+    svg: &ResvgCompatibleSvg,
+    options: &OutlinedSvgOptions,
+    max_bytes: Option<u64>,
+    control: OperationControl,
+) -> Result<PreparedOutlinedSvg> {
     let fonts = SvgExportFonts::from_options(
         svg,
         #[cfg(feature = "native-fonts")]
         options.font_context.as_ref(),
     );
-    prepare_with_fonts(svg, options, control, fonts)
+    prepare_with_fonts(svg, options, max_bytes, control, fonts)
 }
 
 /// Prepares a sealed SVG using a deferred font policy driven by actual text demand.
@@ -188,6 +200,7 @@ pub fn prepare_outlined_svg_with_font_loader_controlled(
     prepare_with_fonts(
         svg,
         options,
+        None,
         control,
         SvgExportFonts::Deferred(Box::new(load)),
     )
@@ -196,6 +209,7 @@ pub fn prepare_outlined_svg_with_font_loader_controlled(
 fn prepare_with_fonts(
     svg: &ResvgCompatibleSvg,
     options: &OutlinedSvgOptions,
+    max_bytes: Option<u64>,
     control: OperationControl,
     fonts: SvgExportFonts<'_>,
 ) -> Result<PreparedOutlinedSvg> {
@@ -218,6 +232,17 @@ fn prepare_with_fonts(
         )?;
         let source = svg.as_str();
         let metadata = parse_root_svg_metadata(source, backend_control)?;
+        // A serialized point consumes at least one byte. Also bound the in-memory work when the
+        // byte ceiling is disabled or much larger than the practical path expansion budget.
+        const MAX_GLYPH_OUTLINE_UNITS: u64 = 2_000_000;
+        let mut limits = svg_usvg_limits(options.embedded_image_limit);
+        limits.max_glyph_outline_units = Some(max_bytes.map_or(MAX_GLYPH_OUTLINE_UNITS, |max| {
+            max.min(MAX_GLYPH_OUTLINE_UNITS)
+        }) as usize);
+        let progress = backend_control.clone();
+        limits.should_continue = Some(std::sync::Arc::new(move || {
+            export_checkpoint(&progress).is_ok()
+        }));
         let ParsedExportSvg {
             tree,
             conversion_plan,
@@ -226,7 +251,8 @@ fn prepare_with_fonts(
             font_context,
         } = parse_svg_tree(
             source,
-            svg_usvg_options(&metadata, options.embedded_image_limit),
+            svg_usvg_options(&metadata),
+            &limits,
             fonts,
             options.conversion_limits,
             backend_control,
@@ -238,17 +264,19 @@ fn prepare_with_fonts(
             backend_control,
         )?;
         let (title, desc) = extract_svg_root_metadata(source);
+        let mut root_options = usvg::SvgRootOptions::default();
+        root_options.id = metadata.root_id;
+        root_options.write_view_box = true;
         Ok(PreparedOutlinedSvg {
             tree,
             write_options: usvg::WriteOptions {
-                root_id: metadata.root_id,
                 preserve_text: false,
-                write_view_box: true,
                 coordinates_precision: options.coordinates_precision,
                 transforms_precision: options.transforms_precision,
                 indent: usvg::Indent::None,
                 ..Default::default()
             },
+            root_options,
             matte,
             title,
             desc,
@@ -259,7 +287,7 @@ fn prepare_with_fonts(
                 fallback_css_residual: svg.finalization_report().fallback_css_residual(),
             },
             control: control.clone(),
-            encoded_output_limit: None,
+            encoded_output_limit: max_bytes,
             #[cfg(feature = "native-fonts")]
             font_context,
         })

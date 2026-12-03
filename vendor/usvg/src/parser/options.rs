@@ -118,7 +118,12 @@ pub struct Options<'a> {
     /// The maximum nesting allowed while parsing. If this limit is exceeded,
     /// the parser will return an error.
     pub max_depth: u32,
+}
 
+/// Additional resource controls for SVG parsing, shared by built-in nested images and glyphs.
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct ParseLimits {
     /// Maximum uncompressed bytes accepted when decoding SVGZ or OpenType `SVG ` glyph payloads.
     ///
     /// Default: `DEFAULT_MAX_SVGZ_BYTES` (16 MiB)
@@ -136,6 +141,37 @@ pub struct Options<'a> {
     ///
     /// Default: `Some(DEFAULT_MAX_TOTAL_EMBEDDED_IMAGE_BYTES)` (32 MiB)
     pub max_total_embedded_image_bytes: Option<usize>,
+    /// Maximum cumulative points and close commands expanded from font glyphs.
+    pub max_glyph_outline_units: Option<usize>,
+
+    /// Returns `false` to abort conversion at a checkpoint.
+    pub should_continue: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
+impl std::fmt::Debug for ParseLimits {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ParseLimits")
+            .field("max_svgz_bytes", &self.max_svgz_bytes)
+            .field("max_embedded_image_bytes", &self.max_embedded_image_bytes)
+            .field(
+                "max_total_embedded_image_bytes",
+                &self.max_total_embedded_image_bytes,
+            )
+            .field("max_glyph_outline_units", &self.max_glyph_outline_units)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for ParseLimits {
+    fn default() -> Self {
+        Self {
+            max_svgz_bytes: DEFAULT_MAX_SVGZ_BYTES,
+            max_embedded_image_bytes: Some(DEFAULT_MAX_EMBEDDED_IMAGE_BYTES),
+            max_total_embedded_image_bytes: Some(DEFAULT_MAX_TOTAL_EMBEDDED_IMAGE_BYTES),
+            max_glyph_outline_units: None,
+            should_continue: None,
+        }
+    }
 }
 
 #[cfg(feature = "text")]
@@ -186,9 +222,6 @@ impl Default for Options<'_> {
             fontdb: Arc::new(fontdb::Database::new()),
             style_sheet: None,
             max_depth: DEFAULT_MAX_DEPTH,
-            max_svgz_bytes: DEFAULT_MAX_SVGZ_BYTES,
-            max_embedded_image_bytes: Some(DEFAULT_MAX_EMBEDDED_IMAGE_BYTES),
-            max_total_embedded_image_bytes: Some(DEFAULT_MAX_TOTAL_EMBEDDED_IMAGE_BYTES),
         }
     }
 }

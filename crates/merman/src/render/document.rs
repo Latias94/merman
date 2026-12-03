@@ -208,13 +208,7 @@ impl PreparedOutlinedSvgExport<'_> {
     /// Rejects SVG bytes over the given length during serialization, never exceeding the
     /// document's `MaxSvgBytes` limit when configured.
     pub fn with_encoded_output_limit(mut self, max_bytes: Option<u64>) -> Self {
-        let effective = match (self.document.max_svg_bytes, max_bytes) {
-            (Some(doc_limit), Some(explicit)) => Some(doc_limit.min(explicit)),
-            (Some(doc_limit), None) => Some(doc_limit),
-            (None, Some(explicit)) => Some(explicit),
-            (None, None) => None,
-        };
-        self.export = self.export.with_encoded_output_limit(effective);
+        self.export = self.export.with_encoded_output_limit(max_bytes);
         self
     }
 
@@ -488,6 +482,17 @@ impl RenderedDocument {
         options: &merman_export::OutlinedSvgOptions,
         control: OperationControl,
     ) -> Result<PreparedOutlinedSvgExport<'_>, RenderError> {
+        self.prepare_outlined_svg_export_with_output_limit(options, None, control)
+    }
+
+    /// Prepares outlined SVG with an additional ceiling for glyph expansion and serialized bytes.
+    #[cfg(feature = "outlined-svg")]
+    pub fn prepare_outlined_svg_export_with_output_limit(
+        &self,
+        options: &merman_export::OutlinedSvgOptions,
+        max_bytes: Option<u64>,
+        control: OperationControl,
+    ) -> Result<PreparedOutlinedSvgExport<'_>, RenderError> {
         let mut options = options.clone();
         #[cfg(feature = "native-fonts")]
         {
@@ -497,10 +502,14 @@ impl RenderedDocument {
         if options.matte.is_none() {
             options.matte = self.theme_matte.map(|color| color.to_string());
         }
-        let export =
-            merman_export::prepare_outlined_svg_controlled(self.sealed_svg(), &options, control)
-                .map_err(map_export_error)?
-                .with_encoded_output_limit(self.max_svg_bytes);
+        let max_bytes = self.max_svg_bytes.into_iter().chain(max_bytes).min();
+        let export = merman_export::prepare_outlined_svg_with_output_limit_controlled(
+            self.sealed_svg(),
+            &options,
+            max_bytes,
+            control,
+        )
+        .map_err(map_export_error)?;
         Ok(PreparedOutlinedSvgExport {
             document: self,
             export,

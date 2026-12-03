@@ -33,16 +33,23 @@ pub(crate) use options_wire::BindingOptions;
 pub(crate) use options_wire::PdfPageOptionsJson;
 #[cfg(feature = "analysis")]
 use options_wire::ResourceOptionsJson;
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+pub(crate) use resources::BindingExportResourceOptions;
 #[cfg(feature = "ascii")]
 pub(crate) use resources::binding_ascii_resource_policy;
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
+pub(crate) use resources::binding_export_resource_options;
 #[cfg(feature = "svg")]
 pub(crate) use resources::binding_resource_policy;
 #[cfg(feature = "analysis")]
 use resources::effective_resource_limits;
 #[cfg(feature = "svg")]
 pub(crate) use resources::enforce_compact_options_budget;
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
-pub(crate) use resources::{BindingExportResourceOptions, binding_export_resource_options};
 #[cfg(feature = "analysis")]
 pub use resources::{
     analysis_options_with_resource_ceiling, analysis_options_with_resource_ceiling_and_profile,

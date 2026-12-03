@@ -13,7 +13,7 @@ use crate::operation::{
 };
 use crate::viewport::{
     RasterFitBox, RasterGeometry, RasterSizeLimit, parse_root_svg_metadata,
-    raster_geometry_for_svg, raster_plan_for_geometry, svg_usvg_options,
+    raster_geometry_for_svg, raster_plan_for_geometry, svg_usvg_limits, svg_usvg_options,
 };
 use crate::{
     EmbeddedImageLimit, EmbeddedImagePlan, ExportError, ExportFontPlan, ExportRgbaColor,
@@ -508,7 +508,8 @@ fn prepare_raster_on_backend_stack(
         font_context,
     } = parse_svg_tree(
         svg.as_str(),
-        svg_usvg_options(&root_metadata, options.embedded_image_limit),
+        svg_usvg_options(&root_metadata),
+        &svg_usvg_limits(options.embedded_image_limit),
         fonts,
         options.conversion_limits,
         control,

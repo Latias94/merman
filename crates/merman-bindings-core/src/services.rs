@@ -968,3 +968,52 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(
+    feature = "outlined-svg",
+    feature = "system-fonts",
+    not(target_family = "wasm")
+))]
+pub(crate) fn outlined_svg_system_fonts(
+    control: &crate::OperationControl,
+) -> Result<NativeFontContext, NativeFontError> {
+    use crate::OperationPhase;
+    use std::sync::{Mutex, OnceLock, TryLockError};
+
+    #[cfg(test)]
+    OUTLINED_FONT_CATALOG_REQUESTS.with(|count| count.set(count.get() + 1));
+    static CATALOG: OnceLock<NativeFontContext> = OnceLock::new();
+    static DISCOVERY: Mutex<()> = Mutex::new(());
+    loop {
+        control.terminal_checkpoint_at(OperationPhase::Admission)?;
+        if let Some(context) = CATALOG.get() {
+            return Ok(context.for_operation(control));
+        }
+        let _guard = match DISCOVERY.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                continue;
+            }
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+        };
+        if let Some(context) = CATALOG.get() {
+            return Ok(context.for_operation(control));
+        }
+        let context = merman::svg::export::NativeFontOptions::default()
+            .with_system_fonts(true)
+            .load(control)?;
+        let _ = CATALOG.set(context.for_operation(&crate::OperationControl::new()));
+        return Ok(context);
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "outlined-svg",
+    feature = "system-fonts",
+    not(target_family = "wasm")
+))]
+thread_local! {
+    pub(crate) static OUTLINED_FONT_CATALOG_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}

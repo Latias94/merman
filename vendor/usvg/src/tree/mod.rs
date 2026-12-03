@@ -1658,6 +1658,21 @@ pub enum ImageKind {
 }
 
 impl ImageKind {
+    /// Returns the intrinsic integer dimensions in a PNG's IHDR, if present and valid.
+    pub fn png_dimensions(&self) -> Option<(u32, u32)> {
+        let Self::PNG(data) = self else {
+            return None;
+        };
+        let (header, _) = data.split_first_chunk::<33>()?;
+        if &header[..16] != b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR" {
+            return None;
+        }
+        let width = u32::from_be_bytes(header[16..20].try_into().ok()?);
+        let height = u32::from_be_bytes(header[20..24].try_into().ok()?);
+        (width != 0 && height != 0 && width <= i32::MAX as u32 && height <= i32::MAX as u32)
+            .then_some((width, height))
+    }
+
     pub(crate) fn actual_size(&self) -> Option<Size> {
         match self {
             ImageKind::JPEG(data)

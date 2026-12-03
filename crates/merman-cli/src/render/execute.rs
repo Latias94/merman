@@ -282,10 +282,17 @@ fn execute_graphical_with_pipeline(
                     PreparedGraphicalOutput::OutlinedSvg { options },
                     merman::RenderOutput::Document(Some(document)),
                 ) => {
-                    permit.reserve_phase(prepared.admission.outlined_svg_weight(), control)?;
-                    let export = document
-                        .prepare_outlined_svg_export(options, control.clone())?
-                        .with_encoded_output_limit(prepared.admission.encoded_output_limit());
+                    permit.reserve_phase(
+                        prepared
+                            .admission
+                            .outlined_svg_weight(document.svg().len())?,
+                        control,
+                    )?;
+                    let export = document.prepare_outlined_svg_export_with_output_limit(
+                        options,
+                        prepared.admission.encoded_output_limit(),
+                        control.clone(),
+                    )?;
                     let report = export.export_report();
                     report_fallback_css_residual(
                         prepared.quiet,

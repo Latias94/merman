@@ -133,7 +133,7 @@ impl BindingOperationKind {
                 BindingResourceScope::ThemeAuthoring
             }
             OperationKey::SemanticJson => BindingResourceScope::Model,
-            OperationKey::SvgPlanJson => BindingResourceScope::Svg,
+            OperationKey::SvgPlanJson => BindingResourceScope::SvgPlan,
             OperationKey::Ascii => BindingResourceScope::Ascii,
             OperationKey::LayoutJson => BindingResourceScope::Layout,
             OperationKey::EdgeGeometryJson => BindingResourceScope::EdgeGeometry,
@@ -1213,12 +1213,13 @@ impl ValidatedArtifactContract {
         };
         let (operation, control) = resolve_one_shot_request(&request)?;
         let PreparedEngineExecution {
-            engine, control, ..
+            engine,
+            control,
+            admitted,
         } = self.prepare_engine_execution(operation, options_json, services, control)?;
-        execute_controlled_output(&control, || {
-            engine.render_svg_output(source, control.clone(), false)
-        })
-        .map(BindingOperationOutput::into_data)
+        engine
+            .execute_admitted_output(admitted, source, None, control, false)
+            .map(BindingOperationOutput::into_data)
     }
 
     /// Executes only diagram analysis JSON, without the general operation dispatcher.

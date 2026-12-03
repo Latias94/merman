@@ -26,6 +26,7 @@ import {
   MermanUnsupportedTargetError,
   NODE_TRANSPORT_LIMITS,
   NODE_WIRE_CONTRACT,
+  validateTransportIdentityJson,
 } from "../src/errors.mjs";
 import { CAPABILITY_DESCRIPTOR_DIGEST } from "../src/generated/capability-surface.mjs";
 import { nodePackageLocalLayout, nodeWireContract } from "../src/transport-contract.mjs";
@@ -56,6 +57,28 @@ const muslReport = {
   header: {},
   sharedObjects: ["/lib/ld-musl-x86_64.so.1"],
 };
+
+test("native handshake accepts outlined SVG while the WASM handshake rejects it", async () => {
+  const wire = structuredClone(NODE_WIRE_CONTRACT);
+  wire.artifact.capability_ids.push("outlined-svg");
+  wire.artifact.capability_ids.sort();
+  const binding = {
+    transportIdentityJson: () => transportIdentityJson("napi", { wire_contract: wire }),
+    NativeEngine: class {
+      execute() {}
+      executeSync() {}
+      metadataJson() { return "{}"; }
+      runtimeCatalogJson() { return JSON.stringify({ package_version: nodeLoaderPackageVersion() }); }
+      dispose() {}
+    },
+  };
+  const transport = await wrapNativeBinding(binding, "{}");
+  await transport.dispose();
+  assert.throws(() => validateTransportIdentityJson(
+    transportIdentityJson("wasm", { wire_contract: wire }),
+    { expectedTransport: "wasm", expectedPackageVersion: nodeLoaderPackageVersion() },
+  ), MermanInvalidTransportError);
+});
 
 test("native loader admits only the matching private layout identity", async () => {
   for (const localLayout of ["grid", "layered"]) {

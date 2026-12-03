@@ -357,7 +357,7 @@ pub(crate) fn convert(
     text: &mut Text,
     options: &crate::Options,
     resource_options: &crate::Options,
-    embedded_image_bytes: &Arc<std::sync::atomic::AtomicUsize>,
+    budget: &std::rc::Rc<crate::parser::ParseBudget>,
     limit_exceeded: &mut bool,
     fonts: &mut cache::FontCache,
     probe_end_anchor: bool,
@@ -374,7 +374,7 @@ pub(crate) fn convert(
         text.abs_transform,
         &text.layouted,
         resource_options,
-        embedded_image_bytes,
+        budget,
         limit_exceeded,
         fonts,
     )?;
@@ -391,7 +391,7 @@ pub(crate) fn convert(
             text.abs_transform,
             &end.spans,
             resource_options,
-            embedded_image_bytes,
+            budget,
             limit_exceeded,
             fonts,
         )?;

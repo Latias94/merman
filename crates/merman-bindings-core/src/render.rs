@@ -153,6 +153,10 @@ impl CachedRenderEngine {
 }
 
 impl RenderOperationConfig {
+    pub(crate) fn outlines(&self) -> bool {
+        self.plan.outlines()
+    }
+
     pub(crate) fn validate_svg_outlines(
         &self,
         operation: crate::OperationKey,
@@ -191,11 +195,15 @@ impl RenderOperationConfig {
         })
     }
 
-    pub(crate) fn materialize(self, services: &crate::BindingEngineServices) -> CachedRenderEngine {
+    pub(crate) fn materialize(
+        self,
+        services: &crate::BindingEngineServices,
+        artifact: &crate::ValidatedArtifactContract,
+    ) -> CachedRenderEngine {
         #[cfg(test)]
         RENDER_ENGINE_MATERIALIZATIONS.with(|count| count.set(count.get() + 1));
         CachedRenderEngine {
-            plan: self.plan.materialize(services),
+            plan: self.plan.materialize(services, artifact),
         }
     }
 }
@@ -285,6 +293,130 @@ mod tests {
         let engine = crate::BindingEngine::new(OUTLINE_OPTIONS).unwrap();
         let error = engine.layout_json(OUTLINE_SOURCE).unwrap_err();
         assert_eq!(error.status(), BindingStatus::InvalidArgument);
+    }
+
+    #[cfg(feature = "outlined-svg")]
+    const SVG_ARTIFACT_WITHOUT_OUTLINES: crate::ValidatedArtifactContract =
+        crate::ArtifactContractSpec::new(
+            crate::TargetKey::Native,
+            crate::BindingTransportKey::Rust,
+        )
+        .with_operations(&[crate::OperationKey::Svg])
+        .materialize();
+
+    #[cfg(feature = "outlined-svg")]
+    #[test]
+    fn direct_svg_once_enforces_artifact_outline_capability() {
+        let error = SVG_ARTIFACT_WITHOUT_OUTLINES
+            .render_svg_once_data_with_services(
+                OUTLINE_SOURCE,
+                OUTLINE_OPTIONS,
+                crate::BindingEngineServices::new(),
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(error.capability_id(), Some("outlined-svg"));
+    }
+
+    #[cfg(all(
+        feature = "outlined-svg",
+        feature = "system-fonts",
+        feature = "diagram-flowchart",
+        not(target_family = "wasm")
+    ))]
+    #[test]
+    fn outline_system_fonts_require_artifact_permission_and_admitted_input() {
+        const EXPLICIT_ONLY: crate::ArtifactContractSpec = crate::ArtifactContractSpec::new(
+            crate::TargetKey::Native,
+            crate::BindingTransportKey::NativeC,
+        )
+        .with_operations(&[crate::OperationKey::Svg])
+        .with_supplemental_capabilities(&[crate::CapabilityKey::OutlinedSvg]);
+        let before = crate::services::OUTLINED_FONT_CATALOG_REQUESTS.with(std::cell::Cell::get);
+        let error = EXPLICIT_ONLY
+            .materialize()
+            .render_svg_once_data_with_services(
+                OUTLINE_SOURCE,
+                OUTLINE_OPTIONS,
+                crate::BindingEngineServices::new(),
+                None,
+            )
+            .unwrap_err();
+        assert!(error.message().contains("register font bytes"));
+        let artifact = EXPLICIT_ONLY
+            .with_outlined_svg_system_fonts(true)
+            .materialize();
+        for options in [
+            br#"{"svg":{"outlines":true},"resources":{"limits":{"max_source_bytes":1}}}"#
+                .as_slice(),
+            br#"{"svg":{"outlines":true},"resources":{"limits":{"max_model_items":1}}}"#.as_slice(),
+        ] {
+            let error = artifact
+                .render_svg_once_data_with_services(
+                    OUTLINE_SOURCE,
+                    options,
+                    crate::BindingEngineServices::new(),
+                    None,
+                )
+                .unwrap_err();
+            assert_eq!(
+                error.status(),
+                BindingStatus::ResourceLimitExceeded,
+                "{error:?}"
+            );
+        }
+        assert_eq!(
+            crate::services::OUTLINED_FONT_CATALOG_REQUESTS.with(std::cell::Cell::get),
+            before
+        );
+    }
+
+    #[cfg(all(feature = "outlined-svg", feature = "diagram-flowchart"))]
+    #[test]
+    fn outlined_svg_enforces_host_image_limits_in_one_shot_and_reusable_requests() {
+        const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        let source = format!("flowchart TD\nA@{{ img: \"{PNG}\", label: \"Figure\", h: 20 }}");
+        let services = crate::BindingEngineServices::from_strict_native_font_bytes(
+            vec![include_bytes!("../../merman-export/tests/fonts/Cousine-Regular.ttf").to_vec()],
+            Default::default(),
+            &merman::OperationControl::new(),
+        )
+        .unwrap();
+        let artifact = crate::artifact_contract::DEFAULT_ARTIFACT_SNAPSHOT;
+        let svg = artifact
+            .render_svg_once_data_with_services(
+                source.as_bytes(),
+                OUTLINE_OPTIONS,
+                services.clone(),
+                None,
+            )
+            .unwrap();
+        assert!(
+            std::str::from_utf8(&svg)
+                .unwrap()
+                .contains("data:image/png")
+        );
+        let engine = artifact
+            .create_engine_with_services(OUTLINE_OPTIONS, services.clone())
+            .unwrap();
+        let options = br#"{"resources":{"limits":{"max_embedded_image_bytes":1}}}"#;
+        let request = crate::BindingOperationRequest::new("svg", source.as_bytes())
+            .with_options_json(options);
+        let reusable_error = engine.execute(request).unwrap_err();
+        let one_shot_error = artifact.render_svg_once_data_with_services(
+            source.as_bytes(), br#"{"svg":{"outlines":true},"resources":{"limits":{"max_embedded_image_bytes":1}}}"#,
+            services, None,
+        ).unwrap_err();
+        for error in [reusable_error, one_shot_error] {
+            assert_eq!(
+                error.status(),
+                BindingStatus::ResourceLimitExceeded,
+                "{error:?}"
+            );
+            let details = error.resource_details().expect("structured image limit");
+            assert_eq!(details.limit_id, "max_embedded_image_bytes");
+            assert_eq!(details.max, 1);
+        }
     }
 
     #[cfg(all(feature = "outlined-svg", feature = "diagram-flowchart"))]

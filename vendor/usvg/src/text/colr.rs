@@ -1,7 +1,8 @@
 // Copyright 2024 the Resvg Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use crate::parser::OptionLog;
+use super::cache::BoundedOutlineSink;
+use crate::parser::{OptionLog, ParseBudget};
 use skrifa::DrawMemory;
 use skrifa::font::glyph::color::{Brush, ColorStop, CompositeMode, Extend, PaintSink};
 use skrifa::font::glyph::outline::{DrawOptions, PathSink};
@@ -137,6 +138,8 @@ pub(crate) struct GlyphPainter<'a> {
     /// The bounding box of every active clip, in the root coordinate space.
     /// `None` means the clip is empty (or its bounds are unknown).
     pub(crate) clip_stack: Vec<Option<tiny_skia_path::Rect>>,
+    pub(crate) budget: &'a ParseBudget,
+    pub(crate) limit_exceeded: bool,
 }
 
 impl<'a> GlyphPainter<'a> {
@@ -328,18 +331,23 @@ impl GlyphPainter<'_> {
     /// in the glyph's local coordinate space.
     fn outline_glyph(&mut self, glyph_id: GlyphId) -> Option<tiny_skia_path::Rect> {
         self.path_buf.clear();
+        if self.limit_exceeded {
+            return None;
+        }
 
         let mut bounds = None;
         let outlined = if let Some(outliner) = self.font.outline_glyphs().get(glyph_id) {
-            let mut builder = Builder::new(self.path_buf);
+            let mut builder = BoundedOutlineSink::new(Builder::new(self.path_buf), self.budget);
             let ok = outliner
                 .draw(&DrawOptions::default(), DrawMemory::Scratch, &mut builder)
                 .is_ok();
-            if ok {
-                builder.finish();
-                bounds = builder.bounds();
+            self.limit_exceeded =
+                builder.stopped || !self.budget.charge_glyph_outline(builder.units);
+            if ok && !self.limit_exceeded {
+                builder.sink.finish();
+                bounds = builder.sink.bounds();
             }
-            ok
+            ok && !self.limit_exceeded
         } else {
             false
         };
@@ -511,6 +519,10 @@ impl PaintSink for GlyphPainter<'_> {
             });
         }
         let Some(region) = region else { return };
+        if self.limit_exceeded || !self.budget.charge_glyph_outline(5) {
+            self.limit_exceeded = true;
+            return;
+        }
 
         self.path_buf.clear();
         write!(

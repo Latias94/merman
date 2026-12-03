@@ -164,7 +164,8 @@ pub use outlined_svg::prepare_outlined_svg_with_font_loader_controlled;
 #[cfg(feature = "outlined-svg")]
 pub use outlined_svg::{
     OutlinedSvgExportReport, OutlinedSvgOptions, PreparedOutlinedSvg,
-    prepare_outlined_svg_controlled, svg_to_outlined_svg,
+    prepare_outlined_svg_controlled, prepare_outlined_svg_with_output_limit_controlled,
+    svg_to_outlined_svg,
 };
 #[cfg(all(feature = "native-fonts", feature = "pdf"))]
 pub use pdf::prepare_pdf_with_font_loader_controlled;
@@ -721,6 +722,7 @@ struct ParsedExportSvg {
 fn parse_svg_tree(
     source: &str,
     mut options: usvg::Options<'static>,
+    limits: &usvg::ParseLimits,
     fonts: SvgExportFonts<'_>,
     conversion_limits: SvgConversionLimits,
     control: &OperationControl,
@@ -732,10 +734,11 @@ fn parse_svg_tree(
     }
     let mut fonts = Some(fonts);
     let mut configured = None;
-    let tree = usvg::Tree::try_from_str_with_text_fonts(
+    let tree = usvg::Tree::try_from_str_with_text_fonts_and_limits(
         source,
         &options,
         usvg::ImageHrefPolicy::DataOnly,
+        limits,
         |options| {
             configured = fonts
                 .take()

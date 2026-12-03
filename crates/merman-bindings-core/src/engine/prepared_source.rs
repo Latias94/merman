@@ -127,6 +127,7 @@ impl BindingPreparedSource {
             common::BindingRequestOptions::Raw(options),
             operation.resource_scope(),
             &self.artifact,
+            operation.key() == crate::OperationKey::Svg && self.defaults.outlines(),
         )?;
         overlay.validate_prepared_output()?;
         let config = match overlay {
@@ -148,12 +149,9 @@ impl BindingPreparedSource {
             }
         };
         config.validate_svg_outlines(operation.key(), &self.artifact)?;
-        let output = config.materialize(services).render_prepared_output(
-            &self.source,
-            operation.key(),
-            control.clone(),
-            metadata,
-        )?;
+        let output = config
+            .materialize(services, &self.artifact)
+            .render_prepared_output(&self.source, operation.key(), control.clone(), metadata)?;
         control
             .checkpoint_at(OperationPhase::Postprocess)
             .map_err(BindingError::cancelled)?;
