@@ -589,8 +589,18 @@ fn write_actor_label_lines<'a>(
     line_count: usize,
     label_class: &str,
     ctx: &ActorLabelContext<'_>,
-    mut declined_occurrence: Option<&merman_render_core::math::PreparedMathOccurrenceId>,
+    declined_occurrence: Option<&merman_render_core::math::PreparedMathOccurrenceId>,
 ) -> Result<()> {
+    // Attach the occurrence to the full label so fallback can update every line.
+    let grouped = declined_occurrence.is_some() && line_count > 1;
+    let line_declined = if grouped { None } else { declined_occurrence };
+    if grouped {
+        let _ = write!(
+            out,
+            "<g{}>",
+            super::math_label::DeclinedMathAttrs(declined_occurrence)
+        );
+    }
     for (i, raw) in raw_lines.into_iter().enumerate() {
         ctx.checkpoints.checkpoint_loop(i)?;
         let decoded = crate::preparation::prepare_sequence_text_line(raw);
@@ -602,13 +612,6 @@ fn write_actor_label_lines<'a>(
         let inline_style = ctx
             .typography
             .terminal_style("text-anchor: middle", legacy_style);
-        let line_declined = if declined_occurrence.is_some()
-            && (!decoded.trim().is_empty() || i + 1 == line_count)
-        {
-            declined_occurrence.take()
-        } else {
-            None
-        };
         let _ = write!(
             out,
             r#"<text x="{x}" y="{y}" dominant-baseline="central" alignment-baseline="central" class="actor {label_class}" style="{style}"{declined}><tspan x="{x}" dy="{dy}">{text}</tspan></text>"#,
@@ -620,6 +623,9 @@ fn write_actor_label_lines<'a>(
             text = super::escape_prepared_text(decoded.as_ref())
         );
         out.checkpoint()?;
+    }
+    if grouped {
+        out.push_str("</g>");
     }
     ctx.checkpoints.checkpoint()
 }

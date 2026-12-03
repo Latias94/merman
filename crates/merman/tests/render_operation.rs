@@ -1594,21 +1594,21 @@ fn native_math_fallback_reports_residual_and_retains_native_formulas() {
     use merman::svg::{NativeMathFallbackPolicy, SvgPipeline, ThemePortabilityRequirement};
 
     let source = "sequenceDiagram\nparticipant A\nparticipant B\nA->>B: valid $$x$$<br>literal $$\nB->>A: $$y^2$$\n";
-    let render = |requirement| {
+    let render = |requirement, policy| {
         let request = merman::SvgRequest {
             environment: merman::SvgEnvironment::deterministic()
                 .with_theme_portability_requirement(requirement),
-            pipeline: Some(
-                SvgPipeline::resvg_safe()
-                    .with_native_math_fallback(NativeMathFallbackPolicy::FallbackToSourceText),
-            ),
+            pipeline: Some(SvgPipeline::resvg_safe().with_native_math_fallback(policy)),
             ..Default::default()
         };
         Renderer::new().render(RenderRequest::svg(source, OperationControl::new(), request))
     };
 
-    let RenderOutput::Svg(Some(output)) = render(ThemePortabilityRequirement::BestEffort).unwrap()
-    else {
+    let RenderOutput::Svg(Some(output)) = render(
+        ThemePortabilityRequirement::BestEffort,
+        NativeMathFallbackPolicy::FallbackToSourceText,
+    )
+    .unwrap() else {
         panic!("expected standalone SVG");
     };
     let xml = roxmltree::Document::parse(output.svg()).unwrap();
@@ -1634,7 +1634,35 @@ fn native_math_fallback_reports_residual_and_retains_native_formulas() {
             .reasons()
             .contains(&merman::TargetAdmissionReason::NativeMathFallbackResidual)
     );
-    let error = render(ThemePortabilityRequirement::RequirePortable).unwrap_err();
+    assert_eq!(output.native_math_fallback_count(), 1);
+    let RenderOutput::Svg(Some(dropped)) = render(
+        ThemePortabilityRequirement::BestEffort,
+        NativeMathFallbackPolicy::Drop,
+    )
+    .unwrap() else {
+        panic!("expected standalone SVG with dropped math");
+    };
+    assert_eq!(dropped.native_math_fallback_count(), 1);
+    assert!(dropped.svg().contains("valid") && dropped.svg().contains("literal $$"));
+    assert!(!dropped.svg().contains("$$x$$") && !dropped.svg().contains("<foreignObject"));
+    assert_eq!(
+        dropped
+            .svg()
+            .matches(r#"class="merman-prepared-math-native""#)
+            .count(),
+        1
+    );
+    assert!(
+        dropped
+            .admission()
+            .reasons()
+            .contains(&merman::TargetAdmissionReason::NativeMathFallbackResidual)
+    );
+    let error = render(
+        ThemePortabilityRequirement::RequirePortable,
+        NativeMathFallbackPolicy::Drop,
+    )
+    .unwrap_err();
     assert!(matches!(error, RenderError::TargetAdmission(error)
         if error.receipt().reasons().contains(&merman::TargetAdmissionReason::NativeMathFallbackResidual)));
 }
@@ -1704,6 +1732,7 @@ fn standalone_validation_failed_svg_still_reports_native_math_fallback_residual(
     else {
         panic!("expected standalone SVG");
     };
+    assert_eq!(output.native_math_fallback_count(), 2);
     assert!(
         output
             .admission()

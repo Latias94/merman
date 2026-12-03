@@ -799,7 +799,11 @@ does not depend on them.
 | `svg.pipeline` | string | `parity` | `parity`, `static`, `readable`, or `resvg-safe`. |
 | `svg.root_background_color` | string | none | Host-owned root `<svg>` inline `background-color` replacement when top-level `background` is omitted. |
 | `svg.drop_native_duplicate_fallbacks` | boolean | `false` | Adds generic duplicate fallback cleanup after readable or `resvg-safe` fallback generation. `resvg-safe` already removes generated fallback groups for native SVG `<switch>` text fallbacks, and this option covers additional native/fallback duplicate surfaces. |
-| `svg.native_math_fallback` | string | `strict` | `strict` or `source-text`. Controls how native (`resvg-safe` and binary export) output handles math without a renderer-owned native projection: `strict` fails closed, while `source-text` substitutes readable text for unavailable occurrences while preserving native projection for available formulas. |
+| `svg.native_math_fallback` | string | `strict` | `strict`, `source-text`, or `drop`. Native output (`resvg-safe`, static inline SVG, and binary export) rejects unavailable math in `strict`, substitutes readable text in `source-text`, or removes unavailable formulas in `drop`. Both fallback policies retain the native projection of available formulas. |
+
+For SVG, PNG, JPEG, and PDF, operation metadata includes `native_math_fallback` when fallback
+occurs. It contains `policy` (`"source-text"` or `"drop"`) and `fallback_count`, the number of
+rendered math occurrences handled by the fallback. A label emitted in two places contributes two.
 
 Choose the pipeline for the consumer that will display the SVG:
 

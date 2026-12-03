@@ -77,6 +77,9 @@ with merman.MermanEngine(
 ````
 
 Use `render_svg()` for SVG text, or `render_svg_result()` for SVG bytes and operation metadata.
+For native output, set `svg.native_math_fallback` in options JSON to `"source-text"` or `"drop"` to
+opt in to math fallback. `get_native_math_fallback(result.metadata)` returns the policy and
+`fallback_count` when fallback occurred.
 
 `options_json` is optional and follows [Options JSON schema `4`](https://github.com/Latias94/merman/blob/main/docs/bindings/OPTIONS_JSON.md). Invalid options and engine failures raise typed `MermanError` variants. Reusable request options deeply merge over the construction baseline for one operation without mutating it. They cannot change the constructor-owned `runtime_policy`. `MermanError.Binding.kind` distinguishes `UNKNOWN_OPERATION` from `MISSING_CAPABILITY`; only the latter carries a non-null, descriptor-owned `capability_id`.
 

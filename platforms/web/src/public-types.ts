@@ -195,7 +195,7 @@ export interface SvgOptions {
   pipeline?: "parity" | "static" | "readable" | "resvg-safe";
   root_background_color?: string;
   drop_native_duplicate_fallbacks?: boolean;
-  native_math_fallback?: "strict" | "source-text";
+  native_math_fallback?: "strict" | "source-text" | "drop";
   viewbox_padding?: number;
   viewBoxPadding?: number;
 }
@@ -810,6 +810,12 @@ export interface LayoutAdaptationObservation {
   overflowed: boolean;
 }
 
+/** Unavailable math handled during native finalization. */
+export interface NativeMathFallbackObservation {
+  readonly policy: "source-text" | "drop";
+  readonly fallback_count: number;
+}
+
 /** Canonical binding metadata for the output returned by the same execution. */
 export interface BindingOperationMetadata {
   version: 1;
@@ -817,6 +823,7 @@ export interface BindingOperationMetadata {
   media_type: string;
   runtime_policy: string;
   byte_length: number;
+  readonly native_math_fallback?: NativeMathFallbackObservation;
   [key: string]: unknown;
 }
 

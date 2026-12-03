@@ -187,11 +187,21 @@ fn render_sequence_note_lines<'a>(
     text_y: f64,
     text_anchor: &str,
     ctx: &SequenceNoteRenderContext<'_>,
-    mut declined_occurrence: Option<&merman_render_core::math::PreparedMathOccurrenceId>,
+    declined_occurrence: Option<&merman_render_core::math::PreparedMathOccurrenceId>,
 ) -> Result<()> {
     let drawn_style = sequence_drawn_text_style(ctx.note_text_style, ctx.sanitize_config);
     let css = super::settings::sequence_text_style_attribute(ctx.note_text_style);
     let mut preceding_height = 0.0;
+    // Attach the occurrence to the full label so fallback can update every line.
+    let grouped = declined_occurrence.is_some() && line_count > 1;
+    let line_declined = if grouped { None } else { declined_occurrence };
+    if grouped {
+        let _ = write!(
+            out,
+            "<g{}>",
+            super::math_label::DeclinedMathAttrs(declined_occurrence)
+        );
+    }
     for (i, line) in lines.into_iter().enumerate() {
         ctx.checkpoints.checkpoint_loop(i)?;
         let decoded = crate::preparation::prepare_sequence_text_line(line);
@@ -202,13 +212,6 @@ fn render_sequence_note_lines<'a>(
         };
         let y = sequence_drawn_text_y(text_y, ctx.note_margin, preceding_height);
         let style = ctx.note_typography.terminal_style("", css.clone());
-        let line_declined = if declined_occurrence.is_some()
-            && (!decoded.trim().is_empty() || i + 1 == line_count)
-        {
-            declined_occurrence.take()
-        } else {
-            None
-        };
         let _ = write!(
             &mut *out,
             r#"<text x="{x}" y="{y}" text-anchor="{text_anchor}" dominant-baseline="middle" alignment-baseline="middle" class="noteText" dy="1em" style="{style}"{declined}><tspan x="{x}">{text}</tspan></text>"#,
@@ -228,6 +231,9 @@ fn render_sequence_note_lines<'a>(
                 ctx.checkpoints.text(),
             )?;
         }
+    }
+    if grouped {
+        out.push_str("</g>");
     }
     ctx.checkpoints.checkpoint()
 }

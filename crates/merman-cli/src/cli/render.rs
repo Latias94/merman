@@ -420,7 +420,7 @@ pub(crate) struct GraphicalRenderCliArgs {
     pub(crate) svg_pipeline: Option<SvgPipelineKind>,
 
     #[cfg(feature = "svg")]
-    /// Handles native-unavailable math when converting SVG for native consumers.
+    /// Use strict (default) to reject unavailable math, source-text to show its source, or drop to omit it.
     #[arg(
         long,
         value_enum,
@@ -976,6 +976,7 @@ pub(crate) enum SvgPipelineKind {
 pub(crate) enum NativeMathFallbackKind {
     Strict,
     SourceText,
+    Drop,
 }
 
 #[cfg(feature = "svg")]
@@ -984,6 +985,7 @@ impl From<NativeMathFallbackKind> for merman::svg::NativeMathFallbackPolicy {
         match value {
             NativeMathFallbackKind::Strict => Self::Strict,
             NativeMathFallbackKind::SourceText => Self::FallbackToSourceText,
+            NativeMathFallbackKind::Drop => Self::Drop,
         }
     }
 }

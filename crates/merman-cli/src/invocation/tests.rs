@@ -944,6 +944,10 @@ fn render_resolves_opt_in_native_math_fallback() {
     for (extra, expected) in [
         (&[][..], NativeMathFallbackPolicy::Strict),
         (
+            &["--native-math-fallback", "drop"][..],
+            NativeMathFallbackPolicy::Drop,
+        ),
+        (
             &["--native-math-fallback", "strict"][..],
             NativeMathFallbackPolicy::Strict,
         ),
@@ -973,8 +977,48 @@ fn render_resolves_opt_in_native_math_fallback() {
         ])
         .is_err()
     );
+    let mmdc = Cli::try_parse_from([
+        "merman-cli",
+        "mmdc",
+        "-i",
+        "-",
+        "-o",
+        "-",
+        "--native-math-fallback",
+        "drop",
+    ])
+    .unwrap();
+    let ResolvedInvocation::Mmdc(mmdc) = resolve(mmdc, &facts(false)).unwrap() else {
+        panic!("expected mmdc invocation");
+    };
+    assert_eq!(
+        mmdc.common.render.native_math_fallback,
+        NativeMathFallbackPolicy::Drop
+    );
+    #[cfg(feature = "markdown")]
+    {
+        let batch = Cli::try_parse_from([
+            "merman-cli",
+            "batch",
+            "input.md",
+            "--native-math-fallback",
+            "drop",
+        ])
+        .unwrap();
+        let ResolvedInvocation::Batch(batch) = resolve(batch, &facts(false)).unwrap() else {
+            panic!("expected batch invocation");
+        };
+        assert_eq!(
+            batch.common.render.native_math_fallback,
+            NativeMathFallbackPolicy::Drop
+        );
+    }
     #[cfg(feature = "ascii")]
-    for (format, policy) in [("ascii", "source-text"), ("unicode", "strict")] {
+    for (format, policy) in [
+        ("ascii", "source-text"),
+        ("unicode", "strict"),
+        ("ascii", "drop"),
+    ] {
         let cli = Cli::try_parse_from([
             "merman-cli",
             "render",

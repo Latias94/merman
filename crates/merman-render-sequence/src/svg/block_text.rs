@@ -100,7 +100,7 @@ pub(super) fn write_loop_text_lines(
         return ctx.checkpoints.checkpoint();
     }
 
-    let mut declined_occurrence = ctx.math_sidecar.declined_occurrence_id(
+    let declined_occurrence = ctx.math_sidecar.declined_occurrence_id(
         &crate::preparation::SequenceMathOccurrence::BlockLabel(occurrence_id.to_owned()),
     );
     let drawn_style = sequence_drawn_text_style(ctx.style, ctx.config);
@@ -114,6 +114,16 @@ pub(super) fn write_loop_text_lines(
         ctx.checkpoints,
     )?;
     let line_count = lines.len();
+    // Attach the occurrence to the full label so fallback can update every line.
+    let grouped = declined_occurrence.is_some() && line_count > 1;
+    let line_declined = if grouped { None } else { declined_occurrence };
+    if grouped {
+        let _ = write!(
+            out,
+            "<g{}>",
+            super::math_label::DeclinedMathAttrs(declined_occurrence)
+        );
+    }
     for (i, line) in lines.into_iter().enumerate() {
         ctx.checkpoints.checkpoint_loop(i)?;
         let first_y = sequence_drawn_text_first_y(placement.y0, ctx.margin);
@@ -126,13 +136,6 @@ pub(super) fn write_loop_text_lines(
             prepared.as_ref()
         };
         let style = ctx.typography.terminal_style("", css.clone());
-        let line_declined = if declined_occurrence.is_some()
-            && (!prepared.trim().is_empty() || i + 1 == line_count)
-        {
-            declined_occurrence.take()
-        } else {
-            None
-        };
         if placement.use_tspan {
             let _ = write!(
                 out,
@@ -169,6 +172,9 @@ pub(super) fn write_loop_text_lines(
                 ctx.checkpoints.text(),
             )?;
         }
+    }
+    if grouped {
+        out.push_str("</g>");
     }
     ctx.checkpoints.checkpoint()
 }

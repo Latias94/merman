@@ -65,6 +65,7 @@ impl PreparedMathCarrierSnapshot {
             ResourceLimitPhase::SvgPostprocess,
             OperationPhase::Postprocess,
         )?;
+        work.charge_work(1 + svg.len() / (16 * 1024), OperationPhase::Postprocess)?;
         validate_well_formed_svg_with_controls(
             svg,
             &mut checkpoint,
@@ -337,12 +338,70 @@ impl PreparedMathCarrierSnapshot {
 
     pub fn verify(&self, svg: &str, work: &OperationWorkMeter) -> Result<()> {
         let actual = Self::capture(svg, work, self.enforce_backend_depth)?;
-        if *self == actual {
+        let mut changed = Vec::new();
+        for (differs, invariant) in [
+            (
+                self.root != actual.root,
+                "root element attributes or namespaces",
+            ),
+            (
+                self.root_style != actual.root_style,
+                "root style (non-background-color declarations)",
+            ),
+            (
+                self.styles != actual.styles,
+                "<style> elements or their context",
+            ),
+            (
+                self.carriers != actual.carriers,
+                "prepared-math carrier subtree or ancestor chain",
+            ),
+            (
+                self.reserved != actual.reserved,
+                "reserved math attributes or their context",
+            ),
+            (
+                self.ancestor_uses != actual.ancestor_uses,
+                "<use> targeting a math ancestor",
+            ),
+            (
+                self.referenced_defs != actual.referenced_defs,
+                "referenced <defs> or local fragment targets",
+            ),
+        ] {
+            if differs {
+                changed.push(invariant);
+            }
+        }
+        work.checkpoint(OperationPhase::Postprocess)?;
+        if changed.is_empty() {
             Ok(())
         } else {
-            Err(preservation_error(
-                "SVG postprocessing changed the prepared-math carriers, their context, or CSS",
-            ))
+            Err(preservation_error(format!(
+                "changed {}",
+                changed.join(", ")
+            )))
+        }
+    }
+
+    /// Verifies one opaque pass and identifies it without changing the error classification.
+    pub fn verify_after_pass(
+        &self,
+        svg: &str,
+        work: &OperationWorkMeter,
+        name: &str,
+    ) -> Result<()> {
+        self.verify(svg, work)
+            .map_err(|error| Self::attribute_pass_error(error, name))
+    }
+
+    #[doc(hidden)]
+    pub fn attribute_pass_error(error: Error, name: &str) -> Error {
+        match error {
+            Error::SvgPostprocess { message, .. } => preservation_error(format!(
+                "postprocessor `{name}` did not preserve prepared math: {message}. Scope family-specific passes with SvgPipeline::with_family_postprocessor, leave math carriers and their styles intact, or use theme configuration or RootBackgroundPostprocessor for styling."
+            )),
+            other => other,
         }
     }
 }
@@ -728,6 +787,67 @@ mod tests {
 
     fn meter() -> OperationWorkMeter {
         OperationWorkMeter::new(RenderResourcePolicy::interactive())
+    }
+
+    #[test]
+    fn preservation_diagnostics_identify_each_invariant_and_name_the_pass() {
+        let svg = concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="120" style="opacity:1"><style>.a{fill:red}</style>"#,
+            r#"<defs><clipPath id="clip"><rect width="42"/></clipPath></defs>"#,
+            r##"<g id="carrier-parent" clip-path="url(#clip)"><foreignObject width="10">"##,
+            r#"<span xmlns="http://www.w3.org/1999/xhtml" data-merman-prepared-math-occurrence="original">x</span>"#,
+            "</foreignObject></g></svg>",
+        );
+        let work = meter();
+        let snapshot = PreparedMathCarrierSnapshot::capture(svg, &work, true).unwrap();
+        for (before, after, invariant) in [
+            (
+                r#"width="120""#,
+                r#"width="99""#,
+                "root element attributes or namespaces",
+            ),
+            (
+                "opacity:1",
+                "opacity:0",
+                "root style (non-background-color declarations)",
+            ),
+            ("fill:red", "fill:blue", "<style> elements or their context"),
+            (
+                r#"width="10""#,
+                r#"width="15""#,
+                "prepared-math carrier subtree or ancestor chain",
+            ),
+            (
+                "</svg>",
+                r#"<g data-merman-prepared-math-occurrence="forged"/></svg>"#,
+                "reserved math attributes",
+            ),
+            (
+                "</svg>",
+                r##"<use href="#carrier-parent"/></svg>"##,
+                "<use> targeting a math ancestor",
+            ),
+            (
+                r#"width="42""#,
+                r#"width="40""#,
+                "referenced <defs> or local fragment targets",
+            ),
+        ] {
+            let edited = svg.replace(before, after);
+            let Error::SvgPostprocess { pass, message } = snapshot
+                .verify_after_pass(&edited, &work, "host-edit")
+                .unwrap_err()
+            else {
+                panic!("expected prepared-math postprocess error");
+            };
+            assert_eq!(pass, "prepared-math-terminal-receipt");
+            assert!(message.contains(invariant), "{message}");
+            assert!(message.contains("`host-edit`"), "{message}");
+            assert!(
+                message.contains("SvgPipeline::with_family_postprocessor"),
+                "{message}"
+            );
+        }
     }
 
     #[test]

@@ -144,6 +144,9 @@ complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l svg-pip
 static\t'Generates SVG for fixed markup, emitting only the container palette slots it uses'
 readable\t'Advanced text fallback for consumers that ignore HTML labels; browsers may show duplicates'
 resvg-safe\t'Converts HTML labels and cleans SVG for resvg/usvg consumers'"
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l native-math-fallback -d 'Use strict (default) to reject unavailable math, source-text to show its source, or drop to omit it' -r -f -a "strict\t''
+source-text\t''
+drop\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -s C -l css-file -d 'CSS file injected into SVG output before export' -r -F
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -s s -l scale -d 'Raster output scale factor. Defaults to 1' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l raster-fit-width -d 'Downscale to at most this CSS-pixel width before applying --scale' -r
@@ -256,6 +259,9 @@ complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l svg-pipe
 static\t'Generates SVG for fixed markup, emitting only the container palette slots it uses'
 readable\t'Advanced text fallback for consumers that ignore HTML labels; browsers may show duplicates'
 resvg-safe\t'Converts HTML labels and cleans SVG for resvg/usvg consumers'"
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l native-math-fallback -d 'Use strict (default) to reject unavailable math, source-text to show its source, or drop to omit it' -r -f -a "strict\t''
+source-text\t''
+drop\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -s C -l css-file -d 'CSS file injected into SVG output before export' -r -F
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -s s -l scale -d 'Raster output scale factor. Defaults to 1' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l raster-fit-width -d 'Downscale to at most this CSS-pixel width before applying --scale' -r
@@ -425,6 +431,9 @@ complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l svg-pipel
 static\t'Generates SVG for fixed markup, emitting only the container palette slots it uses'
 readable\t'Advanced text fallback for consumers that ignore HTML labels; browsers may show duplicates'
 resvg-safe\t'Converts HTML labels and cleans SVG for resvg/usvg consumers'"
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l native-math-fallback -d 'Use strict (default) to reject unavailable math, source-text to show its source, or drop to omit it' -r -f -a "strict\t''
+source-text\t''
+drop\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -s b -l backgroundColor -d 'Background color for the selected rendered output. `mmdc` defaults to white' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -s C -l cssFile -d 'CSS file injected into SVG output before export' -r -F
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -s p -l puppeteerConfigFile -d 'JSON Puppeteer configuration file. Accepted for mmdc compatibility' -r -F

@@ -242,8 +242,8 @@ Typical choices:
 - Add `SvgPostprocessor` passes when a host application needs product-specific draft styling or
   metadata. The selected built-in preset always runs after these passes.
 - Use `SvgPipeline::with_family_postprocessor` to run a pass only when rendered family metadata
-  matches the selected diagram family (other families and raw SVG without family metadata are
-  skipped).
+  matches the selected diagram family. Use `with_families_postprocessor` for several families.
+  Both methods skip raw SVG without family metadata.
 
 ## Presets
 
@@ -263,21 +263,31 @@ Use a typed render with the `math` capability and an active math renderer to pro
 formulas through `resvg_safe`. The render operation retains the renderer-owned SVG geometry and
 the evidence linking it to each label. The projection preserves formula paint and surrounding text.
 
-When a host postprocessor applies to output with prepared math, the pipeline verifies that root
-geometry and namespace bindings, stylesheets, math carriers, ancestor attributes, and references
-to those ancestors are preserved. A root `background-color` override is permitted. Changes that
-invalidate the evidence fail with `prepared-math-terminal-receipt`. Finalization still verifies
-the native projection fingerprints against the renderer-owned evidence.
+The pipeline checks prepared-math preservation immediately after each applicable host pass that
+changes the SVG. The `prepared-math-terminal-receipt` error identifies the pass and the changed
+invariants. Keep stylesheets, math carriers, ancestors, and their referenced definitions intact.
+Use theme configuration or `RootBackgroundPostprocessor` for styling, or scope unrelated passes
+with `with_family_postprocessor`. Finalization verifies the surviving native projection fingerprints
+against renderer-owned evidence.
 
-Native output defaults to `NativeMathFallbackPolicy::Strict`. Opt into
-`FallbackToSourceText` with `with_native_math_fallback`, set `svg.native_math_fallback` to
-`"source-text"` in bindings, or pass `--native-math-fallback source-text` to the CLI.
-Unavailable math falls back to readable text while available formulas retain their native proof.
-Best-effort Rust API admission (`TargetAdmissionReason::NativeMathFallbackResidual`),
-`SvgFinalizationReport::native_math_fallback_residual` /
-`StandaloneSvgArtifact::native_math_fallback_residual`, and non-quiet CLI output report that
-fallback residual; `RequirePortable` rejects it. Language bindings select the policy via
-`svg.native_math_fallback` and do not add target-admission residuals to operation metadata.
+Native output uses `NativeMathFallbackPolicy::Strict` by default. Configure
+`SvgOutputPolicy::with_native_math_fallback` or `SvgPipeline::with_native_math_fallback` to opt in.
+Bindings use `svg.native_math_fallback`, and CLI `render`, `batch`, and `mmdc` use
+`--native-math-fallback`.
+
+| Policy | Binding and CLI value | Unavailable math |
+| --- | --- | --- |
+| `Strict` | `strict` | Rejects the output. |
+| `FallbackToSourceText` | `source-text` | Uses readable source text or the renderer's SVG text branch. |
+| `Drop` | `drop` | Removes the unavailable formula and keeps surrounding prose. |
+
+Both fallback policies preserve native geometry for available formulas. Finalization reports and
+standalone artifacts expose `native_math_fallback_count()`, which counts emitted occurrences. A
+label emitted twice contributes two. Best-effort admission reports
+`TargetAdmissionReason::NativeMathFallbackResidual` when the count is positive. `RequirePortable`
+rejects that output. The CLI warning reports the action and count. Binding operation metadata
+includes `{ "native_math_fallback": { "policy": "drop", "fallback_count": 2 } }` when fallback
+occurs.
 
 - Class supports prepared math in class titles, annotations, members, methods, notes, namespace
   titles, interface labels, and relationship captions. Both terminal cardinalities support it

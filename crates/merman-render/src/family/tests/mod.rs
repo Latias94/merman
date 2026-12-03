@@ -2430,11 +2430,11 @@ fn compiled_math_pipeline_verifies_host_postprocessing() {
     use std::borrow::Cow;
     use std::sync::Arc;
 
-    struct HostPass(Option<fn(&str) -> String>);
+    struct HostPass(&'static str, Option<fn(&str) -> String>);
 
     impl SvgPostprocessor for HostPass {
         fn name(&self) -> &'static str {
-            "host-math-postprocessor"
+            self.0
         }
 
         fn process<'a>(
@@ -2442,7 +2442,7 @@ fn compiled_math_pipeline_verifies_host_postprocessing() {
             svg: Cow<'a, str>,
             _ctx: &SvgPostprocessContext<'_>,
         ) -> crate::Result<Cow<'a, str>> {
-            Ok(match self.0 {
+            Ok(match self.1 {
                 Some(edit) => Cow::Owned(edit(&svg)),
                 None => svg,
             })
@@ -2467,10 +2467,18 @@ fn compiled_math_pipeline_verifies_host_postprocessing() {
             .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
             .unwrap()
     };
-    let scoped = || HostPass(Some(|_| panic!("a Sankey pass must skip Flowchart")));
+    let scoped = || {
+        HostPass(
+            "sankey-only",
+            Some(|_| panic!("a Sankey pass must skip Flowchart")),
+        )
+    };
     let pipeline = SvgPipeline::parity()
-        .with_postprocessor(HostPass(None))
-        .with_postprocessor(HostPass(Some(|svg| format!("<!-- host -->{svg}"))))
+        .with_postprocessor(HostPass("noop", None))
+        .with_postprocessor(HostPass(
+            "comment",
+            Some(|svg| format!("<!-- host -->{svg}")),
+        ))
         .with_postprocessor(RootBackgroundPostprocessor::new("#111827"))
         .with_family_postprocessor(DiagramFamilyId::SANKEY, scoped())
         .with_shared_family_postprocessor(DiagramFamilyId::SANKEY, Arc::new(scoped()));
@@ -2549,7 +2557,10 @@ fn compiled_math_pipeline_verifies_host_postprocessing() {
         let rendered = render();
         assert_ne!(edit(rendered.svg()), rendered.svg());
         let error = rendered
-            .apply_pipeline(&SvgPipeline::parity().with_postprocessor(HostPass(Some(edit))))
+            .apply_pipeline(
+                &SvgPipeline::parity()
+                    .with_postprocessor(HostPass("host-math-postprocessor", Some(edit))),
+            )
             .err()
             .expect("the draft must reject math tampering");
         assert!(
@@ -2557,7 +2568,10 @@ fn compiled_math_pipeline_verifies_host_postprocessing() {
             "{error}"
         );
         let error = render()
-            .finalize_resvg(&SvgPipeline::resvg_safe().with_postprocessor(HostPass(Some(edit))))
+            .finalize_resvg(
+                &SvgPipeline::resvg_safe()
+                    .with_postprocessor(HostPass("host-math-postprocessor", Some(edit))),
+            )
             .err()
             .expect("native finalization must reject math tampering");
         assert!(
@@ -2565,6 +2579,29 @@ fn compiled_math_pipeline_verifies_host_postprocessing() {
             "{error}"
         );
     }
+    let pipeline = SvgPipeline::parity()
+        .with_postprocessor(HostPass(
+            "safe-comment",
+            Some(|svg| format!("<!-- safe -->{svg}")),
+        ))
+        .with_postprocessor(HostPass("offending-style", Some(edits[0])))
+        .with_postprocessor(HostPass(
+            "would-undo",
+            Some(|_| panic!("must stop at the offending pass")),
+        ));
+    let error = render().apply_pipeline(&pipeline).err().unwrap();
+    let crate::Error::SvgPostprocess { pass, message } = error else {
+        panic!("expected preservation error");
+    };
+    assert_eq!(pass, "prepared-math-terminal-receipt");
+    assert!(message.contains("`offending-style`"), "{message}");
+    assert!(message.contains("<style> elements"), "{message}");
+    assert!(!message.contains("safe-comment"), "{message}");
+    assert!(
+        message.contains("SvgPipeline::with_family_postprocessor"),
+        "{message}"
+    );
+
     let error =
         render()
             .finalize_resvg(&SvgPipeline::resvg_safe().with_postprocessor(
@@ -2586,20 +2623,23 @@ fn compiled_math_pipeline_verifies_host_postprocessing() {
             .svg()
             .contains(r#"class="merman-prepared-math-native""#)
     );
-    let defs_path_mutator = HostPass(Some(|svg| {
-        let defs_start = svg.find("<defs>").expect("projected defs");
-        let defs_end = svg[defs_start..]
-            .find("</defs>")
-            .expect("projected defs end")
-            + defs_start;
-        let path_start = svg[defs_start..defs_end]
-            .find("<path ")
-            .expect("projected glyph path")
-            + defs_start;
-        let mut edited = svg.to_owned();
-        edited.insert_str(path_start + "<path ".len(), r#"opacity="0" "#);
-        edited
-    }));
+    let defs_path_mutator = HostPass(
+        "defs-path-mutator",
+        Some(|svg| {
+            let defs_start = svg.find("<defs>").expect("projected defs");
+            let defs_end = svg[defs_start..]
+                .find("</defs>")
+                .expect("projected defs end")
+                + defs_start;
+            let path_start = svg[defs_start..defs_end]
+                .find("<path ")
+                .expect("projected glyph path")
+                + defs_start;
+            let mut edited = svg.to_owned();
+            edited.insert_str(path_start + "<path ".len(), r#"opacity="0" "#);
+            edited
+        }),
+    );
     let error = projected
         .apply_pipeline(&SvgPipeline::parity().with_postprocessor(defs_path_mutator))
         .err()
@@ -2677,11 +2717,21 @@ fn standalone_inline_math_fallback_reports_postprocessors_in_execution_order() {
 fn declined_flowchart_and_sequence_math_fallback_verifies_occurrence_presence() {
     use crate::svg::NativeMathFallbackPolicy;
 
-    for (diagram_type, source) in [
-        ("flowchart", "flowchart TD\nA[\"$$x$$\"] --> B[Done]\n"),
+    for (diagram_type, source, prose) in [
+        (
+            "flowchart",
+            "flowchart TD\nA[\"$$x$$\"] --> B[Done]\n",
+            "Done",
+        ),
+        (
+            "flowchart",
+            "flowchart TD\nA[\"Area: $$x$$\"] --> B[Done]\n",
+            "Area:",
+        ),
         (
             "sequence",
             "sequenceDiagram\nparticipant A\nparticipant B\nA->>B: $$x$$\n",
+            "participant",
         ),
     ] {
         let parsed = MermaidEngine::new()
@@ -2719,11 +2769,32 @@ fn declined_flowchart_and_sequence_math_fallback_verifies_occurrence_presence() 
                 .contains("data-merman-prepared-math-")
         );
 
+        let drop_pipeline =
+            SvgPipeline::resvg_safe().with_native_math_fallback(NativeMathFallbackPolicy::Drop);
+        let removed = render().finalize_resvg(&drop_pipeline).unwrap();
+        let svg = removed.svg().as_str();
+        assert_eq!(
+            removed
+                .svg()
+                .finalization_report()
+                .native_math_fallback_count(),
+            1
+        );
+        assert!(svg.contains(prose), "{diagram_type}: {svg}");
+        assert!(
+            !svg.contains("$$x$$") && !svg.contains("<foreignObject"),
+            "{diagram_type}: {svg}"
+        );
+        assert!(
+            !svg.contains("data-merman-prepared-math-"),
+            "{diagram_type}: {svg}"
+        );
+
         // Deleting the declined occurrence before fallback must fail closed (P1-5).
         let mut dropped = render();
         dropped.svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><g/></svg>"#.to_owned();
         let error = dropped
-            .finalize_resvg(&fallback_pipeline)
+            .finalize_resvg(&drop_pipeline)
             .err()
             .expect("omitted declined math occurrence must fail closed");
         assert!(
@@ -2749,20 +2820,20 @@ fn multiline_sequence_actor_math_fallback_preserves_every_line() {
         .unwrap()
         .expect("Sequence multiline actor model")
         .into_presentation();
-    let session = crate::environment::RenderEnvironment::deterministic()
-        .with_compiled_math_renderer()
-        .begin_session()
-        .unwrap();
-    let rendered = prepare(&parsed, &LayoutOptions::default(), session)
-        .unwrap()
-        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
-        .unwrap();
-    let finalized = rendered
-        .finalize_resvg(
-            &SvgPipeline::resvg_safe()
-                .with_native_math_fallback(NativeMathFallbackPolicy::FallbackToSourceText),
-        )
-        .expect("multiline actor fallback should preserve every line");
+    let render = |environment: crate::environment::RenderEnvironment, policy| {
+        let session = environment.begin_session().unwrap();
+        prepare(&parsed, &LayoutOptions::default(), session)
+            .unwrap()
+            .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+            .unwrap()
+            .finalize_resvg(&SvgPipeline::resvg_safe().with_native_math_fallback(policy))
+            .expect("multiline actor fallback should preserve prose on every line")
+    };
+    let environment = crate::environment::RenderEnvironment::deterministic;
+    let finalized = render(
+        environment().with_compiled_math_renderer(),
+        NativeMathFallbackPolicy::FallbackToSourceText,
+    );
     let svg = finalized.svg().as_str();
     assert!(
         finalized
@@ -2776,6 +2847,28 @@ fn multiline_sequence_actor_math_fallback_preserves_every_line() {
     assert_eq!(svg.matches("Line 1").count(), 2, "{svg}");
     assert_eq!(svg.matches("valid $$x$$").count(), 2, "{svg}");
     assert_eq!(svg.matches("literal $$").count(), 2, "{svg}");
+
+    for environment in [
+        environment().with_compiled_math_renderer(),
+        environment().with_math_renderer(std::sync::Arc::new(crate::math::NoopMathRenderer)),
+    ] {
+        let dropped = render(environment, NativeMathFallbackPolicy::Drop);
+        assert_eq!(
+            dropped
+                .svg()
+                .finalization_report()
+                .native_math_fallback_count(),
+            2
+        );
+        let svg = dropped.svg().as_str();
+        assert_eq!(svg.matches("Line 1").count(), 2, "{svg}");
+        assert_eq!(svg.matches("literal $$").count(), 2, "{svg}");
+        assert!(
+            !svg.contains("$$x$$") && !svg.contains("<foreignObject") && !svg.contains("<switch"),
+            "{svg}"
+        );
+        assert!(!svg.contains("data-merman-prepared-math-"));
+    }
 }
 
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]

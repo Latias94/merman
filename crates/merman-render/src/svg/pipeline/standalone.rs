@@ -48,7 +48,7 @@ struct StandaloneSvg {
     selected_pipeline: SvgPipelinePreset,
     terminal_status: StandaloneSvgTerminalStatus,
     finalization_report: Option<SvgFinalizationReport>,
-    native_math_fallback_residual: bool,
+    native_math_fallback_count: usize,
 }
 
 impl StandaloneSvgArtifact {
@@ -64,7 +64,7 @@ impl StandaloneSvgArtifact {
         family: Option<crate::DiagramFamilyId>,
         split_publication: bool,
         session: &RenderSession,
-        native_math_fallback_residual: bool,
+        native_math_fallback_count: usize,
     ) -> Result<Self> {
         let execution = SvgPostprocessExecution::new(session);
         execution.checkpoint()?;
@@ -72,7 +72,7 @@ impl StandaloneSvgArtifact {
         let (terminal_status, finalization_report) = if session.portability_requirement()
             == ThemePortabilityRequirement::BestEffort
             && pipeline.preset() != SvgPipelinePreset::ResvgSafe
-            && !native_math_fallback_residual
+            && native_math_fallback_count == 0
         {
             // The producer owns serialization. Ordinary SVG generation does not request
             // native admission or a second interpretation of its completed document.
@@ -92,7 +92,7 @@ impl StandaloneSvgArtifact {
                         family,
                         split_publication,
                         terminal,
-                        native_math_fallback_residual,
+                        native_math_fallback_count,
                     )),
                 ),
                 Err(crate::Error::SvgPostprocess { .. })
@@ -121,7 +121,7 @@ impl StandaloneSvgArtifact {
                 selected_pipeline: pipeline.preset(),
                 terminal_status,
                 finalization_report,
-                native_math_fallback_residual,
+                native_math_fallback_count,
             }),
         })
     }
@@ -164,11 +164,16 @@ impl StandaloneSvgArtifact {
     /// Returns whether native math fallback substituted readable text for unavailable math,
     /// independent of whether native validation succeeded.
     pub const fn native_math_fallback_residual(&self) -> bool {
+        self.native_math_fallback_count() != 0
+    }
+
+    /// Number of emitted math occurrences handled by the configured fallback.
+    pub const fn native_math_fallback_count(&self) -> usize {
         match &self.inner {
             StandaloneSvgArtifactKind::ResvgCompatible(svg) => {
-                svg.finalization_report.native_math_fallback_residual()
+                svg.finalization_report.native_math_fallback_count()
             }
-            StandaloneSvgArtifactKind::Standalone(svg) => svg.native_math_fallback_residual,
+            StandaloneSvgArtifactKind::Standalone(svg) => svg.native_math_fallback_count,
         }
     }
 
@@ -284,7 +289,7 @@ mod tests {
                 None,
                 false,
                 &session,
-                false,
+                0,
             )
             .expect("ordinary observation retains native-incompatible SVG bytes");
 
@@ -328,7 +333,7 @@ mod tests {
                 None,
                 false,
                 &session,
-                false,
+                0,
             )
             .expect("backend incompatibility is evidence, not a standalone SVG resource failure");
 
@@ -358,7 +363,7 @@ mod tests {
                 None,
                 false,
                 &session,
-                true,
+                1,
             )
             .unwrap();
             assert_eq!(
@@ -366,7 +371,7 @@ mod tests {
                 StandaloneSvgTerminalStatus::ValidationFailed
             );
             assert!(artifact.finalization_report().is_none());
-            assert!(artifact.native_math_fallback_residual());
+            assert_eq!(artifact.native_math_fallback_count(), 1);
         }
     }
 }

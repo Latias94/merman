@@ -1865,7 +1865,7 @@ pub struct RenderedFamilySvg {
     output_profile: SvgOutputProfile,
     prepared_math_evidence: PreparedMathEvidenceLease,
     prepared_math_evidence_valid: bool,
-    native_math_fallback_residual: bool,
+    native_math_fallback_count: usize,
     family_id: DiagramFamilyId,
     output_mutated: bool,
     metadata: PresentationMetadata,
@@ -1959,7 +1959,7 @@ impl RenderedFamilySvg {
         }
         let output_metadata = self.output_metadata()?;
         let source_svg = std::mem::take(&mut self.svg);
-        let (processed_svg, native_math_fallback_residual) = pipeline
+        let (processed_svg, native_math_fallback_count) = pipeline
             .process_generated_with_metadata_and_math_evidence(
                 source_svg,
                 &output_metadata,
@@ -1968,9 +1968,9 @@ impl RenderedFamilySvg {
                     .then_some(&self.prepared_math_evidence),
             )?;
         self.svg = processed_svg;
-        if native_math_fallback_residual {
+        if native_math_fallback_count != 0 {
             self.prepared_math_evidence = self.prepared_math_evidence.without_unavailable();
-            self.native_math_fallback_residual = true;
+            self.native_math_fallback_count += native_math_fallback_count;
         }
         self.session.work_meter().preflight_svg_byte_count(
             self.svg.len(),
@@ -2009,7 +2009,7 @@ impl RenderedFamilySvg {
             &output_metadata,
             &self.session,
             prepared_math_evidence,
-            self.native_math_fallback_residual,
+            self.native_math_fallback_count,
         )?;
         self.session.work_meter().preflight_svg_byte_count(
             svg.as_str().len(),
@@ -2064,7 +2064,7 @@ impl RenderedFamilySvg {
             Some(self.family_id),
             split_publication,
             &self.session,
-            self.native_math_fallback_residual,
+            self.native_math_fallback_count,
         )?;
         self.session.checkpoint(OperationPhase::Postprocess)?;
         Ok(RenderedStandaloneSvg {
@@ -2545,7 +2545,7 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
             output_profile,
             prepared_math_evidence,
             prepared_math_evidence_valid: true,
-            native_math_fallback_residual: false,
+            native_math_fallback_count: 0,
             family_id,
             output_mutated,
             metadata: self.metadata.clone(),

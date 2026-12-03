@@ -1,12 +1,14 @@
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::ops::Range;
 
 use merman_model::operation::OperationPhase;
 use roxmltree::{Attribute, Document, Node};
 
 use super::{
-    NATIVE_ATTRIBUTE, PREPARED_MATH_FALLBACK_ATTRIBUTE, PREPARED_MATH_FALLBACK_SOURCE_TEXT_VALUE,
-    PREPARED_MATH_OCCURRENCE_ATTRIBUTE, PreparedMathEvidenceLease, projection_error,
+    NATIVE_ATTRIBUTE, NativeMathFallbackPolicy, PREPARED_MATH_FALLBACK_ATTRIBUTE,
+    PREPARED_MATH_FALLBACK_SOURCE_TEXT_VALUE, PREPARED_MATH_OCCURRENCE_ATTRIBUTE,
+    PreparedMathEvidenceLease, projection_error,
 };
 use crate::Result;
 use crate::resources::OperationWorkMeter;
@@ -18,14 +20,20 @@ const SWITCH_ATTRIBUTE: &str = "data-merman-prepared-math-switch";
 enum Replacement<'a> {
     Remove,
     Markup(Vec<&'a str>),
-    Text(&'a str),
+    Text(Cow<'a, str>),
 }
 
 pub fn fallback_unavailable_math<'a>(
     svg: Cow<'a, str>,
     evidence: Option<&PreparedMathEvidenceLease>,
     work: &OperationWorkMeter,
-) -> Result<(Cow<'a, str>, bool)> {
+    policy: NativeMathFallbackPolicy,
+) -> Result<(Cow<'a, str>, usize)> {
+    if policy == NativeMathFallbackPolicy::Strict {
+        return Ok((svg, 0));
+    }
+    let (svg, legacy_count) = super::legacy_fallback::fallback_legacy_math(svg, work, policy)?;
+    let drop_math = policy == NativeMathFallbackPolicy::Drop;
     let unavailable = evidence.is_some_and(|evidence| {
         evidence
             .entries()
@@ -35,9 +43,8 @@ pub fn fallback_unavailable_math<'a>(
     if !unavailable
         && !svg.contains(NATIVE_ATTRIBUTE)
         && !svg.contains(PREPARED_MATH_FALLBACK_ATTRIBUTE)
-        && !svg.contains(super::LEGACY_NATIVE_ATTRIBUTE)
     {
-        return Ok((svg, false));
+        return Ok((svg, legacy_count));
     }
     if let Some(evidence) = evidence {
         evidence
@@ -48,41 +55,55 @@ pub fn fallback_unavailable_math<'a>(
         work.checkpoint(OperationPhase::Postprocess)
             .map_err(crate::Error::from)
     };
+    work.charge_work(1 + svg.len() / (16 * 1024), OperationPhase::Postprocess)?;
     checkpoint()?;
     let document = Document::parse(&svg)
         .map_err(|error| projection_error(format!("malformed math SVG: {error}")))?;
     checkpoint()?;
-    let namespace = document.root_element().tag_name().namespace();
+    let root = document.root_element();
+    let namespace = root.tag_name().namespace();
+    if root.tag_name().name() != "svg"
+        || namespace.is_some_and(|uri| uri != "http://www.w3.org/2000/svg")
+    {
+        return Err(projection_error(
+            "unavailable math requires a root SVG element",
+        ));
+    }
     let is_svg = |node: Node<'_, '_>, name: &str| {
         node.tag_name().name() == name && node.tag_name().namespace() == namespace
     };
     let mut edits: Vec<(Range<usize>, Replacement<'_>)> = Vec::new();
     let mut emitted = vec![0usize; evidence.map_or(0, |evidence| evidence.entries().len())];
-    let mut saw_fallback = false;
+    let mut fallback_count = legacy_count;
+    let mut ids = HashSet::new();
+    let mut duplicate_id = false;
+    let mut enclosing_carrier_end = 0;
 
     for (index, node) in document.descendants().filter(Node::is_element).enumerate() {
         checkpoint_loop(index, &mut checkpoint)?;
-
-        if let Some(attribute) = unqualified_attribute_node(node, super::LEGACY_NATIVE_ATTRIBUTE)
-            && attribute.value() == "unavailable"
-        {
-            if !legacy_carrier_has_readable_fallback(node, is_svg, &mut checkpoint)? {
-                return Err(projection_error(
-                    "browser-only math has no readable source-text fallback",
-                ));
+        work.preflight_svg_element_count(index + 1, OperationPhase::Postprocess)?;
+        for (index, attribute) in node.attributes().enumerate() {
+            checkpoint_loop(index, &mut checkpoint)?;
+            if attribute.name() == "id" {
+                duplicate_id |= !ids.insert(attribute.value());
             }
-            edits.push((attribute.range(), Replacement::Remove));
-            saw_fallback = true;
         }
 
+        if node.range().start < enclosing_carrier_end
+            && unqualified_attribute(node, PREPARED_MATH_OCCURRENCE_ATTRIBUTE).is_some()
+        {
+            return Err(projection_error("nested unavailable math carriers"));
+        }
         if let Some(fallback_attr) =
             unqualified_attribute_node(node, PREPARED_MATH_FALLBACK_ATTRIBUTE)
         {
             if fallback_attr.value() != PREPARED_MATH_FALLBACK_SOURCE_TEXT_VALUE
+                || node == document.root_element()
                 || unqualified_attribute(node, NATIVE_ATTRIBUTE).is_some()
             {
                 return Err(projection_error("invalid declined math fallback carrier"));
             }
+            enclosing_carrier_end = node.range().end;
             let occurrence_attr =
                 unqualified_attribute_node(node, PREPARED_MATH_OCCURRENCE_ATTRIBUTE).ok_or_else(
                     || projection_error("unavailable math occurrence is missing its identity"),
@@ -108,15 +129,30 @@ pub fn fallback_unavailable_math<'a>(
                     "declined math fallback label has no readable text",
                 ));
             }
+            if drop_math {
+                let source = expectation.fallback_source().ok_or_else(|| {
+                    projection_error("unavailable math is missing its retained source text")
+                })?;
+                if prose_without_math(source, &mut checkpoint)?
+                    .trim()
+                    .is_empty()
+                {
+                    edits.push((node.range(), Replacement::Remove));
+                    fallback_count += 1;
+                    continue;
+                }
+                drop_math_from_text(node, &mut edits, &mut checkpoint)?;
+            }
             edits.push((fallback_attr.range(), Replacement::Remove));
             edits.push((occurrence_attr.range(), Replacement::Remove));
-            saw_fallback = true;
+            fallback_count += 1;
             continue;
         }
 
         if unqualified_attribute(node, NATIVE_ATTRIBUTE) != Some("unavailable") {
             continue;
         }
+        enclosing_carrier_end = node.range().end;
         let occurrence = unqualified_attribute(node, PREPARED_MATH_OCCURRENCE_ATTRIBUTE)
             .ok_or_else(|| {
                 projection_error("unavailable math occurrence is missing its identity")
@@ -152,37 +188,97 @@ pub fn fallback_unavailable_math<'a>(
         }
         let foreign_object = foreign_object
             .ok_or_else(|| projection_error("unavailable math must be inside a foreignObject"))?;
-        if let Some(switch) = foreign_object.parent_element().filter(|parent| {
+        let switch = foreign_object.parent_element().filter(|parent| {
             is_svg(*parent, "switch")
                 && unqualified_attribute(*parent, SWITCH_ATTRIBUTE) == Some("v1")
-        }) {
-            let mut text_siblings = Vec::new();
-            let mut has_readable_sibling = false;
-            for (child_index, child) in switch.children().enumerate() {
-                checkpoint_loop(child_index, &mut checkpoint)?;
-                if is_svg(child, "text") {
-                    if !has_readable_sibling
-                        && element_has_readable_text(child, namespace, &mut checkpoint)?
-                    {
-                        has_readable_sibling = true;
-                    }
-                    text_siblings.push(&svg[child.range()]);
-                }
-            }
-            if !text_siblings.is_empty() && has_readable_sibling {
-                edits.push((switch.range(), Replacement::Markup(text_siblings)));
-                saw_fallback = true;
-                continue;
-            }
-        }
+        });
         let source = expectation
             .fallback_source()
             .filter(|source| !source.trim().is_empty())
             .ok_or_else(|| {
                 projection_error("unavailable math is missing its retained source text")
             })?;
-        edits.push((node.range(), Replacement::Text(source)));
-        saw_fallback = true;
+        let prose = drop_math
+            .then(|| prose_without_math(source, &mut checkpoint))
+            .transpose()?;
+        if let Some(switch) = switch {
+            let mut text_siblings = Vec::new();
+            let mut has_readable_sibling = false;
+            for (index, child) in switch.children().filter(Node::is_element).enumerate() {
+                checkpoint_loop(index, &mut checkpoint)?;
+                if is_svg(child, "text") {
+                    has_readable_sibling |=
+                        element_has_readable_text(child, namespace, &mut checkpoint)?;
+                    text_siblings.push(child);
+                } else if child != foreign_object {
+                    return Err(projection_error(
+                        "unexpected branch in unavailable math switch",
+                    ));
+                }
+            }
+            // Replacing the whole switch must leave every other occurrence available to the
+            // projector and the terminal receipt.
+            for (index, other) in switch.descendants().filter(Node::is_element).enumerate() {
+                checkpoint_loop(index, &mut checkpoint)?;
+                if other != node
+                    && unqualified_attribute(other, PREPARED_MATH_OCCURRENCE_ATTRIBUTE).is_some()
+                {
+                    return Err(projection_error(
+                        "multiple math occurrences in an unavailable math switch",
+                    ));
+                }
+            }
+            if let Some(prose) = &prose {
+                if prose.trim().is_empty() {
+                    edits.push((switch.range(), Replacement::Remove));
+                    fallback_count += 1;
+                    continue;
+                }
+                if has_readable_sibling {
+                    let first = switch.first_element_child().expect("parsed switch branch");
+                    let close = svg[switch.range()]
+                        .rfind("</")
+                        .expect("parsed switch closing tag")
+                        + switch.range().start;
+                    edits.push((
+                        switch.range().start..first.range().start,
+                        Replacement::Remove,
+                    ));
+                    edits.push((close..switch.range().end, Replacement::Remove));
+                    edits.push((foreign_object.range(), Replacement::Remove));
+                    for child in text_siblings {
+                        drop_math_from_text(child, &mut edits, &mut checkpoint)?;
+                    }
+                    fallback_count += 1;
+                    continue;
+                }
+            } else if has_readable_sibling {
+                let markup = text_siblings
+                    .into_iter()
+                    .map(|node| &svg[node.range()])
+                    .collect();
+                edits.push((switch.range(), Replacement::Markup(markup)));
+                fallback_count += 1;
+                continue;
+            }
+
+            // With no readable SVG branch, leave XHTML for the foreignObject fallback pass.
+            edits.push((
+                switch.range().start..foreign_object.range().start,
+                Replacement::Remove,
+            ));
+            edits.push((
+                foreign_object.range().end..switch.range().end,
+                Replacement::Remove,
+            ));
+        }
+        let replacement = match prose {
+            Some(prose) if prose.trim().is_empty() => Replacement::Remove,
+            Some(prose) => Replacement::Text(Cow::Owned(prose)),
+            None => Replacement::Text(Cow::Borrowed(source)),
+        };
+        edits.push((node.range(), replacement));
+        fallback_count += 1;
     }
 
     if let Some(evidence) = evidence
@@ -202,8 +298,11 @@ pub fn fallback_unavailable_math<'a>(
         )));
     }
 
+    if (fallback_count != 0 || unavailable) && duplicate_id {
+        return Err(projection_error("duplicate SVG id in math fallback input"));
+    }
     if edits.is_empty() {
-        return Ok((svg, unavailable || saw_fallback));
+        return Ok((svg, fallback_count));
     }
     edits.sort_unstable_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
     let mut output = BoundedSvgOutput::new(work);
@@ -211,10 +310,7 @@ pub fn fallback_unavailable_math<'a>(
     for (index, (range, replacement)) in edits.into_iter().enumerate() {
         checkpoint_loop(index, &mut checkpoint)?;
         if range.start < cursor {
-            if range.end > cursor || !matches!(replacement, Replacement::Remove) {
-                return Err(projection_error("overlapping unavailable math carriers"));
-            }
-            continue;
+            return Err(projection_error("overlapping unavailable math carriers"));
         }
         output.push_str(&svg[cursor..range.start]);
         match replacement {
@@ -225,13 +321,89 @@ pub fn fallback_unavailable_math<'a>(
                 }
             }
             Replacement::Text(source) => {
-                crate::xml::escape_xml_serialized_text_into(&mut output, source)
+                crate::xml::escape_xml_serialized_text_into(&mut output, &source)
             }
         }
         cursor = range.end;
     }
     output.push_str(&svg[cursor..]);
-    Ok((Cow::Owned(output.finish()?), true))
+    Ok((Cow::Owned(output.finish()?), fallback_count))
+}
+
+fn prose_without_math(source: &str, checkpoint: &mut impl FnMut() -> Result<()>) -> Result<String> {
+    let mut prose = String::new();
+    for (line_index, mut line) in crate::text::split_mermaid_common_br_lines(source)
+        .into_iter()
+        .enumerate()
+    {
+        checkpoint()?;
+        if line_index != 0 {
+            prose.push(' ');
+        }
+        while let Some(fragment) = super::take_delimited_math_fragment(&mut line) {
+            checkpoint()?;
+            prose.push_str(fragment.leading_text);
+        }
+        prose.push_str(line);
+    }
+    Ok(prose)
+}
+
+fn drop_math_from_text<'a>(
+    root: Node<'a, '_>,
+    edits: &mut Vec<(Range<usize>, Replacement<'a>)>,
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<()> {
+    let mut joined = String::new();
+    let mut text_nodes = Vec::new();
+    let mut line_breaks = Vec::new();
+    for (index, node) in root.descendants().enumerate() {
+        checkpoint_loop(index, checkpoint)?;
+        if node.is_text() {
+            let start = joined.len();
+            joined.push_str(node.text().unwrap_or_default());
+            text_nodes.push((node, start..joined.len()));
+        } else if node != root
+            && node.is_element()
+            && (node.tag_name().name().eq_ignore_ascii_case("br")
+                || (node.parent_element() == Some(root) && node.has_tag_name("text")))
+        {
+            line_breaks.push(joined.len());
+        }
+    }
+    line_breaks.push(joined.len());
+    let mut removed = Vec::new();
+    let mut line_start = 0;
+    for (index, line_end) in line_breaks.into_iter().enumerate() {
+        checkpoint_loop(index, checkpoint)?;
+        let mut remaining = &joined[line_start..line_end];
+        while let Some(fragment) = super::take_delimited_math_fragment(&mut remaining) {
+            checkpoint()?;
+            let end = line_end - remaining.len();
+            removed.push(end - fragment.delimited.len()..end);
+        }
+        line_start = line_end;
+    }
+    let mut removed = removed.into_iter().peekable();
+    for (index, (node, span)) in text_nodes.into_iter().enumerate() {
+        checkpoint_loop(index, checkpoint)?;
+        let mut cursor = span.start;
+        let mut prose = String::new();
+        while let Some(formula) = removed.peek().filter(|formula| formula.start < span.end) {
+            checkpoint()?;
+            prose.push_str(&joined[cursor..formula.start.max(cursor)]);
+            cursor = formula.end.min(span.end);
+            if formula.end > span.end {
+                break;
+            }
+            removed.next();
+        }
+        if cursor != span.start {
+            prose.push_str(&joined[cursor..span.end]);
+            edits.push((node.range(), Replacement::Text(Cow::Owned(prose))));
+        }
+    }
+    Ok(())
 }
 
 fn unqualified_attribute_node<'a, 'input>(
@@ -329,51 +501,6 @@ fn element_has_readable_text(
     Ok(false)
 }
 
-fn legacy_carrier_has_readable_fallback<'a, 'input>(
-    node: Node<'a, 'input>,
-    is_svg: impl Fn(Node<'a, 'input>, &str) -> bool,
-    checkpoint: &mut impl FnMut() -> Result<()>,
-) -> Result<bool> {
-    let root_namespace = node.document().root_element().tag_name().namespace();
-    if element_has_readable_text(node, root_namespace, checkpoint)? {
-        return Ok(true);
-    }
-    let mut foreign_object = None;
-    for (depth, ancestor) in node.ancestors().enumerate() {
-        checkpoint_loop(depth, checkpoint)?;
-        if ancestor.is_element() && is_non_rendered_element(ancestor.tag_name().name()) {
-            return Ok(false);
-        }
-        if foreign_object.is_none() && is_svg(ancestor, "foreignObject") {
-            foreign_object = Some(ancestor);
-        }
-    }
-    let Some(foreign_object) = foreign_object else {
-        return Ok(false);
-    };
-    let Some(switch) = foreign_object
-        .parent_element()
-        .filter(|parent| is_svg(*parent, "switch"))
-    else {
-        return Ok(false);
-    };
-    for (child_index, sibling) in switch.children().filter(Node::is_element).enumerate() {
-        checkpoint_loop(child_index, checkpoint)?;
-        if is_svg(sibling, "foreignObject") {
-            continue;
-        }
-        for (desc_index, descendant) in sibling.descendants().filter(Node::is_element).enumerate() {
-            checkpoint_loop(desc_index, checkpoint)?;
-            if is_svg(descendant, "text")
-                && element_has_readable_text(descendant, root_namespace, checkpoint)?
-            {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,9 +528,14 @@ mod tests {
             r#"<svg xmlns="http://www.w3.org/2000/svg"><switch data-merman-prepared-math-switch="v1">{foreign_object}<text>Existing SVG text</text></switch>{foreign_object}</svg>"#,
         );
         let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
-        let (output, residual) =
-            fallback_unavailable_math(Cow::Borrowed(&svg), Some(&evidence), &work).unwrap();
-        assert!(residual);
+        let (output, residual) = fallback_unavailable_math(
+            Cow::Borrowed(&svg),
+            Some(&evidence),
+            &work,
+            NativeMathFallbackPolicy::FallbackToSourceText,
+        )
+        .unwrap();
+        assert_eq!(residual, 2);
         assert!(output.contains("<text>Existing SVG text</text>"));
         assert!(output.contains("$$x &lt; y &amp; z &gt; 0$$"));
         assert!(!output.contains("Browser geometry"));
@@ -435,15 +567,69 @@ mod tests {
             occurrence.as_str(),
         );
         let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
-        let (output, residual) =
-            fallback_unavailable_math(Cow::Borrowed(&svg), Some(&evidence), &work).unwrap();
-        assert!(residual);
+        let (output, residual) = fallback_unavailable_math(
+            Cow::Borrowed(&svg),
+            Some(&evidence),
+            &work,
+            NativeMathFallbackPolicy::FallbackToSourceText,
+        )
+        .unwrap();
+        assert!(residual > 0);
         assert!(output.contains("Line 1"), "{output}");
         assert!(output.contains("$$x$$"), "{output}");
         assert!(output.contains("Line 3"), "{output}");
         assert_eq!(output.matches("<text ").count(), 3, "{output}");
         assert!(!output.contains("<switch"), "{output}");
         assert!(!output.contains("<foreignObject"), "{output}");
+    }
+
+    #[test]
+    fn math_drop_removes_switch_formulas_and_preserves_positioned_prose() {
+        let occurrence = PreparedMathOccurrenceId::indexed(DiagramFamilyId::SEQUENCE, "actor", 0);
+        let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+        for (source, lines, expected_texts) in [
+            ("$$x^2$$", "<text>$$x^2$$</text>", 0),
+            (
+                "Area: $$x^2$$<br>Units",
+                r#"<text x="10">Area: <tspan>$$x</tspan>^2$$</text><text y="15">Units</text>"#,
+                2,
+            ),
+        ] {
+            let evidence = PreparedMathEvidenceLease::new(
+                vec![
+                    PreparedMathExpectation::unavailable(occurrence.clone(), 1)
+                        .with_fallback_source(Arc::from(source)),
+                ],
+                Vec::new(),
+            );
+            let svg = format!(
+                concat!(
+                    r#"<svg><switch data-merman-prepared-math-switch="v1">{lines}"#,
+                    r#"<foreignObject><span class="merman-prepared-math" data-merman-prepared-math-native="unavailable" data-merman-prepared-math-occurrence="{id}">glyphs</span></foreignObject>"#,
+                    "</switch></svg>",
+                ),
+                lines = lines,
+                id = occurrence.as_str()
+            );
+            let (output, count) = fallback_unavailable_math(
+                Cow::Borrowed(&svg),
+                Some(&evidence),
+                &work,
+                NativeMathFallbackPolicy::Drop,
+            )
+            .unwrap();
+            assert_eq!(count, 1);
+            assert_eq!(output.matches("<text").count(), expected_texts, "{output}");
+            assert!(
+                !output.contains("$$") && !output.contains("foreignObject"),
+                "{output}"
+            );
+            assert!(!output.contains("data-merman-prepared-math-"), "{output}");
+            if expected_texts != 0 {
+                assert!(output.contains(r#"<text x="10">Area: "#), "{output}");
+                assert!(output.contains(r#"<text y="15">Units</text>"#), "{output}");
+            }
+        }
     }
 
     #[test]
@@ -464,6 +650,7 @@ mod tests {
             Cow::Borrowed(r#"<svg xmlns="http://www.w3.org/2000/svg"><g/></svg>"#),
             Some(&evidence),
             &work,
+            NativeMathFallbackPolicy::Drop,
         )
         .unwrap_err();
         assert!(
@@ -476,8 +663,13 @@ mod tests {
             r#"<svg xmlns="http://www.w3.org/2000/svg"><foreignObject width="10" height="10"><div xmlns="http://www.w3.org/1999/xhtml"><span class="merman-prepared-math" data-merman-prepared-math-native="unavailable" data-merman-prepared-math-occurrence="{}">browser</span></div></foreignObject></svg>"#,
             occurrence.as_str(),
         );
-        let partial_err =
-            fallback_unavailable_math(Cow::Borrowed(&one_svg), Some(&evidence), &work).unwrap_err();
+        let partial_err = fallback_unavailable_math(
+            Cow::Borrowed(&one_svg),
+            Some(&evidence),
+            &work,
+            NativeMathFallbackPolicy::Drop,
+        )
+        .unwrap_err();
         assert!(
             partial_err.to_string().contains("missing occurrence"),
             "{partial_err}"
@@ -493,7 +685,13 @@ mod tests {
             r#"<svg><title>non-rendered</title><path d="M0 0h10v10z"/></svg></span></div>"#,
             r#"</foreignObject></svg>"#,
         );
-        let error = fallback_unavailable_math(Cow::Borrowed(glyph_only), None, &work).unwrap_err();
+        let error = fallback_unavailable_math(
+            Cow::Borrowed(glyph_only),
+            None,
+            &work,
+            NativeMathFallbackPolicy::FallbackToSourceText,
+        )
+        .unwrap_err();
         assert!(
             error
                 .to_string()
@@ -507,9 +705,14 @@ mod tests {
             r#"<svg><path d="M0 0h10v10z"/></svg></span></div>"#,
             r#"</foreignObject><text>x^2</text></switch></svg>"#,
         );
-        let (output, residual) =
-            fallback_unavailable_math(Cow::Borrowed(with_switch_text), None, &work).unwrap();
-        assert!(residual);
+        let (output, residual) = fallback_unavailable_math(
+            Cow::Borrowed(with_switch_text),
+            None,
+            &work,
+            NativeMathFallbackPolicy::FallbackToSourceText,
+        )
+        .unwrap();
+        assert!(residual > 0);
         assert!(!output.contains("data-merman-math-native"));
         assert!(output.contains("<text>x^2</text>"));
     }
@@ -522,9 +725,14 @@ mod tests {
             r#"<g host:data-merman-math-native="unavailable" host:data-merman-prepared-math-native="unavailable"/>"#,
             r#"</svg>"#,
         );
-        let (output, residual) =
-            fallback_unavailable_math(Cow::Borrowed(svg), None, &work).unwrap();
-        assert!(!residual);
+        let (output, residual) = fallback_unavailable_math(
+            Cow::Borrowed(svg),
+            None,
+            &work,
+            NativeMathFallbackPolicy::FallbackToSourceText,
+        )
+        .unwrap();
+        assert_eq!(residual, 0);
         assert_eq!(output.as_ref(), svg);
     }
 

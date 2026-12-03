@@ -1069,6 +1069,49 @@ mod tests {
         assert!(nonempty_environment_value(Some(OsStr::new("1"))));
     }
 
+    #[cfg(all(feature = "math", feature = "diagram-sequence"))]
+    #[test]
+    fn native_math_fallback_warning_reports_action_and_exact_count() {
+        let source = b"sequenceDiagram\nactor A as Line 1<br>valid $$x$$<br>literal $$\nparticipant B\nA->>B: hi\n";
+        for (policy, quiet, action) in [
+            ("drop", false, "dropped"),
+            ("source-text", false, "rendered as source text"),
+            ("drop", true, "dropped"),
+        ] {
+            let (stdout, stdout_bytes) = capture();
+            let (stderr, stderr_bytes) = capture();
+            let mut args = vec![
+                "render",
+                "-",
+                "-o",
+                "-",
+                "--svg-pipeline",
+                "resvg-safe",
+                "--native-math-fallback",
+                policy,
+            ];
+            if quiet {
+                args.push("--quiet");
+            }
+            let app = CliApp {
+                process: snapshot(&args, std::env::current_dir(), false),
+                context: execution(Cursor::new(source), stdout, stderr),
+            };
+            let status = app.execute();
+            let stderr = bytes(&stderr_bytes);
+            assert_eq!(status, ExitCode::SUCCESS, "{stderr}");
+            assert_eq!(
+                stderr.contains(&format!("warning: native_math_fallback_residual: 2 unavailable math occurrences {action}")),
+                !quiet,
+                "{stderr}",
+            );
+            assert_eq!(
+                bytes(&stdout_bytes).contains("$$x$$"),
+                policy == "source-text"
+            );
+        }
+    }
+
     #[test]
     fn full_help_groups_commands_by_user_task() {
         let command = cli_command_base();

@@ -769,11 +769,21 @@ fn render_sequence_message_text_lines<'a>(
     layout: SequenceMessageTextLayout<'_>,
     typography: &crate::preparation::SequenceResolvedTypography,
     checkpoints: SequenceEmitCheckpoints<'_>,
-    mut declined_occurrence: Option<&merman_render_core::math::PreparedMathOccurrenceId>,
+    declined_occurrence: Option<&merman_render_core::math::PreparedMathOccurrenceId>,
 ) -> Result<()> {
     let drawn_style = sequence_drawn_text_style(layout.style, layout.config);
     let css = super::settings::sequence_text_style_attribute(layout.style);
     let mut preceding_height = 0.0;
+    // Attach the occurrence to the full label so fallback can update every line.
+    let grouped = declined_occurrence.is_some() && line_count > 1;
+    let line_declined = if grouped { None } else { declined_occurrence };
+    if grouped {
+        let _ = write!(
+            out,
+            "<g{}>",
+            super::math_label::DeclinedMathAttrs(declined_occurrence)
+        );
+    }
     for (i, raw) in raw_lines.into_iter().enumerate() {
         checkpoints.checkpoint_loop(i)?;
         let y = sequence_drawn_text_y(layout.label_y, layout.margin, preceding_height);
@@ -784,13 +794,6 @@ fn render_sequence_message_text_lines<'a>(
             decoded.as_ref()
         };
         let style = typography.terminal_style("", css.clone());
-        let line_declined = if declined_occurrence.is_some()
-            && (!decoded.trim().is_empty() || i + 1 == line_count)
-        {
-            declined_occurrence.take()
-        } else {
-            None
-        };
         let _ = write!(
             out,
             r#"<text x="{x}" y="{y}" text-anchor="{anchor}" dominant-baseline="middle" alignment-baseline="middle" class="messageText" dy="1em" style="{style}"{declined}>{text}</text>"#,
@@ -813,6 +816,9 @@ fn render_sequence_message_text_lines<'a>(
         }
     }
 
+    if grouped {
+        out.push_str("</g>");
+    }
     checkpoints.checkpoint()
 }
 

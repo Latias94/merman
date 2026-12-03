@@ -11,6 +11,8 @@ mod evidence;
 mod fallback;
 #[cfg(feature = "math")]
 mod glyph_svg;
+#[cfg(feature = "svg-validation")]
+mod legacy_fallback;
 mod prepared;
 #[cfg(feature = "prepared-math-svg")]
 mod preservation;
@@ -67,9 +69,14 @@ fn check_legacy_math_fallback_renderable_text() {
         r#"<svg><path d="M0 0h10"/></svg></foreignObject>"#,
         "<text><tspan>x^2</tspan></text></switch></svg>",
     );
-    let (output, residual) =
-        fallback_unavailable_math(Cow::Borrowed(marked_branch), None, &work).unwrap();
-    assert!(residual);
+    let (output, residual) = fallback_unavailable_math(
+        Cow::Borrowed(marked_branch),
+        None,
+        &work,
+        NativeMathFallbackPolicy::FallbackToSourceText,
+    )
+    .unwrap();
+    assert_eq!(residual, 1);
     assert!(!output.contains(LEGACY_NATIVE_ATTRIBUTE));
     assert!(output.contains("<text><tspan>x^2</tspan></text>"));
 
@@ -80,12 +87,72 @@ fn check_legacy_math_fallback_renderable_text() {
         r#"<switch><foreignObject><metadata data-merman-math-native="unavailable"/></foreignObject><text>x^2</text></switch>"#,
     ] {
         let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{markup}</svg>"#);
-        let error = fallback_unavailable_math(Cow::Borrowed(&svg), None, &work).unwrap_err();
+        let error = fallback_unavailable_math(
+            Cow::Borrowed(&svg),
+            None,
+            &work,
+            NativeMathFallbackPolicy::FallbackToSourceText,
+        )
+        .unwrap_err();
         assert!(
             error
                 .to_string()
                 .contains("no readable source-text fallback"),
             "{markup}: {error}"
+        );
+    }
+}
+
+#[cfg(all(test, feature = "svg-validation"))]
+#[test]
+fn drop_legacy_math_counts_formulas_and_preserves_prose_in_both_builds() {
+    use crate::resources::{OperationWorkMeter, RenderResourcePolicy};
+
+    let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+    let svg = concat!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg"><text>Outside</text>"#,
+        r#"<switch><foreignObject data-merman-math-native="unavailable"><path/></foreignObject>"#,
+        r#"<text>Formula branch</text></switch>"#,
+        r#"<switch><foreignObject><div xmlns="http://www.w3.org/1999/xhtml">Area: "#,
+        r#"<span data-merman-math-native="unavailable"><svg><path/></svg></span>"#,
+        r#"</div></foreignObject><text>Duplicate formula branch</text></switch>"#,
+        r#"</svg>"#,
+    );
+    let (output, count) = fallback_unavailable_math(
+        Cow::Borrowed(svg),
+        None,
+        &work,
+        NativeMathFallbackPolicy::Drop,
+    )
+    .unwrap();
+    assert_eq!(count, 2);
+    assert!(
+        output.contains("Outside") && output.contains("Area: "),
+        "{output}"
+    );
+    assert!(
+        !output.contains("Formula branch") && !output.contains("formula branch"),
+        "{output}"
+    );
+    assert!(
+        !output.contains(LEGACY_NATIVE_ATTRIBUTE) && !output.contains("<path"),
+        "{output}"
+    );
+
+    for malformed in [
+        r#"<svg><g data-merman-math-native="unavailable"/></svg><svg/>"#,
+        r#"<svg><g id="math"/><g xml:id="math" data-merman-math-native="unavailable"/></svg>"#,
+        r#"<svg data-merman-math-native="unavailable"/>"#,
+    ] {
+        assert!(
+            fallback_unavailable_math(
+                Cow::Borrowed(malformed),
+                None,
+                &work,
+                NativeMathFallbackPolicy::Drop,
+            )
+            .is_err(),
+            "{malformed}"
         );
     }
 }
@@ -99,6 +166,19 @@ pub enum NativeMathFallbackPolicy {
     Strict,
     /// Render the original label text when native math is unavailable.
     FallbackToSourceText,
+    /// Remove unavailable formulas while retaining surrounding prose.
+    Drop,
+}
+
+impl NativeMathFallbackPolicy {
+    /// Stable option spelling used by CLI and language bindings.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::FallbackToSourceText => "source-text",
+            Self::Drop => "drop",
+        }
+    }
 }
 
 #[cfg(feature = "math")]

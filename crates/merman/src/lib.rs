@@ -129,7 +129,7 @@ pub use merman_core::{
 };
 pub use merman_model::baseline;
 pub use merman_model::config::{MermaidThemeId, MermaidThemeIdParseError};
-pub use merman_model::family::diagram_family_selectors;
+pub use merman_model::family::{DiagramFamilyId, diagram_family_selectors};
 #[cfg(feature = "presentation")]
 pub use merman_model::presentation::ThemeEvaluationLimitExceeded;
 pub use merman_model::{

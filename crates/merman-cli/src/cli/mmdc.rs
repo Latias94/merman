@@ -210,7 +210,7 @@ pub(crate) struct MmdcArgs {
     )]
     pub(crate) svg_pipeline: Option<SvgPipelineKind>,
 
-    /// Handles native-unavailable math when converting SVG for native consumers.
+    /// Use strict (default) to reject unavailable math, source-text to show its source, or drop to omit it.
     #[arg(
         long,
         value_enum,

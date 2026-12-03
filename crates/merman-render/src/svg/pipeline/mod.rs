@@ -73,7 +73,7 @@ enum PipelineTerminalValidation {
 struct PipelineRunResult<'a> {
     svg: Cow<'a, str>,
     terminal: Option<TerminalSvgValidation>,
-    native_math_fallback_residual: bool,
+    native_math_fallback_count: usize,
 }
 
 pub trait SvgPostprocessor: Send + Sync {
@@ -131,7 +131,7 @@ pub struct SvgFinalizationReport {
     text_element_count: usize,
     font_seal: SvgFontSeal,
     fallback_css_residual: bool,
-    native_math_fallback_residual: bool,
+    native_math_fallback_count: usize,
 }
 
 impl SvgFinalizationReport {
@@ -170,7 +170,12 @@ impl SvgFinalizationReport {
     }
 
     pub const fn native_math_fallback_residual(&self) -> bool {
-        self.native_math_fallback_residual
+        self.native_math_fallback_count() != 0
+    }
+
+    /// Number of emitted math occurrences handled by the configured fallback.
+    pub const fn native_math_fallback_count(&self) -> usize {
+        self.native_math_fallback_count
     }
 
     pub(crate) const fn font_seal(&self) -> &SvgFontSeal {
@@ -182,7 +187,7 @@ impl SvgFinalizationReport {
         family: Option<crate::DiagramFamilyId>,
         split_publication: bool,
         terminal: TerminalSvgValidation,
-        native_math_fallback_residual: bool,
+        native_math_fallback_count: usize,
     ) -> Self {
         Self {
             preset: pipeline.preset,
@@ -193,7 +198,7 @@ impl SvgFinalizationReport {
             text_element_count: terminal.text_elements,
             font_seal: terminal.font_seal,
             fallback_css_residual: terminal.fallback_css_residual,
-            native_math_fallback_residual,
+            native_math_fallback_count,
         }
     }
 }
@@ -209,14 +214,14 @@ impl ResvgCompatibleSvg {
         family: Option<crate::DiagramFamilyId>,
         prepared_math_evidence: PreparedMathEvidenceLease,
         prepared_math_evidence_valid: bool,
-        native_math_fallback_residual: bool,
+        native_math_fallback_count: usize,
         pipeline: &SvgPipeline,
         session: &RenderSession,
     ) -> Result<Self> {
         let execution = SvgPostprocessExecution::new(session);
         let had_prepared_math = prepared_math_evidence_valid && !prepared_math_evidence.is_empty();
         let prepared_math_evidence = if prepared_math_evidence_valid {
-            if native_math_fallback_residual {
+            if native_math_fallback_count != 0 {
                 prepared_math_evidence.without_unavailable()
             } else {
                 prepared_math_evidence
@@ -255,7 +260,7 @@ impl ResvgCompatibleSvg {
                 family,
                 pipeline.splits_publication(had_prepared_math),
                 terminal,
-                native_math_fallback_residual,
+                native_math_fallback_count,
             ),
             font_catalog,
             font_source_policy,
@@ -375,8 +380,7 @@ enum InlineContract {
 #[derive(Clone)]
 struct SvgPostprocessorEntry {
     processor: Arc<dyn SvgPostprocessor>,
-    family: Option<crate::DiagramFamilyId>,
-    #[cfg_attr(not(feature = "math"), allow(dead_code))]
+    families: Option<Box<[crate::DiagramFamilyId]>>,
     preserves_prepared_math: bool,
     preserves_palette_slots: bool,
     publication: bool,
@@ -386,7 +390,7 @@ impl SvgPostprocessorEntry {
     fn untrusted(processor: Arc<dyn SvgPostprocessor>) -> Self {
         Self {
             processor,
-            family: None,
+            families: None,
             preserves_prepared_math: false,
             preserves_palette_slots: false,
             publication: false,
@@ -395,8 +399,8 @@ impl SvgPostprocessorEntry {
 
     // Family-scoped passes run only when rendered family metadata matches the selected family.
     fn applies_to(&self, family: Option<crate::DiagramFamilyId>) -> bool {
-        match self.family {
-            Some(required) => family == Some(required),
+        match &self.families {
+            Some(required) => family.is_some_and(|actual| required.contains(&actual)),
             None => true,
         }
     }
@@ -596,7 +600,12 @@ impl SvgPipeline {
         self
     }
 
-    /// Selects how native finalization handles math without a native projection.
+    /// Returns the policy used for unavailable native math.
+    pub const fn native_math_fallback_policy(&self) -> NativeMathFallbackPolicy {
+        self.native_math_fallback
+    }
+
+    /// Selects a policy for unavailable native math.
     pub fn with_native_math_fallback(mut self, policy: NativeMathFallbackPolicy) -> Self {
         self.native_math_fallback = policy;
         self
@@ -699,27 +708,63 @@ impl SvgPipeline {
 
     /// Registers a shared host pass for one diagram family.
     pub fn with_shared_family_postprocessor(
-        mut self,
+        self,
         family: crate::DiagramFamilyId,
         postprocessor: Arc<dyn SvgPostprocessor>,
     ) -> Self {
-        self.postprocessors.push(SvgPostprocessorEntry {
-            family: Some(family),
-            ..SvgPostprocessorEntry::untrusted(postprocessor)
-        });
-        self
+        self.with_shared_families_postprocessor([family], postprocessor)
     }
 
-    /// Appends a host pass for one diagram family.
+    /// Appends a host pass that runs only on the selected diagram family.
     pub fn push_family_postprocessor<P: SvgPostprocessor + 'static>(
         &mut self,
         family: crate::DiagramFamilyId,
         postprocessor: P,
     ) {
-        self.postprocessors.push(SvgPostprocessorEntry {
-            family: Some(family),
-            ..SvgPostprocessorEntry::untrusted(Arc::new(postprocessor))
-        });
+        self.push_families_postprocessor([family], postprocessor);
+    }
+
+    /// Registers a host pass for any of the selected families. Duplicate families run once.
+    pub fn with_families_postprocessor<P: SvgPostprocessor + 'static>(
+        mut self,
+        families: impl IntoIterator<Item = crate::DiagramFamilyId>,
+        postprocessor: P,
+    ) -> Self {
+        self.push_families_postprocessor(families, postprocessor);
+        self
+    }
+
+    /// Registers a shared host pass for any of the selected families.
+    pub fn with_shared_families_postprocessor(
+        mut self,
+        families: impl IntoIterator<Item = crate::DiagramFamilyId>,
+        postprocessor: Arc<dyn SvgPostprocessor>,
+    ) -> Self {
+        self.push_shared_families_postprocessor(families, postprocessor);
+        self
+    }
+
+    /// Appends a host pass for any of the selected families.
+    pub fn push_families_postprocessor<P: SvgPostprocessor + 'static>(
+        &mut self,
+        families: impl IntoIterator<Item = crate::DiagramFamilyId>,
+        postprocessor: P,
+    ) {
+        self.push_shared_families_postprocessor(families, Arc::new(postprocessor));
+    }
+
+    fn push_shared_families_postprocessor(
+        &mut self,
+        families: impl IntoIterator<Item = crate::DiagramFamilyId>,
+        postprocessor: Arc<dyn SvgPostprocessor>,
+    ) {
+        let families = families.into_iter().collect::<Box<[_]>>();
+        if !families.is_empty() {
+            self.postprocessors.push(SvgPostprocessorEntry {
+                families: Some(families),
+                ..SvgPostprocessorEntry::untrusted(postprocessor)
+            });
+        }
     }
 
     fn push_publication_postprocessor<P: SvgPostprocessor + 'static>(&mut self, postprocessor: P) {
@@ -738,7 +783,7 @@ impl SvgPipeline {
     {
         self.postprocessors.push(SvgPostprocessorEntry {
             processor: Arc::new(postprocessor),
-            family: None,
+            families: None,
             preserves_prepared_math: true,
             preserves_palette_slots: true,
             publication: false,
@@ -755,7 +800,7 @@ impl SvgPipeline {
     {
         self.postprocessors.push(SvgPostprocessorEntry {
             processor: Arc::new(postprocessor),
-            family: Some(family),
+            families: Some(Box::new([family])),
             preserves_prepared_math: true,
             preserves_palette_slots: true,
             publication: false,
@@ -768,7 +813,7 @@ impl SvgPipeline {
     {
         self.postprocessors.push(SvgPostprocessorEntry {
             processor: Arc::new(postprocessor),
-            family: None,
+            families: None,
             preserves_prepared_math: false,
             preserves_palette_slots: true,
             publication: false,
@@ -863,7 +908,7 @@ impl SvgPipeline {
             return Ok(PipelineRunResult {
                 svg: current,
                 terminal: None,
-                native_math_fallback_residual: false,
+                native_math_fallback_count: 0,
             });
         }
 
@@ -890,7 +935,7 @@ impl SvgPipeline {
         };
         let has_prepared_math = prepared_math_evidence.is_some_and(|evidence| !evidence.is_empty());
         let mut next_pass_index = 0usize;
-        let native_math_fallback_residual;
+        let native_math_fallback_count;
         let native_only;
         let prepared_math_evidence =
             if has_prepared_math {
@@ -921,37 +966,17 @@ impl SvgPipeline {
                         .validate_static_inline_admission(&current)?;
                 }
 
-                #[cfg(feature = "math")]
-                let snapshot = if self.postprocessors.iter().any(|entry| {
-                    !entry.publication
-                        && !entry.preserves_prepared_math
-                        && entry.applies_to(metadata.family_id())
-                }) {
-                    Some(crate::math::PreparedMathCarrierSnapshot::capture(
-                        &current,
-                        execution.work_meter(),
-                        self.preset == SvgPipelinePreset::ResvgSafe,
-                    )?)
-                } else {
-                    None
-                };
-                #[cfg(feature = "math")]
-                let verify_math = snapshot.is_some();
-                #[cfg(not(feature = "math"))]
-                let verify_math = false;
                 let (output, host_output) = self.run_postprocessors(
                     current,
                     metadata,
                     session,
                     Some(false),
-                    verify_math,
+                    true,
                     &mut next_pass_index,
                 )?;
                 current = output;
                 if host_output
-                    && (verify_math
-                        || self.preset != SvgPipelinePreset::Parity
-                        || self.inline_contract.is_some())
+                    && (self.preset != SvgPipelinePreset::Parity || self.inline_contract.is_some())
                 {
                     current = crate::xml::strip_forbidden_xml_1_0_chars_cow_with_checkpoints(
                         current,
@@ -959,20 +984,15 @@ impl SvgPipeline {
                     )?;
                     structure = execution.validation().validate_xml(current.as_ref())?;
                 }
-                #[cfg(feature = "math")]
-                if let Some(snapshot) = snapshot {
-                    snapshot.verify(&current, execution.work_meter())?;
-                }
-
                 let (output, residual) =
                     self.apply_native_math_fallback(current, prepared_math_evidence, execution)?;
                 current = output;
-                native_math_fallback_residual = residual;
+                native_math_fallback_count = residual;
                 native_only = prepared_math_evidence
-                    .filter(|_| native_math_fallback_residual)
+                    .filter(|_| native_math_fallback_count != 0)
                     .map(PreparedMathEvidenceLease::without_unavailable);
                 let effective_evidence = native_only.as_ref().or(prepared_math_evidence);
-                if native_math_fallback_residual {
+                if native_math_fallback_count != 0 {
                     structure = execution.validation().validate_xml(current.as_ref())?;
                 }
 
@@ -1019,8 +1039,8 @@ impl SvgPipeline {
                 let (output, residual) =
                     self.apply_native_math_fallback(current, prepared_math_evidence, execution)?;
                 current = output;
-                native_math_fallback_residual = residual;
-                if native_math_fallback_residual {
+                native_math_fallback_count = residual;
+                if native_math_fallback_count != 0 {
                     structure = execution.validation().validate_xml(current.as_ref())?;
                 }
                 if self.inline_contract.is_some() {
@@ -1144,7 +1164,7 @@ impl SvgPipeline {
         Ok(PipelineRunResult {
             svg: finalized,
             terminal,
-            native_math_fallback_residual,
+            native_math_fallback_count,
         })
     }
 
@@ -1153,14 +1173,19 @@ impl SvgPipeline {
         svg: Cow<'a, str>,
         evidence: Option<&PreparedMathEvidenceLease>,
         execution: SvgPostprocessExecution<'_>,
-    ) -> Result<(Cow<'a, str>, bool)> {
-        if self.native_math_fallback == NativeMathFallbackPolicy::FallbackToSourceText
+    ) -> Result<(Cow<'a, str>, usize)> {
+        if self.native_math_fallback != NativeMathFallbackPolicy::Strict
             && (self.preset == SvgPipelinePreset::ResvgSafe
                 || self.inline_contract == Some(InlineContract::Static))
         {
-            return crate::math::fallback_unavailable_math(svg, evidence, execution.work_meter());
+            return crate::math::fallback_unavailable_math(
+                svg,
+                evidence,
+                execution.work_meter(),
+                self.native_math_fallback,
+            );
         }
-        Ok((svg, false))
+        Ok((svg, 0))
     }
 
     fn run_postprocessors<'a>(
@@ -1174,6 +1199,8 @@ impl SvgPipeline {
     ) -> Result<(Cow<'a, str>, bool)> {
         let execution = SvgPostprocessExecution::new(session);
         let mut ran = false;
+        #[cfg(feature = "math")]
+        let mut baseline = None;
         for entry in &self.postprocessors {
             if publication_filter.is_some_and(|publication| entry.publication != publication)
                 || !entry.applies_to(metadata.family_id())
@@ -1185,6 +1212,10 @@ impl SvgPipeline {
             let pass_index = *next_pass_index;
             *next_pass_index = next_pass_index.saturating_add(1);
             let postprocessor = &entry.processor;
+            let verify_pass = cfg!(feature = "math")
+                && verify_math
+                && !entry.publication
+                && !entry.preserves_prepared_math;
             let ctx = SvgPostprocessContext::new(
                 self.preset,
                 pass_index,
@@ -1192,18 +1223,51 @@ impl SvgPipeline {
                 metadata,
                 session,
             )
-            .with_prepared_math_preservation(verify_math);
+            .with_prepared_math_preservation(verify_pass);
+            #[cfg(feature = "math")]
+            let result = if verify_pass {
+                let output = postprocessor.process(Cow::Borrowed(current.as_ref()), &ctx);
+                match output {
+                    Ok(output) if output.as_ref() == current.as_ref() => Ok(current),
+                    Ok(output) => {
+                        let work = execution.work_meter();
+                        let snapshot = match &baseline {
+                            Some(snapshot) => snapshot,
+                            None => {
+                                baseline.insert(crate::math::PreparedMathCarrierSnapshot::capture(
+                                    &current,
+                                    work,
+                                    self.preset == SvgPipelinePreset::ResvgSafe,
+                                )?)
+                            }
+                        };
+                        snapshot.verify_after_pass(&output, work, postprocessor.name())?;
+                        Ok(Cow::Owned(output.into_owned()))
+                    }
+                    Err(error) => Err(error),
+                }
+            } else {
+                baseline = None;
+                postprocessor.process(current, &ctx)
+            };
+            #[cfg(not(feature = "math"))]
             let result = postprocessor.process(current, &ctx);
             execution.checkpoint()?;
             current = match result {
                 Ok(current) => current,
                 Err(error @ Error::Cancelled(_)) => return Err(error),
+                #[cfg(feature = "math")]
                 Err(error)
-                    if verify_math
+                    if verify_pass
                         && matches!(&error, Error::SvgPostprocess { pass, .. }
                     if pass == "prepared-math-terminal-receipt") =>
                 {
-                    return Err(error);
+                    return Err(
+                        crate::math::PreparedMathCarrierSnapshot::attribute_pass_error(
+                            error,
+                            postprocessor.name(),
+                        ),
+                    );
                 }
                 Err(Error::ResourceLimitExceeded(error)) => {
                     return Err(execution.terminate_resource_error(error));
@@ -1258,14 +1322,14 @@ impl SvgPipeline {
         metadata: &SvgPostprocessMetadata,
         session: &RenderSession,
         prepared_math_evidence: Option<&PreparedMathEvidenceLease>,
-    ) -> Result<(String, bool)> {
+    ) -> Result<(String, usize)> {
         // An identity pipeline has no input-admission responsibility for our own output.
         // Opaque callbacks remain outside this producer-owned path even if they return equal bytes.
         if self.is_identity_for(metadata) {
             let execution = SvgPostprocessExecution::new(session);
             execution.checkpoint()?;
             execution.preflight_svg_byte_count(svg.len())?;
-            return Ok((svg, false));
+            return Ok((svg, 0));
         }
         let result = self.run(
             Cow::Owned(svg),
@@ -1274,10 +1338,7 @@ impl SvgPipeline {
             prepared_math_evidence,
             PipelineTerminalValidation::Immediate,
         )?;
-        Ok((
-            result.svg.into_owned(),
-            result.native_math_fallback_residual,
-        ))
+        Ok((result.svg.into_owned(), result.native_math_fallback_count))
     }
 
     pub fn process_resvg_compatible(
@@ -1310,7 +1371,7 @@ impl SvgPipeline {
             metadata.family_id(),
             PreparedMathEvidenceLease::default(),
             true,
-            result.native_math_fallback_residual,
+            result.native_math_fallback_count,
             self,
             session,
         )
@@ -1336,7 +1397,7 @@ impl SvgPipeline {
             metadata.family_id(),
             PreparedMathEvidenceLease::default(),
             true,
-            result.native_math_fallback_residual,
+            result.native_math_fallback_count,
             self,
             session,
         )
@@ -1349,7 +1410,7 @@ impl SvgPipeline {
         session: &RenderSession,
 
         prepared_math_evidence: PreparedMathEvidenceLease,
-        inherited_math_fallback_residual: bool,
+        inherited_math_fallback_count: usize,
     ) -> Result<ResvgCompatibleSvg> {
         self.ensure_resvg_safe_contract()?;
         let result = self.run(
@@ -1366,7 +1427,7 @@ impl SvgPipeline {
             metadata.family_id(),
             prepared_math_evidence,
             true,
-            inherited_math_fallback_residual || result.native_math_fallback_residual,
+            inherited_math_fallback_count + result.native_math_fallback_count,
             self,
             session,
         )

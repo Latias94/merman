@@ -653,7 +653,9 @@ A[Plain source]"##,
     #[test]
     fn render_pipeline_decodes_opt_in_native_math_fallback() {
         let svg = r#"<svg><foreignObject width="150" height="20"><div xmlns="http://www.w3.org/1999/xhtml" data-merman-math-native="unavailable">Browser math</div></foreignObject></svg>"#;
-        for (policy, expected_residual) in [("strict", false), ("source-text", true)] {
+        for (policy, expected_residual) in
+            [("strict", false), ("source-text", true), ("drop", true)]
+        {
             let options = parse_options(
                 format!(
                     r#"{{"svg":{{"pipeline":"resvg-safe","native_math_fallback":"{policy}"}}}}"#
@@ -676,6 +678,86 @@ A[Plain source]"##,
             }
         }
         assert!(parse_options(br#"{"svg":{"native_math_fallback":"unknown"}}"#).is_err());
+    }
+
+    #[cfg(all(feature = "math", feature = "diagram-sequence"))]
+    #[test]
+    fn native_math_fallback_observation_round_trips_for_render_outputs() {
+        use crate::{BindingEngine, BindingOperationMetadata, BindingOperationRequest};
+
+        let engine = BindingEngine::new(b"").unwrap();
+        let mixed = b"sequenceDiagram\nparticipant A\nparticipant B\nA->>B: valid $$x$$<br>literal $$\nB->>A: $$y^2$$\n";
+        let native = b"sequenceDiagram\nparticipant A\nparticipant B\nA->>B: $$y^2$$\n";
+        let operations = [
+            "svg",
+            #[cfg(feature = "png")]
+            "png",
+            #[cfg(feature = "jpeg")]
+            "jpeg",
+            #[cfg(feature = "pdf")]
+            "pdf",
+        ];
+        for operation in operations {
+            for policy in ["source-text", "drop"] {
+                let options = format!(
+                    r#"{{"svg":{{"pipeline":"resvg-safe","native_math_fallback":"{policy}"}}}}"#
+                );
+                let result = engine
+                    .execute(
+                        BindingOperationRequest::new(operation, mixed)
+                            .with_options_json(options.as_bytes()),
+                    )
+                    .unwrap();
+                let observation = result.metadata().native_math_fallback().unwrap();
+                assert_eq!(observation.policy(), policy);
+                assert_eq!(observation.fallback_count(), 1);
+                let round_trip =
+                    BindingOperationMetadata::from_json_bytes(result.metadata_json()).unwrap();
+                assert_eq!(round_trip.native_math_fallback(), Some(observation));
+                assert_eq!(round_trip.json_bytes(), result.metadata_json());
+                if operation == "svg" {
+                    let svg = result.data_text().unwrap();
+                    assert!(svg.contains("merman-prepared-math-native") && svg.contains("valid"));
+                    let mut reader = quick_xml::Reader::from_str(svg);
+                    let mut text = String::new();
+                    loop {
+                        match reader.read_event().unwrap() {
+                            quick_xml::events::Event::Text(node) => {
+                                text.push_str(&node.xml10_content());
+                            }
+                            quick_xml::events::Event::Eof => break,
+                            _ => {}
+                        }
+                    }
+                    assert_eq!(text.contains("$$x$$"), policy == "source-text", "{text}");
+                }
+            }
+        }
+
+        let no_fallback = engine
+            .execute(
+                BindingOperationRequest::new("svg", native).with_options_json(
+                    br#"{"svg":{"pipeline":"resvg-safe","native_math_fallback":"drop"}}"#,
+                ),
+            )
+            .unwrap();
+        let mut json: serde_json::Value =
+            serde_json::from_slice(no_fallback.metadata_json()).unwrap();
+        assert!(no_fallback.metadata().native_math_fallback().is_none());
+        assert!(json.get("native_math_fallback").is_none());
+        for invalid in [
+            serde_json::json!(false),
+            serde_json::json!({"policy":"strict", "fallback_count":1}),
+            serde_json::json!({"policy":"drop", "fallback_count":0}),
+            serde_json::json!({"policy":"drop", "fallback_count":-1}),
+            serde_json::json!({"policy":"drop", "fallback_count":1.5}),
+        ] {
+            json["native_math_fallback"] = invalid;
+            assert!(
+                BindingOperationMetadata::from_json_bytes(&serde_json::to_vec(&json).unwrap())
+                    .is_err()
+            );
+        }
     }
 
     #[test]

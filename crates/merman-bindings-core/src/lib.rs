@@ -99,8 +99,9 @@ pub use metadata::{
 };
 pub use metadata_registry::{MetadataKey, MetadataSpec};
 pub use operation::{
-    BindingAsciiOutputPlan, BindingLayoutAdaptationObservation, BindingOperationKind,
-    BindingOperationMetadata, BindingOperationRequest, BindingOperationResult, BindingOutputPlan,
+    BindingAsciiOutputPlan, BindingLayoutAdaptationObservation,
+    BindingNativeMathFallbackObservation, BindingOperationKind, BindingOperationMetadata,
+    BindingOperationRequest, BindingOperationResult, BindingOutputPlan,
     BindingPdfFilterImageOutputPlan, BindingRasterOutputPlan, BindingUnknownOutputPlan,
     compiled_operation_kind_ids, execute_once,
 };

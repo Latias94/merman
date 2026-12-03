@@ -213,6 +213,7 @@ pub(crate) struct SvgOptionsJson {
 pub(crate) enum NativeMathFallbackJson {
     Strict,
     SourceText,
+    Drop,
 }
 
 #[cfg(any(feature = "png", feature = "jpeg"))]

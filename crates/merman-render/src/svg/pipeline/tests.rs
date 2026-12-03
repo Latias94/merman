@@ -50,13 +50,8 @@ fn finalization_report_moves_terminal_owned_allocations() {
     let referenced_ids = terminal.resource_closure.referenced_fragment_ids().as_ptr();
     let available_id = terminal.resource_closure.available_fragment_ids()[0].as_ptr();
     let referenced_id = terminal.resource_closure.referenced_fragment_ids()[0].as_ptr();
-    let report = SvgFinalizationReport::from_pipeline(
-        &SvgPipeline::resvg_safe(),
-        None,
-        false,
-        terminal,
-        false,
-    );
+    let report =
+        SvgFinalizationReport::from_pipeline(&SvgPipeline::resvg_safe(), None, false, terminal, 0);
 
     assert_eq!(
         report.reference_plan().raw_element_occurrences().as_ptr(),
@@ -106,7 +101,7 @@ fn resvg_seal_reuses_supplied_terminal_validation() {
             metadata.family_id(),
             PreparedMathEvidenceLease::default(),
             true,
-            false,
+            0,
             &pipeline,
             &session,
         )
@@ -228,7 +223,7 @@ fn resvg_seal_moves_owned_terminal_reference_and_resource_inventories() {
         None,
         PreparedMathEvidenceLease::default(),
         true,
-        false,
+        0,
         &pipeline,
         &session,
     )
@@ -267,7 +262,7 @@ fn strict_parity_artifact_is_compatible_when_its_bytes_satisfy_the_terminal_cont
             None,
         false,
             &session,
-            false,
+            0,
         )
         .unwrap();
 
@@ -312,7 +307,7 @@ fn browser_inline_contract_preserves_html_labels_and_rebases_references() {
 
 #[test]
 fn browser_inline_contract_accepts_renderer_owned_family_styles() {
-    for (name, source) in [
+    let cases = [
         ("error", "error"),
         #[cfg(feature = "diagram-event-modeling")]
         ("eventmodeling", "eventmodeling\ntf 01 event Start"),
@@ -332,7 +327,8 @@ fn browser_inline_contract_accepts_renderer_owned_family_styles() {
             "architecture",
             "architecture-beta\nservice worker \"<a href='https://example.test'>Docs</a>\" [Worker]",
         ),
-    ] {
+    ];
+    for (name, source) in cases {
         let parsed = merman_core::MermaidEngine::new()
             .parse_diagram_for_render_model_sync(source, merman_core::ParseOptions::strict())
             .unwrap_or_else(|error| panic!("{name}: {error}"))
@@ -507,7 +503,7 @@ fn family_scoped_pipeline_skips_other_families_without_parsing() {
             )
         });
         let (output, residual) = output.unwrap();
-        assert!(!residual);
+        assert_eq!(residual, 0);
         assert_eq!(output.contains("background-color: red"), applies);
         assert_eq!(work.calls == 0, !applies);
     }
@@ -675,7 +671,7 @@ fn resvg_seal_preserves_math_receipt_error_before_resource_closure_error() {
     let session = render_session();
     let error = SvgPipeline::resvg_safe()
         .process_owned_resvg_compatible_with_metadata_and_evidence(
-            svg, &metadata, &session, evidence, false,
+            svg, &metadata, &session, evidence, 0,
         )
         .unwrap_err();
 
@@ -791,6 +787,60 @@ fn family_scoped_pass_skips_raw_svg_and_non_matching_preflights_and_reports() {
         sankey_sealed.finalization_report().postprocessor_names(),
         &["root-background", "root-background"]
     );
+}
+
+#[test]
+fn multi_family_postprocessors_run_once_per_matching_family() {
+    use crate::DiagramFamilyId as Family;
+
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>"#;
+    let mut pipeline = SvgPipeline::resvg_safe()
+        .with_families_postprocessor(
+            [Family::FLOWCHART, Family::SEQUENCE, Family::FLOWCHART],
+            RootBackgroundPostprocessor::new("red"),
+        )
+        .with_shared_families_postprocessor(
+            [Family::FLOWCHART, Family::SANKEY],
+            Arc::new(RootBackgroundPostprocessor::new("green")),
+        );
+    pipeline
+        .push_families_postprocessor([Family::SEQUENCE], RootBackgroundPostprocessor::new("blue"));
+    pipeline.push_families_postprocessor([], RootBackgroundPostprocessor::new("black"));
+
+    for (family, expected_color, expected_passes) in [
+        (Some(Family::FLOWCHART), "green", 2),
+        (Some(Family::SEQUENCE), "blue", 2),
+        (Some(Family::SANKEY), "green", 1),
+        (Some(Family::STATE), "", 0),
+        (None, "", 0),
+    ] {
+        let mut metadata = SvgPostprocessMetadata::from_svg(svg);
+        if let Some(family) = family {
+            metadata = metadata.with_family_id(family);
+        }
+        let output = pipeline
+            .process_resvg_compatible_with_metadata(svg, &metadata, &render_session())
+            .unwrap();
+        assert_eq!(
+            output.finalization_report().postprocessor_names().len(),
+            expected_passes
+        );
+        if expected_passes == 0 {
+            assert!(
+                !output.as_str().contains("background-color"),
+                "{}",
+                output.as_str()
+            );
+        } else {
+            assert!(
+                output
+                    .as_str()
+                    .contains(&format!("background-color:{expected_color}")),
+                "{}",
+                output.as_str()
+            );
+        }
+    }
 }
 
 #[test]
