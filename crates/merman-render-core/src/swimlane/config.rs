@@ -40,11 +40,10 @@ pub struct SwimlaneConfig {
 
 fn number_at(root: &Value, path: &[&str]) -> Option<f64> {
     let value = value_at(root, path)?;
-    value.as_f64().or_else(|| {
-        value
-            .as_str()
-            .and_then(|text| text.trim().parse::<f64>().ok())
-    })
+    value
+        .as_f64()
+        .or_else(|| value.as_str()?.trim().parse::<f64>().ok())
+        .filter(|value| value.is_finite())
 }
 
 impl SwimlaneConfig {
@@ -65,5 +64,21 @@ impl SwimlaneConfig {
             automatic_lane_ordering: config_bool(root, &["swimlane", "automaticLaneOrdering"])
                 .unwrap_or(false),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn swimlane_spacing_rejects_nonfinite_strings_and_preserves_zero() {
+        for value in [json!("NaN"), json!("Infinity"), json!("-Infinity")] {
+            let config = json!({ "flowchart": { "nodeSpacing": value, "rankSpacing": 0.0 } });
+            assert_eq!(number_at(&config, &["flowchart", "nodeSpacing"]), None);
+            assert_eq!(number_at(&config, &["flowchart", "rankSpacing"]), Some(0.0));
+        }
+        assert_eq!(number_at(&json!({"gap": "0"}), &["gap"]), Some(0.0));
     }
 }

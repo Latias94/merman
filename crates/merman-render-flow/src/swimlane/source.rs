@@ -11,7 +11,7 @@ use super::{
     working::WorkingLayout,
 };
 use crate::{
-    layout_config::{FlowchartConfigView, density_scales},
+    layout_config::{FlowchartConfigView, density_scales, scale_density_dimension},
     projection::{
         FlowchartEdgeKey, FlowchartEdgeOwners, FlowchartEdgeTransportPlan, FlowchartRenderModelRef,
         ProjectedFlowchartEdge,
@@ -30,6 +30,7 @@ use merman_render_core::{
     swimlane::{admit_layout_work, project_layout, source_layout_work_units},
     text::TextMeasurer,
 };
+use merman_theme_contract::v2::Density;
 #[cfg(feature = "layout-shoal")]
 use merman_theme_contract::v2::EdgeStyle;
 use std::{collections::HashMap, sync::Arc};
@@ -100,6 +101,15 @@ enum SourceRouting {
     Canonical(Option<EdgeStyle>),
 }
 
+fn apply_swimlane_density(config: &mut SwimlaneConfig, density: Density) {
+    let (_, spacing) = density_scales(density);
+    let defaults = || SwimlaneConfig::from_config(&PresentationConfig::default());
+    config.node_gap = scale_density_dimension(config.node_gap, spacing)
+        .unwrap_or_else(|| defaults().node_gap * spacing);
+    config.layer_gap = scale_density_dimension(config.layer_gap, spacing)
+        .unwrap_or_else(|| defaults().layer_gap * spacing);
+}
+
 struct PreparedFlowSwimlane<'a> {
     working: WorkingLayout,
     config: SwimlaneConfig,
@@ -156,9 +166,7 @@ impl<'a> PreparedFlowSwimlane<'a> {
             .svg_label_sidecar
             .and_then(|labels| labels.native_density())
         {
-            let (_, spacing) = density_scales(density);
-            config.node_gap *= spacing;
-            config.layer_gap *= spacing;
+            apply_swimlane_density(&mut config, density);
         }
         let config_curve = config_view.render_curve();
         let source_curve = model
@@ -265,5 +273,91 @@ impl<'a> PreparedFlowSwimlane<'a> {
         let edge_owners =
             FlowchartEdgeOwners::new(self.visible_edges.iter().map(|(key, _)| *key).collect());
         Ok(FlowSwimlaneLayout { parts, edge_owners })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::class_style::FlowchartClassDefinitions;
+    use merman_model::{
+        MermaidConfig, OperationControl,
+        resources::{InputResourcePolicy, ResourceProfile},
+    };
+    use merman_render_core::{resources::RenderResourcePolicy, text::DeterministicTextMeasurer};
+    use serde_json::json;
+
+    #[test]
+    fn swimlane_rejects_overflow_after_applying_source_spacing() {
+        let model: FlowchartModel = serde_json::from_value(json!({
+            "keyword": "swimlane-beta", "direction": "TB",
+            "nodes": [{"id": "A"}, {"id": "B"}, {"id": "C"}],
+            "edges": [{"id": "AB", "from": "A", "to": "B", "length": 1},
+                {"id": "BC", "from": "B", "to": "C", "length": 1}]
+        }))
+        .unwrap();
+        let context = FlowchartRenderContext::from_model(&model);
+        let classes = FlowchartClassDefinitions::new(&model.class_defs);
+        let measurer = DeterministicTextMeasurer::default();
+        let labels =
+            FlowchartSvgLabelSidecarBuilder::default().with_native_density(Some(Density::Airy));
+        for (node_gap, rank_gap, density_labels, expected) in [
+            (json!(1e308), json!(50.0), Some(&labels), Some("lane gap")),
+            (
+                json!(50.0),
+                json!(1e308),
+                None,
+                Some("cumulative layer height"),
+            ),
+            (json!("NaN"), json!(0.0), None, None),
+        ] {
+            let config = PresentationConfig::from_config_controlled(
+                MermaidConfig::from_value(json!({"flowchart": {
+                    "nodeSpacing": node_gap, "rankSpacing": rank_gap
+                }})),
+                &InputResourcePolicy::for_profile(ResourceProfile::UnboundedForTrustedInput),
+                &OperationControl::default(),
+            )
+            .unwrap()
+            .unwrap();
+            let work = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::interactive()));
+            let styles = FlowchartEdgeStylePlan::prepare_with_class_definitions(
+                &model, &config, false, &classes, &work,
+            )
+            .unwrap();
+            let result = layout_flow_swimlane(FlowSwimlaneLayoutRequest {
+                model: &model,
+                render_context: &context,
+                effective_config: &config,
+                work_meter: work,
+                measurer: &measurer,
+                math_renderer: None,
+                svg_label_sidecar: density_labels,
+                edge_style_plan: &styles,
+            });
+            if let Some(expected) = expected {
+                assert!(
+                    matches!(result, Err(Error::InvalidModel { message }) if message.contains(expected))
+                );
+            } else {
+                let (_, nodes, _, _, _) = result.unwrap().parts;
+                assert_eq!(nodes.len(), 3);
+                assert!(
+                    nodes
+                        .iter()
+                        .all(|node| node.x.is_finite() && node.y.is_finite())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn swimlane_airy_density_uses_scaled_defaults_on_overflow() {
+        let mut config = SwimlaneConfig::from_config(&PresentationConfig::default());
+        let expected = (config.node_gap * 1.2, config.layer_gap * 1.2);
+        config.node_gap = 1.5e308;
+        config.layer_gap = 1.5e308;
+        apply_swimlane_density(&mut config, Density::Airy);
+        assert_eq!((config.node_gap, config.layer_gap), expected);
     }
 }

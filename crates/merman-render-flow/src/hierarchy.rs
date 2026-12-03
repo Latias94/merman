@@ -173,6 +173,12 @@ impl<'a> FlowchartAncestryIndex<'a> {
         Ok(Self { intervals_by_id })
     }
 
+    pub(crate) fn interval(&self, id: &str) -> Option<(usize, usize)> {
+        self.intervals_by_id
+            .get(id)
+            .map(|interval| (interval.entry, interval.exit))
+    }
+
     pub fn is_strict_ancestor(&self, ancestor: &str, node: &str) -> bool {
         if ancestor == node {
             return false;

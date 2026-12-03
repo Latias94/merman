@@ -73,7 +73,7 @@ fn solve_measured(
     post_process_mode: direction::PostProcessMode,
     work_meter: Arc<OperationWorkMeter>,
 ) -> Result<()> {
-    let reversed = sugiyama::run(working, config);
+    let reversed = sugiyama::run_checked(working, config)?;
     for edge in &mut working.original_edges {
         edge.reversed_for_layout = reversed.contains(&edge.id);
     }
@@ -82,7 +82,7 @@ fn solve_measured(
     routing::route(working, &mut work_budget, outline_size)?;
     direction::post_process(working, &mut work_budget, post_process_mode)?;
 
-    Ok(())
+    projection::validate_geometry(working)
 }
 
 pub fn source_layout_work_units(nodes: usize, edges: usize) -> usize {
@@ -104,6 +104,163 @@ pub fn admit_layout_work(
     work_meter.preflight(core_work.saturating_add(route_pairs))?;
     work_meter.charge(core_work)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::{config::SwimlaneConfig, solve, solve_legacy_flow, working::*};
+    use crate::{
+        Error, SwimlaneDirection,
+        resources::{OperationWorkMeter, RenderResourcePolicy},
+    };
+
+    fn node(id: &str, parent: Option<&str>, kind: WorkingNodeKind) -> WorkingNode {
+        WorkingNode {
+            id: id.into(),
+            label: id.into(),
+            label_type: "text".into(),
+            shape: "rect".into(),
+            producer_lane_role: None,
+            kind,
+            parent_id: parent.map(str::to_owned),
+            top_lane_id: None,
+            requested_dir: None,
+            padding: 20.0,
+            x: 0.0,
+            y: 0.0,
+            width: 60.0,
+            height: 20.0,
+            label_width: 0.0,
+            label_height: 0.0,
+            layer: 0,
+            order: 0,
+            content_top: None,
+            title_rect: None,
+        }
+    }
+
+    fn layout(
+        direction: SwimlaneDirection,
+        nodes: impl IntoIterator<Item = WorkingNode>,
+        links: &[(&str, &str)],
+    ) -> WorkingLayout {
+        let edges: Vec<_> = links
+            .iter()
+            .map(|&(from, to)| WorkingEdge {
+                id: format!("{from}_{to}"),
+                from: from.into(),
+                to: to.into(),
+                reference_id: format!("{from}_{to}"),
+                label_node_id: None,
+                reversed_for_layout: false,
+                points: Vec::new(),
+            })
+            .collect();
+        let mut layout = WorkingLayout {
+            direction,
+            nodes: nodes
+                .into_iter()
+                .map(|node| (node.id.clone(), node))
+                .collect(),
+            graph_edges: edges.clone(),
+            original_edges: edges,
+            top_lane_order: Vec::new(),
+        };
+        layout.refresh_top_lane_ids();
+        layout
+    }
+
+    fn assert_invalid_geometry(layout: &WorkingLayout, config: SwimlaneConfig, expected: &str) {
+        for solver in [solve, solve_legacy_flow] {
+            let error = solver(
+                &mut layout.clone(),
+                config,
+                None,
+                OperationWorkMeter::new(RenderResourcePolicy::interactive()).into(),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(&error, Error::InvalidModel { message } if message.contains(expected)),
+                "{error:?}"
+            );
+        }
+    }
+
+    fn two_rank_layout(direction: SwimlaneDirection) -> WorkingLayout {
+        let mut layout = layout(
+            direction,
+            [
+                node("A", Some("lane"), WorkingNodeKind::Content),
+                node("B", Some("lane"), WorkingNodeKind::Content),
+                node("lane", None, WorkingNodeKind::Group),
+            ],
+            &[("A", "B")],
+        );
+        layout.top_lane_order = vec!["lane".into()];
+        layout
+    }
+
+    #[test]
+    fn swimlane_solvers_propagate_coordinate_assignment_errors() {
+        let layout = layout(
+            SwimlaneDirection::Tb,
+            [node("A", None, WorkingNodeKind::Content)],
+            &[],
+        );
+        let config = SwimlaneConfig {
+            node_gap: 1.2e308,
+            ..SwimlaneConfig::from_config(&Default::default())
+        };
+        assert_invalid_geometry(&layout, config, "lane gap");
+    }
+
+    #[test]
+    fn swimlane_solvers_reject_overflowing_top_lane_bounds() {
+        let mut layout = layout(
+            SwimlaneDirection::Tb,
+            [
+                node("first", None, WorkingNodeKind::Group),
+                node("second", None, WorkingNodeKind::Group),
+                node("A", Some("first"), WorkingNodeKind::Content),
+                node("B", Some("second"), WorkingNodeKind::Content),
+            ],
+            &[],
+        );
+        layout.top_lane_order = vec!["first".into(), "second".into()];
+        let config = SwimlaneConfig {
+            node_gap: 5e307,
+            ..SwimlaneConfig::from_config(&Default::default())
+        };
+        assert_invalid_geometry(&layout, config, "node `first` has non-finite geometry");
+    }
+
+    #[test]
+    fn swimlane_solvers_reject_overflow_after_lr_direction_transform() {
+        let layout = two_rank_layout(SwimlaneDirection::Lr);
+        let config = SwimlaneConfig {
+            layer_gap: 7e307,
+            ..SwimlaneConfig::from_config(&Default::default())
+        };
+        assert_invalid_geometry(&layout, config, "node `B` has non-finite geometry");
+    }
+
+    #[test]
+    fn swimlane_does_not_accumulate_rank_spacing_after_the_last_layer() {
+        let mut layout = two_rank_layout(SwimlaneDirection::Tb);
+        let config = SwimlaneConfig {
+            layer_gap: 9.1e307,
+            ..SwimlaneConfig::from_config(&Default::default())
+        };
+        solve(
+            &mut layout,
+            config,
+            None,
+            OperationWorkMeter::new(RenderResourcePolicy::interactive()).into(),
+        )
+        .unwrap();
+        assert_eq!(layout.nodes["B"].layer, 1);
+        assert_eq!(layout.nodes["B"].y, config.layer_gap);
+    }
 }
 
 #[cfg(test)]
